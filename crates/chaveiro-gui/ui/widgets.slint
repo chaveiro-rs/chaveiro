@@ -5,7 +5,9 @@
 import { Theme } from "@chaveiro/theme.slint";
 import { Kind, Tone } from "globals.slint";
 
-// Keep the layout seam thin, but give the pointer room on both sides.
+// Keep the layout seam thin, but give the pointer room to its right. Every divider has a
+// scrolling list on its left, and the list's scrollbar runs along that edge: a hit area
+// reaching left would take the press meant for the scrollbar thumb.
 export component PaneDivider inherits Rectangle {
     in property <length> current;
     in property <length> lower;
@@ -25,7 +27,8 @@ export component PaneDivider inherits Rectangle {
     }
 
     drag := TouchArea {
-        width: 9px;
+        x: 0;
+        width: 7px;
         mouse-cursor: ew-resize;
         moved => {
             if self.pressed {

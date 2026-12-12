@@ -2180,3 +2180,42 @@ fn dividers_follow_the_pointer_and_recover_after_a_narrow_window() {
     drag(649.0, 649.0);
     assert_eq!(app.get_vault_list_size().round() as i32, 0, "double click restores auto");
 }
+
+// The list's scrollbar runs along the left of each seam, so only the right side may start a drag.
+#[test]
+fn a_press_on_the_list_side_of_a_seam_leaves_the_divider_alone() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    display.forget_windows();
+    let view = AppWindow::new().unwrap_or_else(|error| panic!("(seam window): {error}"));
+    view.global::<App>().set_screen(ui::Screen::Unlocked);
+    view.show().unwrap_or_else(|error| panic!("(seam window): {error}"));
+    let draw = || display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+    let drag = |from: f32, by: f32| {
+        let button = PointerEventButton::Left;
+        let position = slint::LogicalPosition::new(from, 340.0);
+        view.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+        let position = slint::LogicalPosition::new(from + by, 340.0);
+        view.window().dispatch_event(WindowEvent::PointerMoved { position });
+        view.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        draw();
+    };
+    draw();
+    let before = view.get_vault_width().round() as i32;
+    let seam = 1.0 + view.get_sidebar_width() + view.get_vault_width();
+    drag(seam - 3.0, 40.0);
+    let after = view.get_vault_width().round() as i32;
+    assert_eq!(
+        after, before,
+        "(vault seam at x = {seam}, press 3 px left): expected width: {before} | received: {after}"
+    );
+    drag(seam + 5.0, 40.0);
+    let after = view.get_vault_width().round() as i32;
+    assert_eq!(
+        after,
+        before + 40,
+        "(vault seam at x = {seam}, press 5 px right): expected width: {} | received: {after}",
+        before + 40
+    );
+}
