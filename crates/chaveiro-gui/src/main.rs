@@ -65,6 +65,8 @@ mod ui {
 
 use ui::{Actions, App, AppWindow};
 
+mod layout;
+
 #[cfg(test)]
 mod headless_display;
 #[cfg(test)]
@@ -109,6 +111,7 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
     // process and first thread already restricted; this covers the threads it starts later.
     let _hardening = harden_process(HardeningScope::Leaf);
 
+    let mut layout_file = None;
     let daemon: Arc<dyn Daemon> = match fixture {
         #[cfg(feature = "fixtures")]
         Some(directory) => Arc::new(FixtureDaemon::open(directory)?),
@@ -119,6 +122,9 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
             let paths = Paths::from_process_environment().map_err(|error| {
                 format!("(paths): expected the agent's paths | received: {error}")
             })?;
+            layout_file = Some(chaveiro_platform::config_file::ConfigFile::new(
+                &paths.state_dir.join("layout.json"),
+            ));
             Arc::new(ControlDaemon::new(paths.control))
         }
     };
@@ -133,6 +139,7 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
         model.hide_to_tray();
     }
     let (window, shell) = assemble(daemon, sink, model)?;
+    let layout = layout_file.map(|file| layout::Layout::restore(file, &window));
     if let Some(scheme) = scheme {
         window.invoke_use_scheme(scheme == Scheme::Dark);
     }
@@ -180,6 +187,9 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
     // is quit from there or the agent goes.
     slint::run_event_loop_until_quit()
         .map_err(|error| format!("(window): expected it to run | received: {error}"))?;
+    if let Some(layout) = layout {
+        layout.save(&window);
+    }
     // The tray icon goes with the shell, before the process ends.
     SHELL.with(|cell| cell.replace(None));
     Ok(())
