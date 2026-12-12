@@ -6,7 +6,7 @@
 import { Button, LineEdit, ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { ActivityFact, ActivityKind, ActivityRow, ActivityScreen, Actions, App, Tone } from "globals.slint";
-import { FlatButton, Icons, Pill, StatePanel, Tones } from "widgets.slint";
+import { PaneDivider, FlatButton, Icons, Pill, StatePanel, Tones } from "widgets.slint";
 import { UiState } from "vault.slint";
 
 // How a record looks, by what it did and how it went.
@@ -476,9 +476,12 @@ component ActivityList inherits VerticalLayout {
             }
         }
 
-        if App.activity-detail-open: Rectangle {
-            width: 1px;
-            background: Theme.hairline;
+        if App.activity-detail-open: PaneDivider {
+            current: root.detail-width;
+            lower: 300px;
+            upper: root.width - 301px;
+            trailing: true;
+            preference <=> App.activity-detail-size;
         }
 
         if App.activity-detail-open: ActivityDetail {

@@ -2137,3 +2137,46 @@ fn the_n_key_opens_the_new_key_form_where_the_source_takes_keys() {
         .settle("the new key form", |app| app.get_newkey_open())
         .unwrap_or_else(|error| panic!("(plain n in the key list of the vault fixture): {error}"));
 }
+
+#[test]
+fn dividers_follow_the_pointer_and_recover_after_a_narrow_window() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    display.forget_windows();
+    let view = AppWindow::new().unwrap_or_else(|error| panic!("(divider window): {error}"));
+    let app = view.global::<App>();
+    app.set_screen(ui::Screen::Unlocked);
+    view.show().unwrap_or_else(|error| panic!("(divider window): {error}"));
+    let draw = |width| display.render(width, 680).unwrap_or_else(|error| panic!("{error}"));
+    let drag = |from, to| {
+        let position = slint::LogicalPosition::new(from, 340.0);
+        let button = PointerEventButton::Left;
+        view.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+        let position = slint::LogicalPosition::new(to, 340.0);
+        view.window().dispatch_event(WindowEvent::PointerMoved { position });
+        view.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        draw(1040);
+    };
+    draw(1040);
+    drag(208.0, 248.0);
+    assert_eq!(view.get_sidebar_width().round() as i32, 248, "sidebar after drag");
+    let seam = 249.0 + view.get_vault_width();
+    drag(seam, 649.0);
+    assert_eq!(view.get_vault_width().round() as i32, 400, "vault after drag");
+    draw(800);
+    assert_eq!(view.get_sidebar_width().round() as i32, 184, "sidebar at minimum");
+    assert_eq!(view.get_vault_width().round() as i32, 254, "vault at minimum");
+    app.set_section(ui::Section::Activity);
+    app.set_activity_screen(ui::ActivityScreen::List);
+    app.set_activity_detail_open(true);
+    draw(1040);
+    drag(1039.0 - view.get_activity_width(), 639.0);
+    assert_eq!(view.get_activity_width().round() as i32, 400, "activity after drag");
+    app.set_section(ui::Section::Vault);
+    draw(1040);
+    assert_eq!(view.get_vault_width().round() as i32, 400, "restored vault width");
+    drag(649.0, 649.0);
+    drag(649.0, 649.0);
+    assert_eq!(app.get_vault_list_size().round() as i32, 0, "double click restores auto");
+}
