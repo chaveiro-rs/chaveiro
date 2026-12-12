@@ -35,8 +35,17 @@ component ItemListRow inherits Rectangle {
         width: parent.width - 12px;
         height: parent.height - 4px;
         border-radius: 6px;
-        background: root.selected ? Theme.brass-wash : touch.has-hover ? Theme.hover : transparent;
+        background: root.selected ? Theme.brass-wash : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
         animate background { duration: 100ms; }
+
+        // Give the active row a distinct shape as well as a change in colour.
+        if root.selected: Rectangle {
+            x: 0;
+            width: 3px;
+            height: 24px;
+            border-radius: 1.5px;
+            background: Theme.brass;
+        }
 
         HorizontalLayout {
             padding-left: 10px;
@@ -596,7 +605,7 @@ export component QuickUnlockToggleProbe inherits Window {
 // that a source that is only read leaves it out whole: ids inside an `if` cannot be
 // reached from outside it.
 component NewItemMenu inherits VerticalLayout {
-    in property <length> list-width;
+    in property <bool> show-label;
     // Counts the requests of Ctrl+Shift+N; a change opens the menu.
     in property <int> requests;
     alignment: center;
@@ -654,8 +663,7 @@ component NewItemMenu inherits VerticalLayout {
             icon: Icons.plus;
             label: @tr("New login");
             // At the window's narrowest, the icon alone leaves Lock in sight.
-            // The list's width follows the window's, and is no layout's output.
-            show-label: root.list-width > 260px;
+            show-label: root.show-label;
             spoken: @tr("New login");
             hint: "Ctrl+N";
             enabled: App.can-create;
@@ -789,6 +797,8 @@ component NewItemMenu inherits VerticalLayout {
 component UnlockedVault inherits VerticalLayout {
     in property <length> list-width;
     in property <length> pane-width;
+    // The toolbar spans both columns. Moving their divider must not shift its buttons.
+    property <bool> expanded-toolbar: root.pane-width > 650px;
     property <int> search-requests: UiState.search-requests;
     property <int> new-menu-requests: UiState.new-menu-requests;
     property <int> selected-row: App.selected-row;
@@ -850,10 +860,10 @@ component UnlockedVault inherits VerticalLayout {
             text <=> App.search-text;
             // The shortcut hint shows only where the box has room for it whole: a cut
             // "Ctrl+" reads as a mistake. The shortcut is in the docs either way. The
-            // test is on the list's width, which the window sets: the box's own width
+            // test is on the pane's width, which the window sets: the box's own width
             // follows its placeholder, and reading it here is a binding loop.
             property <string> items: @tr("Search {n} item" | "Search {n} items" % App.item-count);
-            placeholder-text: root.list-width >= 300px ? self.items + "   Ctrl+F" : self.items;
+            placeholder-text: root.pane-width >= 750px ? self.items + "   Ctrl+F" : self.items;
             accessible-label: @tr("Search the vault");
             edited(text) => {
                 Actions.search(text);
@@ -901,7 +911,7 @@ component UnlockedVault inherits VerticalLayout {
         // New: the login button and the menu of the other kinds. A source that is only read
         // has neither.
         if App.writes-offered: NewItemMenu {
-            list-width: root.list-width;
+            show-label: root.expanded-toolbar;
             requests: root.new-menu-requests;
         }
 
@@ -921,7 +931,7 @@ component UnlockedVault inherits VerticalLayout {
                 icon: Icons.sync;
                 label: App.syncing ? @tr("Syncing") : @tr("Sync");
                 // At the window's narrowest the New menu's arrow takes the hints' room.
-                hint: root.list-width > 260px ? "Ctrl+R" : "";
+                hint: root.expanded-toolbar ? "Ctrl+R" : "";
                 enabled: !App.busy;
                 clicked => {
                     Actions.sync();
@@ -934,7 +944,7 @@ component UnlockedVault inherits VerticalLayout {
             FlatButton {
                 icon: Icons.vault;
                 label: @tr("Lock");
-                hint: root.list-width > 260px ? "Ctrl+L" : "";
+                hint: root.expanded-toolbar ? "Ctrl+L" : "";
                 enabled: !App.busy;
                 clicked => {
                     Actions.lock();

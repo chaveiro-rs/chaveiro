@@ -2181,6 +2181,30 @@ fn dividers_follow_the_pointer_and_recover_after_a_narrow_window() {
     assert_eq!(app.get_vault_list_size().round() as i32, 0, "double click restores auto");
 }
 
+#[test]
+fn resizing_the_vault_list_keeps_the_toolbar_still() {
+    let display = HeadlessDisplay::install().unwrap();
+    display.forget_windows();
+    let view = AppWindow::new().unwrap();
+    let app = view.global::<App>();
+    app.set_screen(ui::Screen::Unlocked);
+    app.set_writes_offered(true);
+    app.set_sync_offered(true);
+    view.show().unwrap();
+    let snapshot = |width| {
+        app.set_vault_list_size(width);
+        display.render(1040, 680).unwrap();
+        view.window().take_snapshot().unwrap()
+    };
+    let narrow = snapshot(240.0);
+    let wide = snapshot(420.0);
+    let first_change = narrow.as_slice().iter().zip(wide.as_slice()).position(|(a, b)| a != b);
+    assert!(
+        first_change.is_some_and(|pixel| pixel / 1040 >= 52),
+        "(vault list 240 to 420 px): expected changes only below toolbar | first changed pixel: {first_change:?}"
+    );
+}
+
 // The list's scrollbar runs along the left of each seam, so only the right side may start a drag.
 #[test]
 fn a_press_on_the_list_side_of_a_seam_leaves_the_divider_alone() {
