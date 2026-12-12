@@ -6,7 +6,7 @@
 import { Button, ComboBox, LineEdit, ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, FieldRow, ItemRow, Look, Screen, Tone } from "globals.slint";
-import { Badge, FlatButton, Icons, StatePanel, Tones } from "widgets.slint";
+import { PaneDivider, Badge, FlatButton, Icons, StatePanel, Tones } from "widgets.slint";
 import { LoginForm } from "login.slint";
 import { ItemForm } from "item.slint";
 
@@ -987,9 +987,11 @@ component UnlockedVault inherits VerticalLayout {
             }
         }
 
-        Rectangle {
-            width: 1px;
-            background: Theme.hairline;
+        PaneDivider {
+            current: root.list-width;
+            lower: 240px;
+            upper: root.pane-width - 361px;
+            preference <=> App.vault-list-size;
         }
 
         // The detail and the form share the place: the form covers the detail while open.

@@ -7,7 +7,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, Section, Screen, Tone } from "globals.slint";
-import { Badge, Dot, FlatButton, Icons, StatePanel, Tones } from "widgets.slint";
+import { PaneDivider, Badge, Dot, FlatButton, Icons, StatePanel, Tones } from "widgets.slint";
 import { ListFooterProbe, QuickUnlockToggleProbe, UiState, VaultPane } from "vault.slint";
 import { KeysPane } from "keys.slint";
 import { ActivityPane } from "activity.slint";
@@ -347,7 +347,14 @@ export component ToastProbe inherits Window {
 }
 
 export component AppWindow inherits Window {
-    property <length> sidebar-width: root.width < 900px ? 184px : 208px;
+    property <length> sidebar-limit: min(360px, root.width - 616px);
+    out property <length> sidebar-width: App.sidebar-size > 0px
+        ? min(App.sidebar-size, sidebar-limit) : root.width < 900px ? 184px : 208px;
+    property <length> room: root.width - sidebar-width - 1px;
+    out property <length> vault-width: App.vault-list-size > 0px
+        ? min(App.vault-list-size, room - 361px) : clamp(room * 0.4, 240px, 360px);
+    out property <length> activity-width: App.activity-detail-size > 0px
+        ? min(App.activity-detail-size, room - 301px) : clamp(room * 0.42, 300px, 400px);
 
     // The host answers whether a key typed outside the search should start one.
     pure callback starts-search(string) -> bool;
@@ -546,9 +553,11 @@ export component AppWindow inherits Window {
                 width: root.sidebar-width;
             }
 
-            Rectangle {
-                width: 1px;
-                background: Theme.hairline;
+            PaneDivider {
+                current: root.sidebar-width;
+                lower: 176px;
+                upper: root.sidebar-limit;
+                preference <=> App.sidebar-size;
             }
 
             Rectangle {
@@ -558,8 +567,8 @@ export component AppWindow inherits Window {
 
                 if !App.agent-down && App.section == Section.vault: VaultPane {
                     // A share of what is left beside the sidebar; the detail takes the rest.
-                    list-width: clamp((root.width - root.sidebar-width) * 0.4, 240px, 360px);
-                    pane-width: root.width - root.sidebar-width;
+                    list-width: root.vault-width;
+                    pane-width: root.room;
                 }
 
                 keys-pane := KeysPane {
@@ -567,7 +576,7 @@ export component AppWindow inherits Window {
                 }
 
                 if !App.agent-down && App.section == Section.activity: ActivityPane {
-                    detail-width: clamp((root.width - root.sidebar-width) * 0.42, 300px, 400px);
+                    detail-width: root.activity-width;
                 }
 
                 if App.toast != "": Toast {

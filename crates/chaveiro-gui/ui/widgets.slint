@@ -5,6 +5,42 @@
 import { Theme } from "@chaveiro/theme.slint";
 import { Kind, Tone } from "globals.slint";
 
+// Keep the layout seam thin, but give the pointer room to its right. Every divider has a
+// scrolling list on its left, and the list's scrollbar runs along that edge: a hit area
+// reaching left would take the press meant for the scrollbar thumb.
+export component PaneDivider inherits Rectangle {
+    in property <length> current;
+    in property <length> lower;
+    in property <length> upper;
+    in property <bool> trailing;
+    in-out property <length> preference;
+
+    width: 1px;
+    z: 1;
+    background: Theme.hairline;
+
+    Rectangle {
+        width: 3px;
+        height: drag.pressed || drag.has-hover ? parent.height : 32px;
+        border-radius: 1.5px;
+        background: drag.pressed || drag.has-hover ? Theme.brass : Theme.faint;
+    }
+
+    drag := TouchArea {
+        x: 0;
+        width: 7px;
+        mouse-cursor: ew-resize;
+        moved => {
+            if self.pressed {
+                // The divider follows the pointer, so only apply the remaining local delta.
+                root.preference = clamp(root.current + (self.mouse-x - self.pressed-x)
+                    * (root.trailing ? -1 : 1), root.lower, root.upper);
+            }
+        }
+        double-clicked => { root.preference = 0px; }
+    }
+}
+
 export global Tones {
     // The color a line of a given tone is written in.
     public pure function color(tone: Tone) -> brush {

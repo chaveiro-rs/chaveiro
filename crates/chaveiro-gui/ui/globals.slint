@@ -159,6 +159,10 @@ export struct Problem {
 }
 
 export global App {
+    // Zero follows the window. Keep manual widths across section changes.
+    in-out property <length> sidebar-size;
+    in-out property <length> vault-list-size;
+    in-out property <length> activity-detail-size;
     in-out property <Section> section;
     in property <bool> agent-down;
     in property <string> down-title;
