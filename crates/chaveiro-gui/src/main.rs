@@ -111,10 +111,13 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
     // process and first thread already restricted; this covers the threads it starts later.
     let _hardening = harden_process(HardeningScope::Leaf);
 
-    let mut layout_file = None;
+    let layout_file;
     let daemon: Arc<dyn Daemon> = match fixture {
         #[cfg(feature = "fixtures")]
-        Some(directory) => Arc::new(FixtureDaemon::open(directory)?),
+        Some(directory) => {
+            layout_file = None;
+            Arc::new(FixtureDaemon::open(directory)?)
+        }
         // `arguments::parse` already refuses `--fixture` in this build.
         #[cfg(not(feature = "fixtures"))]
         Some(_) => return Err(arguments::FIXTURES_MISSING.to_owned()),
