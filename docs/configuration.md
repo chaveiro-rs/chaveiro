@@ -115,7 +115,7 @@ The name is yours: it is what the dialog, `chaveiro ssh keys` and the audit log 
 | `gate` | `confirm` | What every signature requires: `none`, `confirm` (one click) or `passphrase` (typed again every time). |
 | `retain` | by gate | How long the decrypted key stays in memory after the passphrase: `never`, a duration, or `session` (until the agent stops, which happens at logout). |
 | `max_retain` | `retain` | The longest time the dialog may offer. The dialog lets you pick less, never more. |
-| `relock_on` | none | Events that lock the key again: `screen-lock`, `suspend`, `logout`. On Windows, `screen-lock` also covers a Remote Desktop disconnect and switching to another user. On macOS, `screen-lock` also covers switching to another user or to the login window; a plain screen lock is seen through an undocumented system notification, so a macOS update could break it. There is no `logout` event on macOS. |
+| `relock_on` | `["screen-lock", "suspend", "logout"]` | Events that lock the key again: `screen-lock`, `suspend`, `logout`. Left out, the key locks on all three (on macOS, on `screen-lock` and `suspend`); `relock_on = []` keeps it unlocked through them, and a reload that turns an event off is asked first. On Windows, `screen-lock` also covers a Remote Desktop disconnect and switching to another user. On macOS, `screen-lock` also covers switching to another user or to the login window; a plain screen lock is seen through an undocumented system notification, so a macOS update could break it. There is no `logout` event on macOS. |
 | `origins` | `["local"]` | Where requests may come from. See below. |
 | `burst` | `true` for `confirm` | Whether the dialog offers "allow this process for 30 s". |
 | `prompt` | `any` | Where the passphrase may be typed. `any`: the dialog, or the terminal of [`chaveiro ssh unlock`](command-line.md#unlocking-a-key-ahead) when no dialog can open. `gui-only`: the dialog only, and a request is refused when no graphical session can show it. |
@@ -244,7 +244,7 @@ puts an account on the device; a database needs no login.
 | `server` | required | Base URL of the server. `http` is accepted for a loopback address only. The agent opens the vault when it starts: after changing the server, restart it. |
 | `email` | none | The account `chaveiro vault login` logs in to when it names none. |
 | `lock_after` | `15m` | How long an unlocked vault may go unused before it locks: a duration, or `never`. A use is an unlock, a typed master password that was right, a signature with one of its keys, or a field `chaveiro vault get` printed. |
-| `relock_on` | none | Events that lock the vault: `screen-lock`, `suspend`, `logout`. On Windows, `screen-lock` also covers a Remote Desktop disconnect and switching to another user. On macOS, `screen-lock` also covers switching to another user or to the login window; a plain screen lock is seen through an undocumented system notification, so a macOS update could break it. There is no `logout` event on macOS. |
+| `relock_on` | `["screen-lock", "suspend", "logout"]` | Events that lock the vault: `screen-lock`, `suspend`, `logout`. Left out, the vault locks on all three (on macOS, on `screen-lock` and `suspend`); `relock_on = []` keeps it open through them, as long as none of its keys names an event either (see [Vault keys](#vault-keys)). Turning an event off is a loosening, asked first on a reload. On Windows, `screen-lock` also covers a Remote Desktop disconnect and switching to another user. On macOS, `screen-lock` also covers switching to another user or to the login window; a plain screen lock is seen through an undocumented system notification, so a macOS update could break it. There is no `logout` event on macOS. |
 | `sync_interval` | `30m` | How often an unlocked vault is brought from the server again. At least `1m`. It also syncs after each unlock. |
 | `cli_gate` | `confirm` | What a secret field read by [`chaveiro vault get`](command-line.md#items) requires: `none`, `confirm` (one click in the dialog for each), or `master` (the master password each time). A locked vault asks for the master password whatever the gate. |
 | `quick_unlock_max_age` | `14d` | How long [quick unlock](security.md#quick-unlock) works after the master password was last typed, from `1h` to `90d`. Then quick unlock turns off until you turn it on again. |
@@ -334,8 +334,10 @@ in the order of `[keys.*]` in this file, then the vault's other keys by name.
 The policy of a vault key travels with the item, as custom fields named after the fields
 above: `chaveiro.gate`, `chaveiro.retain`, `chaveiro.max_retain`, `chaveiro.relock_on`,
 `chaveiro.origins`, `chaveiro.prompt`, `chaveiro.burst`. An item with none of them asks
-for one click per use and signs for local requests only. Its strictest gate is `master`:
-the master password on every use.
+for one click per use, signs for local requests only, and locks on the same events as a
+vault that leaves out `relock_on`. An empty `chaveiro.relock_on` turns those events off;
+a `[keys.<name>]` entry cannot, since it only tightens what the item carries. Its
+strictest gate is `master`: the master password on every use.
 
 `chaveiro.certificate` shares the prefix and is not a setting: it holds the key's
 [certificate](#certificates) and changes no policy. Any other `chaveiro.*` field that is
@@ -349,7 +351,9 @@ comma-separated: `chaveiro.origins` = `local,wsl`. Add them in the web vault, or
 A vault key has no passphrase of its own. It is at hand exactly while the vault is
 unlocked, so `retain` does not keep it past a lock, and locking it means locking the
 vault: an event in an item's `chaveiro.relock_on` locks the whole vault, as if
-`relock_on` of `[vault]` named it.
+`relock_on` of `[vault]` named it. A vault with `relock_on = []` therefore stays open
+through a screen lock only when each of its key items sets an empty `chaveiro.relock_on`
+as well.
 
 While the vault is locked the agent knows the keys from a copy on disk that nothing
 vouches for. It lists them, and asks for the master password before the first signature;

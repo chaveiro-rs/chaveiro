@@ -629,8 +629,22 @@ mod tests {
         assert!(limited.burst);
         assert_eq!(limited.prompt, PromptMode::GuiOnly, "a stricter prompt applies");
         assert_eq!(limited.retain, Retention::For(Duration::from_secs(3600)));
-        assert_eq!(limited.relock_on, BTreeSet::from([RelockEvent::Suspend]));
+        // #208: the default events stay; an organization item cannot turn them off.
+        assert_eq!(limited.relock_on, RelockEvent::defaults(), "fewer relock events are ignored");
+        let (open, _) = policy_from_fields(&fields(&[("chaveiro.relock_on", "")]), false);
+        assert_eq!(no_looser_than_default(&open).relock_on, RelockEvent::defaults());
         assert_eq!(no_looser_than_default(&default), default);
+    }
+
+    /// #208: an item that names no relock events locks with the system.
+    #[test]
+    fn an_item_without_relock_on_locks_on_the_default_events() {
+        let (policy, warnings) = policy_from_fields(&fields(&[("chaveiro.gate", "none")]), false);
+        assert_eq!(
+            (policy.relock_on, warnings.len()),
+            (RelockEvent::defaults(), 0),
+            "(no chaveiro.relock_on): expected the default events and no warning"
+        );
     }
 
     #[test]

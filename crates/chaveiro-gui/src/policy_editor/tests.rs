@@ -302,6 +302,37 @@ fn a_new_key_starts_from_the_vault_default_and_sends_only_what_differs() {
     assert!(!editor.view().waiting);
 }
 
+/// #208: a key whose entry names no `relock_on` locks with the system, and the editor shows
+/// those events on; turning one off is a loosening.
+#[test]
+fn a_key_that_sets_no_relock_events_shows_the_default_ones_on() {
+    let defaults: Vec<String> =
+        chaveiro_core::policy::RelockEvent::defaults().iter().map(ToString::to_string).collect();
+    let unset = SshKey {
+        policy: wire_policy(&chaveiro_core::config::default_file_key_policy()),
+        ..file_key()
+    };
+    for (case, mut editor) in [
+        ("file key with no relock_on", editor(&unset)),
+        ("new vault key", PolicyEditor::for_new_key()),
+    ] {
+        let on: Vec<&str> = RELOCK_EVENTS
+            .iter()
+            .zip(&editor.view().relock)
+            .filter(|(_, choice)| choice.selected)
+            .map(|(event, _)| *event)
+            .collect();
+        assert_eq!(on, defaults, "({case}): expected the default relock events on");
+
+        editor.apply(PolicyEdit::Relock(0, false));
+        let view = editor.view();
+        assert!(
+            view.loosens,
+            "({case}, screen lock off): expected a loosening | received: {view:?}"
+        );
+    }
+}
+
 /// Runs `work` with the window's text in Brazilian Portuguese.
 fn in_portuguese<T>(work: impl FnOnce() -> T) -> T {
     chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, work)

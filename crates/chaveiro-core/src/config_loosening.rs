@@ -168,7 +168,7 @@ impl VaultSettings {
             || Self {
                 cli_gate: Gate::Confirm,
                 lock_after: Some(VaultConfig::DEFAULT_LOCK_AFTER),
-                relock_on: BTreeSet::new(),
+                relock_on: RelockEvent::defaults(),
                 clipboard_clear: VaultConfig::DEFAULT_CLIPBOARD_CLEAR,
                 quick_unlock_max_age: VaultConfig::DEFAULT_QUICK_UNLOCK_MAX_AGE,
                 quick_unlock_after_restart: VaultConfig::DEFAULT_QUICK_UNLOCK_AFTER_RESTART,
@@ -267,6 +267,10 @@ mod tests {
             ("vault.lock_after", "lock_after = \"never\"\n", "lock_after = \"1h\"\n", false),
             ("vault.relock_on", "relock_on = [\"screen-lock\"]\n", "relock_on = []\n", true),
             ("vault.relock_on", "relock_on = []\n", "relock_on = [\"suspend\"]\n", false),
+            // #208: left out, it locks on every event; an empty list turns them off.
+            ("vault.relock_on", "", "relock_on = []\n", true),
+            ("vault.relock_on", "", "relock_on = [\"screen-lock\"]\n", true),
+            ("vault.relock_on", "relock_on = []\n", "", false),
             (
                 "vault.clipboard_clear",
                 "clipboard_clear = \"30s\"\n",

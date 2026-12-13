@@ -4253,13 +4253,17 @@ mod tests {
             let max_retain = default.max_retain.to_string();
             let prompt_mode = default.prompt.to_string();
             let burst = default.burst.to_string();
+            let relock_on = format!(
+                "[{}]",
+                default.relock_on.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+            );
             assert_eq!(
                 shown_policy,
                 [
                     ("gate", "none", true),
                     ("retain", retain.as_str(), false),
                     ("max_retain", max_retain.as_str(), false),
-                    ("relock_on", "[]", false),
+                    ("relock_on", relock_on.as_str(), false),
                     ("origins", "[local, wsl]", true),
                     ("prompt", prompt_mode.as_str(), false),
                     ("burst", burst.as_str(), false),
