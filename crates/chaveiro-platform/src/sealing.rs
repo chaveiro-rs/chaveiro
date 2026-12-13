@@ -11,6 +11,9 @@
 
 use chaveiro_core::seal::{MemorySealer, SealingSession};
 
+#[cfg(windows)]
+mod windows;
+
 /// A value sealed and opened at detection. Not a secret.
 const PROBE: &[u8] = b"chaveiro memory sealing probe";
 
@@ -31,6 +34,14 @@ pub fn detect_memory_sealer() -> Result<&'static dyn MemorySealer, String> {
 }
 
 /// The backend of this system, untried.
+#[cfg(windows)]
+fn system_sealer() -> Option<&'static dyn MemorySealer> {
+    static SEALER: windows::ProtectedMemorySealer = windows::ProtectedMemorySealer;
+    Some(&SEALER)
+}
+
+/// The backend of this system, untried: none here yet.
+#[cfg(not(windows))]
 fn system_sealer() -> Option<&'static dyn MemorySealer> {
     None
 }
@@ -101,6 +112,15 @@ mod tests {
             "(memory sealing, garbling): expected a sealed value to open to what was sealed | \
              received: other bytes"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_detects_crypt_protect_memory_with_a_real_seal_and_open() {
+        let sealer = detect_memory_sealer().unwrap();
+        assert_eq!(sealer.backend(), "CryptProtectMemory");
+        let session = SealingSession::with_sealer(sealer).unwrap();
+        assert_eq!(session.seal(b"x").unwrap().unseal().unwrap().expose(), b"x");
     }
 
     #[cfg(not(windows))]
