@@ -135,7 +135,7 @@ Then go on to [First run](#first-run). The two packages install the same files:
 | `/usr/lib/chaveiro/chaveiro`, `chaveiro-agent`, `chaveiro-wsl` | `0755 root:root` | The command, the agent and the WSL relay. |
 | `/usr/lib/chaveiro/chaveiro-prompt`, `chaveiro-gui` | `0711 root:root` | The dialog and the window: you can run them and not read them. |
 | `/usr/bin/chaveiro`, `chaveiro-agent`, `chaveiro-wsl` | links | To the programs in `/usr/lib/chaveiro`. The agent and `chaveiro autostart` follow them there, so the dialog and the window are found beside the real file. |
-| `/usr/share/doc/chaveiro/` | `0644 root:root` | `LICENSE` and `THIRD-PARTY-LICENSES.txt`. |
+| `/usr/share/doc/chaveiro/` | `0644 root:root` | `LICENSE` and `THIRD-PARTY-LICENSES.txt`, and in the `.deb` a `copyright` file that cargo-deb adds. |
 
 The package needs glibc 2.35 or later and nothing else. The libraries the dialog and the
 window load are the *recommended* packages of the `.deb` and the weak dependencies of the
