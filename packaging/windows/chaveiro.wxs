@@ -29,7 +29,9 @@
     InstallerVersion="500"
     Compressed="yes">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of chaveiro is already installed. Uninstall it first to install this one." />
+    <!-- AllowSameVersionUpgrades: a build from a pull request or a branch and the release
+         MSI of the same version replace each other instead of both being installed. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of chaveiro is already installed. Uninstall it first to install this one." />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/chaveiro-rs/chaveiro" />
@@ -68,7 +70,8 @@
       <Component Id="ChaveiroWsl" Guid="*">
         <File Id="chaveiro_wsl.exe" Source="$(BinDir)\chaveiro-wsl.exe" KeyPath="yes" />
       </Component>
-      <!-- One file for each component: a generated GUID needs a versioned key path. -->
+      <!-- One file for each component, so Guid="*" works: WiX refuses a generated GUID for
+           a component of several files unless its key path is a versioned file. -->
       <Component Id="License" Guid="*">
         <File Id="LICENSE" Source="$(BinDir)\LICENSE" KeyPath="yes" />
       </Component>

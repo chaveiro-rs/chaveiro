@@ -52,6 +52,24 @@ function Get-VersionText([string] $program) {
     return $output.Trim()
 }
 
+# The rows of the MSI's Upgrade table: the products it replaces or refuses to replace.
+function Get-UpgradeRows([string] $msi) {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $database = $installer.OpenDatabase($msi, 0)
+    $view = $database.OpenView('SELECT VersionMin, VersionMax, Attributes FROM Upgrade')
+    [void] $view.Execute()
+    $rows = @()
+    while ($record = $view.Fetch()) {
+        $rows += [pscustomobject]@{
+            VersionMin = $record.StringData(1)
+            VersionMax = $record.StringData(2)
+            Attributes = [int] $record.StringData(3)
+        }
+    }
+    [void] $view.Close()
+    return $rows
+}
+
 function Get-MachinePathEntries {
     $path = (Get-ItemProperty -Path $machinePathKey -Name Path).Path
     return $path -split ';' | Where-Object { $_ }
@@ -66,6 +84,15 @@ if (Test-Path -LiteralPath $installDirectory) {
 }
 if (Test-OnMachinePath) {
     Fail 'machine PATH before the test' "no $installDirectory entry" 'one is there'
+}
+# An MSI of the same version, from a pull request or a branch, must replace the release one
+# and not sit beside it: the row that finds the older products has to include this version.
+$msidbUpgradeAttributesVersionMaxInclusive = 0x200
+$replacesSameVersion = Get-UpgradeRows $Msi | Where-Object {
+    $_.VersionMax -eq $Version -and ($_.Attributes -band $msidbUpgradeAttributesVersionMaxInclusive)
+}
+if (-not $replacesSameVersion) {
+    Fail 'MSI upgrade table' "a row for products up to and including $Version (AllowSameVersionUpgrades)" ((Get-UpgradeRows $Msi | ForEach-Object { "max=$($_.VersionMax) attributes=$($_.Attributes)" }) -join '; ')
 }
 $runValueBefore = (Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue).'chaveiro-agent'
 
