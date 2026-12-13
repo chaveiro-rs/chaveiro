@@ -1317,8 +1317,7 @@ pub(in crate::autostart) mod tests {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
-        let label =
-            format!("io.github.chaveiro-rs.chaveiro.test.{}-{nanos}", std::process::id());
+        let label = format!("io.github.chaveiro-rs.chaveiro.test.{}-{nanos}", std::process::id());
         let scratch = ScratchLaunchAgentsDirectory::new("real");
         // SAFETY: getuid has no preconditions and cannot fail.
         #[allow(unsafe_code)]

@@ -35,8 +35,7 @@ pub(crate) const BUNDLED_AGENT_LABEL: &str = "io.github.chaveiro-rs.chaveiro.bun
 
 /// The file name of the bundled property list, in `Contents/Library/LaunchAgents`, which
 /// is what `SMAppService` is asked for: the label and `.plist`.
-pub(crate) const BUNDLED_AGENT_PLIST: &str =
-    "io.github.chaveiro-rs.chaveiro.bundled-agent.plist";
+pub(crate) const BUNDLED_AGENT_PLIST: &str = "io.github.chaveiro-rs.chaveiro.bundled-agent.plist";
 
 /// The agent's file name inside the bundle.
 const AGENT_PROGRAM: &str = "chaveiro-agent";
