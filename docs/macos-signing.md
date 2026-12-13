@@ -40,7 +40,8 @@ branch builds ad hoc and never reads the secrets, and neither does a pull reques
 2. `.github/scripts/macos-bundle.sh` assembles the bundle, embeds the provisioning profile
    when there is one and the property list `SMAppService` registers the agent from, and calls
    `packaging/macos/sign-app.sh`: every program, then the app, with the hardened runtime and
-   a secure timestamp. With a profile, each also carries
+   a secure timestamp, and checks that each program reports the runtime flag. With a
+   profile, each also carries
    `packaging/macos/chaveiro.entitlements`: `keychain-access-groups`
    `<TeamID>.io.github.chaveiro-rs.chaveiro`, and the two identifiers that go with it.
    Those entitlements are restricted, which is why they are signed in only with a profile.
@@ -54,13 +55,33 @@ branch builds ad hoc and never reads the secrets, and neither does a pull reques
    the signed bundle: a program macOS refuses to start fails the job before a release is
    drafted.
 
+Without the secrets the same script signs ad hoc, and still with the hardened runtime: a
+program holding the debugger entitlement cannot read the agent's memory through its task
+port then either. No program needs an exception from the runtime: none compiles code at
+run time, loads a library that is not Apple's, or reads `DYLD_` variables, so the ad-hoc
+bundle carries no entitlements.
+
 ## What CI checks and what only a Mac can
 
-The `macos-bundle` job runs steps 1 to 3 with a self-signed certificate named like a
-Developer ID one and a stand-in profile: the import, the signing, the entitlements, the
-image. The decisions in the code (which keychain, which autostart mechanism, how a status
-reads) are unit tests against fakes. These things cannot run without the account or a
-person at the screen and keyboard, so check them once on a Mac with the first signed build:
+The `macos-bundle` job assembles the ad-hoc bundle and checks that its signature has the
+hardened runtime (`flags=0x10002(adhoc,runtime)` in `codesign --display --verbose=2`). It
+then runs the programs from it in a scratch configuration: the agent starts and answers
+`chaveiro status`, `chaveiro gui` opens the window, `chaveiro ssh unlock` of an encrypted
+key opens the dialog, and each keeps running until it is closed or the agent stops
+(`.github/scripts/macos-bundle-run.sh`). It also runs steps 1 to 3 with a self-signed
+certificate named like a Developer ID one and a stand-in profile: the import, the signing,
+the entitlements, the image. The decisions in the code (which keychain, which autostart
+mechanism, how a status reads) are unit tests against fakes. These cannot run without the
+account or a person at the Mac, so check them once on a Mac with the first signed build,
+and the first two with an ad-hoc bundle too:
+
+- **Hardened runtime in use.** The window draws its contents (CI only sees that it keeps
+  running), a passphrase typed in the dialog unlocks the key, and `chaveiro vault login`
+  stores its token in the login keychain and reads it back after `chaveiro stop` and a new
+  start. `codesign --display --verbose=2 Chaveiro.app/Contents/MacOS/chaveiro-agent`
+  shows `runtime` among the flags.
+- **Start at login, ad hoc.** From an ad-hoc bundle `chaveiro autostart enable` writes a
+  LaunchAgent; after a logout and login, the agent runs and `chaveiro status` answers.
 
 - **Launch.** Every program starts from the signed bundle. Reports on Developer ID builds
   say macOS honours an embedded profile for the bundle's main executable only, and kills a

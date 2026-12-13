@@ -5,11 +5,18 @@
 #
 # CHAVEIRO_SIGNING_IDENTITY names the signing identity, as codesign's --sign takes it: a
 # certificate hash or name. It defaults to "-", an ad-hoc signature that seals the bundle
-# against damage and names no developer. Anything else is a Developer ID Application
-# identity (import-certificate.sh makes it available), and then:
+# against damage and names no developer.
 #
-#   - every program is signed with the hardened runtime and a secure timestamp, which
-#     notarization requires, and the signature must name the team APPLE_TEAM_ID does.
+# Every program is signed with the hardened runtime, ad hoc too: without it, a program
+# holding the debugger entitlement can read the agent's memory through its task port. The
+# programs need none of the runtime's exceptions (no JIT, no unsigned executable memory,
+# no third-party libraries to load, no DYLD_ variables), so no entitlement relaxes it.
+#
+# Any identity other than "-" is a Developer ID Application identity (import-certificate.sh
+# makes it available), and then:
+#
+#   - every program also gets a secure timestamp, which notarization requires, and the
+#     signature must name the team APPLE_TEAM_ID does.
 #     CHAVEIRO_SIGNING_TEST_CERTIFICATE=1 is for CI's own certificate, which Apple did not
 #     issue: it skips the timestamp and the team check, as such a certificate names no team;
 #   - when the bundle holds Contents/embedded.provisionprofile, every program and the
@@ -39,14 +46,13 @@ if [[ ! -f "$app/Contents/Info.plist" ]]; then
 fi
 main=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
 
-sign_options=(--force --sign "$identity")
+sign_options=(--force --sign "$identity" --options runtime)
 if [[ -n "${CHAVEIRO_SIGNING_KEYCHAIN:-}" ]]; then
   sign_options+=(--keychain "$CHAVEIRO_SIGNING_KEYCHAIN")
 fi
 
 entitlements=
 if [[ "$identity" != - ]]; then
-  sign_options+=(--options runtime)
   if [[ -n "${CHAVEIRO_SIGNING_TEST_CERTIFICATE:-}" ]]; then
     sign_options+=(--timestamp=none)
   else
@@ -73,6 +79,16 @@ for path in "$app"/Contents/MacOS/*; do
 done
 codesign "${sign_options[@]}" "$app"
 codesign --verify --strict --verbose=2 "$app"
+
+# Each program must carry the hardened runtime. codesign prints the flags of a signature as
+# `flags=0x10000(runtime)`, or `flags=0x10002(adhoc,runtime)` for an ad-hoc one.
+for path in "$app"/Contents/MacOS/*; do
+  report=$(codesign --display --verbose=2 "$path" 2>&1)
+  if ! grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<< "$report"; then
+    echo "::error::(signature of $(basename "$path")): expected the hardened runtime flag | received: $report" >&2
+    exit 1
+  fi
+done
 
 if [[ "$identity" != - ]]; then
   report=$(codesign --display --verbose=2 "$app" 2>&1)
