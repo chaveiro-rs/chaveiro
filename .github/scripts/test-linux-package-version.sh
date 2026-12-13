@@ -39,6 +39,10 @@ expect_mapped 10.20.30 10.20.30
 expect_mapped 0.2.0-beta.1 '0.2.0~beta.1'
 expect_mapped 1.0.0-rc.2 '1.0.0~rc.2'
 expect_mapped 1.0.0-alpha '1.0.0~alpha'
+# A suffix of letters only, and one of digits only: the forms cargo-deb would guess at.
+expect_mapped 0.2.0-beta '0.2.0~beta'
+expect_mapped 0.2.0-rc '0.2.0~rc'
+expect_mapped 0.2.0-1 '0.2.0~1'
 expect_mapped 1.0.0-0.3.7 '1.0.0~0.3.7'
 
 expect_refused 0.2
@@ -82,6 +86,9 @@ expect_below 0.2.0-beta.1 0.2.0
 expect_below 0.2.0-beta.1 0.2.0-beta.2
 expect_below 0.2.0-alpha 0.2.0-beta.1
 expect_below 0.2.0-rc.1 0.2.0
+expect_below 0.2.0-beta 0.2.0
+expect_below 0.2.0-rc 0.2.0
+expect_below 0.2.0-1 0.2.0
 expect_below 0.1.0 0.2.0-beta.1
 
 if [[ "$failures" -ne 0 ]]; then
