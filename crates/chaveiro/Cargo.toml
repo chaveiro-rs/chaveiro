@@ -1,6 +1,7 @@
 [package]
 name = "chaveiro"
-description = "Command line client for the chaveiro daemon"
+# Also the short description of the .deb, which holds the whole of chaveiro.
+description = "SSH agent that asks before it signs, with a command line and a vault window"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -36,3 +37,52 @@ chaveiro-clipboard = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true
+
+# The .deb holds all five programs, not only this crate's. It is built from the release
+# binaries by packaging/linux/build-packages.sh, which release.yml runs, and the layout is
+# checked by .github/scripts/linux-package-check-layout.sh. The .rpm is built from
+# packaging/linux/chaveiro.spec, which installs the same files.
+#
+# The programs go in /usr/lib/chaveiro, where only root can write. The dialog and the window
+# are 0711, so the user can run them and not read them, as "Installing the programs where
+# you cannot read them" in docs/security.md describes. The agent starts them from its own
+# directory; `current_exe` resolves the links in /usr/bin to that directory.
+#
+# No script starts, stops or restarts an agent: an upgrade replaces the files, and the
+# running agent keeps its keys until the user restarts it. Start at login stays with
+# `chaveiro autostart enable`; no systemd unit is installed.
+[package.metadata.deb]
+name = "chaveiro"
+maintainer = "Julio Polycarpo <julio@polycarpo.dev>"
+copyright = "chaveiro contributors"
+section = "utils"
+priority = "optional"
+# Everything but the dialog and the window needs glibc and nothing else.
+depends = "libc6 (>= 2.35)"
+# What the dialog and the window load when they open. A machine with no graphical session
+# does without them: the agent asks in the terminal there. The list is the Debian row of
+# "Linux: system libraries" in docs/install.md.
+recommends = "libfontconfig1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0"
+extended-description = """\
+chaveiro puts a policy in front of every SSH signature: each key has its own rule for how \
+long it stays unlocked, what every use requires and where requests may come from, and an \
+approval dialog names the program that asked. It also reads key files, the SSH keys of a \
+Bitwarden-compatible server vault and those of a KeePass database, and has a password \
+manager window.
+
+The package installs chaveiro, chaveiro-agent and chaveiro-wsl in /usr/bin. The dialog \
+and the window are in /usr/lib/chaveiro and are not readable by users. Start at login is \
+`chaveiro autostart enable`."""
+assets = [
+    ["target/release/chaveiro", "usr/lib/chaveiro/", "755"],
+    ["target/release/chaveiro-agent", "usr/lib/chaveiro/", "755"],
+    ["target/release/chaveiro-wsl", "usr/lib/chaveiro/", "755"],
+    ["target/release/chaveiro-prompt", "usr/lib/chaveiro/", "711"],
+    ["target/release/chaveiro-gui", "usr/lib/chaveiro/", "711"],
+    # `dest` is where the link goes and `link_name` what it holds, relative to its directory.
+    { dest = "usr/bin/chaveiro", link_name = "../lib/chaveiro/chaveiro" },
+    { dest = "usr/bin/chaveiro-agent", link_name = "../lib/chaveiro/chaveiro-agent" },
+    { dest = "usr/bin/chaveiro-wsl", link_name = "../lib/chaveiro/chaveiro-wsl" },
+    ["../../LICENSE", "usr/share/doc/chaveiro/LICENSE", "644"],
+    ["../../THIRD-PARTY-LICENSES.txt", "usr/share/doc/chaveiro/THIRD-PARTY-LICENSES.txt", "644"],
+]
