@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The editor under changes a caller could ask for: a small KDBX 3.1 or KDBX 4 database
+//! (attachments, history, a recycle bin) takes a run of changes the input chooses, is saved,
+//! and is opened again. The saved file must open with the reader and the editor, hold the
+//! entries and histories the editor had, and save again to the same bytes: a save of a
+//! saved file changes nothing.
+
+#![no_main]
+
+use std::sync::OnceLock;
+
+use chaveiro_kdbx::test_support::{
+    Kdbx3Writer, Kdbx4Writer, TestEntry, TestGroup, database_xml, with_header_hash,
+};
+use chaveiro_kdbx::{
+    Change, CompositeKey, Context, Database, Editor, EntryEdit, Header, NewAttachment, NewEntry,
+    NewField, ParseLimits, TransformLimits, Uuid,
+};
+use libfuzzer_sys::fuzz_target;
+
+/// The KDF the base files ask for, and no more.
+const SMALL: TransformLimits = TransformLimits {
+    max_aes_rounds: 16,
+    max_argon2_memory_bytes: 64 * 1024,
+    max_argon2_iterations: 2,
+    max_argon2_parallelism: 2,
+};
+
+const FIELD_KEYS: [&str; 6] = ["Title", "UserName", "Password", "URL", "Notes", "Custom"];
+
+struct Base {
+    key: CompositeKey,
+    bytes: Vec<u8>,
+}
+
+fn tree() -> TestGroup {
+    let mut first = TestEntry::login(1, "alpha", "alice", "pw-alice");
+    first.attachments = vec![("a.txt".into(), 0), ("b.txt".into(), 1)];
+    first.history = vec![TestEntry::login(1, "alpha", "old", "pw-old")];
+    let mut binned = TestEntry::login(3, "gone", "carol", "pw-carol");
+    binned.attachments = vec![("c.txt".into(), 1)];
+    TestGroup {
+        uuid: [1; 16],
+        name: "Root".into(),
+        entries: vec![first],
+        groups: vec![
+            TestGroup {
+                uuid: [2; 16],
+                name: "Work".into(),
+                entries: vec![TestEntry::login(2, "beta", "bob", "pw-bob")],
+                groups: Vec::new(),
+            },
+            TestGroup {
+                uuid: [9; 16],
+                name: "Recycle Bin".into(),
+                entries: vec![binned],
+                groups: Vec::new(),
+            },
+        ],
+    }
+}
+
+/// Base 0 is KDBX 4 (inner header pool, ChaCha20 inner stream); base 1 is KDBX 3.1 (pool in
+/// `Meta/Binaries`, Salsa20).
+fn bases() -> &'static [Base; 2] {
+    static BASES: OnceLock<[Base; 2]> = OnceLock::new();
+    BASES.get_or_init(|| {
+        let key = || CompositeKey::new(Some("fuzz"), None).unwrap();
+        let v4 = Kdbx4Writer {
+            binaries: vec![b"first".to_vec(), b"second".to_vec()],
+            ..Kdbx4Writer::new()
+        };
+        let v4_xml = database_xml("v4", Some([9; 16]), &tree(), &mut v4.protector());
+        let v3 = Kdbx3Writer::new();
+        let v3_xml = database_xml("v3", Some([9; 16]), &tree(), &mut v3.protector()).replace(
+            "</Meta>",
+            "<Binaries><Binary ID=\"0\">Zmlyc3Q=</Binary><Binary ID=\"1\">c2Vjb25k</Binary>\
+             </Binaries></Meta>",
+        );
+        [
+            Base { key: key(), bytes: v4.write(&key(), &v4_xml) },
+            Base { key: key(), bytes: v3.write(&key(), &with_header_hash(&v3_xml)) },
+        ]
+    })
+}
+
+/// Reads the fuzz input as a run of small choices.
+struct Choices<'a> {
+    input: &'a [u8],
+}
+
+impl Choices<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let (&first, rest) = self.input.split_first()?;
+        self.input = rest;
+        Some(first)
+    }
+
+    fn bytes(&mut self) -> Option<Vec<u8>> {
+        let length = usize::from(self.byte()? % 32).min(self.input.len());
+        let (taken, rest) = self.input.split_at(length);
+        self.input = rest;
+        Some(taken.to_vec())
+    }
+
+    fn text(&mut self) -> Option<String> {
+        Some(String::from_utf8_lossy(&self.bytes()?).into_owned())
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
+        from.get(usize::from(self.byte()?) % from.len().max(1)).copied()
+    }
+
+    fn field(&mut self) -> Option<NewField> {
+        let key = self.pick(&FIELD_KEYS)?;
+        let protected = self.byte()?;
+        let field = NewField::new(key, self.text()?);
+        Some(if protected % 3 == 2 { field } else { field.protected(protected % 3 == 1) })
+    }
+
+    fn attachment(&mut self) -> Option<NewAttachment> {
+        let name = self.pick(&["a.txt", "b.txt", "new.bin"])?.to_owned();
+        Some(NewAttachment { name, data: self.bytes()?.into() })
+    }
+
+    fn change(&mut self, editor: &Editor) -> Option<Change> {
+        let mut entries = editor.entry_uuids();
+        // An identifier no entry has, so the refusals run too.
+        entries.push(Uuid::from_bytes([0x42; 16]));
+        let uuid = self.pick(&entries)?;
+        Some(match self.byte()? % 4 {
+            0 => Change::Add(NewEntry {
+                uuid: Uuid::from_bytes([self.byte()?; 16]),
+                group: self.pick(&[None, Some(Uuid::from_bytes([2; 16])), Some(uuid)])?,
+                fields: vec![self.field()?, self.field()?],
+                tags: vec![self.text()?],
+                attachments: vec![self.attachment()?],
+            }),
+            1 => {
+                let mut edit = EntryEdit::default();
+                match self.byte()? % 5 {
+                    0 => edit.set_fields.push(self.field()?),
+                    1 => edit.remove_fields.push(self.pick(&FIELD_KEYS)?.to_owned()),
+                    2 => edit.set_attachments.push(self.attachment()?),
+                    3 => edit.remove_attachments.push(self.attachment()?.name),
+                    _ => edit.tags = Some(vec![self.text()?, self.text()?]),
+                }
+                Change::Edit { uuid, edit }
+            }
+            2 => Change::Remove { uuid },
+            _ => Change::Restore { uuid },
+        })
+    }
+}
+
+/// Fills buffers from a counter: the seeds only have to be the same for the two saves that
+/// are compared.
+fn counter_fill() -> impl FnMut(&mut [u8]) -> std::io::Result<()> {
+    let mut next = 0u8;
+    move |buffer| {
+        for byte in buffer {
+            next = next.wrapping_add(1);
+            *byte = next;
+        }
+        Ok(())
+    }
+}
+
+fuzz_target!(|input: &[u8]| {
+    let mut choices = Choices { input };
+    let Some(which) = choices.byte() else { return };
+    let base = &bases()[usize::from(which % 2)];
+    let header = Header::parse(&base.bytes).unwrap();
+    let transformed = header.transform(&base.key, &SMALL).unwrap();
+    let mut editor =
+        Editor::open(&base.bytes, &header, &transformed, &ParseLimits::default()).unwrap();
+    let mut now = 1_800_000_000;
+    while let Some(change) = choices.change(&editor) {
+        now += 1;
+        let context = Context { now, spare_uuid: Uuid::from_bytes([0x99; 16]) };
+        // A refused change leaves the editor as it was; the run goes on.
+        let _ = editor.apply(&change, &context);
+    }
+
+    let saved = editor.save(&base.key, &SMALL, &mut counter_fill()).unwrap();
+    let saved_header = Header::parse(&saved.bytes).unwrap();
+    assert_eq!(saved_header.version(), header.version(), "(saved file): expected its version");
+    Database::open(&saved.bytes, &saved_header, &saved.transformed)
+        .unwrap_or_else(|error| panic!("(saved file, reader): expected it to open | {error}"));
+    let reopened =
+        Editor::open(&saved.bytes, &saved_header, &saved.transformed, &ParseLimits::default())
+            .unwrap_or_else(|error| panic!("(saved file, editor): expected it to open | {error}"));
+    assert_eq!(reopened.entry_uuids(), editor.entry_uuids(), "(entries after a save)");
+    for uuid in editor.entry_uuids() {
+        assert_eq!(reopened.history_of(uuid), editor.history_of(uuid), "(history of {uuid})");
+    }
+    let again = reopened.save(&base.key, &SMALL, &mut counter_fill()).unwrap();
+    assert!(again.bytes == saved.bytes, "(a save of the saved file): expected the same bytes");
+});
