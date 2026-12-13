@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>io.github.juliopolycarpo.chaveiro.bundled-agent</string>
+	<string>io.github.chaveiro-rs.chaveiro.bundled-agent</string>
 	<key>BundleProgram</key>
 	<string>Contents/MacOS/chaveiro-agent</string>
 	<key>RunAtLoad</key>

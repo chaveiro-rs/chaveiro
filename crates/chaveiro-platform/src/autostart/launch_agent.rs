@@ -23,7 +23,7 @@ use std::time::Duration;
 use super::{AutostartState, Enabled};
 
 /// The launchd label of the agent, which also names its property list.
-pub(crate) const AGENT_LABEL: &str = "io.github.juliopolycarpo.chaveiro.agent";
+pub(crate) const AGENT_LABEL: &str = "io.github.chaveiro-rs.chaveiro.agent";
 
 /// A LaunchAgent, as data. [`LaunchAgent::plist_text`] renders it.
 ///
@@ -811,7 +811,7 @@ pub(in crate::autostart) mod tests {
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>io.github.juliopolycarpo.chaveiro.agent</string>
+	<string>io.github.chaveiro-rs.chaveiro.agent</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/opt/chaveiro/chaveiro-agent</string>
@@ -876,17 +876,17 @@ pub(in crate::autostart) mod tests {
         let cases: [(LaunchAgent, &str); 6] = [
             (
                 agent_launch_agent(Path::new("/opt/a\nb")),
-                "(program of io.github.juliopolycarpo.chaveiro.agent): expected UTF-8 text \
+                "(program of io.github.chaveiro-rs.chaveiro.agent): expected UTF-8 text \
                  without control characters or U+FFFE/U+FFFF | received: /opt/a\nb",
             ),
             (
                 agent_launch_agent(Path::new("bin/chaveiro-agent")),
-                "(program of io.github.juliopolycarpo.chaveiro.agent): expected an absolute \
+                "(program of io.github.chaveiro-rs.chaveiro.agent): expected an absolute \
                  path | received: bin/chaveiro-agent",
             ),
             (
                 agent_launch_agent(Path::new("/opt/a\u{FFFF}")),
-                "(program of io.github.juliopolycarpo.chaveiro.agent): expected UTF-8 text \
+                "(program of io.github.chaveiro-rs.chaveiro.agent): expected UTF-8 text \
                  without control characters or U+FFFE/U+FFFF | received: /opt/a\u{FFFF}",
             ),
             (
@@ -894,7 +894,7 @@ pub(in crate::autostart) mod tests {
                     arguments: vec!["a\u{1}b".to_owned()],
                     ..agent_launch_agent(Path::new("/a"))
                 },
-                "(argument 1 of io.github.juliopolycarpo.chaveiro.agent): expected UTF-8 text \
+                "(argument 1 of io.github.chaveiro-rs.chaveiro.agent): expected UTF-8 text \
                  without control characters or U+FFFE/U+FFFF | received: a\u{1}b",
             ),
             (
@@ -902,7 +902,7 @@ pub(in crate::autostart) mod tests {
                     arguments: vec!["\u{FFFE}".to_owned()],
                     ..agent_launch_agent(Path::new("/a"))
                 },
-                "(argument 1 of io.github.juliopolycarpo.chaveiro.agent): expected UTF-8 text \
+                "(argument 1 of io.github.chaveiro-rs.chaveiro.agent): expected UTF-8 text \
                  without control characters or U+FFFE/U+FFFF | received: \u{FFFE}",
             ),
             (
@@ -1277,7 +1277,7 @@ pub(in crate::autostart) mod tests {
         let agents =
             LaunchAgents::new(scratch.directory(), "gui/99999".to_owned(), SystemLaunchctl);
         let agent = LaunchAgent {
-            label: "io.github.juliopolycarpo.chaveiro.test.no-session".to_owned(),
+            label: "io.github.chaveiro-rs.chaveiro.test.no-session".to_owned(),
             program: PathBuf::from("/usr/bin/true"),
             arguments: Vec::new(),
         };
@@ -1318,7 +1318,7 @@ pub(in crate::autostart) mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let label =
-            format!("io.github.juliopolycarpo.chaveiro.test.{}-{nanos}", std::process::id());
+            format!("io.github.chaveiro-rs.chaveiro.test.{}-{nanos}", std::process::id());
         let scratch = ScratchLaunchAgentsDirectory::new("real");
         // SAFETY: getuid has no preconditions and cannot fail.
         #[allow(unsafe_code)]

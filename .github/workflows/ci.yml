@@ -176,7 +176,7 @@ jobs:
           bundle_version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
           echo "LSUIElement=$ui_element CFBundleIdentifier=$identifier CFBundleShortVersionString=$bundle_version"
           [[ "$ui_element" == true ]] || { echo "::error::(LSUIElement): expected true | received: $ui_element"; exit 1; }
-          [[ "$identifier" == io.github.juliopolycarpo.chaveiro ]] || { echo "::error::(CFBundleIdentifier): expected io.github.juliopolycarpo.chaveiro | received: $identifier"; exit 1; }
+          [[ "$identifier" == io.github.chaveiro-rs.chaveiro ]] || { echo "::error::(CFBundleIdentifier): expected io.github.chaveiro-rs.chaveiro | received: $identifier"; exit 1; }
           [[ "$bundle_version" == "$version" ]] || { echo "::error::(CFBundleShortVersionString): expected $version | received: $bundle_version"; exit 1; }
           codesign --verify --strict --verbose=2 "$app"
           signature=$(codesign --display --verbose=2 "$app" 2>&1 | sed -n 's/^Signature=//p')
@@ -203,7 +203,7 @@ jobs:
           # status reads launchd's disabled list and changes nothing.
           mkdir -p "$scratch/bin" "$home/Library/LaunchAgents"
           ln -s "$app/Contents/MacOS/chaveiro" "$scratch/bin/chaveiro"
-          cat > "$home/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.agent.plist" << PLIST
+          cat > "$home/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.agent.plist" << PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <plist version="1.0">
           <dict>
@@ -230,10 +230,10 @@ jobs:
           scratch=$(mktemp -d)
           .github/scripts/macos-bundle.sh target/debug "$version" "$scratch/package"
           app="$scratch/package/Chaveiro.app"
-          plist="$app/Contents/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.bundled-agent.plist"
+          plist="$app/Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
           label=$(plutil -extract Label raw "$plist")
           bundle_program=$(plutil -extract BundleProgram raw "$plist")
-          [[ "$label" == io.github.juliopolycarpo.chaveiro.bundled-agent ]] || { echo "::error::(bundled LaunchAgent Label): expected io.github.juliopolycarpo.chaveiro.bundled-agent | received: $label"; exit 1; }
+          [[ "$label" == io.github.chaveiro-rs.chaveiro.bundled-agent ]] || { echo "::error::(bundled LaunchAgent Label): expected io.github.chaveiro-rs.chaveiro.bundled-agent | received: $label"; exit 1; }
           [[ -x "$app/$bundle_program" ]] || { echo "::error::(bundled LaunchAgent BundleProgram): expected an executable in the bundle | received: $bundle_program"; exit 1; }
 
           packaging/macos/make-dmg.sh "$scratch/package" "$scratch/out/chaveiro.dmg"
@@ -310,7 +310,7 @@ jobs:
           [[ -f "$app/Contents/embedded.provisionprofile" ]] || { echo "::error::(embedded provisioning profile): expected it in the bundle | received: none"; exit 1; }
           for program in chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt; do
             group=$(codesign --display --entitlements :- "$app/Contents/MacOS/$program" 2> /dev/null | plutil -extract keychain-access-groups.0 raw -o - -)
-            [[ "$group" == TEST123456.io.github.juliopolycarpo.chaveiro ]] || { echo "::error::(keychain-access-groups of $program): expected TEST123456.io.github.juliopolycarpo.chaveiro | received: $group"; exit 1; }
+            [[ "$group" == TEST123456.io.github.chaveiro-rs.chaveiro ]] || { echo "::error::(keychain-access-groups of $program): expected TEST123456.io.github.chaveiro-rs.chaveiro | received: $group"; exit 1; }
           done
 
           packaging/macos/make-dmg.sh "$scratch/package" "$scratch/out/chaveiro.dmg"

@@ -13,12 +13,12 @@
 <plist version="1.0">
 <dict>
 	<key>com.apple.application-identifier</key>
-	<string>$(TeamID).io.github.juliopolycarpo.chaveiro</string>
+	<string>$(TeamID).io.github.chaveiro-rs.chaveiro</string>
 	<key>com.apple.developer.team-identifier</key>
 	<string>$(TeamID)</string>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(TeamID).io.github.juliopolycarpo.chaveiro</string>
+		<string>$(TeamID).io.github.chaveiro-rs.chaveiro</string>
 	</array>
 </dict>
 </plist>

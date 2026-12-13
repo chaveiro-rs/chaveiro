@@ -308,7 +308,7 @@ Some copies remain out of reach:
   monitor receiving a real lock. The unlock name has never been seen posted, and a real
   Mac has not checked any of these paths yet (#51).
 - On macOS, `chaveiro autostart enable` writes
-  `~/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.agent.plist`, mode 0644, owned
+  `~/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.agent.plist`, mode 0644, owned
   by you, through a temporary file renamed into place. It holds the label, the absolute path
   of the agent as the program (`ProgramArguments`, with no arguments after it),
   `RunAtLoad`, `KeepAlive` with `Crashed` (a restart only after a crash signal such as
@@ -319,7 +319,7 @@ Some copies remain out of reach:
   `Run` key on Windows; the file adds no path that was not open before.
   From a Developer ID signed `Chaveiro.app` on macOS 13 or later, `enable` registers the
   agent with `SMAppService` instead, from a property list inside the bundle
-  (`Contents/Library/LaunchAgents`, label `io.github.juliopolycarpo.chaveiro.bundled-agent`,
+  (`Contents/Library/LaunchAgents`, label `io.github.chaveiro-rs.chaveiro.bundled-agent`,
   the program named relative to the bundle). The signature protects that file: changing it
   breaks the bundle's seal. macOS lists the item under Chaveiro in System Settings >
   General > Login Items and starts it only once you allow it, which `chaveiro autostart`
@@ -337,7 +337,7 @@ Some copies remain out of reach:
   Which keychain holds it depends on the binary: the login keychain ignores the
   accessibility class, and only the data protection keychain honours it, which needs a
   keychain access group entitlement. A Developer ID build with an embedded provisioning
-  profile carries `keychain-access-groups` (`<TeamID>.io.github.juliopolycarpo.chaveiro`);
+  profile carries `keychain-access-groups` (`<TeamID>.io.github.chaveiro-rs.chaveiro`);
   the agent asks the system for it (`SecTaskCopyValueForEntitlement` on its own task) and
   stores in the data protection keychain when it is there. Any other binary, such as a
   build from source or the ad-hoc bundle, stays in the login keychain, where the class
@@ -884,7 +884,7 @@ What it does not cover:
   collection can be used without a prompt. Each item is labelled `chaveiro: <name>` and
   carries the attributes `application=chaveiro`, `name`, `namespace` (`chaveiro`, or
   `chaveiro-<16 hex>` for an agent with its own `CHAVEIRO_STATE_DIR`) and
-  `xdg:schema=io.github.juliopolycarpo.chaveiro.Credential`, which is how Seahorse or
+  `xdg:schema=io.github.chaveiro_rs.chaveiro.Credential`, which is how Seahorse or
   KWalletManager shows them as chaveiro's. The agent chooses when it starts, and
   `chaveiro status` names the store on its `secrets` row. It keeps the files under
   `<state dir>/credentials/` (0600 in a 0700 directory, not encrypted) when there is no

@@ -15,7 +15,7 @@ without it touching the clipboard.
 | `APPLE_DEVELOPER_ID_P12_BASE64` | The Developer ID Application certificate and its private key, exported from Keychain Access as a `.p12`, in base64. |
 | `APPLE_DEVELOPER_ID_P12_PASSWORD` | The password chosen on that export. |
 | `APPLE_TEAM_ID` | The ten-character team identifier, from the membership page of the account. |
-| `APPLE_PROVISIONING_PROFILE_BASE64` | A Developer ID provisioning profile for the app ID `io.github.juliopolycarpo.chaveiro`, with Keychain Sharing enabled, in base64. Optional: without it the app is signed without the keychain entitlement and keeps the login keychain. |
+| `APPLE_PROVISIONING_PROFILE_BASE64` | A Developer ID provisioning profile for the app ID `io.github.chaveiro-rs.chaveiro`, with Keychain Sharing enabled, in base64. Optional: without it the app is signed without the keychain entitlement and keeps the login keychain. |
 | `APPLE_NOTARY_KEY_ID` | The key identifier of an App Store Connect API key (Users and Access > Integrations > Team Keys, access Developer). |
 | `APPLE_NOTARY_ISSUER_ID` | The issuer identifier shown above that list. |
 | `APPLE_NOTARY_KEY_P8_BASE64` | The `.p8` private key of that key, in base64. Apple lets you download it once. |
@@ -42,7 +42,7 @@ branch builds ad hoc and never reads the secrets, and neither does a pull reques
    `packaging/macos/sign-app.sh`: every program, then the app, with the hardened runtime and
    a secure timestamp. With a profile, each also carries
    `packaging/macos/chaveiro.entitlements`: `keychain-access-groups`
-   `<TeamID>.io.github.juliopolycarpo.chaveiro`, and the two identifiers that go with it.
+   `<TeamID>.io.github.chaveiro-rs.chaveiro`, and the two identifiers that go with it.
    Those entitlements are restricted, which is why they are signed in only with a profile.
 3. `packaging/macos/notarize.sh` sends the app to `notarytool submit --wait` and staples the
    ticket to it. `packaging/macos/make-dmg.sh` then makes the image from the stapled app
@@ -77,7 +77,7 @@ them once on a Mac with the first signed build:
 - **Start at login.** `chaveiro autostart enable` from `/Applications/Chaveiro.app` says the
   agent needs approval; allow Chaveiro in System Settings > General > Login Items, run
   `chaveiro autostart`, log out and in. `launchctl print
-  gui/$(id -u)/io.github.juliopolycarpo.chaveiro.bundled-agent` shows the job. Check that
+  gui/$(id -u)/io.github.chaveiro-rs.chaveiro.bundled-agent` shows the job. Check that
   `chaveiro autostart disable` leaves a running agent running: `SMAppService` may stop it.
 - **Gatekeeper.** `spctl --assess --type execute --verbose /Applications/Chaveiro.app` and
   opening the downloaded `.dmg` in a browser-quarantined state.

@@ -85,8 +85,8 @@ if [[ "$identity" != - ]]; then
     # `:-` prints the bare property list, which older macOS releases would otherwise
     # prefix with a header.
     granted=$(codesign --display --entitlements :- "$app" 2> /dev/null | plutil -extract keychain-access-groups.0 raw -o - - || true)
-    if [[ "$granted" != "$APPLE_TEAM_ID.io.github.juliopolycarpo.chaveiro" ]]; then
-      echo "::error::(keychain-access-groups of the signed bundle): expected $APPLE_TEAM_ID.io.github.juliopolycarpo.chaveiro | received: $granted" >&2
+    if [[ "$granted" != "$APPLE_TEAM_ID.io.github.chaveiro-rs.chaveiro" ]]; then
+      echo "::error::(keychain-access-groups of the signed bundle): expected $APPLE_TEAM_ID.io.github.chaveiro-rs.chaveiro | received: $granted" >&2
       exit 1
     fi
   fi
