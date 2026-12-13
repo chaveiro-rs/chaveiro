@@ -149,7 +149,9 @@ restart the agent, and start at login stays `chaveiro autostart enable`, which r
 There is no apt or dnf repository. `apt` and `dnf` do not see a new release: download it
 from the releases page and install it the same way, which replaces the files. An agent that
 is running was started from the old files: run `chaveiro stop` and start it again to use
-the new ones (see [Upgrade](#upgrade)).
+the new ones (see [Upgrade](#upgrade)). The package of a pre-release such as `0.2.0-beta.1`
+has the version `0.2.0~beta.1`, which `apt` and `dnf` sort before `0.2.0`, so installing the
+release upgrades the pre-release.
 
 ## Put the programs in place
 
