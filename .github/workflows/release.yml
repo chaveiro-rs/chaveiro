@@ -577,6 +577,12 @@ jobs:
               exit 1
             fi
           done
+      # A tag such as v0.2.0-beta.1 drafts a pre-release, and rpm refuses a hyphen in a
+      # version. This builds the packages as that tag would, with the pre-release suffix
+      # as `~`, and checks that the version sorts below the release in dpkg and rpm. It
+      # builds extra files in a scratch directory; none reaches dist/.
+      - name: Check that a pre-release builds and sorts below its release
+        run: .github/scripts/linux-package-check-prerelease.sh "$TARGET" "$RUNNER_TEMP/programs"
       # Pull requests from forks get no OIDC token, so they cannot attest.
       - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
