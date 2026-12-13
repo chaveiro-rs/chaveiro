@@ -140,11 +140,13 @@ pub(crate) fn write_hmac_blocks(
     out
 }
 
-/// Splits `plaintext` into hashed blocks of `block_size` bytes plus the end block. Test
-/// support only.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn write_hashed_blocks(plaintext: &[u8], block_size: usize) -> Vec<u8> {
-    let mut out = Vec::new();
+/// Splits `plaintext` into hashed blocks of `block_size` bytes plus the end block: the
+/// framing of [`read_hashed_blocks`]. The output holds the plaintext, so it is wiped on drop.
+pub(crate) fn write_hashed_blocks(plaintext: &[u8], block_size: usize) -> Zeroizing<Vec<u8>> {
+    // Allocated at its final size (40 bytes of framing per block and for the end block), so
+    // no reallocation leaves an unwiped copy behind.
+    let blocks = plaintext.len().div_ceil(block_size.max(1));
+    let mut out = Zeroizing::new(Vec::with_capacity(plaintext.len() + 40 * (blocks + 1)));
     for (index, block) in plaintext.chunks(block_size.max(1)).enumerate() {
         out.extend((index as u32).to_le_bytes());
         out.extend(Sha256::digest(block));

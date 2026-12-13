@@ -648,28 +648,40 @@ fn what_a_keepass_entry_cannot_hold_is_refused_and_nothing_is_written() {
 }
 
 #[test]
-fn a_kdbx_3_database_reads_and_refuses_every_write_with_the_reason() {
+fn a_kdbx_3_database_takes_writes_and_stays_kdbx_3() {
     let scratch = Scratch::new("write-kdbx3");
     scratch.hold_fixture("kdbx3-password.kdbx");
-    let mut account = scratch.account_accepting_weak_kdf();
-    account.unlock(FIXTURE_PASSWORD).unwrap();
+    let unlocked = || {
+        let mut account = scratch.account_accepting_weak_kdf();
+        account.unlock(FIXTURE_PASSWORD).unwrap();
+        account
+    };
+    let mut account = unlocked();
     let items = account.items().unwrap();
-    assert!(!items.is_empty());
-    for item in &items {
-        for refusal in [&item.edit_refusal, &item.trash_refusal, &item.restore_refusal] {
-            assert!(
-                refusal.as_deref().is_some_and(|why| why.contains("KDBX 4")),
-                "(refusal of {}): expected the format named | received: {refusal:?}",
-                item.name
-            );
-        }
-    }
-    let before = file_bytes(&scratch);
-    match run(&mut account, VaultWrite::CreateLogin(&a_login("new"))) {
-        Err(WriteError::Refused(reason)) => assert!(reason.contains("KDBX 4"), "{reason}"),
-        other => panic!("(create in KDBX 3): expected a refusal | received: {other:?}"),
-    }
-    assert_eq!(file_bytes(&scratch), before);
+    let login = item_named(&items, "Example login");
+    assert!(
+        login.edit_refusal.is_none() && login.trash_refusal.is_none(),
+        "(KDBX 3.1 entry): expected it writable | received: {:?}",
+        login.edit_refusal
+    );
+    let login_id = login.id.clone();
+
+    let created = run_ok(&mut account, VaultWrite::CreateLogin(&a_login("new"))).item_id;
+    let mut edited = editable_login(&account, &login_id);
+    edited.password = secret("edited-in-kdbx-3");
+    run_ok(&mut account, VaultWrite::UpdateLogin { id: &login_id, item: &edited });
+
+    let header = Header::parse(&file_bytes(&scratch)).unwrap();
+    assert_eq!(
+        (header.version().major, header.version().minor),
+        (3, 1),
+        "(file after writes): expected KDBX 3.1 kept"
+    );
+    let account = unlocked();
+    assert_eq!(string_of(&account, &created, "UserName").as_deref(), Some("bob"));
+    assert_eq!(string_of(&account, &login_id, "Password").as_deref(), Some("edited-in-kdbx-3"));
+    let attachment = entry_of(&account, &login_id).attachment("notes.txt");
+    assert!(attachment.is_some(), "(attachment in Meta/Binaries): expected it kept");
 }
 
 #[test]

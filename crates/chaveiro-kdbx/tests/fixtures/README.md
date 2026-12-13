@@ -45,6 +45,7 @@ Password everywhere it applies: `fixture-password`.
 | `kdbx4-aes-kdf-twofish.kdbx` | KDBX 4.0 | Twofish-256-CBC | AES-KDF | password |
 | `kdbx3-password-resaved.kdbx` | KDBX 3.1 | AES-256-CBC | AES-KDF | password |
 | `kdbx4-aes-kdf-aes-resaved.kdbx` | KDBX 4.0 | AES-256-CBC | AES-KDF | password |
+| `kdbx3-password-edited-by-chaveiro.kdbx` | KDBX 3.1 | AES-256-CBC | AES-KDF | password |
 
 The AES-KDF databases use between 1.4 and 2.5 million rounds: the CLI picks the count for a
 100 ms target and does not go lower.
@@ -59,7 +60,8 @@ Key files:
 
 ## Content
 
-All databases except the two `-resaved` copies hold the same data, which `assert_content` in
+All databases except the two `-resaved` copies and the ones under "Edited by chaveiro" hold
+the same data, which `assert_content` in
 `tests/fixtures.rs` checks field by field.
 
 - Database name `Chaveiro fixture`, recycle bin enabled (UUID bytes all `09`).
@@ -96,7 +98,7 @@ transformed key opens only the exact file it was derived for; the composite key 
 
 ## Edited by chaveiro
 
-Two small databases, both opened by password `fixture-password`, show an edit by chaveiro's
+These databases, all opened by password `fixture-password`, show an edit by chaveiro's
 editor next to the KeePassXC original:
 
 - `kdbx4-keepassxc-history-full.kdbx`: KeePassXC 2.7.10 wrote it. `keepassxc-cli import` read
@@ -112,6 +114,15 @@ editor next to the KeePassXC original:
   attachment, strings, tags and custom data, the other entry and the database's metadata and
   custom data export the same. KeePassXC's own `_LAST_MODIFIED` custom data is stamped with
   the time of each export and is left out of that comparison.
+
+- `kdbx3-password-edited-by-chaveiro.kdbx`: `kdbx3-password.kdbx` after three changes by
+  chaveiro's editor, saved as KDBX 3.1: the password of "Example login" set to
+  `edited-by-chaveiro` (its old state went to the history), an entry "Added by chaveiro"
+  with the attachment `added.txt`, and "TOTP example" moved to the recycle bin. KeePassXC
+  2.7.10 (`keepassxc-cli db-info`, `ls -R`, `show`, `attachment-export`, `export`) opened
+  it; the XML it exports differs from the original's in those three changes, the renumbered
+  attachment references and the export's own time stamp. Every attachment exported the
+  same bytes.
 
 `source.xml` is the import source, kept so the fixtures can be rebuilt; the KDBX 4 databases
 additionally had `<CustomData><Item><Key>fixture</Key><Value>1</Value></Item></CustomData>`

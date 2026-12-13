@@ -2,11 +2,15 @@
 
 //! A KDBX writer and fixture builders for tests.
 //!
-//! The crate reads databases and never writes one. This module exists so tests, here and in
-//! the crates that read vaults, can build files with arbitrary parameters: any outer cipher,
-//! KDF, compression, block size and inner stream, with the XML supplied by the test or built
-//! from [`TestGroup`] and [`TestEntry`]. It is compiled for this crate's tests and behind
-//! the `test-support` feature, and it may panic on invalid input: it is not production code.
+//! The crate writes databases with [`crate::Editor::save`], but only from a document it read
+//! and with fresh random seeds. This module exists so tests, here and in the crates that read
+//! vaults, can build files the editor never would: any document text (elements of other
+//! clients, `Meta/Binaries` in a KDBX 4 file, attachments stored inside an entry, a wrong
+//! header hash), small blocks, fixed seeds, and damaged files. The XML is supplied by the
+//! test or built from [`TestGroup`] and [`TestEntry`]. A test checks that, given the seeds
+//! and document of a real save, both writers produce the editor's bytes exactly. It is
+//! compiled for this crate's tests and behind the `test-support` feature, and it may panic
+//! on invalid input: it is not production code.
 //!
 //! Everything is deterministic: seeds and IVs are fields the test sets, never drawn from a
 //! random source.
@@ -439,7 +443,7 @@ impl Kdbx3Writer {
             Compression::Gzip => gzip_compress(xml.as_bytes()),
         };
         let mut stream = self.stream_start_bytes.to_vec();
-        stream.extend(write_hashed_blocks(&payload, self.block_size));
+        stream.extend_from_slice(&write_hashed_blocks(&payload, self.block_size));
         let encrypted =
             encrypt_outer(self.cipher, &keys.cipher_key, &self.encryption_iv, &stream).unwrap();
         let mut file = header_bytes;

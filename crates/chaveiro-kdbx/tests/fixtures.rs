@@ -411,10 +411,12 @@ fn a_file_saved_again_by_keepassxc_needs_a_new_transform_but_the_same_composite_
 
 /// A database KeePassXC wrote, edited and saved by the editor: the edit lands, the entry's
 /// old state goes to its history, and what the editor does not touch (the other entries,
-/// the attachments, the custom data, the KDF and the ciphers) reads back as it was.
+/// the attachments, the custom data, the KDF and the ciphers) reads back as it was. The
+/// KDBX 3.1 fixture stays KDBX 3.1, its attachments in `Meta/Binaries`.
 #[test]
-fn the_editor_saves_every_kdbx4_fixture_with_the_edit_and_all_else_kept() {
+fn the_editor_saves_every_password_fixture_with_the_edit_and_all_else_kept() {
     for name in [
+        "kdbx3-password",
         "kdbx4-aes-kdf-aes",
         "kdbx4-argon2d-aes",
         "kdbx4-argon2id-chacha20",
@@ -505,6 +507,36 @@ fn the_editor_saves_every_kdbx4_fixture_with_the_edit_and_all_else_kept() {
         }
         assert_eq!(after.name(), before.name(), "{file}: database name");
         assert_eq!(after.recycle_bin_uuid(), before.recycle_bin_uuid(), "{file}: recycle bin");
+    }
+}
+
+/// `kdbx3-password-edited-by-chaveiro` (see the README): the editor's KDBX 3.1 output, which
+/// `keepassxc-cli` opened and exported. It stays readable, and as the edit left it.
+#[test]
+fn a_kdbx_3_database_chaveiro_edited_reads_back_with_the_edit_and_all_else_kept() {
+    let original = open("kdbx3-password.kdbx", &PASSWORD_ONLY).unwrap();
+    let edited = open("kdbx3-password-edited-by-chaveiro.kdbx", &PASSWORD_ONLY).unwrap();
+    assert_eq!((edited.version().major, edited.version().minor), (3, 1));
+
+    let (was, is) = (entry(&original, "Example login"), entry(&edited, "Example login"));
+    assert_eq!(is.password().unwrap().expose(), "edited-by-chaveiro");
+    let attachments = |entry: &Entry| -> Vec<(String, Vec<u8>)> {
+        entry.attachments.iter().map(|a| (a.name.clone(), a.data.expose().to_vec())).collect()
+    };
+    assert_eq!(attachments(is), attachments(was), "(edited entry): attachments");
+    let added = entry(&edited, "Added by chaveiro");
+    assert_eq!(
+        added.attachment("added.txt").unwrap().data.expose(),
+        b"attachment added by chaveiro\n"
+    );
+    assert!(
+        entry(&edited, "TOTP example").in_recycle_bin,
+        "(removed entry): expected it in the bin"
+    );
+    for title in ["Build server", "Deleted entry", "Deploy key", "Encrypted deploy key"] {
+        let (was, is) = (entry(&original, title), entry(&edited, title));
+        assert_eq!(attachments(is), attachments(was), "(attachments of {title})");
+        assert_eq!(is.password().unwrap().expose(), was.password().unwrap().expose(), "{title}");
     }
 }
 

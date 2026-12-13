@@ -73,6 +73,59 @@ pub(crate) fn format_binary(unix: i64) -> String {
         .encode(unix.saturating_add(EPOCH_OFFSET_SECONDS).to_le_bytes())
 }
 
+/// The KDBX 3 spelling of `unix` seconds: `YYYY-MM-DDThh:mm:ssZ`, as KeePass writes it.
+pub(crate) fn format_iso(unix: i64) -> String {
+    let (year, month, day) = civil_from_days(unix.div_euclid(86_400));
+    let seconds = unix.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        seconds / 3600,
+        seconds % 3600 / 60,
+        seconds % 60
+    )
+}
+
+/// The proleptic Gregorian date `days` after 1970-01-01 (Howard Hinnant's
+/// `civil_from_days`, the inverse of [`days_from_civil`]).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// How a document spells its times: the editor writes each time the way the file's version
+/// does, because KeePass 2 reads only its version's spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TimeSpelling {
+    /// KDBX 4: base64 of the seconds since year one.
+    Binary,
+    /// KDBX 3: ISO 8601 text.
+    Iso,
+}
+
+impl TimeSpelling {
+    /// The spelling of a file of `major` version.
+    pub(crate) fn of_major_version(major: u16) -> Self {
+        if major >= 4 { Self::Binary } else { Self::Iso }
+    }
+
+    /// `unix` seconds in this spelling.
+    pub(crate) fn format(self, unix: i64) -> String {
+        match self {
+            Self::Binary => format_binary(unix),
+            Self::Iso => format_iso(unix),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +148,31 @@ mod tests {
         assert_eq!(parse_time(&encoded), Some(946_684_800));
         assert_eq!(parse_time(&format_binary(1_709_210_096)), Some(1_709_210_096));
         assert_eq!(parse_time(&format_binary(-5)), Some(-5));
+    }
+
+    #[test]
+    fn iso_times_are_written_as_kdbx_3_spells_them_and_read_back() {
+        assert_eq!(format_iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_iso(1_709_210_096), "2024-02-29T12:34:56Z");
+        assert_eq!(format_iso(-1), "1969-12-31T23:59:59Z");
+        assert_eq!(format_iso(951_868_800), "2000-03-01T00:00:00Z");
+        // Every day boundary over four centuries reads back to the same second.
+        for unix in (-12_000_000_000i64..12_000_000_000).step_by(86_400 * 97 + 3_601) {
+            assert_eq!(
+                parse_time(&format_iso(unix)),
+                Some(unix),
+                "(ISO time of {unix}): expected it to read back | received: {}",
+                format_iso(unix)
+            );
+        }
+    }
+
+    #[test]
+    fn each_version_writes_its_own_spelling() {
+        assert_eq!(TimeSpelling::of_major_version(4), TimeSpelling::Binary);
+        assert_eq!(TimeSpelling::of_major_version(3), TimeSpelling::Iso);
+        assert_eq!(TimeSpelling::Iso.format(0), "1970-01-01T00:00:00Z");
+        assert_eq!(TimeSpelling::Binary.format(0), format_binary(0));
     }
 
     #[test]

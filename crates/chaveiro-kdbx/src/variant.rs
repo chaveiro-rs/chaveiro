@@ -86,6 +86,16 @@ impl VariantDictionary {
         }
     }
 
+    /// A dictionary of `entries`, in that order.
+    pub(crate) fn from_entries(entries: &[(&str, Variant)]) -> Self {
+        Self {
+            entries: entries
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        }
+    }
+
     /// The value named `name`, the last one if a name repeats.
     pub(crate) fn get(&self, name: &str) -> Option<&Variant> {
         self.entries.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value)
@@ -251,6 +261,13 @@ mod tests {
             ("text", Variant::Text("héllo".to_owned())),
             ("bytes", Variant::Bytes(vec![1, 2, 3])),
         ]
+    }
+
+    #[test]
+    fn a_dictionary_built_from_entries_encodes_as_they_would() {
+        let built = VariantDictionary::from_entries(&sample());
+        assert_eq!(built, VariantDictionary::parse(&encode(&sample())).unwrap());
+        assert_eq!(built.encode_replacing_bytes("absent", &[]), encode(&sample()));
     }
 
     #[test]
