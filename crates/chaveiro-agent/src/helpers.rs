@@ -1203,11 +1203,31 @@ pub(crate) mod tests {
 
         replace_by_rename(&program, b"#!/bin/sh\nexit 7\n");
         let refused = guard.open_for_launch().unwrap_err();
+        assert_refused_as_another_file("my-prompter", &refused, &audit);
+    }
+
+    /// `refused` is the refusal of a launch for the reason `helper-changed`, with `file`
+    /// first among what changed: every refusal ends with the hint to restart, so the
+    /// reason is read from the start of the message and from the audit entry.
+    #[cfg(unix)]
+    fn assert_refused_as_another_file(who: &str, refused: &io::Error, audit: &CollectedAudit) {
         assert!(
-            refused.to_string().contains("file"),
-            "(my-prompter): expected state: helper-changed by file | received: {refused}"
+            refused.to_string().starts_with("it changed since the agent started (file"),
+            "({who}): expected state: helper-changed by file | received: {refused}"
         );
-        assert_eq!(audit.events().len(), 1, "(script renamed over): expected one audit entry");
+        let events = audit.events();
+        assert_eq!(events.len(), 1, "({who}): expected one audit entry | received: {events:?}");
+        assert_eq!(
+            events[0].reason.as_deref(),
+            Some("helper-changed"),
+            "({who}): expected the reason helper-changed | received: {:?}",
+            events[0].reason
+        );
+        assert!(
+            events[0].purpose.as_deref().is_some_and(|purpose| purpose.starts_with("file")),
+            "({who}): expected the purpose to name the file first | received: {:?}",
+            events[0].purpose
+        );
     }
 
     #[cfg(all(unix, not(target_os = "linux")))]
@@ -1220,12 +1240,7 @@ pub(crate) mod tests {
 
         replace_by_rename(&program, b"another program");
         let refused = guard.open_for_launch().unwrap_err();
-        assert!(
-            refused.to_string().contains("file"),
-            "(helper chaveiro-prompt): expected state: helper-changed by file | received: \
-             {refused}"
-        );
-        assert_eq!(audit.events().len(), 1, "(renamed over): expected one audit entry");
+        assert_refused_as_another_file("helper chaveiro-prompt", &refused, &audit);
         assert!(guard.problem().is_some(), "(renamed over): expected a helper problem");
     }
 }
