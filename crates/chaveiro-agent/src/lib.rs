@@ -14,6 +14,8 @@
 //! - [`keys`]: loading the configured keys.
 //! - [`check`]: `--check`, validating the configuration and the key files without serving.
 //! - [`audit_log`]: the audit log on disk, chained by hashes so that an edit shows.
+//! - [`autostart_notice`]: the warning at start about a start-at-login registration whose
+//!   program is gone.
 //! - [`diagnostics`]: the daemon's own log.
 //! - [`vault`]: the vault account and the SSH keys it holds.
 //! - [`hardening`]: keeping the daemon's memory to itself.
@@ -27,6 +29,7 @@ mod acceptor;
 pub mod arguments;
 mod audit_chain;
 pub mod audit_log;
+pub mod autostart_notice;
 mod baseline;
 pub mod check;
 mod control;

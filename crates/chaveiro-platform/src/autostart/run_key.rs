@@ -64,7 +64,9 @@ impl RunKey {
 
     pub(crate) fn status(&self) -> io::Result<AutostartState> {
         Ok(match self.read()? {
-            Some(command) => AutostartState::Registered { program: program_in_command(&command) },
+            Some(command) => {
+                AutostartState::Registered { program: program_in_command(&command, Path::is_file) }
+            }
             None => AutostartState::NotRegistered,
         })
     }
@@ -185,14 +187,27 @@ fn quoted_command(program: &Path) -> io::Result<String> {
     Ok(format!("\"{text}\""))
 }
 
-/// The program a `Run` value starts: the quoted part, or everything when it is unquoted.
-fn program_in_command(command: &str) -> PathBuf {
+/// The program a `Run` value starts: the quoted part, or for an unquoted value the way
+/// `CreateProcess` reads it. It tries the text up to each space, shortest first, and takes
+/// the first that `exists` finds a file for, so `C:\Tools\agent.exe --x` is the program
+/// `C:\Tools\agent.exe`. When none exists, the program is the text up to the first
+/// argument (a word starting with `-` or `/`), or all of it, so a program that is gone is
+/// still named by its path. This chaveiro writes only quoted values; others come from
+/// other tools or an older version.
+fn program_in_command(command: &str, exists: impl Fn(&Path) -> bool) -> PathBuf {
     let command = command.trim();
-    let program = command
-        .strip_prefix('"')
-        .and_then(|rest| rest.split_once('"'))
-        .map_or(command, |(program, _)| program);
-    PathBuf::from(program)
+    if let Some((program, _)) = command.strip_prefix('"').and_then(|rest| rest.split_once('"')) {
+        return PathBuf::from(program);
+    }
+    let spaces = command.char_indices().filter(|(_, character)| character.is_whitespace());
+    let prefixes = spaces.map(|(index, _)| &command[..index]).chain(std::iter::once(command));
+    for prefix in prefixes {
+        if exists(Path::new(prefix)) {
+            return PathBuf::from(prefix);
+        }
+    }
+    let arguments_start = [command.find(" -"), command.find(" /")].into_iter().flatten().min();
+    PathBuf::from(arguments_start.map_or(command, |index| &command[..index]))
 }
 
 /// Starts `program` with no window, outside this console's process group and with its
@@ -288,7 +303,49 @@ mod tests {
         ];
         for (command, expected) in cases {
             assert_eq!(
-                program_in_command(command),
+                program_in_command(command, |_| false),
+                PathBuf::from(expected),
+                "(program in {command:?}): expected {expected}"
+            );
+        }
+    }
+
+    /// The files a test says exist, standing in for the file system.
+    struct FakeFiles(Vec<PathBuf>);
+
+    impl FakeFiles {
+        fn exists(&self, path: &Path) -> bool {
+            self.0.iter().any(|file| file == path)
+        }
+    }
+
+    #[test]
+    fn an_unquoted_value_with_arguments_names_the_program_not_the_whole_text() {
+        let present = FakeFiles(vec![PathBuf::from(r"C:\Tools\chaveiro-agent.exe")]);
+        let spaced = FakeFiles(vec![PathBuf::from(r"C:\Program Files\chaveiro\agent.exe")]);
+        let none = FakeFiles(Vec::new());
+        let cases = [
+            // The program exists: the text up to the space where it ends.
+            (&present, r"C:\Tools\chaveiro-agent.exe --x", r"C:\Tools\chaveiro-agent.exe"),
+            // A path with spaces, as CreateProcess reads it, with and without arguments.
+            (
+                &spaced,
+                r"C:\Program Files\chaveiro\agent.exe",
+                r"C:\Program Files\chaveiro\agent.exe",
+            ),
+            (
+                &spaced,
+                r"C:\Program Files\chaveiro\agent.exe /y",
+                r"C:\Program Files\chaveiro\agent.exe",
+            ),
+            // The program is gone: still named by its path, not with its arguments.
+            (&none, r"C:\Tools\chaveiro-agent.exe --x", r"C:\Tools\chaveiro-agent.exe"),
+            (&none, r"C:\Tools\chaveiro-agent.exe /x --y", r"C:\Tools\chaveiro-agent.exe"),
+            (&none, r"C:\Program Files\chaveiro\agent.exe", r"C:\Program Files\chaveiro\agent.exe"),
+        ];
+        for (files, command, expected) in cases {
+            assert_eq!(
+                program_in_command(command, |path| files.exists(path)),
                 PathBuf::from(expected),
                 "(program in {command:?}): expected {expected}"
             );

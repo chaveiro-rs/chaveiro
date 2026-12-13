@@ -1018,7 +1018,13 @@ agent is not the one beside it. These commands work whether or not the agent run
   did not come from a fault, and restores the default action.
 - **Windows:** the value `chaveiro-agent` under
   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. No administrator
-  rights are needed.
+  rights are needed. Uninstalling the [MSI](install.md#windows-installer-msi) cannot clean
+  the `Run` value of every user, so one can outlive the programs.
+
+On every system, a registration whose program no longer exists starts nothing at login.
+`chaveiro autostart` says so and names the program; `enable` says that the registration it
+replaced named a program that was gone; and the agent logs the same warning in `agent.log`
+when it starts.
 
 ### Language
 

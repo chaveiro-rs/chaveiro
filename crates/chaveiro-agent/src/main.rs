@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use chaveiro_agent::arguments::{self, Invocation};
 use chaveiro_agent::daemon::{self, Daemon, Options, Replacements, StartError, StopReason};
-use chaveiro_agent::{check, diagnostics, hardening};
+use chaveiro_agent::{autostart_notice, check, diagnostics, hardening};
 use chaveiro_platform::console;
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::paths::Paths;
@@ -142,6 +142,9 @@ fn main() -> ExitCode {
                     "a request to terminate will end the daemon without clean-up: {error}"
                 ));
             }
+            // After the handler is in place, so a SIGTERM while the service manager or
+            // the registry answers still ends the daemon cleanly.
+            autostart_notice::warn_if_registration_is_stale();
             match daemon.wait() {
                 reason @ (StopReason::Requested | StopReason::Terminated(_)) => {
                     diagnostics::info(format_args!("stopping: {reason}"));

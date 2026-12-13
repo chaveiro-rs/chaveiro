@@ -852,6 +852,15 @@ msgstr "O agente inicia no login a partir de {program}, e não de {agent}.\nExec
 msgid "The agent starts at login ({program}).\n"
 msgstr "O agente inicia no login ({program}).\n"
 
+msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nRun `chaveiro autostart enable` to register {agent} instead, or `chaveiro autostart disable` to remove the registration.\n"
+msgstr "O agente está registrado para iniciar no login a partir de {program}, mas esse programa não existe mais, então nada inicia no login.\nExecute `chaveiro autostart enable` para registrar {agent}, ou `chaveiro autostart disable` para remover o registro.\n"
+
+msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nInstall chaveiro again and run `chaveiro autostart enable`, or run `chaveiro autostart disable` to remove the registration.\n"
+msgstr "O agente está registrado para iniciar no login a partir de {program}, mas esse programa não existe mais, então nada inicia no login.\nInstale o chaveiro de novo e execute `chaveiro autostart enable`, ou execute `chaveiro autostart disable` para remover o registro.\n"
+
+msgid "The earlier registration named {program}, which no longer exists. It now starts {agent}.\n"
+msgstr "O registro anterior apontava para {program}, que não existe mais. Agora ele inicia {agent}.\n"
+
 msgid "The agent starts at login, and is running now.\n"
 msgstr "O agente inicia no login e está em execução agora.\n"
 
