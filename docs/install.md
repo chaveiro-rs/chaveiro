@@ -1,8 +1,9 @@
 # Installing
 
 When a [release](https://github.com/chaveiro-rs/chaveiro/releases) is published, it has
-one archive per system and processor, an MSI installer for Windows, a `SHA256SUMS` file,
-and a build attestation for each archive and installer. None may exist yet: check that page, and until one does, build from source as in
+one archive per system and processor, an MSI installer for Windows (not a pre-release), a
+`SHA256SUMS` file, and a build attestation for each archive and installer. None may exist
+yet: check that page, and until one does, build from source as in
 [Development](../README.md#development) and skip to [Put the programs in
 place](#put-the-programs-in-place) (the programs are in `target/release`). The commands
 below use `<version>` for the number of the release you download.
@@ -183,6 +184,8 @@ msiexec /i chaveiro-<version>-x86_64-pc-windows-msvc.msi /qn /l*v $env:TEMP\chav
   you stop it and start the new one. Its unlocked keys are lost when it stops.
 - **Upgrade.** Run the newer `.msi`. It replaces the older one, whatever its location was.
   An older version cannot be installed over a newer one; uninstall first.
+- **Pre-releases have no MSI.** An MSI version has three numeric fields, so a release such
+  as `0.2.0-beta.1` ships the zip alone.
 - **Unsigned.** See [Windows: SmartScreen](#windows-smartscreen).
 
 ### Linux: system libraries

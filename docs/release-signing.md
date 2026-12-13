@@ -11,7 +11,9 @@ protects against.
 1. Merge the version bump to `main` and push the tag (`git tag v0.1.0 && git push origin
    v0.1.0`). A tag with a pre-release suffix (`v0.2.0-beta.1`) drafts a pre-release on the
    `beta` channel; any other tag is `stable`. The tag must equal `v` plus the workspace
-   version in `Cargo.toml`.
+   version in `Cargo.toml`. A pre-release has no Windows MSI, because an MSI version cannot
+   carry the suffix: its draft holds the archives, and the Windows zip is what the beta
+   channel offers there.
 2. The `release` workflow builds every target, attests the archives and drafts the release
    with the archives, `SHA256SUMS`, `update-manifest.json` and the notes. Read the notes and
    the manifest in the draft.

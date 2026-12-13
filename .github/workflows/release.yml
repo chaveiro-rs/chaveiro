@@ -434,7 +434,12 @@ jobs:
   # archive so the MSI and the zip hold the same files. WiX v6.0.2 is the last release before
   # the v7 EULA gate (`wix eula accept`), which a maintainer must accept for the project.
   # The smoke test installs the MSI on the runner itself, quietly, and uninstalls it.
+  #
+  # A pre-release version (`0.2.0-beta.1`) has no MSI: an MSI version has three numeric
+  # fields and cannot carry the suffix, so the job is skipped and the release ships the
+  # archives alone. `assemble` runs either way.
   msi:
+    if: ${{ !contains(needs.version.outputs.version, '-') }}
     needs: [version, build]
     strategy:
       fail-fast: false
@@ -499,6 +504,9 @@ jobs:
 
   # Checksums and notes for the release, kept as an artifact so a dry run shows them too.
   assemble:
+    # `msi` is skipped for a pre-release, which would skip this job too; a failure or a
+    # cancellation of any job it needs still stops it.
+    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.msi.result) }}
     needs: [version, build, msi]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -523,6 +531,13 @@ jobs:
       - name: Checksums
         working-directory: release
         run: |
+          # A pre-release has no MSI: the pattern then matches nothing and is left out.
+          shopt -s nullglob
+          # A release does, and a skipped `msi` job must not slip through as a pre-release.
+          if [[ "$VERSION" != *-* && -z "$(compgen -G 'chaveiro-*.msi')" ]]; then
+            echo "::error::(MSI): expected one for each Windows target of the release $VERSION | received: none"
+            exit 1
+          fi
           sha256sum chaveiro-*.zip chaveiro-*.tar.gz chaveiro-*.dmg chaveiro-*.msi > SHA256SUMS
           cat SHA256SUMS
       # What the updater downloads for each target, with its hash and size. It goes into the
