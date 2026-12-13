@@ -79,6 +79,27 @@ pub enum AutostartState {
     },
 }
 
+impl AutostartState {
+    /// The program the registration runs, when `exists` says no file is there: an
+    /// uninstall removes the programs but cannot reach the registration of every user (the
+    /// `Run` value is under each user's own hive), so it can outlive them and start nothing
+    /// at login.
+    pub fn missing_program(&self, exists: impl Fn(&Path) -> bool) -> Option<&Path> {
+        match self {
+            Self::NotRegistered => None,
+            Self::Registered { program } | Self::NeedsApproval { program } => {
+                (!exists(program)).then_some(program.as_path())
+            }
+        }
+    }
+
+    /// [`Self::missing_program`] against the file system.
+    #[must_use]
+    pub fn program_missing_on_disk(&self) -> Option<&Path> {
+        self.missing_program(Path::is_file)
+    }
+}
+
 impl fmt::Display for AutostartState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -261,6 +282,54 @@ mod tests {
         assert_eq!(registered.to_string(), "registered for agent");
         let waiting = AutostartState::NeedsApproval { program: PathBuf::from("agent") };
         assert_eq!(waiting.to_string(), "registered for agent, waiting for approval");
+    }
+
+    /// The files a test says exist, standing in for the file system.
+    struct FakeFiles(Vec<PathBuf>);
+
+    impl FakeFiles {
+        fn exists(&self, path: &Path) -> bool {
+            self.0.iter().any(|file| file == path)
+        }
+    }
+
+    #[test]
+    fn a_registered_program_with_no_file_is_missing() {
+        let files = FakeFiles(vec![PathBuf::from("present-agent")]);
+        let cases = [
+            (AutostartState::NotRegistered, None),
+            (AutostartState::Registered { program: PathBuf::from("present-agent") }, None),
+            (
+                AutostartState::Registered { program: PathBuf::from("gone-agent") },
+                Some(Path::new("gone-agent")),
+            ),
+            (
+                AutostartState::NeedsApproval { program: PathBuf::from("gone-agent") },
+                Some(Path::new("gone-agent")),
+            ),
+        ];
+        for (state, expected) in cases {
+            assert_eq!(
+                state.missing_program(|path| files.exists(path)),
+                expected,
+                "(missing program of {state:?}): expected {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_file_system_decides_a_missing_program_by_a_file_on_disk() {
+        let missing = AutostartState::Registered {
+            program: std::env::temp_dir().join("chaveiro-no-such-agent-for-the-test"),
+        };
+        assert!(missing.program_missing_on_disk().is_some());
+        // A directory is not a program.
+        let directory = AutostartState::Registered { program: std::env::temp_dir() };
+        assert!(directory.program_missing_on_disk().is_some());
+        let this_test = AutostartState::Registered {
+            program: std::env::current_exe().expect("(current exe): expected a path"),
+        };
+        assert_eq!(this_test.program_missing_on_disk(), None);
     }
 
     #[test]

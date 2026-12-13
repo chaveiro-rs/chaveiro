@@ -215,8 +215,10 @@ jobs:
           # `chaveiro` linked into a bin directory finds the agent of the bundle, not one
           # beside the link: a registration for another program is reported against it.
           # The property list is written by hand, so nothing is loaded into launchd; the
-          # status reads launchd's disabled list and changes nothing.
-          mkdir -p "$scratch/bin" "$home/Library/LaunchAgents"
+          # status reads launchd's disabled list and changes nothing. The registered program
+          # is a file that exists: one that is gone is reported as gone instead.
+          mkdir -p "$scratch/bin" "$scratch/elsewhere" "$home/Library/LaunchAgents"
+          touch "$scratch/elsewhere/chaveiro-agent"
           ln -s "$app/Contents/MacOS/chaveiro" "$scratch/bin/chaveiro"
           cat > "$home/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.agent.plist" << PLIST
           <?xml version="1.0" encoding="UTF-8"?>
@@ -224,7 +226,7 @@ jobs:
           <dict>
           	<key>ProgramArguments</key>
           	<array>
-          		<string>/opt/elsewhere/chaveiro-agent</string>
+          		<string>$scratch/elsewhere/chaveiro-agent</string>
           	</array>
           </dict>
           </plist>

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use chaveiro_platform::autostart;
+use chaveiro_platform::autostart::{self, AutostartState};
 use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::Endpoint;
 
@@ -94,12 +94,16 @@ pub fn execute(action: AutostartAction, control: &Endpoint) -> Result<String, St
     match action {
         AutostartAction::Status => {
             let state = autostart::status().map_err(|error| error.to_string())?;
-            let text = render::autostart_status(&state, agent_beside(&executable).ok().as_deref());
+            let text =
+                status_text(&state, agent_beside(&executable).ok().as_deref(), Path::is_file);
             Ok(with_note(text, render::autostart_status_beyond_reach))
         }
         AutostartAction::Enable => {
             let agent = agent_beside(&executable)?;
-            let text = match autostart::enable(&agent).map_err(|error| error.to_string())? {
+            // Read before the registration is replaced; a state that cannot be read has
+            // nothing to say about what it replaced.
+            let earlier = autostart::status().ok();
+            let mut text = match autostart::enable(&agent).map_err(|error| error.to_string())? {
                 autostart::Enabled::AtNextLogin => render::autostart_enabled_at_next_login(),
                 autostart::Enabled::NeedsApproval => render::autostart_needs_approval(),
                 autostart::Enabled::Now => {
@@ -109,6 +113,9 @@ pub fn execute(action: AutostartAction, control: &Endpoint) -> Result<String, St
                     render::autostart_enabled(running)
                 }
             };
+            if let Some(earlier) = earlier {
+                text = append_note(text, replaced_note(&earlier, &agent, Path::is_file));
+            }
             Ok(with_note(text, render::autostart_enable_beyond_reach))
         }
         AutostartAction::Disable => {
@@ -119,6 +126,31 @@ pub fn execute(action: AutostartAction, control: &Endpoint) -> Result<String, St
             ))
         }
     }
+}
+
+/// What `chaveiro autostart` says about `state`: the program that no longer exists, when
+/// `exists` finds no file for the registered one, and the usual report otherwise.
+fn status_text(
+    state: &AutostartState,
+    agent: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> String {
+    match state.missing_program(exists) {
+        Some(program) => render::autostart_program_missing(program, agent),
+        None => render::autostart_status(state, agent),
+    }
+}
+
+/// What `enable` adds when the registration it replaced (`earlier`) named a program that
+/// `exists` finds no file for.
+fn replaced_note(
+    earlier: &AutostartState,
+    agent: &Path,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<String> {
+    earlier
+        .missing_program(exists)
+        .map(|program| render::autostart_replaced_missing_program(program, agent))
 }
 
 /// `text` followed by `note`, when there is one.
@@ -150,6 +182,65 @@ mod tests {
     impl Drop for ScratchInstallDirectory {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The files a test says exist, standing in for the file system.
+    struct FakeFiles(Vec<PathBuf>);
+
+    impl FakeFiles {
+        fn exists(&self, path: &Path) -> bool {
+            self.0.iter().any(|file| file == path)
+        }
+    }
+
+    #[test]
+    fn status_names_a_registered_program_that_is_gone() {
+        let gone = PathBuf::from(r"C:\Program Files\chaveiro\chaveiro-agent.exe");
+        let here = PathBuf::from(r"D:\tools\chaveiro-agent.exe");
+        let files = FakeFiles(vec![here.clone()]);
+        let registered = AutostartState::Registered { program: gone.clone() };
+
+        let text = status_text(&registered, Some(&here), |path| files.exists(path));
+        assert_eq!(
+            text,
+            render::autostart_program_missing(&gone, Some(&here)),
+            "(status of a registration whose program is gone): expected the missing-program text | received: {text}"
+        );
+
+        let present = AutostartState::Registered { program: here.clone() };
+        assert_eq!(
+            status_text(&present, Some(&here), |path| files.exists(path)),
+            render::autostart_status(&present, Some(&here)),
+            "(status of a registration whose program exists): expected the usual report"
+        );
+        assert_eq!(
+            status_text(&AutostartState::NotRegistered, Some(&here), |path| files.exists(path)),
+            render::autostart_status(&AutostartState::NotRegistered, Some(&here)),
+            "(status with nothing registered): expected the usual report"
+        );
+    }
+
+    #[test]
+    fn enable_notes_only_a_replaced_registration_whose_program_was_gone() {
+        let gone = PathBuf::from(r"C:\Program Files\chaveiro\chaveiro-agent.exe");
+        let here = PathBuf::from(r"D:\tools\chaveiro-agent.exe");
+        let files = FakeFiles(vec![here.clone()]);
+
+        let note =
+            replaced_note(&AutostartState::Registered { program: gone.clone() }, &here, |path| {
+                files.exists(path)
+            });
+        assert_eq!(note, Some(render::autostart_replaced_missing_program(&gone, &here)));
+
+        for earlier in
+            [AutostartState::NotRegistered, AutostartState::Registered { program: here.clone() }]
+        {
+            assert_eq!(
+                replaced_note(&earlier, &here, |path| files.exists(path)),
+                None,
+                "(note for the replaced registration {earlier:?}): expected none, its program exists or there was none"
+            );
         }
     }
 

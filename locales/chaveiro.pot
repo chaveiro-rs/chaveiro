@@ -1108,6 +1108,18 @@ msgid "The agent starts at login ({program}).\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nRun `chaveiro autostart enable` to register {agent} instead, or `chaveiro autostart disable` to remove the registration.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nInstall chaveiro again and run `chaveiro autostart enable`, or run `chaveiro autostart disable` to remove the registration.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The earlier registration named {program}, which no longer exists. It now starts {agent}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "The agent starts at login, and is running now.\n"
 msgstr ""
 

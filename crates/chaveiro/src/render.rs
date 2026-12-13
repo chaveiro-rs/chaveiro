@@ -1036,6 +1036,35 @@ pub fn autostart_status(state: &AutostartState, agent: Option<&Path>) -> String 
     }
 }
 
+/// `chaveiro autostart` when the registered program is no longer there, as after an
+/// uninstall that could not reach this user's registration: nothing starts at login.
+/// `agent` is the agent beside this command, when there is one.
+#[must_use]
+pub fn autostart_program_missing(program: &Path, agent: Option<&Path>) -> String {
+    match agent {
+        Some(agent) => tr!(
+            "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nRun `chaveiro autostart enable` to register {agent} instead, or `chaveiro autostart disable` to remove the registration.\n",
+            program = program.display(),
+            agent = agent.display(),
+        ),
+        None => tr!(
+            "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nInstall chaveiro again and run `chaveiro autostart enable`, or run `chaveiro autostart disable` to remove the registration.\n",
+            program = program.display(),
+        ),
+    }
+}
+
+/// Appended to `chaveiro autostart enable` when the registration it replaced named a
+/// program that was no longer there.
+#[must_use]
+pub fn autostart_replaced_missing_program(program: &Path, agent: &Path) -> String {
+    tr!(
+        "The earlier registration named {program}, which no longer exists. It now starts {agent}.\n",
+        program = program.display(),
+        agent = agent.display(),
+    )
+}
+
 /// `chaveiro autostart enable`. `running` says whether the agent answered afterwards.
 #[must_use]
 pub fn autostart_enabled(running: bool) -> String {
@@ -1651,6 +1680,27 @@ mod tests {
         for (item_type, words) in cases {
             assert_eq!(item_type_words(item_type), words);
         }
+    }
+
+    #[test]
+    fn autostart_says_when_the_registered_program_is_gone() {
+        let gone = Path::new(r"C:\Program Files\chaveiro\chaveiro-agent.exe");
+        let here = Path::new(r"D:\tools\chaveiro-agent.exe");
+        assert_eq!(
+            autostart_program_missing(gone, Some(here)),
+            "The agent is registered to start at login from C:\\Program Files\\chaveiro\\chaveiro-agent.exe, but that program no longer exists, so nothing starts at login.\nRun `chaveiro autostart enable` to register D:\\tools\\chaveiro-agent.exe instead, or `chaveiro autostart disable` to remove the registration.\n"
+        );
+        let without_agent = autostart_program_missing(gone, None);
+        assert!(
+            without_agent.contains(gone.to_str().unwrap_or_default())
+                && without_agent.contains("Install chaveiro again")
+                && without_agent.contains("`chaveiro autostart disable`"),
+            "(autostart with no agent beside): expected the missing program and both ways out | received: {without_agent}"
+        );
+        assert_eq!(
+            autostart_replaced_missing_program(gone, here),
+            "The earlier registration named C:\\Program Files\\chaveiro\\chaveiro-agent.exe, which no longer exists. It now starts D:\\tools\\chaveiro-agent.exe.\n"
+        );
     }
 
     #[test]
@@ -3001,6 +3051,22 @@ mod tests {
         assert_translated_around("autostart needs approval", &["chaveiro autostart"], || {
             autostart_needs_approval()
         });
+        let gone = Path::new("/opt/old/chaveiro-agent");
+        assert_translated_around(
+            "autostart missing",
+            &["/opt/old/chaveiro-agent", "/opt/chaveiro/chaveiro-agent"],
+            || autostart_program_missing(gone, Some(&here)),
+        );
+        assert_translated_around(
+            "autostart missing, no agent",
+            &["/opt/old/chaveiro-agent"],
+            || autostart_program_missing(gone, None),
+        );
+        assert_translated_around(
+            "autostart replaced",
+            &["/opt/old/chaveiro-agent", "/opt/chaveiro/chaveiro-agent"],
+            || autostart_replaced_missing_program(gone, &here),
+        );
         assert_translated_around("autostart enabled", &[], || autostart_enabled(true));
         assert_translated_around("autostart disabled", &[], || autostart_disabled(true));
     }

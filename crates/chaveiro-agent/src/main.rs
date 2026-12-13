@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use chaveiro_agent::arguments::{self, Invocation};
 use chaveiro_agent::daemon::{self, Daemon, Options, Replacements, StartError, StopReason};
-use chaveiro_agent::{check, diagnostics, hardening};
+use chaveiro_agent::{autostart_notice, check, diagnostics, hardening};
 use chaveiro_platform::console;
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::paths::Paths;
@@ -133,6 +133,8 @@ fn main() -> ExitCode {
         Ok(daemon) => {
             // SIGTERM, Ctrl+C or a closing console end the daemon the way `chaveiro stop`
             // does: keys wiped, sockets removed.
+            // Serving already: a slow answer from the service manager delays nothing.
+            autostart_notice::warn_if_registration_is_stale();
             let stopper = daemon.stopper();
             let listening = termination::on_termination(move |termination| {
                 stopper.stop(StopReason::Terminated(termination));
