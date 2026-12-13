@@ -665,6 +665,60 @@ pub(crate) mod tests {
         );
     }
 
+    /// The Linux packages install the programs in `/usr/lib/chaveiro` and link the agent from
+    /// `/usr/bin`, so most agents start through a link. The helpers are where the link
+    /// points, not beside it, because Linux's `current_exe` is the resolved `/proc/self/exe`.
+    /// The test starts itself through a link and has the child say where it looks.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helpers_are_beside_the_program_a_link_points_to_not_beside_the_link() {
+        const REPORT_VARIABLE: &str = "CHAVEIRO_TEST_REPORT_HELPER_LOOKUP";
+        const REPORT_PREFIX: &str = "helper-lookup: ";
+
+        if std::env::var_os(REPORT_VARIABLE).is_some() {
+            // The child: say where the gui helper is looked for.
+            println!("{REPORT_PREFIX}{}", helper_beside_this_executable("chaveiro-gui").display());
+            return;
+        }
+
+        let links = TestDirectory::new("helper-lookup-through-a-link");
+        let link = links.path().join("chaveiro-agent");
+        let real = std::env::current_exe().unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let output = std::process::Command::new(&link)
+            .args([
+                "--exact",
+                "helpers::tests::helpers_are_beside_the_program_a_link_points_to_not_beside_the_link",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(REPORT_VARIABLE, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let reported = stdout
+            .lines()
+            // libtest starts the line with the name of the test, so the prefix is not first.
+            .find_map(|line| line.split_once(REPORT_PREFIX).map(|(_, path)| path))
+            .unwrap_or_else(|| {
+                panic!(
+                    "(helper lookup through {}): expected a line with `{REPORT_PREFIX}` | received: {} with stdout {stdout:?} and stderr {:?}",
+                    link.display(),
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+
+        let expected = real.parent().unwrap().join("chaveiro-gui");
+        assert_eq!(
+            Path::new(reported),
+            expected,
+            "(chaveiro-gui looked for through {}): expected beside the linked program | received: {reported}",
+            link.display()
+        );
+    }
+
     #[test]
     fn a_program_nothing_is_attached_to_is_trusted_and_nothing_is_audited() {
         let files = Arc::new(FakeHelperFiles::default());
