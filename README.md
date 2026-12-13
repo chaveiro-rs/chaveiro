@@ -32,8 +32,8 @@ without you noticing. chaveiro puts a policy in front of every signature:
 
 Download the archive for your system from the
 [releases](https://github.com/chaveiro-rs/chaveiro/releases) and put the programs on
-your `PATH` ([Installing](docs/install.md)), or build them as in
-[Development](#development).
+your `PATH` ([Installing](docs/install.md)), install the `.deb` or `.rpm` on Linux, or
+build them as in [Development](#development).
 
 Create the folder and describe a key in `config.toml` there. Nothing creates it for you:
 

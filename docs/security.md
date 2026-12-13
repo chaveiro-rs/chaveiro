@@ -651,6 +651,9 @@ install that is executable but not readable by you, owned by root:
 sudo install -o root -g root -m 0711 chaveiro-prompt chaveiro-gui /usr/local/libexec/chaveiro/
 ```
 
+The `.deb` and `.rpm` packages ([Install a Linux
+package](install.md#install-a-linux-package)) are this install, in `/usr/lib/chaveiro`.
+
 The agent finds the programs beside its own executable, so `chaveiro-agent` goes in the
 same directory; it and `chaveiro` stay at 0755, and only the two helpers are 0711. The
 directory must not be writable by you: `chaveiro-agent --check` warns when it is. A binary
