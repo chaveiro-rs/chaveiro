@@ -134,8 +134,8 @@ The pictures show the sample data in `crates/chaveiro-gui/fixtures` and
   the clipboard.
 - [WSL](docs/wsl.md): using the Windows agent from `ssh` inside WSL 2, set up with
   `chaveiro-wsl install`.
-- [Security](docs/security.md): what chaveiro protects against, what it does not, and how
-  the agent protects itself.
+- [Security](docs/security.md): what chaveiro protects against at two levels, malware
+  running as you and root or an administrator, and how the agent protects itself.
 - [Signing a release](docs/release-signing.md): for the maintainer; the signed update
   manifest, the update feed and the keys.
 

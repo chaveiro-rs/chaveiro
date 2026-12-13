@@ -1,44 +1,120 @@
 # Security
 
 chaveiro keeps the other programs running as you from using your keys without you noticing.
-It does not defend a machine that is already compromised at a higher privilege.
+It is built against two attackers on your machine, and the answer differs for each:
 
-## What it protects against
+- **Malware running as you** (a script, a dependency, a coding agent, a browser exploit).
+  It cannot read the agent's memory or take a secret out of it. It can ask for a signature
+  or a field, and the gate and the dialog decide.
+- **Root or an administrator.** It controls the kernel, so it can use whatever is
+  unlocked. What it cannot do is carry away a key that lives in hardware, or open a
+  locked vault without the master password.
 
-- A script, a dependency or a coding agent that finds `SSH_AUTH_SOCK` and signs with it.
-  Every signature passes the key's gate, and the dialog names the program that asked.
-- Root on a remote host using your forwarded agent while you are connected. A key signs for
-  a forwarded request only when its `origins` name that host, and then through the same gate.
-- A program in a container or another user namespace that was handed the agent's socket (a
-  dev container with `SSH_AUTH_SOCK` bind-mounted in) signing as if it ran on this machine.
-  On Linux it is a `container` request, which no key allows unless its `origins` say so:
-  see [Containers](#containers).
-- A key left open for days: retention has a ceiling, and screen lock, suspend and logout can
-  lock it again.
-- A private key readable on disk without a passphrase. Such a file is refused unless its
-  entry says `allow_unencrypted = true`.
-- A leaked vault reaching a device-only key: a file key has its own passphrase and never
-  leaves the device.
-- A vault left open: it locks after going unused, and on the session events you name.
-- A vault server that lies about key derivation to get a password hash that is cheap to
-  guess: a login with weaker settings than this device knows is refused before anything is
-  sent, and so is a first login on this device with PBKDF2 below the recommended 600,000
-  iterations, which has nothing to compare with. Settings a sync or an accepted login
-  takes, and PBKDF2 below the recommended iterations, are shown as warnings in
-  `chaveiro vault` and the window.
-- A program of yours that erases or edits its own entries in the audit log: the hash chain
-  breaks at the next line, and each entry is also in the system log, which your programs
-  cannot rewrite ([how far that goes](#the-audit-log)).
+A third case, a [full memory image](#a-full-memory-image) (a hibernation file, a VM
+snapshot), needs root or the disk, and is covered by locking.
 
-## What it does not protect against
+## Malware running as you
 
-- Root, or a compromised kernel, on your machine. Root can rewrite the audit log and the
-  system log copy alike.
-- A keylogger in your session. On X11 any program of yours can read the keyboard and click;
-  Wayland and Windows make that harder, not impossible.
-- Someone who is allowed to read the agent's memory.
-- A click given without reading. A confirmation is worth less than a passphrase: use
+A program running as you has your files, your network and your display. Against it:
+
+- It cannot read the agent's memory, attach a debugger to it, or recover a secret from a
+  dump of the process, from swap or from a crash report.
+  [What protects the agent](#what-protects-the-agent) lists the measures on each system and
+  what each needs.
+- It cannot sign without the key's gate. A script, a dependency or a coding agent that finds
+  `SSH_AUTH_SOCK` can ask, and every signature passes the gate, with a dialog that names
+  the program that asked. The same goes for a field of the vault read through `chaveiro`
+  (`cli_gate`).
+- It cannot have a key sign for a remote host or a container the key does not allow. A
+  forwarded request signs only when the key's `origins` name that host, and a request from
+  a container or another user namespace that was handed the socket (a dev container with
+  `SSH_AUTH_SOCK` bind-mounted in) is a `container` request on Linux, which no key allows
+  unless its `origins` say so: see [Containers](#containers). This also keeps root on a
+  remote host from using your forwarded agent beyond what you allowed.
+- It cannot wait for a key or a vault left open for days. Retention has a ceiling, a vault
+  locks after going unused, and screen lock, suspend and logout lock both again.
+- It cannot use a private key it reads on disk: a key file without a passphrase is refused
+  unless its entry says `allow_unencrypted = true`, and a file key never leaves the device,
+  so a leaked vault does not reach it.
+- It cannot erase or edit its own entries in the audit log unseen: the hash chain breaks at
+  the next line, and each entry is also in the system log, which your programs cannot
+  rewrite ([how far that goes](#the-audit-log)).
+
+What it can still do:
+
+- Drive the user interface where the system allows it. On X11 any program of yours can read
+  the keyboard and click; accessibility interfaces on every system can read and press
+  buttons. Wayland, Windows and macOS make that harder, not impossible. The dialog's
+  defences are in [The dialog and the keyboard](#the-dialog-and-the-keyboard).
+- Get a click given without reading. A confirmation is worth less than a passphrase: use
   `gate = "passphrase"` for the keys that matter most.
+- Rewrite the autostart entry or the agent's program in a place you can write, so that the
+  next start runs something else ([Installing the programs where you cannot read them](#installing-the-programs-where-you-cannot-read-them)).
+
+The vault server is a third party of this kind: one that lies about key derivation to get a
+password hash that is cheap to guess is refused. A login with weaker settings than this
+device knows is refused before anything is sent, and so is a first login on this device with
+PBKDF2 below the recommended 600,000 iterations, which has nothing to compare with. Settings
+a sync or an accepted login takes, and PBKDF2 below the recommended iterations, are shown as
+warnings in `chaveiro vault` and the window.
+
+## Root or an administrator
+
+Root controls the kernel. It can read the keyboard, inject code into the agent, read its
+memory, and ask it to sign while a key or a vault is unlocked; it can rewrite the audit log
+and the system log copy alike. No program can keep root from using what is unlocked, so the
+goal against root is narrower: no key leaves the machine with lasting value.
+
+- **A locked vault** stays as strong as its master password and its key derivation. On disk
+  there is only the encrypted copy of the vault and, for an account, tokens that decrypt
+  nothing on their own.
+- **A key file** stays as strong as its passphrase until it is unlocked.
+- **The quick unlock key** is made by Windows Hello, which keeps it in the TPM when the
+  machine has one: root can ask Windows Hello for a signature, which still shows its own
+  prompt, but cannot copy the key elsewhere.
+- **What is unlocked** is in the agent's memory and root can take it. Today every SSH key
+  chaveiro serves is there, in plain bytes, while it is retained and at the moment it
+  signs. Keys kept in hardware, which root could use but not carry away, are being worked
+  out (#207).
+
+## A full memory image
+
+A hibernation file, a VM snapshot, a crash dump of the whole system or a cold boot attack
+holds everything in memory at that moment, pinned pages included: pinning keeps a page out
+of swap, not out of a hibernation file. It takes root or the disk to get one. Anything
+unlocked when the image was taken can be read from it, on every system.
+
+What keeps a vault out of it is locking first. A vault or key that locks on `suspend`
+(`relock_on`) is wiped before the system sleeps, and so is not in the hibernation file
+written after that. On Linux the lock races the suspend until the agent holds an inhibitor
+(#222). Full-disk encryption (BitLocker, FileVault, LUKS) keeps the hibernation file and
+swap unreadable to someone who takes the disk while the machine is off.
+
+## What protects the agent
+
+Each measure is listed with the attacker it is for; *The agent process* below says how each
+works and where it stops.
+
+| Windows | Against | Needs |
+| --- | --- | --- |
+| Pipes for your account only, no remote clients | malware as you, other users | |
+| Access list on the agent, the window and the dialog: query, wait and end only | malware as you | |
+| Left out of crash reports, no crash dialogs | malware as you | |
+| Secrets pinned out of swap (`VirtualLock`) and wiped when released | the disk | |
+| Quick unlock key in Windows Hello | root (cannot copy it) | a TPM for hardware |
+
+| Linux | Against | Needs |
+| --- | --- | --- |
+| Socket in a directory only you can enter, peer read from the kernel | malware as you, other users | |
+| Not dumpable, no core (`PR_SET_DUMPABLE`, `RLIMIT_CORE`) | malware as you | |
+| Secrets pinned out of swap (`mlock`) and wiped when released | the disk | enough `RLIMIT_MEMLOCK` |
+
+| macOS | Against | Needs |
+| --- | --- | --- |
+| Socket in a directory only you can enter, peer read from the audit token | malware as you, other users | |
+| No debugger (`PT_DENY_ATTACH`), no core | malware as you | |
+| Task port closed by the hardened runtime | malware as you; root too while SIP is on | a Developer ID build |
+| Secrets pinned out of swap (`mlock`) and wiped when released | the disk | |
 
 ## How requests are judged
 
