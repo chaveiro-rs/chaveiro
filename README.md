@@ -240,6 +240,9 @@ what; the changelog lists it under Security.
 
 ## License
 
+Copyright (c) 2026 Julio Polycarpo and Chaveiro contributors. Each contributor keeps the
+copyright in their contributions.
+
 The application is licensed under [GPL-3.0-or-later](LICENSE). The reusable library crates
 carry their own licence files and are licensed under MIT OR Apache-2.0.
 
