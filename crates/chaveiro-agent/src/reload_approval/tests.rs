@@ -47,6 +47,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, account: Option<FakeVaultAc
         quick_unlock_system: None,
         system_log: None,
         display_finder: None,
+        executable: None,
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }

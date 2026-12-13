@@ -20,6 +20,7 @@ use chaveiro_i18n::{Language, LanguageCell};
 use chaveiro_platform::credentials;
 use chaveiro_platform::display::DisplayEnvironment;
 use chaveiro_platform::ipc::Listener;
+use chaveiro_platform::own_executable::ExecutableWatch;
 use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_platform::system_log::SystemLog;
 use chaveiro_platform::termination::Termination;
@@ -230,6 +231,8 @@ pub(crate) struct DaemonState {
     /// What the daemon recorded about the programs it starts, which it started with: the
     /// dialog and the window, unless a test replaced them.
     pub(crate) helper_guards: Vec<Arc<HelperGuard>>,
+    /// The daemon's own program as it was at the start, to tell that an update replaced it.
+    pub(crate) executable: ExecutableWatch,
     /// The language the dialog and the window are told to speak: `[agent] language`, or the
     /// system's. Followed from the configuration in effect, so a reload changes it for the
     /// next dialog.
@@ -597,11 +600,15 @@ pub struct Replacements {
     /// session of this system. Without a display the dialog cannot open, and a request
     /// that needs one is refused before the program is started.
     pub display_finder: Option<DisplayFinder>,
+    /// The program the daemon takes for its own when it tells whether an update replaced
+    /// it, instead of the executable of this process.
+    pub executable: Option<ExecutableWatch>,
 }
 
 impl fmt::Debug for Replacements {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Replacements")
+            .field("executable", &self.executable.is_some())
             .field("display_finder", &self.display_finder.is_some())
             .field("approver", &self.approver.is_some())
             .field("vault_account", &self.vault_account.is_some())
@@ -1035,6 +1042,7 @@ impl Daemon {
             quick_unlock_system,
             system_log,
             display_finder,
+            executable,
         } = replacements;
         let (config, config_text) = read_configuration(&options.config_file)?;
 
@@ -1179,6 +1187,7 @@ impl Daemon {
             events,
             window,
             helper_guards,
+            executable: executable.unwrap_or_else(ExecutableWatch::of_this_process),
             language,
             baseline,
             baseline_keys: Mutex::new(baseline_keys),
@@ -1534,6 +1543,7 @@ pub(crate) mod tests {
             quick_unlock_system: None,
             system_log: None,
             display_finder: None,
+            executable: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -1727,6 +1737,7 @@ pub(crate) mod tests {
             quick_unlock_system: None,
             system_log: None,
             display_finder: None,
+            executable: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2005,6 +2016,7 @@ pub(crate) mod tests {
             quick_unlock_system: None,
             system_log: None,
             display_finder: None,
+            executable: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let vault = daemon.state.vault.as_ref().unwrap();
@@ -2085,6 +2097,7 @@ pub(crate) mod tests {
             quick_unlock_system: None,
             system_log: None,
             display_finder: None,
+            executable: None,
         };
         let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let mut control = sandbox.control();

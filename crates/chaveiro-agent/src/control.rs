@@ -439,6 +439,7 @@ fn status(state: &DaemonState) -> DaemonStatus {
         ),
         hardening: hardening::measures_in_effect(),
         helpers_readable: helpers_readable_by_the_user(&state.helper_guards),
+        update_installed: state.executable.replaced(),
         vault: state.vault.as_ref().map(|vault| commands::status_of(state, vault)),
         credential_store: state.vault.as_ref().and_then(|vault| vault.credential_store.clone()),
         configuration: Some(chaveiro_proto::ConfigurationStatus {
@@ -824,6 +825,52 @@ mod tests {
         assert_eq!(status.problems[0].kind, Some(ProblemKind::Key));
         // A test process is not hardened: the measures cannot be undone.
         assert_eq!(status.hardening, [] as [String; 0]);
+    }
+
+    /// An update that replaced the agent's own program is a restart waiting, and the status
+    /// says so apart from the problems: `helper` is for a dialog or a window that changed.
+    #[test]
+    fn status_reports_a_replaced_agent_executable_as_an_update_not_a_problem() {
+        use crate::daemon::Replacements;
+        use chaveiro_platform::own_executable::ExecutableWatch;
+
+        let sandbox = Sandbox::new("control-status-update", "");
+        let installed = sandbox.options.home.join("chaveiro-agent");
+        fs::write(&installed, b"version 1").unwrap();
+        let replacements = Replacements {
+            approver: headless(),
+            executable: Some(ExecutableWatch::watching(&installed)),
+            ..Replacements::default()
+        };
+        let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        let status = || {
+            let Response::Status(status) = sandbox.control().call(&Request::Status).unwrap() else {
+                panic!("expected a status");
+            };
+            without_install_warnings(*status)
+        };
+        let before = status();
+        assert!(
+            !before.update_installed,
+            "(agent as started): expected update_installed = false | received: {before:?}"
+        );
+
+        // What a package manager does: a new file by rename over the installed one.
+        let incoming = sandbox.options.home.join("incoming");
+        fs::write(&incoming, b"version 2").unwrap();
+        let held = fs::File::open(&incoming).unwrap();
+        fs::rename(&incoming, &installed).unwrap();
+        let after = status();
+        drop(held);
+        assert!(
+            after.update_installed,
+            "(agent executable replaced): expected update_installed = true | received: {after:?}"
+        );
+        assert_eq!(
+            after.problems,
+            [],
+            "(agent executable replaced): expected no problem, `helper` included"
+        );
     }
 
     /// `chaveiro status` says which store keeps the vault's tokens. A test run keeps files,

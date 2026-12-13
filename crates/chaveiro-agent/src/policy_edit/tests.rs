@@ -34,6 +34,7 @@ fn start_with_account(
         quick_unlock_system: None,
         system_log: None,
         display_finder: None,
+        executable: None,
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }

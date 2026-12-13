@@ -449,6 +449,11 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgctxt "row label"
+msgid "update"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "row label"
 msgid "keys"
 msgstr ""
 
@@ -499,6 +504,10 @@ msgstr ""
 #: crates/chaveiro/src/render.rs
 msgctxt "row label"
 msgid "helpers"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "installed; restart needed: `chaveiro stop`, then start `chaveiro-agent` again"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
