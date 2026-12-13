@@ -133,8 +133,6 @@ fn main() -> ExitCode {
         Ok(daemon) => {
             // SIGTERM, Ctrl+C or a closing console end the daemon the way `chaveiro stop`
             // does: keys wiped, sockets removed.
-            // Serving already: a slow answer from the service manager delays nothing.
-            autostart_notice::warn_if_registration_is_stale();
             let stopper = daemon.stopper();
             let listening = termination::on_termination(move |termination| {
                 stopper.stop(StopReason::Terminated(termination));
@@ -144,6 +142,9 @@ fn main() -> ExitCode {
                     "a request to terminate will end the daemon without clean-up: {error}"
                 ));
             }
+            // After the handler is in place, so a SIGTERM while the service manager or
+            // the registry answers still ends the daemon cleanly.
+            autostart_notice::warn_if_registration_is_stale();
             match daemon.wait() {
                 reason @ (StopReason::Requested | StopReason::Terminated(_)) => {
                     diagnostics::info(format_args!("stopping: {reason}"));
