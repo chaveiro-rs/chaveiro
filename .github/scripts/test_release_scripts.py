@@ -1,4 +1,4 @@
-"""Tests of sign-release.sh against FakeGithubCli and a sandbox agent.
+"""Tests of sign-release.sh and publish-feed.sh against FakeGithubCli and a sandbox agent.
 
 The scripts run for real: sha256sum, ssh-keygen, ssh-add and python3 are the system's. Only
 `gh` is the fake, and the agent holds throwaway keys. The real keys and the real agent are
@@ -19,6 +19,7 @@ from release_testing.sandbox import SCRIPTS, Sandbox
 
 REPOSITORY = "chaveiro-rs/chaveiro"
 SIGN_RELEASE = SCRIPTS / "sign-release.sh"
+PUBLISH_FEED = SCRIPTS / "publish-feed.sh"
 
 SANDBOX = None
 PRIMARY = BACKUP = STRANGER = None
@@ -216,6 +217,115 @@ class SignReleaseTests(ReleaseScriptTestCase):
 
     def test_an_unknown_signer_name_is_refused(self):
         self.assertRefused(self.sign("--signer", "nobody"), "(signer nobody): expected one of chaveiro-sign | chaveiro-backup")
+
+
+class PublishFeedTests(ReleaseScriptTestCase):
+    def setUp(self):
+        super().setUp()
+        self.site = self.scratch / "site"
+
+    def publish(self, tag, prerelease=False):
+        return self.run_script(PUBLISH_FEED, tag, "true" if prerelease else "false", str(self.site))
+
+    def feed(self, name):
+        path = self.site / "updates" / name
+        return path.read_bytes() if path.exists() else None
+
+    def test_both_channels_are_rebuilt_byte_for_byte_from_the_latest_published_releases(self):
+        old = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        stable = self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        beta = self.add_release("v0.3.0-beta.1", draft=False, signed_by=BACKUP)
+        self.add_release("v0.4.0", draft=True)
+        outcome = self.publish("v0.3.0-beta.1", prerelease=True)
+        self.assertAccepted(outcome)
+        self.assertEqual(self.feed("stable.json"), (stable / "update-manifest.json").read_bytes())
+        self.assertEqual(self.feed("stable.json.sig"), (stable / "update-manifest.json.sig").read_bytes())
+        self.assertEqual(self.feed("beta.json"), (beta / "update-manifest.json").read_bytes())
+        self.assertEqual(self.feed("beta.json.sig"), (beta / "update-manifest.json.sig").read_bytes())
+        self.assertNotEqual(self.feed("stable.json"), (old / "update-manifest.json").read_bytes())
+
+    def test_the_feed_signature_verifies_for_the_feed_file(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        self.assertAccepted(self.publish("v0.1.0"))
+        for name in ("stable.json",):
+            um.verify(self.site / "updates" / name, self.site / "updates" / (name + ".sig"), SIGNERS, "v0.1.0", False)
+
+    def test_a_channel_with_no_published_release_has_no_file(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        outcome = self.publish("v0.1.0")
+        self.assertAccepted(outcome)
+        self.assertIsNone(self.feed("beta.json"))
+        self.assertIn("no published beta release yet", outcome.output)
+
+    def test_an_older_patch_published_later_does_not_replace_the_latest(self):
+        newer = self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.1.1", draft=False, signed_by=PRIMARY)
+        self.assertAccepted(self.publish("v0.1.1"))
+        self.assertEqual(self.feed("stable.json"), (newer / "update-manifest.json").read_bytes())
+
+    def test_an_unsigned_release_is_refused_and_nothing_is_deployed(self):
+        self.add_release("v0.1.0", draft=False)
+        outcome = self.publish("v0.1.0")
+        self.assertRefused(outcome, "(update-manifest.json.sig): expected a signature next to the manifest", "the release is unsigned")
+        self.assertIsNone(self.feed("stable.json"))
+
+    def test_an_unsigned_release_is_refused_even_when_another_release_is_the_latest(self):
+        # The published release is refused for itself, not only when it ends up in the feed.
+        self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.1.1", draft=False)
+        outcome = self.publish("v0.1.1")
+        self.assertRefused(outcome, "(update-manifest.json.sig): expected a signature next to the manifest")
+        self.assertIsNone(self.feed("stable.json"))
+
+    def test_a_signature_by_an_unknown_key_is_refused(self):
+        self.add_release("v0.1.0", draft=False, signed_by=STRANGER)
+        outcome = self.publish("v0.1.0")
+        self.assertRefused(outcome, "(update-manifest.json.sig): expected signer: chaveiro-sign | chaveiro-backup | received: unknown key SHA256:")
+        self.assertIsNone(self.feed("stable.json"))
+
+    def test_a_signature_in_the_wrong_namespace_is_refused(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY, namespace="file")
+        self.assertRefused(self.publish("v0.1.0"), "expected namespace: chaveiro-update | received: namespace 'file'")
+
+    def test_a_manifest_edited_after_signing_is_refused(self):
+        directory = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        manifest = json.loads((directory / "update-manifest.json").read_text())
+        manifest["targets"]["x86_64-unknown-linux-gnu"][0]["url"] = "https://example.invalid/evil.tar.gz"
+        (directory / "update-manifest.json").write_text(um.render(manifest))
+        outcome = self.publish("v0.1.0")
+        self.assertRefused(outcome, "a valid signature by chaveiro-sign over the bytes of update-manifest.json", "changed after signing")
+        self.assertIsNone(self.feed("stable.json"))
+
+    def test_a_manifest_for_another_version_than_the_release_is_refused(self):
+        self.add_release("v0.1.1", draft=False, signed_by=PRIMARY, manifest_version="0.1.0")
+        self.assertRefused(self.publish("v0.1.1"), "(update-manifest.json version): expected 0.1.1, the version of release v0.1.1 | received: '0.1.0'")
+
+    def test_a_manifest_whose_channel_is_not_the_releases_is_refused(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        self.edit_release_flag("v0.1.0", isPrerelease=True)
+        self.assertRefused(self.publish("v0.1.0", prerelease=True), "(update-manifest.json channel): expected beta, the channel of release v0.1.0", "received: 'stable'")
+
+    def test_a_release_without_any_manifest_is_refused(self):
+        directory = self.add_release("v0.1.0", draft=False)
+        (directory / "update-manifest.json").unlink()
+        self.assertRefused(self.publish("v0.1.0"), "no assets match the file pattern", "(update-manifest.json.sig)")
+
+    def test_another_channel_that_no_longer_verifies_is_left_out_with_a_warning(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.2.0-beta.1", draft=False, signed_by=STRANGER)
+        outcome = self.publish("v0.1.0")
+        self.assertAccepted(outcome)
+        self.assertIsNotNone(self.feed("stable.json"))
+        self.assertIsNone(self.feed("beta.json"))
+        self.assertIsNone(self.feed("beta.json.sig"))
+        self.assertIn("::warning::(updates/beta.json): expected a release that verifies | received: v0.2.0-beta.1, left out of the feed", outcome.output)
+
+    def test_the_step_summary_lists_each_channel_deployed(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        summary = self.scratch / "summary.md"
+        outcome = self.run_script(PUBLISH_FEED, "v0.1.0", "false", str(self.site), extra_env={"GITHUB_STEP_SUMMARY": str(summary)})
+        self.assertAccepted(outcome)
+        self.assertEqual(summary.read_text(), "- `updates/stable.json`: v0.1.0\n")
 
 
 if __name__ == "__main__":
