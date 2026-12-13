@@ -31,12 +31,11 @@ use super::{AutostartState, Enabled};
 /// the label of the bundled job is the bundle identifier and a role. `SMAppService` is asked
 /// for the file name below and launchd gets the label from the file; `launchctl` is asked
 /// for the job by this label, to start a registered agent that has stopped.
-pub(crate) const BUNDLED_AGENT_LABEL: &str = "io.github.juliopolycarpo.chaveiro.bundled-agent";
+pub(crate) const BUNDLED_AGENT_LABEL: &str = "io.github.chaveiro-rs.chaveiro.bundled-agent";
 
 /// The file name of the bundled property list, in `Contents/Library/LaunchAgents`, which
 /// is what `SMAppService` is asked for: the label and `.plist`.
-pub(crate) const BUNDLED_AGENT_PLIST: &str =
-    "io.github.juliopolycarpo.chaveiro.bundled-agent.plist";
+pub(crate) const BUNDLED_AGENT_PLIST: &str = "io.github.chaveiro-rs.chaveiro.bundled-agent.plist";
 
 /// The agent's file name inside the bundle.
 const AGENT_PROGRAM: &str = "chaveiro-agent";
@@ -273,7 +272,7 @@ mod tests {
     /// What `codesign --display -vv` prints for a Developer ID signed bundle.
     const DEVELOPER_ID_REPORT: &str = "\
 Executable=/Applications/Chaveiro.app/Contents/MacOS/chaveiro-gui
-Identifier=io.github.juliopolycarpo.chaveiro
+Identifier=io.github.chaveiro-rs.chaveiro
 Format=app bundle with Mach-O thin (arm64)
 CodeDirectory v=20500 size=1234 flags=0x10000(runtime) hashes=30+7 location=embedded
 Signature size=9012
@@ -287,7 +286,7 @@ TeamIdentifier=ABCDE12345
     /// What it prints for the ad-hoc signature the bundle has without secrets.
     const AD_HOC_REPORT: &str = "\
 Executable=/Applications/Chaveiro.app/Contents/MacOS/chaveiro-gui
-Identifier=io.github.juliopolycarpo.chaveiro
+Identifier=io.github.chaveiro-rs.chaveiro
 Format=app bundle with Mach-O thin (arm64)
 CodeDirectory v=20400 size=1234 flags=0x2(adhoc) hashes=30+7 location=embedded
 Signature=adhoc
@@ -458,7 +457,7 @@ TeamIdentifier=not set
     #[test]
     fn the_shipped_property_list_names_the_bundled_agent() {
         let shipped = include_str!(
-            "../../../../packaging/macos/io.github.juliopolycarpo.chaveiro.bundled-agent.plist"
+            "../../../../packaging/macos/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
         );
         let string_after = |key: &str| {
             let (_, rest) = shipped.split_once(&format!("<key>{key}</key>"))?;

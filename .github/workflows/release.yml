@@ -349,7 +349,7 @@ jobs:
             fi
             codesign --verify --strict --verbose=2 "$app"
             # The bundled agent's property list, as `SMAppService` reads it.
-            plutil -lint "$app/Contents/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.bundled-agent.plist"
+            plutil -lint "$app/Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
             # A notarized release stapled the app before the image was made.
             if [[ "${CHAVEIRO_NOTARIZED:-}" == true ]]; then export CHAVEIRO_REQUIRE_STAPLED_APP=1; fi
             .github/scripts/macos-check-disk-image.sh "dist/$NAME.dmg" "$smoke/image" "$BINARIES"

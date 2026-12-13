@@ -64,7 +64,7 @@ cat > "$app/Contents/Info.plist" << PLIST
 	<key>CFBundleExecutable</key>
 	<string>$MAIN_EXECUTABLE</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.juliopolycarpo.chaveiro</string>
+	<string>io.github.chaveiro-rs.chaveiro</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -86,9 +86,9 @@ chmod 0644 "$app/Contents/Info.plist"
 
 plutil -lint "$app/Contents/Info.plist"
 
-install -m 0644 "$packaging/io.github.juliopolycarpo.chaveiro.bundled-agent.plist" \
-  "$app/Contents/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.bundled-agent.plist"
-plutil -lint "$app/Contents/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.bundled-agent.plist"
+install -m 0644 "$packaging/io.github.chaveiro-rs.chaveiro.bundled-agent.plist" \
+  "$app/Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
+plutil -lint "$app/Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
 
 if [[ -n "${CHAVEIRO_PROVISIONING_PROFILE:-}" ]]; then
   if [[ ! -f "$CHAVEIRO_PROVISIONING_PROFILE" ]]; then

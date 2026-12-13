@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Where the project documents itself, for the `Documentation=` line of every unit.
-const DOCUMENTATION: &str = "https://github.com/juliopolycarpo/chaveiro";
+const DOCUMENTATION: &str = "https://github.com/chaveiro-rs/chaveiro";
 
 /// A systemd user service, as data. [`UserService::unit_text`] renders it.
 ///
@@ -901,7 +901,7 @@ mod tests {
             text,
             "[Unit]
 Description=chaveiro SSH agent
-Documentation=https://github.com/juliopolycarpo/chaveiro
+Documentation=https://github.com/chaveiro-rs/chaveiro
 
 [Service]
 ExecStart=\"/usr/bin/chaveiro-agent\"

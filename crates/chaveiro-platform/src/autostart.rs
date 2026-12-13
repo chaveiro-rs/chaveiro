@@ -7,7 +7,7 @@
 //! - macOS: from a Developer ID signed `Chaveiro.app` on macOS 13 or later, a login item
 //!   registered with `SMAppService`, which the user allows in
 //!   System Settings > General > Login Items. Otherwise a LaunchAgent,
-//!   `~/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.agent.plist`, loaded into
+//!   `~/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.agent.plist`, loaded into
 //!   the login session with `launchctl bootstrap`.
 //! - Windows: the value `chaveiro-agent` under the per-user `Run` key, which needs no
 //!   elevation. Enabling also starts the agent now, detached and without a window.

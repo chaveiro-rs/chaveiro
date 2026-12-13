@@ -31,7 +31,7 @@ without you noticing. chaveiro puts a policy in front of every signature:
 ## Try it
 
 Download the archive for your system from the
-[releases](https://github.com/juliopolycarpo/chaveiro/releases) and put the programs on
+[releases](https://github.com/chaveiro-rs/chaveiro/releases) and put the programs on
 your `PATH` ([Installing](docs/install.md)), or build them as in
 [Development](#development).
 
@@ -239,6 +239,9 @@ fixes something users of a release were exposed to ends with a `Security:` foote
 what; the changelog lists it under Security.
 
 ## License
+
+Copyright (c) 2026 Julio Polycarpo and Chaveiro contributors. Each contributor keeps the
+copyright in their contributions.
 
 The application is licensed under [GPL-3.0-or-later](LICENSE). The reusable library crates
 carry their own licence files and are licensed under MIT OR Apache-2.0.

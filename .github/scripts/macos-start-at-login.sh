@@ -52,7 +52,7 @@ readonly IDLE_WAKEUPS_LIMIT=${CHAVEIRO_IDLE_WAKEUPS_LIMIT:-60}
 readonly IDLE_CPU_SECONDS_LIMIT=${CHAVEIRO_IDLE_CPU_SECONDS_LIMIT:-3}
 
 programs=$(cd "$1" && pwd -P)
-label=io.github.juliopolycarpo.chaveiro.agent
+label=io.github.chaveiro-rs.chaveiro.agent
 user_id=$(id -u)
 domain=gui/$user_id
 target=$domain/$label

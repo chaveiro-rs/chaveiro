@@ -973,7 +973,7 @@ agent is not the one beside it. These commands work whether or not the agent run
   under a plain window manager, in WSL and on a machine you only reach over SSH. The agent
   then is older than the graphical session; it finds the display when a dialog is due.
 - **macOS:** a LaunchAgent,
-  `~/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.agent.plist`, loaded into your
+  `~/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.agent.plist`, loaded into your
   login session with `launchctl bootstrap gui/<uid>`. `enable` does not restart an agent
   that already runs, so its unlocked keys stay; a moved agent's new path takes effect at the
   next login, or right away if the old one is stopped. `disable` deletes the file and leaves
@@ -988,7 +988,7 @@ agent is not the one beside it. These commands work whether or not the agent run
   that is `Chaveiro.app/Contents/MacOS/chaveiro-agent` ([the bundle](install.md#put-the-programs-in-place)).
   From a Developer ID signed `Chaveiro.app` on macOS 13 or later, `enable` registers the
   agent with `SMAppService` instead: a property list inside the bundle
-  (`Contents/Library/LaunchAgents/io.github.juliopolycarpo.chaveiro.bundled-agent.plist`)
+  (`Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist`)
   that names the bundle's `chaveiro-agent`, and a switch under Chaveiro in System Settings >
   General > Login Items. macOS does not start the agent until you turn it on:
   `enable` and `chaveiro autostart` then say the agent needs approval there, and

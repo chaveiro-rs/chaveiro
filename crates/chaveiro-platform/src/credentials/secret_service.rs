@@ -36,7 +36,7 @@ mod private_keyring;
 
 /// The `xdg:schema` attribute of every item: what libsecret clients call the item's
 /// schema, and what a keyring manager can group them by.
-pub(super) const SCHEMA: &str = "io.github.juliopolycarpo.chaveiro.Credential";
+pub(super) const SCHEMA: &str = "io.github.chaveiro_rs.chaveiro.Credential";
 
 /// The `application` attribute of every item.
 pub(super) const APPLICATION: &str = "chaveiro";
@@ -499,7 +499,7 @@ pub(super) mod tests {
             ("application", "chaveiro"),
             ("name", "api-key"),
             ("namespace", "chaveiro"),
-            ("xdg:schema", "io.github.juliopolycarpo.chaveiro.Credential"),
+            ("xdg:schema", "io.github.chaveiro_rs.chaveiro.Credential"),
         ];
         for (key, value) in expected {
             assert_eq!(

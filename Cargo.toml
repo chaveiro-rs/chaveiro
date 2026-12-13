@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-repository = "https://github.com/juliopolycarpo/chaveiro"
+repository = "https://github.com/chaveiro-rs/chaveiro"
 # The app is GPL. The six reusable crates (chaveiro-passgen, chaveiro-peercred,
 # chaveiro-prompt-proto, chaveiro-session, chaveiro-ssh-parse, chaveiro-totp) override this with
 # "MIT OR Apache-2.0"; deny.toml enforces the boundary.
