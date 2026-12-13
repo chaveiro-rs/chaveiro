@@ -198,13 +198,26 @@ class SignReleaseTests(ReleaseScriptTestCase):
         self.assertRefused(self.sign(), "x86_64-pc-windows-msvc/zip sha256")
 
     def test_an_agent_without_the_signer_key_is_refused(self):
-        other = SANDBOX.root / "other-agent.sock"
-        agent = subprocess.run(["ssh-agent", "-a", str(other), "-s"], capture_output=True, text=True, check=True)
-        pid = [w for w in agent.stdout.replace(";", " ").split() if w.startswith("SSH_AGENT_PID=")][0].split("=")[1]
-        self.addCleanup(lambda: subprocess.run(["kill", pid], check=False))
+        other = SANDBOX.start_agent("other-agent")
         outcome = self.sign(extra_env={"SSH_AUTH_SOCK": str(other)})
         self.assertRefused(outcome, "(ssh-agent): expected the key of chaveiro-sign, SHA256:", "does not list it")
         self.assertFalse((self.draft / "update-manifest.json.sig").exists())
+
+    def test_a_signer_key_listed_first_is_found_in_an_agent_that_lists_more_than_a_pipe_holds(self):
+        # `ssh-add -L | grep -q` under pipefail died of SIGPIPE when grep matched the first
+        # key and quit while the agent still had output to write; the signer was refused
+        # although the agent held it. 70 keys with 1 KB comments (the longest ssh-keygen keeps)
+        # are over a 64 KB pipe, so grep always quits before the agent's output is written.
+        crowded = SANDBOX.start_agent("crowded-agent")
+        SANDBOX.add_to_agent(PRIMARY, crowded)
+        for number in range(70):
+            SANDBOX.add_to_agent(SANDBOX.make_bulky_key(f"filler-{number}", 1000), crowded)
+        listing = subprocess.run(["ssh-add", "-L"], capture_output=True, text=True, check=True, env={**SANDBOX.env, "SSH_AUTH_SOCK": str(crowded)}).stdout
+        self.assertGreater(len(listing), 64 * 1024, f"(ssh-add -L): expected more than 64 KiB of keys | received: {len(listing)} bytes")
+        self.assertTrue(listing.startswith(PRIMARY.public), "(ssh-add -L): expected chaveiro-sign listed first | received: another key first")
+        outcome = self.sign(extra_env={"SSH_AUTH_SOCK": str(crowded)})
+        self.assertAccepted(outcome)
+        self.assertTrue((self.draft / "update-manifest.json.sig").exists())
 
     def test_an_empty_ssh_auth_sock_is_refused(self):
         self.assertRefused(self.sign(extra_env={"SSH_AUTH_SOCK": ""}), "(SSH_AUTH_SOCK): expected the agent that holds chaveiro-sign")

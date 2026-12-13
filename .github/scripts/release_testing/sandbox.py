@@ -4,6 +4,8 @@ Nothing here touches the maintainer's real keys or agent: keys are generated in 
 directory, and every subprocess gets SSH_AUTH_SOCK pointing at the agent started here.
 """
 
+from __future__ import annotations
+
 import os
 import re
 import shutil
@@ -40,6 +42,7 @@ class Sandbox:
         if not match:
             raise RuntimeError(f"(ssh-agent): expected SSH_AGENT_PID in its output | received: {started.stdout!r}")
         self.agent_pid = int(match.group(1))
+        self.extra_agent_pids: list[int] = []
 
     @property
     def env(self) -> dict[str, str]:
@@ -51,7 +54,8 @@ class Sandbox:
         return env
 
     def close(self) -> None:
-        subprocess.run(["kill", str(self.agent_pid)], check=False)
+        for pid in [self.agent_pid, *self.extra_agent_pids]:
+            subprocess.run(["kill", str(pid)], check=False)
         shutil.rmtree(self.root, ignore_errors=True)
 
     def make_key(self, name: str) -> Key:
@@ -71,8 +75,32 @@ class Sandbox:
         public = " ".join(private.with_name(private.name + ".pub").read_text().split()[:2])
         return Key(name, private, public)
 
-    def add_to_agent(self, key: Key) -> None:
-        subprocess.run(["ssh-add", str(key.private)], check=True, capture_output=True, env=self.env)
+    def add_to_agent(self, key: Key, socket: Path | None = None) -> None:
+        """Loads `key` into the sandbox agent, or into the agent at `socket`."""
+        env = self.env
+        if socket is not None:
+            env["SSH_AUTH_SOCK"] = str(socket)
+        subprocess.run(["ssh-add", str(key.private)], check=True, capture_output=True, env=env)
+
+    def start_agent(self, name: str) -> Path:
+        """Another private agent, empty, stopped by `close`; returns its socket."""
+        socket = self.root / f"{name}.sock"
+        started = subprocess.run(["ssh-agent", "-a", str(socket), "-s"], capture_output=True, text=True, check=True)
+        match = re.search(r"SSH_AGENT_PID=(\d+)", started.stdout)
+        if not match:
+            raise RuntimeError(f"(ssh-agent): expected SSH_AGENT_PID in its output | received: {started.stdout!r}")
+        self.extra_agent_pids.append(int(match.group(1)))
+        return socket
+
+    def make_bulky_key(self, name: str, comment_bytes: int) -> Key:
+        """A key whose comment makes `ssh-add -L` print `comment_bytes` more for it."""
+        private = self.root / f"key-{name}"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "x" * comment_bytes, "-f", str(private)],
+            check=True,
+            env=self.env,
+        )
+        return self.key_named(name)
 
     def write_signers(self, keys: list[Key], name: str = "signers", namespaces: str = "chaveiro-update") -> Path:
         path = self.root / name

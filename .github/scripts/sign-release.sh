@@ -92,7 +92,11 @@ key=$("${tool[@]}" public-key --signers "$signers" --principal "$signer")
 printf '%s %s\n' "$key" "$signer" > "$work/signer.pub"
 fingerprint=$(ssh-keygen -l -f "$work/signer.pub" | cut -d' ' -f2)
 # `ssh-add -L` fails on an agent with no keys, which is the same mistake as the wrong key.
-if ! ssh-add -L 2> /dev/null | grep -qF "${key#* }"; then
+# The list is read in full before grep looks at it: in a pipe, grep -q quits at the first
+# match while the agent still has keys to write, and pipefail then reports ssh-add's SIGPIPE
+# as "key not listed" for an agent that holds more than a pipe's worth of keys.
+agent_keys=$(ssh-add -L 2> /dev/null || true)
+if ! grep -qF -- "${key#* }" <<< "$agent_keys"; then
   die "(ssh-agent): expected the key of $signer, $fingerprint | received: an agent that does not list it"
 fi
 
