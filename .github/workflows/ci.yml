@@ -48,6 +48,21 @@ jobs:
       # CHAVEIRO_UPDATE_CATALOGS=1 rewrites the templates.
       - run: cargo test -p chaveiro-i18n --test catalogs --locked
 
+  # The scripts that sign and publish a release (docs/release-signing.md), run against a
+  # fake gh and a private ssh-agent that holds throwaway keys. The real signing keys and
+  # the real agent are never involved.
+  release-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck .github/scripts/sign-release.sh .github/scripts/publish-feed.sh
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+        env:
+          PYTHONDONTWRITEBYTECODE: 1
+
   test:
     strategy:
       fail-fast: false
