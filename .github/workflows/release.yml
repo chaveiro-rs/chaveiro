@@ -1,7 +1,8 @@
 name: release
 
-# A `v*` tag builds every target and drafts a GitHub release with the archives, SHA256SUMS
-# and notes from git-cliff; a maintainer reviews the draft and publishes it by hand.
+# A `v*` tag builds every target and drafts a GitHub release with the archives, SHA256SUMS,
+# the update manifest and notes from git-cliff; a maintainer reviews the draft, signs the
+# manifest off CI (docs/release-signing.md) and publishes it by hand.
 # A manual run, or a pull request that touches the pipeline, builds and checks the same
 # archives and keeps them as workflow artifacts, with no release.
 #
@@ -18,6 +19,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/scripts/macos-*.sh
+      - .github/scripts/update_manifest.py
       - packaging/macos/**
       - docs/releases/**
       - about.toml
@@ -453,6 +455,21 @@ jobs:
         run: |
           sha256sum chaveiro-*.zip chaveiro-*.tar.gz chaveiro-*.dmg > SHA256SUMS
           cat SHA256SUMS
+      # What the updater downloads for each target, with its hash and size. It goes into the
+      # draft unsigned: a maintainer signs it on their own machine before publishing, and no
+      # workflow ever holds the signing key (docs/release-signing.md). A file the manifest
+      # script has no rule for fails here, so a new package format is classified on purpose.
+      - name: Update manifest
+        run: |
+          python3 .github/scripts/update_manifest.py generate \
+            --dir release --version "$VERSION" --repository "$GITHUB_REPOSITORY" \
+            --output release/update-manifest.json
+          cat release/update-manifest.json
+          {
+            echo '```json'
+            cat release/update-manifest.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       # The header is the changelog file's own; the footer keeps the version heading a link.
       # A summary written by hand in docs/releases/<version>.md, when there is one, goes
       # above the generated list.
@@ -511,10 +528,16 @@ jobs:
             echo "::error::(release $GITHUB_REF_NAME): expected none yet | received: one exists; delete it to draft it again"
             exit 1
           fi
+          # A pre-release suffix (0.2.0-beta.1) puts the release on the beta channel.
+          channel_flags=()
+          if [[ "$VERSION" == *-* ]]; then channel_flags+=(--prerelease); fi
+          # The manifest rides in the draft unsigned. The maintainer adds
+          # update-manifest.json.sig with .github/scripts/sign-release.sh, then publishes.
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
             --verify-tag \
+            "${channel_flags[@]}" \
             --title "chaveiro $VERSION" \
             --notes-file assets/release-notes.md \
-            assets/release/chaveiro-* assets/release/SHA256SUMS
+            assets/release/chaveiro-* assets/release/SHA256SUMS assets/release/update-manifest.json
