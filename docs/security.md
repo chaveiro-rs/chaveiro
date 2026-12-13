@@ -551,33 +551,71 @@ items when the vault locks.
 
 When the agent starts it records `chaveiro-prompt`, `chaveiro-gui` and the `prompter` the
 configuration names, if one: which file each is (device and inode, or volume and file
-index), its size, its modification time and its SHA-256. Before each launch it opens the
-file once and compares. A program that changed, that was not there at the start or that is
-gone is not started. The launch fails with the reason, the audit log gets an entry with
-the action `helper`, the outcome `refused` and the reason `helper-changed`, and `chaveiro
-status` lists a problem of the kind `helper` until the agent restarts. After an upgrade
-that replaces the programs, stop the agent and start the new one: it records them again.
+index), its size, its modification time and its SHA-256. Before each launch it compares
+the program with that record. A program that changed, that was not there at the start or
+that is gone is not started. The launch fails with the reason, the audit log gets an entry
+with the action `helper`, the outcome `refused` and the reason `helper-changed`, and
+`chaveiro status` lists a problem of the kind `helper` until the agent restarts.
 
 The content is hashed at every launch. The modification time is not trusted on its own:
 whoever can write a file can set it back.
 
 A configured `prompter` is checked the same way. It is your own choice of program, and the
 agent starts what you named without a second opinion about which program that is. What the
-check protects is the content at the path you chose: a prompter that something else
+check protects is the content of the program you chose: a prompter that something else
 replaced would approve whatever it was asked, so a swap is as harmful there as for
-`chaveiro-prompt`. The cost is that editing your own prompter while the agent runs needs a
-restart.
+`chaveiro-prompt`.
 
-On Linux the file that was compared is the file that runs: the agent opens it once and
-starts it with `execveat` on that descriptor, so a replacement of the path between the check
-and the start changes nothing. This does not cover a program that is written in place,
-without being replaced, between the hash and the start: the descriptor is the same file,
-which now has other content. A script (a file that begins with `#!`) cannot be started
-from a descriptor: the kernel answers that the file is not found. So it is checked and
-then started by its path, with the gap that leaves. On Windows
-and macOS the program is checked and then started by its path, so a replacement in the
-short time between the two is not caught; a directory that only an administrator can write
-closes it, and the warnings above say when yours is not.
+**On Linux the agent starts the program it recorded.** It opens each program once, when it
+starts, keeps that descriptor, and starts the program from it with `execveat`. A package
+manager such as dpkg or rpm replaces a file by renaming a new one over its path. That
+leaves the old file alive while the descriptor is open, so after an `apt upgrade` the
+dialog and the window still start, from the program that was checked, and neither the audit
+log nor `chaveiro status` reports a problem for them. Editing your own `prompter` with an
+editor that saves by rename is the same: the agent keeps starting the one it recorded until
+it restarts. What replaced the programs takes effect when you restart the agent, which
+records them again; see [An update that waits for a
+restart](#an-update-that-waits-for-a-restart). The check at each launch reads the held
+file, not the path, so new content written into the recorded file in place is still found
+and refused.
+
+What this does not cover: a program written in place between the hash and the start. The
+descriptor is the same file, which now has other content, and a directory that only an
+administrator can write closes it. A script (a file that begins with `#!`) cannot be
+started from a descriptor: the kernel gives its interpreter the path `/dev/fd/N`, the
+descriptor is closed on `exec`, and the kernel answers that the file is not found. A
+`prompter` that is a script is therefore not held. It is opened by its path at each launch,
+compared and started by its path, with the gap that leaves, and a rename over it is refused
+as before.
+
+A program you cannot read, as in [the install
+below](#installing-the-programs-where-you-cannot-read-them) (`0711`, owned by root), cannot
+be opened for reading, so the agent holds a bare reference to the file (`O_PATH`). The
+kernel starts a program from that reference, which only needs the right to run it, and a
+rename over the path does not change what it refers to. It was started that way on a WSL 2
+kernel (`6.18.58.1-microsoft-standard-WSL2`) from a file at mode `0111`, after another
+file took its path; only that kernel was tried. The reference has no content to hash, so for
+such a program the launch compares the file's identity, size and modification time. In a
+directory that only root can write nobody else can replace or change the file, which is the
+protection that check relies on.
+
+On Windows and macOS there is no descriptor to start from. The agent opens the program by
+its path at each launch, compares it with the record and starts it by its path, so a
+replacement in the short time between the two is not caught, and a program replaced by an
+update is refused as a change until the agent restarts. Their updaters stop the agent
+before they replace anything. A directory that only an administrator can write closes the
+gap, and the warnings above say when yours is not.
+
+#### An update that waits for a restart
+
+When the file the agent itself runs was replaced since it started, the agent says that an
+update is installed and that it needs a restart. It is not a problem and does not count as
+one: `chaveiro status` shows an `update` row (`update_installed` in `status --json`), the
+window's footer says "Update installed, restart needed" under the agent's line, and the
+tray's line ends with it. On Linux the kernel tells: the link `/proc/self/exe` of the
+running agent then ends in ` (deleted)`. On macOS and Windows the agent compares the file
+at its path with the one it started from. The agent keeps running as it was, with the keys
+as they were; a restart loads the new program and the keys come back locked.
 
 ### Installing the programs where you cannot read them
 
