@@ -82,7 +82,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: .github/scripts/apt-install.sh libfontconfig1-dev openssh-client openssh-server dbus gnome-keyring
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-nextest
       - run: cargo nextest run --workspace --locked --profile ci
@@ -156,7 +156,7 @@ jobs:
         with:
           # Each group builds other crates; one cache would be overwritten by the other.
           key: ${{ matrix.group.id }}
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-nextest
       - run: cargo nextest run ${{ matrix.group.packages }} --locked --profile ci --release
