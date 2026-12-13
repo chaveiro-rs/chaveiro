@@ -354,12 +354,14 @@ fn write_element<'a>(
         }
         out.push('"');
     }
-    if element.children.is_empty() {
+    let protected =
+        holds_protectable_value(&element.name, path) && is_protected_string(element, path);
+    if writes_no_content(element, protected) {
         out.push_str("/>");
         return Ok(());
     }
     out.push('>');
-    if holds_protectable_value(&element.name, path) && is_protected_string(element, path) {
+    if protected {
         let mut bytes = Zeroizing::new(element.text().into_bytes());
         stream.apply(&mut bytes)?;
         out.push_str(&STANDARD.encode(&*bytes));
@@ -377,6 +379,18 @@ fn write_element<'a>(
     out.push_str(&element.name);
     out.push('>');
     Ok(())
+}
+
+/// Whether `element` writes nothing between its tags: no child element, and text that is
+/// empty once encrypted (`protected`) or once the characters XML cannot hold are dropped.
+/// Such an element is written as `<Name/>`, the way it reads back, so a saved file saved
+/// again comes out the same.
+fn writes_no_content(element: &Element, protected: bool) -> bool {
+    element.children.iter().all(|node| match node {
+        Node::Text(text) if protected => text.is_empty(),
+        Node::Text(text) => !text.chars().any(is_xml_character),
+        Node::Element(_) => false,
+    })
 }
 
 /// Whether `character` may appear in an XML 1.0 document at all, as a character or as a
@@ -457,6 +471,37 @@ mod tests {
         assert_eq!(tree, again, "(tree after a round trip): expected it unchanged");
         assert!(written.contains("<Unknown a=\"1\" b=\"2\"><Deep/></Unknown>"), "{written}");
         assert!(written.contains("<Value Extra=\"x&quot;y\">a &lt;b&gt;</Value>"), "{written}");
+    }
+
+    /// Found by the editor fuzz target: a value of control characters only was written as
+    /// `<Value></Value>` and read back as `<Value/>`, so a second save differed from the first.
+    #[test]
+    fn a_value_that_writes_no_text_is_written_as_it_reads_back() {
+        let mut tree = parse(&entry_document("")).unwrap();
+        let mut plain = Element::new("Value");
+        plain.children.push(Node::Text(Zeroizing::new("\u{1}\u{2}".to_owned())));
+        let mut protected = Element::new("Value");
+        protected.attributes.push(("Protected".to_owned(), "True".to_owned()));
+        protected.children.push(Node::Text(Zeroizing::new(String::new())));
+        let entry = tree
+            .child_mut("Root")
+            .and_then(|root| root.child_mut("Group"))
+            .and_then(|group| group.child_mut("Entry"))
+            .unwrap();
+        for (key, value) in [("Plain", plain), ("Password", protected)] {
+            let mut string = Element::new("String");
+            string.push(Element::leaf("Key", key));
+            string.push(value);
+            entry.push(string);
+        }
+        let written = write(&tree);
+        assert!(
+            written.contains("<Key>Plain</Key><Value/>")
+                && written.contains("<Key>Password</Key><Value Protected=\"True\"/>")
+                && !written.contains("></Value>"),
+            "(values with no text to write): expected <Value/> | received: {written}"
+        );
+        assert_eq!(write(&parse(&written).unwrap()), written, "(second write)");
     }
 
     #[test]
