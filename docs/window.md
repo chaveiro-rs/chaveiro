@@ -28,7 +28,9 @@ locked and open on brass while the vault or a key is unlocked. A click opens the
 the menu holds:
 
 - **Open chaveiro**;
-- one line on how things are, such as "Vault unlocked · 2 keys unlocked";
+- one line on how things are, such as "Vault unlocked · 2 keys unlocked", which ends with
+  "update installed, restart needed" when an update replaced the agent's program while it
+  ran;
 - **Lock all**, which locks the vault and every key, when something is unlocked;
 - **Quit window (the agent keeps running)**, which ends the window's process. The agent
   and its keys stay; `chaveiro gui` opens the window again.
@@ -58,6 +60,10 @@ whether the vault is unlocked and when it last synced, and a **problems** line w
 agent reports something not working (a sync that failed, a key file it cannot read, no way
 to show its dialog). Clicking that line lists them. The list also carries the vault's key
 derivation warnings, under `kdf`, as `chaveiro vault` shows them.
+
+When an update replaced the agent's program while it ran, the agent's line in that footer
+says "Update installed, restart needed". It is not in the problems list: the agent works,
+and a restart (`chaveiro stop`, then start `chaveiro-agent`) loads the new version.
 
 **Vault.** Depending on the vault, one of:
 

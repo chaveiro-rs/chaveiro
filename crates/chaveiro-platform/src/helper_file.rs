@@ -3,18 +3,20 @@
 //! A helper program as one open file: what it is, and the descriptor to start it from.
 //!
 //! The agent starts `chaveiro-prompt` and `chaveiro-gui` from beside its own executable.
-//! It records what each file is when it starts ([`HelperFingerprint`]) and, before each
-//! launch, opens the file once and compares what that open file is with the record. On
-//! Linux the same open file is then what runs
+//! It opens each file when it starts, records what it is ([`HelperFingerprint`]) and keeps
+//! the descriptor. Before each launch it fingerprints the open file again
+//! ([`inspect_open_helper`]) and compares. On Linux the same descriptor is then what runs
 //! ([`ChildRequest::executing_file`](crate::process::ChildRequest::executing_file)), so the
-//! file that was checked is the file that starts, whatever happens to the path in between.
+//! file that was checked is the file that starts, whatever happens to the path in between:
+//! a package manager that renames a new file over the path leaves the agent starting the
+//! program it recorded.
 //!
 //! The fingerprint holds the stamp of [`file_identity`](crate::file_identity), which a
 //! replacement by rename changes, and the SHA-256 of the content, which an edit in place
 //! changes even when it keeps the size and sets the modification time back.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -27,7 +29,8 @@ pub struct HelperFingerprint {
     stamp: FileStamp,
     /// `None` for a file the user cannot read, which is what an install that keeps the
     /// helpers non-dumpable looks like (`0711`, owned by root): its content cannot be
-    /// read to hash, and the user cannot write it either.
+    /// read to hash. [`open_helper`] takes such a file only when root owns it and group
+    /// and others cannot write it, so the stamp is enough to tell a change.
     sha256: Option<[u8; 32]>,
 }
 
@@ -91,27 +94,86 @@ impl OpenHelper {
 /// Opens the program at `path` once and says what it is.
 ///
 /// On Linux a file the user may run but not read is opened as a bare reference to the
-/// file (`O_PATH`), which the kernel starts from all the same; it has no content to hash.
+/// file (`O_PATH`), which the kernel starts from all the same; it has no content to hash,
+/// so only a file that its owner cannot change behind the agent's back is accepted that
+/// way: one owned by root that group and others cannot write. A file of the user's own,
+/// which its owner can make writable, change and close again, is refused.
 ///
 /// # Errors
 ///
-/// The error of the open, or `InvalidData` for something that is not a regular file or
-/// that changed while its content was read.
+/// The error of the open, `PermissionDenied` naming the file, its owner and its mode for an
+/// unreadable file that root does not own or that group or others can write, or
+/// `InvalidData` for something that is not a regular file or that changed while its content
+/// was read.
 pub fn open_helper(path: &Path) -> io::Result<OpenHelper> {
-    let mut file = match File::open(path) {
+    open_helper_owned_by(path, SYSTEM_OWNER)
+}
+
+/// The owner whose unreadable files are taken for the system's own: root.
+const SYSTEM_OWNER: u32 = 0;
+
+/// [`open_helper`], with `system_owner` as the owner whose unreadable files are accepted:
+/// a test cannot make a file root's, and gives its own account.
+fn open_helper_owned_by(path: &Path, system_owner: u32) -> io::Result<OpenHelper> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = system_owner;
+    let file = match File::open(path) {
         Ok(file) => file,
         #[cfg(target_os = "linux")]
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            return open_unreadable(path, error);
+            return open_unreadable(path, error, system_owner);
         }
         Err(error) => return Err(error),
     };
+    let (fingerprint, is_script) = read_fingerprint(path, &file)?;
+    Ok(OpenHelper { file, fingerprint, is_script })
+}
+
+/// What the helper `file` is now, from the descriptor alone: the path is not looked at.
+/// The agent keeps the descriptor it opened at start, so this is the file it recorded even
+/// after a package manager renamed another file over the path, and a write in place shows as
+/// another size, time or content.
+///
+/// `content_was_read` says how the file was opened: a file the user cannot read is held as a
+/// bare reference (`O_PATH`), which cannot be read, and its fingerprint has the stamp and no
+/// content, as [`open_helper`] gave it. `path` is only for the messages.
+///
+/// # Errors
+///
+/// As [`open_helper`], for a file that is not regular or changed while it was read.
+pub fn inspect_open_helper(
+    path: &Path,
+    file: &File,
+    content_was_read: bool,
+) -> io::Result<HelperFingerprint> {
+    if content_was_read {
+        return read_fingerprint(path, file).map(|(fingerprint, _)| fingerprint);
+    }
+    let stamp = look_at_open_helper(path, file)?;
+    Ok(HelperFingerprint { stamp, sha256: None })
+}
+
+/// The stamp of the open helper `file`, with no read of its content: what
+/// [`inspect_open_helper`] gives apart from the hash. `path` is only for the messages.
+///
+/// # Errors
+///
+/// As [`inspect_open_helper`].
+pub fn look_at_open_helper(path: &Path, file: &File) -> io::Result<FileStamp> {
     let metadata = file.metadata()?;
     require_regular_file(path, &metadata)?;
-    let before = FileStamp::of(&file, &metadata);
-    let (sha256, is_script) = hash_content(&mut file)?;
+    Ok(FileStamp::of(file, &metadata))
+}
+
+/// The fingerprint of `file`, read from its start, and whether it starts with `#!`. `path`
+/// is only for the messages.
+fn read_fingerprint(path: &Path, file: &File) -> io::Result<(HelperFingerprint, bool)> {
+    let metadata = file.metadata()?;
+    require_regular_file(path, &metadata)?;
+    let before = FileStamp::of(file, &metadata);
+    let (sha256, is_script) = hash_content(file)?;
     let after_metadata = file.metadata()?;
-    let after = FileStamp::of(&file, &after_metadata);
+    let after = FileStamp::of(file, &after_metadata);
     if before != after {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -123,11 +185,7 @@ pub fn open_helper(path: &Path) -> io::Result<OpenHelper> {
             ),
         ));
     }
-    Ok(OpenHelper {
-        file,
-        fingerprint: HelperFingerprint { stamp: after, sha256: Some(sha256) },
-        is_script,
-    })
+    Ok((HelperFingerprint { stamp: after, sha256: Some(sha256) }, is_script))
 }
 
 /// The stamp of the program at `path`, from one open of it and no read of its content: what
@@ -151,13 +209,18 @@ pub fn look_at_helper(path: &Path) -> io::Result<FileStamp> {
     Ok(FileStamp::of(&file, &metadata))
 }
 
-/// A file the user can run and not read: its stamp, and no content.
+/// A file the user can run and not read: its stamp, and no content. Without content to hash
+/// the stamp is all that tells a change, so it is accepted only from a file that nobody but
+/// `system_owner` can write.
 #[cfg(target_os = "linux")]
-fn open_unreadable(path: &Path, refused: io::Error) -> io::Result<OpenHelper> {
+fn open_unreadable(path: &Path, refused: io::Error, system_owner: u32) -> io::Result<OpenHelper> {
+    use std::os::unix::fs::MetadataExt;
+
     let file = open_reference(path, refused)?;
     let metadata = file.metadata()?;
     require_regular_file(path, &metadata)?;
-    let stamp = FileStamp::of(&file, &metadata);
+    unreadable_helper_refusal(path, metadata.uid(), metadata.mode(), system_owner)?;
+    let stamp = look_at_open_helper(path, &file)?;
     // Its first bytes were not read; a program the user cannot read is a program of the
     // system's own, not a wrapper script someone put together.
     Ok(OpenHelper {
@@ -165,6 +228,37 @@ fn open_unreadable(path: &Path, refused: io::Error) -> io::Result<OpenHelper> {
         fingerprint: HelperFingerprint { stamp, sha256: None },
         is_script: false,
     })
+}
+
+/// Whether a file with this `uid` and `mode`, which the user cannot read, may be taken as it
+/// is by its stamp: owned by `system_owner`, and not writable by group or others. The
+/// owner of a file can make it writable, change it, set its time back and close it again
+/// with no trace in the stamp, and so can anyone who can write it.
+///
+/// # Errors
+///
+/// `PermissionDenied`, naming the file, its owner and its mode and saying what is expected.
+#[cfg(target_os = "linux")]
+fn unreadable_helper_refusal(
+    path: &Path,
+    uid: u32,
+    mode: u32,
+    system_owner: u32,
+) -> io::Result<()> {
+    const GROUP_OR_OTHERS_WRITE: u32 = 0o022;
+    if uid == system_owner && mode & GROUP_OR_OTHERS_WRITE == 0 {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "(helper {}): expected a file you can read, or one owned by uid {system_owner} that \
+             group and others cannot write, since without its content only its owner and mode \
+             keep it from changing unseen | received: owner uid {uid}, mode {:04o}",
+            path.display(),
+            mode & 0o7777
+        ),
+    ))
 }
 
 /// Only a reference to the file: no read, no write, and it needs no permission on the
@@ -187,22 +281,36 @@ fn require_regular_file(path: &Path, metadata: &std::fs::Metadata) -> io::Result
     ))
 }
 
-/// The SHA-256 of what is left of `file`, and whether it starts with `#!`.
-fn hash_content(file: &mut File) -> io::Result<([u8; 32], bool)> {
+/// Reads `buffer` from `file` at `offset`, whatever the file's own position is: the
+/// descriptor the agent keeps is cloned for each launch, and clones share one position. On
+/// Windows `seek_read` does move it, which no one sees: the agent holds no descriptor there.
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_at(file, buffer, offset)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::FileExt::seek_read(file, buffer, offset)
+    }
+}
+
+/// The SHA-256 of `file` from its first byte, and whether it starts with `#!`.
+fn hash_content(file: &File) -> io::Result<([u8; 32], bool)> {
     let mut hash = Sha256::new();
     let mut chunk = vec![0_u8; 64 * 1024];
-    let mut first = true;
+    let mut offset = 0_u64;
     let mut script = false;
     loop {
-        match file.read(&mut chunk) {
+        match read_at(file, &mut chunk, offset) {
             Ok(0) => break,
             Ok(read) => {
                 let read = chunk.get(..read).unwrap_or_default();
-                if first {
+                if offset == 0 {
                     script = read.starts_with(b"#!");
-                    first = false;
                 }
                 hash.update(read);
+                offset += read.len() as u64;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -298,6 +406,98 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_open_helper_is_still_the_recorded_file_after_a_rename_over_its_path() {
+        let sandbox = Sandbox::new("inspect-rename");
+        let path = sandbox.file("helper", b"program A");
+        let helper = open_helper(&path).unwrap();
+        let recorded = *helper.fingerprint();
+        let file = helper.into_file();
+
+        // What dpkg and rpm do: a new file takes the path, and the old inode lives on
+        // while the descriptor is open.
+        let replacement = sandbox.file("replacement", b"program B, newer");
+        fs::rename(&replacement, &path).unwrap();
+
+        let through_descriptor = inspect_open_helper(&path, &file, true).unwrap();
+        assert_eq!(
+            recorded.differences(&through_descriptor),
+            Vec::<&str>::new(),
+            "(descriptor after a rename over the path): expected the recorded file"
+        );
+        let by_path = recorded.differences(&fingerprint_of(&path));
+        assert!(
+            by_path.contains(&"file") && by_path.contains(&"content"),
+            "(control, by path): expected the new file | received: {by_path:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_helper_written_in_place_has_another_content() {
+        let sandbox = Sandbox::new("inspect-in-place");
+        let path = sandbox.file("helper", b"program A");
+        let helper = open_helper(&path).unwrap();
+        let recorded = *helper.fingerprint();
+        let file = helper.into_file();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+
+        // The same length, with the modification time put back.
+        let writer = File::options().write(true).open(&path).unwrap();
+        fs::write(&path, b"program B").unwrap();
+        writer.set_modified(modified).unwrap();
+        drop(writer);
+
+        let differences = recorded.differences(&inspect_open_helper(&path, &file, true).unwrap());
+        assert_eq!(
+            differences,
+            ["content"],
+            "(descriptor after an edit in place, size and time kept): expected only the content"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspecting_an_open_helper_does_not_move_a_clone_of_its_descriptor() {
+        use std::io::Read as _;
+
+        let sandbox = Sandbox::new("inspect-position");
+        let path = sandbox.file("helper", b"program A");
+        let file = open_helper(&path).unwrap().into_file();
+        let mut clone = file.try_clone().unwrap();
+        let mut first_bytes = [0_u8; 4];
+        clone.read_exact(&mut first_bytes).unwrap();
+
+        inspect_open_helper(&path, &file, true).unwrap();
+
+        let mut next_bytes = [0_u8; 3];
+        clone.read_exact(&mut next_bytes).unwrap();
+        assert_eq!(
+            (&first_bytes, &next_bytes),
+            (b"prog", b"ram"),
+            "(clone after an inspection): expected the position to be where the clone left it"
+        );
+    }
+
+    #[test]
+    fn a_look_at_an_open_helper_gives_the_stamp_the_fingerprint_holds() {
+        let sandbox = Sandbox::new("look-open");
+        let path = sandbox.file("helper", b"program");
+        let helper = open_helper(&path).unwrap();
+        let stamp = helper.fingerprint().stamp();
+        let file = helper.into_file();
+        assert_eq!(
+            stamp.differences(&look_at_open_helper(&path, &file).unwrap()),
+            Vec::<&str>::new(),
+            "(look at an unchanged open helper): expected the stamp of its fingerprint"
+        );
+        sandbox.file("helper", b"a longer program");
+        assert!(
+            stamp.differences(&look_at_open_helper(&path, &file).unwrap()).contains(&"size"),
+            "(look after a write in place): expected the size to differ"
+        );
+    }
+
     #[test]
     fn a_file_that_starts_with_an_interpreter_line_is_a_script() {
         let sandbox = Sandbox::new("script");
@@ -357,21 +557,164 @@ mod tests {
             // The account can read it whatever the mode says, as root can.
             return;
         }
-        let helper = open_helper(&path).unwrap();
+        // The account stands for root here: it owns the file, and nothing can be chowned.
+        let helper = open_helper_owned_by(&path, owner_of(&path)).unwrap();
         assert!(
             !helper.fingerprint().content_was_read(),
             "(mode 0111): expected no content to have been read"
         );
+        let fingerprint_again =
+            || *open_helper_owned_by(&path, owner_of(&path)).unwrap().fingerprint();
 
         // Still the same file at the next look, and a replacement is another file.
-        assert_eq!(helper.fingerprint().differences(&fingerprint_of(&path)), Vec::<&str>::new());
+        assert_eq!(helper.fingerprint().differences(&fingerprint_again()), Vec::<&str>::new());
         let replacement = sandbox.file("replacement", b"program");
         fs::set_permissions(&replacement, fs::Permissions::from_mode(0o111)).unwrap();
         fs::rename(&replacement, &path).unwrap();
-        let differences = helper.fingerprint().differences(&fingerprint_of(&path));
+        let differences = helper.fingerprint().differences(&fingerprint_again());
         assert!(
             differences.contains(&"file"),
             "(unreadable helper replaced by rename): expected `file` | received: {differences:?}"
+        );
+    }
+
+    /// The uid that owns `path`.
+    #[cfg(target_os = "linux")]
+    fn owner_of(path: &Path) -> u32 {
+        use std::os::unix::fs::MetadataExt;
+
+        fs::metadata(path).unwrap().uid()
+    }
+
+    /// What an install at `0711`, owned by root, is to the user: a program the kernel
+    /// starts and the user cannot read. The sandbox's own copy at `0111` is the same to
+    /// its owner, but a file its owner can change is not accepted as a root-owned one is:
+    /// tests that need it accepted name its owner as the system's. Returns `None` for an
+    /// account that can read it anyway, as root can.
+    #[cfg(target_os = "linux")]
+    fn unreadable_shell(sandbox: &Sandbox, name: &str) -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = sandbox.0.join(name);
+        fs::copy("/bin/sh", &path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o111)).unwrap();
+        File::open(&path).is_err().then_some(path)
+    }
+
+    /// A helper its owner can change, which the owner's account cannot read, is not taken by
+    /// its stamp: the owner can `chmod u+w`, write the same number of bytes, put the time
+    /// back and close the file again, and the stamp would not show it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_helper_the_user_owns_is_refused_with_its_owner_and_mode() {
+        let sandbox = Sandbox::new("unreadable-user-owned");
+        let Some(path) = unreadable_shell(&sandbox, "helper") else { return };
+
+        let error = open_helper(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "(0111, owned by the user)");
+        let message = error.to_string();
+        let owner = owner_of(&path);
+        for expected in [
+            path.display().to_string(),
+            format!("received: owner uid {owner}, mode 0111"),
+            "expected a file you can read, or one owned by uid 0".to_owned(),
+        ] {
+            assert!(
+                message.contains(&expected),
+                "(0111 helper owned by uid {owner}): expected the refusal to say {expected:?} \
+                 | received: {message}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_helper_is_accepted_only_when_the_system_owns_it_and_others_cannot_write() {
+        let path = Path::new("/usr/lib/chaveiro/chaveiro-prompt");
+        for (uid, mode, accepted) in [
+            (0, 0o100_711, true),
+            (0, 0o100_111, true),
+            (0, 0o100_755, true),
+            (0, 0o100_712, false),
+            (0, 0o100_721, false),
+            (0, 0o100_777, false),
+            (1000, 0o100_711, false),
+            (1000, 0o100_111, false),
+        ] {
+            let result = unreadable_helper_refusal(path, uid, mode, 0);
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "(uid {uid}, mode {:04o}): expected accepted = {accepted} | received: {result:?}",
+                mode & 0o7777
+            );
+        }
+    }
+
+    /// The real thing, for a machine set up for it: a file owned by root that the user can
+    /// run and not read, named by `CHAVEIRO_TEST_ROOT_OWNED_HELPER`. It must be an
+    /// executable that exits with status 0 when started with `-c "exit 0"`, as a copy of
+    /// `/bin/sh` does. Not run without it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_owned_by_root_and_unreadable_is_held_by_a_reference_and_starts() {
+        use crate::process::ChildRequest;
+
+        let Some(path) = std::env::var_os("CHAVEIRO_TEST_ROOT_OWNED_HELPER").map(PathBuf::from)
+        else {
+            return;
+        };
+        let helper = open_helper(&path).unwrap();
+        assert!(
+            !helper.fingerprint().content_was_read(),
+            "(root-owned unreadable helper {}): expected no content to have been read",
+            path.display()
+        );
+        let status = ChildRequest::new(&path)
+            .args(["-c", "exit 0"])
+            .executing_file(helper.into_file())
+            .spawn()
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(status.success(), "(root-owned unreadable helper): expected exit 0 | {status}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_helper_is_held_by_a_reference_and_still_starts_after_a_rename() {
+        use crate::process::ChildRequest;
+
+        let sandbox = Sandbox::new("unreadable-start");
+        let Some(path) = unreadable_shell(&sandbox, "helper") else { return };
+        let helper = open_helper_owned_by(&path, owner_of(&path)).unwrap();
+        let recorded = *helper.fingerprint();
+        let file = helper.into_file();
+
+        // A new file, one that fails when run, takes the path.
+        let replacement = sandbox.file("replacement", b"not a program");
+        fs::rename(&replacement, &path).unwrap();
+
+        // The reference answers for the recorded file, with no content to read.
+        assert!(!recorded.content_was_read());
+        let through_descriptor = inspect_open_helper(&path, &file, false).unwrap();
+        assert_eq!(
+            recorded.differences(&through_descriptor),
+            Vec::<&str>::new(),
+            "(reference to a 0111 helper after a rename): expected the recorded file"
+        );
+
+        let status = ChildRequest::new(&path)
+            .args(["-c", "exit 0"])
+            .executing_file(file)
+            .spawn()
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(
+            status.success(),
+            "(0111 helper started from its reference): expected the recorded program to run \
+             | received: {status}"
         );
     }
 }

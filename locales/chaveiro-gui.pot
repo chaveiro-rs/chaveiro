@@ -1191,6 +1191,10 @@ msgid "Agent {version} running"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Update installed, restart needed"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Looking for the agent"
 msgstr ""
 
@@ -1366,6 +1370,10 @@ msgstr[1] ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "No vault or keys"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "update installed, restart needed"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs

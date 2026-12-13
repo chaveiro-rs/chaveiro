@@ -910,6 +910,9 @@ msgstr "Agente parado"
 msgid "Agent {version} running"
 msgstr "Agente {version} em execução"
 
+msgid "Update installed, restart needed"
+msgstr "Atualização instalada, reinício necessário"
+
 msgid "Looking for the agent"
 msgstr "Procurando o agente"
 
@@ -1043,6 +1046,9 @@ msgstr[1] "{count} chaves desbloqueadas"
 
 msgid "No vault or keys"
 msgstr "Nenhum cofre ou chave"
+
+msgid "update installed, restart needed"
+msgstr "atualização instalada, reinício necessário"
 
 msgid "Copied {label} · clears in {seconds} s"
 msgstr "Copiado: {label} · limpa em {seconds} s"

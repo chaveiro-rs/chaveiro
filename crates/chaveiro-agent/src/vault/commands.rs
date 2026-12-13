@@ -1098,6 +1098,7 @@ mod tests {
                 quick_unlock_system: Some(Arc::clone(&system) as Arc<dyn QuickUnlockSystem>),
                 system_log: None,
                 display_finder: None,
+                executable: None,
             };
             let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
             Self { sandbox, daemon, dialog, system }

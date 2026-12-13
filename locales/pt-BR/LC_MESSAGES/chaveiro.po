@@ -339,6 +339,10 @@ msgid "(no dialog can open: signatures that need an approval are refused; `chave
 msgstr "(nenhum diálogo pode abrir: assinaturas que precisam de aprovação são recusadas; `chaveiro ssh unlock <key>` (uma chave em arquivo) ou `chaveiro vault unlock` (uma chave do cofre) pergunta neste terminal, e uma chave com gate = \"none\" então assina sem supervisão)"
 
 msgctxt "row label"
+msgid "update"
+msgstr "atualização"
+
+msgctxt "row label"
 msgid "keys"
 msgstr "chaves"
 
@@ -380,6 +384,9 @@ msgstr "proteção"
 msgctxt "row label"
 msgid "helpers"
 msgstr "auxiliares"
+
+msgid "installed; restart needed: `chaveiro stop`, then start `chaveiro-agent` again"
+msgstr "instalada; reinício necessário: `chaveiro stop` e, depois, inicie `chaveiro-agent` de novo"
 
 msgctxt "vault state"
 msgid "unavailable"

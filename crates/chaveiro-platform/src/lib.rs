@@ -24,6 +24,8 @@
 //!   start it from.
 //! - [`install_access`]: whether the user's own programs can write or read a file or a
 //!   directory, to warn about an install they can swap programs in.
+//! - [`own_executable`]: whether the running program was replaced on disk, an update that
+//!   waits for a restart.
 //! - [`process_tracing`]: whether another program is attached to a process.
 //! - [`display`]: finding the user's display from a daemon that started before the
 //!   graphical session.
@@ -49,6 +51,7 @@ pub mod install_access;
 pub mod ipc;
 pub mod local_time;
 pub mod memory;
+pub mod own_executable;
 pub mod paths;
 pub mod process;
 pub mod process_tracing;

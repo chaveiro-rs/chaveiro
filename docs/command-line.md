@@ -203,6 +203,14 @@ when any of them can, `false` when none can. An older agent, and any other syste
 out. See [Installing the programs where you cannot
 read them](security.md#installing-the-programs-where-you-cannot-read-them).
 
+When the agent's own program was replaced after it started, as an upgrade from a package
+manager does, `status` has an `update` row at the top, and `status --json` an
+`update_installed` field set to `true`. It means that the agent still runs the old version
+and needs a restart (`chaveiro stop`, then start `chaveiro-agent`); it is not a problem, is
+not in `problems`, and does not change the exit status. An agent that was not replaced, and
+one older than the field, leave it out. See [An update that waits for a
+restart](security.md#an-update-that-waits-for-a-restart).
+
 ```console
 $ chaveiro status
 chaveiro-agent 0.1.0 · pid 79497 · up 2h 14m

@@ -731,6 +731,12 @@ pub struct DaemonStatus {
     /// does not measure it (systems other than Linux), or from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helpers_readable: Option<bool>,
+    /// Whether the daemon's own program was replaced on disk after it started: an update
+    /// was installed, and it takes effect when the daemon restarts. Not a problem, and not
+    /// in [`problems`](Self::problems). Absent when false, and from a daemon older than the
+    /// field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_installed: bool,
     /// The vault, when the daemon has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<VaultStatus>,
@@ -4553,6 +4559,7 @@ mod tests {
             unlocked_keys: 1,
             hardening: vec!["not_dumpable".into()],
             helpers_readable: Some(true),
+            update_installed: false,
             vault: Some(sample_vault()),
             credential_store: Some("Secret Service, collection \"Login\"".into()),
             configuration: Some(ConfigurationStatus {
@@ -4697,6 +4704,28 @@ mod tests {
         older.as_object_mut().unwrap().remove("helpers_readable");
         let read: DaemonStatus = serde_json::from_value(older).unwrap();
         assert_eq!(read.helpers_readable, None);
+    }
+
+    #[test]
+    fn an_installed_update_is_left_out_unless_there_is_one() {
+        let json = serde_json::to_string(&sample_status()).unwrap();
+        assert!(
+            !json.contains("update_installed"),
+            "(no update): expected no field | received: {json}"
+        );
+        let installed = DaemonStatus { update_installed: true, ..sample_status() };
+        let json = serde_json::to_string(&installed).unwrap();
+        assert!(
+            json.contains(r#""update_installed":true"#),
+            "(update installed): expected the field | received: {json}"
+        );
+        let read: DaemonStatus = serde_json::from_str(&json).unwrap();
+        assert!(read.update_installed, "(round trip): expected update_installed = true");
+        // A status from a daemon older than the field reads as no update.
+        let mut older: serde_json::Value = serde_json::from_str(&json).unwrap();
+        older.as_object_mut().unwrap().remove("update_installed");
+        let read: DaemonStatus = serde_json::from_value(older).unwrap();
+        assert!(!read.update_installed, "(older daemon): expected update_installed = false");
     }
 
     fn sample_quick_unlock() -> VaultQuickUnlock {

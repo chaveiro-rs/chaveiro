@@ -3434,6 +3434,7 @@ mod tests {
                     quick_unlock_system: None,
                     system_log: None,
                     display_finder: None,
+                    executable: None,
                 };
                 let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
                 Self { sandbox, daemon, dialog, server }

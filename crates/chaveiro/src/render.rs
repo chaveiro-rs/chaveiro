@@ -158,7 +158,16 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
             )
         )
     };
-    let mut rows = vec![(tr!("row label" => "keys"), keys)];
+    let mut rows = Vec::new();
+    // First, where it is seen: an update waits for the user to restart the agent, which is
+    // news to a person who ran `apt upgrade` and expects the new version to be running.
+    if status.update_installed {
+        rows.push((
+            tr!("row label" => "update"),
+            style.paint(Tone::Warning, update_installed_words()),
+        ));
+    }
+    rows.push((tr!("row label" => "keys"), keys));
     if let Some(vault) = &status.vault {
         let (state, tone) = vault_state_word(vault);
         let whose = match (VaultOffers::of(vault).kind_name(), &vault.account) {
@@ -195,6 +204,12 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
     write_rows(&mut out, style, &rows);
     out.push_str(&problems_section(style, &status.problems));
     out
+}
+
+/// What the `update` row of `chaveiro status` says when the agent's program was replaced
+/// while it ran.
+fn update_installed_words() -> &'static str {
+    tr!("installed; restart needed: `chaveiro stop`, then start `chaveiro-agent` again")
 }
 
 fn vault_state_word(vault: &VaultStatus) -> (&'static str, Tone) {
@@ -1266,6 +1281,7 @@ mod tests {
             unlocked_keys: 1,
             hardening: vec!["not_dumpable".into(), "core_size_zeroed".into()],
             helpers_readable: None,
+            update_installed: false,
             vault: None,
             credential_store: None,
             configuration: None,
@@ -1842,6 +1858,29 @@ mod tests {
             "(not readable): received:\n{}",
             status(Style::PLAIN, &sealed)
         );
+    }
+
+    #[test]
+    fn status_says_an_update_is_installed_as_a_row_and_not_as_a_problem() {
+        let none = status(Style::PLAIN, &sample_status());
+        assert!(!none.contains("update"), "(no update): expected no row | received:\n{none}");
+
+        let installed = DaemonStatus { update_installed: true, ..sample_status() };
+        let text = status(Style::PLAIN, &installed);
+        assert!(
+            text.contains(
+                "\n  update    installed; restart needed: `chaveiro stop`, then start \
+                 `chaveiro-agent` again\n"
+            ),
+            "(update installed): expected the update row | received:\n{text}"
+        );
+        assert!(
+            !text.contains("problems"),
+            "(update installed): expected no problems section | received:\n{text}"
+        );
+        assert_translated_around("status with an installed update", &[], || {
+            status(Style::PLAIN, &installed)
+        });
     }
 
     #[test]

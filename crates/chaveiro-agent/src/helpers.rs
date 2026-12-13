@@ -6,17 +6,20 @@
 //! The agent trusts what these programs tell it: the dialog's answer approves a signature
 //! and the window reads vault fields without a dialog. A program of the user's that can
 //! write the file can be what the agent starts. So the agent records what each program is
-//! when it starts ([`HelperGuard::record`]) and, before each launch, opens the file once
-//! and compares it with the record ([`HelperGuard::open_for_launch`]). A program that
-//! changed is not started, the refusal is written to the audit log, and
-//! [`HelperGuard::problem`] reports it to `chaveiro status`. A swap then takes effect at
-//! the next start of the agent, which is the point where what the user installed is read
-//! again.
+//! when it starts ([`HelperGuard::record`]) and, before each launch, compares it with the
+//! record ([`HelperGuard::open_for_launch`]). A program that changed is not started, the
+//! refusal is written to the audit log, and [`HelperGuard::problem`] reports it to
+//! `chaveiro status`. A swap then takes effect at the next start of the agent, which is
+//! the point where what the user installed is read again.
 //!
-//! On Linux the file that was compared is the file that runs: the open file is handed to
-//! the kernel to start by its descriptor, and a swap of the path in between does nothing.
-//! Elsewhere the program is started by its path after the check, and the two steps can be
-//! told apart by a program quick enough.
+//! On Linux the file that was recorded is the file that runs: the agent keeps the
+//! descriptor it opened at start and hands it to the kernel to start the program from. A
+//! package manager replaces files by rename, which leaves the old inode alive while the
+//! descriptor is open, so after an upgrade the agent still starts the program it checked,
+//! and hashes the content at each launch to catch a write in place. Elsewhere there is no
+//! descriptor to start from: the program is opened by its path at each launch, compared,
+//! and started by its path after the check, and the two steps can be told apart by a
+//! program quick enough.
 
 use std::fs::File;
 use std::io;
@@ -32,6 +35,24 @@ use crate::diagnostics;
 
 /// What to do about a refusal, which every message of one ends with.
 const RESTART_HINT: &str = "restart chaveiro-agent to use the file that is there now";
+
+/// What the log and `chaveiro status` say of a program that could not be recorded. The
+/// platform's own refusal already names the file; another error gets the sentence around it.
+fn record_failure_words(program: &Path, error: &io::Error) -> String {
+    let received = error.to_string();
+    if received.starts_with("(helper ") {
+        received
+    } else {
+        format!(
+            "(helper {}): expected a program to record at start | received: {received}",
+            program.display()
+        )
+    }
+}
+
+/// Whether the agent keeps the descriptor of a program from the start, to launch it from.
+/// Linux starts a program from one (`execveat`); the other systems start it by its path.
+const HOLDS_DESCRIPTOR: bool = cfg!(target_os = "linux");
 
 /// A program, opened, and what it is.
 pub struct OpenedHelper {
@@ -108,6 +129,14 @@ pub struct HelperGuard {
     /// `None` when the program could not be read at the start: whatever is there later is
     /// not what the agent started with.
     baseline: Option<HelperFingerprint>,
+    /// The file opened at the start, which every launch starts the program from. Only
+    /// where the kernel can start a program from a descriptor ([`HOLDS_DESCRIPTOR`]), and
+    /// not for a script, which it cannot: those are opened by their path at each launch.
+    held: Option<File>,
+    /// Why the program was not recorded, when it was there and could not be trusted by what
+    /// can be seen of it: a file the user cannot read that someone besides root can write.
+    /// It is not started, and `chaveiro status` says why, until the agent restarts.
+    unrecordable: Option<String>,
     files: Arc<dyn HelperFiles>,
     audit: Arc<dyn AuditSink>,
     tracing: Arc<dyn ProcessTracing>,
@@ -156,7 +185,8 @@ impl std::fmt::Display for TraceRefusal {
 }
 
 impl HelperGuard {
-    /// Records what the program at `program` is now.
+    /// Records what the program at `program` is now, and on Linux keeps the open file to
+    /// start it from.
     #[must_use]
     pub fn record(
         program: PathBuf,
@@ -164,22 +194,29 @@ impl HelperGuard {
         audit: Arc<dyn AuditSink>,
     ) -> Self {
         let name = file_name_of(&program);
-        let baseline = match files.open(&program) {
-            Ok(opened) => Some(opened.fingerprint),
+        let (baseline, held, unrecordable) = match files.open(&program) {
+            Ok(opened) => {
+                let held = opened.file.filter(|_| HOLDS_DESCRIPTOR && !opened.is_script);
+                (Some(opened.fingerprint), held, None)
+            }
             Err(error) => {
                 // A program that is not there is reported where it is started and in
                 // `chaveiro status`; this says that nothing was recorded.
-                diagnostics::warning(format_args!(
-                    "(helper {}): expected a program to record at start | received: {error}",
-                    program.display()
-                ));
-                None
+                let words = record_failure_words(&program, &error);
+                diagnostics::warning(format_args!("{words}"));
+                // A file that is there and cannot be trusted by what can be seen of it is
+                // a problem the user can fix: it is reported until the agent restarts.
+                let unrecordable = (error.kind() == io::ErrorKind::PermissionDenied)
+                    .then(|| format!("{words}; fix that and restart chaveiro-agent"));
+                (None, None, unrecordable)
             }
         };
         Self {
             program,
             name,
             baseline,
+            held,
+            unrecordable,
             files,
             audit,
             tracing: Arc::new(SystemProcessTracing),
@@ -246,6 +283,14 @@ impl HelperGuard {
         });
     }
 
+    /// Whether the guard holds the program's file from the start. Such a program is started
+    /// from the file it holds, so its path being gone, or naming something else, is for
+    /// [`HelperGuard::open_for_launch`] to judge and not a reason to refuse before it.
+    #[must_use]
+    pub fn holds_descriptor(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// The file name of the program.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -258,17 +303,43 @@ impl HelperGuard {
         &self.program
     }
 
-    /// Opens the program for a launch, and checks it against the record.
+    /// Checks the program against the record for a launch.
     ///
     /// Returns the open file to start the program from, when it can be started that way:
-    /// a script cannot.
+    /// on Linux the file opened at the start, which is the recorded program even when
+    /// another file has taken its path since. A script cannot be started that way, and on
+    /// the other systems there is no descriptor: the program is then opened by its path
+    /// here, and the caller starts it by its path.
+    ///
+    /// A file held from the start is hashed again here, so a write in place is caught. One
+    /// the user cannot read was held as a bare reference and has no content to hash: its
+    /// identity, size and modification time are what is compared (`docs/security.md`). That
+    /// is only trusted of a file root owns and others cannot write: any other such file was
+    /// not recorded at the start, and is refused here with the reason.
     ///
     /// # Errors
     ///
     /// A program that changed, was not there at the start or is gone is refused with the
     /// reason, after an entry in the audit log. A file that cannot be opened for another
-    /// reason gives that error, which is not a change and is not audited.
+    /// reason, or that could not be recorded for its owner and mode, gives that error, which
+    /// is not a change and is not audited.
     pub fn open_for_launch(&self) -> io::Result<Option<File>> {
+        if let Some(words) = &self.unrecordable {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, words.clone()));
+        }
+        if let (Some(held), Some(baseline)) = (&self.held, &self.baseline) {
+            let now =
+                helper_file::inspect_open_helper(&self.program, held, baseline.content_was_read())?;
+            let differences = baseline.differences(&now);
+            if !differences.is_empty() {
+                let what = differences.join(", ");
+                return Err(
+                    self.refuse(&format!("it changed since the agent started ({what})"), &what)
+                );
+            }
+            *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            return held.try_clone().map(Some);
+        }
         let opened = match self.files.open(&self.program) {
             Ok(opened) => opened,
             Err(error) if error.kind() == io::ErrorKind::NotFound && self.baseline.is_some() => {
@@ -320,16 +391,21 @@ impl HelperGuard {
     #[must_use]
     pub fn problem(&self) -> Option<Problem> {
         let message = self
-            .refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unrecordable
             .clone()
+            .or_else(|| self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone())
             .or_else(|| self.changed_by_look())?;
         Some(Problem { kind: Some(ProblemKind::Helper), subject: self.name.clone(), message })
     }
 
     fn changed_by_look(&self) -> Option<String> {
-        let words = match (&self.baseline, self.files.look(&self.program)) {
+        // A file held from the start is looked at through its descriptor: a rename over
+        // the path leaves it as it was, and the program that runs is still the recorded one.
+        let looked = match &self.held {
+            Some(held) => helper_file::look_at_open_helper(&self.program, held),
+            None => self.files.look(&self.program),
+        };
+        let words = match (&self.baseline, looked) {
             (Some(baseline), Ok(stamp)) => {
                 let differences = baseline.stamp().differences(&stamp);
                 if differences.is_empty() {
@@ -1016,5 +1092,208 @@ pub(crate) mod tests {
         let problem = guard.problem().expect("(rewritten): expected a problem");
         assert_eq!(problem.subject, "chaveiro-prompt");
         assert_eq!(audit.events().len(), 1);
+    }
+
+    /// A guard over the real file `program`, and the audit log it writes to.
+    #[cfg(unix)]
+    fn real_guard(program: &Path) -> (HelperGuard, Arc<CollectedAudit>) {
+        let audit = Arc::new(CollectedAudit::default());
+        let guard = HelperGuard::record(
+            program.to_owned(),
+            Arc::new(SystemHelperFiles),
+            Arc::clone(&audit) as Arc<dyn AuditSink>,
+        );
+        (guard, audit)
+    }
+
+    /// A copy of the system shell at `path`: a real executable that exits with the status
+    /// its `-c` argument names, to tell which file ran.
+    #[cfg(unix)]
+    fn install_shell_at(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::copy("/bin/sh", path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Takes `path` with a new file by rename, as dpkg and rpm replace an installed file.
+    #[cfg(unix)]
+    fn replace_by_rename(path: &Path, content: &[u8]) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let incoming = path.with_extension("incoming");
+        fs::write(&incoming, content).unwrap();
+        fs::set_permissions(&incoming, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&incoming, path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn renaming_a_new_file_over_a_recorded_helper_keeps_the_dialog_launchable_and_runs_the_recorded_program()
+     {
+        use chaveiro_platform::process::ChildRequest;
+
+        let directory = TestDirectory::new("guard-rename-over");
+        let program = directory.path().join("chaveiro-prompt");
+        install_shell_at(&program);
+        let (guard, audit) = real_guard(&program);
+
+        // An upgrade: another file takes the path. If it ran, it would exit 7.
+        replace_by_rename(&program, b"#!/bin/sh\nexit 7\n");
+
+        let launchable = guard.open_for_launch();
+        let file = match launchable {
+            Ok(Some(file)) => file,
+            other => panic!(
+                "(helper chaveiro-prompt): expected state: launchable with the recorded file | \
+                 received: {other:?}"
+            ),
+        };
+        let status = ChildRequest::new(&program)
+            .args(["-c", "exit 0"])
+            .executing_file(file)
+            .spawn()
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(
+            status.success(),
+            "(helper chaveiro-prompt): expected to run the program recorded at start (exit 0) | \
+             received: {status}"
+        );
+        assert!(
+            guard.problem().is_none(),
+            "(helper chaveiro-prompt): expected no problem after a rename | received: {:?}",
+            guard.problem()
+        );
+        assert_eq!(audit.events(), [], "(rename over): expected no audit entry");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recorded_helper_written_in_place_is_still_refused_with_helper_changed() {
+        let directory = TestDirectory::new("guard-in-place");
+        let program = directory.path().join("chaveiro-gui");
+        install_shell_at(&program);
+        let (guard, audit) = real_guard(&program);
+        assert!(guard.open_for_launch().is_ok(), "(as recorded): expected a launch to pass");
+        let modified = fs::metadata(&program).unwrap().modified().unwrap();
+
+        // The same bytes but one, and the modification time put back: only the hash sees it.
+        let mut content = fs::read(&program).unwrap();
+        let last = content.len() - 1;
+        content[last] ^= 0xff;
+        let writer = File::options().write(true).open(&program).unwrap();
+        io::Write::write_all(&mut &writer, &content).unwrap();
+        writer.set_modified(modified).unwrap();
+        drop(writer);
+
+        let refused = guard.open_for_launch().unwrap_err();
+        assert!(
+            refused.to_string().starts_with("it changed since the agent started (content)"),
+            "(helper chaveiro-gui): expected state: helper-changed by content | received: \
+             {refused}"
+        );
+        let events = audit.events();
+        assert_eq!(events.len(), 1, "(audit): expected one entry | received: {events:?}");
+        assert_eq!(events[0].reason.as_deref(), Some("helper-changed"));
+        let problem = guard.problem().expect("(written in place): expected a helper problem");
+        assert_eq!(problem.kind, Some(ProblemKind::Helper));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_the_user_cannot_read_and_owns_is_not_recorded_and_is_reported() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let directory = TestDirectory::new("guard-unreadable");
+        let program = directory.path().join("chaveiro-prompt");
+        install_shell_at(&program);
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o111)).unwrap();
+        if File::open(&program).is_ok() {
+            // The account can read it whatever the mode says, as root can.
+            return;
+        }
+        let owner = fs::metadata(&program).unwrap().uid();
+        let (guard, audit) = real_guard(&program);
+
+        // Its owner can make it writable, change it and close it again, and the stamp would
+        // not show it: it is not started, and the problem says what is wrong with it.
+        let refused = guard.open_for_launch().unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::PermissionDenied,
+            "(helper chaveiro-prompt, 0111 owned by uid {owner}): expected state: refused | \
+             received: {refused}"
+        );
+        assert!(!guard.holds_descriptor(), "(not recorded): expected no descriptor held");
+        let problem = guard.problem().expect("(0111 owned by the user): expected a problem");
+        assert_eq!(problem.kind, Some(ProblemKind::Helper));
+        assert_eq!(problem.subject, "chaveiro-prompt");
+        for expected in [
+            program.display().to_string(),
+            format!("received: owner uid {owner}, mode 0111"),
+            "expected a file you can read, or one owned by uid 0".to_owned(),
+        ] {
+            assert!(
+                problem.message.contains(&expected),
+                "(0111 owned by uid {owner}): expected the problem to say {expected:?} | \
+                 received: {}",
+                problem.message
+            );
+        }
+        assert_eq!(audit.events(), [], "(not recorded): expected no audit entry");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_is_not_held_so_a_rename_over_it_is_refused() {
+        let directory = TestDirectory::new("guard-script-rename");
+        let program = directory.path().join("my-prompter");
+        fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
+        let (guard, audit) = real_guard(&program);
+        assert!(guard.open_for_launch().unwrap().is_none(), "(script): expected no descriptor");
+
+        replace_by_rename(&program, b"#!/bin/sh\nexit 7\n");
+        let refused = guard.open_for_launch().unwrap_err();
+        assert_refused_as_another_file("my-prompter", &refused, &audit);
+    }
+
+    /// `refused` is the refusal of a launch for the reason `helper-changed`, with `file`
+    /// first among what changed: every refusal ends with the hint to restart, so the
+    /// reason is read from the start of the message and from the audit entry.
+    #[cfg(unix)]
+    fn assert_refused_as_another_file(who: &str, refused: &io::Error, audit: &CollectedAudit) {
+        assert!(
+            refused.to_string().starts_with("it changed since the agent started (file"),
+            "({who}): expected state: helper-changed by file | received: {refused}"
+        );
+        let events = audit.events();
+        assert_eq!(events.len(), 1, "({who}): expected one audit entry | received: {events:?}");
+        assert_eq!(
+            events[0].reason.as_deref(),
+            Some("helper-changed"),
+            "({who}): expected the reason helper-changed | received: {:?}",
+            events[0].reason
+        );
+        assert!(
+            events[0].purpose.as_deref().is_some_and(|purpose| purpose.starts_with("file")),
+            "({who}): expected the purpose to name the file first | received: {:?}",
+            events[0].purpose
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn without_a_descriptor_a_rename_over_a_recorded_helper_is_refused() {
+        let directory = TestDirectory::new("guard-rename-no-descriptor");
+        let program = directory.path().join("chaveiro-prompt");
+        install_shell_at(&program);
+        let (guard, audit) = real_guard(&program);
+
+        replace_by_rename(&program, b"another program");
+        let refused = guard.open_for_launch().unwrap_err();
+        assert_refused_as_another_file("helper chaveiro-prompt", &refused, &audit);
+        assert!(guard.problem().is_some(), "(renamed over): expected a helper problem");
     }
 }
