@@ -473,7 +473,10 @@ neither trace the process nor read `/proc/<pid>/mem`; on Windows an access list 
 process and its threads lets them only query, wait for and end it. The buffers that
 hold typed secrets are pinned out of swap and wiped when released, on a best effort basis:
 a pin the system refuses (a low `RLIMIT_MEMLOCK` on Linux) is not reported, and the secret is
-used all the same. A field `vault get` receives is wiped when dropped but not pinned.
+used all the same. A field `vault get` receives moves into such a buffer as soon as it
+is read, and stays there while `--copy` waits to take it off the clipboard. The line
+printed to standard output, or the JSON of `--json`, is a second copy that is wiped
+after it is written but not pinned.
 
 The commands that hold no secret (`status`, `ssh keys`, `ssh lock`, `ssh setup`, `vault
 status`, `lock`, `sync`, `logout`, `quick-unlock`, `gui`, `log`, `reload`, `stop`, and

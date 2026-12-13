@@ -156,7 +156,7 @@ pub fn copy_field(
     let (label, item) = (fetched.field.field.as_str(), fetched.field.item.as_str());
     let secret = !is_plain_field(label);
     let keep = keep_for(fetched.keep_for_seconds);
-    let copied = guard.put(fetched.field.value.expose(), secret, label, keep, time.now());
+    let copied = guard.put(fetched.field.value(), secret, label, keep, time.now());
     let waited = copied.and_then(|()| {
         // Whole sentences, with the field as the vault names it: a translation orders the
         // field and the item as its grammar needs.
@@ -221,6 +221,7 @@ mod tests {
     use chaveiro_proto::{SecretText, VaultFieldValue};
 
     use super::*;
+    use crate::run::ReleasedField;
 
     /// The fake clipboard, shared so that a test can look at it while the guard owns one.
     #[derive(Clone, Default)]
@@ -276,13 +277,13 @@ mod tests {
 
     fn fetched(field: &str, value: &str, keep_for_seconds: Option<u64>) -> FieldToCopy {
         FieldToCopy {
-            field: VaultFieldValue {
+            field: ReleasedField::pin(VaultFieldValue {
                 item: "GitHub".into(),
                 item_id: "0b9c1a6e".into(),
                 field: field.into(),
                 value: SecretText::new(value.into()),
                 seconds_remaining: None,
-            },
+            }),
             keep_for_seconds,
         }
     }
