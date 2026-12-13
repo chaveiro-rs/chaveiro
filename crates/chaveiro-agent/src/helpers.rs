@@ -36,6 +36,20 @@ use crate::diagnostics;
 /// What to do about a refusal, which every message of one ends with.
 const RESTART_HINT: &str = "restart chaveiro-agent to use the file that is there now";
 
+/// What the log and `chaveiro status` say of a program that could not be recorded. The
+/// platform's own refusal already names the file; another error gets the sentence around it.
+fn record_failure_words(program: &Path, error: &io::Error) -> String {
+    let received = error.to_string();
+    if received.starts_with("(helper ") {
+        received
+    } else {
+        format!(
+            "(helper {}): expected a program to record at start | received: {received}",
+            program.display()
+        )
+    }
+}
+
 /// Whether the agent keeps the descriptor of a program from the start, to launch it from.
 /// Linux starts a program from one (`execveat`); the other systems start it by its path.
 const HOLDS_DESCRIPTOR: bool = cfg!(target_os = "linux");
@@ -119,6 +133,10 @@ pub struct HelperGuard {
     /// where the kernel can start a program from a descriptor ([`HOLDS_DESCRIPTOR`]), and
     /// not for a script, which it cannot: those are opened by their path at each launch.
     held: Option<File>,
+    /// Why the program was not recorded, when it was there and could not be trusted by what
+    /// can be seen of it: a file the user cannot read that someone besides root can write.
+    /// It is not started, and `chaveiro status` says why, until the agent restarts.
+    unrecordable: Option<String>,
     files: Arc<dyn HelperFiles>,
     audit: Arc<dyn AuditSink>,
     tracing: Arc<dyn ProcessTracing>,
@@ -176,19 +194,21 @@ impl HelperGuard {
         audit: Arc<dyn AuditSink>,
     ) -> Self {
         let name = file_name_of(&program);
-        let (baseline, held) = match files.open(&program) {
+        let (baseline, held, unrecordable) = match files.open(&program) {
             Ok(opened) => {
                 let held = opened.file.filter(|_| HOLDS_DESCRIPTOR && !opened.is_script);
-                (Some(opened.fingerprint), held)
+                (Some(opened.fingerprint), held, None)
             }
             Err(error) => {
                 // A program that is not there is reported where it is started and in
                 // `chaveiro status`; this says that nothing was recorded.
-                diagnostics::warning(format_args!(
-                    "(helper {}): expected a program to record at start | received: {error}",
-                    program.display()
-                ));
-                (None, None)
+                let words = record_failure_words(&program, &error);
+                diagnostics::warning(format_args!("{words}"));
+                // A file that is there and cannot be trusted by what can be seen of it is
+                // a problem the user can fix: it is reported until the agent restarts.
+                let unrecordable = (error.kind() == io::ErrorKind::PermissionDenied)
+                    .then(|| format!("{words}; fix that and restart chaveiro-agent"));
+                (None, None, unrecordable)
             }
         };
         Self {
@@ -196,6 +216,7 @@ impl HelperGuard {
             name,
             baseline,
             held,
+            unrecordable,
             files,
             audit,
             tracing: Arc::new(SystemProcessTracing),
@@ -292,14 +313,20 @@ impl HelperGuard {
     ///
     /// A file held from the start is hashed again here, so a write in place is caught. One
     /// the user cannot read was held as a bare reference and has no content to hash: its
-    /// identity, size and modification time are what is compared (`docs/security.md`).
+    /// identity, size and modification time are what is compared (`docs/security.md`). That
+    /// is only trusted of a file root owns and others cannot write: any other such file was
+    /// not recorded at the start, and is refused here with the reason.
     ///
     /// # Errors
     ///
     /// A program that changed, was not there at the start or is gone is refused with the
     /// reason, after an entry in the audit log. A file that cannot be opened for another
-    /// reason gives that error, which is not a change and is not audited.
+    /// reason, or that could not be recorded for its owner and mode, gives that error, which
+    /// is not a change and is not audited.
     pub fn open_for_launch(&self) -> io::Result<Option<File>> {
+        if let Some(words) = &self.unrecordable {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, words.clone()));
+        }
         if let (Some(held), Some(baseline)) = (&self.held, &self.baseline) {
             let now =
                 helper_file::inspect_open_helper(&self.program, held, baseline.content_was_read())?;
@@ -364,10 +391,9 @@ impl HelperGuard {
     #[must_use]
     pub fn problem(&self) -> Option<Problem> {
         let message = self
-            .refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unrecordable
             .clone()
+            .or_else(|| self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone())
             .or_else(|| self.changed_by_look())?;
         Some(Problem { kind: Some(ProblemKind::Helper), subject: self.name.clone(), message })
     }
@@ -1177,8 +1203,8 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_helper_the_user_cannot_read_is_held_by_a_reference_and_checked_by_its_stamp() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_helper_the_user_cannot_read_and_owns_is_not_recorded_and_is_reported() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         let directory = TestDirectory::new("guard-unreadable");
         let program = directory.path().join("chaveiro-prompt");
@@ -1188,16 +1214,35 @@ pub(crate) mod tests {
             // The account can read it whatever the mode says, as root can.
             return;
         }
-        let (guard, _audit) = real_guard(&program);
+        let owner = fs::metadata(&program).unwrap().uid();
+        let (guard, audit) = real_guard(&program);
 
-        replace_by_rename(&program, b"#!/bin/sh\nexit 7\n");
-        let launchable = guard.open_for_launch();
-        assert!(
-            matches!(launchable, Ok(Some(_))),
-            "(helper chaveiro-prompt, mode 0111): expected state: launchable | received: \
-             {launchable:?}"
+        // Its owner can make it writable, change it and close it again, and the stamp would
+        // not show it: it is not started, and the problem says what is wrong with it.
+        let refused = guard.open_for_launch().unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::PermissionDenied,
+            "(helper chaveiro-prompt, 0111 owned by uid {owner}): expected state: refused | \
+             received: {refused}"
         );
-        assert!(guard.problem().is_none(), "(mode 0111, renamed over): expected no problem");
+        assert!(!guard.holds_descriptor(), "(not recorded): expected no descriptor held");
+        let problem = guard.problem().expect("(0111 owned by the user): expected a problem");
+        assert_eq!(problem.kind, Some(ProblemKind::Helper));
+        assert_eq!(problem.subject, "chaveiro-prompt");
+        for expected in [
+            program.display().to_string(),
+            format!("received: owner uid {owner}, mode 0111"),
+            "expected a file you can read, or one owned by uid 0".to_owned(),
+        ] {
+            assert!(
+                problem.message.contains(&expected),
+                "(0111 owned by uid {owner}): expected the problem to say {expected:?} | \
+                 received: {}",
+                problem.message
+            );
+        }
+        assert_eq!(audit.events(), [], "(not recorded): expected no audit entry");
     }
 
     #[cfg(unix)]

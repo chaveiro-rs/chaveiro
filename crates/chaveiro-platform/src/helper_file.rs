@@ -29,7 +29,8 @@ pub struct HelperFingerprint {
     stamp: FileStamp,
     /// `None` for a file the user cannot read, which is what an install that keeps the
     /// helpers non-dumpable looks like (`0711`, owned by root): its content cannot be
-    /// read to hash, and the user cannot write it either.
+    /// read to hash. [`open_helper`] takes such a file only when root owns it and group
+    /// and others cannot write it, so the stamp is enough to tell a change.
     sha256: Option<[u8; 32]>,
 }
 
@@ -93,18 +94,34 @@ impl OpenHelper {
 /// Opens the program at `path` once and says what it is.
 ///
 /// On Linux a file the user may run but not read is opened as a bare reference to the
-/// file (`O_PATH`), which the kernel starts from all the same; it has no content to hash.
+/// file (`O_PATH`), which the kernel starts from all the same; it has no content to hash,
+/// so only a file that its owner cannot change behind the agent's back is accepted that
+/// way: one owned by root that group and others cannot write. A file of the user's own,
+/// which its owner can make writable, change and close again, is refused.
 ///
 /// # Errors
 ///
-/// The error of the open, or `InvalidData` for something that is not a regular file or
-/// that changed while its content was read.
+/// The error of the open, `PermissionDenied` naming the file, its owner and its mode for an
+/// unreadable file that root does not own or that group or others can write, or
+/// `InvalidData` for something that is not a regular file or that changed while its content
+/// was read.
 pub fn open_helper(path: &Path) -> io::Result<OpenHelper> {
+    open_helper_owned_by(path, SYSTEM_OWNER)
+}
+
+/// The owner whose unreadable files are taken for the system's own: root.
+const SYSTEM_OWNER: u32 = 0;
+
+/// [`open_helper`], with `system_owner` as the owner whose unreadable files are accepted:
+/// a test cannot make a file root's, and gives its own account.
+fn open_helper_owned_by(path: &Path, system_owner: u32) -> io::Result<OpenHelper> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = system_owner;
     let file = match File::open(path) {
         Ok(file) => file,
         #[cfg(target_os = "linux")]
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            return open_unreadable(path, error);
+            return open_unreadable(path, error, system_owner);
         }
         Err(error) => return Err(error),
     };
@@ -192,10 +209,17 @@ pub fn look_at_helper(path: &Path) -> io::Result<FileStamp> {
     Ok(FileStamp::of(&file, &metadata))
 }
 
-/// A file the user can run and not read: its stamp, and no content.
+/// A file the user can run and not read: its stamp, and no content. Without content to hash
+/// the stamp is all that tells a change, so it is accepted only from a file that nobody but
+/// `system_owner` can write.
 #[cfg(target_os = "linux")]
-fn open_unreadable(path: &Path, refused: io::Error) -> io::Result<OpenHelper> {
+fn open_unreadable(path: &Path, refused: io::Error, system_owner: u32) -> io::Result<OpenHelper> {
+    use std::os::unix::fs::MetadataExt;
+
     let file = open_reference(path, refused)?;
+    let metadata = file.metadata()?;
+    require_regular_file(path, &metadata)?;
+    unreadable_helper_refusal(path, metadata.uid(), metadata.mode(), system_owner)?;
     let stamp = look_at_open_helper(path, &file)?;
     // Its first bytes were not read; a program the user cannot read is a program of the
     // system's own, not a wrapper script someone put together.
@@ -204,6 +228,37 @@ fn open_unreadable(path: &Path, refused: io::Error) -> io::Result<OpenHelper> {
         fingerprint: HelperFingerprint { stamp, sha256: None },
         is_script: false,
     })
+}
+
+/// Whether a file with this `uid` and `mode`, which the user cannot read, may be taken as it
+/// is by its stamp: owned by `system_owner`, and not writable by group or others. The
+/// owner of a file can make it writable, change it, set its time back and close it again
+/// with no trace in the stamp, and so can anyone who can write it.
+///
+/// # Errors
+///
+/// `PermissionDenied`, naming the file, its owner and its mode and saying what is expected.
+#[cfg(target_os = "linux")]
+fn unreadable_helper_refusal(
+    path: &Path,
+    uid: u32,
+    mode: u32,
+    system_owner: u32,
+) -> io::Result<()> {
+    const GROUP_OR_OTHERS_WRITE: u32 = 0o022;
+    if uid == system_owner && mode & GROUP_OR_OTHERS_WRITE == 0 {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "(helper {}): expected a file you can read, or one owned by uid {system_owner} that \
+             group and others cannot write, since without its content only its owner and mode \
+             keep it from changing unseen | received: owner uid {uid}, mode {:04o}",
+            path.display(),
+            mode & 0o7777
+        ),
+    ))
 }
 
 /// Only a reference to the file: no read, no write, and it needs no permission on the
@@ -502,27 +557,40 @@ mod tests {
             // The account can read it whatever the mode says, as root can.
             return;
         }
-        let helper = open_helper(&path).unwrap();
+        // The account stands for root here: it owns the file, and nothing can be chowned.
+        let helper = open_helper_owned_by(&path, owner_of(&path)).unwrap();
         assert!(
             !helper.fingerprint().content_was_read(),
             "(mode 0111): expected no content to have been read"
         );
+        let fingerprint_again =
+            || *open_helper_owned_by(&path, owner_of(&path)).unwrap().fingerprint();
 
         // Still the same file at the next look, and a replacement is another file.
-        assert_eq!(helper.fingerprint().differences(&fingerprint_of(&path)), Vec::<&str>::new());
+        assert_eq!(helper.fingerprint().differences(&fingerprint_again()), Vec::<&str>::new());
         let replacement = sandbox.file("replacement", b"program");
         fs::set_permissions(&replacement, fs::Permissions::from_mode(0o111)).unwrap();
         fs::rename(&replacement, &path).unwrap();
-        let differences = helper.fingerprint().differences(&fingerprint_of(&path));
+        let differences = helper.fingerprint().differences(&fingerprint_again());
         assert!(
             differences.contains(&"file"),
             "(unreadable helper replaced by rename): expected `file` | received: {differences:?}"
         );
     }
 
+    /// The uid that owns `path`.
+    #[cfg(target_os = "linux")]
+    fn owner_of(path: &Path) -> u32 {
+        use std::os::unix::fs::MetadataExt;
+
+        fs::metadata(path).unwrap().uid()
+    }
+
     /// What an install at `0711`, owned by root, is to the user: a program the kernel
     /// starts and the user cannot read. The sandbox's own copy at `0111` is the same to
-    /// its owner. Returns `None` for an account that can read it anyway, as root can.
+    /// its owner, but a file its owner can change is not accepted as a root-owned one is:
+    /// tests that need it accepted name its owner as the system's. Returns `None` for an
+    /// account that can read it anyway, as root can.
     #[cfg(target_os = "linux")]
     fn unreadable_shell(sandbox: &Sandbox, name: &str) -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
@@ -533,6 +601,85 @@ mod tests {
         File::open(&path).is_err().then_some(path)
     }
 
+    /// A helper its owner can change, which the owner's account cannot read, is not taken by
+    /// its stamp: the owner can `chmod u+w`, write the same number of bytes, put the time
+    /// back and close the file again, and the stamp would not show it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_helper_the_user_owns_is_refused_with_its_owner_and_mode() {
+        let sandbox = Sandbox::new("unreadable-user-owned");
+        let Some(path) = unreadable_shell(&sandbox, "helper") else { return };
+
+        let error = open_helper(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "(0111, owned by the user)");
+        let message = error.to_string();
+        let owner = owner_of(&path);
+        for expected in [
+            path.display().to_string(),
+            format!("received: owner uid {owner}, mode 0111"),
+            "expected a file you can read, or one owned by uid 0".to_owned(),
+        ] {
+            assert!(
+                message.contains(&expected),
+                "(0111 helper owned by uid {owner}): expected the refusal to say {expected:?} \
+                 | received: {message}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_helper_is_accepted_only_when_the_system_owns_it_and_others_cannot_write() {
+        let path = Path::new("/usr/lib/chaveiro/chaveiro-prompt");
+        for (uid, mode, accepted) in [
+            (0, 0o100_711, true),
+            (0, 0o100_111, true),
+            (0, 0o100_755, true),
+            (0, 0o100_712, false),
+            (0, 0o100_721, false),
+            (0, 0o100_777, false),
+            (1000, 0o100_711, false),
+            (1000, 0o100_111, false),
+        ] {
+            let result = unreadable_helper_refusal(path, uid, mode, 0);
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "(uid {uid}, mode {:04o}): expected accepted = {accepted} | received: {result:?}",
+                mode & 0o7777
+            );
+        }
+    }
+
+    /// The real thing, for a machine set up for it: a file owned by root that the user can
+    /// run and not read, named by `CHAVEIRO_TEST_ROOT_OWNED_HELPER`. It must be an
+    /// executable that exits with status 0 when started with `-c "exit 0"`, as a copy of
+    /// `/bin/sh` does. Not run without it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_owned_by_root_and_unreadable_is_held_by_a_reference_and_starts() {
+        use crate::process::ChildRequest;
+
+        let Some(path) = std::env::var_os("CHAVEIRO_TEST_ROOT_OWNED_HELPER").map(PathBuf::from)
+        else {
+            return;
+        };
+        let helper = open_helper(&path).unwrap();
+        assert!(
+            !helper.fingerprint().content_was_read(),
+            "(root-owned unreadable helper {}): expected no content to have been read",
+            path.display()
+        );
+        let status = ChildRequest::new(&path)
+            .args(["-c", "exit 0"])
+            .executing_file(helper.into_file())
+            .spawn()
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(status.success(), "(root-owned unreadable helper): expected exit 0 | {status}");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn an_unreadable_helper_is_held_by_a_reference_and_still_starts_after_a_rename() {
@@ -540,7 +687,7 @@ mod tests {
 
         let sandbox = Sandbox::new("unreadable-start");
         let Some(path) = unreadable_shell(&sandbox, "helper") else { return };
-        let helper = open_helper(&path).unwrap();
+        let helper = open_helper_owned_by(&path, owner_of(&path)).unwrap();
         let recorded = *helper.fingerprint();
         let file = helper.into_file();
 

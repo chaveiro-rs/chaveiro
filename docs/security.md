@@ -593,11 +593,29 @@ below](#installing-the-programs-where-you-cannot-read-them) (`0711`, owned by ro
 be opened for reading, so the agent holds a bare reference to the file (`O_PATH`). The
 kernel starts a program from that reference, which only needs the right to run it, and a
 rename over the path does not change what it refers to. It was started that way on a WSL 2
-kernel (`6.18.58.1-microsoft-standard-WSL2`) from a file at mode `0111`, after another
-file took its path; only that kernel was tried. The reference has no content to hash, so for
-such a program the launch compares the file's identity, size and modification time. In a
-directory that only root can write nobody else can replace or change the file, which is the
-protection that check relies on.
+kernel (`6.18.58.1-microsoft-standard-WSL2`) from a file at mode `0111` that another file
+then replaced by rename, and from a copy of `/bin/sh` owned by root at `0711` that an
+unprivileged user cannot read; only that kernel was tried. The reference has no content to
+hash, so for such a program the launch compares the file's identity, size and modification
+time.
+
+That comparison is only worth something for a file that nobody who runs as you can write.
+The owner of a file can `chmod u+w` it, write the same number of bytes, set the
+modification time back and `chmod` it closed again, and the identity, size and time are
+as they were. So the agent takes a program you cannot read by its stamp only when all of
+this holds:
+
+- it is owned by root (uid 0);
+- its mode gives no write to group or others;
+- its directory can only be written by root, so that no one renames another file over it.
+  The agent does not check this one: `chaveiro-agent --check` and `chaveiro status` warn
+  when the directory is writable by you.
+
+A program you cannot read that does not meet the first two, such as a `0111` copy that you
+own, is not recorded and is not started. The log, `chaveiro status` (a problem of the kind
+`helper` that names the file, its owner and its mode) and the failed launch say what was
+expected: a file you can read, or one owned by root that group and others cannot write.
+Fix the owner and mode, or make it readable, and restart the agent.
 
 On Windows and macOS there is no descriptor to start from. The agent opens the program by
 its path at each launch, compares it with the record and starts it by its path, so a
@@ -646,8 +664,10 @@ not claimed.
 On Linux `chaveiro status` has a `helpers` line that says whether your programs can read
 the dialog and the window, so an install that was meant to be closed and is not shows. For
 a program the agent cannot read, what it compares at launch is the file's identity, size
-and modification time, since there is no content to hash. In a directory that only root
-can write, nobody else can replace the file, which is what that check is for.
+and modification time, since there is no content to hash. That is relied on only for a file
+owned by root that group and others cannot write, in a directory that only root can
+write, as the install above makes it; [Replacing a program after the
+start](#replacing-a-program-after-the-start) says what happens to any other.
 
 Where the install stays readable, the agent checks afterwards. A program that hardens
 itself is closed to new attachments by your other programs, so one that has a tracer when
