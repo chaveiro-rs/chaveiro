@@ -622,7 +622,12 @@ its path at each launch, compares it with the record and starts it by its path, 
 replacement in the short time between the two is not caught, and a program replaced by an
 update is refused as a change until the agent restarts. Their updaters stop the agent
 before they replace anything. A directory that only an administrator can write closes the
-gap, and the warnings above say when yours is not.
+gap, and the warnings above say when yours is not. On Windows the
+[MSI](install.md#windows-installer-msi) installs to `%ProgramFiles%\chaveiro`, which only
+an administrator can write, so an install made with it has no such gap: the agent finds the
+dialog and the window beside its own executable there like anywhere else. The gap remains
+for the zip unpacked into a directory of your own, and for an MSI installed with
+`INSTALLFOLDER` set to one.
 
 #### An update that waits for a restart
 

@@ -6,6 +6,8 @@ name: release
 # A manual run, or a pull request that touches the pipeline, builds and checks the same
 # archives and keeps them as workflow artifacts, with no release.
 #
+# The Windows archives also come as an MSI, built and smoke tested in the `msi` job.
+#
 # The macOS archives also come as a disk image. With the Apple secrets set (docs/install.md
 # lists them) a tag, or a manual run from main, signs the app with the Developer ID,
 # notarizes the image and staples the ticket. A tag with the certificate but not every other
@@ -21,6 +23,7 @@ on:
       - .github/scripts/macos-*.sh
       - .github/scripts/update_manifest.py
       - packaging/macos/**
+      - packaging/windows/**
       - docs/releases/**
       - about.toml
       - about.hbs
@@ -427,9 +430,76 @@ jobs:
         if: always() && steps.signing.outputs.enabled == 'true'
         run: packaging/macos/remove-certificate.sh
 
+  # The Windows installer, one per architecture, built from the programs of that target's
+  # archive so the MSI and the zip hold the same files. WiX v6.0.2 is the last release before
+  # the v7 EULA gate (`wix eula accept`), which a maintainer must accept for the project.
+  # The smoke test installs the MSI on the runner itself, quietly, and uninstalls it.
+  msi:
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            arch: x64
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      NAME: chaveiro-${{ needs.version.outputs.version }}-${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+      WIX_VERSION: 6.0.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ runner.temp }}/archive
+      - name: Install WiX
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP wix
+          dotnet tool install wix --version $env:WIX_VERSION --tool-path $tools
+          if ($LASTEXITCODE -ne 0) { throw "(dotnet tool install wix): expected exit status 0 | received: $LASTEXITCODE" }
+          $tools | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & "$tools\wix.exe" extension add --global "WixToolset.UI.wixext/$env:WIX_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "(wix extension add): expected exit status 0 | received: $LASTEXITCODE" }
+      - name: Build the MSI
+        run: |
+          $unpacked = Join-Path $env:RUNNER_TEMP unpacked
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\archive\$env:NAME.zip" -DestinationPath $unpacked
+          New-Item -ItemType Directory -Force dist | Out-Null
+          packaging/windows/build-msi.ps1 -Version $env:VERSION -Architecture ${{ matrix.arch }} `
+            -ProgramsDir "$unpacked\$env:NAME" -Output "dist\$env:NAME.msi"
+          Get-ChildItem dist
+      - name: Smoke test the MSI
+        run: packaging/windows/smoke-msi.ps1 -Msi "dist\$env:NAME.msi" -Version $env:VERSION
+      # Pull requests from forks get no OIDC token, so they cannot attest.
+      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/${{ env.NAME }}.msi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}-msi
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
   # Checksums and notes for the release, kept as an artifact so a dry run shows them too.
   assemble:
-    needs: [version, build]
+    needs: [version, build, msi]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -453,7 +523,7 @@ jobs:
       - name: Checksums
         working-directory: release
         run: |
-          sha256sum chaveiro-*.zip chaveiro-*.tar.gz chaveiro-*.dmg > SHA256SUMS
+          sha256sum chaveiro-*.zip chaveiro-*.tar.gz chaveiro-*.dmg chaveiro-*.msi > SHA256SUMS
           cat SHA256SUMS
       # What the updater downloads for each target, with its hash and size. It goes into the
       # draft unsigned: a maintainer signs it on their own machine before publishing, and no

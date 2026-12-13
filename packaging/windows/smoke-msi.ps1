@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Installs an MSI quietly, checks what it left, and uninstalls it. Run it elevated, on a
+# machine where chaveiro is not installed: it uses the real %ProgramFiles%\chaveiro and
+# the machine PATH, and leaves both as it found them.
+#
+#   smoke-msi.ps1 -Msi chaveiro.msi -Version 0.1.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $Msi,
+    # The version every program must print.
+    [Parameter(Mandatory)] [string] $Version
+)
+
+$ErrorActionPreference = 'Stop'
+$Msi = (Resolve-Path -LiteralPath $Msi).Path
+$installDirectory = Join-Path $env:ProgramFiles 'chaveiro'
+$logDirectory = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
+$programs = @('chaveiro', 'chaveiro-agent', 'chaveiro-prompt', 'chaveiro-gui', 'chaveiro-wsl')
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$machinePathKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+
+function Fail([string] $what, [string] $expected, [string] $received) {
+    throw "($what): expected $expected | received: $received"
+}
+
+function Invoke-Msiexec([string] $label, [string[]] $arguments) {
+    $log = Join-Path $logDirectory "chaveiro-msi-$label.log"
+    $process = Start-Process -FilePath msiexec.exe -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")) -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        if (Test-Path $log) { Get-Content $log -Tail 60 | Write-Host }
+        # 3010 is "success, a restart is needed": a program was in use and not closed.
+        Fail "msiexec $label" 'exit status 0, no restart needed' "$($process.ExitCode) (log: $log)"
+    }
+}
+
+# What `program --version` prints. `&` neither waits for nor captures a program built for
+# the Windows subsystem, such as the agent, so the process is started and read by hand.
+function Get-VersionText([string] $program) {
+    $start = New-Object Diagnostics.ProcessStartInfo $program, '--version'
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $output = $process.StandardOutput.ReadToEnd()
+    $errors = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+        Fail "$program --version" 'exit status 0' "$($process.ExitCode): $errors"
+    }
+    return $output.Trim()
+}
+
+function Get-MachinePathEntries {
+    $path = (Get-ItemProperty -Path $machinePathKey -Name Path).Path
+    return $path -split ';' | Where-Object { $_ }
+}
+
+function Test-OnMachinePath {
+    return [bool] ((Get-MachinePathEntries | ForEach-Object { $_.TrimEnd('\') }) -contains $installDirectory)
+}
+
+if (Test-Path -LiteralPath $installDirectory) {
+    Fail 'install directory before the test' 'none, a clean runner' "$installDirectory exists"
+}
+if (Test-OnMachinePath) {
+    Fail 'machine PATH before the test' "no $installDirectory entry" 'one is there'
+}
+$runValueBefore = (Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue).'chaveiro-agent'
+
+$installed = $false
+try {
+    Invoke-Msiexec 'install' @('/i', "`"$Msi`"")
+    $installed = $true
+
+    foreach ($program in $programs) {
+        $path = Join-Path $installDirectory "$program.exe"
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            Fail "$program" "a file in $installDirectory" "no file at $path"
+        }
+        # chaveiro-wsl names its role after the version: "(listener)" or "(relay)".
+        $output = Get-VersionText $path
+        Write-Host $output
+        if ($output -ne "$program $Version" -and -not $output.StartsWith("$program $Version (")) {
+            Fail "$program --version" "$program $Version" $output
+        }
+    }
+    foreach ($document in 'LICENSE', 'README.md', 'THIRD-PARTY-LICENSES.txt') {
+        if (-not (Test-Path -LiteralPath (Join-Path $installDirectory $document))) {
+            Fail 'documents' "$document in $installDirectory" 'missing'
+        }
+    }
+
+    if (-not (Test-OnMachinePath)) {
+        Fail 'machine PATH after the install' "an entry for $installDirectory" ((Get-MachinePathEntries) -join ';')
+    }
+
+    # No per-user state: the start at login stays with `chaveiro autostart enable`.
+    $runValueAfter = (Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue).'chaveiro-agent'
+    if ($runValueAfter -ne $runValueBefore) {
+        Fail 'Run value of the installing user' "unchanged ($runValueBefore)" "$runValueAfter"
+    }
+
+    # The install is closed: ordinary users can read and run it and cannot write it.
+    $writeRights = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+    $users = New-Object Security.Principal.SecurityIdentifier ([Security.Principal.WellKnownSidType]::BuiltinUsersSid, $null)
+    # Asked for as SIDs: an account name in the list may not resolve on the runner.
+    $rules = (Get-Acl -LiteralPath $installDirectory).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    $writable = $rules | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and $_.IdentityReference -eq $users -and ($_.FileSystemRights -band $writeRights)
+    }
+    if ($writable) {
+        Fail 'install directory access' 'no write right for BUILTIN\Users' ($writable | ForEach-Object { "$($_.IdentityReference) $($_.FileSystemRights)" })
+    }
+}
+finally {
+    if ($installed) {
+        Invoke-Msiexec 'uninstall' @('/x', "`"$Msi`"")
+    }
+}
+
+if (Test-Path -LiteralPath $installDirectory) {
+    Fail 'install directory after the uninstall' 'removed' "$installDirectory still exists: $((Get-ChildItem $installDirectory).Name -join ', ')"
+}
+if (Test-OnMachinePath) {
+    Fail 'machine PATH after the uninstall' "no $installDirectory entry" 'it is still there'
+}
+Write-Host "MSI smoke test passed: $Msi"

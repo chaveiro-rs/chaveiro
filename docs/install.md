@@ -1,16 +1,16 @@
 # Installing
 
 When a [release](https://github.com/chaveiro-rs/chaveiro/releases) is published, it has
-one archive per system and processor, a `SHA256SUMS` file, and a build attestation for each
-archive. None may exist yet: check that page, and until one does, build from source as in
+one archive per system and processor, an MSI installer for Windows, a `SHA256SUMS` file,
+and a build attestation for each archive and installer. None may exist yet: check that page, and until one does, build from source as in
 [Development](../README.md#development) and skip to [Put the programs in
 place](#put-the-programs-in-place) (the programs are in `target/release`). The commands
 below use `<version>` for the number of the release you download.
 
 | System | Archive |
 | --- | --- |
-| Windows, x86-64 | `chaveiro-<version>-x86_64-pc-windows-msvc.zip` |
-| Windows, ARM64 | `chaveiro-<version>-aarch64-pc-windows-msvc.zip` |
+| Windows, x86-64 | `chaveiro-<version>-x86_64-pc-windows-msvc.zip`, `.msi` |
+| Windows, ARM64 | `chaveiro-<version>-aarch64-pc-windows-msvc.zip`, `.msi` |
 | Linux, x86-64 | `chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux, ARM64 | `chaveiro-<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | macOS, Apple silicon | `chaveiro-<version>-aarch64-apple-darwin.tar.gz`, `.dmg` |
@@ -63,19 +63,22 @@ gh attestation verify chaveiro-<version>-x86_64-pc-windows-msvc.zip `
   --repo chaveiro-rs/chaveiro --source-ref refs/tags/v<version>
 ```
 
-The checksum shows the download is intact. The attestation shows the archive was built by
-this repository's release workflow from that tag, on a GitHub-hosted runner.
+The same two checks apply to the `.msi` of a Windows release. The checksum shows the
+download is intact. The attestation shows the archive was built by this repository's
+release workflow from that tag, on a GitHub-hosted runner.
 `gh attestation verify` needs a GitHub login (`gh auth login`).
 
 ### Windows: SmartScreen
 
-The programs are not code-signed. Windows marks files downloaded from the internet, and
-SmartScreen may stop the first start of a marked program with "Windows protected your PC".
-After the checks above, clear the mark on the archive before unpacking it, so the programs
-do not inherit it:
+The programs and the installer are not code-signed. Windows marks files downloaded from
+the internet, and SmartScreen may stop the first start of a marked program or installer
+with "Windows protected your PC", and the installer's prompt names the publisher as
+unknown. After the checks above, clear the mark on the archive before unpacking it, so the
+programs do not inherit it, or on the installer before running it:
 
 ```powershell
 Unblock-File chaveiro-<version>-x86_64-pc-windows-msvc.zip
+Unblock-File chaveiro-<version>-x86_64-pc-windows-msvc.msi
 ```
 
 ### macOS: Gatekeeper
@@ -140,8 +143,8 @@ for the agent beside itself. Start the agent from the bundle too, as `chaveiro a
 enable` does, and not from a copy elsewhere: it starts the dialog and the window from
 its own directory. The bundle's main program is the window, `chaveiro-gui`.
 
-On Windows, a directory of your own such as `%LOCALAPPDATA%\Programs\chaveiro`, added to
-your user `PATH`:
+On Windows, use the [installer](#windows-installer-msi), or the archive in a directory of
+your own such as `%LOCALAPPDATA%\Programs\chaveiro`, added to your user `PATH`:
 
 ```powershell
 Expand-Archive chaveiro-<version>-x86_64-pc-windows-msvc.zip -DestinationPath $env:TEMP\chaveiro
@@ -150,6 +153,37 @@ New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $env:TEMP\chaveiro\chaveiro-<version>-x86_64-pc-windows-msvc\*.exe $dir
 [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$dir", 'User')
 ```
+
+### Windows installer (MSI)
+
+The `.msi` installs the five programs, `LICENSE`, `README.md` and
+`THIRD-PARTY-LICENSES.txt` into `C:\Program Files\chaveiro` for every user of the machine,
+and adds that directory to the machine `PATH`. It asks for administrator rights. Double-click
+it, or from an elevated PowerShell:
+
+```powershell
+msiexec /i chaveiro-<version>-x86_64-pc-windows-msvc.msi /qn /l*v $env:TEMP\chaveiro-install.log
+```
+
+- **Why Program Files.** Only an administrator can write there, so no program running as
+  you can replace the dialog or the window between the agent's check and its start. See
+  [Replacing a program after the start](security.md#replacing-a-program-after-the-start).
+  The wizard does not offer another directory. `INSTALLFOLDER=<directory>` on the
+  command line does, and then that directory's own permissions apply.
+- **No per-user state.** The installer writes nothing under your account: no `Run` value,
+  no configuration. Run `chaveiro autostart enable` from a new terminal to start the agent
+  at login.
+- **The WSL relay is running.** Windows' Restart Manager finds it. The wizard lists it and
+  offers to close it, and a quiet install closes it. The install schedules no reboot.
+- **The agent is running.** Stop it first with `chaveiro stop`. The agent restricts access
+  to its own process, so Restart Manager cannot see it and the installer does not close it.
+  The install still replaces the programs and schedules no reboot, but the agent keeps
+  running the old one: `chaveiro status` says an update is installed and the agent needs a
+  restart, and a dialog or window the upgrade changed is refused as `helper-changed` until
+  you stop it and start the new one. Its unlocked keys are lost when it stops.
+- **Upgrade.** Run the newer `.msi`. It replaces the older one, whatever its location was.
+  An older version cannot be installed over a newer one; uninstall first.
+- **Unsigned.** See [Windows: SmartScreen](#windows-smartscreen).
 
 ### Linux: system libraries
 
@@ -242,7 +276,8 @@ For WSL, put the Linux `chaveiro-wsl` on the `PATH` inside the distribution and 
 
 ## Upgrade
 
-Stop the agent, replace the programs in the same directory, and start it again:
+With the [MSI](#windows-installer-msi), run the newer one. Otherwise stop the agent,
+replace the programs in the same directory, and start it again:
 
 ```sh
 chaveiro stop
@@ -260,7 +295,11 @@ chaveiro autostart disable
 chaveiro stop
 ```
 
-Inside WSL, `chaveiro-wsl uninstall`. Then delete the programs. The configuration, the audit
+Inside WSL, `chaveiro-wsl uninstall`. Then delete the programs, or uninstall the MSI from
+Settings > Apps or with `msiexec /x <the .msi> /qn`; that removes the programs and the
+`PATH` entry, so stop the agent first. It cannot reach the `Run` value of each user, which
+is why `chaveiro autostart disable` comes first: a value left behind starts nothing, and
+a later install's `chaveiro autostart` and agent log name the program that is missing. The configuration, the audit
 log and the vault cache stay until you delete them; their
 [locations](configuration.md#locations) are:
 
