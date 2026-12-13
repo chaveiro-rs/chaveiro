@@ -1,0 +1,14 @@
+# The keys an update is trusted for, in OpenSSH's allowed_signers format.
+#
+# This file is the single source of truth. The publish workflow and sign-release.sh verify
+# with it through `ssh-keygen -Y verify`, and the updater embeds it with include_str!.
+# `namespaces` limits both keys to update manifests: a signature the same key made over a
+# Git commit, or any other namespace, is not an update.
+#
+# chaveiro-sign is the primary key and lives on the maintainer's machine. chaveiro-backup
+# is kept offline for the day the primary leaks (docs/release-signing.md, Keys).
+#
+# Changing this file changes who can ship an update to every install. Review it like code
+# that runs on every machine.
+chaveiro-sign namespaces="chaveiro-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHoqEhg9rY+3xJaNLZC3A+yV2b+g1fWeCOpbmC3r322L
+chaveiro-backup namespaces="chaveiro-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBcNwiMZ3S/XveuhoDKBVUynLQyFHIK482YEAq1U32l2
