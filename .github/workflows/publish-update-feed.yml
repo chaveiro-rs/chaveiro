@@ -9,12 +9,19 @@ name: publish-update-feed
 # The run fails, and deploys nothing, when the release has no update-manifest.json.sig
 # that verifies against packaging/update-signers, or when the manifest's version or
 # channel is not the release's. A Pages deployment replaces the whole site, so each run
-# rebuilds both channels from the published releases. See docs/release-signing.md.
+# rebuilds both channels from the published releases, each serving its highest release that
+# verifies: one published without a signature is skipped with a warning, and its channel
+# keeps the previous signed release. See docs/release-signing.md.
 #
 # This workflow reads a signature and public keys. It has no signing key and needs none.
+#
+# A manual run (`gh workflow run publish-update-feed.yml`) rebuilds the feed from the
+# published releases without publishing anything, for a feed that has lost a channel.
+# Every release it serves is verified the same way.
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -43,7 +50,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
-        run: .github/scripts/publish-feed.sh "$RELEASE_TAG" "$RELEASE_PRERELEASE" "$RUNNER_TEMP/site"
+        # On a manual run both are empty and only the site directory is passed.
+        run: .github/scripts/publish-feed.sh "$RUNNER_TEMP/site" ${RELEASE_TAG:+"$RELEASE_TAG" "$RELEASE_PRERELEASE"}
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/site
@@ -55,8 +63,9 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    # The environment's rules match the tag of a release run, so it must allow `v*`
-    # (docs/release-signing.md, Repository settings).
+    # The environment's rules match the ref of the run: the tag for a release, `main` for a
+    # manual run. It must allow both `v*` and the default branch (docs/release-signing.md,
+    # Repository settings).
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -238,7 +238,11 @@ class PublishFeedTests(ReleaseScriptTestCase):
         self.site = self.scratch / "site"
 
     def publish(self, tag, prerelease=False):
-        return self.run_script(PUBLISH_FEED, tag, "true" if prerelease else "false", str(self.site))
+        return self.run_script(PUBLISH_FEED, str(self.site), tag, "true" if prerelease else "false")
+
+    def rebuild(self, **kwargs):
+        """A run that publishes nothing (workflow_dispatch): no release is named."""
+        return self.run_script(PUBLISH_FEED, str(self.site), **kwargs)
 
     def feed(self, name):
         path = self.site / "updates" / name
@@ -323,7 +327,7 @@ class PublishFeedTests(ReleaseScriptTestCase):
         (directory / "update-manifest.json").unlink()
         self.assertRefused(self.publish("v0.1.0"), "no assets match the file pattern", "(update-manifest.json.sig)")
 
-    def test_another_channel_that_no_longer_verifies_is_left_out_with_a_warning(self):
+    def test_a_channel_with_no_release_that_verifies_has_no_file_and_a_warning(self):
         self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
         self.add_release("v0.2.0-beta.1", draft=False, signed_by=STRANGER)
         outcome = self.publish("v0.1.0")
@@ -331,12 +335,50 @@ class PublishFeedTests(ReleaseScriptTestCase):
         self.assertIsNotNone(self.feed("stable.json"))
         self.assertIsNone(self.feed("beta.json"))
         self.assertIsNone(self.feed("beta.json.sig"))
-        self.assertIn("::warning::(updates/beta.json): expected a release that verifies | received: v0.2.0-beta.1, left out of the feed", outcome.output)
+        self.assertIn("::warning::(updates/beta.json): expected a release that verifies | received: v0.2.0-beta.1, skipped:", outcome.output)
+        self.assertIn("received: none of v0.2.0-beta.1; the feed has no beta channel", outcome.output)
+
+    def test_a_stable_release_published_unsigned_does_not_take_the_stable_channel_down(self):
+        # Published from the web UI without sign-release.sh: it is the highest stable
+        # release but cannot be served, and the next publish, of a beta, rebuilds the site.
+        signed = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.2.0", draft=False)
+        beta = self.add_release("v0.3.0-beta.1", draft=False, signed_by=PRIMARY)
+        outcome = self.publish("v0.3.0-beta.1", prerelease=True)
+        self.assertAccepted(outcome)
+        self.assertEqual(self.feed("stable.json"), (signed / "update-manifest.json").read_bytes(), "(updates/stable.json): expected the previous signed release, v0.1.0 | received: something else")
+        self.assertEqual(self.feed("stable.json.sig"), (signed / "update-manifest.json.sig").read_bytes())
+        self.assertEqual(self.feed("beta.json"), (beta / "update-manifest.json").read_bytes())
+        self.assertIn("::warning::(updates/stable.json): expected a release that verifies | received: v0.2.0, skipped:", outcome.output)
+
+    def test_the_channel_walks_down_past_every_release_that_does_not_verify(self):
+        signed = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.2.0", draft=False, signed_by=STRANGER)
+        self.add_release("v0.3.0", draft=False)
+        outcome = self.rebuild()
+        self.assertAccepted(outcome)
+        self.assertEqual(self.feed("stable.json"), (signed / "update-manifest.json").read_bytes())
+        for skipped in ("v0.3.0", "v0.2.0"):
+            self.assertIn(f"received: {skipped}, skipped:", outcome.output)
+        self.assertNotIn("received: v0.1.0, skipped", outcome.output)
+
+    def test_a_rebuild_with_no_release_named_verifies_every_release_it_serves(self):
+        stable = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        beta = self.add_release("v0.2.0-beta.1", draft=False, signed_by=BACKUP)
+        self.assertAccepted(self.rebuild())
+        self.assertEqual(self.feed("stable.json"), (stable / "update-manifest.json").read_bytes())
+        self.assertEqual(self.feed("beta.json"), (beta / "update-manifest.json").read_bytes())
+
+    def test_a_rebuild_fails_when_no_release_verifies(self):
+        self.add_release("v0.1.0", draft=False)
+        outcome = self.rebuild()
+        self.assertRefused(outcome, "(feed): expected at least one channel that verifies | received: none")
+        self.assertIsNone(self.feed("stable.json"))
 
     def test_the_step_summary_lists_each_channel_deployed(self):
         self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
         summary = self.scratch / "summary.md"
-        outcome = self.run_script(PUBLISH_FEED, "v0.1.0", "false", str(self.site), extra_env={"GITHUB_STEP_SUMMARY": str(summary)})
+        outcome = self.run_script(PUBLISH_FEED, str(self.site), "v0.1.0", "false", extra_env={"GITHUB_STEP_SUMMARY": str(summary)})
         self.assertAccepted(outcome)
         self.assertEqual(summary.read_text(), "- `updates/stable.json`: v0.1.0\n")
 

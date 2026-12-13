@@ -5,7 +5,7 @@
     update_manifest.py check-assets --manifest F --dir D --repository O/R --tag vV --prerelease true|false
     update_manifest.py verify       --manifest F --signature F --signers F --tag vV --prerelease true|false
     update_manifest.py public-key   --signers F --principal NAME
-    update_manifest.py latest       --releases F --channel stable|beta
+    update_manifest.py candidates   --releases F --channel stable|beta
 
 `release.yml` generates the manifest, a maintainer signs it off CI with
 `.github/scripts/sign-release.sh`, and `publish-update-feed.yml` verifies it again before
@@ -114,15 +114,15 @@ def precedence(version: str):
     return (major, minor, patch, 0 if pre else 1, identifiers)
 
 
-def latest_tags(releases: list[dict]) -> dict[str, str | None]:
-    """The highest published release of each channel, by version and not by date.
+def channel_candidates(releases: list[dict]) -> dict[str, list[str]]:
+    """The published releases of each channel, highest version first, not newest first.
 
-    A patch for an old line, published after a newer line, does not become the latest.
-    A release whose pre-release flag disagrees with its tag is left out: the feed will not
-    guess which one is true.
+    A patch for an old line, published after a newer line, does not come first. A release
+    whose pre-release flag disagrees with its tag is left out: the feed will not guess
+    which one is true. The feed serves the first of a channel that verifies, so a release
+    published without a signature does not take its channel down.
     """
-    best: dict[str, tuple | None] = {channel: None for channel in CHANNELS}
-    chosen: dict[str, str | None] = {channel: None for channel in CHANNELS}
+    found: dict[str, list[tuple]] = {channel: [] for channel in CHANNELS}
     for release in releases:
         tag = release["tagName"]
         if release.get("isDraft") or not tag.startswith("v") or not SEMVER.match(tag[1:]):
@@ -130,10 +130,13 @@ def latest_tags(releases: list[dict]) -> dict[str, str | None]:
         channel = channel_of(tag[1:])
         if release["isPrerelease"] != (channel == "beta"):
             continue
-        key = precedence(tag[1:])
-        if best[channel] is None or key > best[channel]:
-            best[channel], chosen[channel] = key, tag
-    return chosen
+        found[channel].append((precedence(tag[1:]), tag))
+    return {channel: [tag for _, tag in sorted(entries, reverse=True)] for channel, entries in found.items()}
+
+
+def latest_tags(releases: list[dict]) -> dict[str, str | None]:
+    """The highest published release of each channel, whether or not it is signed."""
+    return {channel: (tags[0] if tags else None) for channel, tags in channel_candidates(releases).items()}
 
 
 # ---------------------------------------------------------------- generating
@@ -446,8 +449,8 @@ def build_parser() -> argparse.ArgumentParser:
     key.add_argument("--signers", type=Path, required=True)
     key.add_argument("--principal", required=True)
 
-    newest = commands.add_parser("latest", help="the latest published release tag of a channel")
-    newest.add_argument("--releases", type=Path, required=True, help="gh release list --json tagName,isPrerelease")
+    newest = commands.add_parser("candidates", help="the published release tags of a channel, highest version first")
+    newest.add_argument("--releases", type=Path, required=True, help="gh release list --json tagName,isPrerelease,isDraft")
     newest.add_argument("--channel", choices=CHANNELS, required=True)
     return parser
 
@@ -466,9 +469,10 @@ def run(arguments: argparse.Namespace) -> None:
         print(f"{SIGNATURE_NAME}: signed by {principal}, for {arguments.tag}")
     elif arguments.command == "public-key":
         print(public_key(arguments.signers, arguments.principal))
-    elif arguments.command == "latest":
+    elif arguments.command == "candidates":
         releases = json.loads(arguments.releases.read_text(encoding="utf-8"))
-        print(latest_tags(releases)[arguments.channel] or "")
+        for tag in channel_candidates(releases)[arguments.channel]:
+            print(tag)
 
 
 def main(argv: list[str] | None = None) -> int:

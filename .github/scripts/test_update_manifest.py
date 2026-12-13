@@ -220,6 +220,19 @@ class VersionTests(unittest.TestCase):
         ]
         self.assertEqual(um.latest_tags(releases), {"stable": "v0.2.0", "beta": "v0.3.0-beta.10"})
 
+    def test_candidates_list_each_channel_from_the_highest_version_down(self):
+        releases = [
+            {"tagName": "v0.1.1", "isPrerelease": False, "isDraft": False},
+            {"tagName": "v0.3.0-beta.2", "isPrerelease": True, "isDraft": False},
+            {"tagName": "v0.2.0", "isPrerelease": False, "isDraft": False},
+            {"tagName": "v0.3.0-beta.10", "isPrerelease": True, "isDraft": False},
+            {"tagName": "v0.4.0", "isPrerelease": False, "isDraft": True},
+        ]
+        self.assertEqual(
+            um.channel_candidates(releases),
+            {"stable": ["v0.2.0", "v0.1.1"], "beta": ["v0.3.0-beta.10", "v0.3.0-beta.2"]},
+        )
+
     def test_latest_skips_a_release_whose_flag_disagrees_with_its_tag_and_other_tags(self):
         releases = [
             {"tagName": "v0.5.0", "isPrerelease": True, "isDraft": False},

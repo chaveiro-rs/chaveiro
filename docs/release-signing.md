@@ -44,22 +44,32 @@ protects against.
    --workflow publish-update-feed.yml`, then `curl -fsS
    https://chaveiro-rs.github.io/chaveiro/updates/stable.json` (or `beta.json`).
 
-If the workflow fails, the release is public but the feed is unchanged. The error names the
-cause: no signature, a key that is not in `packaging/update-signers`, a signature in
-another namespace, a manifest changed after signing, or a version or channel that is not the
-release's. Turn the release back into a draft (`gh release edit v0.1.0 --draft=true`), fix
-it and publish again; publishing runs the workflow again.
+If the workflow fails, the release is public but it is not in the feed, which keeps what it
+had. The error names the cause: no signature, a key that is not in
+`packaging/update-signers`, a signature in another namespace, a manifest changed after
+signing, or a version or channel that is not the release's. Turn the release back into a
+draft (`gh release edit v0.1.0 --draft=true`), fix it and publish again; publishing runs
+the workflow again.
+
+A release published without running `sign-release.sh` (from the web page, say) is not
+refused by the publish that follows it, only skipped: see below.
 
 ## What the feed holds
 
-`updates/stable.json` is the manifest of the highest published stable release and
-`updates/beta.json` the one of the highest published pre-release, each beside its `.sig`,
-byte for byte what the release has as `update-manifest.json` and
-`update-manifest.json.sig`. Highest is by version, so a patch for an old line published
-later does not replace a newer release. A Pages deployment replaces the whole site, so each
-run rebuilds both channels from the published releases. A channel with no release has no
-file. A channel whose latest release no longer verifies (signed with a key since dropped
-from the signers file, say) is left out with a warning instead of being served.
+`updates/stable.json` is the manifest of the highest published stable release that
+verifies and `updates/beta.json` the one of the highest published pre-release that
+verifies, each beside its `.sig`, byte for byte what the release has as
+`update-manifest.json` and `update-manifest.json.sig`. Highest is by version, so a patch for
+an old line published later does not replace a newer release. A Pages deployment replaces
+the whole site, so each run rebuilds both channels from the published releases.
+
+A release that does not verify (unsigned, or signed with a key since dropped from the
+signers file) is never served: the run warns, naming it and why, and its channel serves the
+next lower release that does verify. The run stays green, so read the warnings after
+publishing. A channel with no release that verifies has no file.
+
+To rebuild the feed without publishing anything, run `gh workflow run
+publish-update-feed.yml`. It verifies every release it serves the same way.
 
 Both channels are separate: a stable release does not appear on `beta.json`. An install on
 the beta channel that wants the stable release must change channel.
@@ -113,10 +123,12 @@ checked.
 Nothing in the workflows creates these, and none of them is a secret.
 
 - **Pages source.** Settings > Pages > Build and deployment > Source: GitHub Actions.
-- **The `github-pages` environment** (Settings > Environments) limits deployments to the
-  default branch. A run triggered by a release has the tag as its ref, so add a deployment
-  tag rule for `v*` (Deployment branches and tags > Add deployment branch or tag rule >
-  Tag, `v*`).
+- **The `github-pages` environment** (Settings > Environments) is matched against the ref
+  of the run, and by default allows the default branch only. A run triggered by a release
+  has the tag as its ref, so add a deployment tag rule for `v*` (Deployment branches and
+  tags > Add deployment branch or tag rule > Tag, `v*`). A manual run of the workflow
+  from `main` has `main` as its ref, so keep the branch rule for `main` as well; with only
+  the tag rule the manual rebuild is rejected.
 - **Who can publish.** Publishing a release is what puts a manifest in the feed, so keep
   write access to the repository to the people who may do it. No workflow publishes.
 
