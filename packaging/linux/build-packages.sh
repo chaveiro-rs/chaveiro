@@ -25,6 +25,9 @@ output=$4
 
 programs=(chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt chaveiro-wsl)
 repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# The version inside the packages: a pre-release suffix is `~` there (see package-version.sh).
+# The file names keep the version as the release has it, like the archives.
+package_version=$("$repository/packaging/linux/package-version.sh" "$version")
 
 case "$target" in
   x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu) ;;
@@ -64,7 +67,8 @@ cd "$repository"
 # The programs are stripped when they are built (`strip = "symbols"` in Cargo.toml), and the
 # build host may not have the strip of the other architecture.
 CARGO_TARGET_DIR="$build/cargo" cargo deb --manifest-path crates/chaveiro/Cargo.toml \
-  --target "$target" --no-build --no-strip --output "$output/chaveiro-$version-$target.deb"
+  --target "$target" --no-build --no-strip --deb-version "$package_version-1" \
+  --output "$output/chaveiro-$version-$target.deb"
 
 # rpmbuild names the architecture the way rpm does.
 rpm_arch=${target%%-*}
@@ -73,7 +77,7 @@ rpmbuild -bb packaging/linux/chaveiro.spec \
   --target "$rpm_arch-linux" \
   --define "_topdir $build/rpm" \
   --define "_dbpath $build/rpm/db" \
-  --define "package_version $version" \
+  --define "package_version $package_version" \
   --define "program_directory $programs_directory" \
   --define "notice_directory $repository" \
   --define "_buildhost reproducible" \
@@ -83,5 +87,5 @@ rpmbuild -bb packaging/linux/chaveiro.spec \
   --define "source_date_epoch_from_changelog 0" \
   --define "_binary_payload w19.zstdio" \
   --define "_binary_filedigest_algorithm 8"
-cp "$build/rpm/RPMS/$rpm_arch/chaveiro-$version-1.$rpm_arch.rpm" "$output/chaveiro-$version-$target.rpm"
+cp "$build/rpm/RPMS/$rpm_arch/chaveiro-$package_version-1.$rpm_arch.rpm" "$output/chaveiro-$version-$target.rpm"
 ls -l "$output"

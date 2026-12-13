@@ -409,6 +409,9 @@ jobs:
         with:
           persist-credentials: false
       - run: .github/scripts/test-linux-package-check-layout.sh
+      # The version mapping is checked against dpkg and rpm's own ordering.
+      - run: .github/scripts/apt-install.sh rpm
+      - run: .github/scripts/test-linux-package-version.sh
 
   deny:
     runs-on: ubuntu-latest
