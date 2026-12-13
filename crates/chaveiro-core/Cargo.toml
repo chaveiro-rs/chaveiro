@@ -9,6 +9,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Seals secrets in memory (`seal`): the cipher of every backend, and the session key of the
+# in-process fallback with its nonces. Both are in the build through chaveiro-vault already.
+aes-gcm = { workspace = true, features = ["aes", "alloc", "zeroize"] }
+getrandom = { workspace = true }
 # The languages `[agent] language` may name. No `system` feature: the core reads no
 # operating system state.
 chaveiro-i18n = { workspace = true }

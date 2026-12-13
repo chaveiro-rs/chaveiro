@@ -438,6 +438,7 @@ fn status(state: &DaemonState) -> DaemonStatus {
             keys.iter().filter(|key| matches!(key.state, KeyState::Unlocked { .. })).count(),
         ),
         hardening: hardening::measures_in_effect(),
+        sealing: Some(hardening::sealing_backend()),
         helpers_readable: helpers_readable_by_the_user(&state.helper_guards),
         update_installed: state.executable.replaced(),
         vault: state.vault.as_ref().map(|vault| commands::status_of(state, vault)),

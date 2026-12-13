@@ -5,9 +5,14 @@
 
 use std::sync::OnceLock;
 
+use chaveiro_core::seal::{
+    IN_PROCESS_BACKEND, MemorySealer, SealingFallbacks, registered_backend, sealing_fallbacks,
+    set_memory_sealer,
+};
 use chaveiro_platform::memory::{
     HardeningScope, LockedMemory, MeasureOutcome, harden_process as harden_this_process,
 };
+use chaveiro_platform::sealing::detect_memory_sealer;
 
 use crate::diagnostics;
 
@@ -17,7 +22,10 @@ static LOCKED_MEMORY: LockedMemory = LockedMemory::new();
 /// How the hardening went, kept for `chaveiro status`.
 static REPORT: OnceLock<HardeningReport> = OnceLock::new();
 
-/// Hardens this process and logs how each measure went.
+/// What seals the secrets, kept for `chaveiro status`.
+static SEALING: OnceLock<SealingReport> = OnceLock::new();
+
+/// Hardens this process, registers the sealer of this system, and logs how each went.
 ///
 /// Call it once, first thing, before any key is loaded: the measures cannot be undone and
 /// only protect what is created after them. A measure that fails is logged and the daemon
@@ -30,6 +38,71 @@ pub fn harden_process() {
     for failure in &report.failures {
         diagnostics::warning(format_args!("hardening: {failure}"));
     }
+    let sealing = SEALING.get_or_init(|| register_memory_sealer(detect_memory_sealer()));
+    match &sealing.pinned_only_because {
+        None => diagnostics::info(format_args!(
+            "memory sealing: unlocked secrets are sealed under {}",
+            sealing.backend
+        )),
+        Some(reason) => diagnostics::warning(format_args!(
+            "memory sealing: unlocked secrets are only pinned: {reason}"
+        )),
+    }
+}
+
+/// What seals the secrets of this process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SealingReport {
+    /// The backend's name, [`IN_PROCESS_BACKEND`] without one.
+    backend: &'static str,
+    /// Why there is no backend: the secrets are then sealed under a key in the agent's own
+    /// memory, which leaves them pinned and no more.
+    pinned_only_because: Option<String>,
+}
+
+/// Registers what the detection found, and says what seals the secrets from now on.
+fn register_memory_sealer(detected: Result<&'static dyn MemorySealer, String>) -> SealingReport {
+    match detected {
+        Ok(sealer) => {
+            set_memory_sealer(sealer);
+            SealingReport { backend: sealer.backend(), pinned_only_because: None }
+        }
+        Err(reason) => {
+            SealingReport { backend: IN_PROCESS_BACKEND, pinned_only_because: Some(reason) }
+        }
+    }
+}
+
+/// The backend that seals unlocked secrets, for `chaveiro status`: the one registered at
+/// startup, else [`IN_PROCESS_BACKEND`].
+#[must_use]
+pub fn sealing_backend() -> String {
+    SEALING
+        .get()
+        .map(|report| report.backend)
+        .or_else(registered_backend)
+        .unwrap_or(IN_PROCESS_BACKEND)
+        .to_owned()
+}
+
+/// What is wrong with the sealing, one line each: no backend, so the secrets are only
+/// pinned; sessions that fell back to the agent's memory when the backend failed.
+fn sealing_problems(report: &SealingReport, fallbacks: Option<&SealingFallbacks>) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(reason) = &report.pinned_only_because {
+        problems.push(format!(
+            "(secret memory): expected unlocked secrets sealed under a key outside the agent's \
+             memory | received: only pinned, not sealed: {reason}"
+        ));
+    }
+    if let Some(fallbacks) = fallbacks {
+        problems.push(format!(
+            "(secret memory): expected every sealing session under {} | received: {} in the \
+             agent's memory, the latest because {}",
+            report.backend, fallbacks.count, fallbacks.latest
+        ));
+    }
+    problems
 }
 
 /// Names of the measures in effect. Empty when the process was not hardened.
@@ -42,11 +115,14 @@ pub fn measures_in_effect() -> Vec<String> {
 }
 
 /// What is wrong with the protection right now, one line each: the measures that did not
-/// apply, and secrets that could not be pinned.
+/// apply, secrets that could not be pinned, and secrets that are not sealed.
 #[must_use]
 pub fn problems() -> Vec<String> {
     let mut problems = REPORT.get().map(|report| report.failures.clone()).unwrap_or_default();
     problems.extend(unpinned_secrets_problem(failed_memory_pins()));
+    if let Some(sealing) = SEALING.get() {
+        problems.extend(sealing_problems(sealing, sealing_fallbacks().as_ref()));
+    }
     problems
 }
 
@@ -142,6 +218,50 @@ mod tests {
         assert_eq!(failed_memory_pins(), 0);
         assert_eq!(measures_in_effect(), [] as [String; 0]);
         assert_eq!(problems(), [] as [String; 0]);
+        // No sealer either: sessions keep their keys in the process, and say so.
+        assert_eq!(sealing_backend(), IN_PROCESS_BACKEND);
+    }
+
+    #[test]
+    fn without_a_sealer_the_secrets_are_only_pinned_and_that_is_a_problem() {
+        let report = register_memory_sealer(Err("none on plan9 yet".to_owned()));
+        assert_eq!(
+            report,
+            SealingReport {
+                backend: IN_PROCESS_BACKEND,
+                pinned_only_because: Some("none on plan9 yet".to_owned())
+            }
+        );
+        assert_eq!(registered_backend(), None, "(a failed detection): expected nothing registered");
+        assert_eq!(
+            sealing_problems(&report, None),
+            ["(secret memory): expected unlocked secrets sealed under a key outside the \
+                 agent's memory | received: only pinned, not sealed: none on plan9 yet"]
+        );
+        // Sessions still seal, under a key of their own in the process.
+        let session = chaveiro_core::seal::SealingSession::start().unwrap();
+        assert_eq!(session.backend(), IN_PROCESS_BACKEND);
+    }
+
+    #[test]
+    fn a_backend_is_no_problem_until_a_session_falls_back() {
+        let report = SealingReport { backend: "CryptProtectMemory", pinned_only_because: None };
+        assert_eq!(sealing_problems(&report, None), [] as [String; 0]);
+        let fallbacks = SealingFallbacks {
+            count: 2,
+            latest: chaveiro_core::seal::SealError::Backend {
+                backend: "CryptProtectMemory",
+                step: "protect the session key",
+                detail: "access denied".to_owned(),
+            },
+        };
+        assert_eq!(
+            sealing_problems(&report, Some(&fallbacks)),
+            ["(secret memory): expected every sealing session under CryptProtectMemory | \
+                 received: 2 in the agent's memory, the latest because (memory sealing, \
+                 CryptProtectMemory): expected to protect the session key | received: access \
+                 denied"]
+        );
     }
 
     #[test]

@@ -3,9 +3,10 @@
 //! The portable core of chaveiro: configuration, the per-key policy and the decision for
 //! each use of a secret.
 //!
-//! Nothing here touches the operating system, the network or a cryptographic primitive.
-//! The daemon feeds the engine what it observed (where a request came from, whether the key
-//! is unlocked, who can be asked) and acts on the answer.
+//! Nothing here touches the operating system or the network, and the one cryptographic
+//! primitive is the AES-256-GCM that [`seal`] seals secrets in memory with. The daemon feeds
+//! the engine what it observed (where a request came from, whether the key is unlocked, who
+//! can be asked) and acts on the answer.
 //!
 //! - [`config`]: the TOML file and its validation.
 //! - [`policy`]: gate, retention, origins and how a local entry tightens a synced policy.
@@ -21,6 +22,7 @@
 //! - [`audit`]: the record written for every use and refusal.
 //! - [`display_text`]: the characters a name from another program may not carry into a dialog.
 //! - [`secret`]: buffers for key material.
+//! - [`seal`]: secrets kept encrypted in memory under a key a platform backend holds.
 //! - [`vault_item`]: the kind of a vault item, its custom fields and the names of its secrets.
 //! - [`timestamp`]: the RFC 3339 times of the audit log, written and read back.
 //! - [`wsl_hello`]: how the WSL relay names the client a connection speaks for.
@@ -40,6 +42,7 @@ pub mod policy;
 pub mod policy_change;
 pub mod quick_unlock;
 pub mod refusal_pause;
+pub mod seal;
 pub mod secret;
 pub mod synced_policy;
 pub mod timestamp;

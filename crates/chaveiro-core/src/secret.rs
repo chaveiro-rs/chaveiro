@@ -65,6 +65,13 @@ impl SecretBytes {
         &self.bytes
     }
 
+    /// The secret bytes, to change in place: for a platform call that encrypts a buffer
+    /// where it lies, such as `CryptProtectMemory`. The length is fixed.
+    #[must_use]
+    pub fn expose_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+
     /// Number of bytes held.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -151,6 +158,15 @@ mod tests {
         bytes.extend_from_slice(b"key material");
         let secret = SecretBytes::new(bytes);
         assert_eq!(secret.expose(), b"key material");
+    }
+
+    #[test]
+    fn expose_mut_changes_the_bytes_in_place() {
+        let mut secret = SecretBytes::from(vec![1, 2, 3]);
+        let before = secret.expose().as_ptr();
+        secret.expose_mut().copy_from_slice(&[7, 8, 9]);
+        assert_eq!(secret.expose(), [7, 8, 9]);
+        assert_eq!(secret.expose().as_ptr(), before, "(buffer address): expected it unchanged");
     }
 
     #[test]

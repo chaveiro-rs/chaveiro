@@ -139,6 +139,24 @@ pub fn install_report(config_file: &Path, home: &Path) -> String {
     install_lines(&install_warnings(&SystemInstallAccess, &programs))
 }
 
+/// What `--check` says about the memory the agent would keep unlocked secrets in: the
+/// backend that would seal them, or why they would only be pinned. Found by a real seal
+/// and open, as the agent's start does. Not part of the verdict: the agent runs without a
+/// backend, and says so in its status.
+#[must_use]
+pub fn sealing_report() -> String {
+    sealing_line(chaveiro_platform::sealing::detect_memory_sealer().map(|sealer| sealer.backend()))
+}
+
+fn sealing_line(detected: Result<&str, String>) -> String {
+    match detected {
+        Ok(backend) => format!("Memory: unlocked secrets would be sealed under {backend}.\n"),
+        Err(reason) => {
+            format!("Memory: unlocked secrets would only be pinned, not sealed: {reason}\n")
+        }
+    }
+}
+
 /// The `Install:` block for `warnings`, empty for none.
 fn install_lines(warnings: &[InstallWarning]) -> String {
     if warnings.is_empty() {
@@ -241,6 +259,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_memory_line_names_the_backend_or_why_secrets_are_only_pinned() {
+        assert_eq!(
+            sealing_line(Ok("CryptProtectMemory")),
+            "Memory: unlocked secrets would be sealed under CryptProtectMemory.\n"
+        );
+        assert_eq!(
+            sealing_line(Err("none on plan9 yet".to_owned())),
+            "Memory: unlocked secrets would only be pinned, not sealed: none on plan9 yet\n"
+        );
+        // This system's own answer is one of the two.
+        assert!(sealing_report().starts_with("Memory: unlocked secrets would "));
     }
 
     #[test]

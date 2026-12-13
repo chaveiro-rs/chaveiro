@@ -56,6 +56,7 @@ fn check(config_file: Option<PathBuf>) -> ExitCode {
             let mut report = check::check_configuration(&config_file, &home, explicit);
             // After the verdict's text, and not part of it: see `install_report`.
             report.text.push_str(&check::install_report(&config_file, &home));
+            report.text.push_str(&check::sealing_report());
             report
         }
         (Err(error), _) => check::Report { text: format!("{error}\n"), passed: false },
