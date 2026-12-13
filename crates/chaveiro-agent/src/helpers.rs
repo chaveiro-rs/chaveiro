@@ -262,6 +262,14 @@ impl HelperGuard {
         });
     }
 
+    /// Whether the guard holds the program's file from the start. Such a program is started
+    /// from the file it holds, so its path being gone, or naming something else, is for
+    /// [`HelperGuard::open_for_launch`] to judge and not a reason to refuse before it.
+    #[must_use]
+    pub fn holds_descriptor(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// The file name of the program.
     #[must_use]
     pub fn name(&self) -> &str {

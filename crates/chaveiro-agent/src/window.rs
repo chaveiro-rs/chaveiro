@@ -124,7 +124,9 @@ impl ProgramWindowLauncher {
 
 impl WindowLauncher for ProgramWindowLauncher {
     fn launch(&self, start: WindowStart) -> Result<Box<dyn LaunchedWindow>, ControlError> {
-        if !self.program.is_file() {
+        // A program held from the start runs from that file whatever its path is now.
+        let held = self.guard.as_ref().is_some_and(|guard| guard.holds_descriptor());
+        if !held && !self.program.is_file() {
             return Err(self.failed("no such file"));
         }
         // Checked before anything else, so a program that changed is refused, and audited,
@@ -503,6 +505,45 @@ pub(crate) mod tests {
         );
         assert_eq!(audit.events().len(), 1, "(swapped window program): expected one audit entry");
         assert!(guard.problem().is_some(), "(swapped window program): expected a status problem");
+    }
+
+    /// An upgrade can take the window program's path away for a moment, or for good. The
+    /// guard holds the program it recorded, so the launch is not refused for a missing path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_window_program_whose_path_is_gone_is_still_launched_from_the_held_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use chaveiro_core::audit::AuditSink;
+
+        use crate::helpers::tests::CollectedAudit;
+        use crate::helpers::{HelperGuard, SystemHelperFiles};
+        use crate::test_support::TestDirectory;
+
+        let directory = TestDirectory::new("window-path-gone");
+        let program = directory.path().join("chaveiro-gui");
+        std::fs::copy("/bin/sh", &program).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let audit = Arc::new(CollectedAudit::default());
+        let guard = Arc::new(HelperGuard::record(
+            program.clone(),
+            Arc::new(SystemHelperFiles),
+            Arc::clone(&audit) as Arc<dyn AuditSink>,
+        ));
+        let launcher = ProgramWindowLauncher::new(program.clone()).guarded(guard);
+
+        std::fs::remove_file(&program).unwrap();
+        // A machine without a graphical session refuses further on, for want of one; what
+        // must not happen is the refusal for a path that is not there.
+        if let Err(refused) = launcher.launch(WindowStart::default()).map(|_| ()) {
+            assert!(
+                !refused.message.contains("no such file"),
+                "(window program removed after the start): expected the held file to be \
+                 launched | received: {}",
+                refused.message
+            );
+        }
+        assert_eq!(audit.events(), [], "(window program removed): expected no audit entry");
     }
 
     /// A slot whose window is `WINDOW`, watched by a guard over `tracing`, and the audit log

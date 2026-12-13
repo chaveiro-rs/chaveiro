@@ -251,9 +251,11 @@ struct RunningPrompter {
 impl Approver for ProcessApprover {
     /// A dialog can be shown when the program is there and the user's display is: always
     /// on Windows and macOS, and elsewhere when the daemon's environment names one or the
-    /// session can be found.
+    /// session can be found. A program the guard holds from the start is there whatever its
+    /// path names now: it runs from the held file.
     fn available(&self) -> Prompter {
-        if self.program.is_file() && self.display().is_present() {
+        let held = self.guard.as_ref().is_some_and(|guard| guard.holds_descriptor());
+        if (held || self.program.is_file()) && self.display().is_present() {
             Prompter::Graphical
         } else {
             Prompter::Unavailable
@@ -696,6 +698,25 @@ mod tests {
         assert_eq!(outcome, AskOutcome::Answered);
         assert_eq!(seen, [(Decision::Approve, Some("hunter2".to_owned()))]);
         assert!(audit.events().is_empty(), "(unchanged prompter): expected no audit entry");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_prompter_whose_path_is_gone_is_available_and_answers_from_the_held_file() {
+        let directory = crate::test_support::TestDirectory::new("prompter-path-gone");
+        let (approver, program, audit) = guarded_copy_of_the_scripted_prompter(&directory);
+
+        std::fs::remove_file(&program).unwrap();
+        assert_eq!(
+            approver.available(),
+            Prompter::Graphical,
+            "(dialog removed after the start): expected it to be available from the held file"
+        );
+        let (outcome, seen) =
+            ask_through(&approver, "secret:hunter2", 10_000, &|| false, |_| Verdict::Accepted);
+        assert_eq!(outcome, AskOutcome::Answered, "(dialog removed after the start)");
+        assert_eq!(seen, [(Decision::Approve, Some("hunter2".to_owned()))]);
+        assert!(audit.events().is_empty(), "(dialog removed): expected no audit entry");
     }
 
     #[test]
