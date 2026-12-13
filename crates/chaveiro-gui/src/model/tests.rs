@@ -1455,6 +1455,55 @@ fn the_tray_says_how_the_vault_and_the_keys_are_in_one_line() {
     );
 }
 
+/// An update that replaced the agent's program while it ran, as the daemon reports it.
+fn with_update_installed(mut model: AppModel) -> AppModel {
+    let status = model.status.as_mut().expect("(model after a poll): expected a status");
+    status.update_installed = true;
+    model
+}
+
+#[test]
+fn an_installed_update_is_said_in_the_footer_and_the_tray_and_is_not_a_problem() {
+    let (model, _, now) = unlocked_model();
+    let plain = model.view(now).footer;
+    assert_eq!(plain.agent.detail, "", "(no update): expected nothing under the agent line");
+    assert_eq!(plain.agent.tone, Tone::Good);
+
+    let before_problems = plain.problems.len();
+    let (updated, _, _) = unlocked_model();
+    let updated = with_update_installed(updated);
+    let footer = updated.view(now).footer;
+    assert_eq!(
+        footer.agent,
+        FooterLine {
+            tone: Tone::Caution,
+            text: plain.agent.text.clone(),
+            detail: "Update installed, restart needed".to_owned()
+        },
+        "(update installed): expected the agent line to say what waits"
+    );
+    assert_eq!(
+        footer.problems.len(),
+        before_problems,
+        "(update installed): expected the update not to count as a problem | received: {:?}",
+        footer.problems
+    );
+    let tray = updated.tray_view().status;
+    assert!(
+        tray.starts_with("Vault unlocked · ")
+            && tray.ends_with(" · update installed, restart needed"),
+        "(tray line with an update): expected the update to end the line | received: {tray:?}"
+    );
+}
+
+#[test]
+fn an_agent_that_does_not_answer_says_nothing_about_an_update() {
+    let (mut model, _, now) = new_model();
+    model.apply(poll_once(&fixture("absent")), now);
+    assert_eq!(model.view(now).footer.agent.detail, "");
+    assert_eq!(model.tray_view().status, "Agent not running");
+}
+
 #[test]
 fn a_tray_line_starts_with_a_capital() {
     assert_eq!(capitalized("no key unlocked").as_deref(), Some("No key unlocked"));

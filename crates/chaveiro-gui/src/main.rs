@@ -992,6 +992,7 @@ impl Shell {
         app.set_down_note(down_note.into());
 
         app.set_agent_line(view.footer.agent.text.as_str().into());
+        app.set_agent_detail(view.footer.agent.detail.as_str().into());
         app.set_agent_tone(tone(view.footer.agent.tone));
         app.set_vault_line(view.footer.vault.text.as_str().into());
         app.set_vault_detail(view.footer.vault.detail.as_str().into());

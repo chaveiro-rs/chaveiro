@@ -106,6 +106,25 @@ fn the_agent_down_screens_and_the_tray_read_in_portuguese() {
 }
 
 #[test]
+fn an_installed_update_is_said_in_portuguese_in_the_footer_and_the_tray() {
+    let words = || {
+        let (model, _, now) = unlocked_model();
+        let model = with_update_installed(model);
+        (model.view(now).footer.agent.detail, model.tray_view().status)
+    };
+    let (english_detail, english_tray) = with_language(Language::English, words);
+    assert_eq!(english_detail, "Update installed, restart needed");
+    assert!(english_tray.ends_with(" · update installed, restart needed"), "{english_tray}");
+
+    let (detail, tray) = in_portuguese(words);
+    assert_eq!(detail, "Atualização instalada, reinício necessário");
+    assert!(
+        tray.ends_with(" · atualização instalada, reinício necessário"),
+        "(tray line): expected the update part in Portuguese | received: {tray:?}"
+    );
+}
+
+#[test]
 fn the_tray_line_keeps_a_capital_in_portuguese_with_the_keys_in_the_plural() {
     let line = || {
         let (model, _, _) = unlocked_model();

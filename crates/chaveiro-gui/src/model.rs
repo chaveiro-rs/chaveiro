@@ -2847,6 +2847,13 @@ impl AppModel {
 
     fn footer_view(&self) -> FooterView {
         let agent = match (&self.connection, &self.status) {
+            // An update replaced the agent's program while it ran: it is not broken, and the
+            // line says what to do about the old version that still runs.
+            (Connection::Up, Some(status)) if status.update_installed => FooterLine {
+                tone: Tone::Caution,
+                text: tr!("Agent {version} running", version = status.version),
+                detail: tr!("Update installed, restart needed").to_owned(),
+            },
             (Connection::Up, Some(status)) => FooterLine::of(
                 Tone::Good,
                 &tr!("Agent {version} running", version = status.version),
@@ -3214,7 +3221,18 @@ impl AppModel {
                 let keys =
                     if vault.is_some() { keys } else { keys.and_then(|keys| capitalized(&keys)) };
                 let line = vault.map(str::to_owned).into_iter().chain(keys).collect::<Vec<_>>();
-                if line.is_empty() { tr!("No vault or keys").to_owned() } else { line.join(" · ") }
+                let line = if line.is_empty() {
+                    tr!("No vault or keys").to_owned()
+                } else {
+                    line.join(" · ")
+                };
+                // An update that waits for a restart ends the line, where the tray shows it
+                // without a window to open.
+                if self.status.as_ref().is_some_and(|status| status.update_installed) {
+                    format!("{line} · {}", tr!("update installed, restart needed"))
+                } else {
+                    line
+                }
             }
         };
         let anything_unlocked = self.connection == Connection::Up
