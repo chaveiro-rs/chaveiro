@@ -136,6 +136,8 @@ The pictures show the sample data in `crates/chaveiro-gui/fixtures` and
   `chaveiro-wsl install`.
 - [Security](docs/security.md): what chaveiro protects against, what it does not, and how
   the agent protects itself.
+- [Signing a release](docs/release-signing.md): for the maintainer; the signed update
+  manifest, the update feed and the keys.
 
 ## What works
 

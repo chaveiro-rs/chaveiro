@@ -1279,6 +1279,46 @@ with no chaveiro banner above it was not asked for by chaveiro, so do not approv
 presence proves less. The program name is the one the agent read for the requesting
 process, so a name or an action you did not start is a reason to cancel.
 
+## How updates are verified
+
+The release workflow builds and hashes; it never signs. An update is trusted only with an
+SSH signature, made on the maintainer's machine, over the release's `update-manifest.json`.
+A compromised workflow, third-party action or build dependency can change what a draft
+holds, but it has no key to sign the result with, and the maintainer checks the draft
+before signing.
+
+- **The keys.** Two public keys, `chaveiro-sign` (primary, held by the maintainer's SSH
+  agent) and `chaveiro-backup` (offline), are in `packaging/update-signers`, in OpenSSH's
+  `allowed_signers` format and limited to the namespace `chaveiro-update`. The workflows
+  read that file, and the updater embeds it, so a program trusts the keys it was built
+  with and nothing a server tells it.
+- **What is signed.** The manifest lists, for each target, the asset's URL, SHA-256, size
+  and kind, with the version and the channel (`stable` or `beta`). The signature is
+  `ssh-keygen -Y sign -n chaveiro-update` over its bytes. An asset is accepted by the hash
+  in a verified manifest, so TLS and GitHub are not what makes a download trusted. The
+  namespace keeps a signature the same key made for a Git commit from passing as an update.
+- **Before signing.** `sign-release.sh` checks `SHA256SUMS`, the build attestation of
+  every archive (`gh attestation verify`: built by `release.yml` at that tag, in this
+  repository) and that the manifest describes exactly the draft's assets, then shows the
+  manifest.
+- **Before the feed.** `publish-update-feed.yml` runs on a published release and fails,
+  deploying nothing, unless the signature verifies with `ssh-keygen -Y verify` against the
+  signers file and the manifest's version and channel are the release's. The feed on GitHub
+  Pages, `https://chaveiro-rs.github.io/chaveiro/updates/stable.json` and `beta.json`, each
+  beside its `.sig`, is what the release holds, byte for byte.
+- **By hand.** `ssh-keygen -Y verify -f packaging/update-signers -I chaveiro-sign -n
+  chaveiro-update -s update-manifest.json.sig < update-manifest.json`.
+
+What this does not give you. Whoever controls the Pages site or the network cannot make an
+install accept a manifest the maintainer did not sign, but can serve an old signed one or
+none at all: the signature carries no expiry, so a consumer must refuse a version lower than
+the one it runs, and cannot tell a withheld update from no update. Code signing (the Windows
+and macOS certificates) stays in CI, is revocable and is checked by the operating system; it
+adds to the manifest signature and does not replace it. Packages installed by apt or dnf are
+not in the manifest: the package manager updates them. Losing the primary key is answered by
+the backup key, and [Signing and publishing a release](release-signing.md#keys) says how.
+chaveiro does not update itself yet; this is the feed and the rule an updater has to apply.
+
 ## Dependencies
 
 No OpenSSL and no async runtime. Cryptography comes from the RustCrypto crates, TLS from
