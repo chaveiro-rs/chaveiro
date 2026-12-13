@@ -72,6 +72,9 @@ pub enum CryptoError {
         /// What arrived.
         received: String,
     },
+    /// A key sealed in memory did not seal or open: the vault locked meanwhile, or the
+    /// sealing backend failed.
+    Sealing(chaveiro_core::seal::SealError),
 }
 
 impl CryptoError {
@@ -125,6 +128,7 @@ impl fmt::Display for CryptoError {
             | Self::WrongKey { what, expected, received } => {
                 write!(f, "({what}): expected {expected} | received: {received}")
             }
+            Self::Sealing(error) => error.fmt(f),
         }
     }
 }

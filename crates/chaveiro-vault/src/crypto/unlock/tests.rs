@@ -288,3 +288,60 @@ fn type7_master_key_wrapped_user_keys_are_refused() {
         "(master-key-wrapped user key): expected a type 2 or legacy type 0 EncString | received: type 7"
     );
 }
+
+#[test]
+fn sealed_account_keys_open_to_the_keys_they_sealed() {
+    let account = unlock_with_user_key(v2_user_key(), &genuine_v2_keys()).unwrap();
+    let private_der = account.private_key().unwrap().pkcs8_der().to_vec();
+    let organization = SymmetricKey::from_bytes(&[7; 64]).unwrap();
+    let keys = SealedAccountKeys::seal(
+        account,
+        HashMap::from([("org-1".to_owned(), organization.duplicate())]),
+    )
+    .unwrap();
+
+    assert_eq!(keys.version(), AccountVersion::V2);
+    assert_eq!(keys.security_state().unwrap().version(), 2);
+    assert_eq!(keys.user_key().unwrap().expose_for_tests(), v2_user_key().expose_for_tests());
+    assert_eq!(keys.private_key().unwrap().pkcs8_der(), private_der.as_slice());
+    assert_eq!(
+        keys.owner_key(Some("org-1")).unwrap().expose_for_tests(),
+        organization.expose_for_tests()
+    );
+    assert_eq!(keys.owner_key(None).unwrap().expose_for_tests(), v2_user_key().expose_for_tests());
+    assert_eq!(
+        keys.owner_key(Some("org-2")).unwrap_err().to_string(),
+        "(organization item): expected the key of organization org-2 | received: no key for it"
+    );
+}
+
+#[test]
+fn a_secret_sealed_with_the_account_keys_stops_opening_when_they_are_dropped() {
+    let account = unlock_with_user_key(v2_user_key(), &genuine_v2_keys()).unwrap();
+    let keys = SealedAccountKeys::seal(account, HashMap::new()).unwrap();
+    let sealed = keys.seal_secret(b"ssh private key").unwrap();
+    assert_eq!(sealed.unseal().unwrap().expose(), b"ssh private key");
+
+    // What a lock does to the vault that holds them.
+    drop(keys);
+    let error = sealed.unseal().unwrap_err();
+    assert!(
+        matches!(error, SealError::SessionEnded { .. }),
+        "(sealed secret after the keys were dropped): expected SessionEnded | received: {error}"
+    );
+}
+
+#[test]
+fn a_v1_account_without_a_private_key_still_seals_and_says_why_it_has_none() {
+    let mut keys = genuine_v2_keys();
+    keys.wrapped_private_key = None;
+    keys.wrapped_signing_key = None;
+    keys.signed_public_key = None;
+    keys.security_state = None;
+    let user_key = SymmetricKey::from_bytes(&[9; 64]).unwrap();
+    let account = unlock_with_user_key(user_key, &keys).unwrap();
+    let reason = account.private_key().unwrap_err().clone();
+    let sealed = SealedAccountKeys::seal(account, HashMap::new()).unwrap();
+    assert_eq!(sealed.private_key().unwrap_err(), reason);
+    assert!(sealed.security_state().is_none());
+}

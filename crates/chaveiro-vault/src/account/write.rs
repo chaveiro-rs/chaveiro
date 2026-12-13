@@ -65,7 +65,7 @@ use super::{
 use crate::account::Clock;
 use crate::api::{ApiClient, ApiError, ApiKey, Method};
 use crate::crypto::CryptoError;
-use crate::crypto::cipher::{decrypt_field, encrypt_field};
+use crate::crypto::cipher::{decrypt_field, encrypt_field, item_key};
 use crate::crypto::keys::SymmetricKey;
 use crate::model::card::encrypt_card;
 use crate::model::identity::encrypt_identity;
@@ -407,7 +407,7 @@ fn refused(expected: impl Into<String>, received: impl Into<String>) -> AccountE
 /// item written field by field there would be read, but the SDK expects blobs for new
 /// items, and this client does not write that format yet.
 fn check_format(vault: &Vault) -> Result<(), AccountError> {
-    match vault.account().security_state() {
+    match vault.keys().security_state() {
         Some(state) if state.version() >= SEALED_BLOB_SECURITY_VERSION => Err(refused(
             "an account whose items are written field by field (security version below 2)",
             format!("security version {}", state.version()),
@@ -531,7 +531,7 @@ fn prepare_create<R: rand_core::CryptoRng>(
     encrypt: impl FnOnce(&SymmetricKey, &mut R) -> Result<Map<String, Value>, CryptoError>,
 ) -> Result<PreparedWrite, AccountError> {
     let item_key = SymmetricKey::generate_aes256_cbc_hmac(rng);
-    let wrapped_key = item_key.wrap_with(vault.account().user_key(), rng)?.to_string();
+    let wrapped_key = item_key.wrap_with(&vault.keys().user_key()?, rng)?.to_string();
     let mut body = encrypt(&item_key, rng)?;
     common_fields(&mut body, new, user_id);
     body.insert("key".into(), Value::String(wrapped_key));
@@ -641,7 +641,9 @@ fn prepare_update(
     let new = content.new_item();
     check_content(vault, content.name(), new.folder_id)?;
     let (stored, wire) = editable_item(vault, id, Some(content.item_type()))?;
-    let key = vault.item_key(wire)?;
+    // Opened for this write, and wiped when it is prepared.
+    let owner = vault.owner_key_of(wire)?;
+    let key = item_key(&owner, wire.key.as_deref())?;
     let mut body = content.encrypt(&key, rng)?;
     common_fields(&mut body, &new, user_id);
     let raw = stored.raw;

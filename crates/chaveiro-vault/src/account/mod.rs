@@ -722,13 +722,14 @@ where
     /// A 32-byte key that only a holder of the account's user key can derive, for whatever
     /// the caller wants to authenticate: HKDF-SHA256 of the user key, with `label` as its
     /// context. A label names one use and no other, so two uses share no key. `None` unless
-    /// the account is unlocked.
+    /// the account is unlocked and its sealed user key opens.
     ///
     /// The user key itself never leaves the account, and the same account gives the same
     /// key on every unlock, so a record written under it can be checked after a restart.
     #[must_use]
     pub fn derived_key(&self, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
-        let user_key = self.vault()?.account().user_key();
+        // Opened for this derivation only.
+        let user_key = self.vault()?.keys().user_key().ok()?;
         let mut key = Zeroizing::new([0u8; 32]);
         // A 32-byte output is far below the HKDF limit, so this cannot fail.
         hkdf::Hkdf::<sha2::Sha256>::new(None, user_key.material())
@@ -817,7 +818,7 @@ where
     ) -> Option<SecurityState> {
         match &self.state {
             State::Unlocked { index, vault, .. } if index.user_id == user_id => {
-                vault.account().security_state()
+                vault.keys().security_state()
             }
             State::Locked { index, .. } if index.user_id == user_id => {
                 unlock_with_user_key(user_key.duplicate(), &index.account_keys.as_wrapped())
@@ -1217,8 +1218,10 @@ where
         let State::Unlocked { index, vault, .. } = &self.state else {
             return Err(self.wrong_state("sync", "unlocked"));
         };
-        let user_key = vault.account().user_key().duplicate();
-        let known_security_state = vault.account().security_state();
+        // Opened for this sync: it unlocks the account keys of the response, which the new
+        // vault seals again under a session of its own.
+        let user_key = vault.keys().user_key()?;
+        let known_security_state = vault.keys().security_state();
         let old = index.clone();
         if sync.profile.id != old.user_id {
             return Err(AccountError::Inconsistent {
@@ -1290,7 +1293,7 @@ where
             wrapped_user_key,
             self.clock.now_unix(),
         );
-        let vault = Vault::from_sync(sync, account, &mut self.rng);
+        let vault = Vault::from_sync(sync, account, &mut self.rng)?;
         new_index.ssh_keys = ssh_index(&vault);
         self.cache.store(&mut new_index, bytes)?;
         self.set_state(State::Unlocked {
@@ -1367,7 +1370,7 @@ where
             wrapped_user_key,
             self.clock.now_unix(),
         );
-        let vault = Vault::from_sync(sync, account, &mut self.rng);
+        let vault = Vault::from_sync(sync, account, &mut self.rng)?;
         index.ssh_keys = ssh_index(&vault);
         self.cache.store(&mut index, &bytes)?;
         self.save_session(&session)?;

@@ -332,6 +332,25 @@ fn unlock_lists_ssh_keys_from_the_decrypted_vault_not_the_index() {
 }
 
 #[test]
+fn a_lock_ends_the_session_the_vault_keys_are_sealed_under() {
+    let harness = Harness::new("sealed-keys-lock");
+    let mut account = harness.logged_in();
+    let sealed = account.vault().unwrap().keys().seal_secret(b"retained key").unwrap();
+    assert_eq!(sealed.unseal().unwrap().expose(), b"retained key");
+
+    account.lock();
+    let error = sealed.unseal().unwrap_err();
+    assert!(
+        matches!(error, chaveiro_core::seal::SealError::SessionEnded { .. }),
+        "(sealed secret after a lock): expected SessionEnded | received: {error}"
+    );
+
+    // A new unlock seals under a new session, which the old value is not of.
+    account.unlock(PASSWORD).unwrap();
+    assert!(sealed.unseal().is_err(), "(sealed secret after a new unlock): expected no opening");
+}
+
+#[test]
 fn a_derived_key_comes_from_the_user_key_and_exists_only_while_unlocked() {
     let harness = Harness::new("derived-key");
     let mut account = harness.logged_in();
@@ -358,7 +377,7 @@ fn a_derived_key_comes_from_the_user_key_and_exists_only_while_unlocked() {
         Some(&*first),
         "(after an unlock): expected the key to be the same"
     );
-    let user_key_bytes = account.vault().unwrap().account().user_key().material().to_vec();
+    let user_key_bytes = account.vault().unwrap().keys().user_key().unwrap().material().to_vec();
     assert!(
         !first.windows(8).any(|window| user_key_bytes.windows(8).any(|bytes| bytes == window)),
         "(derived key): expected no run of the user key's bytes"
@@ -772,7 +791,7 @@ fn forger() -> TestSigningKey {
 
 /// The verified security version of the unlocked account, if any.
 fn security_version(account: &TestAccount<'_>) -> Option<u64> {
-    account.vault()?.account().security_state().map(|state| state.version())
+    account.vault()?.keys().security_state().map(|state| state.version())
 }
 
 #[test]
