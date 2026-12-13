@@ -104,7 +104,7 @@ paths it found:
 ```ini
 [Unit]
 Description=chaveiro WSL relay
-Documentation=https://github.com/juliopolycarpo/chaveiro
+Documentation=https://github.com/chaveiro-rs/chaveiro
 StartLimitIntervalSec=120
 StartLimitBurst=12
 

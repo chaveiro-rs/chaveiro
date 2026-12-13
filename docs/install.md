@@ -1,6 +1,6 @@
 # Installing
 
-When a [release](https://github.com/juliopolycarpo/chaveiro/releases) is published, it has
+When a [release](https://github.com/chaveiro-rs/chaveiro/releases) is published, it has
 one archive per system and processor, a `SHA256SUMS` file, and a build attestation for each
 archive. None may exist yet: check that page, and until one does, build from source as in
 [Development](../README.md#development) and skip to [Put the programs in
@@ -48,11 +48,11 @@ archives hold `Chaveiro.app` in place of the programs, with all but `chaveiro-ws
 With the [GitHub CLI](https://cli.github.com), on Linux x86-64:
 
 ```sh
-gh release download v<version> --repo juliopolycarpo/chaveiro \
+gh release download v<version> --repo chaveiro-rs/chaveiro \
   --pattern 'chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 gh attestation verify chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz \
-  --repo juliopolycarpo/chaveiro --source-ref refs/tags/v<version>
+  --repo chaveiro-rs/chaveiro --source-ref refs/tags/v<version>
 ```
 
 On Windows, in PowerShell, compare the hash with the archive's line in `SHA256SUMS`:
@@ -60,7 +60,7 @@ On Windows, in PowerShell, compare the hash with the archive's line in `SHA256SU
 ```powershell
 (Get-FileHash chaveiro-<version>-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash.ToLower()
 gh attestation verify chaveiro-<version>-x86_64-pc-windows-msvc.zip `
-  --repo juliopolycarpo/chaveiro --source-ref refs/tags/v<version>
+  --repo chaveiro-rs/chaveiro --source-ref refs/tags/v<version>
 ```
 
 The checksum shows the download is intact. The attestation shows the archive was built by
