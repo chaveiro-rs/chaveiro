@@ -1,4 +1,6 @@
 /target/
+# Made by cargo-about for the archives and the Linux packages.
+/THIRD-PARTY-LICENSES.txt
 *.pdb
 .DS_Store
 __pycache__/

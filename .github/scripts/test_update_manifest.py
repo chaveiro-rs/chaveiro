@@ -93,8 +93,10 @@ class GenerateTests(ManifestTestCase):
 
     def test_disk_images_debs_and_rpms_stay_out_of_the_manifest(self):
         self.make_release()
-        self.write_asset("chaveiro_0.1.0_amd64.deb")
-        self.write_asset("chaveiro-0.1.0-1.x86_64.rpm")
+        # The names the Linux packages have in a release (packaging/linux/build-packages.sh).
+        for target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+            self.write_asset(f"chaveiro-0.1.0-{target}.deb")
+            self.write_asset(f"chaveiro-0.1.0-{target}.rpm")
         text = um.render(um.generate(self.assets, "0.1.0", REPOSITORY, PUBLISHED_AT))
         for name in (".dmg", ".deb", ".rpm"):
             self.assertNotIn(name, text, f"(manifest): expected no {name} asset | received: one listed")

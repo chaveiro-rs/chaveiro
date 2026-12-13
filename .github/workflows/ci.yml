@@ -398,6 +398,21 @@ jobs:
         env:
           CHAVEIRO_TEST_LAUNCHD: "1"
 
+  # The checker the release workflow runs on the installed .deb and .rpm, against trees laid
+  # out right and wrong. The packages themselves are built and installed in release.yml,
+  # which a pull request that touches them runs.
+  linux-package-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/test-linux-package-check-layout.sh
+      # The version mapping is checked against dpkg and rpm's own ordering.
+      - run: .github/scripts/apt-install.sh rpm
+      - run: .github/scripts/test-linux-package-version.sh
+
   deny:
     runs-on: ubuntu-latest
     timeout-minutes: 10

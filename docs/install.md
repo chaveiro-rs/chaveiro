@@ -2,7 +2,8 @@
 
 When a [release](https://github.com/chaveiro-rs/chaveiro/releases) is published, it has
 one archive per system and processor, an MSI installer for Windows (not a pre-release), a
-`SHA256SUMS` file, and a build attestation for each archive and installer. None may exist
+`.deb` and an `.rpm` for each Linux processor, a `SHA256SUMS` file, and a build attestation
+for each archive, installer and package. None may exist
 yet: check that page, and until one does, build from source as in
 [Development](../README.md#development) and skip to [Put the programs in
 place](#put-the-programs-in-place) (the programs are in `target/release`). The commands
@@ -12,8 +13,8 @@ below use `<version>` for the number of the release you download.
 | --- | --- |
 | Windows, x86-64 | `chaveiro-<version>-x86_64-pc-windows-msvc.zip`, `.msi` |
 | Windows, ARM64 | `chaveiro-<version>-aarch64-pc-windows-msvc.zip`, `.msi` |
-| Linux, x86-64 | `chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux, ARM64 | `chaveiro-<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux, x86-64 | `chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz`, `.deb`, `.rpm` |
+| Linux, ARM64 | `chaveiro-<version>-aarch64-unknown-linux-gnu.tar.gz`, `.deb`, `.rpm` |
 | macOS, Apple silicon | `chaveiro-<version>-aarch64-apple-darwin.tar.gz`, `.dmg` |
 | macOS, Intel | `chaveiro-<version>-x86_64-apple-darwin.tar.gz`, `.dmg` |
 
@@ -64,9 +65,19 @@ gh attestation verify chaveiro-<version>-x86_64-pc-windows-msvc.zip `
   --repo chaveiro-rs/chaveiro --source-ref refs/tags/v<version>
 ```
 
-The same two checks apply to the `.msi` of a Windows release. The checksum shows the
-download is intact. The attestation shows the archive was built by this repository's
-release workflow from that tag, on a GitHub-hosted runner.
+A `.deb` or `.rpm` is checked the same way, with its own file name in both commands:
+
+```sh
+gh release download v<version> --repo chaveiro-rs/chaveiro \
+  --pattern 'chaveiro-<version>-x86_64-unknown-linux-gnu.deb' --pattern SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify chaveiro-<version>-x86_64-unknown-linux-gnu.deb \
+  --repo chaveiro-rs/chaveiro --source-ref refs/tags/v<version>
+```
+
+The same checks apply to the `.msi` of a Windows release. The checksum shows the download
+is intact. The attestation shows the archive, installer or package was built by this
+repository's release workflow from that tag, on a GitHub-hosted runner.
 `gh attestation verify` needs a GitHub login (`gh auth login`).
 
 ### Windows: SmartScreen
@@ -104,6 +115,43 @@ or clear it on the unpacked programs with `xattr -dr com.apple.quarantine <direc
 The alternative is to try to open each program once, then choose Open Anyway in System
 Settings, Privacy & Security; for a program with a window, right-click it in Finder and
 choose Open.
+
+## Install a Linux package
+
+On Debian, Ubuntu and the systems that use `apt`, and on Fedora, RHEL and the systems that
+use `dnf`, the `.deb` or `.rpm` is the closed install that [Installing the programs where
+you cannot read them](security.md#installing-the-programs-where-you-cannot-read-them)
+describes, installed by one command. After the checks above:
+
+```sh
+sudo apt install ./chaveiro-<version>-x86_64-unknown-linux-gnu.deb
+sudo dnf install ./chaveiro-<version>-x86_64-unknown-linux-gnu.rpm
+```
+
+Then go on to [First run](#first-run). The two packages install the same files:
+
+| Path | Mode and owner | What it is |
+| --- | --- | --- |
+| `/usr/lib/chaveiro/chaveiro`, `chaveiro-agent`, `chaveiro-wsl` | `0755 root:root` | The command, the agent and the WSL relay. |
+| `/usr/lib/chaveiro/chaveiro-prompt`, `chaveiro-gui` | `0711 root:root` | The dialog and the window: you can run them and not read them. |
+| `/usr/bin/chaveiro`, `chaveiro-agent`, `chaveiro-wsl` | links | To the programs in `/usr/lib/chaveiro`. The agent and `chaveiro autostart` follow them there, so the dialog and the window are found beside the real file. |
+| `/usr/share/doc/chaveiro/` | `0644 root:root` | `LICENSE` and `THIRD-PARTY-LICENSES.txt`, and in the `.deb` a `copyright` file that cargo-deb adds. |
+
+The package needs glibc 2.35 or later and nothing else. The libraries the dialog and the
+window load are the *recommended* packages of the `.deb` and the weak dependencies of the
+`.rpm`: `apt` and `dnf` install them unless told not to
+(`--no-install-recommends`, `--setopt=install_weak_deps=False`), and a machine with no
+graphical session can do without them, as [Linux: system libraries](#linux-system-libraries)
+says. The package runs no script and installs no systemd unit: it does not start, stop or
+restart the agent, and start at login stays `chaveiro autostart enable`, which registers
+`/usr/lib/chaveiro/chaveiro-agent`.
+
+There is no apt or dnf repository. `apt` and `dnf` do not see a new release: download it
+from the releases page and install it the same way, which replaces the files. An agent that
+is running was started from the old files: run `chaveiro stop` and start it again to use
+the new ones (see [Upgrade](#upgrade)). The package of a pre-release such as `0.2.0-beta.1`
+has the version `0.2.0~beta.1`, which `apt` and `dnf` sort before `0.2.0`, so installing the
+release upgrades the pre-release.
 
 ## Put the programs in place
 
@@ -191,7 +239,9 @@ msiexec /i chaveiro-<version>-x86_64-pc-windows-msvc.msi /qn /l*v $env:TEMP\chav
 ### Linux: system libraries
 
 The programs need glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and
-newer. `chaveiro`, `chaveiro-agent` and `chaveiro-wsl` need nothing else.
+newer. `chaveiro`, `chaveiro-agent` and `chaveiro-wsl` need nothing else. The `.deb` and
+`.rpm` packages list the packages below as recommended, so the package manager installs
+them with chaveiro.
 
 The dialog and the window link fontconfig and load the X11 or Wayland libraries when they
 open. A desktop has them already. A machine with no graphical session does not need them:
@@ -288,6 +338,9 @@ chaveiro stop
 chaveiro-agent &        # or log out and in, with autostart enabled
 ```
 
+A [Linux package](#install-a-linux-package) replaces the files itself: install the newer
+one with `apt` or `dnf`, as above, and then run `chaveiro stop` and start the agent again.
+
 ## Uninstall
 
 While the agent runs:
@@ -298,7 +351,8 @@ chaveiro autostart disable
 chaveiro stop
 ```
 
-Inside WSL, `chaveiro-wsl uninstall`. Then delete the programs, or uninstall the MSI from
+Inside WSL, `chaveiro-wsl uninstall`. Then delete the programs, or remove a Linux package
+(`sudo apt remove chaveiro`, `sudo dnf remove chaveiro`), or uninstall the MSI from
 Settings > Apps or with `msiexec /x <the .msi> /qn`; that removes the programs and the
 `PATH` entry, so stop the agent first. It cannot reach the `Run` value of each user, which
 is why `chaveiro autostart disable` comes first: a value left behind starts nothing, and
