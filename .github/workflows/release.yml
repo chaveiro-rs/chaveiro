@@ -591,7 +591,9 @@ jobs:
 
   # The only job that can write to the repository, and it runs only for a tag.
   draft-release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # A status function, so the skipped `msi` of a pre-release does not skip this job
+    # through `assemble`; it still needs `assemble` to have succeeded.
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: [version, assemble]
     runs-on: ubuntu-latest
     timeout-minutes: 10
