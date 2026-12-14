@@ -4014,6 +4014,7 @@ mod tests {
                     approver: Some(Box::new(dialog.clone())),
                     vault_account: Some(Box::new(account)),
                     named_vault_accounts: Default::default(),
+                    unopenable_vaults: Default::default(),
                     window_launcher: None,
                     quick_unlock_system: None,
                     system_log: None,

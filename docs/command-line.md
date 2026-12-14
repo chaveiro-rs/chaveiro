@@ -502,7 +502,8 @@ the agent's own log say so and point to `chaveiro ssh unlock`.
 These commands need a [`[vault]` section](configuration.md#vault) that names the server
 (or, [for a database file](#a-keepass-database), the file). With
 [several vaults](configuration.md#several-vaults) they act on the one called `default`, or
-on the only one, except `chaveiro vault lock`, which locks them all.
+on the only one, except `chaveiro vault lock`, which locks them all. When that vault did not
+open at start, they fail with the reason rather than act on another vault.
 The master password goes to the agent, never through the command's arguments: the agent
 opens its dialog, or asks in the terminal when no dialog can open, and the command waits
 for the outcome. Ctrl+C closes the dialog.

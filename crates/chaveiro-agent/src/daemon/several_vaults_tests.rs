@@ -117,7 +117,8 @@ fn each_vault_of_the_file_is_opened_with_its_keys_in_the_order_of_the_file() {
     assert_eq!(
         error.message,
         "(vault): expected the name of the vault, one of \"home\" | \"work\" | received: none; \
-         the agent has several and none is called \"default\""
+         the file names several and none is called \"default\"; call the one a request \
+         without a name is for [vaults.default]"
     );
     let error = daemon.state().vault_for(Some("office")).err().unwrap();
     assert!(
@@ -313,5 +314,66 @@ fn a_vault_changed_in_the_file_is_reported_under_its_table() {
             "vaults.work.server".to_owned(),
             "changed to no vault; the daemon keeps ~/work.kdbx until it is restarted".to_owned()
         )]
+    );
+}
+
+/// #208: with `[vaults.default]` and `[vaults.work]`, a default vault that did not open is
+/// refused by its name. Looking only at the vaults that opened sent requests without a
+/// name, writes included, to `work`, and had `work`'s key seal the baseline.
+#[test]
+fn a_default_vault_that_did_not_open_is_refused_and_never_stood_in_for() {
+    let config = "
+[vaults.default]
+server = \"https://vault.example.com\"
+
+[vaults.work]
+kind = \"keepass\"
+path = \"~/work.kdbx\"
+lock_after = \"never\"
+";
+    let sandbox = Sandbox::new("vaults-default-failed", config);
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("work".into(), Box::new(account_with("build", "id_ed25519_plain_second")));
+    let replacements = Replacements {
+        approver: Some(Box::new(ScriptedDialog::answering(&[DialogAnswer::Secret(
+            MASTER_PASSWORD,
+        )]))),
+        named_vault_accounts: accounts,
+        unopenable_vaults: BTreeMap::from([(
+            "default".to_owned(),
+            "the cache directory could not be created".to_owned(),
+        )]),
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let names: Vec<&str> = daemon.state().vaults.iter().map(|vault| vault.name.as_str()).collect();
+    assert_eq!(names, ["work"], "(vaults opened): expected work alone");
+
+    let refused = call(&daemon, None, &Request::VaultUnlock);
+    let Response::Error(error) = &refused else {
+        panic!(
+            "(unlock without a name): expected a refusal naming default | received: {refused:?}"
+        );
+    };
+    assert_eq!(error.code, ErrorCode::NoVault);
+    assert!(
+        error.message.starts_with(
+            "(vault \"default\"): expected a vault the agent opened at start | received: it \
+             did not open: "
+        ) && error.message.contains("the cache directory could not be created"),
+        "(unlock without a name): received: {}",
+        error.message
+    );
+    assert!(!named(&daemon, "work").service.state().is_unlocked(), "(work): expected locked");
+
+    let unlocked = call(&daemon, Some("work"), &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(unlock work): received: {unlocked:?}");
+    assert!(
+        daemon.state().default_or_first_vault().is_none(),
+        "(vault that seals the baseline): expected none while default is not open"
+    );
+    assert!(
+        daemon.state().vault_key_for_baseline().is_none(),
+        "(baseline key): expected none from work"
     );
 }

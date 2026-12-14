@@ -1165,9 +1165,10 @@ unlocked, or else the decrypted private key of a key file that has a passphrase,
 passphrase unlocks it. The derived key stays in the agent's memory for the run, so it can
 sign after the vault locks. It is never written, logged or sent. When more than one is
 held, the vault's signs; among key files the one whose fingerprint sorts first does. With
-several vaults only the vault called `default`, or the first one when none is, gives a
-key: one key checks the baseline, and a second vault would only be another way past it. The
-baseline names which, so a start knows which unlock checks it. A KeePass database opened by
+several vaults only the vault called `default`, or the first one the file names when none
+is, gives a key, and no other vault stands in while that one did not open: one key checks
+the baseline, and a second vault would only be another way past it. The baseline names
+which, so a start knows which unlock checks it. A KeePass database opened by
 a key file alone has no such secret and gives no key.
 
 What a start does:

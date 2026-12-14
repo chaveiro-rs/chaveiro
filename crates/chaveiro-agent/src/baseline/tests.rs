@@ -857,6 +857,7 @@ fn start_with_vault(
         approver: Some(Box::new(dialog.clone())),
         vault_account: Some(Box::new(account)),
         named_vault_accounts: Default::default(),
+        unopenable_vaults: Default::default(),
         ..Replacements::default()
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()

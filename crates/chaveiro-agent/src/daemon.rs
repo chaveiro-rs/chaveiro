@@ -236,6 +236,9 @@ pub(crate) struct DaemonState {
     pub(crate) vaults: Vec<OpenVault>,
     /// Why configured vaults are not there. They are fixed at start, like the vaults.
     vault_failures: Vec<VaultFailure>,
+    /// The names of the vaults the configuration named at start, opened or not, in the
+    /// order of the file: which one is the default does not change when one fails to open.
+    vault_names: Vec<String>,
     /// The configuration in effect. Held while the key list is rebuilt, so a reload and a
     /// change of the vault cannot interleave.
     config: Mutex<Config>,
@@ -333,64 +336,96 @@ impl DaemonState {
     }
 
     /// The vault a request is for: the one called `name`, or without a name the default
-    /// one, called `default` or the only one.
+    /// one, called `default` or the only one. A vault the file named that did not open is
+    /// refused by its name, never stood in for by another.
     pub(crate) fn vault_for(&self, name: Option<&str>) -> Result<&OpenVault, ControlError> {
-        let names =
-            || self.vaults.iter().map(|vault| format!("{:?}", vault.name)).collect::<Vec<_>>();
-        let found = match name {
-            Some(name) => self.vaults.iter().find(|vault| vault.name == name),
-            None => self.default_vault(),
+        let wanted = name.or_else(|| self.default_vault_name());
+        if let Some(wanted) = wanted {
+            if let Some(open) = self.open_vault_named(wanted) {
+                return Ok(open);
+            }
+            if let Some(failure) = self.vault_failures.iter().find(|failure| failure.name == wanted)
+            {
+                return Err(ControlError::new(
+                    ErrorCode::NoVault,
+                    format!(
+                        "(vault {wanted:?}): expected a vault the agent opened at start | \
+                         received: it did not open: {}; fix it and restart the agent \
+                         (`chaveiro stop`, then `chaveiro-agent`)",
+                        failure.problem.message
+                    ),
+                ));
+            }
+        }
+        let names = || {
+            self.vault_names.iter().map(|name| format!("{name:?}")).collect::<Vec<_>>().join(" | ")
         };
-        found.ok_or_else(|| match (name, self.vaults.as_slice()) {
+        Err(match (name, self.vault_names.as_slice()) {
             (_, []) => ControlError::new(
                 ErrorCode::NoVault,
                 format!(
                     // The file this agent reads, which `--config` may have moved.
-                    "(vault): expected a [vault] section the agent could open at start | \
-                     received: none; add `server = \"<url>\"` under [vault] in {} and restart \
-                     the agent (`chaveiro stop`, then `chaveiro-agent`), or see `chaveiro \
-                     status` for a vault that did not open",
+                    "(vault): expected a [vault] section the agent read at start | received: \
+                     none; add `server = \"<url>\"` under [vault] in {} and restart the agent \
+                     (`chaveiro stop`, then `chaveiro-agent`)",
                     self.options.config_file.display()
                 ),
             ),
             (Some(name), _) => ControlError::new(
                 ErrorCode::NoVault,
-                format!(
-                    "(vault {name:?}): expected one of {} | received: {name:?}; see `chaveiro \
-                     status` for a vault that did not open",
-                    names().join(" | ")
-                ),
+                format!("(vault {name:?}): expected one of {} | received: {name:?}", names()),
             ),
             (None, _) => ControlError::new(
                 ErrorCode::NoVault,
                 format!(
                     "(vault): expected the name of the vault, one of {} | received: none; \
-                     the agent has several and none is called \"default\"",
-                    names().join(" | ")
+                     the file names several and none is called \"default\"; call the one \
+                     a request without a name is for [vaults.default]",
+                    names()
                 ),
             ),
         })
     }
 
-    /// The vault a request that names none is for: the one called `default`, or the only
-    /// one.
-    pub(crate) fn default_vault(&self) -> Option<&OpenVault> {
-        match self.vaults.as_slice() {
+    /// The vault called `name`, when it opened at start.
+    fn open_vault_named(&self, name: &str) -> Option<&OpenVault> {
+        self.vaults.iter().find(|vault| vault.name == name)
+    }
+
+    /// The name of the vault a request that names none is for: the only one the file named
+    /// at start, or the one called `default`. Decided from the file, so a default vault
+    /// that did not open is not replaced by another one.
+    fn default_vault_name(&self) -> Option<&str> {
+        match self.vault_names.as_slice() {
             [only] => Some(only),
-            several => several.iter().find(|vault| vault.name == VaultConfig::DEFAULT_NAME),
+            several => {
+                several.iter().map(String::as_str).find(|name| *name == VaultConfig::DEFAULT_NAME)
+            }
         }
     }
 
-    /// The default vault, else the first: the one whose key seals the baseline, and the
-    /// one `chaveiro status` shows.
+    /// The vault a request that names none is for, when it opened: see
+    /// [`DaemonState::vault_for`].
+    pub(crate) fn default_vault(&self) -> Option<&OpenVault> {
+        self.open_vault_named(self.default_vault_name()?)
+    }
+
+    /// The default vault, else the first the file names, when it opened: the one whose key
+    /// seals the baseline, and the one `chaveiro status` shows.
     pub(crate) fn default_or_first_vault(&self) -> Option<&OpenVault> {
-        self.default_vault().or_else(|| self.vaults.first())
+        let name =
+            self.default_vault_name().or_else(|| self.vault_names.first().map(String::as_str))?;
+        self.open_vault_named(name)
     }
 
     /// Which entries of `config` `vault` serves.
     pub(crate) fn vault_scope<'a>(&self, config: &Config, vault: &'a OpenVault) -> VaultScope<'a> {
-        let first = self.vaults.first().is_some_and(|first| std::ptr::eq(first, vault));
-        vault_scope(config, vault, first)
+        vault_scope(config, vault, self.is_first_vault(vault))
+    }
+
+    /// Whether `vault` is the first the file named at start.
+    fn is_first_vault(&self, vault: &OpenVault) -> bool {
+        self.vault_names.first() == Some(&vault.name)
     }
 
     /// The vault that holds the served key with `fingerprint`.
@@ -639,7 +674,7 @@ impl DaemonState {
                 entry
             })
             .collect();
-        for (index, vault) in self.vaults.iter().enumerate() {
+        for vault in &self.vaults {
             let quick_unlock = Arc::new(VaultKeyQuickUnlock {
                 system: Arc::clone(&vault.quick_unlock),
                 settings: QuickUnlockSettings::of(config, &vault.name),
@@ -647,7 +682,7 @@ impl DaemonState {
                 server: vault.source.clone(),
                 vault: vault.audit_name(),
             });
-            let scope = vault_scope(config, vault, index == 0);
+            let scope = vault_scope(config, vault, self.is_first_vault(vault));
             // The keys of the vaults before count as served: a key in two vaults is
             // served from the first.
             let from_vault = load_scoped_vault_keys(
@@ -766,6 +801,9 @@ pub struct Replacements {
     pub vault_account: Option<Box<dyn VaultAccount>>,
     /// The accounts of other vaults the configuration names, by the vault's name.
     pub named_vault_accounts: BTreeMap<String, Box<dyn VaultAccount>>,
+    /// Vaults whose account fails to open, by the vault's name, with the error: what a
+    /// source the agent cannot read at start, or a cache it cannot create, comes to.
+    pub unopenable_vaults: BTreeMap<String, String>,
     /// Starts the window, instead of `chaveiro-gui` beside this executable.
     pub window_launcher: Option<Box<dyn WindowLauncher>>,
     /// Holds the credential of quick unlock, instead of Windows Hello.
@@ -790,6 +828,7 @@ impl fmt::Debug for Replacements {
             .field("approver", &self.approver.is_some())
             .field("vault_account", &self.vault_account.is_some())
             .field("named_vault_accounts", &self.named_vault_accounts.keys().collect::<Vec<_>>())
+            .field("unopenable_vaults", &self.unopenable_vaults)
             .field("window_launcher", &self.window_launcher.is_some())
             .field("quick_unlock_system", &self.quick_unlock_system.is_some())
             .field("system_log", &self.system_log.is_some())
@@ -814,7 +853,7 @@ pub(crate) fn vault_cache_dir(cache_dir: &Path, name: &str) -> PathBuf {
 fn open_vault(
     configured: &VaultConfig,
     options: &Options,
-    replacement: Option<Box<dyn VaultAccount>>,
+    replacement: Option<Result<Box<dyn VaultAccount>, String>>,
     quick_unlock_system: Option<Arc<dyn QuickUnlockSystem>>,
 ) -> VaultAtStart {
     let source = configured.source.label().to_owned();
@@ -830,7 +869,7 @@ fn open_vault(
     let mut credential_store_in_files = false;
     let mut keyring_problem: Option<String> = None;
     let account: Result<Box<dyn VaultAccount>, String> = match (replacement, &configured.source) {
-        (Some(account), _) => Ok(account),
+        (Some(account), _) => account,
         (None, VaultSource::Bitwarden { server, .. }) => {
             let selected = credentials::select_store(
                 &options.paths.state_dir,
@@ -1239,6 +1278,7 @@ impl Daemon {
             approver,
             vault_account,
             mut named_vault_accounts,
+            mut unopenable_vaults,
             window_launcher,
             quick_unlock_system,
             system_log,
@@ -1274,8 +1314,13 @@ impl Daemon {
         let (mut vaults, mut vault_changes, mut vault_failures) =
             (Vec::new(), Vec::new(), Vec::new());
         for configured in &config.vaults {
-            let replacement =
-                named_vault_accounts.remove(&configured.name).or_else(|| first_account.take());
+            let replacement = match unopenable_vaults.remove(&configured.name) {
+                Some(error) => Some(Err(error)),
+                None => named_vault_accounts
+                    .remove(&configured.name)
+                    .or_else(|| first_account.take())
+                    .map(Ok),
+            };
             match open_vault(configured, options, replacement, quick_unlock_system.clone()) {
                 VaultAtStart::Opened { vault, changes } => {
                     vault_changes.push((vaults.len(), changes));
@@ -1397,6 +1442,7 @@ impl Daemon {
             audit,
             hosts,
             prompter,
+            vault_names: config.vaults.iter().map(|vault| vault.name.clone()).collect(),
             vaults,
             vault_failures,
             config: Mutex::new(Config::default()),
@@ -1811,6 +1857,7 @@ pub(crate) mod tests {
             approver: headless(),
             vault_account: Some(Box::new(account)),
             named_vault_accounts: Default::default(),
+            unopenable_vaults: Default::default(),
             window_launcher: None,
             quick_unlock_system: None,
             system_log: None,
@@ -2019,6 +2066,7 @@ pub(crate) mod tests {
             approver: scripted(script),
             vault_account: Some(Box::new(account)),
             named_vault_accounts: Default::default(),
+            unopenable_vaults: Default::default(),
             window_launcher,
             quick_unlock_system: None,
             system_log: None,
@@ -2364,6 +2412,7 @@ pub(crate) mod tests {
             approver: scripted("secret:fixture-password"),
             vault_account: None,
             named_vault_accounts: Default::default(),
+            unopenable_vaults: Default::default(),
             window_launcher: None,
             quick_unlock_system: None,
             system_log: None,
@@ -2446,6 +2495,7 @@ pub(crate) mod tests {
             approver: scripted("secret:fixture-password"),
             vault_account: None,
             named_vault_accounts: Default::default(),
+            unopenable_vaults: Default::default(),
             window_launcher: None,
             quick_unlock_system: None,
             system_log: None,
