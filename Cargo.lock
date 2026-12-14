@@ -1013,6 +1013,7 @@ name = "chaveiro-proto"
 version = "0.1.0"
 dependencies = [
  "chaveiro-core",
+ "chaveiro-prompt-proto",
  "serde",
  "serde_json",
  "zeroize",

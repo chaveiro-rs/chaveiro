@@ -369,14 +369,13 @@ a generated password cross the control channel as JSON lines. On both ends:
   bytes move to a larger one and the old one is wiped before it is freed, so growth leaves
   no copy behind.
 - Each line is serialized into a buffer that grows the same way and is wiped once written.
-- The secret itself is held in a value that is wiped when dropped.
+- The secret itself is held in a value that is wiped when dropped. A secret without a
+  character JSON escapes is copied straight from the wiped line. One with such a character
+  (`"`, `\`, a control character) is decoded into a buffer that is wiped once the value has
+  its copy, not in the JSON parser's own buffer, which is freed without being wiped.
 
 Some copies remain out of reach:
 
-- When the secret has a character JSON escapes (`"`, `\`, a control character), the parser
-  unescapes it into a scratch buffer of its own, and the message, a tagged enum, keeps that
-  text in a plain string until its kind is known. Both are freed without being wiped. A
-  secret without such characters is copied straight from the wiped line.
 - The bytes of the next line that were read along with the current one stay in the read
   buffer until that line is read.
 - The operating system keeps its own copy in the socket or pipe buffer until it is read,

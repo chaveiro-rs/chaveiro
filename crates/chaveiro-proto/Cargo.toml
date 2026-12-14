@@ -10,6 +10,8 @@ publish = false
 
 [dependencies]
 chaveiro-core = { workspace = true }
+# Its `wiped_json` decodes each line without serde_json's unwiped buffer for escaped strings.
+chaveiro-prompt-proto = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 zeroize = { workspace = true }
