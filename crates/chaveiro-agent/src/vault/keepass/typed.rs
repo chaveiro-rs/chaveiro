@@ -380,7 +380,12 @@ pub(super) fn stored_typed_secrets(entry: &Entry, kind: TypedKind) -> Vec<Secret
     secrets
         .iter()
         .copied()
-        .filter(|field| secret_key(kind, *field).is_some_and(|key| plain_of(entry, key).is_some()))
+        .filter(|field| {
+            // Looked at where it is: a copy would leave the number in memory nobody wipes.
+            secret_key(kind, *field).is_some_and(|key| {
+                entry.field(key).is_some_and(|stored| !stored.value.expose().is_empty())
+            })
+        })
         .collect()
 }
 

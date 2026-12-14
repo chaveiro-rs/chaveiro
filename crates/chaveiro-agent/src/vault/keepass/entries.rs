@@ -826,6 +826,8 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
 mod tests {
     use chaveiro_kdbx::{Times, Uuid};
 
+    use crate::test_support::freed_memory::unwiped_copies_freed;
+
     use super::*;
 
     fn string(key: &str, value: &str) -> Field {
@@ -933,5 +935,54 @@ mod tests {
         // Without the marker the same names are custom strings, sealed.
         let login = entry_of(&[("Cardholder", "Ana")]);
         assert!(!is_listed_string(&login, "Cardholder"));
+    }
+
+    const CARD_NUMBER: &str = "4111111111111111";
+    const SSN: &str = "078-05-1120";
+    const PASSPORT: &str = "X12345678Q";
+    const LICENCE: &str = "D-1234-5678-90";
+
+    fn card_and_identity() -> [(Entry, &'static [&'static str]); 2] {
+        let card = entry_of(&[
+            ("Title", "Visa"),
+            (TYPE_FIELD, "card"),
+            ("Brand", "Visa"),
+            ("Card number", CARD_NUMBER),
+            ("Security code", "8813"),
+        ]);
+        let identity = entry_of(&[
+            ("Title", "Ana"),
+            (TYPE_FIELD, "identity"),
+            ("First name", "Ana"),
+            ("Social security number", SSN),
+            ("Passport number", PASSPORT),
+            ("License number", LICENCE),
+        ]);
+        [(card, &[CARD_NUMBER]), (identity, &[SSN, PASSPORT, LICENCE])]
+    }
+
+    #[test]
+    fn listing_a_card_or_an_identity_leaves_no_unwiped_copy_of_its_numbers() {
+        for (entry, numbers) in card_and_identity() {
+            let listed = item(&entry, None, None);
+            assert!(
+                matches!(listed.item_type, ItemType::Card | ItemType::Identity),
+                "(entry {}): expected a card or an identity | received: {:?}",
+                name_of(&entry),
+                listed.item_type
+            );
+            for number in numbers {
+                let freed = unwiped_copies_freed(number.as_bytes(), || {
+                    drop(item(&entry, None, None));
+                });
+                assert_eq!(
+                    freed,
+                    0,
+                    "(listing of {}): expected no freed copy of {number} that was not wiped | \
+                     received: {freed}",
+                    name_of(&entry)
+                );
+            }
+        }
     }
 }

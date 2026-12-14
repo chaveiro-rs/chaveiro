@@ -25,7 +25,11 @@
 //! - [`machine_notes`]: the machine settings the protections depend on, as notes of the
 //!   status and of `--check`.
 
-#![forbid(unsafe_code)]
+// The tests' allocator, which looks at freed memory for secrets left in it, is the one
+// unsafe code of this crate, and only test builds hold it: they deny unsafe code and let
+// that module opt back in.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
 
 mod acceptor;
 pub mod arguments;

@@ -10,6 +10,8 @@ use chaveiro_core::engine::Prompter;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 
+pub(crate) mod freed_memory;
+
 /// The passphrase of the encrypted fixture key, `id_ed25519`.
 pub(crate) const PASSPHRASE: &str = "correct horse battery staple";
 
