@@ -152,17 +152,28 @@ fn decrypts_the_wycheproof_vectors_of_keys_over_3072_bits() {
     check_wycheproof_vectors(|_, bits| bits > 3072, 13);
 }
 
-/// A raw RSA encryption of `encoded`, so a test can build a ciphertext of any padding.
+/// The modulus of `key`, big-endian without leading zeros.
+fn modulus_bytes(key: &rsa::PrivateKey) -> Vec<u8> {
+    without_leading_zeros(&key.n().to_be_bytes()).to_vec()
+}
+
+/// A raw RSA encryption of `encoded`, which must be below the modulus, so a test can
+/// build a ciphertext of any padding. Takes keys of up to 4096 bits.
 fn raw_encrypt(key: &rsa::PrivateKey, encoded: &[u8]) -> Vec<u8> {
-    let modulus = key.n().to_be_bytes();
-    let modulus = without_leading_zeros(&modulus);
+    let modulus = modulus_bytes(key);
     let exponent = key.e().to_be_bytes();
     let params = FixedMontyParams::new_vartime(
-        Odd::new(uint_from_be_bytes::<{ U2048::LIMBS }>(modulus).unwrap()).unwrap(),
+        Odd::new(uint_from_be_bytes::<{ U4096::LIMBS }>(&modulus).unwrap()).unwrap(),
     );
-    let message = uint_from_be_bytes::<{ U2048::LIMBS }>(encoded).unwrap();
+    let message = uint_from_be_bytes::<{ U4096::LIMBS }>(encoded).unwrap();
+    assert_eq!(
+        message.cmp_vartime(params.modulus().as_ref()),
+        Ordering::Less,
+        "(raw encryption): expected an encoding below the modulus | received: {}",
+        hex(encoded)
+    );
     let exponent =
-        uint_from_be_bytes::<{ U2048::LIMBS }>(without_leading_zeros(&exponent)).unwrap();
+        uint_from_be_bytes::<{ U4096::LIMBS }>(without_leading_zeros(&exponent)).unwrap();
     let ciphertext = FixedMontyForm::new(&message, &params).pow_vartime(&exponent).retrieve();
     let mut out = vec![0; modulus.len()];
     write_be_bytes(&ciphertext, &mut out);
@@ -233,7 +244,8 @@ fn damaged_encodings<D: Digest>(valid: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
 
 /// Compares this decryption with `rsa`'s on keys of `bits` bits for hash `D`: ciphertexts
 /// `rsa` made of messages of every size class, the same ciphertexts damaged, random values
-/// below the modulus, and hand-made encodings with one thing wrong each.
+/// below the modulus, and hand-made encodings with one thing wrong each. `bits` need not
+/// be a multiple of 8.
 fn compare_with_the_rsa_crate<D: Digest + sha2::digest::FixedOutputReset>(bits: usize, keys: u64) {
     let hash_length = <D as Digest>::output_size();
     for key_seed in 0..keys {
@@ -241,7 +253,9 @@ fn compare_with_the_rsa_crate<D: Digest + sha2::digest::FixedOutputReset>(bits: 
         let key = rsa::PrivateKey::new(&mut rng, bits).unwrap();
         let der = key.to_pkcs8_der().unwrap();
         let der = der.as_bytes();
-        let modulus_length = bits / 8;
+        let modulus = modulus_bytes(&key);
+        assert_eq!(bit_length(&modulus), bits, "(generated key seed {key_seed}): modulus bits");
+        let modulus_length = modulus.len();
         let longest = modulus_length - 2 * hash_length - 2;
         let context = |what: &str, ciphertext: &[u8]| {
             format!("({what}, {bits}-bit key seed {key_seed}, ciphertext {})", hex(ciphertext))
@@ -275,7 +289,8 @@ fn compare_with_the_rsa_crate<D: Digest + sha2::digest::FixedOutputReset>(bits: 
         for round in 0..8_u8 {
             let mut random = vec![0; modulus_length];
             rng.fill_bytes(&mut random);
-            random[0] &= 0x3f;
+            // Below the modulus whatever its top byte: under half of it.
+            random[0] &= modulus[0] >> 1;
             let ours = decrypt_with_der::<D>(der, &random, &[], key_seed).ok();
             assert_eq!(
                 ours,
@@ -297,6 +312,12 @@ fn compare_with_the_rsa_crate<D: Digest + sha2::digest::FixedOutputReset>(bits: 
             context("hand-made encoding", &ciphertext)
         );
         for (what, encoded) in damaged_encodings::<D>(&valid) {
+            // A leading byte of 1 can reach the modulus when its top byte is 1 too (a key of
+            // 8k + 1 bits); no ciphertext carries such an encoding.
+            if encoded.as_slice() >= modulus.as_slice() {
+                assert_eq!(what, "leading byte 1", "(hand-made encoding at or over the modulus)");
+                continue;
+            }
             let ciphertext = raw_encrypt(&key, &encoded);
             let ours = decrypt_with_der::<D>(der, &ciphertext, &[], key_seed);
             assert!(
@@ -330,6 +351,20 @@ fn agrees_with_the_rsa_crate_on_random_2048_bit_keys_with_sha256() {
 fn agrees_with_the_rsa_crate_on_random_1024_bit_keys() {
     compare_with_the_rsa_crate::<Sha1>(1024, 8);
     compare_with_the_rsa_crate::<Sha256>(1024, 8);
+}
+
+#[test]
+fn agrees_with_the_rsa_crate_on_keys_of_a_bit_more_than_whole_bytes() {
+    // A top byte of 1: the ciphertext has a byte more than the modulus' bits fill.
+    compare_with_the_rsa_crate::<Sha1>(1025, 2);
+    compare_with_the_rsa_crate::<Sha256>(2049, 1);
+}
+
+#[test]
+fn agrees_with_the_rsa_crate_on_keys_of_a_bit_less_than_whole_bytes() {
+    // A top byte of at most 0x7f: the leading byte of an encoding never reaches it.
+    compare_with_the_rsa_crate::<Sha1>(2047, 1);
+    compare_with_the_rsa_crate::<Sha256>(2047, 1);
 }
 
 #[test]
