@@ -1,0 +1,927 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A move of an item to another vault, as a new item there (#211).
+//!
+//! The daemon does all of it: it reads the item from the source vault, secrets included,
+//! writes it into the target vault and reads it back, and only then moves the original to
+//! the source's trash. No client holds a secret on the way, and every copy of one the move
+//! makes is wiped when dropped: the item types and the private key text zeroize.
+//!
+//! The order is what keeps an item from being lost: a target write that fails or does not
+//! read back as written leaves the original where it was, and a source trash that fails
+//! after the target holds the item leaves it in both vaults. Either error says which, and
+//! names both vaults and both ids. Nothing is ever deleted from the source before the target
+//! is known to hold the item.
+//!
+//! What can be refused without the user is refused before the dialog: a vault that is not
+//! unlocked or not written, the same vault twice, an item the source would not write (an
+//! organization's, a sealed blob, an account at security version 2 or more) or of a type
+//! the daemon does not write, what a move does not carry (attachments, passkeys, the master
+//! password re-prompt, a linked custom field), what the target cannot store as it is (a
+//! checkbox field, a favorite or a URI match type in a KeePass database), a folder the
+//! target has no place for, and an SSH key item a `[keys.<name>]` entry names.
+//!
+//! What a move leaves behind on purpose, and the dialog names: an item's history and a
+//! KeePass entry's tags, which stay with the original in the trash, and the folder of an SSH
+//! key item, since a new SSH key item goes in no folder.
+//!
+//! One dialog asks for the whole move, as strictly as the stricter of the two vaults'
+//! `cli_gate` wants a write asked, and marks a target that asks less than the source. The
+//! audit log gets one `write` record about the source item whose purpose starts with `move
+//! to` and names the target vault, the new id and the parts moved by name; never a value.
+
+use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
+use chaveiro_core::config::{Config, KeySource as ConfiguredSource, VaultKeySelector};
+use chaveiro_core::engine::Prompter;
+use chaveiro_core::policy::Gate;
+use chaveiro_prompt_proto as prompt;
+use chaveiro_proto::{ControlError, ErrorCode, VaultMoved};
+use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_vault::model::{
+    CustomField, CustomValue, FieldKind, IdentityItem, ItemType, NoteItem, SshKeyItem,
+};
+use zeroize::Zeroizing;
+
+use super::commands::{audit_outcome_of, judge_master_password, not_answered, vault_event};
+use super::items::{Refusal, find_item, shown_name};
+use super::write::{
+    WRITTEN_TYPES, check_unlocked, expiry, named, number_change_of, person_name, refusal_of,
+    write_failure, write_question,
+};
+use super::{EditableItem, PlannedWrite, VaultItem, VaultWrite};
+use crate::control::Caller;
+use crate::daemon::{DaemonState, OpenVault};
+
+/// The command line's name for a move, which its error messages start with.
+const OPERATION: &str = "vault move";
+
+/// What a move writes into the target vault. Wiped when dropped, as each item type is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MovedContent {
+    /// A login, secure note, card or identity.
+    Item(EditableItem),
+    /// An SSH key item, its private key included.
+    SshKey(SshKeyItem),
+}
+
+impl MovedContent {
+    /// The create that writes it, for [`super::VaultService::check_create`].
+    fn create(&self) -> VaultWrite<'_> {
+        match self {
+            Self::Item(EditableItem::Login(item)) => VaultWrite::CreateLogin(item),
+            Self::Item(EditableItem::Note(item) | EditableItem::SshKey(item)) => {
+                VaultWrite::CreateNote(item)
+            }
+            Self::Item(EditableItem::Card(item)) => VaultWrite::CreateCard(item),
+            Self::Item(EditableItem::Identity(item)) => VaultWrite::CreateIdentity(item),
+            Self::SshKey(item) => VaultWrite::CreateSshKey(item),
+        }
+    }
+
+    /// The write that creates it in the target.
+    fn planned(&self) -> PlannedWrite<'_> {
+        match self {
+            Self::Item(item) => PlannedWrite::Create(item),
+            Self::SshKey(item) => PlannedWrite::CreateSshKey(item),
+        }
+    }
+}
+
+/// A move worked out before anything is written: what goes into the target, and what the
+/// dialog and the audit log say of it.
+struct Prepared {
+    content: MovedContent,
+    /// What the dialog shows of the new item: values only where they are not secret.
+    changes: Vec<prompt::LoginChange>,
+    /// What stays with the original.
+    left_behind: Vec<prompt::LeftBehind>,
+    /// The parts moved, by name, for the audit log.
+    parts: Vec<String>,
+}
+
+/// The two vaults of a move and the item, once found.
+struct Route<'a> {
+    source: &'a OpenVault,
+    target: &'a OpenVault,
+    /// The item as the source lists it.
+    found: VaultItem,
+}
+
+/// Answers `vault-move`: moves `item` of the vault `caller` names to the vault `to`.
+pub(crate) fn move_item(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    item: &str,
+    to: &str,
+) -> Result<VaultMoved, ControlError> {
+    let source = state.vault_for(caller.vault)?;
+    let record =
+        |outcome: AuditOutcome, subject: &str, id: Option<&str>, purpose: String| AuditEvent {
+            subject_id: id.map(str::to_owned),
+            purpose: Some(purpose),
+            ..vault_event(AuditAction::Write, outcome, subject, caller)
+        };
+    let to_words = format!("move to {to:?}");
+    let refuse = |subject: &str, id: Option<&str>, refusal: Refusal| {
+        state.audit.record(AuditEvent {
+            reason: Some(refusal.reason.to_owned()),
+            ..record(AuditOutcome::Refused, subject, id, to_words.clone())
+        });
+        refusal.error.with_reason(refusal.reason)
+    };
+    let target = state.vault_for(Some(to)).map_err(|error| {
+        refuse(item, None, Refusal { reason: "no-vault", error: error.clone() })
+    })?;
+    if target.name == source.name {
+        let refusal = Refusal::new(
+            "same-vault",
+            format!(
+                "({OPERATION} {item:?}): expected another vault than the one the item is in | \
+                 received: {to:?} for both"
+            ),
+        );
+        return Err(refuse(item, None, refusal));
+    }
+    for vault in [source, target] {
+        check_unlocked(vault).map_err(|refusal| refuse(item, None, refusal))?;
+    }
+    let route = find(source, target, item).map_err(|refusal| refuse(item, None, refusal))?;
+    let name = shown_name(&route.found).to_owned();
+    let id = route.found.id.clone();
+    let config = state.config_in_effect();
+    check_no_entry_names(&config, &route).map_err(|refusal| refuse(&name, Some(&id), refusal))?;
+    let deletes_for_good = source.service.trash_deletes_for_good();
+    let action = prepare(&route)
+        .map(|prepared| action_of(state, &route, &prepared, deletes_for_good))
+        .map_err(|refusal| refuse(&name, Some(&id), refusal))?;
+
+    // The dialog. Nothing of the item's secrets is held while it is open: `prepare` is
+    // done again once the user approved, and what it read now is wiped already.
+    let approval = approve(state, caller, &route, action.clone()).map_err(|(outcome, error)| {
+        if let Some(outcome) = outcome {
+            state.audit.record(AuditEvent {
+                reason: outcome.audit_reason().map(str::to_owned),
+                ..record(audit_outcome_of(&outcome), &name, Some(&id), to_words.clone())
+            });
+        }
+        error
+    })?;
+
+    // Read again: the item, the vaults or the configuration may have changed while the
+    // dialog was open. A move that no longer is the one the user approved is refused.
+    let refuse_approved = |refusal: Refusal| {
+        state.audit.record(AuditEvent {
+            reason: Some(refusal.reason.to_owned()),
+            approval: Some(approval.to_owned()),
+            ..record(AuditOutcome::Refused, &name, Some(&id), to_words.clone())
+        });
+        refusal.error.with_reason(refusal.reason)
+    };
+    for vault in [source, target] {
+        check_unlocked(vault).map_err(&refuse_approved)?;
+    }
+    let route = find(source, target, &id).map_err(&refuse_approved)?;
+    check_no_entry_names(&state.config_in_effect(), &route).map_err(&refuse_approved)?;
+    let prepared = prepare(&route).map_err(&refuse_approved)?;
+    let deletes_for_good_now = source.service.trash_deletes_for_good();
+    if action_of(state, &route, &prepared, deletes_for_good_now) != action {
+        return Err(refuse_approved(Refusal::new(
+            "changed-while-asked",
+            format!(
+                "({OPERATION} {name:?}): expected the item and both vaults as the dialog showed \
+                 them | received: something changed while it was open; nothing was written, \
+                 run the command again"
+            ),
+        )));
+    }
+    let parts = prepared.parts.join(", ");
+    let moved_words = |to_id: &str| format!("move to {to:?} as {to_id}: {parts}");
+
+    // 1. The new item, in the target.
+    let failed = |reason: &str, purpose: String, error: ControlError| {
+        state.audit.record(AuditEvent {
+            reason: Some(reason.to_owned()),
+            approval: Some(approval.to_owned()),
+            ..record(AuditOutcome::Failed, &name, Some(&id), purpose)
+        });
+        error.with_reason(reason)
+    };
+    let written = match target.service.write(&prepared.content.planned()) {
+        Ok(written) => written,
+        Err(error) => {
+            let keyring_problem = target.service.keyring_problem();
+            let (reason, failure) = write_failure(
+                OPERATION,
+                &target.source,
+                target.kind,
+                keyring_problem.as_deref(),
+                &error,
+            );
+            let failure = ControlError::new(
+                failure.code,
+                format!(
+                    "{}; the item stays in vault {:?} only, as it was",
+                    failure.message, source.name
+                ),
+            );
+            return Err(failed(reason, to_words.clone(), failure));
+        }
+    };
+    let to_id = written.item_id.clone();
+
+    // 2. Read back. Until the target holds what was written, the original stays.
+    if let Err(problem) = read_back(target, &to_id, &prepared.content) {
+        let message = format!(
+            "({OPERATION} {name:?}): expected the new item in vault {to:?} to read back as \
+             written | received: {problem}; the original stays in vault {from:?} (item {id}), \
+             and what was written is item {to_id} in {to:?}: look at it there and remove it if \
+             it is wrong",
+            from = source.name,
+        );
+        return Err(failed(
+            "read-back-mismatch",
+            moved_words(&to_id),
+            ControlError::new(ErrorCode::Failed, message),
+        ));
+    }
+    // The secrets are written and checked: wiped now, before the source's write.
+    drop(prepared);
+
+    // 3. The original, to the source's trash.
+    let trashed = source.service.write(&PlannedWrite::Trash { id: &id });
+    state.rebuild_keys();
+    let trashed = match trashed {
+        Ok(trashed) => trashed,
+        Err(error) => {
+            let message = format!(
+                "({OPERATION} {name:?}): expected the original moved to the trash of vault \
+                 {from:?} once vault {to:?} held the item | received: {error}; the item is in \
+                 both vaults now, as item {id} in {from:?} and item {to_id} in {to:?}; remove \
+                 the one in {from:?} with `chaveiro vault rm --vault {from} {id}`",
+                from = source.name,
+            );
+            return Err(failed(
+                "source-not-removed",
+                moved_words(&to_id),
+                ControlError::new(ErrorCode::Failed, message),
+            ));
+        }
+    };
+    state.audit.record(AuditEvent {
+        approval: Some(approval.to_owned()),
+        ..record(AuditOutcome::Allowed, &name, Some(&id), moved_words(&to_id))
+    });
+    Ok(VaultMoved {
+        item: name,
+        from: source.name.clone(),
+        from_id: id,
+        to: target.name.clone(),
+        to_id,
+        deleted_for_good: deletes_for_good_now,
+        sync_problem: written.sync_problem.or(trashed.sync_problem),
+    })
+}
+
+/// The item `asked` names in `source`, refused when the source would not write it or the
+/// daemon does not write its type.
+fn find<'a>(
+    source: &'a OpenVault,
+    target: &'a OpenVault,
+    asked: &str,
+) -> Result<Route<'a>, Refusal> {
+    let items =
+        source.service.items().map_err(|error| Refusal::new("unavailable", error.to_string()))?;
+    let found = find_item(&items, asked)?.clone();
+    refusal_of(&found, OPERATION, WRITTEN_TYPES, found.trash_refusal.as_deref())?;
+    // An account refuses an SSH key item's edit, which says nothing of whether its parts
+    // read: those are read as a note's below.
+    if found.item_type != ItemType::SshKey {
+        refusal_of(&found, OPERATION, WRITTEN_TYPES, found.edit_refusal.as_deref())?;
+    }
+    Ok(Route { source, target, found })
+}
+
+/// Refuses moving an SSH key item a `[keys.<name>]` entry names in the source vault: the
+/// entry would name an item that is gone, and its tighter policy would no longer apply.
+/// The user changes the entry first, then moves the item.
+fn check_no_entry_names(config: &Config, route: &Route<'_>) -> Result<(), Refusal> {
+    let found = &route.found;
+    if found.item_type != ItemType::SshKey {
+        return Ok(());
+    }
+    let entry = config.keys.iter().find(|key| {
+        let ConfiguredSource::Vault { selector, .. } = &key.source else { return false };
+        key.source.is_held_by_vault(&route.source.name)
+            && match selector {
+                VaultKeySelector::ItemId(id) => id.eq_ignore_ascii_case(&found.id),
+                VaultKeySelector::Fingerprint(fingerprint) => {
+                    found.fingerprint.as_deref() == Some(fingerprint.as_str())
+                }
+                VaultKeySelector::ItemName(name) => *name == found.name,
+            }
+    });
+    match entry {
+        Some(entry) => Err(Refusal::new(
+            "named-by-entry",
+            format!(
+                "({OPERATION} {:?}): expected an SSH key item no configured key names | \
+                 received: [keys.{}] names it in vault {:?}; set vault = {:?} in that entry \
+                 once the item has moved, or remove the entry, then run the command again",
+                shown_name(found),
+                entry.name,
+                route.source.name,
+                route.target.name
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Reads the item from the source and works out the move, refusing what it cannot carry.
+fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
+    let Route { source, target, found } = route;
+    let name = shown_name(found);
+    let unavailable =
+        |error: String| Refusal::new("unavailable", format!("({OPERATION} {name:?}): {error}"));
+    let not_carried = |expected: &str, received: String| {
+        Refusal::new(
+            "not-carried",
+            format!(
+                "({OPERATION} {name:?}): expected {expected}, which a move does not carry | \
+                 received: {received}; change it in vault {:?} first, or keep the item there",
+                source.name
+            ),
+        )
+    };
+    let extras =
+        source.service.item_extras(&found.id).map_err(|error| unavailable(error.to_string()))?;
+    if extras.attachments > 0 {
+        return Err(not_carried(
+            "an item without attachments",
+            format!("{} attachment(s)", extras.attachments),
+        ));
+    }
+    if extras.passkeys > 0 {
+        return Err(not_carried(
+            "a login without passkeys",
+            format!("{} passkey(s)", extras.passkeys),
+        ));
+    }
+    if extras.reprompt {
+        return Err(not_carried(
+            "an item without the master password re-prompt",
+            "the re-prompt turned on".to_owned(),
+        ));
+    }
+    if let Some(linked) = found.custom_fields.iter().find(|field| field.kind == FieldKind::Linked) {
+        return Err(not_carried(
+            "custom fields that hold a value",
+            format!("the linked field {:?}", linked.name),
+        ));
+    }
+
+    let read =
+        source.service.editable_item(&found.id).map_err(|error| unavailable(error.to_string()))?;
+    let mut left_behind = Vec::new();
+    if extras.history > 0 {
+        left_behind.push(prompt::LeftBehind::History { count: count(extras.history) });
+    }
+    if extras.tags > 0 {
+        left_behind.push(prompt::LeftBehind::Tags { count: count(extras.tags) });
+    }
+    let content = match read {
+        EditableItem::SshKey(parts) => {
+            let (Some(public_key), Some(fingerprint)) = (&found.public_key, &found.fingerprint)
+            else {
+                return Err(unavailable(
+                    "expected an SSH key item with a public key the agent reads | received: none"
+                        .to_owned(),
+                ));
+            };
+            let text = source
+                .service
+                .private_key_for_move(&found.id)
+                .map_err(|error| unavailable(error.to_string()))?;
+            let private_key = std::str::from_utf8(text.expose())
+                .map(|text| Zeroizing::new(text.trim().to_owned()))
+                .map_err(|_| {
+                    unavailable(
+                        "(stored private key): expected text | received: bytes that are not UTF-8"
+                            .to_owned(),
+                    )
+                })?;
+            // A new SSH key item takes no folder; the dialog says the item leaves its own.
+            if let Some(folder) = &found.folder {
+                left_behind.push(prompt::LeftBehind::Folder { folder: folder.clone() });
+            }
+            let NoteItem { name, notes, fields, favorite, folder_id: _ } = parts;
+            MovedContent::SshKey(SshKeyItem {
+                name,
+                private_key,
+                public_key: public_key.clone(),
+                fingerprint: fingerprint.clone(),
+                notes,
+                fields,
+                favorite,
+            })
+        }
+        mut item => {
+            // The source's folder id means nothing in the target: the folder is looked up
+            // there by its name, or the item goes in none.
+            let folder = match &found.folder {
+                Some(folder) => Some(target.service.folder(folder).map_err(|error| {
+                    Refusal::new(
+                        "invalid-folder",
+                        format!(
+                            "({OPERATION} {name:?}): expected a folder {folder:?} vault {:?} \
+                             can hold | received: {error}; make it there, or take the item out \
+                             of the folder first",
+                            target.name
+                        ),
+                    )
+                })?),
+                None => None,
+            };
+            item.set_folder_id(folder.as_ref().map(|chosen| chosen.id.clone()));
+            MovedContent::Item(item)
+        }
+    };
+    target.service.check_create(content.create()).map_err(|error| {
+        Refusal::new(
+            "not-storable",
+            format!("({OPERATION} {name:?} to vault {:?}) {error}", target.name),
+        )
+    })?;
+    let folder_name = match &content {
+        MovedContent::Item(_) => found.folder.clone(),
+        MovedContent::SshKey(_) => None,
+    };
+    let (changes, parts) = described(&content, folder_name);
+    Ok(Prepared { content, changes, left_behind, parts })
+}
+
+fn count(number: usize) -> u32 {
+    u32::try_from(number).unwrap_or(u32::MAX)
+}
+
+/// How strictly a gate asks, for comparing two: none, a click, a password.
+const fn strictness(gate: Gate) -> u8 {
+    match gate {
+        Gate::None => 0,
+        Gate::Confirm => 1,
+        Gate::Master | Gate::Passphrase => 2,
+    }
+}
+
+/// The vault whose `cli_gate` asks the stricter question, the source on a tie: whose master
+/// password a dialog that wants one asks for.
+fn stricter<'a>(state: &DaemonState, route: &Route<'a>) -> &'a OpenVault {
+    let source = strictness(state.vault_cli_gate(&route.source.name));
+    let target = strictness(state.vault_cli_gate(&route.target.name));
+    if target > source { route.target } else { route.source }
+}
+
+/// What the dialog asks to do.
+fn action_of(
+    state: &DaemonState,
+    route: &Route<'_>,
+    prepared: &Prepared,
+    deletes_for_good: bool,
+) -> prompt::Action {
+    let looser = strictness(state.vault_cli_gate(&route.target.name))
+        < strictness(state.vault_cli_gate(&route.source.name));
+    prompt::Action::MoveItem {
+        from: route.source.name.clone(),
+        to: route.target.name.clone(),
+        changes: prepared.changes.clone(),
+        left_behind: prepared.left_behind.clone(),
+        deletes_for_good,
+        looser,
+    }
+}
+
+/// Asks the user about the move: one question for both writes, as strict as the stricter
+/// vault's gate wants a write asked. Returns the approval for the audit log; on a refusal,
+/// the outcome worth recording, if any, and the client's error.
+fn approve(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    route: &Route<'_>,
+    action: prompt::Action,
+) -> Result<&'static str, (Option<QuestionOutcome>, ControlError)> {
+    let asked_of = stricter(state, route);
+    let (mut ask, mut approval) = write_question(state.vault_cli_gate(&asked_of.name));
+    // A terminal never answers yes or no: the master password stands in for the click.
+    if ask == prompt::Ask::Confirm
+        && state.agent.prompter_with(caller.terminal) == Prompter::Terminal
+    {
+        (ask, approval) = (prompt::Ask::MasterPassword, "master-password");
+    }
+    let question = Question {
+        ask,
+        subject: prompt::Subject::VaultItem { item: shown_name(&route.found).to_owned() },
+        action,
+        origin: prompt::Origin::Local,
+        process: caller.requester.process.clone(),
+        asker: caller.asker(),
+        code_source: None,
+        quick_unlock: None,
+        quick_unlock_notice: None,
+        // The vault whose master password is asked for; a click names both in the action.
+        vault: (ask == prompt::Ask::MasterPassword).then(|| asked_of.name.clone()),
+        // A master password typed for a source the user did not approve: said so, as a
+        // write in that vault says it.
+        unapproved_source: asked_of
+            .service
+            .unapproved_source()
+            .filter(|_| ask == prompt::Ask::MasterPassword),
+    };
+    let outcome =
+        state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
+            match ask {
+                prompt::Ask::MasterPassword => judge_master_password(asked_of, response),
+                _ => Judgement::Accept,
+            }
+        });
+    if outcome == QuestionOutcome::Accepted {
+        return Ok(approval);
+    }
+    let wanted = if ask == prompt::Ask::Confirm { "an approval" } else { "the master password" };
+    let asker = state.agent.prompter_with(caller.terminal);
+    let recorded = outcome.is_worth_recording().then(|| outcome.clone());
+    Err((recorded, not_answered(OPERATION, wanted, outcome, asker)))
+}
+
+/// The dialog's lines of a new item and the names of its parts, built side by side.
+#[derive(Default)]
+struct Described {
+    shown: Vec<prompt::LoginChange>,
+    parts: Vec<String>,
+}
+
+impl Described {
+    /// A part the dialog shows on a line of its own, with its value.
+    fn shown(&mut self, part: &str, line: prompt::LoginChange) {
+        self.shown.push(line);
+        self.parts.push(part.to_owned());
+    }
+
+    /// A part the dialog names without its value, when `present`.
+    fn named(&mut self, part: &str, present: bool) {
+        if present {
+            self.shown.push(named(part));
+            self.parts.push(part.to_owned());
+        }
+    }
+}
+
+/// What the dialog shows of the new item, and the names of its parts for the audit log:
+/// the user name, the URIs, a card's brand, last digits and expiry, an identity's name and
+/// email, the folder; every secret and custom field by name only.
+fn described(
+    content: &MovedContent,
+    folder: Option<String>,
+) -> (Vec<prompt::LoginChange>, Vec<String>) {
+    let mut out = Described { shown: Vec::new(), parts: vec!["name".to_owned()] };
+    let set = |value: &Option<Zeroizing<String>>| value.as_ref().is_some_and(|v| !v.is_empty());
+    let text = |value: &Option<String>| {
+        value.as_deref().filter(|value| !value.trim().is_empty()).map(str::to_owned)
+    };
+    let (notes, fields, favorite) = match content {
+        MovedContent::Item(EditableItem::Login(login)) => {
+            if let Some(username) = text(&login.username) {
+                out.shown("user name", prompt::LoginChange::Username { username: Some(username) });
+            }
+            for uri in login.uris.iter().filter_map(|uri| uri.uri.as_deref()) {
+                if !uri.is_empty() {
+                    out.shown("URI", prompt::LoginChange::UriAdded { uri: uri.to_owned() });
+                }
+            }
+            out.named("password", set(&login.password));
+            out.named("TOTP", set(&login.totp));
+            (&login.notes, &login.fields, login.favorite)
+        }
+        MovedContent::Item(EditableItem::Note(note) | EditableItem::SshKey(note)) => {
+            (&note.notes, &note.fields, note.favorite)
+        }
+        MovedContent::Item(EditableItem::Card(card)) => {
+            if let Some(brand) = text(&card.brand) {
+                out.shown("brand", prompt::LoginChange::Brand { brand: Some(brand) });
+            }
+            let number = card.number.as_ref().filter(|number| !number.is_empty());
+            if let Some(line) = number.and_then(|number| number_change_of(number)) {
+                out.shown("card number", line);
+            }
+            if let Some(expiry) = expiry(card.exp_month.as_deref(), card.exp_year.as_deref()) {
+                out.shown("expiry", prompt::LoginChange::Expiry { expiry: Some(expiry) });
+            }
+            out.named("cardholder name", text(&card.cardholder_name).is_some());
+            out.named("security code", set(&card.code));
+            (&card.notes, &card.fields, card.favorite)
+        }
+        MovedContent::Item(EditableItem::Identity(identity)) => {
+            if let Some(person) = person_name(&[], Some(identity)) {
+                out.shown("person name", prompt::LoginChange::PersonName { name: Some(person) });
+            }
+            if let Some(email) = text(&identity.email) {
+                out.shown("email", prompt::LoginChange::Email { email: Some(email) });
+            }
+            for (field, value) in identity.wire_fields() {
+                if let Some(words) = identity_field_words(field) {
+                    out.named(words, value.is_some_and(|value| !value.trim().is_empty()));
+                }
+            }
+            (&identity.notes, &identity.fields, identity.favorite)
+        }
+        MovedContent::SshKey(key) => {
+            out.named("private key", true);
+            (&key.notes, &key.fields, key.favorite)
+        }
+    };
+    out.named("notes", set(notes));
+    for field in fields {
+        let kind = match field.value {
+            CustomValue::Hidden(_) => "hidden field",
+            CustomValue::Boolean(_) => "checkbox",
+            CustomValue::Text(_) | CustomValue::Linked(_) => "field",
+        };
+        out.named(&format!("{kind} {}", field.name.as_deref().unwrap_or_default()), true);
+    }
+    out.named("favorite", favorite);
+    if let Some(folder) = folder {
+        out.shown("folder", prompt::LoginChange::Folder { folder: Some(folder) });
+    }
+    // One `URI` for all of them.
+    out.parts.dedup();
+    (out.shown, out.parts)
+}
+
+/// How the dialog names an identity field it does not show, by its key on the wire;
+/// `None` for the ones on lines of their own (the person's name and the email).
+fn identity_field_words(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "ssn" => "SSN",
+        "passportNumber" => "passport number",
+        "licenseNumber" => "licence number",
+        "username" => "user name",
+        "address1" => "address line 1",
+        "address2" => "address line 2",
+        "address3" => "address line 3",
+        "city" => "city",
+        "state" => "state",
+        "postalCode" => "postal code",
+        "country" => "country",
+        "company" => "company",
+        "phone" => "phone",
+        _ => return None,
+    })
+}
+
+/// Checks that item `to_id` of `target` holds what `written` was: every part, compared
+/// after the differences of storage that change nothing (an empty value read as none).
+///
+/// # Errors
+/// What does not read back, by name and never by value.
+fn read_back(target: &OpenVault, to_id: &str, written: &MovedContent) -> Result<(), String> {
+    let read = target
+        .service
+        .editable_item(to_id)
+        .map_err(|error| format!("it does not read: {error}"))?;
+    match (written, read) {
+        (MovedContent::Item(written), read) => {
+            differing_part(&normalized(written.clone()), &normalized(read))
+        }
+        (MovedContent::SshKey(written), EditableItem::SshKey(read)) => {
+            let parts = NoteItem {
+                name: written.name.clone(),
+                notes: written.notes.clone(),
+                fields: written.fields.clone(),
+                favorite: written.favorite,
+                folder_id: None,
+            };
+            let read = NoteItem { folder_id: None, ..read };
+            differing_part(
+                &normalized(EditableItem::SshKey(parts)),
+                &normalized(EditableItem::SshKey(read)),
+            )?;
+            let listed = target
+                .service
+                .items()
+                .map_err(|error| format!("the item list does not read: {error}"))?;
+            let fingerprint = listed
+                .iter()
+                .find(|item| item.id == to_id)
+                .and_then(|item| item.fingerprint.clone());
+            if fingerprint.as_deref() != Some(written.fingerprint.as_str()) {
+                return Err("its key's fingerprint differs".to_owned());
+            }
+            let key = target
+                .service
+                .private_key_for_move(to_id)
+                .map_err(|error| format!("its private key does not read: {error}"))?;
+            if key.expose().trim_ascii() != written.private_key.trim().as_bytes() {
+                return Err("its private key differs".to_owned());
+            }
+            Ok(())
+        }
+        (MovedContent::SshKey(_), other) => {
+            Err(format!("an item of another type: {:?}", other.item_type()))
+        }
+    }
+}
+
+/// The first part in which `written` and `read` differ, by name.
+fn differing_part(written: &EditableItem, read: &EditableItem) -> Result<(), String> {
+    if written == read {
+        return Ok(());
+    }
+    let common =
+        |a: (&String, &Option<Zeroizing<String>>, &[CustomField], bool, &Option<String>),
+         b: (&String, &Option<Zeroizing<String>>, &[CustomField], bool, &Option<String>)| {
+            if a.0 != b.0 {
+                return "the name";
+            }
+            if a.1 != b.1 {
+                return "the notes";
+            }
+            if a.2 != b.2 {
+                return "the custom fields";
+            }
+            if a.3 != b.3 {
+                return "the favorite mark";
+            }
+            if a.4 != b.4 {
+                return "the folder";
+            }
+            "another part"
+        };
+    let part = match (written, read) {
+        (EditableItem::Login(a), EditableItem::Login(b)) => {
+            if a.username != b.username {
+                "the user name"
+            } else if a.password != b.password {
+                "the password"
+            } else if a.totp != b.totp {
+                "the TOTP seed"
+            } else if a.uris != b.uris {
+                "the URIs"
+            } else {
+                common(
+                    (&a.name, &a.notes, &a.fields, a.favorite, &a.folder_id),
+                    (&b.name, &b.notes, &b.fields, b.favorite, &b.folder_id),
+                )
+            }
+        }
+        (EditableItem::Note(a), EditableItem::Note(b))
+        | (EditableItem::SshKey(a), EditableItem::SshKey(b)) => common(
+            (&a.name, &a.notes, &a.fields, a.favorite, &a.folder_id),
+            (&b.name, &b.notes, &b.fields, b.favorite, &b.folder_id),
+        ),
+        (EditableItem::Card(a), EditableItem::Card(b)) => {
+            if a.number != b.number || a.code != b.code {
+                "the card number or code"
+            } else if (&a.cardholder_name, &a.brand, &a.exp_month, &a.exp_year)
+                != (&b.cardholder_name, &b.brand, &b.exp_month, &b.exp_year)
+            {
+                "the cardholder, brand or expiry"
+            } else {
+                common(
+                    (&a.name, &a.notes, &a.fields, a.favorite, &a.folder_id),
+                    (&b.name, &b.notes, &b.fields, b.favorite, &b.folder_id),
+                )
+            }
+        }
+        (EditableItem::Identity(a), EditableItem::Identity(b)) => {
+            match a.wire_fields().iter().zip(b.wire_fields()).find(|(x, y)| x.1 != y.1) {
+                Some(((field, _), _)) => {
+                    return Err(format!("the identity's {field} differs"));
+                }
+                None => common(
+                    (&a.name, &a.notes, &a.fields, a.favorite, &a.folder_id),
+                    (&b.name, &b.notes, &b.fields, b.favorite, &b.folder_id),
+                ),
+            }
+        }
+        (written, read) => {
+            return Err(format!(
+                "an item of another type: expected {:?} | received: {:?}",
+                written.item_type(),
+                read.item_type()
+            ));
+        }
+    };
+    Err(format!("{part} differs"))
+}
+
+/// `item` with the differences of storage that change nothing taken out: an empty text and
+/// an empty secret read as none, a URI without an address dropped. A KeePass entry keeps an
+/// empty string where an account keeps none.
+fn normalized(item: EditableItem) -> EditableItem {
+    fn plain(value: &mut Option<String>) {
+        if value.as_deref().is_some_and(str::is_empty) {
+            *value = None;
+        }
+    }
+    fn secret(value: &mut Option<Zeroizing<String>>) {
+        if value.as_deref().is_some_and(|value| value.is_empty()) {
+            *value = None;
+        }
+    }
+    fn fields(fields: &mut [CustomField]) {
+        for field in fields {
+            match &mut field.value {
+                CustomValue::Text(text) => plain(text),
+                CustomValue::Hidden(text) => secret(text),
+                CustomValue::Boolean(_) | CustomValue::Linked(_) => {}
+            }
+        }
+    }
+    match item {
+        EditableItem::Login(mut login) => {
+            secret(&mut login.notes);
+            plain(&mut login.username);
+            secret(&mut login.password);
+            secret(&mut login.totp);
+            login.uris.retain(|uri| uri.uri.as_deref().is_some_and(|uri| !uri.is_empty()));
+            fields(&mut login.fields);
+            EditableItem::Login(login)
+        }
+        EditableItem::Note(mut note) => {
+            secret(&mut note.notes);
+            fields(&mut note.fields);
+            EditableItem::Note(note)
+        }
+        EditableItem::SshKey(mut note) => {
+            secret(&mut note.notes);
+            fields(&mut note.fields);
+            EditableItem::SshKey(note)
+        }
+        EditableItem::Card(mut card) => {
+            secret(&mut card.notes);
+            for value in [
+                &mut card.cardholder_name,
+                &mut card.brand,
+                &mut card.exp_month,
+                &mut card.exp_year,
+            ] {
+                plain(value);
+            }
+            secret(&mut card.number);
+            secret(&mut card.code);
+            fields(&mut card.fields);
+            EditableItem::Card(card)
+        }
+        EditableItem::Identity(mut identity) => {
+            let IdentityItem {
+                notes,
+                title,
+                first_name,
+                middle_name,
+                last_name,
+                address1,
+                address2,
+                address3,
+                city,
+                state,
+                postal_code,
+                country,
+                company,
+                email,
+                phone,
+                ssn,
+                username,
+                passport_number,
+                license_number,
+                fields: custom,
+                ..
+            } = identity.as_mut();
+            for value in [
+                title,
+                first_name,
+                middle_name,
+                last_name,
+                address1,
+                address2,
+                address3,
+                city,
+                state,
+                postal_code,
+                country,
+                company,
+                email,
+                phone,
+                username,
+            ] {
+                plain(value);
+            }
+            for value in [notes, ssn, passport_number, license_number] {
+                secret(value);
+            }
+            fields(custom);
+            EditableItem::Identity(identity)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

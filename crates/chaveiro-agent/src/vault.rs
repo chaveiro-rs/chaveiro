@@ -47,6 +47,7 @@ pub(crate) mod items;
 pub mod keepass;
 pub(crate) mod keepass_commands;
 pub(crate) mod login;
+pub(crate) mod move_item;
 pub mod quick_unlock;
 pub(crate) mod write;
 
@@ -250,6 +251,23 @@ impl EditableItem {
             Self::Identity(item) => item.folder_id = folder_id,
         }
     }
+}
+
+/// What an item holds beyond the content [`EditableItem`] carries, counted, never read:
+/// [`VaultWriting::item_extras`]. Each source fills what it has; the rest stays zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ItemExtras {
+    /// Attached files. The key of a KeePass SSH key entry and its `KeeAgent.settings` are
+    /// not counted: they are the key.
+    pub attachments: usize,
+    /// Passkeys of a login.
+    pub passkeys: usize,
+    /// Whether the item asks for the master password again before it shows a secret.
+    pub reprompt: bool,
+    /// Earlier versions kept: an account's password history, a KeePass entry's history.
+    pub history: usize,
+    /// Tags of a KeePass entry.
+    pub tags: usize,
 }
 
 /// A folder a write names, as the vault knows it: [`VaultWriting::folder`].
@@ -1144,6 +1162,22 @@ pub trait VaultWriting {
     /// The content of item `item_id`, secrets included, as an edit starts from it: a
     /// login, secure note, card or identity. Needs an unlocked vault.
     fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError>;
+
+    /// What item `item_id` holds beyond what [`VaultWriting::editable_item`] reads:
+    /// attachments, passkeys, a history, tags. A move to another vault carries none of it,
+    /// so it refuses or names it before the user approves. Needs an unlocked vault.
+    fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError>;
+
+    /// Refuses, without writing anything, a create this vault would refuse or would store
+    /// less of than it was given: what a move checks before the user is asked. The default
+    /// takes everything, for a vault that stores every part of an [`EditableItem`].
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] in `expected | received` words.
+    fn check_create(&self, write: VaultWrite<'_>) -> Result<(), WriteError> {
+        let _ = write;
+        Ok(())
+    }
 
     /// Whether a [`VaultWrite::Trash`] deletes an item for good in this vault now, so that
     /// no restore brings it back: a KeePass database with its recycle bin turned off. The
@@ -2433,6 +2467,37 @@ impl VaultService {
             .editable_item(item_id)
     }
 
+    /// What item `item_id` holds beyond its content, as [`VaultWriting::item_extras`]: what
+    /// a move to another vault cannot carry.
+    ///
+    /// # Errors
+    /// A vault that is not written, and the source's own errors.
+    pub fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
+        writing(self.account().as_mut())
+            .map_err(|error| VaultError::Unavailable(error.to_string()))?
+            .item_extras(item_id)
+    }
+
+    /// Refuses a create of `write` this vault would refuse or store less of, as
+    /// [`VaultWriting::check_create`]. Nothing is written.
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of the source.
+    pub fn check_create(&self, write: VaultWrite<'_>) -> Result<(), WriteError> {
+        writing(self.account().as_mut())?.check_create(write)
+    }
+
+    /// The private key of SSH key item `item_id` as unencrypted OpenSSH text, for a move
+    /// that writes it into another vault, and only for that: the agent's own signing reads
+    /// it through [`VaultService::private_key`]. Wiped when dropped.
+    ///
+    /// # Errors
+    /// A vault that is not unlocked, an item that holds no key, and a sealer that fails.
+    pub(crate) fn private_key_for_move(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
+        let text = self.account().ssh_private_key(item_id);
+        self.sealer_checked(text)
+    }
+
     /// Whether trashing an item of the unlocked vault deletes it for good, as
     /// [`VaultWriting::trash_deletes_for_good`]: asked before the user is, so the dialog
     /// does not promise a trash that is not there. `false` for a vault that is not written.
@@ -3104,6 +3169,8 @@ pub(crate) mod tests {
         /// The folders a write may name. The fake gives each the id of its name, so the
         /// list names an item's folder by the id it was written with.
         folders: Vec<String>,
+        /// What items hold beyond their content, by id: none when not set.
+        extras: BTreeMap<String, ItemExtras>,
         server: Arc<FakeVaultServer>,
         /// No login: see [`FakeVaultAccount::on_the_device`].
         on_the_device: bool,
@@ -3115,6 +3182,9 @@ pub(crate) mod tests {
         private_key: String,
         /// In the trash: not served, listed by `trashed_items` only.
         trashed: bool,
+        /// The name, notes, custom fields and favorite an SSH key item written through the
+        /// fake holds; `None` for one added by a test, which has its name and nothing else.
+        parts: Option<NoteItem>,
     }
 
     impl FakeItem {
@@ -3245,6 +3315,9 @@ pub(crate) mod tests {
         kdf_change_at_sync: AtomicBool,
         /// What the next writes fail with; `None` takes them.
         write_failure: Mutex<Option<WriteError>>,
+        /// The server stores each new item under another name than it was sent with, as a
+        /// broken server or a bug in the write would: what a move's read-back has to catch.
+        renames_new_items: AtomicBool,
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
         writes: Mutex<Vec<String>>,
         /// The contents of the items the server took, by id, secrets included, so a test
@@ -3267,6 +3340,7 @@ pub(crate) mod tests {
                 },
                 private_key: fixture("id_rsa"),
                 trashed: false,
+                parts: None,
             };
             *self.items.lock().unwrap() = Some(vec![item]);
         }
@@ -3329,6 +3403,17 @@ pub(crate) mod tests {
                  (security version below 2) | received: security version 2"
                     .into(),
             ));
+        }
+
+        /// Makes the server store each new item under another name than it was sent with.
+        pub(crate) fn rename_new_items(&self) {
+            self.renames_new_items.store(true, Ordering::Relaxed);
+        }
+
+        /// Makes the next writes fail as for a server that does not answer; `None` takes
+        /// them again.
+        pub(crate) fn fail_writes_with(&self, failure: Option<WriteError>) {
+            *self.write_failure.lock().unwrap() = failure;
         }
 
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
@@ -3580,6 +3665,7 @@ pub(crate) mod tests {
                 quick_unlock_expired: None,
                 certificates: BTreeMap::new(),
                 folders: Vec::new(),
+                extras: BTreeMap::new(),
                 server: Arc::new(FakeVaultServer::default()),
                 on_the_device: false,
             }
@@ -3589,6 +3675,12 @@ pub(crate) mod tests {
         /// login, so no server to keep a session from.
         pub(crate) fn on_the_device(mut self) -> Self {
             self.on_the_device = true;
+            self
+        }
+
+        /// The same account with item `id` holding `extras` beyond its content.
+        pub(crate) fn with_extras(mut self, id: &str, extras: ItemExtras) -> Self {
+            self.extras.insert(id.to_owned(), extras);
             self
         }
 
@@ -3708,13 +3800,19 @@ pub(crate) mod tests {
                 },
                 private_key: fixture("id_ed25519_plain"),
                 trashed: false,
+                parts: None,
             });
             self
         }
 
         /// Adds an item as it is, with `private_key` as its stored text.
         pub(crate) fn with_item(mut self, key: VaultSshKey, private_key: &str) -> Self {
-            self.items.push(FakeItem { key, private_key: private_key.into(), trashed: false });
+            self.items.push(FakeItem {
+                key,
+                private_key: private_key.into(),
+                trashed: false,
+                parts: None,
+            });
             self
         }
 
@@ -4096,11 +4194,27 @@ pub(crate) mod tests {
                 Some(kept) if kept.item.item_type == ItemType::Login => {
                     Ok(EditableItem::Login(login_content(kept)))
                 }
+                // An SSH key item's parts, as a move reads them.
+                _ if let Some(key) =
+                    self.items.iter().find(|key| key.key.id == item_id && !key.trashed) =>
+                {
+                    Ok(EditableItem::SshKey(key.parts.clone().unwrap_or_else(|| NoteItem {
+                        name: key.key.name.clone(),
+                        ..NoteItem::default()
+                    })))
+                }
                 _ => Err(VaultError::Unavailable(format!(
                     "(vault item): expected a login, secure note, card or identity with id \
                      {item_id} | received: none"
                 ))),
             }
+        }
+
+        fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
+            if !self.unlocked {
+                return Err(Self::locked_error());
+            }
+            Ok(self.extras.get(item_id).copied().unwrap_or_default())
         }
 
         fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
@@ -4218,6 +4332,19 @@ pub(crate) mod tests {
                     }
                 };
                 drop(writes);
+                let mut request = request;
+                if server.renames_new_items.load(Ordering::Relaxed)
+                    && let FakeWriteRequest::Save { id: None, item } = &mut request
+                {
+                    match item {
+                        EditableItem::Login(item) => item.name.push_str(" (renamed)"),
+                        EditableItem::Note(item) | EditableItem::SshKey(item) => {
+                            item.name.push_str(" (renamed)");
+                        }
+                        EditableItem::Card(item) => item.name.push_str(" (renamed)"),
+                        EditableItem::Identity(item) => item.name.push_str(" (renamed)"),
+                    }
+                }
                 match &request {
                     FakeWriteRequest::Save { item, .. } => {
                         server.written_items.lock().unwrap().insert(item_id.clone(), item.clone());
@@ -4286,6 +4413,13 @@ pub(crate) mod tests {
                             },
                             private_key: item.private_key.to_string(),
                             trashed: false,
+                            parts: Some(NoteItem {
+                                name: item.name.clone(),
+                                notes: item.notes.clone(),
+                                fields: item.fields.clone(),
+                                favorite: item.favorite,
+                                folder_id: None,
+                            }),
                         });
                     }
                     FakeWriteRequest::Trash { id } => {

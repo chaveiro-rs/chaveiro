@@ -47,7 +47,7 @@ use sha2::{Digest, Sha256};
 use super::entries::ReadEntries;
 use super::mapping::{
     id_of_uuid, login_edit, login_of, new_login, new_note, new_ssh_key, note_edit, note_of,
-    uuid_of_id,
+    refused, uuid_of_id,
 };
 use super::typed::{card_edit, card_of, identity_edit, identity_of, new_card, new_identity};
 use super::{
@@ -56,8 +56,8 @@ use super::{
     transform_limits, unix_now,
 };
 use crate::vault::{
-    ChosenFolder, EditableItem, SentWrite, SyncError, VaultError, VaultWrite, VaultWriting,
-    WriteDone, WriteError, WriteSend,
+    ChosenFolder, EditableItem, ItemExtras, SentWrite, SyncError, VaultError, VaultWrite,
+    VaultWriting, WriteDone, WriteError, WriteSend,
 };
 
 impl VaultWriting for KeePassAccount {
@@ -81,6 +81,52 @@ impl VaultWriting for KeePassAccount {
                  an SSH key | received: {other:?}"
             ))),
         }
+    }
+
+    /// The attachments and tags come from what the account holds; the history only from
+    /// the file, which is opened for it (decrypted and parsed, no key derived): the read
+    /// keeps no history. Only a move asks, once.
+    fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(VaultError::Unavailable(
+                "(vault item): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let (attachments, tags) = unlocked.entries.attachments_and_tags(item_id)?;
+        let uuid =
+            uuid_of_id(item_id).map_err(|error| VaultError::Unavailable(error.to_string()))?;
+        let history = unlocked
+            .for_write()
+            .and_then(|read| read.open())
+            .map_err(VaultError::Unavailable)?
+            .history_of(uuid)
+            .len();
+        Ok(ItemExtras { attachments, passkeys: 0, reprompt: false, history, tags })
+    }
+
+    /// Plans the create as a write would, against the entries and groups as read, and
+    /// refuses a URI with a match type, which an entry has no place for: the mapping keeps
+    /// the address alone.
+    fn check_create(&self, write: VaultWrite<'_>) -> Result<(), WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault write): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let editable =
+            unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
+        if let VaultWrite::CreateLogin(login) = write
+            && let Some(uri) = login.uris.iter().find(|uri| uri.match_type.is_some())
+        {
+            return Err(refused(
+                &format!("URI {:?}", uri.uri.as_deref().unwrap_or_default()),
+                "a URI matched as the user's default, since a KeePass entry keeps no match type",
+                "one with a match type of its own",
+            ));
+        }
+        let (planned, _) = plan(&unlocked.entries, write)?;
+        planned.changes_on(&editable.groups).map_err(edit_failure)?;
+        Ok(())
     }
 
     fn trash_deletes_for_good(&self) -> bool {

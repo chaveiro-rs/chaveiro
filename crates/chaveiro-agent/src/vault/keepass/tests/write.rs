@@ -1795,3 +1795,31 @@ fn a_new_entry_gets_an_identifier_no_other_entry_has() {
     assert_eq!(account.items().unwrap().len(), 2);
     let _: Uuid = mapping::uuid_of_id(&first).unwrap();
 }
+
+#[test]
+fn a_move_into_a_database_is_checked_without_a_write_and_its_extras_are_counted() {
+    let scratch = Scratch::new("write-move-checks");
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), Vec::new()));
+    let mut account = reopened(&scratch);
+    let before = file_bytes(&scratch);
+
+    // What the database cannot store is refused by the check, and the file stays as it was.
+    let favorite = LoginItem { favorite: true, ..a_login("starred") };
+    let refused = account.check_create(VaultWrite::CreateLogin(&favorite)).unwrap_err();
+    assert!(refused.to_string().contains("(favorite)"), "(favorite): received: {refused}");
+    let mut matched = a_login("matched");
+    matched.uris[0].match_type = Some(chaveiro_vault::model::UriMatch::Host);
+    let refused = account.check_create(VaultWrite::CreateLogin(&matched)).unwrap_err();
+    assert!(refused.to_string().contains("match"), "(URI match type): received: {refused}");
+    account.check_create(VaultWrite::CreateLogin(&a_login("plain"))).unwrap();
+    assert_eq!(file_bytes(&scratch), before, "(file after the checks): expected no write");
+
+    // An edit leaves an earlier version behind; the extras count it.
+    let id = run_ok(&mut account, VaultWrite::CreateLogin(&a_login("gamma"))).item_id;
+    assert_eq!(account.item_extras(&id).unwrap(), crate::vault::ItemExtras::default());
+    let mut login = editable_login(&account, &id);
+    login.username = Some("carol".to_owned());
+    run_ok(&mut account, VaultWrite::UpdateLogin { id: &id, item: &login });
+    let extras = account.item_extras(&id).unwrap();
+    assert_eq!((extras.history, extras.attachments, extras.tags), (1, 0, 0));
+}

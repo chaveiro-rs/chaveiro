@@ -100,6 +100,12 @@ msgstr "Esta chave vai pedir menos aprovação ou responder em mais lugares do q
 msgid "This database has its recycle bin turned off, so the item is deleted for good and cannot be restored."
 msgstr "Este banco de dados está com a lixeira desativada, então o item é apagado de vez e não pode ser restaurado."
 
+msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
+msgstr "O banco de dados de onde o item sai está com a lixeira desativada, então, depois que a cópia for conferida, o original é apagado de vez."
+
+msgid "The vault the item goes to asks less before it releases a secret than the one it leaves. Move it only if you meant to."
+msgstr "O cofre para onde o item vai pede menos aprovação antes de liberar um segredo do que o cofre de onde ele sai. Mova somente se for essa a sua intenção."
+
 msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
 msgstr "O arquivo de configuração foi editado e faz estas chaves ou configurações pedirem menos aprovação ou responderem em mais lugares. Carregue somente se você mesmo o editou, agora. Cancelar mantém a configuração em vigor."
 
@@ -171,6 +177,9 @@ msgstr "Criar"
 
 msgid "Change key"
 msgstr "Trocar a chave"
+
+msgid "Move"
+msgstr "Mover"
 
 msgid "Allow {program} for {span}"
 msgstr "Permitir {program} por {span}"
@@ -288,6 +297,34 @@ msgstr "Trocar a chave mestra de {name}?"
 
 msgid "Change the master key of the database?"
 msgstr "Trocar a chave mestra do banco de dados?"
+
+msgid "Move “{item}” to the vault {vault}?"
+msgstr "Mover “{item}” para o cofre {vault}?"
+
+msgid "Move an item to the vault {vault}?"
+msgstr "Mover um item para o cofre {vault}?"
+
+msgid "From vault"
+msgstr "Do cofre"
+
+msgid "To vault"
+msgstr "Para o cofre"
+
+msgid "{count} earlier version"
+msgid_plural "{count} earlier versions"
+msgstr[0] "{count} versão anterior"
+msgstr[1] "{count} versões anteriores"
+
+msgid "{count} tag"
+msgid_plural "{count} tags"
+msgstr[0] "{count} etiqueta"
+msgstr[1] "{count} etiquetas"
+
+msgid "the folder {folder}; the new item is in none"
+msgstr "a pasta {folder}; o novo item fica sem pasta"
+
+msgid "Not moved"
+msgstr "Não movido"
 
 msgid "The two passwords differ. Type the same password in both fields."
 msgstr "As duas senhas são diferentes. Digite a mesma senha nos dois campos."

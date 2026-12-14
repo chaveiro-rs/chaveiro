@@ -442,7 +442,7 @@ impl Wanted<'_> {
 }
 
 /// The item types the daemon writes: the ones it moves to the trash and brings back.
-const WRITTEN_TYPES: &[ItemType] =
+pub(super) const WRITTEN_TYPES: &[ItemType] =
     &[ItemType::Login, ItemType::SecureNote, ItemType::Card, ItemType::Identity, ItemType::SshKey];
 
 /// The item types whose content the daemon edits. An SSH key's edit leaves the key alone;
@@ -489,7 +489,11 @@ fn common_new_changes(
 /// removes it. Counts and reads the digits in place: no copy of the whole number is made
 /// outside the zeroizing text it comes in.
 fn number_change(number: &SecretText) -> Option<prompt::LoginChange> {
-    let text = number.expose();
+    number_change_of(number.expose())
+}
+
+/// [`number_change`] of a number read from the vault, for a move.
+pub(super) fn number_change_of(text: &str) -> Option<prompt::LoginChange> {
     if text.trim().is_empty() {
         return Some(prompt::LoginChange::CardNumber { last_four: None });
     }
@@ -504,7 +508,7 @@ fn number_change(number: &SecretText) -> Option<prompt::LoginChange> {
 
 /// A card's expiry as the dialog shows it, `03/2031`, with `?` for an unknown half;
 /// `None` when both are unknown.
-fn expiry(month: Option<&str>, year: Option<&str>) -> Option<String> {
+pub(super) fn expiry(month: Option<&str>, year: Option<&str>) -> Option<String> {
     let month = month.map(str::trim).filter(|month| !month.is_empty());
     let year = year.map(str::trim).filter(|year| !year.is_empty());
     if month.is_none() && year.is_none() {
@@ -522,7 +526,7 @@ fn expiry(month: Option<&str>, year: Option<&str>) -> Option<String> {
 
 /// The title, first, middle and last name of an identity as one name, from `named`
 /// (the new values) over `current`; `None` when none is set.
-fn person_name(
+pub(super) fn person_name(
     named: &[(&'static str, Option<&str>)],
     current: Option<&IdentityItem>,
 ) -> Option<String> {
@@ -1073,7 +1077,7 @@ fn check_field_kinds(fields: &[VaultCustomField], operation: &str) -> Result<(),
 }
 
 /// A change the dialog names without a value.
-fn named(what: &str) -> prompt::LoginChange {
+pub(super) fn named(what: &str) -> prompt::LoginChange {
     prompt::LoginChange::Named { what: what.to_owned() }
 }
 
@@ -1875,7 +1879,7 @@ fn carry_out(
 /// Refuses a vault that is not unlocked. A write is something the user sets out to do, so
 /// unlocking is a step of its own first, rather than a dialog that asks for the master
 /// password about an item the daemon cannot read yet.
-fn check_unlocked(vault: &OpenVault) -> Result<(), Refusal> {
+pub(super) fn check_unlocked(vault: &OpenVault) -> Result<(), Refusal> {
     // Before the state: a vault that is only read says so locked or unlocked.
     if !vault.service.capabilities().write {
         return Err(Refusal {
@@ -2014,7 +2018,7 @@ pub(super) fn listed_refusals(item: &VaultItem) -> (Option<String>, Option<Strin
 
 /// The checks of [`check_type`] for `operation` on an item of one of `types`, with the
 /// account's `refusal` of the item.
-fn refusal_of(
+pub(super) fn refusal_of(
     item: &VaultItem,
     operation: &str,
     types: &[ItemType],
@@ -2190,7 +2194,7 @@ fn check_changes(item: &VaultItem, changes: Changes<'_>) -> Result<(), Refusal> 
 /// What `cli_gate` asks before a write, and the approval the audit log records. A write
 /// always asks: `none` releases values without a question, and is no permission to
 /// change them.
-const fn write_question(gate: Gate) -> (prompt::Ask, &'static str) {
+pub(super) const fn write_question(gate: Gate) -> (prompt::Ask, &'static str) {
     match gate {
         Gate::None | Gate::Confirm => (prompt::Ask::Confirm, "confirm"),
         // The configuration refuses `passphrase` as `cli_gate`.

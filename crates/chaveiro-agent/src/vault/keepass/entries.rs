@@ -39,8 +39,8 @@ use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::synced_policy::{is_certificate_setting, policy_setting, ssh_key_policy};
 use chaveiro_core::vault_item::{FieldKind, FieldSummary, ItemType, SecretField};
 use chaveiro_kdbx::{
-    Attachment, Database, Entry, Field, KeeAgentLocation, SecretBytes as KdbxSecretBytes,
-    SecretString,
+    Attachment, Database, Entry, Field, KEEAGENT_SETTINGS_ATTACHMENT, KeeAgentLocation,
+    SecretBytes as KdbxSecretBytes, SecretString,
 };
 use chaveiro_ssh::key::{
     UnlockError, inspect_private_key_text, private_key_text_without_passphrase,
@@ -502,6 +502,27 @@ impl ReadEntries {
     #[cfg(test)]
     pub(super) fn entry(&self, item_id: &str) -> Result<Entry, VaultError> {
         self.held(self.index(item_id)?)?.opened(|_, _| true, |_| true)
+    }
+
+    /// How many attachments and tags entry `item_id` has, from its shape: nothing is
+    /// opened. The attachment that holds a usable SSH key and its `KeeAgent.settings` are
+    /// the key, not attachments of their own, and are not counted.
+    pub(super) fn attachments_and_tags(&self, item_id: &str) -> Result<(usize, usize), VaultError> {
+        let index = self.index(item_id)?;
+        let shape = &self.held(index)?.shape;
+        let key_attachment = match self.keys.get(&index) {
+            Some(EntryKey::Usable { attachment, .. }) => Some(attachment.as_str()),
+            _ => None,
+        };
+        let attachments = shape
+            .attachments
+            .iter()
+            .filter(|held| {
+                Some(held.name.as_str()) != key_attachment
+                    && (key_attachment.is_none() || held.name != KEEAGENT_SETTINGS_ATTACHMENT)
+            })
+            .count();
+        Ok((attachments, shape.tags.len()))
     }
 
     /// Where entry `item_id` is among the entries, or why it is not there.

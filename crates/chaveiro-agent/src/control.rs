@@ -49,7 +49,7 @@ use crate::requester::requester_of;
 use crate::terminal::{Connection, ConnectionTerminal};
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
-use crate::vault::{commands, items, login, write as vault_write};
+use crate::vault::{commands, items, login, move_item, write as vault_write};
 
 /// Control connections served at once: a GUI, a few CLI calls, and room to spare.
 const MAX_CONNECTIONS: usize = 16;
@@ -298,6 +298,10 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
                 Err(error) => Response::Error(error),
             }
         }
+        Request::VaultMove { item, to } => match move_item::move_item(state, caller, item, to) {
+            Ok(moved) => Response::VaultMoved(moved),
+            Err(error) => Response::Error(error),
+        },
         Request::Reload => reload_approval::reload(state, caller),
         Request::AuditTail { limit } => {
             let limit = usize::try_from((*limit).min(MAX_AUDIT_RECORDS)).unwrap_or(usize::MAX);

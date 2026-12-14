@@ -26,8 +26,8 @@ use chaveiro_vault::model::{
 use zeroize::Zeroizing;
 
 use super::{
-    ApiKeyUnlock, ChosenFolder, CodeRequest, EditableItem, FetchedLogin, FetchedVault, LoginCode,
-    LoginError, LoginStep, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
+    ApiKeyUnlock, ChosenFolder, CodeRequest, EditableItem, FetchedLogin, FetchedVault, ItemExtras,
+    LoginCode, LoginError, LoginStep, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
     QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SyncError, VaultAccount,
     VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState,
     VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError, WriteSend,
@@ -358,6 +358,8 @@ fn editable_content(vault: &Vault, item_id: &str) -> Result<EditableItem, ModelE
         Some(ItemType::SecureNote) => EditableItem::Note(vault.note_item(item_id)?),
         Some(ItemType::Card) => EditableItem::Card(vault.card_item(item_id)?),
         Some(ItemType::Identity) => EditableItem::Identity(Box::new(vault.identity_item(item_id)?)),
+        // What a move carries beside the key. An edit of it is refused before this is read.
+        Some(ItemType::SshKey) => EditableItem::SshKey(vault.ssh_key_parts(item_id)?),
         // A login, and anything else, whose refusal reading it as a login names.
         _ => EditableItem::Login(vault.login_item(item_id)?),
     })
@@ -651,6 +653,20 @@ impl VaultWriting for ClientAccount {
     fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError> {
         let vault = self.account.vault().ok_or_else(|| locked("vault item"))?;
         editable_content(vault, item_id).map_err(|error| VaultError::Unavailable(error.to_string()))
+    }
+
+    fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
+        let vault = self.account.vault().ok_or_else(|| locked("vault item"))?;
+        let extras = vault
+            .item_extras(item_id)
+            .map_err(|error| VaultError::Unavailable(error.to_string()))?;
+        Ok(ItemExtras {
+            attachments: extras.attachments,
+            passkeys: extras.passkeys,
+            reprompt: extras.reprompt,
+            history: extras.password_history,
+            tags: 0,
+        })
     }
 
     fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {

@@ -213,6 +213,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::RestoreSshKey { .. } => TerminalAction::RestoreSshKey,
         prompt::Action::CreateDatabase { .. } => TerminalAction::CreateDatabase,
         prompt::Action::ChangeMasterKey { .. } => TerminalAction::ChangeKey,
+        prompt::Action::MoveItem { .. } => TerminalAction::Move,
         prompt::Action::SshLogin { .. }
         | prompt::Action::SshSignature { .. }
         | prompt::Action::SshUnrecognized => TerminalAction::Other,
@@ -277,6 +278,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
             }
             lines
         }
+        prompt::Action::MoveItem { .. } => move_lines(&request.action, request.vault.as_deref()),
         _ => Vec::new(),
     };
     // Present only beside several vaults: the daemon names the vault by the dialog's rule.
@@ -321,6 +323,42 @@ fn unapproved_source_lines(unapproved: &prompt::UnapprovedVaultSource) -> Vec<St
             "Type the secret only if you added this vault yourself.".to_owned(),
         ],
     }
+}
+
+/// What a terminal reads of a move: the two vaults, whose master password is asked for,
+/// and what the dialog would mark.
+fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String> {
+    let prompt::Action::MoveItem { from, to, left_behind, deletes_for_good, looser, .. } = action
+    else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!("From vault {from:?} to vault {to:?}.")];
+    if let Some(vault) = password_of {
+        lines.push(format!("The master password of vault {vault:?} approves it."));
+    }
+    if *looser {
+        lines.push(format!("Vault {to:?} asks less before it releases a secret than {from:?}."));
+    }
+    for part in left_behind {
+        lines.push(match part {
+            prompt::LeftBehind::History { count } => {
+                format!("Not moved: {count} earlier version(s), kept with the original.")
+            }
+            prompt::LeftBehind::Tags { count } => {
+                format!("Not moved: {count} tag(s), kept with the original.")
+            }
+            prompt::LeftBehind::Folder { folder } => {
+                format!("Not moved: the folder {folder:?}; the new item is in none.")
+            }
+        });
+    }
+    if *deletes_for_good {
+        lines.push(format!(
+            "Vault {from:?} has no trash: the original is deleted for good once the copy reads \
+             back."
+        ));
+    }
+    lines
 }
 
 /// What a terminal reads of the key file a database will need: where it is, and whether
@@ -587,6 +625,30 @@ mod tests {
             });
         assert!(matches!(outcome, AskOutcome::Cancelled), "received: {outcome:?}");
         assert_eq!((responses.len(), asks.len()), (3, 3));
+    }
+
+    #[test]
+    fn a_move_reads_as_both_vaults_and_what_the_dialog_would_mark() {
+        let action = prompt::Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            changes: Vec::new(),
+            left_behind: vec![prompt::LeftBehind::Folder { folder: "Servers".into() }],
+            deletes_for_good: true,
+            looser: true,
+        };
+        assert_eq!(
+            move_lines(&action, Some("home")),
+            [
+                "From vault \"home\" to vault \"work\".",
+                "The master password of vault \"home\" approves it.",
+                "Vault \"work\" asks less before it releases a secret than \"home\".",
+                "Not moved: the folder \"Servers\"; the new item is in none.",
+                "Vault \"home\" has no trash: the original is deleted for good once the copy \
+                 reads back.",
+            ]
+        );
+        assert!(move_lines(&prompt::Action::DeleteItem, None).is_empty());
     }
 
     #[test]
