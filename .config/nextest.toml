@@ -31,11 +31,13 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = '''binary_id(chaveiro-gui::bin/chaveiro-gui) & test(/^headless_tests::(a_hover_hint_does_not_outlive_the_button_it_named|an_icon_only_button_names_itself_on_hover_and_the_hint_leaves_with_the_pointer)$/)'''
 threads-required = "num-test-threads"
 
-# Two children each read their whole writable memory with mach_vm_read, about 40 s on a
-# macOS runner, as long as the run's other tests keep the CPUs busy.
+# Two children each read their writable private memory with mach_vm_read. Reading the
+# whole address space took 40 s to over 180 s on a macOS runner; the bounded search stays
+# far below that, and its output carries a `::notice::` with what it read and how long.
 [[profile.default.overrides]]
 filter = 'test(a_child_holding_an_enclave_session_has_no_copy_of_its_key_in_memory)'
 slow-timeout = { period = "60s", terminate-after = 3 }
+success-output = "immediate"
 
 # Waits up to 60 s for loginwindow to report a real screen lock.
 [[profile.default.overrides]]
