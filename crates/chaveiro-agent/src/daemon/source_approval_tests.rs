@@ -451,3 +451,20 @@ fn a_baseline_written_past_the_warning_records_only_the_vaults_unlocked_through_
         "(work, never unlocked): expected it still new"
     );
 }
+
+/// Review of #310, P3-7: a database not written yet is compared by its directory as the
+/// file system names it, so another spelling of the path still finds the vault.
+#[test]
+fn a_database_not_there_yet_is_found_by_its_directory() {
+    let sandbox = Sandbox::new("source-canonical-file", "");
+    let home = &sandbox.options.home;
+    fs::create_dir_all(home.join("sub")).unwrap();
+    let spelled = home.join("sub").join("..").join("new.kdbx");
+    assert_eq!(canonical_file(&spelled), canonical_file(&home.join("new.kdbx")));
+    assert_eq!(
+        canonical_file(&spelled).file_name().and_then(|name| name.to_str()),
+        Some("new.kdbx")
+    );
+    let nowhere = home.join("missing").join("new.kdbx");
+    assert_eq!(canonical_file(&nowhere), nowhere, "(no directory): expected the path as written");
+}

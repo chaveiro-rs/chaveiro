@@ -1304,10 +1304,21 @@ What a start does:
   click through it. With one, the vault was used before and its first unlock would have
   written a baseline, so the missing baseline is suspicious and the dialogs warn as
   above, until a reload approves the file. A path that cannot be checked counts as a
-  trace. To fake a first run, a program running as you has to delete the vault's cache
-  directory as well as the baseline, which is no cheaper than deleting the baseline
-  alone (already the limit below). Deleting the directory also ends the vault's session,
-  so the next login asks for the password again.
+  trace. A first run needs no baseline, so faking one always takes getting rid of the
+  baseline, which is already the limit below. The vault's trace goes as cheaply: a
+  program running as you can delete the cache index or directory (which also ends the
+  session, so the next login asks for the password again), rename the vault's table,
+  which gives it a new, empty cache directory, or start the agent with
+  `CHAVEIRO_CACHE_DIR` or `CHAVEIRO_STATE_DIR` pointing at empty directories, which hides
+  the baseline and the trace at once.
+- With no baseline, the first unlock writes one. A vault used before goes into it only
+  if its own unlock went through the warning; the others are left out, read as added at
+  the next start, and the reload dialog asks about them. A reload approves no source on
+  its own either: a vault whose source no approved configuration names is listed in the
+  reload dialog as added, even when nothing else loosens. So a garbled or forged
+  baseline, or a missing one with a vault used before, never gets the attacker's source
+  sealed without a dialog that names it. A faked first run does: that vault's first
+  login takes the password without a warning, and the baseline it writes approves it.
 - A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
   until the baseline is verified and names it. Before that the baseline cannot be checked,
   so what it says about the prompter is not believed. A file that names another prompter
@@ -1337,8 +1348,9 @@ What this still does not stop:
 - A program running as you that deletes or garbles the baseline, and loosens the file, then
   restarts the agent, gets the file loaded: with no usable baseline there is nothing to hold
   it to. It shows in `chaveiro status` (not verified, and why), and a garbled baseline is
-  also a problem there, but nothing asks. When it also deletes a vault's cache directory,
-  that vault's next login takes the password without the warning about its source.
+  also a problem there, but nothing asks. When it also removes the vault's trace (see the
+  first run above), that vault's next login takes the password without the warning about
+  its source, and the baseline that login writes approves the source.
 - An older baseline put back replays. The HMAC covers the content and the name of the key
   and no generation, so a program that kept a copy from when your settings were looser can
   restore it together with the old file and restart the agent: the baseline verifies,

@@ -1470,6 +1470,10 @@ struct SourceApproval {
     notice: Option<proto::UnapprovedVaultSource>,
     /// The audit log has the first unlock of the unapproved source.
     unlock_recorded: bool,
+    /// The vault was seen locked while its source was unapproved, so an unlock since then
+    /// went through the warning. A source that becomes unapproved while the vault is open,
+    /// as when a baseline fails its MAC, was unlocked without one: that is no first unlock.
+    seen_locked: bool,
 }
 
 impl fmt::Debug for VaultService {
@@ -2031,10 +2035,15 @@ impl VaultService {
     /// Sets what [`VaultService::unapproved_source`] says: the daemon follows the baseline
     /// of the configuration. `None` once the user approved the source.
     pub(crate) fn set_unapproved_source(&self, notice: Option<proto::UnapprovedVaultSource>) {
+        // Read first: the state takes the account's lock, which comes before this one.
+        let locked = !self.state().is_unlocked();
         let mut approval = self.source_approval();
         if notice.is_none() {
             // A source that becomes unapproved again is another first unlock.
             approval.unlock_recorded = false;
+            approval.seen_locked = false;
+        } else if locked {
+            approval.seen_locked = true;
         }
         approval.notice = notice;
     }
@@ -2047,7 +2056,7 @@ impl VaultService {
             return None;
         }
         let mut approval = self.source_approval();
-        if approval.unlock_recorded {
+        if approval.unlock_recorded || !approval.seen_locked {
             return None;
         }
         let notice = approval.notice.clone()?;
@@ -4339,6 +4348,23 @@ pub(crate) mod tests {
     }
 
     const SERVER: &str = "[vault]\nserver = \"https://vault.example.com\"\n";
+
+    #[test]
+    fn a_source_unapproved_while_the_vault_is_open_waits_for_an_unlock_to_record() {
+        // Review of #310, P3-6: the vault was opened before its source became unapproved,
+        // so no unlock went through the warning yet.
+        let (service, _changes) = service(FakeVaultAccount::locked());
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        let notice = proto::UnapprovedVaultSource { source: "https://evil".into(), approved: None };
+        service.set_unapproved_source(Some(notice.clone()));
+        assert_eq!(service.first_unapproved_unlock(), None, "(open before the warning)");
+
+        service.lock("user");
+        service.set_unapproved_source(Some(notice.clone()));
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        assert_eq!(service.first_unapproved_unlock(), Some(notice), "(unlocked through it)");
+        assert_eq!(service.first_unapproved_unlock(), None, "(recorded once)");
+    }
 
     #[test]
     fn password_unlocks_a_locked_vault_and_is_only_checked_against_an_unlocked_one() {

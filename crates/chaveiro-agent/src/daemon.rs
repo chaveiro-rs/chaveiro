@@ -266,6 +266,9 @@ pub(crate) struct DaemonState {
     /// vault holds the account and the login that takes it are one step, so two logins to
     /// one account in two vaults cannot both pass the check.
     pub(crate) vault_login: Mutex<()>,
+    /// Held across [`DaemonState::follow_source_approvals`]: two threads that each work
+    /// out a vault's warning and then set it would otherwise leave the older answer set.
+    source_approvals: Mutex<()>,
     problems: Mutex<Vec<KeyProblem>>,
     pub(crate) started: SystemTime,
     started_at: Instant,
@@ -621,8 +624,7 @@ impl DaemonState {
         &self,
         path: &Path,
     ) -> Option<chaveiro_prompt_proto::UnapprovedVaultSource> {
-        let file = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        let wanted = database_key(&file.to_string_lossy());
+        let wanted = database_key(&canonical_file(path).to_string_lossy());
         self.vaults
             .iter()
             .find(|vault| {
@@ -636,6 +638,7 @@ impl DaemonState {
     /// its secrets, and records the first unlock of a vault whose source it does not name.
     /// Called after each change of the baseline and each change of a vault.
     fn follow_source_approvals(&self) {
+        let _one_at_a_time = self.source_approvals.lock().unwrap_or_else(PoisonError::into_inner);
         for vault in &self.vaults {
             let unapproved = self.baseline.unapproved_source(
                 &vault.name,
@@ -1164,10 +1167,20 @@ fn open_vault(
 /// `None` for a source that is no file.
 fn database_file_key(source: &VaultSource, home: &Path) -> Option<String> {
     let VaultSource::KeePass { path, .. } = source else { return None };
-    let expanded = expand_home(path, home);
-    // A file that is not there yet is compared by its path.
-    let file = fs::canonicalize(&expanded).unwrap_or(expanded);
-    Some(database_key(&file.to_string_lossy()))
+    Some(database_key(&canonical_file(&expand_home(path, home)).to_string_lossy()))
+}
+
+/// `path` as the file system names it. A file that is not there yet, such as a database
+/// `vault keepass create` is about to write, is named by its directory as the file system
+/// names it and its own name; a path whose directory is not there either, as written.
+fn canonical_file(path: &Path) -> PathBuf {
+    if let Ok(file) = fs::canonicalize(path) {
+        return file;
+    }
+    match (path.parent().map(fs::canonicalize), path.file_name()) {
+        (Some(Ok(directory)), Some(name)) => directory.join(name),
+        _ => path.to_owned(),
+    }
 }
 
 /// The failure of `configured`, whose database the vault of the table `other` opened
@@ -1694,6 +1707,7 @@ impl Daemon {
             config_text: Mutex::new(None),
             policy_edit: Mutex::new(()),
             vault_login: Mutex::new(()),
+            source_approvals: Mutex::new(()),
             problems: Mutex::new(Vec::new()),
             started: SystemTime::now(),
             started_at: Instant::now(),
