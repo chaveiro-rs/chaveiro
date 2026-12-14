@@ -36,7 +36,7 @@ use chaveiro_ssh::origin::Transport;
 use crate::audit_log::{AuditLimits, AuditLog};
 use crate::baseline::{
     ApprovedPrompter, ConfigBaseline, KeyFileWatch, MacKey, Offer, SystemBaselineFile, VAULT_LABEL,
-    VaultHistory,
+    VaultHistory, WarningWitness,
 };
 use crate::control::{Caller, serve_control};
 use crate::diagnostics;
@@ -207,6 +207,8 @@ pub(crate) struct OpenVault {
     /// Whether the vault had been used on this device before this start: without a
     /// baseline, its dialogs warn only then.
     pub(crate) history: VaultHistory,
+    /// A proven baseline approved the source the vault read at start, in this run.
+    pub(crate) start_source_approved: AtomicBool,
     /// What kind of source it comes from.
     pub(crate) kind: chaveiro_proto::VaultKind,
     pub(crate) service: Arc<VaultService>,
@@ -269,6 +271,9 @@ pub(crate) struct DaemonState {
     /// Held across [`DaemonState::follow_source_approvals`]: two threads that each work
     /// out a vault's warning and then set it would otherwise leave the older answer set.
     source_approvals: Mutex<()>,
+    /// The audit log named a vault before this start: the device was used before, whatever
+    /// the vaults' own traces say (see [`VaultHistory`]).
+    vault_traces_at_start: bool,
     problems: Mutex<Vec<KeyProblem>>,
     pub(crate) started: SystemTime,
     started_at: Instant,
@@ -361,15 +366,6 @@ impl DaemonState {
     /// as it did before there could be several.
     pub(crate) fn vault_name_for_dialog(&self, vault: &OpenVault) -> Option<String> {
         (self.vaults.len() > 1).then(|| vault.name.clone())
-    }
-
-    /// Whether the vault called `name` was used before this start. A vault that did not
-    /// open at start counts as used: a doubt warns.
-    pub(crate) fn vault_history(&self, name: &str) -> VaultHistory {
-        self.vaults
-            .iter()
-            .find(|vault| vault.name == name)
-            .map_or(VaultHistory::Used, |vault| vault.history)
     }
 
     /// The vault a request is for: the one called `name`, or without a name the default
@@ -640,21 +636,26 @@ impl DaemonState {
     fn follow_source_approvals(&self) {
         let _one_at_a_time = self.source_approvals.lock().unwrap_or_else(PoisonError::into_inner);
         for vault in &self.vaults {
-            let unapproved = self.baseline.unapproved_source(
-                &vault.name,
-                &vault.configured_source,
-                vault.history,
-            );
-            if self.baseline.takes_as_first_run(vault.history) {
+            let mut unapproved =
+                self.baseline.unapproved_source(&vault.name, &vault.configured_source);
+            if self.baseline.is_first_run() {
                 diagnostics::debug(format_args!(
-                    "vault {}: no baseline and no trace of an earlier run, taken as a first \
-                     run: its dialogs do not warn about its source",
+                    "vault {}: no baseline and no trace of an earlier run on this device, \
+                     taken as a first run: its dialogs do not warn about its source",
                     vault.source
                 ));
             }
+            // The vault reads what it read at start until the agent restarts. Once a proven
+            // baseline approved that, a reload that approves another source does not make
+            // the one it still reads unapproved for the rest of the run.
+            if unapproved.is_none() && self.baseline.sources_proven() {
+                vault.start_source_approved.store(true, Ordering::SeqCst);
+            } else if vault.start_source_approved.load(Ordering::SeqCst) {
+                unapproved = None;
+            }
             vault.service.set_unapproved_source(unapproved);
             let Some(unapproved) = vault.service.first_unapproved_unlock() else { continue };
-            self.baseline.vouch_for(&vault.name);
+            self.baseline.vouch_for(&vault.name, &unapproved.source);
             let purpose = match &unapproved.approved {
                 Some(approved) => format!(
                     "first unlock of a source the configuration baseline does not name: it \
@@ -714,13 +715,9 @@ impl DaemonState {
     /// an unlock verifies the baseline.
     fn apply_at_start(&self, file: Config, text: Option<String>) {
         let entries = self.keys_of(&file).entries;
-        self.baseline.begin_unrecorded(&file, &entries);
-        self.baseline.leave_out_until_vouched(
-            self.vaults
-                .iter()
-                .filter(|vault| vault.history == VaultHistory::Used)
-                .map(|vault| vault.name.clone()),
-        );
+        let used_before = self.vault_traces_at_start
+            || self.vaults.iter().any(|vault| vault.history == VaultHistory::Used);
+        self.baseline.begin_unrecorded(&file, &entries, used_before);
         self.baseline.set_held_back(self.baseline.is_loosened_by(&file, &entries));
         drop(entries);
         self.apply(self.baseline.hold_back_config(file), text, Serving::HeldToBaseline);
@@ -1039,6 +1036,21 @@ fn vault_history(source: &VaultSource, cache: &Path) -> VaultHistory {
     if used { VaultHistory::Used } else { VaultHistory::Unused }
 }
 
+/// Whether the audit log at `path` has a record of a vault's use: a login, or an unlock
+/// with a master password. Any line that cannot be read counts, so a doubt warns.
+fn audit_log_names_a_vault(path: &Path) -> bool {
+    use std::io::BufRead;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return error.kind() != io::ErrorKind::NotFound,
+    };
+    io::BufReader::new(file).lines().any(|line| {
+        line.map_or(true, |line| {
+            line.contains(r#""action":"login""#) || line.contains(r#""approval":"master-password"#)
+        })
+    })
+}
+
 /// Opens the vault `configured` names. A vault that cannot be opened is a problem to
 /// report, never a reason not to serve the key files or the other vaults.
 fn open_vault(
@@ -1144,6 +1156,7 @@ fn open_vault(
                     source,
                     configured_source: configured.source.clone(),
                     history,
+                    start_source_approved: AtomicBool::new(false),
                     kind,
                     service,
                     quick_unlock,
@@ -1535,6 +1548,8 @@ impl Daemon {
         let control_listener = listen(&options.paths.control)?;
 
         let audit_path = options.paths.audit_log();
+        // Before this run writes to it.
+        let audit_named_a_vault = audit_log_names_a_vault(&audit_path);
         let audit = Arc::new(
             AuditLog::open_mirrored(&audit_path, AuditLimits::default(), system_log)
                 .map_err(|error| StartError::AuditLog { path: audit_path, error })?,
@@ -1668,7 +1683,7 @@ impl Daemon {
                 prompt_timeout: config.agent.prompt_timeout,
                 burst: config.agent.burst,
             },
-            approver,
+            Box::new(WarningWitness::new(approver, Arc::clone(&baseline))) as Box<dyn Approver>,
             Box::new(Arc::clone(&audit)),
             Box::new(Arc::clone(&hosts)),
             Box::new(SystemClock),
@@ -1708,6 +1723,7 @@ impl Daemon {
             policy_edit: Mutex::new(()),
             vault_login: Mutex::new(()),
             source_approvals: Mutex::new(()),
+            vault_traces_at_start: audit_named_a_vault,
             problems: Mutex::new(Vec::new()),
             started: SystemTime::now(),
             started_at: Instant::now(),

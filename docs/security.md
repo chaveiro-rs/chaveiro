@@ -1294,31 +1294,40 @@ What a start does:
   unlock opens, loads a file that names the source. A reload lists such a vault as added
   even when nothing else loosens, so the source is approved only through a dialog that
   names it.
-- With no baseline, the agent looks for a trace of an earlier run of each vault, as it was
-  before the start opened the vault: for a Bitwarden account, the index of its cache,
-  which a login writes and a logout deletes (the directory itself is created at every
-  start); for a KeePass database, its cache directory, which quick unlock creates. A
-  KeePass vault without quick unlock leaves none. Without one, the start is
-  taken as a first run: that vault's dialogs do not warn, and the debug log says so. A
-  first install would otherwise warn on every new user's first login and teach them to
-  click through it. With one, the vault was used before and its first unlock would have
-  written a baseline, so the missing baseline is suspicious and the dialogs warn as
-  above, until a reload approves the file. A path that cannot be checked counts as a
-  trace. A first run needs no baseline, so faking one always takes getting rid of the
-  baseline, which is already the limit below. The vault's trace goes as cheaply: a
-  program running as you can delete the cache index or directory (which also ends the
-  session, so the next login asks for the password again), rename the vault's table,
-  which gives it a new, empty cache directory, or start the agent with
+- With no baseline, the agent decides once for the device whether this is a first run, from
+  what was there before the start opened anything. Each vault can leave a trace: for a
+  Bitwarden account, the index of its cache, which a login writes and a logout deletes
+  (the directory itself is created at every start); for a KeePass database, its cache
+  directory, which quick unlock creates. The audit log counts as well, when it records a
+  login or an unlock with a master password. A path that cannot be checked counts as a
+  trace. With no trace anywhere, the start is a first run: no dialog warns, and the debug
+  log says so. A first install would otherwise warn on every new user's first login and
+  teach them to click through it. With any trace, no vault is a first run, not even one
+  the file adds beside the others: the missing baseline is suspicious and every vault's
+  dialogs warn as above.
+- A first run needs no baseline, so faking one always takes getting rid of the baseline,
+  which is already the limit below, and then every trace with it: the cache index or
+  directory of every vault (which also ends the sessions, so the next login asks for the
+  password again), the audit log's records of vaults, or starting the agent with
   `CHAVEIRO_CACHE_DIR` or `CHAVEIRO_STATE_DIR` pointing at empty directories, which hides
-  the baseline and the trace at once.
-- With no baseline, the first unlock writes one. A vault used before goes into it only
-  if its own unlock went through the warning; the others are left out, read as added at
-  the next start, and the reload dialog asks about them. A reload approves no source on
-  its own either: a vault whose source no approved configuration names is listed in the
-  reload dialog as added, even when nothing else loosens. So a garbled or forged
-  baseline, or a missing one with a vault used before, never gets the attacker's source
-  sealed without a dialog that names it. A faked first run does: that vault's first
-  login takes the password without a warning, and the baseline it writes approves it.
+  the baseline and the traces at once. A faked first run gets that: the first login takes
+  the password without a warning, and the baseline it writes approves the file.
+- Outside a first run, nothing approves a source without a dialog that names it:
+  - With no baseline, or one whose MAC failed, what the agent writes records only the
+    vaults the user unlocked past an approved warning about their source, at the first
+    unlock or later in the run. An unlock with no such dialog (a background quick unlock,
+    a database that needs no password) vouches for nothing. The other vaults are left
+    out, read as added at the next start, and the reload dialog asks about them. A
+    policy edit writes no other vault either.
+  - A reload lists as added every vault whose source no approved configuration names,
+    and, until the first unlock has checked the baseline's MAC, every vault: a baseline
+    read at start is not taken at its word, or a forged one would be approved and sealed
+    by a reload that loosens nothing else. A reload approved before that unlock does not
+    skip the check either: the unlock still compares the MAC, and writes what was
+    approved only when it matches.
+  - After a reload approves another source for a vault, the vault still reads the one it
+    read at start until the agent restarts; once approved, that one does not warn again
+    in the run.
 - A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
   until the baseline is verified and names it. Before that the baseline cannot be checked,
   so what it says about the prompter is not believed. A file that names another prompter

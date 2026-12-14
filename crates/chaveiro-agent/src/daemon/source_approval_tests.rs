@@ -468,3 +468,121 @@ fn a_database_not_there_yet_is_found_by_its_directory() {
     let nowhere = home.join("missing").join("new.kdbx");
     assert_eq!(canonical_file(&nowhere), nowhere, "(no directory): expected the path as written");
 }
+
+/// Second review of #310, P1-A: a well-formed baseline with a MAC that does not match,
+/// naming the attacker's server, and a file that matches it. A reload before the first
+/// unlock must ask about the vault rather than take the unverified baseline's word.
+#[test]
+fn a_reload_before_the_first_unlock_asks_about_a_source_the_baseline_names() {
+    let sandbox = after_a_first_session(
+        "source-forged-reload",
+        &server_vault("https://vault.example.com"),
+        false,
+    );
+    let baseline = sandbox.options.paths.config_baseline();
+    let forged = fs::read_to_string(&baseline)
+        .unwrap()
+        .replace("vault.example.com", "vault.attacker.example");
+    fs::write(&baseline, forged).unwrap();
+    sandbox.write_config(&server_vault("https://vault.attacker.example"));
+
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
+    let daemon = start_one(&sandbox, &dialog);
+    let reloaded = call(&daemon, None, &Request::Reload);
+    let actions: Vec<_> = dialog.shown().into_iter().map(|request| request.action).collect();
+    assert!(
+        matches!(actions.first(), Some(proto::Action::ReloadConfiguration { .. })),
+        "(reload before the first unlock): expected a dialog about the vault | received: \
+         {actions:?}, then {reloaded:?}"
+    );
+}
+
+/// Second review of #310, P1-C: with no baseline on a device used before, a vault the
+/// file adds is no first run because its own cache is empty.
+#[test]
+fn a_vault_added_beside_one_used_before_is_no_first_run() {
+    let sandbox = missing_baseline(
+        "source-added-beside",
+        &format!(
+            "{}\n[vaults.evil]\nserver = \"https://vault.attacker.example\"\n",
+            server_vault("https://vault.example.com").replace("[vault]", "[vaults.default]")
+        ),
+    );
+    let dialog = ScriptedDialog::answering(&[]);
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("default".into(), Box::new(account()));
+    accounts.insert("evil".into(), Box::new(FakeVaultAccount::logged_out()));
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    assert_eq!(
+        daemon.state().vault_for(Some("evil")).unwrap().service.unapproved_source(),
+        Some(UnapprovedVaultSource {
+            source: "https://vault.attacker.example".into(),
+            approved: None
+        }),
+        "(evil, beside a vault used before): expected a warning"
+    );
+}
+
+/// Second review of #310, P2-D: a vault unlocked past its warning after the baseline was
+/// written is recorded too, and reads as approved at the next start.
+#[test]
+fn a_vault_unlocked_past_its_warning_later_is_recorded_too() {
+    let sandbox = missing_baseline("source-vouched-later", &two_vaults("~/work.kdbx"));
+    fs::create_dir_all(vault_cache_dir(&sandbox.options.paths.cache_dir, "work")).unwrap();
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let first = start_two(&sandbox, &dialog);
+    unlock(&first, None);
+    wait_until("the baseline to be written", || baseline_written(&sandbox));
+    unlock(&first, Some("work"));
+    assert!(dialog.shown()[1].unapproved_source.is_some(), "(work): expected a warning");
+    wait_until("work's first unlock recorded", || {
+        unapproved_unlock_records(&sandbox).iter().any(|line| line.contains(r#""vault":"work""#))
+    });
+    stop(first);
+
+    let dialog = ScriptedDialog::answering(&[]);
+    let second = start_two(&sandbox, &dialog);
+    assert_eq!(
+        second.state().vault_for(Some("work")).unwrap().service.unapproved_source(),
+        None,
+        "(work, unlocked past its warning): expected approved at the next start"
+    );
+}
+
+/// Second review of #310, P3-E: a reload that approves another server leaves the source
+/// the vault still reads, approved before, unwarned for the rest of the run.
+#[test]
+fn a_reload_to_another_source_leaves_the_one_in_force_approved() {
+    let sandbox = after_a_first_session(
+        "source-reload-other",
+        &server_vault("https://vault.example.com"),
+        false,
+    );
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let second = start_one(&sandbox, &dialog);
+    unlock(&second, None);
+    // The unlock's key checks the baseline on another thread.
+    wait_until("the baseline verified", || second.state().baseline.sources_proven());
+    wait_until("the source in force followed", || {
+        second.state().vault_for(None).unwrap().start_source_approved.load(Ordering::SeqCst)
+    });
+    sandbox.write_config(&server_vault("https://vault.example.net"));
+    let reloaded = call(&second, None, &Request::Reload);
+    assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received: {reloaded:?}");
+    assert_eq!(
+        second.state().vault_for(None).unwrap().service.unapproved_source(),
+        None,
+        "(after the reload): expected the source in force still approved"
+    );
+}

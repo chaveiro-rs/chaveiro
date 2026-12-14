@@ -245,6 +245,50 @@ impl Approver for ApprovedPrompter {
     }
 }
 
+/// Every dialog goes through this: it tells the baseline which warnings about a vault's
+/// source the user approved a dialog past, the only way an unlock vouches for a source
+/// (see [`ConfigBaseline::vouch_for`]).
+pub(crate) struct WarningWitness {
+    inner: Box<dyn Approver>,
+    baseline: Arc<ConfigBaseline>,
+}
+
+impl WarningWitness {
+    pub(crate) fn new(inner: Box<dyn Approver>, baseline: Arc<ConfigBaseline>) -> Self {
+        Self { inner, baseline }
+    }
+}
+
+impl Approver for WarningWitness {
+    fn available(&self) -> Prompter {
+        self.inner.available()
+    }
+
+    fn ask(
+        &self,
+        request: &proto::PromptRequest,
+        cancelled: &dyn Fn() -> bool,
+        respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
+    ) -> AskOutcome {
+        let warned = request.unapproved_source.as_ref().map(|source| source.source.as_str());
+        self.inner.ask(request, cancelled, &mut |response| {
+            // Noted before the answer is applied: the unlock it brings is followed on
+            // another thread, which looks for the note. Noting a wrong password is
+            // harmless, since only an unlock vouches.
+            if let Some(source) = warned
+                && response.decision == proto::Decision::Approve
+            {
+                self.baseline.note_accepted_warning(source);
+            }
+            respond(response)
+        })
+    }
+
+    fn runs_quick_unlock(&self) -> bool {
+        self.inner.runs_quick_unlock()
+    }
+}
+
 /// One key file as the baseline records it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -433,13 +477,13 @@ impl Approved {
         }
     }
 
-    /// This record without the vaults called `names`, which then read as added.
-    fn without_vaults(&self, names: &BTreeSet<String>) -> Self {
+    /// This record with only the vaults called `names`; the others then read as added.
+    fn only_vaults(&self, names: &BTreeSet<String>) -> Self {
         let mut approved = self.clone();
-        if names.contains(VaultConfig::DEFAULT_NAME) {
+        if !names.contains(VaultConfig::DEFAULT_NAME) {
             approved.vault = None;
         }
-        approved.vaults.retain(|name, _| !names.contains(name));
+        approved.vaults.retain(|name, _| names.contains(name));
         approved
     }
 
@@ -746,29 +790,36 @@ struct Inner {
     /// without a baseline, which nobody approved, or a baseline whose MAC did not match.
     /// Recording it at an unlock does not change that before the next start.
     sources_unvouched: bool,
-    /// True when this start found no baseline at all: a first run, unless a vault shows it
-    /// was used before (see [`VaultHistory`]). False once a baseline fails its MAC.
-    started_without_baseline: bool,
-    /// Vaults left out of the baseline this start writes: with no baseline, those used
-    /// before whose own unlock has not gone through the warning about their source. Going
-    /// past the warning on one vault approves that vault, not every one the file names.
-    left_out: BTreeSet<String>,
+    /// True when this start found no baseline and nothing on the device shows an earlier
+    /// run (see [`VaultHistory`]): no vault warns, and the first unlock records every
+    /// vault. Decided once for the device, never per vault, so a vault a program adds
+    /// beside one the user has is not a first run. False once anything is approved, and
+    /// once a baseline fails its MAC.
+    first_run: bool,
+    /// While `sources_unvouched` outside a first run: the vaults the baseline this run
+    /// writes records. A vault gets in when the user approved a dialog that warned about
+    /// its source and that unlocked it. The others are left out, so the next start reads
+    /// them as added: going past the warning on one vault approves that vault alone.
+    vouched: BTreeSet<String>,
+    /// The sources, in the words the dialogs show, of the warnings the user approved a
+    /// dialog past in this run. An unlock with no such dialog (a background quick unlock,
+    /// a database that needs no password) vouches for nothing.
+    accepted_warnings: BTreeSet<String>,
 }
 
-/// Whether a vault left a trace of an earlier run on this device: its cache directory,
-/// as it was before this start opened the vault.
+/// Whether a vault left a trace of an earlier run on this device, as it was before this
+/// start opened the vault: for a Bitwarden account, the index a login writes in its
+/// cache; for a KeePass database, its cache directory.
 ///
-/// With no baseline, a vault with no trace is taken as a first run and its dialogs do not
-/// warn: every new user would otherwise see the warning on their first login, and learn
-/// to click through it. A vault with a trace had a baseline written at its first unlock,
-/// so a missing one is suspicious. Faking a first run takes deleting the vault's cache
-/// directory as well as the baseline, and that also ends its session, so the next login
-/// asks for the password anew.
+/// With no baseline, a device with no trace of any vault (and no vault in its audit log)
+/// is taken as a first run and its dialogs do not warn: every new user would otherwise
+/// see the warning on their first login, and learn to click through it. A trace means a
+/// baseline would have been written at the first unlock, so a missing one is suspicious.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VaultHistory {
     /// Nothing of the vault was on disk at start.
     Unused,
-    /// The vault's cache directory was there at start.
+    /// What its use leaves was there at start.
     Used,
 }
 
@@ -806,8 +857,9 @@ impl ConfigBaseline {
             held_back: false,
             unwritten: false,
             sources_unvouched: false,
-            started_without_baseline: false,
-            left_out: BTreeSet::new(),
+            first_run: false,
+            vouched: BTreeSet::new(),
+            accepted_warnings: BTreeSet::new(),
         };
         let read = file
             .read()
@@ -903,36 +955,80 @@ impl ConfigBaseline {
     /// At start, with no baseline to hold the file to: takes what the file says as what is
     /// in force, to be recorded at the first unlock. With a baseline, or one that cannot be
     /// read or used, nothing changes: the user has not approved anything yet.
-    pub(crate) fn begin_unrecorded(&self, config: &Config, entries: &[KeyEntry]) {
+    ///
+    /// `used_before` says whether anything on the device shows an earlier run; without,
+    /// this is a first run (see [`VaultHistory`]).
+    pub(crate) fn begin_unrecorded(
+        &self,
+        config: &Config,
+        entries: &[KeyEntry],
+        used_before: bool,
+    ) {
         let mut inner = self.inner();
         if inner.standing == Standing::NoBaseline {
             inner.floor = Some(Approved::of(config, entries));
             inner.unwritten = true;
             inner.sources_unvouched = true;
-            inner.started_without_baseline = true;
+            inner.first_run = !used_before;
         }
     }
 
-    /// With no baseline at this start, leaves the vaults called `used_before` out of the
-    /// baseline it writes until [`ConfigBaseline::vouch_for`] names them. Nothing changes
-    /// with a baseline.
-    pub(crate) fn leave_out_until_vouched(&self, used_before: impl IntoIterator<Item = String>) {
+    /// Notes that the user approved a dialog that warned that a vault reads `source`, in
+    /// the words the dialog showed.
+    pub(crate) fn note_accepted_warning(&self, source: &str) {
+        self.inner().accepted_warnings.insert(source.to_owned());
+    }
+
+    /// Notes that the vault called `name`, which reads `source` in the dialogs' words, was
+    /// unlocked while its source was unapproved. When the user approved a dialog that
+    /// warned about that source, and no approved baseline vouches for the sources, the
+    /// baseline this run writes records the vault; one written already is written again.
+    /// True when the vault is recorded from now on.
+    pub(crate) fn vouch_for(&self, name: &str, source: &str) -> bool {
         let mut inner = self.inner();
-        if inner.started_without_baseline {
-            inner.left_out = used_before.into_iter().collect();
+        if !inner.sources_unvouched
+            || inner.first_run
+            || !inner.accepted_warnings.contains(source)
+            || !inner.vouched.insert(name.to_owned())
+        {
+            return false;
         }
+        // A baseline that failed its MAC is never written as it stands: what it holds is
+        // a forger's.
+        if !inner.unwritten && inner.standing == Standing::Recorded {
+            let written = self.write(&inner);
+            inner.unwritten = !written;
+        }
+        true
     }
 
-    /// Notes that the vault called `name` was unlocked through the warning about its
-    /// source: the baseline this start writes records it.
-    pub(crate) fn vouch_for(&self, name: &str) {
-        self.inner().left_out.remove(name);
+    /// Whether this is a first run: no baseline, and no trace of an earlier one.
+    pub(crate) fn is_first_run(&self) -> bool {
+        self.inner().first_run
     }
 
-    /// Whether a vault with `history` is on its first run: this start found no baseline,
-    /// none has been approved since, and the vault left no trace of an earlier run.
-    pub(crate) fn takes_as_first_run(&self, history: VaultHistory) -> bool {
-        self.inner().started_without_baseline && history == VaultHistory::Unused
+    /// Whether what the baseline says about the vault sources has been shown to be the
+    /// user's: verified by its MAC, or approved in this run. A baseline read at start and
+    /// not verified yet decides what the dialogs warn about, but a reload must not take
+    /// its word, or a forged one would be approved, and sealed, unasked.
+    pub(crate) fn sources_proven(&self) -> bool {
+        let inner = self.inner();
+        inner.first_run
+            || (!inner.sources_unvouched
+                && matches!(
+                    inner.standing,
+                    Standing::Verified
+                        | Standing::Recorded
+                        | Standing::Unrecorded
+                        | Standing::Refused(_)
+                ))
+    }
+
+    /// Whether a reload may take the vault called `name`, reading `source`, as approved:
+    /// the sources are proven and the baseline names this one. Else the reload dialog
+    /// lists the vault as added.
+    pub(crate) fn approves_for_reload(&self, name: &str, source: &VaultSource) -> bool {
+        self.sources_proven() && self.unapproved_source(name, source).is_none()
     }
 
     /// What the dialogs of the vault called `name`, which reads `source`, say about it
@@ -943,18 +1039,16 @@ impl ConfigBaseline {
     /// A baseline read at start counts before its MAC is checked: it can be checked only
     /// by an unlock, and a forged one is caught by the first one (see `docs/security.md`).
     /// Nothing counts as approved with a baseline that cannot be read, once one failed its
-    /// MAC, or without one when `history` says the vault was used before. Without one and
-    /// with no trace of the vault, this is a first run and nothing warns.
+    /// MAC, or without one on a device used before. On a first run nothing warns.
     pub(crate) fn unapproved_source(
         &self,
         name: &str,
         source: &VaultSource,
-        history: VaultHistory,
     ) -> Option<proto::UnapprovedVaultSource> {
-        if self.takes_as_first_run(history) {
+        let inner = self.inner();
+        if inner.first_run {
             return None;
         }
-        let inner = self.inner();
         let unapproved = |approved: Option<String>| {
             Some(proto::UnapprovedVaultSource {
                 source: source_words(&source.identity()),
@@ -991,8 +1085,7 @@ impl ConfigBaseline {
         inner.approved_prompter.clone_from(&config.agent.prompter);
         inner.sources_unvouched = false;
         // From now on the approved file names the sources: no first run excuses any.
-        inner.started_without_baseline = false;
-        inner.left_out.clear();
+        inner.first_run = false;
         self.take_as_approved(inner, Approved::of(config, entries));
     }
 
@@ -1010,8 +1103,15 @@ impl ConfigBaseline {
 
     fn take_as_approved(&self, mut inner: MutexGuard<'_, Inner>, approved: Approved) {
         inner.floor = Some(approved);
-        inner.stored = None;
         inner.held_back = false;
+        // A baseline that waits for its unlock keeps waiting: that unlock still checks its
+        // MAC, and only then writes what was approved meanwhile. Else a forged baseline
+        // that a reload took at its word would be sealed unchecked.
+        if matches!(inner.standing, Standing::Waiting { .. }) {
+            inner.unwritten = true;
+            return;
+        }
+        inner.stored = None;
         let written = self.write(&inner);
         inner.unwritten = !written;
         inner.standing = match (&inner.standing, written) {
@@ -1027,7 +1127,13 @@ impl ConfigBaseline {
     /// or the write failed.
     fn write(&self, inner: &Inner) -> bool {
         let Some(approved) = &inner.floor else { return false };
-        let approved = &approved.without_vaults(&inner.left_out);
+        // While no approved baseline vouches for the sources, only the vaults unlocked
+        // through their warning go in: the others read as added at the next start.
+        let approved = &if inner.sources_unvouched && !inner.first_run {
+            approved.only_vaults(&inner.vouched)
+        } else {
+            approved.clone()
+        };
         // The vault's key when there is one, else the first key file by fingerprint.
         let Some(key) =
             inner.keys.values().find(|key| key.is_vault()).or_else(|| inner.keys.values().next())
@@ -1064,7 +1170,9 @@ impl ConfigBaseline {
             inner.unwritten = !written;
             return if written { Offer::Recorded } else { Offer::Nothing };
         }
-        if inner.unwritten {
+        // A baseline waiting for its unlock is checked before anything approved meanwhile
+        // is written over it.
+        if inner.unwritten && !matches!(inner.standing, Standing::Waiting { .. }) {
             let written = self.write(&inner);
             inner.unwritten = !written;
             if written {
@@ -1092,6 +1200,11 @@ impl ConfigBaseline {
                 inner.floor.as_ref().and_then(|floor| floor.agent.prompter.clone());
             inner.stored = None;
             inner.standing = Standing::Verified;
+            // What a reload approved while the baseline waited, now that it is the user's.
+            if inner.unwritten {
+                let written = self.write(&inner);
+                inner.unwritten = !written;
+            }
             Offer::Verified
         } else {
             self.audit.record(AuditEvent {
@@ -1104,7 +1217,7 @@ impl ConfigBaseline {
             });
             inner.stored = None;
             inner.sources_unvouched = true;
-            inner.started_without_baseline = false;
+            inner.first_run = false;
             inner.standing = Standing::Tampered { key_id: id };
             Offer::Tampered
         }
