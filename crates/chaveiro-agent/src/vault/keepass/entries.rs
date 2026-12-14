@@ -347,6 +347,17 @@ pub(super) fn custom_fields(entry: &Entry) -> impl Iterator<Item = &Field> {
     })
 }
 
+/// The strings of a key entry its policy is read from: every custom string, the type
+/// marker too. A key entry takes no marker, so one there is an unknown `chaveiro.*`
+/// setting, and the policy is the strict one.
+fn policy_strings(entry: &Entry) -> impl Iterator<Item = &Field> {
+    entry.fields.iter().filter(|field| {
+        !STANDARD_FIELDS.contains(&field.key.as_str())
+            && !is_totp_field(&field.key)
+            && !is_extra_url(&field.key)
+    })
+}
+
 /// The TOTP generator of an entry, from the strings of whichever client set it up. `None`
 /// when the entry has none; the error is in `expected | received` words and never holds
 /// the seed.
@@ -462,7 +473,7 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
         Ok(line) => line,
         Err(error) => return unusable(format!("(attachment \"{attachment}\"): {error}")),
     };
-    let strings: Vec<(String, String)> = custom_fields(entry)
+    let strings: Vec<(String, String)> = policy_strings(entry)
         .map(|field| (field.key.clone(), field.value.expose().to_owned()))
         .collect();
     let (policy, warnings) = ssh_key_policy(&strings);
