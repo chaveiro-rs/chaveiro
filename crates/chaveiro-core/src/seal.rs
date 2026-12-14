@@ -499,6 +499,25 @@ impl SealingSession {
         Ok(sealed)
     }
 
+    /// [`SealingSession::seal_all`] of a fixed number of values, for a caller that names
+    /// each: `let [key, canary] = session.seal_each([key, canary])?`.
+    ///
+    /// # Errors
+    /// As [`SealingSession::seal_all`].
+    pub fn seal_each<const N: usize>(
+        &self,
+        plaintexts: [&[u8]; N],
+    ) -> Result<[SealedValue; N], SealError> {
+        // `seal_all` returns one value for each it is given, so the conversion holds.
+        self.seal_all(&plaintexts)?.try_into().map_err(|sealed: Vec<SealedValue>| {
+            SealError::Backend {
+                backend: self.inner.backend,
+                step: "seal a batch",
+                detail: format!("{} sealed values, expected {N}", sealed.len()),
+            }
+        })
+    }
+
     /// Opens `value` with this session's key.
     ///
     /// # Errors
@@ -890,6 +909,16 @@ mod tests {
         assert!(session.seal_all(&[]).unwrap().is_empty());
         drop(session);
         assert!(!sealed[2].is_open(), "(after the session): expected the batch's values closed");
+    }
+
+    #[test]
+    fn seal_each_names_each_sealed_value_in_one_batch() {
+        let sealer = ScriptedSealer::new();
+        let session = SealingSession::with_sealer(&sealer).unwrap();
+        let [key, canary] = session.seal_each([b"digest", b"canary"]).unwrap();
+        assert_eq!(key.unseal().unwrap().expose(), b"digest");
+        assert_eq!(canary.unseal().unwrap().expose(), b"canary");
+        assert_eq!(sealer.batch_sizes(), [2], "(batches for two named values): expected one");
     }
 
     #[test]

@@ -395,7 +395,22 @@ fn a_v1_account_without_a_private_key_still_seals_and_says_why_it_has_none() {
     let user_key = SymmetricKey::from_bytes(&[9; 64]).unwrap();
     let account = unlock_with_user_key(user_key, &keys).unwrap();
     let reason = account.private_key().unwrap_err().clone();
-    let sealed = SealedAccountKeys::seal(account, HashMap::new()).unwrap();
+    // Sealed in one batch after the user key, with no private key between them.
+    let first = SymmetricKey::from_bytes(&[1; 64]).unwrap();
+    let second = SymmetricKey::from_bytes(&[2; 64]).unwrap();
+    let organizations = HashMap::from([
+        ("org-1".to_owned(), first.duplicate()),
+        ("org-2".to_owned(), second.duplicate()),
+    ]);
+    let sealed = SealedAccountKeys::seal(account, organizations).unwrap();
     assert_eq!(sealed.private_key().unwrap_err(), reason);
     assert!(sealed.security_state().is_none());
+    assert_eq!(sealed.user_key().unwrap().expose_for_tests(), [9; 64].as_slice());
+    for (id, key) in [("org-1", &first), ("org-2", &second)] {
+        assert_eq!(
+            sealed.owner_key(Some(id)).unwrap().expose_for_tests(),
+            key.expose_for_tests(),
+            "(key of {id}): expected the one given for it"
+        );
+    }
 }

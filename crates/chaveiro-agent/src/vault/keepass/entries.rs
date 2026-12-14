@@ -114,36 +114,61 @@ struct HeldEntry {
     sealed_attachments: Vec<SealedValue>,
 }
 
+/// A value taken out of an entry for the read to seal with all the others. Dropping it
+/// wipes it.
+enum TakenValue {
+    Field(SecretString),
+    Attachment(KdbxSecretBytes),
+}
+
+impl TakenValue {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Field(value) => value.expose().as_bytes(),
+            Self::Attachment(data) => data.expose(),
+        }
+    }
+}
+
+/// An entry whose values to seal were taken out of it, waiting for them sealed: the entry
+/// emptied of them, and which of its strings were taken.
+struct EmptiedEntry {
+    shape: Entry,
+    taken_fields: Vec<bool>,
+}
+
 impl HeldEntry {
-    /// Seals the values of `entry` in `session`: every attachment, and every string but the
-    /// empty ones and those the listing shows ([`is_listed_string`]). Returns how many values
-    /// were sealed too.
-    fn seal(mut entry: Entry, session: &SealingSession) -> Result<(Self, usize), SealError> {
-        let plain: Vec<bool> = entry
+    /// Takes the values of `entry` to seal out of it and onto the end of `taken`: every
+    /// string but the empty ones and those the listing shows ([`is_listed_string`]), then
+    /// every attachment, in their order in the entry.
+    fn take_values(mut entry: Entry, taken: &mut Vec<TakenValue>) -> EmptiedEntry {
+        let taken_fields: Vec<bool> = entry
             .fields
             .iter()
-            .map(|field| field.value.is_empty() || is_listed_string(&entry, &field.key))
+            .map(|field| !field.value.is_empty() && !is_listed_string(&entry, &field.key))
             .collect();
-        let mut sealed_fields = Vec::with_capacity(entry.fields.len());
-        for (field, plain) in entry.fields.iter_mut().zip(plain) {
-            if plain {
-                sealed_fields.push(None);
-                continue;
-            }
-            // Taken out and dropped, which wipes it, once sealed.
+        for (field, _) in entry.fields.iter_mut().zip(&taken_fields).filter(|(_, taken)| **taken) {
             let value = std::mem::replace(&mut field.value, SecretString::new(String::new()));
-            sealed_fields.push(Some(session.seal(value.expose().as_bytes())?));
+            taken.push(TakenValue::Field(value));
         }
-        let mut sealed_attachments = Vec::with_capacity(entry.attachments.len());
         for attachment in &mut entry.attachments {
             let data = std::mem::replace(
                 &mut attachment.data,
                 KdbxSecretBytes::new(Zeroizing::new(Vec::new())),
             );
-            sealed_attachments.push(session.seal(data.expose())?);
+            taken.push(TakenValue::Attachment(data));
         }
-        let count = sealed_fields.iter().flatten().count() + sealed_attachments.len();
-        Ok((Self { shape: entry, sealed_fields, sealed_attachments }, count))
+        EmptiedEntry { shape: entry, taken_fields }
+    }
+
+    /// `emptied` with the sealed form of each value [`HeldEntry::take_values`] took from it,
+    /// drawn from `sealed` in the order they were taken.
+    fn with_sealed(emptied: EmptiedEntry, sealed: &mut impl Iterator<Item = SealedValue>) -> Self {
+        let EmptiedEntry { shape, taken_fields } = emptied;
+        let sealed_fields =
+            taken_fields.iter().map(|taken| if *taken { sealed.next() } else { None }).collect();
+        let sealed_attachments = sealed.take(shape.attachments.len()).collect();
+        Self { shape, sealed_fields, sealed_attachments }
     }
 
     /// A copy of the entry with the strings `field` picks (by index and string) and the
@@ -245,11 +270,11 @@ impl ReadEntries {
         let mut by_id = BTreeMap::new();
         let mut keys = BTreeMap::new();
         let mut notes = Vec::new();
-        // Taken by value: each entry is sealed where it is, never copied.
+        // Taken by value: each value is moved out of its entry to be sealed, never copied.
         let read = database.into_entries();
         let mut listed = Vec::with_capacity(read.len());
-        let mut entries = Vec::with_capacity(read.len());
-        let mut sealed_count = 0;
+        let mut emptied = Vec::with_capacity(read.len());
+        let mut taken = Vec::new();
         for (index, entry) in read.into_iter().enumerate() {
             // The first of two entries with one UUID keeps it: a second would be reached
             // by no request.
@@ -265,11 +290,20 @@ impl ReadEntries {
                 keys.insert(index, key);
             }
             listed.push(item(&entry, keys.get(&index), write_refusal));
-            // Its values are wiped as each is sealed.
-            let (held, count) = HeldEntry::seal(entry, session)?;
-            sealed_count += count;
-            entries.push(held);
+            emptied.push(HeldEntry::take_values(entry, &mut taken));
         }
+        // All in one call, so the backend takes the session key out once per batch rather
+        // than once per value.
+        let plaintexts: Vec<&[u8]> = taken.iter().map(TakenValue::bytes).collect();
+        let sealed = session.seal_all(&plaintexts)?;
+        drop(plaintexts);
+        // Wiped as soon as they are sealed.
+        drop(taken);
+        let sealed_count = sealed.len();
+        // One sealed value for each taken, in the order taken: `seal_all` returns them so.
+        let mut sealed = sealed.into_iter();
+        let entries =
+            emptied.into_iter().map(|entry| HeldEntry::with_sealed(entry, &mut sealed)).collect();
         Ok(Self { entries, listed, by_id, keys, notes, sealed_count })
     }
 
@@ -875,6 +909,38 @@ mod tests {
         entry.fields.iter().map(|field| (field.key.as_str(), field.value.expose())).collect()
     }
 
+    /// `entry` held as a read holds it, its values sealed in `session`, and how many were.
+    fn held_alone(entry: Entry, session: &SealingSession) -> (HeldEntry, usize) {
+        let mut taken = Vec::new();
+        let emptied = HeldEntry::take_values(entry, &mut taken);
+        let plaintexts: Vec<&[u8]> = taken.iter().map(TakenValue::bytes).collect();
+        let sealed = session.seal_all(&plaintexts).unwrap();
+        let count = sealed.len();
+        (HeldEntry::with_sealed(emptied, &mut sealed.into_iter()), count)
+    }
+
+    #[test]
+    fn the_values_of_several_entries_go_back_to_the_entry_they_came_from() {
+        let first = entry_of(&[("Title", "one"), ("Password", "first's"), ("Notes", "")]);
+        let mut second = entry_of(&[("Title", "two"), ("Notes", "second's"), ("Password", "")]);
+        second.attachments[0].data = KdbxSecretBytes::new(Zeroizing::new(b"second key".to_vec()));
+        let session = SealingSession::start().unwrap();
+        let mut taken = Vec::new();
+        let emptied = [first, second].map(|entry| HeldEntry::take_values(entry, &mut taken));
+        assert_eq!(taken.len(), 4, "(values taken): expected a string and an attachment each");
+        let plaintexts: Vec<&[u8]> = taken.iter().map(TakenValue::bytes).collect();
+        let mut sealed = session.seal_all(&plaintexts).unwrap().into_iter();
+        let [first, second] = emptied.map(|entry| HeldEntry::with_sealed(entry, &mut sealed));
+        assert!(sealed.next().is_none(), "(sealed values): expected each given to an entry");
+
+        let opened = |held: &HeldEntry| held.opened(|_, _| true, |_| true).unwrap();
+        let (first, second) = (opened(&first), opened(&second));
+        assert_eq!(values(&first), [("Title", "one"), ("Password", "first's"), ("Notes", "")]);
+        assert_eq!(first.attachments[0].data.expose(), b"key text");
+        assert_eq!(values(&second), [("Title", "two"), ("Notes", "second's"), ("Password", "")]);
+        assert_eq!(second.attachments[0].data.expose(), b"second key");
+    }
+
     #[test]
     fn what_the_listing_shows_stays_plain_and_every_other_value_is_sealed() {
         let entry = entry_of(&[
@@ -889,7 +955,7 @@ mod tests {
             ("Empty", ""),
         ]);
         let session = SealingSession::start().unwrap();
-        let (held, count) = HeldEntry::seal(entry, &session).unwrap();
+        let (held, count) = held_alone(entry, &session);
 
         assert_eq!(
             values(&held.shape),
@@ -916,7 +982,7 @@ mod tests {
     fn a_request_opens_only_the_values_it_names() {
         let entry = entry_of(&[("Title", "site"), ("Password", "hunter2"), ("Notes", "a note")]);
         let session = SealingSession::start().unwrap();
-        let (held, _) = HeldEntry::seal(entry, &session).unwrap();
+        let (held, _) = held_alone(entry, &session);
 
         let password = held.opened(|_, string| string.key == "Password", |_| false).unwrap();
         assert_eq!(values(&password), [("Title", "site"), ("Password", "hunter2"), ("Notes", "")]);
