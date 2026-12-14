@@ -475,6 +475,8 @@ pub struct View {
     pub keys: KeysView,
     /// The Activity section.
     pub activity: ActivityView,
+    /// The Settings section.
+    pub settings: crate::settings_page::SettingsView,
     /// The quiet line at the bottom: the clipboard countdown or a passing message.
     pub toast: (Tone, String),
 }

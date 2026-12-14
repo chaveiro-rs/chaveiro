@@ -3131,3 +3131,73 @@ fn refresh_cost_on_a_large_vault() {
         });
     }
 }
+
+/// Answers `job` of the Settings page as the fixture would.
+fn finish_settings_job(
+    model: &mut AppModel,
+    daemon: &FixtureDaemon,
+    job: Job,
+    now: Instant,
+) -> Vec<Effect> {
+    let outcome = job.request().and_then(|request| daemon.call(&request));
+    model.apply(Event::Finished { vault: None, job, outcome }, now)
+}
+
+#[test]
+fn the_settings_page_reads_when_it_opens_and_saves_through_the_agent() {
+    use crate::settings_page::{SettingRowKind, SettingsInput, SettingsScreen};
+    use chaveiro_proto::{SettingEdit, SettingValue};
+
+    let (mut model, daemon, now) = polled_model();
+    assert_eq!(
+        model.select_section(Section::Settings),
+        [Effect::PollNow, Effect::Run(Job::FetchSettings)],
+        "(Settings opened): expected the settings read"
+    );
+    finish_settings_job(&mut model, &daemon, Job::FetchSettings, now);
+    let view = model.view(now).settings;
+    assert_eq!(view.screen, SettingsScreen::Ready);
+    let Some(capture) =
+        view.rows.iter().position(|row| row.kind == SettingRowKind::Toggle && !row.on)
+    else {
+        panic!("(settings rows): expected a toggle that is off | received: {:?}", view.rows)
+    };
+    model.edit_setting(capture, SettingsInput::Flag(true));
+    let edits = vec![SettingEdit {
+        setting: "agent.allow_screen_capture".into(),
+        value: Some(SettingValue::Flag(true)),
+    }];
+    assert_eq!(model.save_settings(), [Effect::Run(Job::SetSettings { edits: edits.clone() })]);
+    assert!(model.view(now).settings.saving, "(save sent): expected the page to wait");
+    assert_eq!(
+        finish_settings_job(&mut model, &daemon, Job::SetSettings { edits }, now),
+        [Effect::PollNow]
+    );
+    let view = model.view(now).settings;
+    assert!(view.changes.is_empty(), "(saved): expected nothing left | received: {view:?}");
+    assert!(view.rows[capture].on, "(saved): expected the saved value on screen");
+}
+
+#[test]
+fn a_reload_reads_the_settings_again_only_while_the_page_is_up() {
+    let (mut model, daemon, now) = polled_model();
+    model.select_section(Section::Settings);
+    finish_settings_job(&mut model, &daemon, Job::FetchSettings, now);
+    assert_eq!(
+        model.apply(Event::Changed(DaemonEvent::Reloaded), now),
+        [Effect::PollNow, Effect::Run(Job::FetchSettings)],
+        "(reload, page up): expected the settings read again"
+    );
+    finish_settings_job(&mut model, &daemon, Job::FetchSettings, now);
+    model.select_section(Section::Vault);
+    assert_eq!(
+        model.apply(Event::Changed(DaemonEvent::Reloaded), now),
+        [Effect::PollNow],
+        "(reload, page hidden): expected no read until it opens"
+    );
+    assert_eq!(
+        model.select_section(Section::Settings),
+        [Effect::PollNow, Effect::Run(Job::FetchSettings)],
+        "(page opened after a reload): expected the settings read"
+    );
+}

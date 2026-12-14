@@ -501,6 +501,14 @@ pub fn activity_title(event: &AuditEvent) -> String {
         (AuditAction::Policy, _) if quick_unlock_turned(event) == Some(false) => {
             tr!("Turn quick unlock off").to_owned()
         }
+        // A save of the Settings page, whatever it loosened.
+        (AuditAction::Policy, _)
+            if event.purpose.as_deref().is_some_and(|purpose| {
+                purpose.starts_with(chaveiro_core::config_loosening::SETTINGS_PURPOSE_PREFIX)
+            }) =>
+        {
+            tr!("Change the settings").to_owned()
+        }
         // A loosening reload names every key it loosened, and `settings` for the rest.
         (AuditAction::Policy, Some(keys))
             if event.purpose.as_deref().is_some_and(|purpose| {
@@ -1320,6 +1328,12 @@ mod tests {
         };
         assert_eq!(activity_title(&reloaded), "Load a configuration that loosens work, settings");
         assert_eq!(how_words(&reloaded), "You said no in the dialog");
+        let settings_saved = AuditEvent {
+            subject: Some("settings".into()),
+            purpose: Some("settings: vault.lock_after 15m → 1h".into()),
+            ..reloaded.clone()
+        };
+        assert_eq!(activity_title(&settings_saved), "Change the settings");
         let stale = AuditEvent {
             reason: Some("config-changed".into()),
             ..event_of(AuditAction::Policy, AuditOutcome::Refused)

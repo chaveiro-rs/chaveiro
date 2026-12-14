@@ -32,6 +32,7 @@ use crate::key_creator::{KeyCreator, NewKeyEdit};
 use crate::login_editor::{LoginEdit, LoginEditor};
 use crate::offers::{VaultOffers, source_line};
 use crate::policy_editor::{EditorPhase, PolicyEdit, PolicyEditor};
+use crate::settings_page::{SettingsInput, SettingsPage};
 use crate::view::{
     ActivityRowView, ConnectionView, DetailView, FieldView, FooterLine, FooterView, KeyView,
     KeysView, QuickUnlockView, Tone, TrayView, VaultEntryView, VaultScreen, VaultView, View,
@@ -97,6 +98,8 @@ pub enum Section {
     SshKeys,
     /// The agent's audit log.
     Activity,
+    /// The settings outside the keys.
+    Settings,
 }
 
 /// Whether the daemon answers.
@@ -436,6 +439,8 @@ pub struct AppModel {
     select_after_fetch: Option<String>,
 
     activity: ActivityLog,
+    /// The Settings page: what the agent said, and what the user changed since.
+    settings: SettingsPage,
 
     clipboard: Box<dyn SecretClipboard>,
     clipboard_watch: ClipboardWatch,
@@ -500,6 +505,7 @@ impl AppModel {
             moving: None,
             select_after_fetch: None,
             activity: ActivityLog::default(),
+            settings: SettingsPage::default(),
             clipboard,
             clipboard_watch: ClipboardWatch::new(),
             toast: None,
@@ -735,9 +741,14 @@ impl AppModel {
                 self.fetch_activity_if_due()
             }
             // A new configuration may set another age for quick unlock: read it again.
+            // So may the Settings page's values: read them again, keeping what the user
+            // changed and did not save.
             DaemonEvent::Reloaded => {
                 self.quick_unlock_read_under = None;
-                vec![Effect::PollNow]
+                self.settings.mark_stale();
+                let mut effects = vec![Effect::PollNow];
+                effects.extend(self.fetch_settings_if_due());
+                effects
             }
             // Another vault than the chosen one: its items, if the search holds them, are
             // read again. A lock drops them at the poll that follows.
@@ -919,6 +930,8 @@ impl AppModel {
         }
         let mut effects = self.read_quick_unlock_if_due();
         effects.extend(self.follow_other_vaults());
+        // The page came up while the agent did not answer.
+        effects.extend(self.fetch_settings_if_due());
         let Some(vault) = vault.filter(|vault| vault.state == VaultState::Unlocked) else {
             self.forget_vault();
             return effects;
@@ -1087,6 +1100,14 @@ impl AppModel {
             }
             Job::UnlockKey { key } => self.key_unlock_finished(&key, outcome, now),
             Job::SetPolicy { key, .. } => self.policy_save_finished(&key, outcome, now),
+            Job::FetchSettings => {
+                self.settings.fetched(outcome);
+                Vec::new()
+            }
+            Job::SetSettings { .. } => {
+                self.settings.saved(outcome);
+                vec![Effect::PollNow]
+            }
             Job::FetchActivity => {
                 self.activity.finished(outcome);
                 // The log may have grown while the answer was on its way.
@@ -1271,6 +1292,40 @@ impl AppModel {
         }
         self.activity.begin_fetch();
         vec![Effect::Run(Job::FetchActivity)]
+    }
+
+    /// Reads the settings when the Settings page is up, the agent answers, and they are
+    /// not read yet or may have changed.
+    fn fetch_settings_if_due(&mut self) -> Vec<Effect> {
+        if self.section != Section::Settings
+            || self.connection != Connection::Up
+            || !self.settings.needs_fetch()
+        {
+            return Vec::new();
+        }
+        self.settings.fetching();
+        vec![Effect::Run(Job::FetchSettings)]
+    }
+
+    /// The user changed the setting of row `index` on the Settings page.
+    pub fn edit_setting(&mut self, index: usize, input: SettingsInput) {
+        self.settings.edit(index, input);
+    }
+
+    /// The user put the Settings page back to what the agent holds.
+    pub fn revert_settings(&mut self) {
+        self.settings.revert();
+    }
+
+    /// The user saved the Settings page: the agent writes it, asking about what loosens.
+    pub fn save_settings(&mut self) -> Vec<Effect> {
+        if self.connection != Connection::Up {
+            return Vec::new();
+        }
+        self.settings
+            .save()
+            .map(|edits| vec![Effect::Run(Job::SetSettings { edits })])
+            .unwrap_or_default()
     }
 
     /// Reads the audit log again, as the user asked.
@@ -2716,6 +2771,7 @@ impl AppModel {
             }
             effects.extend(self.fetch_activity_if_due());
         }
+        effects.extend(self.fetch_settings_if_due());
         effects
     }
 
@@ -3476,6 +3532,7 @@ impl AppModel {
             vault: self.vault_view(now),
             keys: self.keys_view(now, unix_seconds(wall)),
             activity: self.activity.view(unix_seconds(wall)),
+            settings: self.settings.view(self.status.as_deref()),
             toast: self.toast_view(now),
         }
     }

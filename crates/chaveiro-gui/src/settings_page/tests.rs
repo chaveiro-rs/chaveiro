@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use chaveiro_proto::{ControlError, SettingsAgent, SettingsVault, SettingsWindow};
+
+use super::*;
+
+fn work_vault() -> SettingsVault {
+    SettingsVault {
+        name: "work".to_owned(),
+        table: "vaults.work".to_owned(),
+        kind: VaultKind::Bitwarden,
+        source: "https://vault.example.com".to_owned(),
+        email: Some("ana@example.com".to_owned()),
+        lock_after: "15m".to_owned(),
+        relock_on: vec!["logout".to_owned(), "screen-lock".to_owned(), "suspend".to_owned()],
+        cli_gate: "confirm".to_owned(),
+        clipboard_clear: "30s".to_owned(),
+        sync_interval: "30m".to_owned(),
+        quick_unlock_max_age: "14d".to_owned(),
+        quick_unlock_after_restart: true,
+    }
+}
+
+fn settings() -> ConfigSettings {
+    ConfigSettings {
+        config_file: "/home/ana/.config/chaveiro/config.toml".to_owned(),
+        agent: SettingsAgent {
+            prompt_timeout: "1m30s".to_owned(),
+            burst: "30s".to_owned(),
+            language: None,
+            allow_screen_capture: false,
+            prompter: None,
+        },
+        window: SettingsWindow { tray: true, start_in_tray: false },
+        vaults: vec![
+            work_vault(),
+            SettingsVault {
+                name: "home".to_owned(),
+                table: "vaults.home".to_owned(),
+                kind: VaultKind::Keepass,
+                source: "~/home.kdbx".to_owned(),
+                email: None,
+                ..work_vault()
+            },
+        ],
+    }
+}
+
+fn loaded_page() -> SettingsPage {
+    let mut page = SettingsPage::default();
+    assert!(page.needs_fetch(), "(new page): expected a read due");
+    page.fetching();
+    page.fetched(Ok(Response::Settings(Box::new(settings()))));
+    assert!(!page.needs_fetch(), "(read page): expected no read due");
+    page
+}
+
+/// The index of the row labelled `label` after the heading `under`.
+fn row(page: &SettingsPage, under: &str, label: &str) -> usize {
+    let rows = page.view(None).rows;
+    let start = rows
+        .iter()
+        .position(|row| row.kind == SettingRowKind::Heading && row.label == under)
+        .unwrap_or_else(|| panic!("(heading {under}): expected it on the page"));
+    rows.iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, row)| row.label == label)
+        .map(|(index, _)| index)
+        .unwrap_or_else(|| panic!("({under} / {label}): expected the row on the page"))
+}
+
+fn text(page: &mut SettingsPage, under: &str, label: &str, typed: &str) {
+    let index = row(page, under, label);
+    page.edit(index, SettingsInput::Text(typed.to_owned()));
+}
+
+#[test]
+fn the_page_shows_each_vault_with_its_settings_and_source() {
+    let page = loaded_page();
+    let view = page.view(None);
+
+    assert_eq!(view.screen, SettingsScreen::Ready);
+    let headings: Vec<&str> = view
+        .rows
+        .iter()
+        .filter(|row| row.kind == SettingRowKind::Heading)
+        .map(|row| row.label.as_str())
+        .collect();
+    assert_eq!(headings, ["General", "Vault work", "Vault home", "Security"]);
+    let lock = &view.rows[row(&page, "Vault work", "Lock after")];
+    assert_eq!((lock.kind, lock.value.as_str()), (SettingRowKind::Text, "15m"));
+    let server = &view.rows[row(&page, "Vault work", "Server")];
+    assert_eq!(server.value, "https://vault.example.com (ana@example.com)");
+    // A database has no server to sync with.
+    let home_start = row(&page, "Vault home", "Database");
+    assert!(
+        view.rows[home_start..]
+            .iter()
+            .take_while(|row| row.label != "Security")
+            .all(|row| row.label != "Sync every"),
+        "(keepass vault): expected no sync interval"
+    );
+    assert!(!view.can_save, "(nothing changed): expected Save off");
+}
+
+#[test]
+fn a_longer_timer_and_an_event_turned_off_are_marked_as_asked_first() {
+    let mut page = loaded_page();
+    text(&mut page, "Vault work", "Lock after", "1h");
+    let suspend = row(&page, "Vault work", "Lock on suspend");
+    page.edit(suspend, SettingsInput::Flag(false));
+
+    let view = page.view(None);
+    assert!(view.rows[suspend].changed && view.rows[suspend].loosens);
+    assert_eq!(
+        view.changes,
+        [("Lock after: 15m → 1h".to_owned(), true), ("Lock on suspend: on → off".to_owned(), true)]
+    );
+    assert!(view.can_save);
+
+    let edits = page.save().expect("(save): expected edits to send");
+    assert_eq!(
+        edits,
+        [
+            SettingEdit {
+                setting: "vaults.work.lock_after".to_owned(),
+                value: Some(SettingValue::Text("1h".to_owned()))
+            },
+            SettingEdit {
+                setting: "vaults.work.relock_on".to_owned(),
+                value: Some(SettingValue::List(vec![
+                    "screen-lock".to_owned(),
+                    "logout".to_owned()
+                ]))
+            },
+        ]
+    );
+    assert!(
+        page.view(None).saving && page.save().is_none(),
+        "(saving): expected one save at a time"
+    );
+}
+
+#[test]
+fn a_tightening_change_is_not_marked() {
+    let mut page = loaded_page();
+    text(&mut page, "Vault work", "Lock after", "5m");
+    let gate = row(&page, "Vault work", "Fields read from the command line");
+    page.edit(gate, SettingsInput::Choose(2));
+
+    let view = page.view(None);
+    assert_eq!(
+        view.changes,
+        [
+            ("Lock after: 15m → 5m".to_owned(), false),
+            ("Fields read from the command line: A click → The master password".to_owned(), false)
+        ]
+    );
+}
+
+#[test]
+fn going_back_to_the_agent_s_value_drops_the_change() {
+    let mut page = loaded_page();
+    text(&mut page, "Vault work", "Lock after", "1h");
+    text(&mut page, "Vault work", "Lock after", "15m");
+
+    assert!(!page.has_changes(), "(typed back): expected no change left");
+    assert!(page.save().is_none());
+}
+
+#[test]
+fn the_system_s_language_leaves_the_setting_out() {
+    let mut loaded = settings();
+    loaded.agent.language = Some("pt-BR".to_owned());
+    let mut page = SettingsPage::default();
+    page.fetched(Ok(Response::Settings(Box::new(loaded))));
+    let language = row(&page, "General", "Language");
+    assert_eq!(page.view(None).rows[language].chosen, 2);
+
+    page.edit(language, SettingsInput::Choose(0));
+
+    assert_eq!(
+        page.save(),
+        Some(vec![SettingEdit { setting: "agent.language".to_owned(), value: None }])
+    );
+}
+
+#[test]
+fn a_save_shows_what_the_agent_read_back() {
+    let mut page = loaded_page();
+    text(&mut page, "Vault work", "Lock after", "5m");
+    page.save().unwrap();
+    let mut written = settings();
+    written.vaults[0].lock_after = "5m".to_owned();
+
+    page.saved(Ok(Response::SettingsSet {
+        settings: Box::new(written),
+        changes: vec!["vaults.work.lock_after 15m → 5m".to_owned()],
+    }));
+
+    let view = page.view(None);
+    assert_eq!(view.rows[row(&page, "Vault work", "Lock after")].value, "5m");
+    assert_eq!(view.notice.0, Tone::Good);
+    assert!(view.changes.is_empty() && !page.has_changes());
+}
+
+#[test]
+fn a_denied_save_keeps_the_draft_and_says_so() {
+    let mut page = loaded_page();
+    text(&mut page, "Vault work", "Lock after", "1h");
+    page.save().unwrap();
+
+    page.saved(Ok(Response::Error(ControlError::new(ErrorCode::NotApproved, "denied"))));
+
+    let view = page.view(None);
+    assert_eq!(
+        view.notice,
+        (Tone::Caution, "Not saved: the agent's dialog was not approved.".to_owned())
+    );
+    assert!(view.can_save, "(after a denial): expected the change still there to save again");
+}
+
+#[test]
+fn an_agent_older_than_the_page_says_so() {
+    let mut page = SettingsPage::default();
+    page.fetching();
+    page.fetched(Ok(Response::Error(ControlError::new(ErrorCode::UnknownRequest, "settings"))));
+
+    let view = page.view(None);
+    assert_eq!(view.screen, SettingsScreen::Problem);
+    assert!(view.problem.contains("older"), "received: {}", view.problem);
+    assert!(!page.needs_fetch(), "(old agent): expected no read again until a reload");
+}
+
+#[test]
+fn a_reload_reads_the_settings_again_and_keeps_the_draft() {
+    let mut page = loaded_page();
+    text(&mut page, "Vault work", "Lock after", "5m");
+    page.mark_stale();
+    assert!(page.needs_fetch());
+    let mut by_hand = settings();
+    by_hand.vaults[1].cli_gate = "master".to_owned();
+
+    page.fetching();
+    page.fetched(Ok(Response::Settings(Box::new(by_hand))));
+
+    let view = page.view(None);
+    let home_gate = &view.rows[row(&page, "Vault home", "Fields read from the command line")];
+    assert_eq!(home_gate.chosen, 2, "(hand edit): expected the file's new gate");
+    assert_eq!(view.changes, [("Lock after: 15m → 5m".to_owned(), false)]);
+}
+
+#[test]
+fn the_security_rows_come_from_the_status() {
+    let page = loaded_page();
+    let status: DaemonStatus = serde_json::from_value(serde_json::json!({
+        "version": "0.1.0", "pid": 1, "started": "2026-12-14T10:00:00Z", "uptime_seconds": 5,
+        "config_file": "c", "agent_endpoint": "a", "identity_agent": "a", "prompter": "p",
+        "prompter_available": true, "keys": 0, "unlocked_keys": 0,
+        "hardening": ["not_dumpable", "memory_locked"], "sealing": "CryptProtectMemory",
+        "problems": [{ "subject": "hardening", "message": "swap is not encrypted" }]
+    }))
+    .unwrap();
+
+    let view = page.view(Some(&status));
+    let facts: Vec<(&str, &str, bool)> = view
+        .rows
+        .iter()
+        .skip_while(|row| row.label != "Security")
+        .skip(1)
+        .map(|row| (row.label.as_str(), row.value.as_str(), row.caution))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("Process protections", "not_dumpable, memory_locked", false),
+            ("Sealing of unlocked secrets", "CryptProtectMemory", false),
+            ("hardening", "swap is not encrypted", true),
+            ("Configuration file", "/home/ana/.config/chaveiro/config.toml", false),
+        ]
+    );
+}

@@ -11,6 +11,7 @@ import { PaneDivider, Badge, Dot, FlatButton, Icons, StatePanel, Tones } from "w
 import { ListFooterProbe, QuickUnlockToggleProbe, UiState, VaultPane } from "vault.slint";
 import { KeysPane } from "keys.slint";
 import { ActivityPane } from "activity.slint";
+import { SettingsPane } from "settings.slint";
 import { TrayIcon } from "tray.slint";
 import { CustomLineProbe } from "form.slint";
 
@@ -189,6 +190,16 @@ component Sidebar inherits Rectangle {
             selected: App.section == Section.activity;
             clicked => {
                 Actions.show-section(Section.activity);
+            }
+        }
+
+        NavItem {
+            icon: Icons.sliders;
+            label: @tr("Settings");
+            hint: "Ctrl+4";
+            selected: App.section == Section.settings;
+            clicked => {
+                Actions.show-section(Section.settings);
             }
         }
 
@@ -512,6 +523,13 @@ export component AppWindow inherits Window {
         }
 
         KeyBinding {
+            keys: @keys(Control + "4");
+            activated => {
+                Actions.show-section(Section.settings);
+            }
+        }
+
+        KeyBinding {
             keys: @keys(Control + L);
             activated => {
                 Actions.lock();
@@ -663,6 +681,8 @@ export component AppWindow inherits Window {
                 if !App.agent-down && App.section == Section.activity: ActivityPane {
                     detail-width: root.activity-width;
                 }
+
+                if !App.agent-down && App.section == Section.settings: SettingsPane { }
 
                 if App.toast != "": Toast {
                     room: parent.width;

@@ -1233,6 +1233,11 @@ loosening: the program answers every question the agent puts, so naming one is w
 program of yours would write to approve its own requests. It takes effect at the next
 start only; approving it is what lets that start use it.
 
+A change from the window's [Settings page](window.md#settings) is compared the same way
+before the agent writes it: what loosens opens this dialog with this proof, and a Deny
+leaves the file untouched. The window sends the change and never writes the file itself;
+the page cannot name a prompter, a vault's source or a key.
+
 ### Restarting
 
 A restart has no running configuration to compare the file with, so the agent keeps one: a

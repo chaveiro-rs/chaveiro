@@ -28,6 +28,7 @@ locked and open on brass while the vault or a key is unlocked. A click opens the
 the menu holds:
 
 - **Open chaveiro**;
+- **Settings**, which opens the window on its [Settings page](#settings);
 - one line on how things are, such as "Vault unlocked · 2 keys unlocked" (with several
   vaults, "1 of 2 vaults unlocked · 2 keys unlocked"), which ends with
   "update installed, restart needed" when an update replaced the agent's program while it
@@ -431,6 +432,41 @@ refreshing; an agent older than events is read only at those two moments, and **
 (`Ctrl+R`) reads again. An agent that cannot be reached shows the usual screen for it, and
 a log that cannot be read says why and offers **Try again**.
 
+## Settings
+
+**Settings** (`Ctrl+4`) shows the agent's settings outside the keys, in one column:
+
+- **General**: the language, the dialog timeout, how long "allow this process" lasts,
+  screen capture, the tray icon and starting in the tray. Two rows only say where to change
+  them: starting at login (`chaveiro autostart enable`) and the approval program, which the
+  page never sets.
+- One section per vault, named after it when the agent serves several: when it locks (after
+  a time, with the screen, on suspend, on logout), what `chaveiro vault get` needs for a
+  secret field, how long a copied secret stays on the clipboard, how often it syncs, and
+  how long quick unlock lasts. Its server or database path is shown, not changed: the agent
+  opens the vault when it starts, so that one is changed in the file, followed by a restart.
+- **Security**, read only: whether the process protections are in effect, whether unlocked
+  secrets are sealed, whether the configuration in force is checked against the one you
+  approved, each problem the agent reports, and the path of the configuration file.
+
+A changed row is marked, and the bar under the list says what **Save** would change. A
+change that loosens (a longer lock time, a lock event turned off, a weaker gate for the
+command line, screen capture turned on) is marked **asks first**. **Revert** puts every row
+back.
+
+The window does not write the configuration file. **Save** sends the changes to the agent,
+which writes the file and loads it, keeping its comments; see
+[Changing settings from the window](configuration.md#changing-settings-from-the-window).
+When the change loosens something, the agent first opens the same dialog as a reload that
+loosens, with the same proof. Denied, nothing is written, and the page keeps your changes so
+you can save again or revert them. A change that loosens nothing is saved at once. When the
+agent loads another configuration, after `chaveiro reload` say, the page reads the settings
+again and keeps what you changed and did not save. An agent older than the page says so, and
+its settings are changed in the file.
+
+Some settings take effect later: the language at the next dialog or window, the tray icon at
+the next window, starting in the tray at the next start of the agent.
+
 ## Showing and copying a field
 
 **Show** and **Copy** ask the agent for that one field. Whether that opens a dialog is the
@@ -520,7 +556,7 @@ copies the same way and clears after the same time, and the notes below hold for
 | `Ctrl+G` in the login form | Open or close the password generator |
 | `Ctrl+R` | Sync; in Activity, read the log again |
 | `Ctrl+L` | Lock the vault |
-| `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Vault, SSH keys, Activity |
+| `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4` | Vault, SSH keys, Activity, Settings |
 | `↑` `↓` in SSH keys | Move between keys |
 | `Page Up` `Page Down` `Home` `End` in SSH keys | Scroll the list, with an editor open too |
 | `Enter` / `Shift+Enter` on a key | Copy its public key / fingerprint |

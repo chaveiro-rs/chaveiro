@@ -525,11 +525,11 @@ msgstr ""
 msgid "window dialog only"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/settings_page.rs
 msgid "on"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/settings_page.rs
 msgid "off"
 msgstr ""
 
@@ -1681,6 +1681,238 @@ msgstr ""
 msgid "The vault item allows at most: {gate}, {kept}, from {origins}. Looser choices are off."
 msgstr ""
 
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "This agent is older than the Settings page. Restart it with the new version to change its settings here; until then, change them in its configuration file."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Waiting for the agent…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Nothing changed."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Saved. The agent wrote its configuration file."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Not saved: the agent's dialog was not approved."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "This agent is older than the Settings page and cannot change its settings."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Not saved: {reason}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "The bundled dialog"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "General"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Language"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Of the dialog, the window and the command line. Applies to the next dialog or window."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "The system's"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Dialog timeout"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "How long a dialog waits before it denies, from 5s to 1m50s."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Allow this process for"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "How long \"allow this process\" lasts, at most 5m. Longer asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Allow screen capture"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Lets screenshots and screen sharing show the dialog and the window. Turning it on asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Tray icon"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Closing the window hides it in the tray. Applies to the next window."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Start in the tray"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "The agent starts its window hidden in the tray. Read when the agent starts."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Start at login"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Not a setting of the file: run `chaveiro autostart enable` or `disable`."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Approval program"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Change it in the configuration file: a program that answers the agent's questions is approved on its own."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Vault {name}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs crates/chaveiro-gui/ui/app.slint
+msgid "Vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Database"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Server"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Change it in {file}; the agent opens the vault when it starts, so restart the agent after."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Lock after"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Idle time before the vault locks: a duration, or never. Longer asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Lock when the screen locks"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Lock on suspend"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Lock on logout"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Fields read from the command line"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "What `chaveiro vault get` needs for a secret field. Weaker asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Nothing"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "A click"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "The master password"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Clear the clipboard after"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "How long a copied secret stays on the clipboard. Longer asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Sync every"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "How often an unlocked vault is brought from the server, at least 1m."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Quick unlock lasts"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "How long quick unlock works after the master password, from 1h to 90d. Longer asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Quick unlock after a restart"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Off, the first unlock after the agent starts takes the master password. Turning it on asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Security"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Configuration file"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "None in effect"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Process protections"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Sealing of unlocked secrets"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Approved configuration"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Checked against what you approved"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Not checked yet"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "{setting}: {from} → {to}"
+msgstr ""
+
 #: crates/chaveiro-gui/src/words.rs
 msgid "{seconds}s"
 msgstr ""
@@ -2202,6 +2434,10 @@ msgid "Turn quick unlock off"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Change the settings"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Load a configuration that loosens {keys}"
 msgstr ""
 
@@ -2459,16 +2695,16 @@ msgstr ""
 msgid "{}, {}"
 msgstr ""
 
-#: crates/chaveiro-gui/ui/app.slint
-msgid "Vault"
-msgstr ""
-
 #: crates/chaveiro-gui/ui/app.slint crates/chaveiro-gui/ui/keys.slint
 msgid "SSH keys"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/app.slint
 msgid "Activity"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/app.slint crates/chaveiro-gui/ui/tray.slint
+msgid "Settings"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/app.slint
@@ -2703,7 +2939,7 @@ msgstr ""
 msgid "Withdraw the request and close the dialog"
 msgstr ""
 
-#: crates/chaveiro-gui/ui/login.slint crates/chaveiro-gui/ui/policy.slint
+#: crates/chaveiro-gui/ui/login.slint crates/chaveiro-gui/ui/policy.slint crates/chaveiro-gui/ui/settings.slint
 msgid "Save"
 msgstr ""
 
@@ -2906,6 +3142,22 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/policy.slint
 msgid "Enter saves · Escape cancels · Page Up and Page Down scroll"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/settings.slint
+msgid "asks first"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/settings.slint
+msgid "The settings could not be read"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/settings.slint
+msgid "What loosens is asked first in the agent's dialog."
+msgstr ""
+
+#: crates/chaveiro-gui/ui/settings.slint
+msgid "Revert"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/tray.slint
