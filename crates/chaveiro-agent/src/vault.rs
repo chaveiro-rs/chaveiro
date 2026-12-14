@@ -9,7 +9,7 @@
 //! unlocked, and the master password unlocks the whole vault otherwise.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, mpsc};
@@ -1443,7 +1443,7 @@ pub struct VaultService {
     /// Items the server moved to the trash whose sync did not come back, by id. The copy on
     /// the device still holds them; their keys are not served until a sync applies and
     /// says what the server holds.
-    trashed: Mutex<std::collections::BTreeSet<String>>,
+    trashed: Mutex<BTreeSet<String>>,
     /// The certificate line of each SSH key item, by id, as the vault showed it when it was
     /// last unlocked. A locked vault lists its keys from a cleartext index that has no
     /// custom fields, and a key that was offered with its certificate keeps being offered
@@ -1501,7 +1501,7 @@ impl VaultService {
             keyring_problem: Mutex::new(None),
             warnings: Mutex::new(KeptWarnings::default()),
             last_used: Mutex::new(Instant::now()),
-            trashed: Mutex::new(std::collections::BTreeSet::new()),
+            trashed: Mutex::new(BTreeSet::new()),
             certificates: Mutex::new(BTreeMap::new()),
             password_since_start: std::sync::atomic::AtomicBool::new(false),
             capabilities,
@@ -1523,7 +1523,7 @@ impl VaultService {
         self.capabilities
     }
 
-    fn trashed(&self) -> MutexGuard<'_, std::collections::BTreeSet<String>> {
+    fn trashed(&self) -> MutexGuard<'_, BTreeSet<String>> {
         self.trashed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -2538,7 +2538,15 @@ pub fn load_vault_keys(
     served: &[KeyEntry],
     quick_unlock: Option<&Arc<VaultKeyQuickUnlock>>,
 ) -> LoadedKeys {
-    load_scoped_vault_keys(service, config, VaultScope::EVERY_ENTRY, served, quick_unlock)
+    let none_left = BTreeSet::new();
+    load_scoped_vault_keys(
+        service,
+        config,
+        VaultScope::EVERY_ENTRY,
+        &none_left,
+        served,
+        quick_unlock,
+    )
 }
 
 /// Which `[keys.<name>]` entries with `source = "vault"` a vault serves, when the file
@@ -2569,13 +2577,44 @@ impl VaultScope<'_> {
     }
 }
 
+/// The fingerprints of the SSH key items of `service` that an entry of `scope` selects.
+/// Of several vaults that hold one key, the one whose entry selects it serves it.
+#[must_use]
+pub fn claimed_fingerprints(
+    service: &VaultService,
+    config: &Config,
+    scope: VaultScope<'_>,
+) -> BTreeSet<String> {
+    let selectors: Vec<&VaultKeySelector> = config
+        .keys
+        .iter()
+        .filter(|key| scope.holds(&key.source))
+        .filter_map(|key| match &key.source {
+            ConfiguredSource::Vault { selector, .. } => Some(selector),
+            ConfiguredSource::File { .. } => None,
+        })
+        .collect();
+    service
+        .ssh_keys()
+        .iter()
+        .filter(|item| selectors.iter().any(|selector| selects(selector, item)))
+        .filter_map(|item| {
+            let line = item.public_key.as_deref()?;
+            PublicKeyInfo::from_openssh_line(line).ok().map(|public| public.fingerprint)
+        })
+        .collect()
+}
+
 /// As [`load_vault_keys`], for the vault `scope` names among several: the entries of
-/// another vault are left for it.
+/// another vault are left for it, and so are the keys with a fingerprint in
+/// `left_to_others` that no entry of `scope` selects: another vault holds them too, and
+/// its entry selects them.
 #[must_use]
 pub fn load_scoped_vault_keys(
     service: &Arc<VaultService>,
     config: &Config,
     scope: VaultScope<'_>,
+    left_to_others: &BTreeSet<String>,
     served: &[KeyEntry],
     quick_unlock: Option<&Arc<VaultKeyQuickUnlock>>,
 ) -> LoadedKeys {
@@ -2652,6 +2691,12 @@ pub fn load_scoped_vault_keys(
                 continue;
             }
         };
+        if entry.is_none()
+            && !named_among_others.contains_key(&item.id)
+            && left_to_others.contains(&public.fingerprint)
+        {
+            continue;
+        }
         let earlier = served
             .iter()
             .chain(&loaded.entries)
@@ -5787,12 +5832,12 @@ pub(crate) mod tests {
         service.prove_password(MASTER_PASSWORD).unwrap();
 
         let home = VaultScope { name: Some("home"), takes_unnamed: false };
-        let at_home = load_scoped_vault_keys(&service, &config, home, &[], None);
+        let at_home = load_scoped_vault_keys(&service, &config, home, &BTreeSet::new(), &[], None);
         assert!(at_home.problems.is_empty(), "(home): received: {:?}", at_home.problems);
         assert_eq!(at_home.entries[0].name, "deploy", "(home): expected work's entry left out");
 
         let work = VaultScope { name: Some("work"), takes_unnamed: false };
-        let at_work = load_scoped_vault_keys(&service, &config, work, &[], None);
+        let at_work = load_scoped_vault_keys(&service, &config, work, &BTreeSet::new(), &[], None);
         assert_eq!(at_work.entries[0].name, "infra", "(work): expected its entry's name");
 
         let unnamed = ConfiguredSource::Vault {

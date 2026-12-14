@@ -609,7 +609,7 @@ fn lock(state: &DaemonState, key: Option<&str>, caller: &Caller<'_>) -> Response
     // locking that vault, and with it the vault's other keys.
     for vault in &state.vaults {
         let from_vault = |served: &&KeyStatus| {
-            served.kind == KeySource::Vault && vault.holds_key(&served.public.fingerprint)
+            served.kind == KeySource::Vault && state.serves_key(vault, &served.public.fingerprint)
         };
         let asked_for_a_vault_key = served
             .iter()

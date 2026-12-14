@@ -52,11 +52,11 @@ use crate::vault::keepass::{KeePassAccount, KeePassLocation};
 use crate::vault::quick_unlock::QuickUnlockSettings;
 use crate::vault::{
     QuickUnlockSystem, VaultAccount, VaultChange, VaultKeyQuickUnlock, VaultScope, VaultService,
-    WindowsHelloSystem, commands, load_scoped_vault_keys,
+    WindowsHelloSystem, claimed_fingerprints, commands, load_scoped_vault_keys,
 };
 use crate::window::{ProgramWindowLauncher, WindowLauncher, WindowSlot};
 use chaveiro_proto::{ControlError, ErrorCode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the daemon needs to know to start.
 #[derive(Debug, Clone)]
@@ -428,9 +428,27 @@ impl DaemonState {
         self.vault_names.first() == Some(&vault.name)
     }
 
-    /// The vault that holds the served key with `fingerprint`.
+    /// The vault that serves the key with `fingerprint`: of the vaults that hold it, the
+    /// first whose entries select it, else the first, as [`DaemonState::keys_of`] serves
+    /// it.
     pub(crate) fn vault_of_key(&self, fingerprint: &str) -> Option<&OpenVault> {
-        self.vaults.iter().find(|vault| vault.holds_key(fingerprint))
+        let mut holders = self.vaults.iter().filter(|vault| vault.holds_key(fingerprint));
+        let first = holders.next()?;
+        let Some(second) = holders.next() else { return Some(first) };
+        let config = self.config_in_effect();
+        let claims = |vault: &OpenVault| {
+            claimed_fingerprints(&vault.service, &config, self.vault_scope(&config, vault))
+                .contains(fingerprint)
+        };
+        Some(
+            [first, second].into_iter().chain(holders).find(|vault| claims(vault)).unwrap_or(first),
+        )
+    }
+
+    /// Whether `vault` serves the key with `fingerprint`: see [`DaemonState::vault_of_key`].
+    /// Its lock, its events and its count of keys are that vault's.
+    pub(crate) fn serves_key(&self, vault: &OpenVault, fingerprint: &str) -> bool {
+        self.vault_of_key(fingerprint).is_some_and(|serving| std::ptr::eq(serving, vault))
     }
 
     /// How the daemon runs its window, by the configuration in effect.
@@ -475,7 +493,7 @@ impl DaemonState {
             || self.agent.statuses().iter().any(|key| {
                 key.kind == chaveiro_prompt_proto::KeySource::Vault
                     && key.policy.relock_on.contains(&event)
-                    && vault.holds_key(&key.public.fingerprint)
+                    && self.serves_key(vault, &key.public.fingerprint)
             })
     }
 
@@ -681,7 +699,15 @@ impl DaemonState {
                 entry
             })
             .collect();
-        for vault in &self.vaults {
+        let claims: Vec<BTreeSet<String>> = self
+            .vaults
+            .iter()
+            .map(|vault| {
+                let scope = vault_scope(config, vault, self.is_first_vault(vault));
+                claimed_fingerprints(&vault.service, config, scope)
+            })
+            .collect();
+        for (index, (vault, own)) in self.vaults.iter().zip(&claims).enumerate() {
             let quick_unlock = Arc::new(VaultKeyQuickUnlock {
                 system: Arc::clone(&vault.quick_unlock),
                 settings: QuickUnlockSettings::of(config, &vault.name),
@@ -690,12 +716,21 @@ impl DaemonState {
                 vault: vault.audit_name(),
             });
             let scope = vault_scope(config, vault, self.is_first_vault(vault));
-            // The keys of the vaults before count as served: a key in two vaults is
-            // served from the first.
+            // A key in two vaults is served from the one whose entry selects it, else from
+            // the first: the keys of the vaults before count as served.
+            let left_to_others: BTreeSet<String> = claims
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .flat_map(|(_, claimed)| claimed.iter())
+                .filter(|fingerprint| !own.contains(*fingerprint))
+                .cloned()
+                .collect();
             let from_vault = load_scoped_vault_keys(
                 &vault.service,
                 config,
                 scope,
+                &left_to_others,
                 &loaded.entries,
                 Some(&quick_unlock),
             );
@@ -2318,10 +2353,7 @@ pub(crate) mod tests {
             let label = if stays_open { "vault-relock-none" } else { "vault-relock-default" };
             let sandbox = Sandbox::new(label, &config);
             // The key item turns its own events off, so only the section decides.
-            let carried = KeyPolicy {
-                relock_on: std::collections::BTreeSet::new(),
-                ..KeyPolicy::vault_default()
-            };
+            let carried = KeyPolicy { relock_on: BTreeSet::new(), ..KeyPolicy::vault_default() };
             let account = FakeVaultAccount::locked().with_key("item-1", "deploy", carried);
             let daemon = start_with_vault(&sandbox, "deny", account);
             let vault = daemon.state.default_vault().unwrap();

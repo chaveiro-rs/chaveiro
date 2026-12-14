@@ -42,7 +42,8 @@ pub(crate) fn status_of(daemon: &DaemonState, vault: &OpenVault) -> VaultStatus 
         .statuses()
         .iter()
         .filter(|key| {
-            key.kind == prompt::KeySource::Vault && vault.holds_key(&key.public.fingerprint)
+            key.kind == prompt::KeySource::Vault
+                && daemon.serves_key(vault, &key.public.fingerprint)
         })
         .count();
     let (state, account, login_required, reason) = match vault.service.state() {

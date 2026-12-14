@@ -398,7 +398,9 @@ item = "build server"
 
 Every SSH key item of the vault is served, under the item's name. `ssh` is offered the keys
 in the order of `[keys.*]` in this file, then each vault's other keys by name, the vaults in
-the order of the file. A key that two vaults hold is served from the first one.
+the order of the file. A key that two vaults hold is served from the one whose entry
+selects it, else from the first one, with that vault's lock, events and count in
+`chaveiro vault status`.
 
 The policy of a vault key travels with the item, as custom fields named after the fields
 above: `chaveiro.gate`, `chaveiro.retain`, `chaveiro.max_retain`, `chaveiro.relock_on`,

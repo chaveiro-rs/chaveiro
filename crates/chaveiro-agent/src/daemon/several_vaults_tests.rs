@@ -402,3 +402,58 @@ fn a_suspend_waits_for_the_lock_of_one_vault_that_locks_on_it() {
         "(suspend wait): expected the note, home locks on suspend | received: none"
     );
 }
+
+/// #208: `home` and `work` hold one key, and only `[keys.build]`, which names `work`,
+/// tightens it. The key is served from `work` with that entry's gate, and its lock and
+/// its count are `work`'s. Serving it from `home`, the first vault, dropped the gate.
+#[test]
+fn a_key_two_vaults_hold_is_served_from_the_vault_its_entry_names() {
+    let config = format!(
+        "{TWO_VAULTS}\n[keys.build]\nsource = \"vault\"\nvault = \"work\"\n\
+         item_id = \"item-build\"\ngate = \"master\"\n"
+    );
+    let sandbox = Sandbox::new("vaults-shared-key", &config);
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("home".into(), Box::new(account_with("deploy", "id_ed25519_plain")));
+    accounts.insert("work".into(), Box::new(account_with("build", "id_ed25519_plain")));
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog)),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+
+    let served: Vec<(String, String)> = daemon
+        .agent()
+        .statuses()
+        .into_iter()
+        .map(|key| (key.name, key.policy.gate.to_string()))
+        .collect();
+    assert_eq!(
+        served,
+        [("build".to_owned(), "master".to_owned())],
+        "(served keys): expected the key once, under work's entry and its gate"
+    );
+    let fingerprint = daemon.agent().statuses()[0].public.fingerprint.clone();
+    let home = named(&daemon, "home");
+    let work = named(&daemon, "work");
+    assert!(
+        std::ptr::eq(daemon.state().vault_of_key(&fingerprint).unwrap(), work),
+        "(vault of the key): expected work"
+    );
+    let count = |vault| commands::status_of(daemon.state(), vault).ssh_keys;
+    assert_eq!((count(home), count(work)), (0, 1), "(keys counted): expected work's alone");
+
+    for vault in ["home", "work"] {
+        let unlocked = call(&daemon, Some(vault), &Request::VaultUnlock);
+        assert!(matches!(unlocked, Response::Vault(_)), "(unlock {vault}): received: {unlocked:?}");
+    }
+    let locked = call(&daemon, None, &Request::SshLock { key: Some("build".into()) });
+    assert!(matches!(locked, Response::SshLocked { .. }), "(ssh lock build): received: {locked:?}");
+    assert!(home.service.state().is_unlocked(), "(home after ssh lock build): expected unlocked");
+    assert!(!work.service.state().is_unlocked(), "(work after ssh lock build): expected locked");
+}
