@@ -2123,7 +2123,8 @@ impl VaultService {
         Some(format!(
             "(vault server): expected a source the configuration you approved names before \
              the session goes to it | received: {refusal}, not approved yet; nothing was sent \
-             until an unlock verifies the configuration baseline or you approve the source"
+             until an unlock verifies the configuration baseline or you approve the source in \
+             the agent's dialog; a terminal cannot approve it"
         ))
     }
 

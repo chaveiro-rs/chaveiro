@@ -1297,9 +1297,13 @@ What a start does:
   vault with that source and you approved it. Two dialogs do: the reload dialog, which
   lists every vault whose source is not trusted as added, even when nothing else loosens;
   and the vault's own dialog, approved past the warning and with the password accepted.
-  Where no dialog can open, a password typed at the client's terminal past the warning
-  counts the same way; there a bare yes counts for nothing, since whoever drives the
-  control socket can give one, but not the password. The approval goes to the vault that
+  A client's terminal never approves a source, not even with the password: whoever
+  drives the control socket answers it, and for a source nobody approved, the only check
+  of that password is the source's own server or database, which may be the attacker's.
+  On a device with no graphical session, a vault whose source changed therefore stays
+  unapproved: it unlocks at the terminal past the warning, but the agent sends nothing
+  to its server (no sync, no token refresh, no write) until a dialog approves it or an
+  unlock verifies a baseline that names it. The approval goes to the vault that
   was unlocked, by its name and full source (kind, server and email, or path), and every
   dialog's warning is refreshed at once. A wrong password, Cancel, a dialog that did not
   warn, a background quick unlock and a database that needs no password approve nothing;

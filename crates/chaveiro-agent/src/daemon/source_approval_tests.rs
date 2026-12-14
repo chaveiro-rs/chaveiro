@@ -690,15 +690,13 @@ fn start_without_display(
     (sandbox, daemon, server)
 }
 
-/// Unlocks the default vault at a client's terminal, as the control socket does: the
-/// terminal witnessed by the baseline.
+/// Unlocks the default vault at a client's terminal, as the control socket does.
 fn unlock_at_a_terminal(daemon: &Daemon, terminal: TypingTerminal) -> Response {
-    let witnessed = crate::control::witnessed_terminal(daemon.state(), &terminal);
     let requester = Requester::default();
     let caller = Caller {
         requester: &requester,
         hung_up: &|| false,
-        terminal: Some(&witnessed),
+        terminal: Some(&terminal),
         window: false,
         vault: None,
         audit_vault: None,
@@ -706,33 +704,29 @@ fn unlock_at_a_terminal(daemon: &Daemon, terminal: TypingTerminal) -> Response {
     crate::control::respond(daemon.state(), &Request::VaultUnlock, &caller)
 }
 
-/// Sixth review of #310, P2: the master password typed at a client's terminal past the
-/// warning approves the source, as the dialog does: the vault then syncs.
+/// Seventh review of #310, P1: whoever drives the control socket answers its terminal,
+/// and the only check of the password typed for an unapproved source is that source's
+/// own server. A login there past the warning, which the fake server accepts as an
+/// attacker's own server would, approves nothing: the source stays untrusted and syncs
+/// stay refused. A refusal or a wrong password approves nothing either.
 #[test]
-fn an_unlock_at_a_terminal_past_the_warning_approves_the_source() {
+fn a_password_typed_at_a_terminal_approves_no_source() {
     let (sandbox, daemon, server) = start_without_display("source-terminal");
-    let unlocked = unlock_at_a_terminal(&daemon, TypingTerminal(Some(MASTER_PASSWORD)));
-    assert!(matches!(unlocked, Response::Vault(_)), "(terminal unlock): received: {unlocked:?}");
-    wait_until("the record of the first unlock", || unapproved_unlock_records(&sandbox).len() == 1);
-    let source = &daemon.state().vault_for(None).unwrap().configured_source;
-    assert!(daemon.state().baseline.trusts("default", source), "(after the terminal unlock)");
-    let synced = call(&daemon, None, &Request::VaultSync);
-    assert!(matches!(synced, Response::Vault(_)), "(vault-sync): received: {synced:?}");
-    assert!(server.syncs_started() >= 1, "(server): expected the sync to reach it");
-}
-
-/// Sixth review of #310, P2: a refusal or a wrong password at the terminal approves
-/// nothing; only the password that opens the vault proves the user.
-#[test]
-fn a_refusal_or_a_wrong_password_at_a_terminal_approves_nothing() {
-    let (_sandbox, daemon, _server) = start_without_display("source-terminal-no");
     let source = daemon.state().vault_for(None).unwrap().configured_source.clone();
     let denied = unlock_at_a_terminal(&daemon, TypingTerminal(None));
     assert!(!matches!(denied, Response::Vault(_)), "(denied): received: {denied:?}");
-    assert!(!daemon.state().baseline.trusts("default", &source), "(denied)");
     let wrong = unlock_at_a_terminal(&daemon, TypingTerminal(Some("not the password")));
     assert!(!matches!(wrong, Response::Vault(_)), "(wrong password): received: {wrong:?}");
-    assert!(!daemon.state().baseline.trusts("default", &source), "(wrong password)");
+    let unlocked = unlock_at_a_terminal(&daemon, TypingTerminal(Some(MASTER_PASSWORD)));
+    assert!(matches!(unlocked, Response::Vault(_)), "(terminal unlock): received: {unlocked:?}");
+    wait_until("the record of the first unlock", || unapproved_unlock_records(&sandbox).len() == 1);
+    assert!(
+        !daemon.state().baseline.trusts("default", &source),
+        "(baseline): expected the source untrusted after a terminal unlock | received: trusted"
+    );
+    let synced = call(&daemon, None, &Request::VaultSync);
+    assert!(!matches!(synced, Response::Vault(_)), "(vault-sync): received: {synced:?}");
+    assert_eq!(server.syncs_started(), 0, "(server): expected no sync to reach it");
 }
 
 /// A default vault and a vault `work`, each on a server.

@@ -152,7 +152,6 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
             }
         }
         let terminal = ConnectionTerminal::new(&connection);
-        let witnessed_terminal = witnessed_terminal(state, &terminal);
         let response = match &request {
             Ok(incoming) => {
                 // Held only for moments by the terminal: a connection it holds is busy,
@@ -163,7 +162,10 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
                 let caller = Caller {
                     requester: &requester,
                     hung_up: &hung_up,
-                    terminal: incoming.terminal.then_some(&witnessed_terminal as &dyn Approver),
+                    // Not witnessed: whoever drives the control socket answers it, and
+                    // for a source nobody approved, the only check of the password typed
+                    // is that source's own server, so it approves nothing.
+                    terminal: incoming.terminal.then_some(&terminal as &dyn Approver),
                     // Asked at each request: the window may have ended since the last.
                     window: state.window.is_window(&requester),
                     vault: incoming.vault.as_deref(),
@@ -185,19 +187,6 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
             return;
         }
     }
-}
-
-/// A client's terminal as the requests of its connection ask it: witnessed as the dialog
-/// is, so a password typed past a source warning approves the source there too, or that
-/// vault would send nothing to its server all run.
-pub(crate) fn witnessed_terminal<'a>(
-    state: &DaemonState,
-    terminal: &'a dyn Approver,
-) -> crate::baseline::WarningWitness<'a> {
-    crate::baseline::WarningWitness::of_terminal(
-        Box::new(crate::baseline::Borrowed(terminal)),
-        Arc::clone(&state.baseline),
-    )
 }
 
 /// Carries out one request.

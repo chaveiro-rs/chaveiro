@@ -627,9 +627,6 @@ impl DaemonState {
             .and_then(|vault| vault.service.unapproved_source())
     }
 
-    /// Tells each vault whether the baseline names its source, for the dialogs that take
-    /// its secrets, and records the first unlock of a vault whose source it does not name.
-    /// Called after each change of the baseline and each change of a vault.
     /// Records the first sync or write of a run refused for `vault`'s unapproved source.
     fn record_network_refusal(&self, vault: &OpenVault, refused: crate::vault::NetworkUse) {
         let (action, what) = match refused {
@@ -649,10 +646,14 @@ impl DaemonState {
         });
     }
 
+    /// The daemon itself, for work it hands to a thread of its own.
     fn myself(&self) -> Option<Arc<Self>> {
         self.myself.get().and_then(std::sync::Weak::upgrade)
     }
 
+    /// Tells each vault whether the baseline names its source, for the dialogs that take
+    /// its secrets, and records the first unlock of a vault whose source it does not name.
+    /// Called after each change of the baseline and each change of a vault.
     fn follow_source_approvals(&self) {
         let _one_at_a_time = self.source_approvals.lock().unwrap_or_else(PoisonError::into_inner);
         let approved_warnings = self.baseline.take_approved_warnings();
