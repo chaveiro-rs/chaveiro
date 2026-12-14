@@ -427,9 +427,13 @@ Some copies remain out of reach:
   `XLOCALEDIR`, `XCOMPOSEFILE`, `XKB_CONFIG_ROOT`, `XCURSOR_PATH`), and chaveiro's own
   `CHAVEIRO_*`. Graphics variables such as `LIBGL_DRIVERS_PATH`, `VK_ICD_FILENAMES` and
   `__EGL_VENDOR_LIBRARY_FILENAMES` load code into the process where the master password is
-  typed, and they do not reach it; neither does `PATH`. macOS uses the same list (`DYLD_*`
-  is left to the hardened runtime). A prompter you name in `agent.prompter` keeps the whole
-  environment. Windows has no loader variables and passes the environment as it is.
+  typed, and they do not reach it; neither does `PATH`. macOS uses the same list, so the
+  helpers get no `DYLD_*` variable. The agent itself does not start again on macOS: it
+  relies on the hardened runtime, under which the loader ignores `DYLD_INSERT_LIBRARIES`,
+  `DYLD_LIBRARY_PATH` and the rest. Developer ID builds have it. Ad-hoc builds are signed
+  without it for now, so an ad-hoc agent loads the library `DYLD_INSERT_LIBRARIES` names.
+  A prompter you name in `agent.prompter` keeps the whole environment. Windows has no
+  loader variables and passes the environment as it is.
 - What that leaves open: a program that can set the agent's environment
   (`environment.d`, a shell profile, `systemctl --user set-environment`) can usually
   rewrite the autostart entry or the agent itself too, and then runs what it likes at your
