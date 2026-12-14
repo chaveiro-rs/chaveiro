@@ -635,7 +635,14 @@ Some copies remain out of reach:
   `dynamic_code_prohibited`). The window and the dialog are born with the same seven: Slint
   draws them with its software renderer, so no graphics driver needs loading. The cost is
   that an input method Microsoft did not sign does not load into the window or the dialog
-  either; such an input method would otherwise see every key of a passphrase. Every
+  either; such an input method would otherwise see every key of a passphrase. Microsoft's
+  own input methods are signed by Microsoft and still load; this was not tried with one,
+  for lack of one installed on the test machine. Screen readers that read through UI
+  Automation from their own process, as Narrator does, still read the window and the
+  dialog: the dialog's whole tree (title, fields, buttons) read back from another
+  process with the policies on. Screen readers that also load a helper library into the
+  programs they read, as NVDA and JAWS do, cannot load it into these three, so they fall
+  back to what UI Automation gives them. Every
   program first limits the libraries it loads after its start to System32
   (`library_search_system32`), so none comes from the working directory or `PATH`.
   The agent reads each policy back from the system (`GetProcessMitigationPolicy`):
