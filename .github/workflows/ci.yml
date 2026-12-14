@@ -198,8 +198,12 @@ jobs:
           [[ "$identifier" == io.github.chaveiro-rs.chaveiro ]] || { echo "::error::(CFBundleIdentifier): expected io.github.chaveiro-rs.chaveiro | received: $identifier"; exit 1; }
           [[ "$bundle_version" == "$version" ]] || { echo "::error::(CFBundleShortVersionString): expected $version | received: $bundle_version"; exit 1; }
           codesign --verify --strict --verbose=2 "$app"
-          signature=$(codesign --display --verbose=2 "$app" 2>&1 | sed -n 's/^Signature=//p')
+          report=$(codesign --display --verbose=2 "$app" 2>&1)
+          echo "$report"
+          signature=$(sed -n 's/^Signature=//p' <<< "$report")
           [[ "$signature" == adhoc ]] || { echo "::error::(bundle signature): expected adhoc | received: $signature"; exit 1; }
+          # The ad-hoc signature carries the hardened runtime too: `flags=0x10002(adhoc,runtime)`.
+          grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<< "$report" || { echo "::error::(bundle signature): expected the hardened runtime flag | received: $report"; exit 1; }
 
           # The agent finds the dialog and the window beside itself, which inside the bundle
           # is Contents/MacOS. `--check` names the programs it found when their directory
@@ -241,6 +245,15 @@ jobs:
             echo "::error::(chaveiro autostart through a link): expected the bundle's chaveiro-agent named | received: $status"
             exit 1
           fi
+      # The agent, the window and the dialog run from the bundle under the hardened runtime
+      # it is signed with, against a scratch configuration and endpoints.
+      - name: Run the programs of the ad-hoc bundle
+        run: |
+          set -euo pipefail
+          version=$(awk -F'"' '/^version = /{ print $2; exit }' Cargo.toml)
+          scratch=$(mktemp -d)
+          .github/scripts/macos-bundle.sh target/debug "$version" "$scratch"
+          .github/scripts/macos-bundle-run.sh "$scratch/Chaveiro.app"
       # The disk image of the release, from the bundle as the ad-hoc path makes it, and the
       # property list `SMAppService` registers the agent from, which must point at a program
       # the bundle has.

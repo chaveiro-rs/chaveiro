@@ -116,6 +116,15 @@ The alternative is to try to open each program once, then choose Open Anyway in 
 Settings, Privacy & Security; for a program with a window, right-click it in Finder and
 choose Open.
 
+The bundle's signature, ad hoc or not, carries the hardened runtime, which keeps a program
+with the debugger entitlement from reading the agent's memory; `codesign --display
+--verbose=2` shows `runtime` among its `flags`. Programs built from source have no such
+signature. Sign them ad hoc with it before putting them in place:
+
+```sh
+codesign --force --sign - --options runtime target/release/chaveiro target/release/chaveiro-agent target/release/chaveiro-gui target/release/chaveiro-prompt
+```
+
 ## Install a Linux package
 
 On Debian, Ubuntu and the systems that use `apt`, and on Fedora, RHEL and the systems that

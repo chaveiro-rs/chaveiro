@@ -507,11 +507,12 @@ Some copies remain out of reach:
   attaching with `ptrace`, the
   core size is zero, and secrets are pinned with `mlock`. Reading the agent's memory through
   its Mach task port is governed by code signing (the hardened runtime, no
-  `get-task-allow`), which a Developer ID signed release has and builds from source, the
-  ad-hoc bundle and unpackaged binaries do not: a
-  same-user program is still refused by the system's own `task_for_pid` rules, but one
-  holding the debugger entitlement is not. Not covered either: a root process, a debugger
-  attached before the agent starts (the agent then exits). On macOS, `suspend`
+  `get-task-allow`). Every bundle a release makes has the hardened runtime, the ad-hoc one
+  included, and needs no exception from it. Builds from source do not, unless signed as
+  [Installing](install.md#macos-gatekeeper) shows: a same-user program is still refused by
+  the system's own `task_for_pid` rules, but one holding the debugger entitlement is not.
+  Not covered either: a root process, a debugger attached before the agent starts (the
+  agent then exits). On macOS, `suspend`
   comes from IOKit's system sleep message. `screen-lock` comes from two sources: the
   console user in the SystemConfiguration dynamic store, so switching to another user or
   to the login window locks, and the Darwin notify name
