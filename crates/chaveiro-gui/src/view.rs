@@ -238,6 +238,8 @@ pub struct VaultView {
     /// The list holds items of several vaults, found by the search: each row names its
     /// vault.
     pub marks_vaults: bool,
+    /// The vault shown is not unlocked and another is: typing starts a search there.
+    pub search_elsewhere: bool,
 }
 
 /// One vault in the sidebar.

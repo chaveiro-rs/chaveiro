@@ -95,12 +95,16 @@ the sidebar lists each by its name in place of the one **Vault** entry, with its
 **Locked**, **Logged out**, or the count of its items once it is unlocked. Clicking one shows
 it, and its **Log in**, **Unlock**, **Lock**, **Sync**, quick unlock, items, folders and
 trash are that vault's; **New login**, **Edit**, the trash button and **Restore** change it.
-`Ctrl+1` goes back to the vault shown. Typed words search every unlocked vault: the
-vault's own items come first, then those of the others, each row naming its vault. Selecting
-an item of another vault shows that vault, with the search kept. A locked vault is never
-searched and never unlocked by a search: choose it in the sidebar and unlock it there. A
-folder or the trash narrows the list to the vault shown. Beside one vault, the window looks
-as it always has.
+`Ctrl+Alt+1` to `Ctrl+Alt+9` choose the first nine, and `Ctrl+1` goes back to the vault
+shown. While a form or the new key form is open, or a dialog of the vault shown is up,
+another vault is not chosen. Typed words search every unlocked vault, vault by vault in the
+order of the file, each row naming its vault; typing while the vault shown is locked opens
+the search in the first unlocked one. Selecting an item of another vault, with a click or
+the arrows, shows that vault, with the search and the order of the list kept. A locked
+vault is never searched and never unlocked by a search: choose it in the sidebar and unlock
+it there. A folder or the trash narrows the list to the vault shown. **Lock all** locks
+every vault, even while a dialog of the vault shown is up, and the new key form names the
+vault the key goes to. Beside one vault, the window looks as it always has.
 
 The fields of an item are those the command line names (see
 [`chaveiro vault get`](command-line.md)): user name, password, one-time code, website and

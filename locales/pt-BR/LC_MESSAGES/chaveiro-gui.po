@@ -800,6 +800,9 @@ msgstr "salvar a política de {name}"
 msgid "This agent is older than the window and cannot create SSH keys. Restart it with the new version to create or import one here."
 msgstr "Este agente é mais antigo que a janela e não pode criar chaves SSH. Reinicie-o com a nova versão para criar ou importar uma aqui."
 
+msgid "Unlock the vault {vault} to create or import an SSH key there."
+msgstr "Desbloqueie o cofre {vault} para criar ou importar uma chave SSH nele."
+
 msgid "Unlock the vault to create or import an SSH key."
 msgstr "Desbloqueie o cofre para criar ou importar uma chave SSH."
 
@@ -1084,6 +1087,9 @@ msgstr "Digite a senha mestra no diálogo do chaveiro…"
 
 msgid "Waiting for approval in the chaveiro dialog…"
 msgstr "Aguardando aprovação no diálogo do chaveiro…"
+
+msgid "{summary} It goes to the vault {vault}."
+msgstr "{summary} Ela vai para o cofre {vault}."
 
 msgid "Answer the chaveiro dialog to unlock {name}."
 msgstr "Responda ao diálogo do chaveiro para desbloquear {name}."
@@ -2190,6 +2196,9 @@ msgstr "Fechar a janela (o agente continua em execução)"
 
 msgid "{}, favorite"
 msgstr "{}, favorito"
+
+msgid "In the vault {}"
+msgstr "No cofre {}"
 
 msgid "{}, in the vault {}"
 msgstr "{}, no cofre {}"

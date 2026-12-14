@@ -275,15 +275,17 @@ fn a_change_named_for_another_vault_reads_its_items_again() {
     let daemon = work_and_home();
     daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
     let (mut model, now) = polled_model(&daemon);
-    let reads_of_home = |daemon: &SeveralVaultsDaemon| {
+    let reads_of = |daemon: &SeveralVaultsDaemon, name: &str| {
         daemon
             .requests()
             .iter()
             .filter(|(vault, request)| {
-                vault.as_deref() == Some("home") && matches!(request, Request::VaultItems { .. })
+                vault.as_deref() == Some(name) && matches!(request, Request::VaultItems { .. })
             })
             .count()
     };
+    let reads_of_home = |daemon: &SeveralVaultsDaemon| reads_of(daemon, "home");
+    let reads_of_work_before = reads_of(&daemon, "work");
     let before = reads_of_home(&daemon);
     let replaced = DaemonEvent::Vault { change: VaultChange::Replaced, vault: Some("home".into()) };
     let effects = model.apply(Event::Changed(replaced), now);
@@ -291,7 +293,11 @@ fn a_change_named_for_another_vault_reads_its_items_again() {
     settle_vaults(&mut model, &daemon, effects, now);
     assert_eq!(reads_of_home(&daemon), before + 1, "(home replaced): expected one read again");
     // Work's items, on screen, were not read again for it.
-    assert!(model.view(now).vault.screen == VaultScreen::Unlocked);
+    assert_eq!(
+        reads_of(&daemon, "work"),
+        reads_of_work_before,
+        "(home replaced): expected work's items left as they were"
+    );
 }
 
 #[test]
@@ -305,4 +311,211 @@ fn a_vault_that_locks_leaves_the_search() {
     let effects = model.apply(poll_once(&daemon), now);
     settle_vaults(&mut model, &daemon, effects, now);
     assert!(listed(&model).is_empty(), "(home locked): expected its items gone from the search");
+}
+
+/// `work`, a locked database, then `home`, the unlocked vault of the `vault` fixture.
+fn locked_work_and_unlocked_home() -> SeveralVaultsDaemon {
+    SeveralVaultsDaemon::new(vec![
+        ("work".into(), quick_fixture("keepass-locked")),
+        ("home".into(), quick_fixture("vault")),
+    ])
+    .unwrap_or_else(|message| panic!("{message}"))
+}
+
+#[test]
+fn lock_all_reaches_every_vault_while_an_unlock_dialog_waits() {
+    let daemon = locked_work_and_unlocked_home();
+    let (mut model, now) = polled_model(&daemon);
+    assert_eq!(model.chosen_vault_name(), Some("work"));
+    let unlock = model.unlock();
+    assert_eq!(unlock, [Effect::Run(Job::Unlock)], "(work locked): expected its unlock to start");
+    let effects = model.lock_everything();
+    assert!(
+        effects.contains(&Effect::Run(Job::LockVaults)),
+        "(lock all while work's unlock dialog waits): expected the lock of every vault | \
+         received: {effects:?}"
+    );
+    settle_vaults(&mut model, &daemon, effects, now);
+    assert_eq!(
+        model.view(now).vault.busy,
+        Some(VaultAction::Unlock),
+        "(after lock all): expected work's unlock still waiting for its dialog"
+    );
+    assert_eq!(
+        entries(&model, now),
+        [("work".into(), false, true), ("home".into(), false, false),]
+    );
+}
+
+#[test]
+fn another_vault_is_not_chosen_over_an_open_form() {
+    let daemon = work_and_home();
+    let (mut model, now) = polled_model(&daemon);
+    model.open_new_login();
+    assert!(model.view(now).vault.editor.is_some(), "(new login): expected the form open");
+    model.choose_vault(1);
+    assert_eq!(model.chosen_vault_name(), Some("work"), "(form open): expected work kept");
+    assert!(model.view(now).vault.editor.is_some(), "(form open): expected the draft kept");
+
+    let (mut model, now) = polled_model(&daemon);
+    model.select_section(Section::SshKeys);
+    model.open_key_creator();
+    assert!(model.view(now).keys.creator.is_some(), "(new key): expected the form open");
+    model.choose_vault(1);
+    assert_eq!(model.chosen_vault_name(), Some("work"), "(new key form open): expected work kept");
+    assert!(model.view(now).keys.creator.is_some(), "(new key form open): expected it kept");
+}
+
+#[test]
+fn the_arrows_reach_every_row_of_a_search_across_vaults_in_a_fixed_order() {
+    let daemon = work_and_home();
+    daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut model, now) = polled_model(&daemon);
+    model.set_query("o");
+    let order = listed(&model);
+    assert!(
+        order.iter().any(|(vault, _)| vault == "work")
+            && order.iter().any(|(vault, _)| vault == "home"),
+        "(search \"o\"): expected rows of both vaults | received: {order:?}"
+    );
+    let effects = model.select_visible(0);
+    settle_vaults(&mut model, &daemon, effects, now);
+    for step in 1..order.len() {
+        let effects = model.move_selection(1);
+        settle_vaults(&mut model, &daemon, effects, now);
+        let (vault, name) = &order[step];
+        assert_eq!(
+            (model.chosen_vault_name(), model.view(now).vault.detail.map(|detail| detail.name)),
+            (Some(vault.as_str()), Some(name.clone())),
+            "(Down, step {step}): expected row {step} of {order:?} selected"
+        );
+        assert_eq!(listed(&model), order, "(Down, step {step}): expected the order kept");
+    }
+}
+
+#[test]
+fn typing_beside_a_locked_vault_searches_the_unlocked_ones() {
+    let daemon = locked_work_and_unlocked_home();
+    let (mut model, now) = polled_model(&daemon);
+    assert!(
+        model.view(now).vault.search_elsewhere,
+        "(work locked, home unlocked): expected search offered"
+    );
+    let effects = model.search_elsewhere("GitHub");
+    settle_vaults(&mut model, &daemon, effects, now);
+    assert_eq!(model.chosen_vault_name(), Some("home"));
+    assert_eq!(model.view(now).vault.search, "GitHub");
+    assert!(listed(&model).contains(&("home".to_owned(), "GitHub".to_owned())));
+    assert!(
+        !daemon.requests().iter().any(|(vault, request)| vault.as_deref() == Some("work")
+            && matches!(request, Request::VaultItems { .. } | Request::VaultUnlock)),
+        "(work locked): expected it neither read nor unlocked | received: {:?}",
+        daemon.requests()
+    );
+}
+
+/// Work's items on screen, home unlocked and read; then home is chosen.
+fn switched_to_home() -> (SeveralVaultsDaemon, AppModel, Instant) {
+    let daemon = work_and_home();
+    daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut model, now) = polled_model(&daemon);
+    let effects = model.choose_vault(1);
+    settle_vaults(&mut model, &daemon, effects, now);
+    assert_eq!(model.chosen_vault_name(), Some("home"));
+    (daemon, model, now)
+}
+
+#[test]
+fn late_answers_for_the_vault_left_leave_the_vault_shown_alone() {
+    let (daemon, mut model, now) = switched_to_home();
+    let shown = model.view(now).vault;
+    let work_items =
+        daemon.call_in_vault("work", &Request::VaultItems { search: None, prompt: false });
+    let late = [
+        (Job::FetchItems, work_items),
+        (
+            Job::FetchTrash,
+            Job::FetchTrash.request().and_then(|request| daemon.call_in_vault("work", &request)),
+        ),
+        (Job::FetchQuickUnlock, daemon.call_in_vault("work", &Request::VaultQuickUnlockStatus)),
+    ];
+    for (job, outcome) in late {
+        let what = format!("{job:?}");
+        model.apply(Event::Finished { vault: Some("work".into()), job, outcome }, now);
+        let view = model.view(now).vault;
+        assert_eq!(
+            (view.screen, view.item_count, &view.quick_unlock, view.trash_shown),
+            (shown.screen, shown.item_count, &shown.quick_unlock, shown.trash_shown),
+            "(late {what} of work): expected home's screen unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_late_field_of_the_vault_left_neither_shows_nor_ends_the_shown_vault_s_request() {
+    for purpose in [FieldPurpose::Reveal, FieldPurpose::Copy] {
+        let daemon = work_and_home();
+        daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+        let (mut model, now) = polled_model(&daemon);
+        model.set_query("Intranet");
+        let asked = model.field_action(1, purpose, now);
+        let Some(Effect::Run(work_job @ Job::GetField { .. })) = asked.first().cloned() else {
+            panic!("(work's Intranet, {purpose:?}): expected a field asked | received: {asked:?}");
+        };
+        model.set_query("");
+        let effects = model.choose_vault(1);
+        settle_vaults(&mut model, &daemon, effects, now);
+        model.set_query("GitHub");
+        let home_asked = model.field_action(1, purpose, now);
+        assert!(
+            matches!(home_asked.as_slice(), [Effect::Run(Job::GetField { .. }), ..]),
+            "(home's GitHub, {purpose:?}): expected a field asked | received: {home_asked:?}"
+        );
+        let before = model.view(now).vault.detail;
+        let outcome = work_job.request().and_then(|request| daemon.call_in_vault("work", &request));
+        model.apply(Event::Finished { vault: Some("work".into()), job: work_job, outcome }, now);
+        assert_eq!(
+            model.view(now).vault.detail,
+            before,
+            "(late field of work, {purpose:?}): expected home's item unchanged"
+        );
+        // Home's request is still the one in flight: a second waits for it.
+        let second = model.field_action(1, purpose, now);
+        assert!(
+            second.is_empty(),
+            "(home's field still asked, {purpose:?}): expected no second request | received: \
+             {second:?}"
+        );
+        // Home's own answer still lands.
+        let Some(Effect::Run(home_job)) = home_asked.first().cloned() else { unreachable!() };
+        let outcome = home_job.request().and_then(|request| daemon.call_in_vault("home", &request));
+        model.apply(Event::Finished { vault: Some("home".into()), job: home_job, outcome }, now);
+        if purpose == FieldPurpose::Reveal {
+            assert_ne!(
+                model.view(now).vault.detail,
+                before,
+                "(home's field after work's late answer): expected it revealed"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_new_key_form_names_the_vault_the_key_goes_to() {
+    let daemon = locked_work_and_unlocked_home();
+    let (mut model, now) = polled_model(&daemon);
+    let blocked = model.view(now).keys.create_blocked;
+    assert!(
+        blocked.contains("work"),
+        "(work locked): expected the block to name work | received: {blocked:?}"
+    );
+    let effects = model.choose_vault(1);
+    settle_vaults(&mut model, &daemon, effects, now);
+    model.select_section(Section::SshKeys);
+    model.open_key_creator();
+    let summary = model.view(now).keys.creator.map(|creator| creator.summary).unwrap_or_default();
+    assert!(
+        summary.ends_with("It goes to the vault home."),
+        "(new key beside several vaults): expected home named | received: {summary:?}"
+    );
 }

@@ -224,6 +224,8 @@ export global App {
     in property <[VaultEntry]> vaults;
     // The list holds items of several vaults, found by the search: each row names its vault.
     in property <bool> marks-vaults;
+    // The vault shown is not unlocked and another is: typing starts a search there.
+    in property <bool> search-elsewhere;
     in property <int> visible-count;
     // Two-way, like the folder choice: the search box writes what the user types, the host
     // the text that really filters the list. The box is built anew with each section and
@@ -414,6 +416,8 @@ export global Actions {
     callback choose-folder(int);
     // The vault at an index of `App.vaults`.
     callback choose-vault(int);
+    // Text typed while the shown vault is not unlocked: the search opens in an unlocked one.
+    callback search-elsewhere(string);
     callback select-row(int);
     callback move-selection(int);
     callback show-section(Section);

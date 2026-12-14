@@ -866,11 +866,9 @@ impl AppModel {
                 self.quick_unlock_reading = false;
                 self.read_quick_unlock_if_due()
             }
-            Job::GetField { .. } => {
-                self.field_request = None;
-                Vec::new()
-            }
-            Job::FetchTrash => Vec::new(),
+            // The field asked for went with its vault; a request of the vault shown now is
+            // not this one's to end.
+            Job::GetField { .. } | Job::FetchTrash => Vec::new(),
             // Switching vaults waits for these, so they end here only if the vault went
             // away meanwhile: the notice they leave is still the user's to read.
             _ => self.finished(job, outcome, now),
@@ -1049,7 +1047,9 @@ impl AppModel {
                 self.trash_arrived(outcome);
                 Vec::new()
             }
-            Job::Login { .. } | Job::Unlock | Job::Lock | Job::LockVaults | Job::Sync => {
+            // Lock all holds no action slot: its answer only asks how things are now.
+            Job::LockVaults => self.vaults_locked(outcome, now),
+            Job::Login { .. } | Job::Unlock | Job::Lock | Job::Sync => {
                 self.vault_finished(&job, outcome, now)
             }
             Job::FetchQuickUnlock => self.quick_unlock_read(outcome),
@@ -1494,24 +1494,33 @@ impl AppModel {
     // New SSH keys.
 
     /// Why a new key cannot be made from the window now; `None` when it can.
-    fn key_creation_block(&self) -> Option<&'static str> {
+    fn key_creation_block(&self) -> Option<String> {
         // Not a reason to show: a source that is only read has no "New key" to explain.
         if !self.offers().write() {
-            return Some("");
+            return Some(String::new());
         }
         if self.key_creation_unsupported
             || self.writes == Writes::Unsupported
             || self.capable("vault-create-ssh-key") == Some(false)
         {
-            return Some(tr!(
-                "This agent is older than the window and cannot create SSH keys. Restart it \
-                 with the new version to create or import one here."
-            ));
+            return Some(
+                tr!("This agent is older than the window and cannot create SSH keys. Restart it \
+                     with the new version to create or import one here.")
+                .to_owned(),
+            );
         }
-        match self.vault().map(|vault| vault.state) {
-            Some(VaultState::Unlocked) => None,
-            Some(_) => Some(tr!("Unlock the vault to create or import an SSH key.")),
-            None => Some(tr!("New keys go to the vault, and the agent has none configured.")),
+        match (self.vault().map(|vault| vault.state), self.chosen_vault_name()) {
+            (Some(VaultState::Unlocked), _) => None,
+            (Some(_), Some(vault)) => Some(tr!(
+                "Unlock the vault {vault} to create or import an SSH key there.",
+                vault = vault
+            )),
+            (Some(_), None) => {
+                Some(tr!("Unlock the vault to create or import an SSH key.").to_owned())
+            }
+            (None, _) => {
+                Some(tr!("New keys go to the vault, and the agent has none configured.").to_owned())
+            }
         }
     }
 
@@ -2480,6 +2489,22 @@ impl AppModel {
         Vec::new()
     }
 
+    /// The answer to Lock all beside several vaults. A failure shows as a lock's would;
+    /// the action the shown vault waits for, if any, is left alone.
+    fn vaults_locked(
+        &mut self,
+        outcome: Result<Response, DaemonError>,
+        now: Instant,
+    ) -> Vec<Effect> {
+        if outcome.is_err() {
+            let pending = self.vault_action.take();
+            let effects = self.vault_finished(&Job::LockVaults, outcome, now);
+            self.vault_action = pending;
+            return effects;
+        }
+        vec![Effect::PollNow]
+    }
+
     fn vault_finished(
         &mut self,
         job: &Job,
@@ -2873,9 +2898,13 @@ impl AppModel {
     /// several vaults, one lock that names none locks every one of them.
     pub fn lock_everything(&mut self) -> Vec<Effect> {
         let mut effects = if self.several_vaults() {
-            if self.vault_rows().iter().any(|row| row.status.state == VaultState::Unlocked) {
+            // Sent beside whatever the shown vault waits for (an unlock dialog, a sync):
+            // that action keeps its slot, and the lock still reaches every other vault.
+            if self.connection == Connection::Up
+                && self.vault_rows().iter().any(|row| row.status.state == VaultState::Unlocked)
+            {
                 self.hide_all();
-                self.start_vault_action(VaultAction::Lock, Job::LockVaults)
+                vec![Effect::Run(Job::LockVaults)]
             } else {
                 Vec::new()
             }
@@ -2899,15 +2928,27 @@ impl AppModel {
     /// Recomputes the visible items and keeps the selection on one of them.
     fn refilter(&mut self) {
         self.visible = self.catalog.search(&self.query, &self.folder);
-        // A search over every item finds those of the other unlocked vaults too, listed
-        // after the chosen one's. A folder or the trash is one vault's: it keeps to it.
+        // A search over every item finds those of the other unlocked vaults too. The
+        // matches come vault by vault in the order of the file, whichever is shown, so
+        // the list keeps its order when a row of another vault shows that vault. A folder
+        // or the trash is one vault's: it keeps to it.
         if self.searches_every_vault() {
+            let mut found_by_vault: Vec<(&str, Vec<usize>)> = Vec::new();
             let mut offset = self.catalog.len();
             for other in &self.others {
                 let found = other.catalog.search(&self.query, &FolderFilter::All);
-                self.visible.extend(found.into_iter().map(|index| index + offset));
+                found_by_vault
+                    .push((&other.name, found.into_iter().map(|index| index + offset).collect()));
                 offset += other.catalog.len();
             }
+            let own = std::mem::take(&mut self.visible);
+            let chosen = self.chosen_vault_name().unwrap_or_default().to_owned();
+            found_by_vault.push((&chosen, own));
+            let order = |name: &str| {
+                self.vault_rows().iter().position(|row| row.name == name).unwrap_or(usize::MAX)
+            };
+            found_by_vault.sort_by_key(|(name, _)| order(name));
+            self.visible = found_by_vault.into_iter().flat_map(|(_, found)| found).collect();
         }
         let still_visible = self
             .selected
@@ -2997,8 +3038,37 @@ impl AppModel {
     fn can_switch_vault(&self) -> bool {
         self.vault_action.is_none()
             && !self.write_waiting()
-            && !self.key_creator_waiting()
+            && !self.form_open()
+            && self.key_creator.is_none()
             && self.connection == Connection::Up
+    }
+
+    /// The unlocked vault a search typed beside a vault that is not unlocked opens: the
+    /// first of the file. `None` when the shown vault is unlocked, or none is.
+    fn vault_to_search_from(&self) -> Option<String> {
+        if !self.several_vaults() || self.unlocked() {
+            return None;
+        }
+        let chosen = self.chosen_vault_name();
+        self.vault_rows()
+            .iter()
+            .find(|row| {
+                row.status.state == VaultState::Unlocked && Some(row.name.as_str()) != chosen
+            })
+            .map(|row| row.name.clone())
+    }
+
+    /// Text typed while the shown vault is locked or logged out, beside an unlocked one:
+    /// the search starts there with `text`, and finds the items of every unlocked vault.
+    /// The locked vault is neither searched nor unlocked.
+    pub fn search_elsewhere(&mut self, text: &str) -> Vec<Effect> {
+        let Some(vault) = self.vault_to_search_from().filter(|_| self.can_switch_vault()) else {
+            return Vec::new();
+        };
+        let mut effects = self.select_section(Section::Vault);
+        effects.extend(self.switch_vault(Some(vault), false));
+        self.set_query(text);
+        effects
     }
 
     /// The sidebar's entry at `index`, beside several vaults: shows that vault's items, its
@@ -3673,6 +3743,7 @@ impl AppModel {
             quick_unlock: self.quick_unlock_view(),
             vaults: self.vault_entries(),
             marks_vaults: self.marks_vaults(),
+            search_elsewhere: self.vault_to_search_from().is_some(),
         }
     }
 
@@ -3782,12 +3853,23 @@ impl AppModel {
                 let index = self.keys.iter().position(|key| key.name == editor.key())?;
                 Some((index, editor.view()))
             }),
-            creator: self.key_creator.as_ref().map(KeyCreator::view),
+            creator: self.key_creator.as_ref().map(|creator| {
+                let mut view = creator.view();
+                // Beside several vaults, the form says which one the key goes to.
+                if let Some(vault) = self.chosen_vault_name() {
+                    view.summary = tr!(
+                        "{summary} It goes to the vault {vault}.",
+                        summary = view.summary,
+                        vault = vault
+                    );
+                }
+                view
+            }),
             create_offered: self.offers().write(),
             can_create: self.key_creator.is_none()
                 && !self.policy_saving()
                 && self.key_creation_block().is_none(),
-            create_blocked: self.key_creation_block().unwrap_or_default().to_owned(),
+            create_blocked: self.key_creation_block().unwrap_or_default(),
             // While a dialog is up, the line says where the user is expected.
             notice: match (&self.key_unlocking, &self.policy_editor) {
                 (Some(name), _) => Some((

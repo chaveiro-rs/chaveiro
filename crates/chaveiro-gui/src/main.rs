@@ -455,6 +455,9 @@ fn connect_actions(window: &AppWindow) {
             })
         })
     });
+    actions.on_search_elsewhere(|text| {
+        with_shell(|shell| shell.update(|model, _| model.search_elsewhere(&text)))
+    });
     actions.on_select_row(|row| {
         with_shell(|shell| {
             shell
@@ -1185,6 +1188,7 @@ impl Shell {
             app.set_vaults(ModelRc::new(VecModel::from(entries)));
         }
         app.set_marks_vaults(vault.marks_vaults);
+        app.set_search_elsewhere(vault.search_elsewhere);
         app.set_visible_count(count(vault.visible_count));
         // The box writes the same text through its two-way binding as the user types; a
         // write of the model's own text is not a change.

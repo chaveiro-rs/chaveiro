@@ -28,7 +28,7 @@ component ItemListRow inherits Rectangle {
     height: 52px;
     accessible-role: list-item;
     accessible-label: root.item.favorite ? @tr("{}, favorite", root.item.name) : root.item.name;
-    accessible-description: root.marks-vault ? @tr("{}, in the vault {}", root.item.subtitle, root.item.vault) : root.item.subtitle;
+    accessible-description: !root.marks-vault ? root.item.subtitle : root.item.subtitle == "" ? @tr("In the vault {}", root.item.vault) : @tr("{}, in the vault {}", root.item.subtitle, root.item.vault);
     accessible-item-selected: root.selected;
 
     Rectangle {
@@ -101,8 +101,11 @@ component ItemListRow inherits Rectangle {
                         horizontal-stretch: 1;
                     }
 
+                    // At most two fifths of the row: a long vault name is cut, not the item's.
                     if root.marks-vault: Text {
                         text: root.item.vault;
+                        max-width: root.width * 0.4;
+                        overflow: elide;
                         color: Theme.faint;
                         font-size: Theme.caption;
                         vertical-alignment: center;

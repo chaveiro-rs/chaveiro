@@ -1044,6 +1044,10 @@ msgid "This agent is older than the window and cannot create SSH keys. Restart i
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Unlock the vault {vault} to create or import an SSH key there."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Unlock the vault to create or import an SSH key."
 msgstr ""
 
@@ -1420,6 +1424,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Waiting for approval in the chaveiro dialog…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "{summary} It goes to the vault {vault}."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -2890,6 +2898,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "{}, favorite"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "In the vault {}"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
