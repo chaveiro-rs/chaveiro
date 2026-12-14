@@ -163,6 +163,9 @@ pub struct ChildRequest {
     executable: Option<File>,
     arguments: Vec<OsString>,
     environment: Vec<(OsString, OsString)>,
+    /// See [`ChildRequest::bundled_helper_environment`].
+    #[cfg(unix)]
+    helper_environment: bool,
     stdin: ChildStdio,
     stdout: ChildStdio,
     stderr: ChildStdio,
@@ -179,6 +182,8 @@ impl ChildRequest {
             executable: None,
             arguments: Vec::new(),
             environment: Vec::new(),
+            #[cfg(unix)]
+            helper_environment: false,
             stdin: ChildStdio::null(),
             stdout: ChildStdio::null(),
             stderr: ChildStdio::null(),
@@ -241,6 +246,35 @@ impl ChildRequest {
         self
     }
 
+    /// Gives the child only the variables of this process's environment that
+    /// [`crate::environment::is_kept_for_bundled_helper`] keeps, and those set with
+    /// [`ChildRequest::envs`]: for the bundled dialog and window, which nothing in the
+    /// environment should load code into.
+    ///
+    /// On Windows, which has no loader variables, the child keeps the whole environment.
+    #[must_use]
+    pub fn bundled_helper_environment(self) -> Self {
+        #[cfg(unix)]
+        {
+            Self { helper_environment: true, ..self }
+        }
+        #[cfg(not(unix))]
+        {
+            self
+        }
+    }
+
+    /// The variables of this process's environment the child starts with, before those
+    /// set with [`ChildRequest::envs`].
+    #[cfg(unix)]
+    fn inherited_environment(&self) -> Vec<(OsString, OsString)> {
+        std::env::vars_os()
+            .filter(|(name, _)| {
+                !self.helper_environment || crate::environment::is_kept_for_bundled_helper(name)
+            })
+            .collect()
+    }
+
     /// Sets the child's standard input.
     #[must_use]
     pub fn stdin(mut self, stdio: impl Into<ChildStdio>) -> Self {
@@ -271,6 +305,10 @@ impl ChildRequest {
     /// The error of `Command::spawn`.
     pub fn spawn(self) -> io::Result<ChildProcess> {
         let mut command = Command::new(&self.program);
+        #[cfg(unix)]
+        if self.helper_environment {
+            command.env_clear().envs(self.inherited_environment());
+        }
         command.args(&self.arguments).envs(self.environment.iter().map(|(n, v)| (n, v)));
         #[cfg(target_os = "linux")]
         let started_by_descriptor = if let Some(file) = &self.executable {
@@ -279,6 +317,7 @@ impl ChildRequest {
                 file,
                 self.program.as_os_str(),
                 &self.arguments,
+                &self.inherited_environment(),
                 &self.environment,
             )?;
             true
@@ -420,6 +459,60 @@ mod tests {
     #[test]
     fn unhardened_process_runs_work_as_usual() {
         assert_eq!(with_default_access(|| 6 * 7).unwrap(), 42);
+    }
+
+    /// What a shell started from `request` prints for `$CARGO_MANIFEST_DIR`, `$HOME` and a
+    /// variable the request sets. Cargo and nextest give every test `CARGO_MANIFEST_DIR`,
+    /// and no bundled helper keeps it. (Not `PATH`: a shell makes up its own when none is
+    /// set.)
+    #[cfg(unix)]
+    fn helper_sees(request: ChildRequest) -> String {
+        use std::io::Read as _;
+
+        let (mut output, child_output) = io::pipe().unwrap();
+        let mut child = request
+            .args([
+                "-c",
+                "echo \"${CARGO_MANIFEST_DIR:+cargo} ${HOME:+home} ${CHAVEIRO_SET_HERE-unset}\"",
+            ])
+            .envs([("CHAVEIRO_SET_HERE", "set")])
+            .stdout(child_output)
+            .spawn()
+            .unwrap();
+        let mut printed = String::new();
+        output.read_to_string(&mut printed).unwrap();
+        assert!(child.wait().unwrap().success(), "(shell): expected success");
+        printed
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundled_helper_gets_the_allowed_variables_and_those_set_for_it_only() {
+        for name in ["HOME", "CARGO_MANIFEST_DIR"] {
+            assert!(std::env::var_os(name).is_some(), "(test environment): expected {name}");
+        }
+        let by_path = helper_sees(ChildRequest::new("/bin/sh").bundled_helper_environment());
+        assert_eq!(
+            by_path, " home set\n",
+            "(bundled helper started by path): expected no CARGO_MANIFEST_DIR, HOME, and the \
+             set variable"
+        );
+        let everything = helper_sees(ChildRequest::new("/bin/sh"));
+        assert_eq!(
+            everything, "cargo home set\n",
+            "(any other program): expected the whole environment, CARGO_MANIFEST_DIR included"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let held = File::open("/bin/sh").unwrap();
+            let by_descriptor = helper_sees(
+                ChildRequest::new("/bin/sh").executing_file(held).bundled_helper_environment(),
+            );
+            assert_eq!(
+                by_descriptor, " home set\n",
+                "(bundled helper started from a descriptor): expected the same environment"
+            );
+        }
     }
 
     /// What a child started from a descriptor can be told apart by.

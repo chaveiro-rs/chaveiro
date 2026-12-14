@@ -404,6 +404,40 @@ Some copies remain out of reach:
   every panic. A debug build writes the message too, and a backtrace when `RUST_BACKTRACE`
   asks for one. This holds for every program: the agent, `chaveiro`, the window, the dialog
   and the WSL relay.
+- On Linux the agent, the dialog and the window set `PR_SET_NO_NEW_PRIVS`: a program they
+  start gains no privileges from a set-user-ID bit or file capabilities. `chaveiro status`
+  counts it with the other measures (`no_new_privileges` in `--json`), and lists a failure
+  as a problem.
+- On Linux the loader reads a few variables before the agent's `main` and loads code from
+  them: `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`, `LD_ORIGIN_PATH`, `GCONV_PATH` and
+  `GLIBC_TUNABLES`. When one is set, the agent starts itself again from `/proc/self/exe`,
+  with the same process id and arguments and without them, and logs which ones it removed.
+  Nothing is read or held before that. The library still ran in the first start, where it
+  can do whatever a program of yours can; it just has no place in the process that holds
+  the keys. The second start has a marker, `CHAVEIRO_REMOVED_LOADER_VARIABLES`, and none of
+  those variables, since the first passes it an environment without them. A start with both
+  the marker and a loader variable did not come from the agent: it exits with an error
+  naming the variables, before it reads its arguments, rather than run with them or start
+  a third time.
+- The bundled dialog and window start with an allow-list of the agent's environment: the
+  display and session (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_*`,
+  `DBUS_SESSION_BUS_ADDRESS`, `WSL*`), the locale (`LANG`, `LANGUAGE`, `LC_*`), `HOME`,
+  `USER`, `TMPDIR`, `TZ`, a few keyboard, cursor and scale settings, the paths to font,
+  keyboard and cursor data that NixOS and Guix set (`FONTCONFIG_FILE`, `FONTCONFIG_PATH`,
+  `XLOCALEDIR`, `XCOMPOSEFILE`, `XKB_CONFIG_ROOT`, `XCURSOR_PATH`), and chaveiro's own
+  `CHAVEIRO_*`. Graphics variables such as `LIBGL_DRIVERS_PATH`, `VK_ICD_FILENAMES` and
+  `__EGL_VENDOR_LIBRARY_FILENAMES` load code into the process where the master password is
+  typed, and they do not reach it; neither does `PATH`. macOS uses the same list, so the
+  helpers get no `DYLD_*` variable. The agent itself does not start again on macOS: it
+  relies on the hardened runtime, under which the loader ignores `DYLD_INSERT_LIBRARIES`,
+  `DYLD_LIBRARY_PATH` and the rest. Developer ID builds have it. Ad-hoc builds are signed
+  without it for now, so an ad-hoc agent loads the library `DYLD_INSERT_LIBRARIES` names.
+  A prompter you name in `agent.prompter` keeps the whole environment. Windows has no
+  loader variables and passes the environment as it is.
+- What that leaves open: a program that can set the agent's environment
+  (`environment.d`, a shell profile, `systemctl --user set-environment`) can usually
+  rewrite the autostart entry or the agent itself too, and then runs what it likes at your
+  next login. The measures above close the environment route alone.
 - macOS (built and tested in CI, packaged as an app bundle signed ad hoc, or with a
   Developer ID when the release has the Apple secrets): the agent
   identifies its peer with

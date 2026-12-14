@@ -10,6 +10,8 @@
 //!   dumps, crash reports and other processes of the same user reading the daemon's memory.
 //! - [`sealing`]: where the key that seals unlocked secrets in memory lives on this system.
 //! - [`process`]: starting children with the user's normal access from a hardened daemon.
+//! - [`environment`]: the agent started again without the variables that load code into
+//!   it, and the variables its dialog and window keep.
 //! - [`autostart`]: starting the agent at login, with a systemd user unit on Linux, a
 //!   LaunchAgent on macOS and the per-user `Run` key on Windows; [`autostart::systemd`] installs other user
 //!   services the same way.
@@ -52,6 +54,7 @@ pub mod config_file;
 pub mod console;
 pub mod credentials;
 pub mod display;
+pub mod environment;
 pub mod file_identity;
 pub mod hello;
 pub mod helper_file;

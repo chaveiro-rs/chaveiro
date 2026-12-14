@@ -69,8 +69,27 @@ pub(super) fn harden_process(_scope: HardeningScope) -> Hardening {
     Hardening {
         not_dumpable: clear_dumpable(),
         core_size_zeroed: zero_core_size(),
+        no_new_privileges: forbid_new_privileges(),
         ..Hardening::unsupported()
     }
+}
+
+/// No program this process starts gains privileges through `execve`, set-user-ID or file
+/// capabilities. The daemon and its helpers start none that needs them; a program that
+/// gets into one of them gains nothing from starting one either.
+#[cfg(target_os = "linux")]
+fn forbid_new_privileges() -> MeasureOutcome {
+    let set: libc::c_ulong = 1;
+    let unused: libc::c_ulong = 0;
+    // SAFETY: PR_SET_NO_NEW_PRIVS takes integers only (the kernel requires the three unused
+    // ones to be zero) and touches no memory of the caller.
+    let result = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    outcome(result == 0, "prctl(PR_SET_NO_NEW_PRIVS, 1)")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn forbid_new_privileges() -> MeasureOutcome {
+    MeasureOutcome::Unsupported
 }
 
 /// Nothing on this system restricts what new objects are born with, so there is no window
@@ -173,7 +192,27 @@ mod tests {
             // SAFETY: PR_GET_DUMPABLE takes no argument and returns the flag.
             let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE) };
             assert_eq!(dumpable, 0, "(PR_GET_DUMPABLE): expected 0 | received: {dumpable}");
+            assert!(
+                hardening.no_new_privileges.is_applied(),
+                "(no_new_privileges): expected applied | received: {}",
+                hardening.no_new_privileges
+            );
+            let unused: libc::c_ulong = 0;
+            // SAFETY: PR_GET_NO_NEW_PRIVS takes integers only, which the kernel requires to
+            // be zero, and returns the flag.
+            let no_new_privileges =
+                unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, unused, unused, unused, unused) };
+            assert_eq!(
+                no_new_privileges, 1,
+                "(PR_GET_NO_NEW_PRIVS): expected 1 | received: {no_new_privileges}"
+            );
         }
+        #[cfg(not(target_os = "linux"))]
+        assert!(
+            !hardening.no_new_privileges.is_applied(),
+            "(no_new_privileges outside Linux): expected unsupported | received: {}",
+            hardening.no_new_privileges
+        );
         #[cfg(target_os = "macos")]
         assert!(
             hardening.not_dumpable.is_applied(),

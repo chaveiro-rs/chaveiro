@@ -8,7 +8,8 @@
 //! and a page is released only when the last secret on it is gone.
 //!
 //! [`harden_process`] applies the process-wide measures once at startup: no core dumps and
-//! no ptrace by the same user on Linux; on Windows a larger working set for `VirtualLock`,
+//! no ptrace by the same user and no privileges gained through `execve` on Linux; on
+//! Windows a larger working set for `VirtualLock`,
 //! no crash dialogs, no heap in crash reports, and access lists on the process, its threads
 //! and, for the daemon, its token's default list, that keep the user's other processes
 //! from reading this one's memory or taking over its threads. A daemon hardened that way
@@ -81,6 +82,11 @@ pub struct Hardening {
     /// Unix `setrlimit(RLIMIT_CORE, 0)`, soft and hard: no core file even if the process
     /// becomes dumpable again.
     pub core_size_zeroed: MeasureOutcome,
+    /// Linux `prctl(PR_SET_NO_NEW_PRIVS, 1)`: neither this process nor a program it starts
+    /// gains privileges through `execve`, so a set-user-ID program or one with file
+    /// capabilities runs with this process's privileges. Inherited by every child and
+    /// never undone.
+    pub no_new_privileges: MeasureOutcome,
     /// Windows: the minimum working set raised so `VirtualLock` has room for the secrets.
     pub working_set_raised: MeasureOutcome,
     /// Windows `SetErrorMode`: a crash ends the process without a dialog that keeps it,
@@ -106,6 +112,7 @@ impl Hardening {
         Self {
             not_dumpable: MeasureOutcome::Unsupported,
             core_size_zeroed: MeasureOutcome::Unsupported,
+            no_new_privileges: MeasureOutcome::Unsupported,
             working_set_raised: MeasureOutcome::Unsupported,
             error_dialogs_suppressed: MeasureOutcome::Unsupported,
             crash_report_heap_excluded: MeasureOutcome::Unsupported,
@@ -117,10 +124,11 @@ impl Hardening {
 
     /// Each measure with a stable name, for logging them in one loop.
     #[must_use]
-    pub fn measures(&self) -> [(&'static str, &MeasureOutcome); 8] {
+    pub fn measures(&self) -> [(&'static str, &MeasureOutcome); 9] {
         [
             ("not_dumpable", &self.not_dumpable),
             ("core_size_zeroed", &self.core_size_zeroed),
+            ("no_new_privileges", &self.no_new_privileges),
             ("working_set_raised", &self.working_set_raised),
             ("error_dialogs_suppressed", &self.error_dialogs_suppressed),
             ("crash_report_heap_excluded", &self.crash_report_heap_excluded),
@@ -573,6 +581,7 @@ mod tests {
             [
                 "not_dumpable=applied",
                 "core_size_zeroed=unsupported",
+                "no_new_privileges=unsupported",
                 "working_set_raised=unsupported",
                 "error_dialogs_suppressed=unsupported",
                 "crash_report_heap_excluded=unsupported",

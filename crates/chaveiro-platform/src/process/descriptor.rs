@@ -39,6 +39,7 @@ impl ExecveatCall {
         file: &File,
         argument_zero: &OsStr,
         arguments: &[OsString],
+        inherited: &[(OsString, OsString)],
         environment: &[(OsString, OsString)],
     ) -> io::Result<Self> {
         // `try_clone` makes a descriptor above 2, so the standard streams that `Command`
@@ -50,7 +51,7 @@ impl ExecveatCall {
             argument_text.push(c_string(argument)?);
         }
         let mut environment_text = Vec::new();
-        for (name, value) in environment_of_the_child(environment) {
+        for (name, value) in environment_of_the_child(inherited, environment) {
             let mut assignment = name;
             assignment.push("=");
             assignment.push(value);
@@ -90,11 +91,16 @@ impl ExecveatCall {
     }
 }
 
-/// This process's environment with `changes` applied, which is what `Command` gives a
-/// child it set variables on.
-fn environment_of_the_child(changes: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
-    let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
+/// `inherited`, the variables of this process the child keeps, with `changes` applied,
+/// which is what `Command` gives a child it set variables on.
+fn environment_of_the_child(
+    inherited: &[(OsString, OsString)],
+    changes: &[(OsString, OsString)],
+) -> Vec<(OsString, OsString)> {
+    let mut environment: Vec<(OsString, OsString)> = inherited
+        .iter()
         .filter(|(name, _)| !changes.iter().any(|(changed, _)| changed == name))
+        .cloned()
         .collect();
     environment.extend(changes.iter().cloned());
     environment
@@ -110,16 +116,17 @@ fn c_string(text: &OsStr) -> io::Result<CString> {
 }
 
 /// Makes `command` start `file` instead of the program it names, with `argument_zero` as
-/// the program's own name, `arguments` after it, and this process's environment with
-/// `environment` applied as its whole environment.
+/// the program's own name, `arguments` after it, and `inherited` with `environment` applied
+/// as its whole environment.
 pub(super) fn execute_from(
     command: &mut Command,
     file: &File,
     argument_zero: &OsStr,
     arguments: &[OsString],
+    inherited: &[(OsString, OsString)],
     environment: &[(OsString, OsString)],
 ) -> io::Result<()> {
-    let call = ExecveatCall::new(file, argument_zero, arguments, environment)?;
+    let call = ExecveatCall::new(file, argument_zero, arguments, inherited, environment)?;
     // SAFETY: the closure runs in the forked child and only calls `execveat`, which is
     // async-signal-safe, on what was built before the fork. It returns only to report that
     // the kernel refused.
