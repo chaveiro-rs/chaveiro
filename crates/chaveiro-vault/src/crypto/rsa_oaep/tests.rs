@@ -47,6 +47,49 @@ fn rsa_crate_decrypt<D: Digest + sha2::digest::FixedOutputReset>(
     key.decrypt_blinded(&mut HashRng::new(0), rsa::Oaep::<D>::new(), ciphertext).ok()
 }
 
+/// Whether `result` is what a Wycheproof case whose result is `expected` allows: the
+/// message for a valid case, `Unauthentic` for an invalid one, either for an acceptable
+/// one. Any other refusal fails, since it would be about the key, not the ciphertext.
+fn wycheproof_case_passes(
+    expected: &str,
+    result: &Result<Vec<u8>, CryptoError>,
+    message: &[u8],
+) -> bool {
+    match (expected, result) {
+        ("valid" | "acceptable", Ok(plaintext)) => plaintext == message,
+        ("invalid" | "acceptable", Err(CryptoError::Unauthentic { .. })) => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn wycheproof_cases_pass_only_with_the_message_or_an_unauthentic_ciphertext() {
+    type Outcome = Result<Vec<u8>, CryptoError>;
+    let message = b"message".to_vec();
+    let unauthentic = || Err(CryptoError::Unauthentic { what: WHAT });
+    let malformed = || Err(CryptoError::malformed("RSA private key", "an odd modulus", "even"));
+    let unsupported = || Err(CryptoError::unsupported("RSA private key", "1024 bits", "8200"));
+    let cases: [(&str, Outcome, bool); 10] = [
+        ("valid", Ok(message.clone()), true),
+        ("valid", Ok(b"other".to_vec()), false),
+        ("valid", unauthentic(), false),
+        ("invalid", unauthentic(), true),
+        ("invalid", Ok(message.clone()), false),
+        ("invalid", malformed(), false),
+        ("acceptable", Ok(message.clone()), true),
+        ("acceptable", unauthentic(), true),
+        ("acceptable", malformed(), false),
+        ("acceptable", unsupported(), false),
+    ];
+    for (expected, result, passes) in cases {
+        assert_eq!(
+            wycheproof_case_passes(expected, &result, &message),
+            passes,
+            "({expected} case, result {result:?}): expected it to pass: {passes}"
+        );
+    }
+}
+
 /// Runs the Wycheproof RSA-OAEP cases of the groups `select` picks by hash and key size,
 /// and checks that there are `expected_cases` of them. Split over several tests because an
 /// unoptimized test build takes about 0.1 s per 2048-bit decryption and 0.65 s per 4096-bit
@@ -74,15 +117,7 @@ fn check_wycheproof_vectors(select: impl Fn(&str, u64) -> bool, expected_cases: 
                 other => panic!("(vector hash): expected SHA-1 | SHA-256 | received: {other}"),
             };
             let expected = case["result"].as_str().unwrap();
-            let passed = match (expected, &result) {
-                ("valid", Ok(plaintext)) => *plaintext == message,
-                ("invalid", Err(CryptoError::Unauthentic { .. })) => true,
-                // Wycheproof leaves these to the implementation.
-                ("acceptable", Ok(plaintext)) => *plaintext == message,
-                ("acceptable", Err(_)) => true,
-                _ => false,
-            };
-            if !passed {
+            if !wycheproof_case_passes(expected, &result, &message) {
                 failures.push(format!(
                     "{} {sha} {}-bit tcId {id} ({comment}): expected {expected} | received: {:?}",
                     group["file"].as_str().unwrap(),
