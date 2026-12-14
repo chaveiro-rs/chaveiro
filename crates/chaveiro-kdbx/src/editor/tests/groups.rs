@@ -503,11 +503,26 @@ fn a_history_change_over_their_change_to_the_entry_or_its_history_is_a_conflict(
     let reason =
         conflict_text(theirs.clone().apply_over(&base, &drop_first, &context()), "remove item");
     assert!(reason.contains("(history of entry"), "{reason}");
-    // Removing the whole history needs no particular item.
-    let mut theirs = theirs;
-    theirs
-        .apply_over(&base, &Change::RemoveHistory { uuid: uuid(MAIL), index: None }, &context())
-        .unwrap();
+}
+
+#[test]
+fn removing_a_whole_history_they_changed_is_a_conflict() {
+    let drop_all = Change::RemoveHistory { uuid: uuid(MAIL), index: None };
+    // Their edit added an item the user never saw; their removal took one away.
+    for (theirs_did, what) in [
+        (password_edit("theirs"), "their edit added an item"),
+        (Change::RemoveHistory { uuid: uuid(MAIL), index: Some(0) }, "they removed an item"),
+    ] {
+        let (base, mut theirs) = base_and_other(&bin_enabled(), &[theirs_did]);
+        let before = history_items(&theirs, MAIL).len();
+        let reason = conflict_text(theirs.apply_over(&base, &drop_all, &context()), what);
+        assert!(reason.contains("(history of entry"), "({what}): {reason}");
+        assert_eq!(history_items(&theirs, MAIL).len(), before, "({what}): expected it kept");
+    }
+    // A change elsewhere leaves the history as the user saw it.
+    let (base, mut theirs) = base_and_other(&bin_enabled(), &[rename(WORK, "Theirs")]);
+    assert_eq!(theirs.apply_over(&base, &drop_all, &context()).unwrap(), Applied::Changed);
+    assert!(history_items(&theirs, MAIL).is_empty());
 }
 
 #[test]

@@ -630,23 +630,63 @@ impl Editor {
         self.check_history_item_against(base, uuid, index)
     }
 
-    /// The item at `index` must be the item the change was made for.
+    /// The item at `index` must be the item the change was made for; with no index, the
+    /// whole history must be as it was read, so a removal of all of it takes no item the
+    /// user did not see.
     fn check_history_item_against(
         &self,
         base: &Editor,
         uuid: Uuid,
         index: Option<usize>,
     ) -> Result<(), EditError> {
-        let Some(index) = index else { return Ok(()) };
-        let item = |editor: &Editor| {
-            editor.entry(uuid).and_then(|entry| {
-                Self::history_items(entry).get(index).map(|item| editor.content_of(item))
-            })
+        let items = |editor: &Editor| -> Vec<Element> {
+            editor
+                .entry(uuid)
+                .map(|entry| {
+                    Self::history_items(entry)
+                        .into_iter()
+                        .map(|item| editor.comparable(item, &[]))
+                        .collect()
+                })
+                .unwrap_or_default()
         };
-        if item(base) != item(self) {
+        let (was, is) = (items(base), items(self));
+        let same = match index {
+            Some(index) => was.get(index) == is.get(index),
+            None => was == is,
+        };
+        if !same {
             return Err(Self::history_item_changed(uuid));
         }
         Ok(())
+    }
+
+    /// `element` as a comparison of two copies sees it: without its children named in
+    /// `skip`, and with each attachment reference replaced by the SHA-256 of what it names,
+    /// since two files number their attachments each their own way.
+    fn comparable(&self, element: &Element, skip: &[&str]) -> Element {
+        fn walk(editor: &Editor, element: &mut Element) {
+            if element.name == "Binary"
+                && let Some(value) = element.child_mut("Value")
+                && let Some(reference) = value.attribute("Ref").map(str::to_owned)
+            {
+                let digest: String = editor
+                    .pool_digest(&reference)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                value.set_attribute("Ref", &digest);
+            }
+            for child in element.elements_mut() {
+                walk(editor, child);
+            }
+        }
+        let mut copy = element.clone();
+        for name in skip {
+            copy.remove_children(name);
+        }
+        walk(self, &mut copy);
+        copy
     }
 
     pub(super) fn check_add_group_against(
