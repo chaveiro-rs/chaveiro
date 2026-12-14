@@ -11,6 +11,9 @@ use chaveiro_wsl::arguments::{self, Invocation, Options, Role, ServiceCommand};
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // Before anything that can panic: the default hook would print the message, and with it
+    // whatever value the program was holding.
+    chaveiro_platform::panic_report::install();
     let role = Role::current();
     match arguments::parse(role, std::env::args_os().skip(1)) {
         Ok(Invocation::Run(options)) => run(options),

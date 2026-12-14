@@ -340,6 +340,14 @@ Some copies remain out of reach:
   an access list that keeps your other programs from reading its memory, and it is left out
   of crash reports. These slow a same-user attacker down; they do not stop one with
   administrator rights.
+- A crash writes one line to standard error: the thread, the source file and line, and a
+  fixed text saying the message was left out. The message of a panic can hold what the
+  program was working on (the error an `unwrap` met, both sides of a failed comparison), and
+  wherever standard error goes keeps it: the journal for an agent systemd starts, the
+  terminal and its scrollback for `chaveiro`. A release build then aborts, as it does on
+  every panic. A debug build writes the message too, and a backtrace when `RUST_BACKTRACE`
+  asks for one. This holds for every program: the agent, `chaveiro`, the window, the dialog
+  and the WSL relay.
 - macOS (built and tested in CI, packaged as an app bundle signed ad hoc, or with a
   Developer ID when the release has the Apple secrets): the agent
   identifies its peer with

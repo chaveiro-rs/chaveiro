@@ -69,6 +69,9 @@ fn check(config_file: Option<PathBuf>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Before anything that can panic: the default hook would print the message, and with it
+    // whatever value the program was holding.
+    chaveiro_platform::panic_report::install();
     // Only a command that has something to print takes the console of whoever typed it:
     // a daemon holding one would end when that terminal closed. In a debug build, and on
     // other systems, the process has its streams already and this does nothing.

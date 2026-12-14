@@ -37,6 +37,8 @@
 //! - [`terminal`]: reading a secret from the terminal a command runs in, without echo.
 //! - [`agent_process`]: finding the agent's process by what the kernel says and ending it,
 //!   for an agent that no longer answers.
+//! - [`panic_report`]: what a panic writes to standard error, which leaves the message out of
+//!   a release build.
 
 pub mod agent_process;
 pub mod autostart;
@@ -52,6 +54,7 @@ pub mod ipc;
 pub mod local_time;
 pub mod memory;
 pub mod own_executable;
+pub mod panic_report;
 pub mod paths;
 pub mod process;
 pub mod process_tracing;
