@@ -1278,7 +1278,7 @@ What a start does:
   nothing, it is sealed again with what each vault reads.
 - Holding the settings is not enough for such a vault: its login or unlock dialog takes a
   master password, which a file that points `[vault]` at a server of its own would
-  collect. So every dialog that takes a vault's master password, API key or new password
+  collect. So every dialog that takes a vault's master password or new password
   (login, unlock, the use of a vault key while the vault is locked, turning quick unlock
   on, and a KeePass database's new key, or the creation of the file a vault reads) says
   so before anything is typed, while the baseline does not name the vault with what it
@@ -1287,8 +1287,13 @@ What a start does:
   keeps its approving button off until its list was read, and does not start Windows
   Hello on its own. A prompter too old to show this refuses the request. The audit log
   gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
-  a source in a run. The warning goes once a reload, or the reload dialog the verifying
-  unlock opens, loads a file that names the source.
+  a source in a run. A password login sends nothing to the server, not even the email,
+  before its warned dialog is answered. An API key login is refused before the key is
+  sent, since the key goes before any dialog; the audit log gets a refused `login` with
+  the same reason. The warning goes once a reload, or the reload dialog the verifying
+  unlock opens, loads a file that names the source. A reload lists such a vault as added
+  even when nothing else loosens, so the source is approved only through a dialog that
+  names it.
 - With no baseline, the agent looks for a trace of an earlier run of each vault: its
   cache directory, as it was before the start opened the vault. Without one, the start is
   taken as a first run: that vault's dialogs do not warn, and the debug log says so. A

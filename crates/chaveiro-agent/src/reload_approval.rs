@@ -92,6 +92,13 @@ impl Loosening {
             let served = SecuritySettings::of(&in_effect);
             in_effect.vaults.retain(|vault| approved.knows_vault(&vault.name, &served));
         }
+        // So is a vault whose source no approved configuration names (#301): with no
+        // baseline, a garbled or a forged one, the floor is the file itself, so a reload
+        // that loosens nothing else would approve the source unasked, and seal it.
+        in_effect.vaults.retain(|vault| {
+            let history = state.vault_history(&vault.name);
+            state.baseline.unapproved_source(&vault.name, &vault.source, history).is_none()
+        });
         let mut settings: Vec<SettingChange> =
             setting_changes(&in_effect, new).into_iter().filter(|change| change.loosens).collect();
         settings.extend(prompter_change(state, new));

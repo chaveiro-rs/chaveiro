@@ -360,6 +360,15 @@ impl DaemonState {
         (self.vaults.len() > 1).then(|| vault.name.clone())
     }
 
+    /// Whether the vault called `name` was used before this start. A vault that did not
+    /// open at start counts as used: a doubt warns.
+    pub(crate) fn vault_history(&self, name: &str) -> VaultHistory {
+        self.vaults
+            .iter()
+            .find(|vault| vault.name == name)
+            .map_or(VaultHistory::Used, |vault| vault.history)
+    }
+
     /// The vault a request is for: the one called `name`, or without a name the default
     /// one, called `default` or the only one. A vault the file named that did not open is
     /// refused by its name, never stood in for by another.

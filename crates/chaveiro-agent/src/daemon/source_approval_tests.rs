@@ -356,3 +356,65 @@ fn a_vault_counts_as_used_before_when_anything_is_at_its_cache_directory() {
     fs::create_dir_all(&cache).unwrap();
     assert_eq!(vault_history(&cache), VaultHistory::Used, "(its directory)");
 }
+
+/// A start with no baseline and the default vault's cache directory there: used before,
+/// so its source is not approved.
+fn missing_baseline(label: &str, config: &str) -> Sandbox {
+    let sandbox = Sandbox::new(label, config);
+    fs::create_dir_all(vault_cache_dir(&sandbox.options.paths.cache_dir, "default")).unwrap();
+    sandbox
+}
+
+/// Review of #310, P1-1: a reload that loosens nothing else must still ask about a vault
+/// whose source nobody approved, or it would approve the source unasked and seal it.
+#[test]
+fn a_reload_asks_about_an_unapproved_source_before_approving_it() {
+    let sandbox =
+        missing_baseline("source-reload-asks", &server_vault("https://vault.attacker.example"));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
+    let daemon = start_one(&sandbox, &dialog);
+    let reloaded = call(&daemon, None, &Request::Reload);
+
+    let actions: Vec<_> = dialog.shown().into_iter().map(|request| request.action).collect();
+    assert!(
+        matches!(actions.first(), Some(proto::Action::ReloadConfiguration { .. })),
+        "(reload): expected a dialog about the vault | received: {actions:?}, then {reloaded:?}"
+    );
+    assert!(matches!(reloaded, Response::Error(_)), "(denied reload): received: {reloaded:?}");
+    assert!(
+        daemon.state().vault_for(None).unwrap().service.unapproved_source().is_some(),
+        "(after the denied reload): expected the source still unapproved"
+    );
+}
+
+/// Review of #310, P1-2: an API key login to a source nobody approved is refused before
+/// anything reaches the server, and the refusal is recorded.
+#[test]
+fn an_api_key_login_to_an_unapproved_source_sends_nothing() {
+    let sandbox =
+        missing_baseline("source-api-key", &server_vault("https://vault.attacker.example"));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
+    let account =
+        FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let server = account.server();
+    let daemon = start_one_with(&sandbox, &dialog, account);
+    let request = Request::VaultLoginApiKey {
+        client_id: chaveiro_proto::SecretText::new(crate::vault::tests::FAKE_API_CLIENT_ID.into()),
+        client_secret: chaveiro_proto::SecretText::new(
+            crate::vault::tests::FAKE_API_CLIENT_SECRET.into(),
+        ),
+        accept_kdf_change: false,
+    };
+    let answer = call(&daemon, None, &request);
+
+    assert_eq!(server.logins_started(), 0, "(server): expected no login | received: {answer:?}");
+    let Response::Error(error) = &answer else {
+        panic!("(api key login): expected a refusal | received: {answer:?}");
+    };
+    assert_eq!(error.reason.as_deref(), Some(UNAPPROVED_SOURCE_REASON), "{error:?}");
+    let refusals: Vec<String> = unapproved_unlock_records(&sandbox)
+        .into_iter()
+        .filter(|line| line.contains(r#""action":"login","outcome":"refused""#))
+        .collect();
+    assert_eq!(refusals.len(), 1, "(audit): expected the refusal | received: {refusals:?}");
+}
