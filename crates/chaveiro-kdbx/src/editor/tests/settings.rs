@@ -319,3 +319,36 @@ fn a_setting_they_changed_to_something_else_is_a_conflict() {
         settings(SettingsEdit { history_max_items: Some(4), ..SettingsEdit::default() });
     assert_eq!(theirs.apply_over(&base, &other_setting, &context()).unwrap(), Applied::Changed);
 }
+
+#[test]
+fn argon2_memory_below_8_kib_per_lane_is_refused_before_any_save() {
+    let argon2 = |memory_bytes: u64, parallelism: u32| Kdf::Argon2 {
+        variant: Argon2Variant::Id,
+        version: 0x13,
+        memory_bytes,
+        iterations: 1,
+        parallelism,
+    };
+    for (kdf, what) in
+        [(argon2(4 << 10, 1), "4 KiB, 1 lane"), (argon2(15 << 10, 2), "15 KiB, 2 lanes")]
+    {
+        let new = NewDatabase { kdf, ..cheap_database("Passwords") };
+        let refused = Editor::create(&new, NOW, &TransformLimits::default()).unwrap_err();
+        assert!(
+            refused.to_string().contains("expected at least 8 KiB per lane"),
+            "({what}, create): expected the minimum named | received: {refused}"
+        );
+        let mut editor = created(&cheap_database("Passwords"));
+        let before = editor.kdf().unwrap();
+        let refused = editor.set_kdf(&kdf, &TransformLimits::default()).unwrap_err();
+        assert!(
+            refused.to_string().contains("expected at least 8 KiB per lane"),
+            "({what}, set_kdf): expected the minimum named | received: {refused}"
+        );
+        assert_eq!(editor.kdf().unwrap(), before, "({what}): expected the KDF unchanged");
+    }
+    // Exactly 8 KiB per lane derives and saves.
+    let mut editor = created(&cheap_database("Passwords"));
+    editor.set_kdf(&argon2(16 << 10, 2), &TransformLimits::default()).unwrap();
+    open_saved(&save(&editor, &composite(), 1));
+}

@@ -222,8 +222,9 @@ impl Editor {
     /// # Errors
     /// [`KdbxError::LimitExceeded`] for a cost above `limits`, as opening would refuse it;
     /// [`KdbxError::Unsupported`] for Argon2 in a KDBX 3.1 file, which only KDBX 4 can name,
-    /// and for an Argon2 version other than 1.0 and 1.3; [`KdbxError::Corrupt`] for no round,
-    /// pass or lane. The setting is unchanged then.
+    /// for an Argon2 version other than 1.0 and 1.3, and for Argon2 memory below 8 KiB per
+    /// lane; [`KdbxError::Corrupt`] for no round, pass or lane. The setting is unchanged
+    /// then.
     pub fn set_kdf(&mut self, kdf: &Kdf, limits: &TransformLimits) -> Result<(), KdbxError> {
         if self.version.major < 4 && !matches!(kdf, Kdf::AesKdf { .. }) {
             return Err(KdbxError::unsupported(

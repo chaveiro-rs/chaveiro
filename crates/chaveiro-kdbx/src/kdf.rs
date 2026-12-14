@@ -39,6 +39,8 @@ const ARGON2_V0X13: u32 = 0x13;
 /// The `argon2` crate holds associated data in a 32-byte buffer.
 const MAX_ARGON2_ASSOCIATED_DATA: usize = 32;
 const MIN_ARGON2_SALT: usize = 8;
+/// The least memory Argon2 runs with, per lane (RFC 9106: m >= 8p KiB).
+const ARGON2_MIN_KIB_PER_LANE: u64 = 8;
 
 /// Which Argon2 variant a database uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,8 +346,8 @@ impl Kdf {
     ///
     /// # Errors
     /// [`KdbxError::LimitExceeded`] for a cost above `limits`; [`KdbxError::Unsupported`]
-    /// for an Argon2 version other than 1.0 and 1.3; [`KdbxError::Corrupt`] for no round, pass or
-    /// lane, as a file holding them would be.
+    /// for an Argon2 version other than 1.0 and 1.3 or Argon2 memory below 8 KiB per lane;
+    /// [`KdbxError::Corrupt`] for no round, pass or lane, as a file holding them would be.
     pub(crate) fn dictionary(
         &self,
         limits: &TransformLimits,
@@ -370,6 +372,18 @@ impl Kdf {
         };
         // Read back as a file would be: the same checks, the same limits.
         KdfParameters::from_dictionary(&dictionary)?.check_limits(&limits.clamped())?;
+        // Argon2 runs on at least 8 KiB per lane; less would only fail at every save. The
+        // limits above keep the memory well inside the u32 KiB Argon2 counts in.
+        if let Self::Argon2 { memory_bytes, parallelism, .. } = *self {
+            let minimum = u64::from(parallelism) * ARGON2_MIN_KIB_PER_LANE * 1024;
+            if memory_bytes < minimum {
+                return Err(KdbxError::unsupported(
+                    "Argon2 memory",
+                    format!("at least 8 KiB per lane, {minimum} bytes for {parallelism} lane(s)"),
+                    format!("{memory_bytes} bytes"),
+                ));
+            }
+        }
         Ok(dictionary)
     }
 }
