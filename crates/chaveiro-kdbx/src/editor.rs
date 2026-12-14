@@ -51,7 +51,15 @@
 //!   entry it changed there, since the user last saw it;
 //! - restoring a history item: the other client changed the entry, or its history so that
 //!   the index names a different item; removing a history item: the same for that item;
-//! - adding a group: the other client deleted or binned its parent.
+//! - adding a group: the other client deleted or binned its parent;
+//! - a settings change: the other client changed a setting this change sets, to something
+//!   else.
+//!
+//! # New databases and their keys
+//!
+//! [`Editor::create`] makes an empty KDBX 4.0 database the way KeePassXC 2.7 does.
+//! [`Editor::set_kdf`], [`Editor::set_cipher`] and [`Editor::set_compression`] change what
+//! the next save writes, and [`Editor::save_with_new_key`] replaces the master key.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -74,6 +82,9 @@ use crate::tree::{BinaryPool, Element, Node, PoolBinary, parse_tree};
 use crate::variant::VariantDictionary;
 
 mod groups;
+mod settings;
+
+pub use settings::{NewDatabase, SettingsEdit};
 
 /// The first version that records where an entry or group was before it went to the
 /// recycle bin (`PreviousParentGroup`).
@@ -256,6 +267,8 @@ pub enum Change {
     /// Deletes everything in the recycle bin for good, recording a deleted object for each
     /// entry and group. The bin group itself stays.
     EmptyRecycleBin,
+    /// Changes the database's name, description, recycle bin setting or history limits.
+    EditSettings(SettingsEdit),
 }
 
 /// A group to add.
@@ -760,6 +773,7 @@ impl Editor {
             Change::RemoveGroup { uuid } => self.remove_group(*uuid, context),
             Change::RestoreGroup { uuid } => self.restore_group(*uuid, context),
             Change::EmptyRecycleBin => self.empty_recycle_bin(context),
+            Change::EditSettings(edit) => self.edit_settings(edit, context),
         }
     }
 
@@ -812,6 +826,7 @@ impl Editor {
             Change::RemoveGroup { uuid } => self.check_remove_group_against(base, *uuid)?,
             Change::RestoreGroup { uuid } => self.check_restore_group_against(*uuid)?,
             Change::EmptyRecycleBin => self.check_empty_bin_against(base)?,
+            Change::EditSettings(edit) => self.check_edit_settings_against(base, edit)?,
         }
         self.apply(change, context)
     }

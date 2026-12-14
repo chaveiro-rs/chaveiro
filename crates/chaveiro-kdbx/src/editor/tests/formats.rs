@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::gzip::gzip_compress;
+use crate::kdf::Kdf;
 use crate::test_support::{Kdbx3Writer, with_header_hash};
 use crate::time::format_iso;
 
@@ -508,4 +509,27 @@ fn a_kdbx_3_document_without_meta_saves_its_inline_attachments_in_a_new_meta() {
         reopened.meta_text("HeaderHash").is_some(),
         "(Meta HeaderHash): expected the new Meta to carry it"
     );
+}
+
+#[test]
+fn a_kdbx_3_file_takes_new_aes_kdf_rounds_but_not_argon2() {
+    let writer = v3_writer();
+    let key = composite();
+    let mut editor = open_editor(&v3_bytes(&writer, &key, &bin_enabled()), &key);
+    let argon2 = Kdf::Argon2 {
+        variant: Argon2Variant::Id,
+        version: 0x13,
+        memory_bytes: 64 << 10,
+        iterations: 1,
+        parallelism: 1,
+    };
+    let refused = editor.set_kdf(&argon2, &TransformLimits::default()).unwrap_err();
+    assert!(
+        refused.to_string().contains("needs KDBX 4"),
+        "(Argon2 for a KDBX 3.1 file): expected a refusal naming KDBX 4 | received: {refused}"
+    );
+    editor.set_kdf(&Kdf::AesKdf { rounds: 7 }, &TransformLimits::default()).unwrap();
+    let saved = save(&editor, &key, 1);
+    let header = Header::parse(&saved.bytes).unwrap();
+    assert_eq!((header.version().major, header.kdf()), (3, Kdf::AesKdf { rounds: 7 }));
 }

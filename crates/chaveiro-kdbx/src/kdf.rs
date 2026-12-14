@@ -325,6 +325,55 @@ pub(crate) fn aes_kdf_dictionary(seed: &[u8; 32], rounds: u64) -> VariantDiction
     ])
 }
 
+impl Kdf {
+    /// What KeePassXC 2.7 sets for a new database before it measures the machine: Argon2id
+    /// version 1.3 with 64 MiB and 10 passes (`Argon2Kdf`'s constructor). KeePassXC then
+    /// runs as many lanes as the machine has threads and tunes the passes to one second of
+    /// work; this crate does neither, so it takes 2 lanes, KeePass 2's default, and a caller
+    /// that wants the machine's measure passes its own.
+    pub const KEEPASSXC_DEFAULT: Self = Self::Argon2 {
+        variant: Argon2Variant::Id,
+        version: ARGON2_V0X13,
+        memory_bytes: 64 << 20,
+        iterations: 10,
+        parallelism: 2,
+    };
+
+    /// The KDF as the KDBX 4 dictionary that names it, with a placeholder 32-byte seed
+    /// (`S`) that every save replaces.
+    ///
+    /// # Errors
+    /// [`KdbxError::LimitExceeded`] for a cost above `limits`; [`KdbxError::Unsupported`]
+    /// for an Argon2 version other than 1.0 and 1.3; [`KdbxError::Corrupt`] for no round, pass or
+    /// lane, as a file holding them would be.
+    pub(crate) fn dictionary(
+        &self,
+        limits: &TransformLimits,
+    ) -> Result<VariantDictionary, KdbxError> {
+        use crate::variant::Variant;
+        let dictionary = match *self {
+            Self::AesKdf { rounds } => aes_kdf_dictionary(&[0; 32], rounds),
+            Self::Argon2 { variant, version, memory_bytes, iterations, parallelism } => {
+                let uuid = match variant {
+                    Argon2Variant::D => UUID_ARGON2D,
+                    Argon2Variant::Id => UUID_ARGON2ID,
+                };
+                VariantDictionary::from_entries(&[
+                    ("$UUID", Variant::Bytes(uuid.to_vec())),
+                    ("S", Variant::Bytes(vec![0; 32])),
+                    ("V", Variant::U32(version)),
+                    ("M", Variant::U64(memory_bytes)),
+                    ("I", Variant::U64(iterations)),
+                    ("P", Variant::U32(parallelism)),
+                ])
+            }
+        };
+        // Read back as a file would be: the same checks, the same limits.
+        KdfParameters::from_dictionary(&dictionary)?.check_limits(&limits.clamped())?;
+        Ok(dictionary)
+    }
+}
+
 fn fixed_seed(seed: &[u8]) -> Result<[u8; 32], KdbxError> {
     <[u8; 32]>::try_from(seed).map_err(|_| {
         KdbxError::corrupt("AES-KDF seed", "32 bytes", format!("{} bytes", seed.len()))
