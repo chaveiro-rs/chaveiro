@@ -40,6 +40,10 @@ use crate::policy_change::{PolicyChange, policy_changes};
 /// it tells the record from the one of a policy edit, which has the same action.
 pub const RELOAD_PURPOSE_PREFIX: &str = "reload: ";
 
+/// As [`RELOAD_PURPOSE_PREFIX`], for a change the window's Settings page asked for: the
+/// agent wrote the file, and asked first about what loosens as for a reload.
+pub const SETTINGS_PURPOSE_PREFIX: &str = "settings: ";
+
 /// One setting outside the keys that differs between two configurations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingChange {

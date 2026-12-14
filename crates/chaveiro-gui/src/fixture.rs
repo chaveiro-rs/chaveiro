@@ -2690,6 +2690,14 @@ impl FixtureDaemon {
                 self.publish(&Event::Reloaded);
                 Ok(Response::Reloaded { keys, problems: Vec::new() })
             }
+            // The window does not ask for the settings yet.
+            Request::Settings | Request::SettingsSet { .. } => Err(refusal(
+                ErrorCode::UnknownRequest,
+                format!(
+                    "(request): expected a request this daemon knows | received: {:?}",
+                    request.name()
+                ),
+            )),
             Request::AuditTail { limit } => Ok(self.audit_tail(*limit)),
             // The fixture's records are made, not written in a chain: nothing to break.
             Request::AuditVerify => Ok(Response::AuditChain { breaks: Vec::new() }),

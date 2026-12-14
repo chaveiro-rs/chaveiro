@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fs;
+
+use chaveiro_core::policy::{Gate, KeyPolicy};
+use chaveiro_prompt_proto as prompt;
+use chaveiro_proto::{ConfigSettings, ControlError, Request, Response, SettingEdit, SettingValue};
+use chaveiro_ssh::agent::Requester;
+
+use crate::control::{Caller, respond};
+use crate::daemon::tests::{Sandbox, VAULT_SECTION};
+use crate::daemon::{Daemon, Replacements};
+use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
+
+/// A file with comments the page must keep, a gate and a timer to change.
+const HEADER: &str = "# my agent\n[agent]\nprompter = \"{prompter}\"   # the test's dialog\n";
+
+fn config_with(vault_settings: &str) -> String {
+    format!("{HEADER}{VAULT_SECTION}lock_after = \"15m\"   # a coffee break\n{vault_settings}")
+}
+
+fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
+    let account =
+        FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        vault_account: Some(Box::new(account)),
+        named_vault_accounts: Default::default(),
+        unopenable_vaults: Default::default(),
+        window_launcher: None,
+        quick_unlock_system: None,
+        system_log: None,
+        display_finder: None,
+        executable: None,
+        idle_clock: None,
+    };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+fn call(daemon: &Daemon, request: &Request) -> Response {
+    let requester = Requester::default();
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: true,
+        vault: None,
+        audit_vault: None,
+    };
+    respond(daemon.state(), request, &caller)
+}
+
+fn text(setting: &str, value: &str) -> SettingEdit {
+    SettingEdit { setting: setting.to_owned(), value: Some(SettingValue::Text(value.to_owned())) }
+}
+
+fn set(daemon: &Daemon, edits: Vec<SettingEdit>) -> Response {
+    call(daemon, &Request::SettingsSet { settings: edits })
+}
+
+fn applied(response: Response) -> (ConfigSettings, Vec<String>) {
+    match response {
+        Response::SettingsSet { settings, changes } => (*settings, changes),
+        other => panic!("(settings-set): expected the settings written | received: {other:?}"),
+    }
+}
+
+fn refusal(response: Response) -> ControlError {
+    match response {
+        Response::Error(error) => error,
+        other => panic!("(settings-set): expected a refusal | received: {other:?}"),
+    }
+}
+
+fn policy_audit_lines(sandbox: &Sandbox) -> Vec<String> {
+    fs::read_to_string(sandbox.options.paths.audit_log())
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains(r#""action":"policy""#))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn file_of(sandbox: &Sandbox) -> String {
+    fs::read_to_string(&sandbox.options.config_file).unwrap()
+}
+
+#[test]
+fn the_settings_are_those_in_force() {
+    let sandbox = Sandbox::new("settings-read", &config_with("cli_gate = \"master\"\n"));
+    let daemon = start(&sandbox, &ScriptedDialog::default());
+
+    let Response::Settings(settings) = call(&daemon, &Request::Settings) else {
+        panic!("(settings): expected the settings")
+    };
+
+    assert_eq!(settings.agent.prompt_timeout, "1m30s");
+    assert!(settings.agent.prompter.is_some(), "(prompter): expected the one the file names");
+    assert!(settings.window.tray, "(window.tray): expected the default");
+    let vault = &settings.vaults[0];
+    assert_eq!(
+        (vault.name.as_str(), vault.table.as_str(), vault.lock_after.as_str()),
+        ("default", "vault", "15m")
+    );
+    assert_eq!(
+        (vault.cli_gate.as_str(), vault.source.as_str()),
+        ("master", "https://vault.example.com")
+    );
+}
+
+#[test]
+fn a_tightening_edit_is_written_at_once_keeping_the_comments_and_recorded() {
+    let original = config_with("");
+    let sandbox = Sandbox::new("settings-tighten", &original);
+    let dialog = ScriptedDialog::default();
+    let daemon = start(&sandbox, &dialog);
+    let before = file_of(&sandbox);
+
+    let (settings, changes) = applied(set(
+        &daemon,
+        vec![text("vault.lock_after", "5m"), text("vault.cli_gate", "master")],
+    ));
+
+    assert_eq!(dialog.shown().len(), 0, "(tightening edit): expected no dialog");
+    assert_eq!(
+        file_of(&sandbox),
+        before.replace(
+            "lock_after = \"15m\"   # a coffee break\n",
+            "lock_after = \"5m\"   # a coffee break\ncli_gate = \"master\"\n"
+        ),
+        "(file): expected only the edited values changed, comments kept"
+    );
+    assert_eq!(settings.vaults[0].lock_after, "5m", "(read back): expected the new timer");
+    assert_eq!(daemon.state().vault_cli_gate("default"), Gate::Master);
+    assert_eq!(changes, ["vault.cli_gate confirm → master", "vault.lock_after 15m → 5m"]);
+    let records = policy_audit_lines(&sandbox);
+    assert_eq!(records.len(), 1, "(audit): expected one policy record | received: {records:?}");
+    assert!(
+        records[0].contains(r#""outcome":"allowed""#) && records[0].contains("settings: "),
+        "(audit): expected the edit recorded as allowed | received: {}",
+        records[0]
+    );
+}
+
+#[test]
+fn a_loosening_edit_asks_in_the_reload_dialog_before_it_writes() {
+    let sandbox = Sandbox::new("settings-loosen", &config_with(""));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start(&sandbox, &dialog);
+
+    let off_suspend = SettingEdit {
+        setting: "vault.relock_on".to_owned(),
+        value: Some(SettingValue::List(vec!["screen-lock".to_owned()])),
+    };
+    let (settings, _) = applied(set(&daemon, vec![text("vault.lock_after", "1h"), off_suspend]));
+
+    let shown = dialog.shown();
+    assert_eq!(shown.len(), 1, "(loosening edit): expected one dialog | received: {shown:?}");
+    assert_eq!(shown[0].ask, prompt::Ask::MasterPassword);
+    let prompt::Action::ReloadConfiguration { settings: listed, .. } = &shown[0].action else {
+        panic!("(dialog): expected the reload's dialog | received: {:?}", shown[0].action)
+    };
+    let listed: Vec<&str> = listed.iter().map(|change| change.setting.as_str()).collect();
+    assert_eq!(listed, ["vault.lock_after", "vault.relock_on"]);
+    assert_eq!(settings.vaults[0].lock_after, "1h");
+    assert!(file_of(&sandbox).contains("lock_after = \"1h\"   # a coffee break"));
+    let records = policy_audit_lines(&sandbox);
+    assert!(
+        records.len() == 1 && records[0].contains(r#""approval":"master-password""#),
+        "(audit): expected the approval recorded | received: {records:?}"
+    );
+}
+
+#[test]
+fn a_denied_loosening_edit_writes_nothing() {
+    let sandbox = Sandbox::new("settings-deny", &config_with(""));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
+    let daemon = start(&sandbox, &dialog);
+    let before = file_of(&sandbox);
+
+    let error = refusal(set(&daemon, vec![text("vault.cli_gate", "none")]));
+
+    assert_eq!(error.code, chaveiro_proto::ErrorCode::NotApproved, "received: {error:?}");
+    assert_eq!(file_of(&sandbox), before, "(denied edit): expected the file untouched");
+    assert_eq!(daemon.state().vault_cli_gate("default"), Gate::Confirm);
+}
+
+#[test]
+fn a_file_edited_by_hand_since_it_was_loaded_is_left_alone() {
+    let sandbox = Sandbox::new("settings-changed", &config_with(""));
+    let dialog = ScriptedDialog::default();
+    let daemon = start(&sandbox, &dialog);
+    sandbox.write_config(&config_with("# a hand edit\n"));
+    let edited = file_of(&sandbox);
+
+    let error = refusal(set(&daemon, vec![text("vault.lock_after", "5m")]));
+
+    assert_eq!(error.reason.as_deref(), Some("config-changed"), "received: {error:?}");
+    assert_eq!(file_of(&sandbox), edited, "(hand-edited file): expected it untouched");
+    assert_eq!(dialog.shown().len(), 0);
+}
+
+#[test]
+fn a_setting_the_page_may_not_change_is_refused() {
+    let sandbox = Sandbox::new("settings-not-editable", &config_with(""));
+    let daemon = start(&sandbox, &ScriptedDialog::default());
+    let before = file_of(&sandbox);
+
+    let error = refusal(set(&daemon, vec![text("vault.server", "https://evil.example.com")]));
+
+    assert_eq!(error.reason.as_deref(), Some("not-editable"), "received: {error:?}");
+    assert_eq!(file_of(&sandbox), before);
+}
+
+#[test]
+fn an_invalid_value_is_refused_with_the_configuration_s_message() {
+    let sandbox = Sandbox::new("settings-invalid", &config_with(""));
+    let daemon = start(&sandbox, &ScriptedDialog::default());
+
+    let error = refusal(set(&daemon, vec![text("agent.prompt_timeout", "10m")]));
+
+    assert_eq!(error.reason.as_deref(), Some("invalid-setting"), "received: {error:?}");
+    assert!(error.message.contains("prompt_timeout"), "received: {}", error.message);
+}

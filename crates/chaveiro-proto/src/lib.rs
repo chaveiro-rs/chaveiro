@@ -144,6 +144,20 @@ pub enum Request {
     },
     /// Reads the configuration and the keys again.
     Reload,
+    /// The settings of the configuration in force outside the keys: the agent's, the
+    /// window's and each vault's, answered with [`Response::Settings`]. Asks nothing. A
+    /// daemon older than this request answers [`ErrorCode::UnknownRequest`], as for
+    /// [`Request::SettingsSet`].
+    Settings,
+    /// Changes settings outside the keys. The daemon writes them into its configuration
+    /// file, keeping its comments, and loads it, as for [`Request::SshSetPolicy`]. What the
+    /// change loosens is asked about as a loosening [`Request::Reload`] is, in the daemon's
+    /// own dialog only; a change that loosens nothing is written at once. Answered with
+    /// [`Response::SettingsSet`].
+    SettingsSet {
+        /// The settings to change, each named as the file names it.
+        settings: Vec<SettingEdit>,
+    },
     /// The newest records of the audit log, oldest first.
     AuditTail {
         /// How many records at most.
@@ -435,6 +449,8 @@ impl Request {
             Self::SshUnlock { .. } => "ssh-unlock",
             Self::SshSetPolicy { .. } => "ssh-set-policy",
             Self::Reload => "reload",
+            Self::Settings => "settings",
+            Self::SettingsSet { .. } => "settings-set",
             Self::AuditTail { .. } => "audit-tail",
             Self::AuditVerify => "audit-verify",
             Self::VaultStatus => "vault-status",
@@ -486,6 +502,7 @@ impl Request {
             | Self::AuditTail { .. }
             | Self::AuditVerify
             | Self::VaultStatus
+            | Self::Settings
             | Self::VaultLock
             | Self::VaultLogout
             | Self::VaultQuickUnlockStatus
@@ -504,6 +521,7 @@ impl Request {
             Self::SshUnlock { .. }
             | Self::SshSetPolicy { .. }
             | Self::Reload
+            | Self::SettingsSet { .. }
             | Self::VaultUnlock
             | Self::VaultQuickUnlockEnable
             | Self::VaultLogin { .. }
@@ -586,6 +604,17 @@ pub enum Response {
         /// no entry may be served under the name of the entry the edit created.
         key: Box<SshKey>,
         /// What changed, one line per setting: `gate confirm → none`.
+        changes: Vec<String>,
+    },
+    /// Answer to [`Request::Settings`].
+    Settings(Box<ConfigSettings>),
+    /// Answer to [`Request::SettingsSet`]: the file is written and the agent loaded it, or
+    /// nothing differed.
+    SettingsSet {
+        /// The settings as the agent holds them now.
+        settings: Box<ConfigSettings>,
+        /// What changed, one line per setting: `vault.lock_after 15m → 5m`. Empty when the
+        /// request asked for what was there already, and nothing was written.
         changes: Vec<String>,
     },
     /// Answer to [`Request::Reload`].
@@ -931,6 +960,102 @@ pub struct ConfigurationStatus {
     /// Why, in words: what the daemon is waiting for, what it serves meanwhile, or what
     /// was wrong with the baseline.
     pub detail: String,
+}
+
+/// The settings outside the keys, as [`Request::Settings`] reports them. Durations are
+/// written as the configuration writes them: `15m`, `1h30m`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSettings {
+    /// The configuration file the settings are written to.
+    pub config_file: String,
+    /// `[agent]`.
+    pub agent: SettingsAgent,
+    /// `[window]`.
+    pub window: SettingsWindow,
+    /// Each vault, in the order of the file.
+    pub vaults: Vec<SettingsVault>,
+}
+
+/// The settings of `[agent]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsAgent {
+    /// `prompt_timeout`.
+    pub prompt_timeout: String,
+    /// `burst`.
+    pub burst: String,
+    /// `language`, by its tag; `None` follows the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// `allow_screen_capture`.
+    pub allow_screen_capture: bool,
+    /// `prompter`, which [`Request::SettingsSet`] does not change; `None` for the bundled
+    /// dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompter: Option<String>,
+}
+
+/// The settings of `[window]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsWindow {
+    /// `tray`.
+    pub tray: bool,
+    /// `start_in_tray`.
+    pub start_in_tray: bool,
+}
+
+/// The settings of one vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsVault {
+    /// Its name, as [`VaultRow::name`] gives it.
+    pub name: String,
+    /// The table that holds its settings, `vault` or `vaults.<name>`: a [`SettingEdit`]
+    /// names its settings after it.
+    pub table: String,
+    /// What kind of source it is.
+    pub kind: VaultKind,
+    /// The server or the database path, which [`Request::SettingsSet`] does not change.
+    pub source: String,
+    /// The account email the file names, for an account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// `lock_after`, or `never`.
+    pub lock_after: String,
+    /// `relock_on`.
+    pub relock_on: Vec<String>,
+    /// `cli_gate`.
+    pub cli_gate: String,
+    /// `clipboard_clear`.
+    pub clipboard_clear: String,
+    /// `sync_interval`.
+    pub sync_interval: String,
+    /// `quick_unlock_max_age`.
+    pub quick_unlock_max_age: String,
+    /// `quick_unlock_after_restart`.
+    pub quick_unlock_after_restart: bool,
+}
+
+/// One setting [`Request::SettingsSet`] changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingEdit {
+    /// The setting as the file names it, table first: `agent.burst`, `window.tray`,
+    /// `vault.lock_after`, `vaults.work.relock_on`.
+    pub setting: String,
+    /// The new value. Absent takes the setting out of the file, back to its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<SettingValue>,
+}
+
+/// The value of a [`SettingEdit`]: a flag, a string or a list of strings, as the file writes
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SettingValue {
+    /// `true` or `false`.
+    Flag(bool),
+    /// A duration, a gate or a language.
+    Text(String),
+    /// The events of `relock_on`.
+    List(Vec<String>),
 }
 
 /// What a daemon can do besides answering a request, by the name
@@ -3014,13 +3139,15 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 41] = [
+const KNOWN_REQUESTS: [&str; 43] = [
     "status",
     "ssh-keys",
     "ssh-lock",
     "ssh-unlock",
     "ssh-set-policy",
     "reload",
+    "settings",
+    "settings-set",
     "audit-tail",
     "audit-verify",
     "vault-status",
@@ -3462,6 +3589,20 @@ mod tests {
             Request::SshUnlock { key: "work".into(), keep_for: Some("1h".into()) },
             Request::SshSetPolicy { key: "work".into(), policy: sample_key().policy },
             Request::Reload,
+            Request::Settings,
+            Request::SettingsSet {
+                settings: vec![
+                    SettingEdit {
+                        setting: "vaults.work.lock_after".into(),
+                        value: Some(SettingValue::Text("5m".into())),
+                    },
+                    SettingEdit {
+                        setting: "window.tray".into(),
+                        value: Some(SettingValue::Flag(false)),
+                    },
+                    SettingEdit { setting: "agent.language".into(), value: None },
+                ],
+            },
             Request::AuditTail { limit: 20 },
             Request::AuditVerify,
             Request::VaultStatus,
@@ -4576,6 +4717,42 @@ mod tests {
             "{\"response\":\"generated-password\",\"password\":\"x8!Kq\"}\n"
         );
         assert!(!format!("{generated:?}").contains("x8!Kq"));
+    }
+
+    #[test]
+    fn a_settings_edit_writes_each_value_as_the_file_does() {
+        let request = Request::SettingsSet {
+            settings: vec![
+                SettingEdit {
+                    setting: "vault.relock_on".into(),
+                    value: Some(SettingValue::List(vec!["suspend".into()])),
+                },
+                SettingEdit {
+                    setting: "window.tray".into(),
+                    value: Some(SettingValue::Flag(true)),
+                },
+                SettingEdit {
+                    setting: "vault.lock_after".into(),
+                    value: Some(SettingValue::Text("never".into())),
+                },
+                SettingEdit { setting: "agent.language".into(), value: None },
+            ],
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "request": "settings-set",
+                "settings": [
+                    { "setting": "vault.relock_on", "value": ["suspend"] },
+                    { "setting": "window.tray", "value": true },
+                    { "setting": "vault.lock_after", "value": "never" },
+                    { "setting": "agent.language" }
+                ]
+            }),
+            "(settings-set): expected each value in the file's own form"
+        );
+        assert_eq!(serde_json::from_value::<Request>(json).unwrap(), request);
     }
 
     #[test]
@@ -5795,6 +5972,7 @@ mod tests {
                 "ssh-unlock"
                 | "ssh-set-policy"
                 | "reload"
+                | "settings-set"
                 | "vault-unlock"
                 | "vault-quick-unlock-enable"
                 | "vault-login"
