@@ -65,6 +65,11 @@ const TOTP_SECRET: &str = "TOTP secret";
 const HIDDEN_FIELD: &str = "hidden field";
 const API_KEY: &str = "API key";
 const SSH_PRIVATE_KEY: &str = "SSH private key";
+const MASTER_KEY: &str = "master key";
+const USER_KEY: &str = "user key";
+const ACCESS_TOKEN: &str = "access token";
+const REFRESH_TOKEN: &str = "refresh token";
+const COMPOSITE_KEY: &str = "KeePass composite key";
 
 // The values. Long enough that no encoding of one turns up by chance.
 const KEEPASS_MASTER_PASSWORD_VALUE: &str = "kp-master-Vt7qL2xR9wNc";
@@ -110,6 +115,86 @@ fn ed25519_private_seed(pem: &str) -> Vec<u8> {
 fn ssh_key_secret() -> KnownSecret {
     let pem = fs::read_to_string(ssh_key_fixture()).unwrap();
     KnownSecret::new(SSH_PRIVATE_KEY, ed25519_private_seed(&pem))
+}
+
+/// The bytes of RFC 4648 base32 `text`, in either case, padded or not.
+fn base32_decode(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let (mut buffer, mut bits) = (0_u32, 0_u32);
+    for character in text.trim_end_matches('=').chars() {
+        let value = match character.to_ascii_uppercase() {
+            letter @ 'A'..='Z' => letter as u32 - 'A' as u32,
+            digit @ '2'..='7' => digit as u32 - '2' as u32 + 26,
+            other => panic!("(base32 text): expected A-Z or 2-7 | received: {other:?}"),
+        };
+        buffer = (buffer << 5) | value;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            // The low byte of the shifted buffer is the next whole byte.
+            bytes.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    bytes
+}
+
+/// The TOTP secret as typed, in lower case (which authenticators take too), and the key
+/// it decodes to, which is what the code generator holds.
+fn totp_secrets() -> [KnownSecret; 3] {
+    [
+        KnownSecret::new(TOTP_SECRET, TOTP_SECRET_VALUE),
+        KnownSecret::new(TOTP_SECRET, TOTP_SECRET_VALUE.to_ascii_lowercase()),
+        KnownSecret::new(TOTP_SECRET, base32_decode(TOTP_SECRET_VALUE)),
+    ]
+}
+
+/// A key of 64 bytes, and each half, which a leak of only the encryption or the MAC key
+/// would carry: neither half holds the whole.
+fn key_and_halves(label: &'static str, key: &[u8]) -> Vec<KnownSecret> {
+    let mut secrets = vec![KnownSecret::new(label, key)];
+    if key.len() == 64 {
+        secrets.push(KnownSecret::new(label, &key[..32]));
+        secrets.push(KnownSecret::new(label, &key[32..]));
+    }
+    secrets
+}
+
+/// The keys of the seeded account: the master key, its stretched form and the user key,
+/// each whole and in halves. The master password hash is base64 text; its 32 bytes are
+/// searched too.
+fn account_key_secrets(seeded: &seed::Seeded) -> Vec<KnownSecret> {
+    let mut secrets = vec![
+        KnownSecret::new(MASTER_PASSWORD_HASH, seeded.password_hash.as_str()),
+        KnownSecret::new(
+            MASTER_PASSWORD_HASH,
+            STANDARD.decode(seeded.password_hash.as_str()).unwrap(),
+        ),
+        KnownSecret::new(MASTER_KEY, seeded.master_key.expose().as_slice()),
+    ];
+    secrets.extend(key_and_halves(MASTER_KEY, &seeded.master_key.stretch().to_bytes()));
+    secrets.extend(key_and_halves(USER_KEY, &seeded.user_key.to_bytes()));
+    secrets
+}
+
+/// The access and refresh tokens of the session the agent kept, read from the credential
+/// store where it keeps them. Fails when there is no session: the run logged in.
+fn session_token_secrets(run: &SecretSearchRun) -> Vec<KnownSecret> {
+    let stored = run.stored_credential("session").unwrap_or_else(|| {
+        panic!("(credential store entry session): expected the run's session | received: none")
+    });
+    let session: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+    let mut secrets = Vec::new();
+    for (label, key) in [(ACCESS_TOKEN, "accessToken"), (REFRESH_TOKEN, "refreshToken")] {
+        if let Some(token) = session[key].as_str().filter(|token| !token.is_empty()) {
+            secrets.push(KnownSecret::new(label, token));
+        }
+    }
+    assert!(
+        secrets.iter().any(|secret| secret.label == ACCESS_TOKEN),
+        "(stored session): expected an access token | received: none"
+    );
+    secrets
 }
 
 /// Fails with every finding, each naming the label, the place and the encoding.
@@ -230,16 +315,19 @@ fn a_keepass_run_writes_no_secret_where_it_was_not_asked_to() {
     read_edit_sign_and_lock(&mut run);
     run.stop_agent();
 
-    let secrets = [
+    // What the agent holds once the database is open: the digest the KDF transforms.
+    let composite_key = CompositeKey::new(Some(KEEPASS_MASTER_PASSWORD_VALUE), None).unwrap();
+    let mut secrets = vec![
         KnownSecret::new(MASTER_PASSWORD, KEEPASS_MASTER_PASSWORD_VALUE),
         KnownSecret::new(WRONG_MASTER_PASSWORD, WRONG_MASTER_PASSWORD_VALUE),
+        KnownSecret::new(COMPOSITE_KEY, composite_key.expose_digest().as_slice()),
         KnownSecret::new(ITEM_PASSWORD, ITEM_PASSWORD_VALUE),
         KnownSecret::new(EDITED_ITEM_PASSWORD, EDITED_ITEM_PASSWORD_VALUE),
-        KnownSecret::new(TOTP_SECRET, TOTP_SECRET_VALUE),
         KnownSecret::new(HIDDEN_FIELD, HIDDEN_FIELD_VALUE),
         KnownSecret::new(API_KEY, KEEPASS_API_KEY_VALUE),
         ssh_key_secret(),
     ];
+    secrets.extend(totp_secrets());
     assert_no_finding(&run.search(&secrets, &[]));
 }
 
@@ -277,23 +365,84 @@ fn a_vaultwarden_run_writes_no_secret_where_it_was_not_asked_to() {
     read_edit_sign_and_lock(&mut run);
     run.stop_agent();
 
-    let secrets = [
+    let mut secrets = vec![
         KnownSecret::new(MASTER_PASSWORD, seeded.password.as_str()),
         KnownSecret::new(WRONG_MASTER_PASSWORD, WRONG_MASTER_PASSWORD_VALUE),
-        KnownSecret::new(MASTER_PASSWORD_HASH, seeded.password_hash.as_str()),
         KnownSecret::new(ITEM_PASSWORD, ITEM_PASSWORD_VALUE),
         KnownSecret::new(EDITED_ITEM_PASSWORD, EDITED_ITEM_PASSWORD_VALUE),
-        KnownSecret::new(TOTP_SECRET, TOTP_SECRET_VALUE),
         KnownSecret::new(HIDDEN_FIELD, HIDDEN_FIELD_VALUE),
         KnownSecret::new(API_KEY, client_secret.as_str()),
         ssh_key_secret(),
     ];
-    // The API key is kept in the credential store, as docs/security.md says: Credential
-    // Manager or the Keychain, and where no system store is used (Linux without a Secret
-    // Service, and every test run there) a file under the state directory.
-    let kept_on_purpose =
-        [(API_KEY, "credential store/api-key"), (API_KEY, "sandbox/state/credentials/api-key")];
+    secrets.extend(totp_secrets());
+    secrets.extend(account_key_secrets(&seeded));
+    secrets.extend(session_token_secrets(&run));
+    // The API key and the session are kept in the credential store, as docs/security.md
+    // says: Credential Manager or the Keychain, and where no system store is used (Linux
+    // without a Secret Service, and every test run there) files under the state directory.
+    let mut kept_on_purpose = Vec::new();
+    for (label, entry) in
+        [(API_KEY, "api-key"), (ACCESS_TOKEN, "session"), (REFRESH_TOKEN, "session")]
+    {
+        kept_on_purpose.push((label, format!("credential store/{entry}")));
+        kept_on_purpose.push((label, format!("sandbox/state/credentials/{entry}")));
+    }
+    let kept_on_purpose: Vec<(&str, &str)> =
+        kept_on_purpose.iter().map(|(label, place)| (*label, place.as_str())).collect();
     assert_no_finding(&run.search(&secrets, &kept_on_purpose));
+}
+
+#[test]
+fn base32_decodes_the_rfc_4648_vectors_in_either_case() {
+    for (text, expected) in [("MZXW6YTBOI======", "foobar"), ("mzxw6ytboi", "foobar"), ("MY", "f")]
+    {
+        assert_eq!(
+            base32_decode(text),
+            expected.as_bytes(),
+            "(base32 {text}): expected the bytes of {expected:?}"
+        );
+    }
+}
+
+/// The TOTP key a code generator holds is the decoded secret, and an authenticator takes
+/// the secret in lower case: neither carries the typed secret, so the search used to miss
+/// both.
+#[test]
+fn the_decoded_and_lowercase_totp_secret_are_found() {
+    let decoded = base32_decode(TOTP_SECRET_VALUE);
+    let lowercase = TOTP_SECRET_VALUE.to_ascii_lowercase();
+    let typed_only = [KnownSecret::new(TOTP_SECRET, TOTP_SECRET_VALUE)];
+    for (form, haystack) in [("decoded", decoded.clone()), ("lower case", lowercase.into_bytes())] {
+        assert!(
+            search::findings_in("blob", &haystack, &typed_only, &[]).is_empty(),
+            "(TOTP secret, {form}, searched as typed only): expected no finding, or this test \
+             shows nothing"
+        );
+        assert!(
+            !search::findings_in("blob", &haystack, &totp_secrets(), &[]).is_empty(),
+            "(TOTP secret, {form}): expected a finding | received: none"
+        );
+    }
+}
+
+/// Half of a 64-byte key is a key of its own (encryption or MAC): one half alone, which
+/// the whole key's forms do not match, is found.
+#[test]
+fn either_half_of_a_64_byte_key_is_found() {
+    let key: Vec<u8> = (0..64_u8).map(|byte| byte.wrapping_mul(37).wrapping_add(11)).collect();
+    let whole_only = [KnownSecret::new(USER_KEY, key.as_slice())];
+    let with_halves = key_and_halves(USER_KEY, &key);
+    for half in [&key[..32], &key[32..]] {
+        let haystack = STANDARD.encode(half);
+        assert!(
+            search::findings_in("blob", haystack.as_bytes(), &whole_only, &[]).is_empty(),
+            "(half of a key, searched as the whole only): expected no finding"
+        );
+        assert!(
+            !search::findings_in("blob", haystack.as_bytes(), &with_halves, &[]).is_empty(),
+            "(half of a key in base64): expected a finding | received: none"
+        );
+    }
 }
 
 #[test]

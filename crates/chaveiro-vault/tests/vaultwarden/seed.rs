@@ -72,6 +72,8 @@ pub(crate) struct Seeded {
     pub(crate) password: String,
     pub(crate) user_id: String,
     pub(crate) user_key: SymmetricKey,
+    /// The key derived from the password, which wraps the user key once stretched.
+    pub(crate) master_key: MasterKey,
     pub(crate) password_hash: Zeroizing<String>,
     pub(crate) access_token: Zeroizing<String>,
 }
@@ -211,6 +213,7 @@ pub(crate) fn register_with_iterations(url: &str, iterations: u32) -> Seeded {
         password,
         user_id,
         user_key,
+        master_key,
         password_hash,
         access_token: tokens.access_token,
     }
