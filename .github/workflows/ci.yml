@@ -147,6 +147,8 @@ jobs:
       # An enclave key without access control must unwrap while the screen is locked. The
       # test locks it again and waits for the window server to say so; when it never does,
       # it passes with a `::warning::`, and its `::notice::` reports the unwraps otherwise.
+      # An unwrap still blocked after 10 s fails it. The session stays locked (a runner has
+      # no password to unlock it with), so this step must stay the job's last.
       - name: the Secure Enclave unwraps with the screen locked
         if: runner.os == 'macOS'
         run: cargo nextest run --workspace --locked --profile ci -E 'binary_id(chaveiro-platform) & test(an_enclave_key_unwraps_while_the_screen_is_locked)' --no-capture

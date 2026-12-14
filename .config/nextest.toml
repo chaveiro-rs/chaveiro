@@ -44,6 +44,13 @@ success-output = "immediate"
 filter = 'test(a_real_screen_lock_delivers_locked)'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# Its own deadlines add up to 45 s: 5 s for pmset, 20 s for the window server to report
+# the lock and 10 s for each of its two enclave steps. Each names itself when it runs out;
+# nextest must not kill the test first.
+[[profile.default.overrides]]
+filter = 'test(an_enclave_key_unwraps_while_the_screen_is_locked)'
+slow-timeout = { period = "30s", terminate-after = 3 }
+
 [profile.ci]
 fail-fast = false
 retries = 0

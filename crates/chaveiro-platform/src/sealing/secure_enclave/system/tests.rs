@@ -93,19 +93,75 @@ fn screen_is_locked() -> Option<bool> {
     Some(!value.is_null() && unsafe { CFEqual(value, kCFBooleanTrue) } != 0)
 }
 
-/// Locks the screen with `pmset displaysleepnow` and waits up to a minute for the window
-/// server to say so. False when the runner's session did not lock.
-fn lock_the_screen() -> bool {
-    let status = std::process::Command::new("pmset").arg("displaysleepnow").status().unwrap();
+/// How long `pmset displaysleepnow` may take to return.
+const PMSET_DEADLINE: Duration = Duration::from_secs(5);
+/// How long the window server may take to report the lock.
+const LOCK_DEADLINE: Duration = Duration::from_secs(20);
+/// How long one enclave step (an unwrap, or a key made, wrapped and unwrapped) may take
+/// with the screen locked. An unlocked unwrap takes milliseconds.
+const ENCLAVE_STEP_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Runs `work` on its own thread and waits up to `limit` for it. A step that does not
+/// return in time gives the time waited; its thread is left behind, still blocked.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Duration> {
+    let started = Instant::now();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The receiver is gone once the wait gave up; nothing is left to tell.
+        let _ = sender.send(work());
+    });
+    receiver.recv_timeout(limit).map_err(|_| started.elapsed())
+}
+
+#[test]
+fn within_returns_what_the_work_returned_or_the_time_waited() {
+    assert_eq!(within(Duration::from_secs(5), || 7), Ok(7), "(quick work)");
+    let waited = within(Duration::from_millis(100), || {
+        std::thread::sleep(Duration::from_secs(2));
+    })
+    .expect_err("(work slower than its limit): expected the time waited | received: Ok");
+    assert!(
+        waited >= Duration::from_millis(100) && waited < Duration::from_secs(2),
+        "(time waited for slow work): expected 100 ms to 2 s | received: {waited:?}"
+    );
+}
+
+/// Why [`lock_the_screen`] did not lock: which wait ran out, or what failed.
+#[derive(Debug, PartialEq)]
+enum ScreenLockMissed {
+    /// `pmset displaysleepnow` did not return within [`PMSET_DEADLINE`].
+    PmsetHung,
+    /// The window server never reported `CGSSessionScreenIsLocked` within [`LOCK_DEADLINE`].
+    NeverLocked,
+}
+
+/// Locks the screen with `pmset displaysleepnow` and waits for the window server to say
+/// so. Each wait has its own deadline, well under nextest's limit for the test.
+fn lock_the_screen() -> Result<(), ScreenLockMissed> {
+    let mut pmset = std::process::Command::new("pmset").arg("displaysleepnow").spawn().unwrap();
+    let pmset_deadline = Instant::now() + PMSET_DEADLINE;
+    let status = loop {
+        if let Some(status) = pmset.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= pmset_deadline {
+            let _ = pmset.kill();
+            return Err(ScreenLockMissed::PmsetHung);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     assert!(status.success(), "(pmset displaysleepnow): expected success | received {status}");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline {
+    let lock_deadline = Instant::now() + LOCK_DEADLINE;
+    while Instant::now() < lock_deadline {
         if screen_is_locked() == Some(true) {
-            return true;
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    false
+    Err(ScreenLockMissed::NeverLocked)
 }
 
 /// An enclave key made without access control, as each session's is, must keep unwrapping
@@ -126,17 +182,46 @@ fn an_enclave_key_unwraps_while_the_screen_is_locked() {
     };
     let wrapped = key.wrap(&[9; SESSION_KEY_LEN]).unwrap();
     assert_eq!(key.unwrap(&wrapped).unwrap().expose(), [9; SESSION_KEY_LEN], "(unlocked)");
-    if !lock_the_screen() {
-        println!(
-            "::warning::pmset displaysleepnow did not lock the session (CGSSessionScreenIsLocked \
-             never true); the enclave unwrap while locked went unchecked"
-        );
-        return;
+    match lock_the_screen() {
+        Ok(()) => {}
+        Err(ScreenLockMissed::PmsetHung) => {
+            println!(
+                "::warning::pmset displaysleepnow did not return within {PMSET_DEADLINE:?}; the \
+                 enclave unwrap while locked went unchecked"
+            );
+            return;
+        }
+        Err(ScreenLockMissed::NeverLocked) => {
+            println!(
+                "::warning::pmset displaysleepnow did not lock the session \
+                 (CGSSessionScreenIsLocked not true within {LOCK_DEADLINE:?}); the enclave \
+                 unwrap while locked went unchecked"
+            );
+            return;
+        }
     }
-    let unwrapped = key.unwrap(&wrapped).map(|key| key.expose() == [9; SESSION_KEY_LEN]);
-    let created = SystemEnclaveKey::create().and_then(|new_key| {
-        let wrapped = new_key.wrap(&[3; SESSION_KEY_LEN])?;
-        new_key.unwrap(&wrapped).map(|key| key.expose() == [3; SESSION_KEY_LEN])
+    // An unwrap that blocks while the screen is locked would hang the agent's seals on a
+    // locked Mac: that is a failure of the property under test, not a flaky runner.
+    let unwrapped = within(ENCLAVE_STEP_DEADLINE, move || {
+        key.unwrap(&wrapped).map(|key| key.expose() == [9; SESSION_KEY_LEN])
+    })
+    .unwrap_or_else(|waited| {
+        panic!(
+            "(unwrap of a key made before the lock, screen locked): expected a result within \
+             {ENCLAVE_STEP_DEADLINE:?} | received: still blocked after {waited:?}"
+        )
+    });
+    let created = within(ENCLAVE_STEP_DEADLINE, || {
+        SystemEnclaveKey::create().and_then(|new_key| {
+            let wrapped = new_key.wrap(&[3; SESSION_KEY_LEN])?;
+            new_key.unwrap(&wrapped).map(|key| key.expose() == [3; SESSION_KEY_LEN])
+        })
+    })
+    .unwrap_or_else(|waited| {
+        panic!(
+            "(a key made, wrapped and unwrapped while the screen is locked): expected a result \
+             within {ENCLAVE_STEP_DEADLINE:?} | received: still blocked after {waited:?}"
+        )
     });
     println!(
         "::notice title=Secure Enclave, locked screen::with the screen locked, unwrap with a \
