@@ -1558,7 +1558,7 @@ impl Agent {
             code_source: None,
             quick_unlock,
             quick_unlock_notice: notice,
-            vault: None,
+            vault: entry.source.vault_name().filter(|_| approver.names_vaults()),
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
         };
 

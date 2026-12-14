@@ -765,6 +765,7 @@ impl DaemonState {
                 &left_to_others,
                 &loaded.entries,
                 Some(&quick_unlock),
+                self.vault_name_for_dialog(vault).as_deref(),
             );
             loaded.entries.extend(from_vault.entries);
             loaded.problems.extend(from_vault.problems);

@@ -11,7 +11,7 @@ use chaveiro_core::policy::KeyPolicy;
 use chaveiro_proto::{Request, Response};
 use chaveiro_ssh::agent::Requester;
 
-use super::tests::{Sandbox, config_with_key};
+use super::tests::{Sandbox, config_with_key, listed_keys, sign_a_file_with};
 use super::*;
 use crate::test_support::{DialogAnswer, ScriptedDialog};
 use crate::vault::VaultSshKey;
@@ -722,4 +722,22 @@ fn the_status_has_a_row_for_each_vault_with_its_own_state_timer_and_events() {
         "(status vault): expected the first vault, as before the rows"
     );
     assert_eq!(status.vault.as_ref(), Some(&status.vaults[0].status));
+}
+
+/// #208: the dialog of a vault key whose vault is locked names that vault, among several.
+#[test]
+fn the_signature_dialog_of_a_vault_key_names_its_vault() {
+    let sandbox = Sandbox::new("vaults-sign-named", TWO_VAULTS);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_two(&sandbox, &dialog);
+    let keys = listed_keys(&sandbox.request(&[11]));
+    let (blob, _) = keys
+        .iter()
+        .find(|(_, name)| name == "build")
+        .unwrap_or_else(|| panic!("(key list): expected work's key build | received: {keys:?}"));
+    let reply = sign_a_file_with(&sandbox, blob);
+    assert_eq!(reply[0], 14, "(sign with build): expected SIGN_RESPONSE 14 | received: {reply:?}");
+    let named: Vec<Option<String>> = dialog.shown().into_iter().map(|shown| shown.vault).collect();
+    assert_eq!(named, [Some("work".to_owned())], "(signature dialog): expected work named");
+    drop(daemon);
 }

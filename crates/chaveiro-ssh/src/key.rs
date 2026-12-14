@@ -172,6 +172,12 @@ pub trait KeySource: Send + Sync {
     /// What protects the key at rest, which decides what the user is asked for.
     fn protection(&self) -> Protection;
 
+    /// The vault the key lives in, for the dialog to name, when the agent serves several
+    /// vaults. `None` for a key file and beside one vault.
+    fn vault_name(&self) -> Option<String> {
+        None
+    }
+
     /// The private key, if the source can give it right now without a secret. A vault key
     /// returns it while the vault is unlocked; a file key never does.
     fn ready(&self) -> Option<SecretBytes> {
