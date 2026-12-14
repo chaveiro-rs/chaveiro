@@ -521,6 +521,11 @@ fn derive_cbc_hmac_id(key: &[u8; 64]) -> KeyId {
 }
 
 /// An RSA private key as PKCS#8 DER, the form both account versions store.
+///
+/// Only [`RsaPrivateKey::decrypt`] turns the key into the `rsa` crate's big integers. That
+/// crate frees the intermediate values of the work (resized copies of the primes, their
+/// Montgomery parameters, `p - 1`) without wiping them, so an unlock, which only needs to
+/// know that the key is well formed and which public key it has, reads the DER in place.
 pub struct RsaPrivateKey {
     der: SecretBytes,
 }
@@ -532,12 +537,13 @@ impl fmt::Debug for RsaPrivateKey {
 }
 
 impl RsaPrivateKey {
-    /// Takes PKCS#8 DER and checks that it holds an RSA key.
+    /// Takes PKCS#8 DER and checks that it encodes a two-prime RSA key. The check reads
+    /// the encoding in place and copies none of the key's numbers.
     ///
     /// # Errors
     /// [`CryptoError::Malformed`] when it does not parse.
     pub fn from_pkcs8_der(der: SecretBytes) -> Result<Self, CryptoError> {
-        parse_rsa(der.expose())?;
+        rsa_key_fields(der.expose())?;
         Ok(Self { der })
     }
 
@@ -556,7 +562,16 @@ impl RsaPrivateKey {
         let claimed = rsa::PublicKey::from_public_key_der(spki_der).map_err(|error| {
             CryptoError::malformed("RSA public key", "SPKI DER of an RSA key", error.to_string())
         })?;
-        Ok(parse_rsa(self.der.expose())?.to_public_key() == claimed)
+        // Only the public fields become numbers here.
+        let own = rsa::PublicKey::try_from(rsa_key_fields(self.der.expose())?.public_key())
+            .map_err(|error| {
+                CryptoError::malformed(
+                    "RSA private key",
+                    "PKCS#8 DER of an RSA key",
+                    error.to_string(),
+                )
+            })?;
+        Ok(own == claimed)
     }
 
     /// Decrypts an RSA EncString (types 3 to 6): OAEP with SHA-256 for 3 and 5, SHA-1 for 4
@@ -592,10 +607,33 @@ impl RsaPrivateKey {
     }
 }
 
+/// Builds the `rsa` crate's key, for a private-key operation. What this frees unwiped stays
+/// in the heap: see `docs/security.md`.
 fn parse_rsa(der: &[u8]) -> Result<rsa::PrivateKey, CryptoError> {
     rsa::PrivateKey::from_pkcs8_der(der).map_err(|error| {
         CryptoError::malformed("RSA private key", "PKCS#8 DER of an RSA key", error.to_string())
     })
+}
+
+/// The PKCS#1 fields of a PKCS#8 RSA private key, borrowed from `der`: decoding them
+/// allocates nothing and copies no byte of the key. Refuses what [`parse_rsa`] refuses
+/// for its form: another algorithm, and multi-prime keys.
+fn rsa_key_fields(der: &[u8]) -> Result<rsa::pkcs1::RsaPrivateKeyRef<'_>, CryptoError> {
+    use rsa::pkcs8::der::Decode as _;
+    let malformed = |received: String| {
+        CryptoError::malformed("RSA private key", "PKCS#8 DER of an RSA key", received)
+    };
+    let info = rsa::pkcs8::PrivateKeyInfoRef::from_der(der)
+        .map_err(|error| malformed(error.to_string()))?;
+    if info.algorithm.oid != rsa::pkcs1::ALGORITHM_OID {
+        return Err(malformed(format!("algorithm {}", info.algorithm.oid)));
+    }
+    let fields = rsa::pkcs1::RsaPrivateKeyRef::try_from(info.private_key)
+        .map_err(|error| malformed(error.to_string()))?;
+    if fields.version() != rsa::pkcs1::Version::TwoPrime {
+        return Err(malformed("a multi-prime RSA key".to_owned()));
+    }
+    Ok(fields)
 }
 
 #[cfg(test)]
@@ -758,5 +796,75 @@ mod tests {
         let text = format!("{key:?}");
         assert!(text.contains("<redacted>") && text.contains("Aes256CbcHmac"), "{text}");
         assert!(!text.to_lowercase().contains("abab"), "{text}");
+    }
+
+    fn rsa_key(der: Vec<u8>) -> Result<RsaPrivateKey, CryptoError> {
+        RsaPrivateKey::from_pkcs8_der(SecretBytes::new(der))
+    }
+
+    #[test]
+    fn rsa_key_fields_borrow_every_component_from_the_der() {
+        use crate::crypto::test_support::test_private_key_der;
+        let der = test_private_key_der();
+        let fields = rsa_key_fields(&der).unwrap();
+        let range = der.as_ptr_range();
+        for (name, value) in [
+            ("modulus", fields.modulus.as_bytes()),
+            ("private exponent", fields.private_exponent.as_bytes()),
+            ("prime1", fields.prime1.as_bytes()),
+            ("prime2", fields.prime2.as_bytes()),
+            ("coefficient", fields.coefficient.as_bytes()),
+        ] {
+            assert!(
+                range.contains(&value.as_ptr()),
+                "({name}): expected a slice of the DER | received: a copy elsewhere"
+            );
+        }
+        assert_eq!(fields.modulus.as_bytes().len(), 256, "(modulus): expected 2048 bits");
+    }
+
+    #[test]
+    fn an_rsa_key_reads_without_being_parsed_into_numbers_and_still_refuses_other_keys() {
+        use crate::crypto::test_support::test_private_key_der;
+        rsa_key(test_private_key_der()).unwrap();
+
+        let refused = |der: Vec<u8>| rsa_key(der).unwrap_err().to_string();
+        assert!(
+            refused(vec![1, 2, 3])
+                .starts_with("(RSA private key): expected PKCS#8 DER of an RSA key | received: "),
+            "{}",
+            refused(vec![1, 2, 3])
+        );
+        // An Ed25519 key in PKCS#8 (RFC 8410 section 10.3): well-formed, of another algorithm.
+        let mut ed25519 = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        ed25519.extend([7; 32]);
+        assert_eq!(
+            refused(ed25519),
+            "(RSA private key): expected PKCS#8 DER of an RSA key | received: algorithm 1.3.101.112"
+        );
+        // The test key with its last byte cut: the outer length no longer matches.
+        let mut truncated = test_private_key_der();
+        truncated.pop();
+        assert!(refused(truncated).starts_with("(RSA private key): expected PKCS#8 DER"));
+    }
+
+    #[test]
+    fn has_public_key_compares_the_public_fields_of_the_der() {
+        use crate::crypto::test_support::{test_private_key_der, test_public_key_spki};
+        use crate::crypto::test_vectors::signing::OTHER_RSA_PUBLIC_KEY;
+        let key = rsa_key(test_private_key_der()).unwrap();
+        assert!(key.has_public_key(&test_public_key_spki()).unwrap(), "(own public key)");
+        let other = b64_decode("t", OTHER_RSA_PUBLIC_KEY).unwrap();
+        assert!(!key.has_public_key(&other).unwrap(), "(another account's public key)");
+        assert!(
+            key.has_public_key(&[0x30, 0x00])
+                .unwrap_err()
+                .to_string()
+                .starts_with("(RSA public key): expected SPKI DER of an RSA key"),
+            "(empty SPKI): expected a malformed public key"
+        );
     }
 }
