@@ -488,12 +488,23 @@ fn helpers_readable_by_the_user(guards: &[Arc<HelperGuard>]) -> Option<bool> {
 /// leaves something unlocked, the credential store when it is the files, and whether a
 /// suspend waits for the lock while something locks on it.
 fn machine_notes_of(state: &DaemonState, keys: &[KeyStatus]) -> Vec<chaveiro_proto::MachineNote> {
-    let vault_locks_on_suspend =
-        state.every_vault_relocks_on(chaveiro_core::policy::RelockEvent::Suspend);
+    let context = note_context_of(state, keys);
+    let paths = &state.options.paths;
+    let readings = read_machine_settings(&[paths.state_dir.as_path(), paths.cache_dir.as_path()]);
+    machine_notes::machine_notes(&readings, &context)
+}
+
+/// What the machine notes take from the daemon. Everything locks on a suspend only when
+/// every vault does; a suspend waits for the lock as soon as one vault locks on it.
+pub(crate) fn note_context_of(
+    state: &DaemonState,
+    keys: &[KeyStatus],
+) -> machine_notes::NoteContext {
+    use chaveiro_core::policy::RelockEvent;
     let relock_on = || keys.iter().map(|key| (key.kind, &key.policy.relock_on));
-    let context = machine_notes::NoteContext {
+    machine_notes::NoteContext {
         everything_locks_on_suspend: machine_notes::everything_locks_on_suspend(
-            vault_locks_on_suspend,
+            state.every_vault_relocks_on(RelockEvent::Suspend),
             relock_on(),
         ),
         credential_files: state
@@ -502,14 +513,11 @@ fn machine_notes_of(state: &DaemonState, keys: &[KeyStatus]) -> Vec<chaveiro_pro
             .find(|vault| vault.credential_store_in_files)
             .and_then(|vault| vault.credential_store.clone()),
         suspend_wait: machine_notes::something_locks_on_suspend(
-            vault_locks_on_suspend,
+            state.some_vault_relocks_on(RelockEvent::Suspend),
             relock_on(),
         )
         .then(|| suspend_wait_of(state)),
-    };
-    let paths = &state.options.paths;
-    let readings = read_machine_settings(&[paths.state_dir.as_path(), paths.cache_dir.as_path()]);
-    machine_notes::machine_notes(&readings, &context)
+    }
 }
 
 /// Whether a suspend waits for the lock now, from the session monitor. Without one, Linux

@@ -486,6 +486,13 @@ impl DaemonState {
             .then(|| self.vaults.iter().all(|vault| self.vault_relocks_on(vault, event)))
     }
 
+    /// Whether `event` locks at least one vault the daemon has, for a note on what a
+    /// suspend has to wait for. `None` without a vault.
+    pub(crate) fn some_vault_relocks_on(&self, event: RelockEvent) -> Option<bool> {
+        (!self.vaults.is_empty())
+            .then(|| self.vaults.iter().any(|vault| self.vault_relocks_on(vault, event)))
+    }
+
     /// How long the daemon has been running.
     pub(crate) fn uptime(&self) -> Duration {
         self.started_at.elapsed()

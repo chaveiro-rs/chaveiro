@@ -377,3 +377,28 @@ lock_after = \"never\"
         "(baseline key): expected none from work"
     );
 }
+
+/// #208: `home` locks on a suspend and `work` does not. Not everything locks, so the
+/// hibernation note stays, and a suspend has `home` to lock, so the note on whether it
+/// waits for the lock is given. Asking "every vault" for both left that note out.
+#[test]
+fn a_suspend_waits_for_the_lock_of_one_vault_that_locks_on_it() {
+    let config = TWO_VAULTS.replace("relock_on = [\"screen-lock\"]", "relock_on = [\"suspend\"]");
+    let sandbox = Sandbox::new("vaults-suspend-note", &config);
+    // No keys: a served key's own `relock_on` would lock its vault on a suspend too.
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("home".into(), Box::new(FakeVaultAccount::locked()));
+    accounts.insert("work".into(), Box::new(FakeVaultAccount::locked()));
+    let replacements = Replacements { named_vault_accounts: accounts, ..Replacements::default() };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let keys = daemon.agent().statuses();
+    let context = crate::control::note_context_of(daemon.state(), &keys);
+    assert!(
+        !context.everything_locks_on_suspend,
+        "(everything locks on suspend): expected false, work does not | received: true"
+    );
+    assert!(
+        context.suspend_wait.is_some(),
+        "(suspend wait): expected the note, home locks on suspend | received: none"
+    );
+}
