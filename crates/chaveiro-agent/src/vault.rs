@@ -1148,8 +1148,9 @@ pub trait VaultWriting {
 }
 
 /// The new master key of a [`VaultKeyChanging::start_key_change`]. The password and the key
-/// file are each kept, replaced or, for the key file, dropped.
-#[derive(Debug, Clone, Copy)]
+/// file are each kept, replaced or, for the key file, dropped. `Debug` prints neither
+/// password.
+#[derive(Clone, Copy)]
 pub struct MasterKeyChange<'a> {
     /// The master password as the user typed it to approve the change: it must make the key
     /// the vault is unlocked with.
@@ -1158,6 +1159,16 @@ pub struct MasterKeyChange<'a> {
     pub new_password: Option<&'a str>,
     /// What becomes of the key file.
     pub key_file: KeyFileChange<'a>,
+}
+
+impl fmt::Debug for MasterKeyChange<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MasterKeyChange")
+            .field("current_password", &"<redacted>")
+            .field("new_password", &self.new_password.map(|_| "<redacted>"))
+            .field("key_file", &self.key_file)
+            .finish()
+    }
 }
 
 /// What a [`MasterKeyChange`] does to the key file.
@@ -6043,5 +6054,20 @@ pub(crate) mod tests {
         assert_eq!(unique_name("git", "0123456789", taken), "git");
         assert_eq!(unique_name("work", "0123456789", |name| name == "work"), "work (vault)");
         assert_eq!(unique_name("work", "0123456789", taken), "work (vault 01234567)");
+    }
+
+    #[test]
+    fn a_master_key_change_prints_no_password() {
+        let change = MasterKeyChange {
+            current_password: "current secret",
+            new_password: Some("new secret"),
+            key_file: KeyFileChange::Keep,
+        };
+        let printed = format!("{change:?}");
+        assert!(
+            !printed.contains("current secret") && !printed.contains("new secret"),
+            "(MasterKeyChange debug): expected the passwords redacted | received: {printed}"
+        );
+        assert!(printed.contains("Keep"), "(MasterKeyChange debug): expected the key file change");
     }
 }
