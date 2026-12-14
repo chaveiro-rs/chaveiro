@@ -433,6 +433,16 @@ impl Approved {
         }
     }
 
+    /// This record without the vaults called `names`, which then read as added.
+    fn without_vaults(&self, names: &BTreeSet<String>) -> Self {
+        let mut approved = self.clone();
+        if names.contains(VaultConfig::DEFAULT_NAME) {
+            approved.vault = None;
+        }
+        approved.vaults.retain(|name, _| !names.contains(name));
+        approved
+    }
+
     /// The settings outside the keys.
     fn settings(&self) -> Result<SecuritySettings, String> {
         let burst = parse_duration(&self.agent.burst)
@@ -739,6 +749,10 @@ struct Inner {
     /// True when this start found no baseline at all: a first run, unless a vault shows it
     /// was used before (see [`VaultHistory`]). False once a baseline fails its MAC.
     started_without_baseline: bool,
+    /// Vaults left out of the baseline this start writes: with no baseline, those used
+    /// before whose own unlock has not gone through the warning about their source. Going
+    /// past the warning on one vault approves that vault, not every one the file names.
+    left_out: BTreeSet<String>,
 }
 
 /// Whether a vault left a trace of an earlier run on this device: its cache directory,
@@ -793,6 +807,7 @@ impl ConfigBaseline {
             unwritten: false,
             sources_unvouched: false,
             started_without_baseline: false,
+            left_out: BTreeSet::new(),
         };
         let read = file
             .read()
@@ -898,6 +913,22 @@ impl ConfigBaseline {
         }
     }
 
+    /// With no baseline at this start, leaves the vaults called `used_before` out of the
+    /// baseline it writes until [`ConfigBaseline::vouch_for`] names them. Nothing changes
+    /// with a baseline.
+    pub(crate) fn leave_out_until_vouched(&self, used_before: impl IntoIterator<Item = String>) {
+        let mut inner = self.inner();
+        if inner.started_without_baseline {
+            inner.left_out = used_before.into_iter().collect();
+        }
+    }
+
+    /// Notes that the vault called `name` was unlocked through the warning about its
+    /// source: the baseline this start writes records it.
+    pub(crate) fn vouch_for(&self, name: &str) {
+        self.inner().left_out.remove(name);
+    }
+
     /// Whether a vault with `history` is on its first run: this start found no baseline,
     /// none has been approved since, and the vault left no trace of an earlier run.
     pub(crate) fn takes_as_first_run(&self, history: VaultHistory) -> bool {
@@ -961,6 +992,7 @@ impl ConfigBaseline {
         inner.sources_unvouched = false;
         // From now on the approved file names the sources: no first run excuses any.
         inner.started_without_baseline = false;
+        inner.left_out.clear();
         self.take_as_approved(inner, Approved::of(config, entries));
     }
 
@@ -995,6 +1027,7 @@ impl ConfigBaseline {
     /// or the write failed.
     fn write(&self, inner: &Inner) -> bool {
         let Some(approved) = &inner.floor else { return false };
+        let approved = &approved.without_vaults(&inner.left_out);
         // The vault's key when there is one, else the first key file by fingerprint.
         let Some(key) =
             inner.keys.values().find(|key| key.is_vault()).or_else(|| inner.keys.values().next())

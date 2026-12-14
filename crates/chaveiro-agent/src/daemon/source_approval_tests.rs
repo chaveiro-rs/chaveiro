@@ -349,11 +349,8 @@ fn a_first_run_does_not_warn_and_neither_does_the_next_start() {
 fn a_vault_counts_as_used_before_only_by_what_its_use_leaves() {
     let sandbox = Sandbox::new("source-vault-history", "");
     let server = VaultSource::Bitwarden { server: "https://v".into(), email: None };
-    let database = VaultSource::KeePass {
-        path: "~/work.kdbx".into(),
-        key_file: None,
-        accept_weak_kdf: false,
-    };
+    let database =
+        VaultSource::KeePass { path: "~/work.kdbx".into(), key_file: None, accept_weak_kdf: false };
     let cache = vault_cache_dir(&sandbox.options.paths.cache_dir, "work");
     assert_eq!(vault_history(&server, &cache), VaultHistory::Unused, "(nothing there)");
     assert_eq!(vault_history(&database, &cache), VaultHistory::Unused, "(nothing there)");
@@ -427,4 +424,30 @@ fn an_api_key_login_to_an_unapproved_source_sends_nothing() {
         .filter(|line| line.contains(r#""action":"login","outcome":"refused""#))
         .collect();
     assert_eq!(refusals.len(), 1, "(audit): expected the refusal | received: {refusals:?}");
+}
+
+/// Review of #310, P2-4: going past the warning on the vault whose unlock writes the
+/// missing baseline approves that vault, not every vault the file names. One used before
+/// that nobody unlocked is left out of the record and reads as new at the next start.
+#[test]
+fn a_baseline_written_past_the_warning_records_only_the_vaults_unlocked_through_it() {
+    let sandbox = missing_baseline("source-record-only-warned", &two_vaults("~/work.kdbx"));
+    fs::create_dir_all(vault_cache_dir(&sandbox.options.paths.cache_dir, "work")).unwrap();
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start_two(&sandbox, &dialog);
+    unlock(&first, None);
+    assert!(dialog.shown()[0].unapproved_source.is_some(), "(first unlock): expected a warning");
+    wait_until("the baseline to be written", || baseline_written(&sandbox));
+    stop(first);
+
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let second = start_two(&sandbox, &dialog);
+    let default = second.state().vault_for(None).unwrap().service.unapproved_source();
+    let work = second.state().vault_for(Some("work")).unwrap().service.unapproved_source();
+    assert_eq!(default, None, "(default, unlocked past the warning): expected approved");
+    assert_eq!(
+        work,
+        Some(UnapprovedVaultSource { source: "~/work.kdbx".into(), approved: None }),
+        "(work, never unlocked): expected it still new"
+    );
 }

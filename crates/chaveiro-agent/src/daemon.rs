@@ -602,6 +602,9 @@ impl DaemonState {
         if self.vault_key_for_baseline().is_some_and(|current| key.is_replaced_by(&current)) {
             return;
         }
+        // The unlock that gives the key went through the warning, if any: the baseline it
+        // writes records that vault.
+        self.follow_source_approvals();
         let offered = self.baseline.offer(key);
         // A baseline that failed its MAC vouches for no source any more.
         self.follow_source_approvals();
@@ -648,6 +651,7 @@ impl DaemonState {
             }
             vault.service.set_unapproved_source(unapproved);
             let Some(unapproved) = vault.service.first_unapproved_unlock() else { continue };
+            self.baseline.vouch_for(&vault.name);
             let purpose = match &unapproved.approved {
                 Some(approved) => format!(
                     "first unlock of a source the configuration baseline does not name: it \
@@ -708,6 +712,12 @@ impl DaemonState {
     fn apply_at_start(&self, file: Config, text: Option<String>) {
         let entries = self.keys_of(&file).entries;
         self.baseline.begin_unrecorded(&file, &entries);
+        self.baseline.leave_out_until_vouched(
+            self.vaults
+                .iter()
+                .filter(|vault| vault.history == VaultHistory::Used)
+                .map(|vault| vault.name.clone()),
+        );
         self.baseline.set_held_back(self.baseline.is_loosened_by(&file, &entries));
         drop(entries);
         self.apply(self.baseline.hold_back_config(file), text, Serving::HeldToBaseline);

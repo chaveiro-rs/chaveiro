@@ -1717,3 +1717,33 @@ fn a_record_from_before_allow_screen_capture_serializes_as_it_did() {
         "(capture allowed): expected the setting in the record"
     );
 }
+
+/// Review of #310, P2-4: with no baseline, a vault used before is left out of what the
+/// first unlock writes, unless its own unlock went through the warning.
+#[test]
+fn a_vault_left_out_until_vouched_reads_as_new_at_the_next_start() {
+    let text = "[vaults.default]\nserver = \"https://v\"\n\
+                [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n\
+                [vaults.home]\nkind = \"keepass\"\npath = \"~/home.kdbx\"\n";
+    let config = config_of(text);
+    let source = |name: &str| config.vault(name).unwrap().source.clone();
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first = baseline_over(&file, &audit, &config, true);
+    first.begin_unrecorded(&config, &[]);
+    first.leave_out_until_vouched(["default".to_owned(), "work".to_owned(), "home".to_owned()]);
+    first.vouch_for("default");
+    first.vouch_for("home");
+    assert_eq!(first.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
+
+    let next = baseline_over(&file, &audit, &config, true);
+    for (name, expected_new) in [("default", false), ("home", false), ("work", true)] {
+        let warned = next.unapproved_source(name, &source(name), VaultHistory::Used);
+        assert_eq!(
+            warned.as_ref().map(|warned| warned.approved.is_none()),
+            expected_new.then_some(true),
+            "({name}): expected {} | received: {warned:?}",
+            if expected_new { "new" } else { "approved" }
+        );
+    }
+}
