@@ -2994,7 +2994,7 @@ pub fn load_scoped_vault_keys(
 }
 
 /// Whether `selector` names `item`.
-fn selects(selector: &VaultKeySelector, item: &VaultSshKey) -> bool {
+pub(crate) fn selects(selector: &VaultKeySelector, item: &VaultSshKey) -> bool {
     match selector {
         VaultKeySelector::ItemId(id) => item.id.eq_ignore_ascii_case(id),
         VaultKeySelector::Fingerprint(fingerprint) => item
@@ -3321,9 +3321,9 @@ pub(crate) mod tests {
         kdf_change_at_sync: AtomicBool,
         /// What the next writes fail with; `None` takes them.
         write_failure: Mutex<Option<WriteError>>,
-        /// The server stores each new item under another name than it was sent with, as a
-        /// broken server or a bug in the write would: what a move's read-back has to catch.
-        renames_new_items: AtomicBool,
+        /// What the server changes in each new item before it stores it, as a broken server
+        /// or a bug in the write would: what a move's read-back has to catch.
+        alters_new_items: Mutex<Option<fn(&mut EditableItem)>>,
         /// How many times an item was read for an edit.
         edit_reads: AtomicU32,
         /// From the read of this number on, an item read for an edit reads as this content:
@@ -3424,7 +3424,19 @@ pub(crate) mod tests {
 
         /// Makes the server store each new item under another name than it was sent with.
         pub(crate) fn rename_new_items(&self) {
-            self.renames_new_items.store(true, Ordering::Relaxed);
+            self.alter_new_items(|item| match item {
+                EditableItem::Login(item) => item.name.push_str(" (renamed)"),
+                EditableItem::Note(item) | EditableItem::SshKey(item) => {
+                    item.name.push_str(" (renamed)");
+                }
+                EditableItem::Card(item) => item.name.push_str(" (renamed)"),
+                EditableItem::Identity(item) => item.name.push_str(" (renamed)"),
+            });
+        }
+
+        /// Makes the server store each new item as `alter` leaves it.
+        pub(crate) fn alter_new_items(&self, alter: fn(&mut EditableItem)) {
+            *self.alters_new_items.lock().unwrap() = Some(alter);
         }
 
         /// Makes the next writes fail as for a server that does not answer; `None` takes
@@ -4356,17 +4368,10 @@ pub(crate) mod tests {
                 };
                 drop(writes);
                 let mut request = request;
-                if server.renames_new_items.load(Ordering::Relaxed)
+                if let Some(alter) = *server.alters_new_items.lock().unwrap()
                     && let FakeWriteRequest::Save { id: None, item } = &mut request
                 {
-                    match item {
-                        EditableItem::Login(item) => item.name.push_str(" (renamed)"),
-                        EditableItem::Note(item) | EditableItem::SshKey(item) => {
-                            item.name.push_str(" (renamed)");
-                        }
-                        EditableItem::Card(item) => item.name.push_str(" (renamed)"),
-                        EditableItem::Identity(item) => item.name.push_str(" (renamed)"),
-                    }
+                    alter(item);
                 }
                 match &request {
                     FakeWriteRequest::Save { item, .. } => {

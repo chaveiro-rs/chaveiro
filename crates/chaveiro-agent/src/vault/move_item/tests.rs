@@ -413,6 +413,24 @@ fn an_ssh_key_item_a_key_entry_names_is_refused_with_the_entry() {
     let error = refused(moving.move_item("home", "deploy", "work"));
     assert_eq!(error.reason.as_deref(), Some("named-by-entry"));
     assert!(error.message.contains("[keys.deploy] names it"), "{}", error.message);
+
+    // An entry naming the key by its fingerprint, worked out from the public key.
+    let public =
+        chaveiro_ssh::key::PublicKeyInfo::from_openssh_line(&fixture("id_ed25519_plain.pub"))
+            .unwrap();
+    let config = format!(
+        "{VAULTS}\n[keys.deploy]\nsource = \"vault\"\nvault = \"home\"\nfingerprint = \"{}\"\n",
+        public.fingerprint
+    );
+    let home = FakeVaultAccount::locked().with_key("key-1", "deploy", KeyPolicy::vault_default());
+    let moving = Moving::start(
+        "move-named-key-fingerprint",
+        &config,
+        vec![("home", home), ("work", FakeVaultAccount::locked())],
+        &[],
+    );
+    let error = refused(moving.move_item("home", "deploy", "work"));
+    assert_eq!(error.reason.as_deref(), Some("named-by-entry"), "(fingerprint): {}", error.message);
 }
 
 /// A KeePass database under [`MASTER_PASSWORD`] at `path`, without a recycle bin, holding
@@ -647,4 +665,110 @@ fn an_item_that_changes_while_the_dialog_is_open_is_not_moved() {
     let error = refused(moving.move_item("home", "GitHub", "work"));
     assert_eq!(error.reason.as_deref(), Some("changed-while-asked"), "{}", error.message);
     assert!(moving.server("work").writes().is_empty() && moving.server("home").writes().is_empty());
+}
+
+#[test]
+fn a_copy_that_loses_a_secret_or_its_totp_does_not_read_back() {
+    let cases: [(&str, fn(&mut EditableItem), &str); 2] = [
+        (
+            "password",
+            |item| {
+                if let EditableItem::Login(login) = item {
+                    login.password = Some(Zeroizing::new("something else".into()));
+                }
+            },
+            "the password differs",
+        ),
+        (
+            "totp",
+            |item| {
+                if let EditableItem::Login(login) = item {
+                    login.totp = None;
+                }
+            },
+            "the TOTP seed differs",
+        ),
+    ];
+    for (label, alter, expected) in cases {
+        let moving = Moving::two(
+            &format!("move-read-back-{label}"),
+            home_with_github(),
+            FakeVaultAccount::locked(),
+            &[DialogAnswer::Approve],
+        );
+        moving.server("work").alter_new_items(alter);
+        let error = refused(moving.move_item("home", "GitHub", "work"));
+        assert_eq!(error.reason.as_deref(), Some("read-back-mismatch"), "({label})");
+        assert!(error.message.contains(expected), "({label}): received: {}", error.message);
+        assert!(!error.message.contains(PASSWORD), "({label}): expected no value in the error");
+        assert!(moving.server("home").writes().is_empty(), "({label}): expected nothing trashed");
+    }
+}
+
+#[test]
+fn a_target_that_does_not_answer_may_hold_a_copy_and_the_error_says_where() {
+    let moving = Moving::two(
+        "move-no-answer",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    moving.server("work").fail_writes_with(Some(WriteError::Unavailable(
+        "(vault write): expected an answer | received: none".into(),
+    )));
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert!(
+        error.message.contains("vault \"work\" may hold a copy named \"GitHub\" even so"),
+        "(no answer): received: {}",
+        error.message
+    );
+    assert!(moving.server("home").writes().is_empty());
+}
+
+#[test]
+fn the_records_of_a_move_are_in_the_log_of_both_vaults_and_the_start_comes_first() {
+    let moving = Moving::two(
+        "move-audit",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    let answer = moved(moving.move_item("home", "GitHub", "work"));
+    let audit = moving.audit();
+    let moves: Vec<&str> =
+        audit.lines().filter(|line| line.contains(r#"move to \"work\""#)).collect();
+    let in_vault = |vault: &str, purpose: &str| {
+        moves
+            .iter()
+            .any(|line| line.contains(&format!(r#""vault":"{vault}""#)) && line.contains(purpose))
+    };
+    let done = format!("as {}", answer.to_id);
+    for vault in ["home", "work"] {
+        assert!(in_vault(vault, "started"), "(audit of {vault}): expected the start | {moves:?}");
+        assert!(in_vault(vault, &done), "(audit of {vault}): expected the move | {moves:?}");
+    }
+    let started = moves.iter().position(|line| line.contains("started")).unwrap();
+    let finished = moves.iter().position(|line| line.contains(&done)).unwrap();
+    assert!(started < finished, "(audit): expected the start before the move | {moves:?}");
+}
+
+#[test]
+fn a_target_that_asks_for_a_password_asks_for_its_own() {
+    let config = VAULTS.replacen(
+        "path = \"~/work.kdbx\"\nlock_after = \"never\"\ncli_gate = \"confirm\"",
+        "path = \"~/work.kdbx\"\nlock_after = \"never\"\ncli_gate = \"master\"",
+        1,
+    );
+    assert_ne!(config, VAULTS, "(config): expected work's gate replaced");
+    let moving = Moving::start(
+        "move-stricter-target",
+        &config,
+        vec![("home", home_with_github()), ("work", FakeVaultAccount::locked())],
+        &[DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+    moved(moving.move_item("home", "GitHub", "work"));
+    let shown = &moving.shown()[0];
+    assert_eq!(shown.ask, prompt::Ask::MasterPassword);
+    assert_eq!(shown.vault.as_deref(), Some("work"), "(dialog): expected work's password asked");
+    assert!(matches!(shown.action, prompt::Action::MoveItem { looser: false, .. }));
 }

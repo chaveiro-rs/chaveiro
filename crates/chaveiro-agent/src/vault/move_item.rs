@@ -31,7 +31,7 @@
 //! to` and names the target vault, the new id and the parts moved by name; never a value.
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::config::{Config, KeySource as ConfiguredSource, VaultKeySelector};
+use chaveiro_core::config::{Config, KeySource as ConfiguredSource};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::Gate;
 use chaveiro_prompt_proto as prompt;
@@ -48,7 +48,7 @@ use super::write::{
     WRITTEN_TYPES, check_unlocked, expiry, named, number_change_of, person_name, refusal_of,
     write_failure, write_question,
 };
-use super::{EditableItem, PlannedWrite, VaultItem, VaultWrite};
+use super::{EditableItem, PlannedWrite, VaultItem, VaultSshKey, VaultWrite, WriteError, selects};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -196,10 +196,21 @@ pub(crate) fn move_item(
     }
     let parts = prepared.parts.join(", ");
     let moved_words = |to_id: &str| format!("move to {to:?} as {to_id}: {parts}");
+    // Once the writes start, each record goes in the logs of both vaults: either one's
+    // log shows the move, whichever the user reads.
+    let file = |event: AuditEvent| {
+        state.audit.record(event.clone());
+        state.audit.record(AuditEvent { vault: target.audit_name(), ..event });
+    };
 
-    // 1. The new item, in the target.
+    // 1. The new item, in the target. The record before it says a move began, so an agent
+    // that stops half way leaves a trace of the copy it may have made.
+    file(AuditEvent {
+        approval: Some(approval.to_owned()),
+        ..record(AuditOutcome::Allowed, &name, Some(&id), format!("{to_words}: started"))
+    });
     let failed = |reason: &str, purpose: String, error: ControlError| {
-        state.audit.record(AuditEvent {
+        file(AuditEvent {
             reason: Some(reason.to_owned()),
             approval: Some(approval.to_owned()),
             ..record(AuditOutcome::Failed, &name, Some(&id), purpose)
@@ -217,13 +228,25 @@ pub(crate) fn move_item(
                 keyring_problem.as_deref(),
                 &error,
             );
-            let failure = ControlError::new(
-                failure.code,
-                format!(
-                    "{}; the item stays in vault {:?} only, as it was",
-                    failure.message, source.name
-                ),
-            );
+            // A write that got no answer may have been taken: the target may hold a copy.
+            let failure = if matches!(error, WriteError::Unavailable(_)) {
+                ControlError::new(
+                    failure.code,
+                    format!(
+                        "{}; the original stays in vault {:?}, but vault {to:?} may hold a copy \
+                         named {name:?} even so: look there before you move it again",
+                        failure.message, source.name
+                    ),
+                )
+            } else {
+                ControlError::new(
+                    failure.code,
+                    format!(
+                        "{}; the item stays in vault {:?} only, as it was",
+                        failure.message, source.name
+                    ),
+                )
+            };
             return Err(failed(reason, to_words.clone(), failure));
         }
     };
@@ -286,7 +309,7 @@ pub(crate) fn move_item(
             ));
         }
     };
-    state.audit.record(AuditEvent {
+    file(AuditEvent {
         approval: Some(approval.to_owned()),
         ..record(AuditOutcome::Allowed, &name, Some(&id), moved_words(&to_id))
     });
@@ -328,16 +351,17 @@ fn check_no_entry_names(config: &Config, route: &Route<'_>) -> Result<(), Refusa
     if found.item_type != ItemType::SshKey {
         return Ok(());
     }
+    // Matched as the key loader matches an entry to an item, the fingerprint taken from
+    // the public key itself.
+    let listed = VaultSshKey {
+        id: found.id.clone(),
+        name: found.name.clone(),
+        public_key: found.public_key.clone(),
+        policy: None,
+    };
     let entry = config.keys.iter().find(|key| {
         let ConfiguredSource::Vault { selector, .. } = &key.source else { return false };
-        key.source.is_held_by_vault(&route.source.name)
-            && match selector {
-                VaultKeySelector::ItemId(id) => id.eq_ignore_ascii_case(&found.id),
-                VaultKeySelector::Fingerprint(fingerprint) => {
-                    found.fingerprint.as_deref() == Some(fingerprint.as_str())
-                }
-                VaultKeySelector::ItemName(name) => *name == found.name,
-            }
+        key.source.is_held_by_vault(&route.source.name) && selects(selector, &listed)
     });
     match entry {
         Some(entry) => Err(Refusal::new(
