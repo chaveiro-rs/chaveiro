@@ -92,6 +92,12 @@ jobs:
           CHAVEIRO_TEST_AF_ALG: "1"
       # nextest does not run doctests.
       - run: cargo test --workspace --doc --locked
+      # The lint job runs on Linux, so code behind cfg(target_os = "macos") is linted here,
+      # on a runner with the SDK, rather than in a macOS lint job of its own. The check
+      # builds of the dependencies go into this job's cache with the rest.
+      - name: clippy on macOS
+        if: runner.os == 'macOS'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The step above skips these logins: they need the variable. Here `ssh` logs in to
       # an unprivileged sshd through the agent, once per key algorithm.
       # `--workspace` with a filter, not `-p`: features resolve as for the step above, so
