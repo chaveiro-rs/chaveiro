@@ -8,6 +8,11 @@ repository.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# What other crates' tests need from this one: on Linux, a seccomp filter that refuses
+# AF_ALG sockets, to check the fallback of the memory sealer.
+test-support = []
+
 [dependencies]
 chaveiro-core = { workspace = true }
 chaveiro-peercred = { workspace = true }

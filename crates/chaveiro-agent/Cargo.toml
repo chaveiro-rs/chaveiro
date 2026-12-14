@@ -38,6 +38,8 @@ zeroize = { workspace = true }
 [dev-dependencies]
 # Databases written with the settings a test needs, for the KeePass source.
 chaveiro-kdbx = { workspace = true, features = ["test-support"] }
+# A seccomp filter that refuses AF_ALG, for the memory sealer's fallback in `--check`.
+chaveiro-platform = { workspace = true, features = ["test-support"] }
 # Certificates made from fixed seeds, for the tests of the keys that carry one.
 chaveiro-ssh = { workspace = true, features = ["test-support"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
