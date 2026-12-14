@@ -18,6 +18,33 @@ const MEASURED_UNWRAPS: usize = 50;
 unsafe extern "C" {
     fn CFDictionaryGetValue(dictionary: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
     fn CFEqual(first: CFTypeRef, second: CFTypeRef) -> u8;
+    fn CFRetain(object: CFTypeRef) -> CFTypeRef;
+}
+
+/// `SecretData` wipes the immutable `CFData` it holds, as `SecKeyCreateDecryptedData`
+/// returns, through its read-only byte pointer rather than asking for mutable bytes.
+#[test]
+fn secret_data_wipes_an_immutable_cfdata_before_releasing_it() {
+    let immutable = data(&[0x5a; SESSION_KEY_LEN], "test data").unwrap();
+    // SAFETY: a valid CFData; the extra reference keeps it alive to be read after the drop,
+    // and `Owned` releases it.
+    let witness = Owned(unsafe { CFRetain(immutable.0) });
+    drop(SecretData(immutable));
+    assert_eq!(
+        bytes(&witness),
+        [0; SESSION_KEY_LEN],
+        "(an immutable CFData after SecretData's drop): expected zeroes"
+    );
+}
+
+#[test]
+fn secret_data_copy_of_holds_the_secret_and_wipes_it() {
+    let copy = SecretData::copy_of(&[0xa5; SESSION_KEY_LEN]).unwrap();
+    assert_eq!(bytes(&copy.0), [0xa5; SESSION_KEY_LEN], "(the copy): expected the secret");
+    // SAFETY: as above.
+    let witness = Owned(unsafe { CFRetain(copy.0.0) });
+    drop(copy);
+    assert_eq!(bytes(&witness), [0; SESSION_KEY_LEN], "(the copy after its drop)");
 }
 
 #[link(name = "Security", kind = "framework")]

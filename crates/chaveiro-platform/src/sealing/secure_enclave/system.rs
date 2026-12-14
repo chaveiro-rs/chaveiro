@@ -66,7 +66,6 @@ unsafe extern "C" {
     fn CFDataAppendBytes(data: CFMutableDataRef, bytes: *const u8, length: CFIndex);
     fn CFDataGetLength(data: CFDataRef) -> CFIndex;
     fn CFDataGetBytePtr(data: CFDataRef) -> *const u8;
-    fn CFDataGetMutableBytePtr(data: CFMutableDataRef) -> *mut u8;
     fn CFErrorGetCode(error: CFErrorRef) -> CFIndex;
     fn CFErrorCopyDescription(error: CFErrorRef) -> CFStringRef;
     fn CFStringGetCString(
@@ -216,11 +215,12 @@ fn bytes(data: &Owned) -> &[u8] {
 struct SecretData(Owned);
 
 impl SecretData {
-    /// A mutable `CFData` with a copy of `secret`, sized once so it never moves.
+    /// A mutable `CFData` with a copy of `secret`. Its capacity is `secret`'s length, so the
+    /// one append fills it without growing it, and no copy is left behind in a freed buffer.
     fn copy_of(secret: &[u8]) -> Result<Self, SealError> {
-        // SAFETY: a null allocator is the default one; capacity zero means unbounded. The
-        // result follows the Create rule.
-        let created = unsafe { CFDataCreateMutable(ptr::null(), 0) };
+        // SAFETY: a null allocator is the default one; a non-zero capacity is a fixed
+        // maximum. The result follows the Create rule.
+        let created = unsafe { CFDataCreateMutable(ptr::null(), secret.len() as CFIndex) };
         let held = Self(Owned::new(created.cast_const(), "copy the session key", ptr::null())?);
         // SAFETY: `created` is a valid mutable CFData and `secret` is valid for its length.
         unsafe { CFDataAppendBytes(created, secret.as_ptr(), secret.len() as CFIndex) };
@@ -234,14 +234,14 @@ impl Drop for SecretData {
         if length == 0 {
             return;
         }
+        // `CFDataGetBytePtr`, not `CFDataGetMutableBytePtr`: the data
+        // `SecKeyCreateDecryptedData` returns is immutable, and may be a bridged `NSData`
+        // that raises when asked for mutable bytes.
+        let pointer = bytes(&self.0).as_ptr().cast_mut();
         // SAFETY: this value holds the only reference to the CFData: either it made it, or
         // `SecKeyCreateDecryptedData` returned it under the Create rule and nothing else
-        // has seen it. Writing its bytes, which `CFDataGetMutableBytePtr` returns for a
-        // mutable object and `CFDataGetBytePtr` for the immutable one the decryption made,
-        // touches memory no one else reads.
-        let pointer = unsafe { CFDataGetMutableBytePtr(self.0.0.cast_mut()) };
-        let pointer = if pointer.is_null() { bytes(&self.0).as_ptr().cast_mut() } else { pointer };
-        // SAFETY: the pointer covers the `length` bytes the object holds, read above.
+        // has seen it. Its bytes are writable heap memory that no one else reads, and the
+        // pointer covers the `length` of them read above.
         unsafe { std::slice::from_raw_parts_mut(pointer, length) }.zeroize();
     }
 }
