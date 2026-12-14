@@ -20,16 +20,13 @@ const PROBE: &[u8] = b"chaveiro memory sealing probe";
 /// The sealer of this system, after a seal and an open with it worked.
 ///
 /// # Errors
-/// Why there is none, in `expected | received` words: this system has no backend, or the
-/// system refused it.
+/// Why there is none: this system has no backend yet (a short phrase, which the agent puts
+/// after "only pinned, not sealed:"), or the backend failed its seal and open, in
+/// `expected | received` words.
 pub fn detect_memory_sealer() -> Result<&'static dyn MemorySealer, String> {
     match system_sealer() {
         Some(sealer) => probe(sealer).map(|()| sealer),
-        None => Err(format!(
-            "(memory sealing): expected a backend that keeps the session key out of the agent's \
-             memory | received: none on {} yet",
-            std::env::consts::OS
-        )),
+        None => Err(format!("no backend on {} yet", std::env::consts::OS)),
     }
 }
 
@@ -127,12 +124,6 @@ mod tests {
     #[test]
     fn a_system_without_a_backend_says_so() {
         let reason = detect_memory_sealer().map(|sealer| sealer.backend()).unwrap_err();
-        assert!(
-            reason.starts_with(
-                "(memory sealing): expected a backend that keeps the session key out of the \
-                 agent's memory | received: none on "
-            ),
-            "received: {reason}"
-        );
+        assert_eq!(reason, format!("no backend on {} yet", std::env::consts::OS));
     }
 }
