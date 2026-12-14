@@ -51,16 +51,12 @@ fn open_system_log() -> Option<Box<dyn SystemLog>> {
 /// Logs what [`environment::start_without_loader_variables`] found, once the log is open.
 fn log_loader_start(start: LoaderStart) {
     match start {
-        LoaderStart::Clean => {}
+        // `main` ends the process on a refusal before the log is open.
+        LoaderStart::Clean | LoaderStart::Refused(_) => {}
         LoaderStart::StartedAgainWithout(removed) => diagnostics::info(format_args!(
             "started again without {} in the environment: the loader loads code into the \
              agent from them",
             removed.join(", ")
-        )),
-        LoaderStart::PutBack(set) => diagnostics::warning(format_args!(
-            "({}): expected none after starting again without them | received: set again; \
-             the agent runs with them",
-            set.join(", ")
         )),
         LoaderStart::NotStartedAgain { variables, error } => diagnostics::warning(format_args!(
             "({}): expected the agent to start again without them | received: {error}; \
@@ -95,11 +91,24 @@ fn check(config_file: Option<PathBuf>) -> ExitCode {
     if report.passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// [`environment::start_without_loader_variables`], which `main` calls first.
+#[allow(unsafe_code, reason = "the loader start changes the environment; see SAFETY")]
+fn start_without_loader_variables_from_main() -> LoaderStart {
+    // SAFETY: only `main` calls this, before anything else, so this is the only thread.
+    unsafe { environment::start_without_loader_variables() }
+}
+
 fn main() -> ExitCode {
     // Before anything else: on Linux, a loader variable in the environment starts the agent
     // again without it, so the library it names is not in the process that holds the keys.
     // Nothing is read or held yet, and this does not return when it starts again.
-    let loader_start = environment::start_without_loader_variables();
+    let loader_start = start_without_loader_variables_from_main();
+    // Loader variables beside the marker of a second start: no second start has them, so
+    // nothing is read, not even the arguments, in a process with their library in it.
+    if let Some(refusal) = loader_start.refusal() {
+        diagnostics::error(format_args!("{refusal}"));
+        return ExitCode::FAILURE;
+    }
     // Before anything that can panic: the default hook would print the message, and with it
     // whatever value the program was holding.
     chaveiro_platform::panic_report::install();

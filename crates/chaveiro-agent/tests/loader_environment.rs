@@ -29,6 +29,10 @@ use std::time::{Duration, Instant};
 /// The longest the agent gets to start again and log it.
 const DEADLINE: Duration = Duration::from_secs(60);
 
+/// The longest a refused agent gets to exit: it reads nothing first, and the test must end
+/// with its own message before nextest's 60 s limit.
+const REFUSAL_DEADLINE: Duration = Duration::from_secs(20);
+
 /// The constructor of the library preloaded into the agent: one line per load.
 const PRELOADED_LIBRARY_SOURCE: &str = r#"
 #include <stdio.h>
@@ -89,6 +93,16 @@ impl Sandbox {
 
     /// Starts the agent as a daemon in this sandbox, with `variables` set.
     fn start_agent(&mut self, variables: &[(&str, &Path)]) -> u32 {
+        // Nothing reads a serving agent's standard error, whose pipe would fill up.
+        let agent = self.agent_command(variables).stderr(Stdio::null()).spawn().unwrap();
+        let pid = agent.id();
+        self.agent = Some(agent);
+        pid
+    }
+
+    /// The agent's command line in this sandbox, with `variables` set and standard error
+    /// piped.
+    fn agent_command(&self, variables: &[(&str, &Path)]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_chaveiro-agent"));
         command
             .env("CHAVEIRO_CONFIG_DIR", self.path("config"))
@@ -110,14 +124,38 @@ impl Sandbox {
             .env_remove("CHAVEIRO_REMOVED_LOADER_VARIABLES")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         for (name, value) in variables {
             command.env(name, value);
         }
-        let agent = command.spawn().unwrap();
-        let pid = agent.id();
-        self.agent = Some(agent);
-        pid
+        command
+    }
+
+    /// Starts the agent with `variables` set and waits for it to exit, killing it after
+    /// [`REFUSAL_DEADLINE`]: its exit status, or what kept it from one, and its standard error.
+    fn run_agent_until_it_exits(&self, variables: &[(&str, &Path)]) -> (String, String) {
+        use std::io::Read as _;
+
+        let mut agent = self.agent_command(variables).spawn().unwrap();
+        let mut stderr = agent.stderr.take().unwrap();
+        let reader = thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        });
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = agent.try_wait().unwrap() {
+                break status.to_string();
+            }
+            if started.elapsed() > REFUSAL_DEADLINE {
+                let _ = agent.kill();
+                let _ = agent.wait();
+                break format!("still running after {REFUSAL_DEADLINE:?}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        (status, reader.join().unwrap())
     }
 
     /// The agent's log once it holds `line`, or a panic at the deadline.
@@ -197,6 +235,36 @@ fn an_agent_started_with_ld_preload_serves_without_the_library_and_logs_the_vari
             "(/proc/{pid}/environ): expected no LD_PRELOAD | received: {environment}"
         );
     }
+}
+
+#[test]
+fn an_agent_started_with_ld_preload_and_a_forged_marker_refuses_to_start() {
+    let sandbox = Sandbox::new("forged-marker");
+    let library = sandbox.build_preloaded_library();
+
+    // The marker a second start has, set by hand: before, the agent took it for one, logged
+    // a warning and served with the library loaded.
+    let (status, stderr) = sandbox.run_agent_until_it_exits(&[
+        ("LD_PRELOAD", &library),
+        ("CHAVEIRO_REMOVED_LOADER_VARIABLES", Path::new("x")),
+    ]);
+
+    assert_eq!(
+        status, "exit status: 1",
+        "(agent with LD_PRELOAD and a forged marker): expected it to exit 1 | received: \
+         {status}\n{stderr}"
+    );
+    assert!(
+        stderr.contains("(CHAVEIRO_REMOVED_LOADER_VARIABLES with LD_PRELOAD): expected"),
+        "(agent standard error): expected the refusal naming LD_PRELOAD | received:\n{stderr}"
+    );
+    let log = sandbox.path("state").join("agent.log");
+    assert!(
+        !log.exists(),
+        "({}): expected no log, as the refused agent reads nothing | received: {}",
+        log.display(),
+        fs::read_to_string(&log).unwrap_or_default()
+    );
 }
 
 #[test]

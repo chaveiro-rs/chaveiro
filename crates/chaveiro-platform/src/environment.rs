@@ -104,18 +104,33 @@ pub enum LoaderStart {
     /// No loader variable was set.
     Clean,
     /// This is the second start, without the variables named: the first had them.
-    StartedAgainWithout(Vec<String>),
-    /// The variables named are set in the second start too, which was asked to have none:
-    /// something puts them back. The process was not started a third time.
-    PutBack(Vec<String>),
+    StartedAgainWithout(Vec<&'static str>),
+    /// The variables named are set beside [`REMOVED_LOADER_VARIABLES`]. A second start never
+    /// has them, as the first passes it an environment without them, so the marker was set
+    /// by someone else to keep the variables in. The caller ends the process.
+    Refused(Vec<&'static str>),
     /// The variables named are set, and starting again without them failed: the process
     /// goes on with them.
     NotStartedAgain {
         /// The loader variables that are set.
-        variables: Vec<String>,
+        variables: Vec<&'static str>,
         /// Why the start failed.
         error: io::Error,
     },
+}
+
+impl LoaderStart {
+    /// The message for [`LoaderStart::Refused`], `None` for any other start.
+    #[must_use]
+    pub fn refusal(&self) -> Option<String> {
+        let Self::Refused(set) = self else { return None };
+        Some(format!(
+            "({REMOVED_LOADER_VARIABLES} with {}): expected the loader variables or the marker, \
+             never both | received: both; the agent does not start with a library the loader \
+             loads from them",
+            set.join(", ")
+        ))
+    }
 }
 
 // The plan is compiled, and tested, on every system; only Linux acts on it.
@@ -126,31 +141,32 @@ enum LoaderPlan {
     /// Go on: none is set.
     Clean,
     /// Go on: this is the second start, which the first started without these.
-    StartedAgainWithout(Vec<String>),
-    /// Go on: the second start has these again.
-    PutBack(Vec<String>),
+    StartedAgainWithout(Vec<&'static str>),
+    /// Stop: these are set beside the marker, which only a second start has.
+    Refuse(Vec<&'static str>),
     /// Start again without these.
-    StartAgainWithout(Vec<String>),
+    StartAgainWithout(Vec<&'static str>),
 }
 
 /// The plan for a process whose variable `name` is `variable(name)`.
+///
+/// Loader variables beside the marker are refused rather than removed in a third start:
+/// that cannot loop, and a forged marker cannot keep them in a process that serves.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only Linux starts again"))]
 fn loader_plan(variable: &dyn Fn(&str) -> Option<OsString>) -> LoaderPlan {
-    let set: Vec<String> = LOADER_VARIABLES
-        .iter()
-        .filter(|name| variable(name).is_some())
-        .map(|name| (*name).to_owned())
-        .collect();
+    let set: Vec<&'static str> =
+        LOADER_VARIABLES.into_iter().filter(|name| variable(name).is_some()).collect();
     match variable(REMOVED_LOADER_VARIABLES) {
-        Some(_) if !set.is_empty() => LoaderPlan::PutBack(set),
-        Some(removed) => LoaderPlan::StartedAgainWithout(
-            removed
-                .to_string_lossy()
-                .split(',')
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        ),
+        Some(_) if !set.is_empty() => LoaderPlan::Refuse(set),
+        Some(removed) => {
+            // The marker is text from the environment, and the names go to the log: keep
+            // only the names this module knows.
+            let removed = removed.to_string_lossy();
+            let named: Vec<&str> = removed.split(',').collect();
+            LoaderPlan::StartedAgainWithout(
+                LOADER_VARIABLES.into_iter().filter(|name| named.contains(name)).collect(),
+            )
+        }
         None if set.is_empty() => LoaderPlan::Clean,
         None => LoaderPlan::StartAgainWithout(set),
     }
@@ -161,12 +177,11 @@ fn loader_plan(variable: &dyn Fn(&str) -> Option<OsString>) -> LoaderPlan {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only Linux starts again"))]
 fn environment_without(
     current: impl Iterator<Item = (OsString, OsString)>,
-    removed: &[String],
+    removed: &[&str],
 ) -> Vec<(OsString, OsString)> {
     let mut environment: Vec<(OsString, OsString)> = current
         .filter(|(name, _)| {
-            name != REMOVED_LOADER_VARIABLES
-                && !removed.iter().any(|removed| name == removed.as_str())
+            name != REMOVED_LOADER_VARIABLES && !removed.iter().any(|removed| *name == **removed)
         })
         .collect();
     environment.push((REMOVED_LOADER_VARIABLES.into(), removed.join(",").into()));
@@ -175,21 +190,34 @@ fn environment_without(
 
 /// On Linux, when a loader variable is set, starts this program again in this process,
 /// with the same arguments and without the loader variables, and does not return. Says
-/// what it found otherwise; the caller logs it once its log is open.
+/// what it found otherwise; the caller ends the process on [`LoaderStart::Refused`] and
+/// logs the rest once its log is open. It removes [`REMOVED_LOADER_VARIABLES`] from this
+/// process's environment, so no program the agent starts sees it.
 ///
-/// Call it first thing in `main`, before anything is read that the program protects. The
-/// second start is `/proc/self/exe`, the file this process runs, whatever its path names
-/// by then, and keeps the process id, so a service manager sees no change.
+/// The second start is `/proc/self/exe`, the file this process runs, whatever its path
+/// names by then, and keeps the process id, so a service manager sees no change.
 ///
 /// Elsewhere it does nothing and says [`LoaderStart::Clean`].
+///
+/// # Safety
+///
+/// Call it first thing in `main`, before anything is read that the program protects and
+/// while the process has one thread: it changes the environment, which another thread
+/// could be reading.
 #[must_use]
-pub fn start_without_loader_variables() -> LoaderStart {
+#[allow(unsafe_code, reason = "removing a variable is unsafe while other threads may read")]
+pub unsafe fn start_without_loader_variables() -> LoaderStart {
     #[cfg(target_os = "linux")]
     {
-        match loader_plan(&|name| std::env::var_os(name)) {
+        let plan = loader_plan(&|name| std::env::var_os(name));
+        if std::env::var_os(REMOVED_LOADER_VARIABLES).is_some() {
+            // SAFETY: the caller has the only thread (see `# Safety`).
+            unsafe { std::env::remove_var(REMOVED_LOADER_VARIABLES) };
+        }
+        match plan {
             LoaderPlan::Clean => LoaderStart::Clean,
             LoaderPlan::StartedAgainWithout(removed) => LoaderStart::StartedAgainWithout(removed),
-            LoaderPlan::PutBack(set) => LoaderStart::PutBack(set),
+            LoaderPlan::Refuse(set) => LoaderStart::Refused(set),
             LoaderPlan::StartAgainWithout(set) => {
                 let error = start_again_without(&set);
                 LoaderStart::NotStartedAgain { variables: set, error }
@@ -205,7 +233,7 @@ pub fn start_without_loader_variables() -> LoaderStart {
 /// Replaces this process with `/proc/self/exe`, this process's arguments, and its
 /// environment without `removed`. Returns only the error of a start that failed.
 #[cfg(target_os = "linux")]
-fn start_again_without(removed: &[String]) -> io::Error {
+fn start_again_without(removed: &[&str]) -> io::Error {
     use std::os::unix::process::CommandExt as _;
 
     let mut arguments = std::env::args_os();
@@ -252,11 +280,7 @@ mod tests {
         ]));
         assert_eq!(
             plan,
-            LoaderPlan::StartAgainWithout(vec![
-                "LD_PRELOAD".to_owned(),
-                "LD_AUDIT".to_owned(),
-                "LD_LIBRARY_PATH".to_owned()
-            ]),
+            LoaderPlan::StartAgainWithout(vec!["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"]),
             "(three loader variables, one of them empty): expected a start without all three"
         );
     }
@@ -267,25 +291,64 @@ mod tests {
             REMOVED_LOADER_VARIABLES,
             "LD_PRELOAD,GLIBC_TUNABLES",
         )]));
+        assert_eq!(plan, LoaderPlan::StartedAgainWithout(vec!["LD_PRELOAD", "GLIBC_TUNABLES"]));
+    }
+
+    #[test]
+    fn the_second_start_names_only_loader_variables_from_the_marker() {
+        let plan = loader_plan(&environment_of(&[(
+            REMOVED_LOADER_VARIABLES,
+            "LD_PRELOAD,PATH,\u{1b}[31mforged log line\n,,LD_AUDIT",
+        )]));
         assert_eq!(
             plan,
-            LoaderPlan::StartedAgainWithout(vec![
-                "LD_PRELOAD".to_owned(),
-                "GLIBC_TUNABLES".to_owned()
-            ])
+            LoaderPlan::StartedAgainWithout(vec!["LD_PRELOAD", "LD_AUDIT"]),
+            "(marker with names that are no loader variables): expected those names dropped"
         );
     }
 
     #[test]
-    fn a_variable_put_back_in_the_second_start_does_not_start_a_third() {
+    fn a_variable_put_back_in_the_second_start_is_refused_not_started_again() {
         let plan = loader_plan(&environment_of(&[
             (REMOVED_LOADER_VARIABLES, "LD_PRELOAD"),
             ("LD_PRELOAD", "/tmp/evil.so"),
         ]));
         assert_eq!(
             plan,
-            LoaderPlan::PutBack(vec!["LD_PRELOAD".to_owned()]),
-            "(loader variable in the second start): expected PutBack, not another start"
+            LoaderPlan::Refuse(vec!["LD_PRELOAD"]),
+            "(loader variable in the second start): expected Refuse, neither a run with it \
+             nor another start"
+        );
+    }
+
+    #[test]
+    fn a_forged_marker_beside_a_loader_variable_is_refused() {
+        let plan = loader_plan(&environment_of(&[
+            (REMOVED_LOADER_VARIABLES, "x"),
+            ("LD_PRELOAD", "/tmp/evil.so"),
+            ("GCONV_PATH", "/tmp/gconv"),
+        ]));
+        assert_eq!(
+            plan,
+            LoaderPlan::Refuse(vec!["LD_PRELOAD", "GCONV_PATH"]),
+            "(LD_PRELOAD and GCONV_PATH with a forged marker): expected Refuse"
+        );
+    }
+
+    #[test]
+    fn a_refused_start_names_the_marker_and_the_variables() {
+        let refusal = LoaderStart::Refused(vec!["LD_PRELOAD", "LD_AUDIT"]).refusal();
+        assert_eq!(
+            refusal.as_deref(),
+            Some(
+                "(CHAVEIRO_REMOVED_LOADER_VARIABLES with LD_PRELOAD, LD_AUDIT): expected the \
+                 loader variables or the marker, never both | received: both; the agent does \
+                 not start with a library the loader loads from them"
+            )
+        );
+        assert!(
+            LoaderStart::Clean.refusal().is_none(),
+            "(clean start): expected no refusal | received: one"
         );
     }
 
@@ -300,7 +363,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(name, value)| (OsString::from(name), OsString::from(value)));
-        let removed = ["LD_PRELOAD".to_owned(), "GCONV_PATH".to_owned()];
+        let removed = ["LD_PRELOAD", "GCONV_PATH"];
 
         let environment = environment_without(current, &removed);
 
@@ -373,13 +436,16 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code, reason = "the call's contract is about threads; see SAFETY")]
     fn a_process_off_linux_or_without_loader_variables_is_clean() {
         // The test runner's own environment has no loader variable on CI; where it does,
         // this would start the test binary again, so the call is made only without one.
         if LOADER_VARIABLES.iter().all(|name| std::env::var_os(name).is_none())
             && std::env::var_os(REMOVED_LOADER_VARIABLES).is_none()
         {
-            let start = start_without_loader_variables();
+            // SAFETY: without the marker it changes no variable, so the test runner's other
+            // threads read an environment nothing writes.
+            let start = unsafe { start_without_loader_variables() };
             assert!(
                 matches!(start, LoaderStart::Clean),
                 "(clean environment): expected Clean | received: {start:?}"

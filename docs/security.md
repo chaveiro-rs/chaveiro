@@ -414,8 +414,11 @@ Some copies remain out of reach:
   with the same process id and arguments and without them, and logs which ones it removed.
   Nothing is read or held before that. The library still ran in the first start, where it
   can do whatever a program of yours can; it just has no place in the process that holds
-  the keys. If a variable comes back in the second start, the agent logs it and runs with
-  it rather than start a third time.
+  the keys. The second start has a marker, `CHAVEIRO_REMOVED_LOADER_VARIABLES`, and none of
+  those variables, since the first passes it an environment without them. A start with both
+  the marker and a loader variable did not come from the agent: it exits with an error
+  naming the variables, before it reads its arguments, rather than run with them or start
+  a third time.
 - The bundled dialog and window start with an allow-list of the agent's environment: the
   display and session (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_*`,
   `DBUS_SESSION_BUS_ADDRESS`, `WSL*`), the locale (`LANG`, `LANGUAGE`, `LC_*`), `HOME`,
