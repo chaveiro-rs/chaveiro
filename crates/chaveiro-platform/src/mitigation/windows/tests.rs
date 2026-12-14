@@ -5,8 +5,9 @@
 //!
 //! The hook DLL is built here with `rustc` from [`HOOK_PROBE_SOURCE`]: when loaded into a
 //! process that has [`MARKER_DIRECTORY_VARIABLE`] set, it writes a file named after the
-//! process id there. Every other process it is loaded into (a global hook reaches every
-//! program on the desktop) sees it do nothing.
+//! process id there. The hook test sets its hook from a thread on a desktop of its own
+//! ([`PrivateDesktop`]), with its two pump processes moved there, so the DLL loads into
+//! nothing else the user runs.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
@@ -15,8 +16,11 @@ use std::process::Command;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, FreeLibrary, HMODULE};
+use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, FreeLibrary, GENERIC_ALL, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, CreateDesktopW, HDESK, OpenDesktopW, SetThreadDesktop,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentThreadId, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW,
@@ -35,6 +39,8 @@ const ROLE_VARIABLE: &str = "CHAVEIRO_TEST_MITIGATION_ROLE";
 const MARKER_DIRECTORY_VARIABLE: &str = "CHAVEIRO_TEST_HOOK_MARKER_DIR";
 /// The directory holding the probe DLL, for the library search role.
 const PROBE_DIRECTORY_VARIABLE: &str = "CHAVEIRO_TEST_PROBE_DIR";
+/// The private desktop the pump role moves its message thread to.
+const DESKTOP_VARIABLE: &str = "CHAVEIRO_TEST_HOOK_DESKTOP";
 const READY_PREFIX: &str = "chaveiro-pump-thread=";
 
 const HOOK_PROBE_SOURCE: &str = r#"
@@ -81,8 +87,82 @@ impl ScratchDirectory {
 
 impl Drop for ScratchDirectory {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // A probe DLL stays locked until the last process that loaded it has ended.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::remove_dir_all(&self.0).is_err() && self.0.exists() {
+            if Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
+}
+
+/// Removes the scratch directories of earlier runs that could not be removed then (a probe
+/// DLL a process still held), once they are an hour old.
+fn remove_stale_scratch_directories() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    for entry in entries.flatten() {
+        let stale = entry.file_name().to_string_lossy().starts_with("chaveiro-mitigation-")
+            && entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified.elapsed().unwrap_or_default().as_secs() > 3600);
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// A desktop of its own for the hook test: a global hook reaches only the threads on the
+/// desktop of the thread that sets it, so the probe DLL loads into the test's processes
+/// and into nothing else the user runs, elevated or not.
+struct PrivateDesktop {
+    handle: HDESK,
+    name: String,
+}
+
+impl PrivateDesktop {
+    fn new() -> Self {
+        let name = format!("chaveiro-test-hooks-{}", std::process::id());
+        let wide_name = wide(&name);
+        // SAFETY: the name is NUL-terminated; no device, mode or attributes.
+        let handle = unsafe {
+            CreateDesktopW(
+                wide_name.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                GENERIC_ALL,
+                ptr::null(),
+            )
+        };
+        assert!(
+            !handle.is_null(),
+            "(CreateDesktopW {name}): expected a desktop | received: {}",
+            io::Error::last_os_error()
+        );
+        Self { handle, name }
+    }
+}
+
+impl Drop for PrivateDesktop {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateDesktopW and is closed once.
+        unsafe { CloseDesktop(self.handle) };
+    }
+}
+
+/// Moves the calling thread, which must have no window or hook yet, to desktop `name`.
+fn move_this_thread_to_desktop(name: &str) {
+    let wide_name = wide(name);
+    // SAFETY: the name is NUL-terminated.
+    let desktop = unsafe { OpenDesktopW(wide_name.as_ptr(), 0, 0, GENERIC_ALL) };
+    assert!(!desktop.is_null(), "(OpenDesktopW {name}): {}", io::Error::last_os_error());
+    // SAFETY: `desktop` is open; the thread has no window or hook. The desktop stays open
+    // for as long as the thread is assigned to it.
+    let moved = unsafe { SetThreadDesktop(desktop) };
+    assert_ne!(moved, 0, "(SetThreadDesktop {name}): {}", io::Error::last_os_error());
 }
 
 /// The probe DLL, built into `directory`.
@@ -193,8 +273,19 @@ fn after_the_restriction_a_library_beside_the_program_is_not_loaded_by_name() {
     assert!(run_with(&request, Policies::NONE), "(library search child)");
 }
 
-/// Plays a program with a message loop: says its thread, then pumps until `WM_QUIT`.
+/// Plays a program with a message loop on the test's private desktop: a fresh thread moves
+/// there, says its id, then pumps until `WM_QUIT`.
 fn pump_messages() {
+    let desktop = std::env::var(DESKTOP_VARIABLE).unwrap();
+    std::thread::spawn(move || {
+        move_this_thread_to_desktop(&desktop);
+        pump_this_thread();
+    })
+    .join()
+    .unwrap();
+}
+
+fn pump_this_thread() {
     let mut message = MSG::default();
     // SAFETY: `message` is writable; this creates the thread's message queue.
     unsafe { PeekMessageW(&raw mut message, ptr::null_mut(), 0, 0, PM_NOREMOVE) };
@@ -217,10 +308,11 @@ struct Pump {
     _stdout: BufReader<io::PipeReader>,
 }
 
-fn start_pump(name: &str, markers: &Path, policies: Policies) -> Pump {
+fn start_pump(name: &str, markers: &Path, desktop: &str, policies: Policies) -> Pump {
     let (reader, writer) = io::pipe().unwrap();
     let request = role_request(name, "pump")
         .envs([(MARKER_DIRECTORY_VARIABLE, markers.as_os_str())])
+        .envs([(DESKTOP_VARIABLE, desktop)])
         .stdout(writer);
     let created = create_process(&request, None, 0, policies).unwrap();
     drop(request);
@@ -263,12 +355,58 @@ fn a_global_window_hook_dll_is_loaded_into_a_plain_process_but_not_a_protected_o
     if std::env::var(ROLE_VARIABLE).as_deref() == Ok("pump") {
         return pump_messages();
     }
+    remove_stale_scratch_directories();
+    let desktop = PrivateDesktop::new();
     let markers = ScratchDirectory::new("hook-markers");
-    let mut plain = start_pump(NAME, &markers.0, Policies::NONE);
-    let mut protected = start_pump(NAME, &markers.0, Policies::ALL);
-
     let probe_directory = ScratchDirectory::new("hook-probe");
-    let library = wide(&hook_probe(&probe_directory.0).display().to_string());
+    let library = hook_probe(&probe_directory.0);
+    let mut plain = start_pump(NAME, &markers.0, &desktop.name, Policies::NONE);
+    let mut protected = start_pump(NAME, &markers.0, &desktop.name, Policies::ALL);
+    let markers_of = |pump: &Pump| markers.0.join(pump.child.id().to_string());
+    let (plain_marker, protected_marker) = (markers_of(&plain), markers_of(&protected));
+    let (plain_thread, protected_thread) = (plain.thread, protected.thread);
+
+    // The hook is set from a thread on the private desktop, so it reaches only the pumps.
+    let desktop_name = desktop.name.clone();
+    let (loaded_into_plain, loaded_into_protected) = std::thread::spawn(move || {
+        move_this_thread_to_desktop(&desktop_name);
+        hook_and_watch(
+            &library,
+            (plain_thread, &plain_marker),
+            (protected_thread, &protected_marker),
+        )
+    })
+    .join()
+    .unwrap();
+
+    for pump in [&mut plain, &mut protected] {
+        // SAFETY: plain values.
+        unsafe { PostThreadMessageW(pump.thread, WM_QUIT, 0, 0) };
+        let _ = pump.child.wait();
+    }
+    drop(desktop);
+
+    assert!(
+        loaded_into_plain,
+        "(hook DLL in the process without policies): expected loaded, or the check proves \
+         nothing | received: no marker after 10 s"
+    );
+    assert!(
+        !loaded_into_protected,
+        "(hook DLL in the process with extension_points_disabled): expected not loaded | \
+         received: its marker"
+    );
+}
+
+/// Sets a global `WH_GETMESSAGE` hook from `library` on this thread's desktop, posts to
+/// both pump threads until the plain one's marker shows up or 10 s pass, then unhooks.
+/// Returns whether each marker exists.
+fn hook_and_watch(
+    library: &Path,
+    (plain_thread, plain_marker): (u32, &Path),
+    (protected_thread, protected_marker): (u32, &Path),
+) -> (bool, bool) {
+    let library = wide(&library.display().to_string());
     // SAFETY: the path is NUL-terminated; the probe does nothing in this process, which
     // does not have the marker variable.
     let module: HMODULE = unsafe { LoadLibraryW(library.as_ptr()) };
@@ -284,44 +422,27 @@ fn a_global_window_hook_dll_is_loaded_into_a_plain_process_but_not_a_protected_o
         >(hook_procedure)
     };
     // SAFETY: the procedure lives in `module`, which stays loaded until after the unhook;
-    // thread 0 hooks every program on this desktop.
+    // thread 0 hooks every program on this thread's desktop, the private one.
     let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(hook_procedure), module, 0) };
     assert!(!hook.is_null(), "(SetWindowsHookExW): {}", io::Error::last_os_error());
 
-    let marker = |pump: &Pump| markers.0.join(pump.child.id().to_string());
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !marker(&plain).exists() && Instant::now() < deadline {
-        for pump in [&plain, &protected] {
+    while !plain_marker.exists() && Instant::now() < deadline {
+        for thread in [plain_thread, protected_thread] {
             // SAFETY: plain values; a message to a thread that has a queue.
-            unsafe { PostThreadMessageW(pump.thread, WM_NULL, 0, 0) };
+            unsafe { PostThreadMessageW(thread, WM_NULL, 0, 0) };
         }
         serve_messages_for(Duration::from_millis(100));
     }
     // A last round for the protected one, after the plain one loaded it.
     // SAFETY: as above.
-    unsafe { PostThreadMessageW(protected.thread, WM_NULL, 0, 0) };
+    unsafe { PostThreadMessageW(protected_thread, WM_NULL, 0, 0) };
     serve_messages_for(Duration::from_millis(500));
-    let loaded_into_plain = marker(&plain).exists();
-    let loaded_into_protected = marker(&protected).exists();
+    let loaded = (plain_marker.exists(), protected_marker.exists());
 
     // SAFETY: `hook` is the hook set above, unhooked once.
     unsafe { UnhookWindowsHookEx(hook) };
-    for pump in [&mut plain, &mut protected] {
-        // SAFETY: plain values.
-        unsafe { PostThreadMessageW(pump.thread, WM_QUIT, 0, 0) };
-        let _ = pump.child.wait();
-    }
     // SAFETY: loaded above; its hook is gone.
     unsafe { FreeLibrary(module) };
-
-    assert!(
-        loaded_into_plain,
-        "(hook DLL in the process without policies): expected loaded, or the check proves \
-         nothing | received: no marker after 10 s"
-    );
-    assert!(
-        !loaded_into_protected,
-        "(hook DLL in the process with extension_points_disabled): expected not loaded | \
-         received: its marker"
-    );
+    loaded
 }
