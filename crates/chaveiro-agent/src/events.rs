@@ -424,7 +424,7 @@ mod tests {
         }
     }
 
-    const LOCKED: Event = Event::Vault { change: VaultChange::Locked };
+    const LOCKED: Event = Event::Vault { change: VaultChange::Locked, vault: None };
 
     /// The daemon's window, and the one that replaces it.
     const A_WINDOW: ProcessIdentity = ProcessIdentity { pid: 4242, start_time: Some(77) };

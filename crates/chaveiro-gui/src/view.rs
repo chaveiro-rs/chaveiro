@@ -232,6 +232,28 @@ pub struct VaultView {
     pub item_editor: Option<ItemEditorView>,
     /// The quick unlock toggle of the locked screen and of the toolbar.
     pub quick_unlock: QuickUnlockView,
+    /// The sidebar's entry of each vault, beside several; empty with one, whose sidebar
+    /// shows the one Vault entry it always had.
+    pub vaults: Vec<VaultEntryView>,
+    /// The list holds items of several vaults, found by the search: each row names its
+    /// vault.
+    pub marks_vaults: bool,
+    /// The vault shown is not unlocked and another is: typing starts a search there.
+    pub search_elsewhere: bool,
+}
+
+/// One vault in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultEntryView {
+    /// Its name in the configuration.
+    pub name: String,
+    /// Its state in a word or two: "Locked", "Logged out"; for an unlocked vault, how many
+    /// items it has once they are read.
+    pub state: String,
+    /// It is unlocked.
+    pub unlocked: bool,
+    /// It is the vault on screen.
+    pub chosen: bool,
 }
 
 /// The toggle that turns quick unlock on and off.

@@ -239,6 +239,10 @@ impl Approver for ApprovedPrompter {
     fn runs_quick_unlock(&self) -> bool {
         self.in_use().runs_quick_unlock()
     }
+
+    fn names_vaults(&self) -> bool {
+        self.in_use().names_vaults()
+    }
 }
 
 /// One key file as the baseline records it.

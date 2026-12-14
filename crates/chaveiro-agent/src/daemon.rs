@@ -342,6 +342,13 @@ impl DaemonState {
         QuickUnlockSettings::of(&self.config.lock().unwrap_or_else(PoisonError::into_inner), vault)
     }
 
+    /// The name a dialog about `vault` shows: its own when the daemon has opened several, so
+    /// the user can tell which one is meant; none beside a single vault, whose dialog reads
+    /// as it did before there could be several.
+    pub(crate) fn vault_name_for_dialog(&self, vault: &OpenVault) -> Option<String> {
+        (self.vaults.len() > 1).then(|| vault.name.clone())
+    }
+
     /// The vault a request is for: the one called `name`, or without a name the default
     /// one, called `default` or the only one. A vault the file named that did not open is
     /// refused by its name, never stood in for by another.
@@ -758,6 +765,7 @@ impl DaemonState {
                 &left_to_others,
                 &loaded.entries,
                 Some(&quick_unlock),
+                self.vault_name_for_dialog(vault).as_deref(),
             );
             loaded.entries.extend(from_vault.entries);
             loaded.problems.extend(from_vault.problems);
@@ -1764,6 +1772,8 @@ fn follow_vault(
     let (sync_wanted, sync_wake) = mpsc::channel();
     let (idle_changed, idle_wake) = mpsc::channel();
     let follower = Arc::clone(state);
+    // Each event names its vault, so a client reads again only that one's items.
+    let vault_name = state.vaults.get(index).map(|vault| vault.name.clone());
     chaveiro_core::secret::scrubbing_thread("vault-changes")
         .spawn(move || {
             // The sender lives in the vault's service, which the state keeps: the loop
@@ -1783,7 +1793,10 @@ fn follow_vault(
                     let _ = idle_changed.send(());
                 }
                 // After the keys, so a client that reads them again finds them new.
-                follower.events.publish(&Event::Vault { change: change.on_the_wire() });
+                follower.events.publish(&Event::Vault {
+                    change: change.on_the_wire(),
+                    vault: vault_name.clone(),
+                });
             }
         })
         .map_err(StartError::Thread)?;

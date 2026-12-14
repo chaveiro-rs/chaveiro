@@ -942,6 +942,83 @@ fn unlocked_vault_window(display: &HeadlessDisplay) -> FixtureWindow<'_> {
     window
 }
 
+/// The names of the sidebar's vault entries, the chosen one marked with `*`.
+fn vault_entries(app: &App<'_>) -> Vec<String> {
+    app.get_vaults()
+        .iter()
+        .map(|entry| format!("{}{}", entry.name, if entry.chosen { "*" } else { "" }))
+        .collect()
+}
+
+#[test]
+fn two_vaults_render_in_the_sidebar_and_in_the_search() {
+    in_each_language(two_vaults_render_in_the_sidebar_and_in_the_search_in_one_language);
+}
+
+fn two_vaults_render_in_the_sidebar_and_in_the_search_in_one_language() {
+    use chaveiro_gui::fixture::several_vaults::SeveralVaultsDaemon;
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let open = |name: &str| {
+        FixtureDaemon::open(&fixtures.join(name)).unwrap_or_else(|error| panic!("{error}"))
+    };
+    // Home's name is long, as a vault named after a client can be: the sidebar elides it.
+    let daemon = SeveralVaultsDaemon::new(vec![
+        ("work".into(), open("keepass")),
+        ("home-and-the-family-accounts".into(), open("vault")),
+        ("archive".into(), open("locked")),
+    ])
+    .unwrap_or_else(|message| panic!("{message}"));
+    let window = FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    window
+        .settle("two vaults unlocked, one locked", |app| {
+            app.get_vaults().row_count() == 3
+                && app.get_screen() == ui::Screen::Unlocked
+                && app.get_vaults().iter().all(|entry| !entry.state.is_empty())
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(vault_entries(&app), ["work*", "home-and-the-family-accounts", "archive"]);
+    let mut failures = window.render_widths("several vaults in the sidebar");
+
+    // A search from work finds home's items too, each row naming its vault.
+    window.shell.search("GitHub");
+    window
+        .settle("search across vaults", |app| app.get_marks_vaults() && app.get_visible_count() > 0)
+        .unwrap_or_else(|error| panic!("{error}"));
+    failures.extend(window.render_widths("search across vaults"));
+
+    // The locked vault, chosen in the sidebar, shows its lock screen.
+    actions.invoke_choose_vault(2);
+    window
+        .settle("archive chosen", |app| app.get_screen() == ui::Screen::Locked)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(vault_entries(&app), ["work", "home-and-the-family-accounts", "archive*"]);
+    failures.extend(window.render_widths("a locked vault chosen beside others"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn one_vault_keeps_the_one_vault_entry_and_unmarked_rows() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let window = unlocked_vault_window(&display);
+    let app = window.window.global::<App>();
+    window.shell.search("git");
+    slint::platform::update_timers_and_animations();
+    assert!(
+        app.get_vaults().row_count() == 0 && !app.get_marks_vaults(),
+        "(one vault): expected the one Vault entry and no row marked | received: {:?}, \
+         marked {}",
+        vault_entries(&app),
+        app.get_marks_vaults()
+    );
+    let failures = window.render_widths("one vault searched");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn the_search_box_holds_what_filters_the_list_after_a_section_switch() {
     in_each_language(

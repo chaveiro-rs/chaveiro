@@ -41,6 +41,8 @@
 //! the fixture runs on; turning it on waits for the dialog, as an unlock does. An agent
 //! older than events or than item types does not know its requests.
 
+pub mod several_vaults;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -579,8 +581,10 @@ impl FixtureDaemon {
         self.state().subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
     }
 
+    /// Publishes a change of the fixture's one vault, named as the daemon names a `[vault]`
+    /// section.
     fn publish_vault(&self, change: VaultChange) {
-        self.publish(&Event::Vault { change });
+        self.publish(&Event::Vault { change, vault: Some("default".into()) });
     }
 
     /// Waits as long as the scenario says a dialog of the daemon takes to be answered.
@@ -2595,8 +2599,10 @@ impl Daemon for FixtureDaemon {
         self.answer(request, None)
     }
 
+    // The fixture serves one vault, which a named request means too.
     fn call_withdrawable(
         &self,
+        _vault: Option<&str>,
         request: &Request,
         withdrawal: &Withdrawal,
     ) -> Result<Response, DaemonError> {
@@ -3512,12 +3518,12 @@ mod tests {
         assert_eq!(
             heard,
             [
-                Some(Event::Vault { change: VaultChange::Locked }),
+                Some(Event::Vault { change: VaultChange::Locked, vault: Some("default".into()) }),
                 // The lock and the unlock are in the audit log.
                 Some(Event::Audit),
-                Some(Event::Vault { change: VaultChange::Unlocked }),
+                Some(Event::Vault { change: VaultChange::Unlocked, vault: Some("default".into()) }),
                 Some(Event::Audit),
-                Some(Event::Vault { change: VaultChange::Replaced }),
+                Some(Event::Vault { change: VaultChange::Replaced, vault: Some("default".into()) }),
                 Some(Event::SshKeys),
                 // So is the keys' lock.
                 Some(Event::Audit),
@@ -3540,7 +3546,10 @@ mod tests {
         daemon.call(&Request::OpenWindow).unwrap();
         assert!(daemon.call(&Request::VaultSync).is_err());
         assert_eq!(next_of(feed.as_mut()), Some(Event::Raise));
-        assert_eq!(next_of(feed.as_mut()), Some(Event::Vault { change: VaultChange::SyncFailed }));
+        assert_eq!(
+            next_of(feed.as_mut()),
+            Some(Event::Vault { change: VaultChange::SyncFailed, vault: Some("default".into()) })
+        );
     }
 
     #[test]

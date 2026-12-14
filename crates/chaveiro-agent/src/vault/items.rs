@@ -301,6 +301,7 @@ fn ask_about_reveal(
         code_source: None,
         quick_unlock: None,
         quick_unlock_notice: None,
+        vault: state.vault_name_for_dialog(vault),
     };
     state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| match ask {
         prompt::Ask::MasterPassword => judge_master_password(vault, response),

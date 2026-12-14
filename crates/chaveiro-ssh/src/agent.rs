@@ -103,6 +103,13 @@ pub trait Approver: Send + Sync {
     fn runs_quick_unlock(&self) -> bool {
         false
     }
+
+    /// Whether this prompter reads [`proto::PromptRequest::vault`], so a request to it may
+    /// name its vault. As for the check, a prompter that does not know the field refuses
+    /// the whole request, so the default is no.
+    fn names_vaults(&self) -> bool {
+        false
+    }
 }
 
 /// Settings of the agent as a whole.
@@ -1551,6 +1558,7 @@ impl Agent {
             code_source: None,
             quick_unlock,
             quick_unlock_notice: notice,
+            vault: entry.source.vault_name().filter(|_| approver.names_vaults()),
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
         };
 

@@ -8,7 +8,7 @@ use super::*;
 /// Answers the read of quick unlock from `daemon`, as the worker would.
 fn finish_read(model: &mut AppModel, daemon: &FixtureDaemon, now: Instant) -> Vec<Effect> {
     let outcome = daemon.call(&Request::VaultQuickUnlockStatus);
-    model.apply(Event::Finished { job: Job::FetchQuickUnlock, outcome }, now)
+    model.apply(Event::Finished { vault: None, job: Job::FetchQuickUnlock, outcome }, now)
 }
 
 fn reads_quick_unlock(effects: &[Effect]) -> bool {
@@ -31,7 +31,7 @@ fn held(enabled: bool) -> VaultQuickUnlock {
 /// Hands `held` to the model as the answer to a read of quick unlock.
 fn read_as(model: &mut AppModel, held: VaultQuickUnlock, now: Instant) {
     let outcome = Ok(Response::VaultQuickUnlock(held));
-    model.apply(Event::Finished { job: Job::FetchQuickUnlock, outcome }, now);
+    model.apply(Event::Finished { vault: None, job: Job::FetchQuickUnlock, outcome }, now);
 }
 
 fn refused(code: ErrorCode, reason: Option<&str>, message: &str) -> Result<Response, DaemonError> {
@@ -156,8 +156,10 @@ fn turning_quick_unlock_on_and_off_runs_one_job_each_and_shows_the_new_state() {
     );
 
     let outcome = Ok(Response::VaultQuickUnlock(held(true)));
-    let effects =
-        model.apply(Event::Finished { job: Job::SetQuickUnlock { on: true }, outcome }, now);
+    let effects = model.apply(
+        Event::Finished { vault: None, job: Job::SetQuickUnlock { on: true }, outcome },
+        now,
+    );
     assert_eq!(effects, [], "(turned on): expected the answer taken as the new state");
     let on = model.view(now).vault;
     assert_eq!(
@@ -177,7 +179,10 @@ fn turning_quick_unlock_on_and_off_runs_one_job_each_and_shows_the_new_state() {
     assert_eq!(model.switch_quick_unlock(), [Effect::Run(Job::SetQuickUnlock { on: false })]);
     assert_eq!(model.view(now).vault.busy_text, "Turning quick unlock off…");
     let outcome = Ok(Response::VaultQuickUnlock(held(false)));
-    model.apply(Event::Finished { job: Job::SetQuickUnlock { on: false }, outcome }, now);
+    model.apply(
+        Event::Finished { vault: None, job: Job::SetQuickUnlock { on: false }, outcome },
+        now,
+    );
     let off = model.view(now).vault;
     assert_eq!(off.notice, Some((Tone::Good, "Quick unlock is off.".into())));
     assert!(!off.quick_unlock.on, "(turned off): expected the toggle off");
@@ -209,7 +214,7 @@ fn a_switch_that_did_not_go_through_says_why_and_reads_quick_unlock_again() {
     ];
     for (what, outcome, tone, words) in cases {
         assert_eq!(model.switch_quick_unlock(), [Effect::Run(on.clone())], "({what}): the switch");
-        let effects = model.apply(Event::Finished { job: on.clone(), outcome }, now);
+        let effects = model.apply(Event::Finished { vault: None, job: on.clone(), outcome }, now);
         assert_eq!(
             effects,
             [Effect::Run(Job::FetchQuickUnlock)],
@@ -228,7 +233,7 @@ fn a_switch_that_did_not_go_through_says_why_and_reads_quick_unlock_again() {
     model.apply(Event::Polled { status, keys, items: None }, now);
     model.switch_quick_unlock();
     let unknown = refused(ErrorCode::UnknownRequest, None, "vault-quick-unlock-enable");
-    let effects = model.apply(Event::Finished { job: on, outcome: unknown }, now);
+    let effects = model.apply(Event::Finished { vault: None, job: on, outcome: unknown }, now);
     let view = model.view(now).vault;
     assert_eq!(
         (effects.as_slice(), view.quick_unlock.shown, view.notice.map(|(tone, _)| tone)),

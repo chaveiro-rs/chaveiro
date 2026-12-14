@@ -448,21 +448,24 @@ fn connect_actions(window: &AppWindow) {
             })
         })
     });
-    actions.on_select_row(|row| {
+    actions.on_choose_vault(|index| {
         with_shell(|shell| {
             shell.update(|model, _| {
-                model.select_visible(usize::try_from(row).unwrap_or(usize::MAX));
-                Vec::new()
+                usize::try_from(index).map(|index| model.choose_vault(index)).unwrap_or_default()
             })
         })
     });
-    actions.on_move_selection(|delta| {
+    actions.on_search_elsewhere(|text| {
+        with_shell(|shell| shell.update(|model, _| model.search_elsewhere(&text)))
+    });
+    actions.on_select_row(|row| {
         with_shell(|shell| {
-            shell.update(|model, _| {
-                model.move_selection(delta);
-                Vec::new()
-            })
+            shell
+                .update(|model, _| model.select_visible(usize::try_from(row).unwrap_or(usize::MAX)))
         })
+    });
+    actions.on_move_selection(|delta| {
+        with_shell(|shell| shell.update(|model, _| model.move_selection(delta)))
     });
     actions.on_show_section(|section| {
         with_shell(|shell| {
@@ -654,7 +657,8 @@ struct Shell {
     timer: Timer,
     items: Rc<FilteredRows<ui::ItemRow>>,
     /// The catalog generation `items` was built from.
-    items_generation: Cell<u64>,
+    /// The listing generation the item rows were built from.
+    items_generation: Cell<(u64, u64)>,
     fields: Rc<VecModel<ui::FieldRow>>,
     keys: Rc<VecModel<ui::KeyRow>>,
     problems: Rc<VecModel<ui::Problem>>,
@@ -717,7 +721,7 @@ impl Shell {
             watcher: RefCell::new(watcher),
             timer: Timer::default(),
             items: Rc::new(FilteredRows::default()),
-            items_generation: Cell::new(u64::MAX),
+            items_generation: Cell::new((u64::MAX, u64::MAX)),
             fields: Rc::new(VecModel::default()),
             keys: Rc::new(VecModel::default()),
             problems: Rc::new(VecModel::default()),
@@ -906,11 +910,15 @@ impl Shell {
     fn perform(&self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Run(job) => self.start_job(job),
+                Effect::Run(job) => {
+                    let vault = self.model.borrow().job_vault(&job);
+                    self.start_job(vault, job);
+                }
+                Effect::RunInVault { vault, job } => self.start_job(Some(vault), job),
                 Effect::ReplaceProcess => {
                     // The new process reads them as it starts.
                     self.save_layout();
-                    self.start_job(Job::ReplaceWindow);
+                    self.start_job(None, Job::ReplaceWindow);
                 }
                 Effect::EndReplaced { raise_new } => {
                     // Nothing this window copied outlives it.
@@ -953,16 +961,17 @@ impl Shell {
     }
 
     /// Starts `job` on a thread of its own; its answer comes back to [`Shell::apply`]. A
-    /// write can be withdrawn while it waits for the daemon's dialog.
-    fn start_job(&self, job: Job) {
+    /// write can be withdrawn while it waits for the daemon's dialog. `vault` names the
+    /// vault the job is about, beside several.
+    fn start_job(&self, vault: Option<String>, job: Job) {
         self.jobs_in_flight.set(self.jobs_in_flight.get() + 1);
         match job.write_number() {
             Some(write) => {
                 let withdrawal = Withdrawal::default();
                 self.withdrawals.borrow_mut().insert(write, withdrawal.clone());
-                worker::start_withdrawable_job(&self.daemon, job, withdrawal, &self.sink);
+                worker::start_withdrawable_job(&self.daemon, vault, job, withdrawal, &self.sink);
             }
-            None => worker::start_job(&self.daemon, job, &self.sink),
+            None => worker::start_job(&self.daemon, vault, job, &self.sink),
         }
     }
 
@@ -1036,10 +1045,11 @@ impl Shell {
         // Hidden, the window is not written to: nothing redraws, and it shows the model
         // again from the refresh after it comes back.
         if let Some(window) = self.window.upgrade().filter(|_| !model.hidden()) {
-            if model.catalog_generation()
-                != self.items_generation.replace(model.catalog_generation())
+            if model.listing_generation()
+                != self.items_generation.replace(model.listing_generation())
             {
-                let rows = model.catalog().items().map(item_row).collect();
+                let rows =
+                    model.listed_items().map(|(vault, item)| item_row(vault, item)).collect();
                 self.items.replace(rows, model.visible().to_vec());
             } else {
                 self.items.show(model.visible());
@@ -1163,6 +1173,22 @@ impl Shell {
         app.set_quick_unlock_tip(quick_unlock.tip.as_str().into());
         app.set_item_count(count(vault.item_count));
         app.set_vault_item_count(count(vault.vault_item_count));
+        let entries: Vec<ui::VaultEntry> = vault
+            .vaults
+            .iter()
+            .map(|entry| ui::VaultEntry {
+                name: entry.name.as_str().into(),
+                state: entry.state.as_str().into(),
+                unlocked: entry.unlocked,
+                chosen: entry.chosen,
+            })
+            .collect();
+        // Set only when changed: a new model rebuilds the sidebar's entries.
+        if !app.get_vaults().iter().eq(entries.iter().cloned()) {
+            app.set_vaults(ModelRc::new(VecModel::from(entries)));
+        }
+        app.set_marks_vaults(vault.marks_vaults);
+        app.set_search_elsewhere(vault.search_elsewhere);
         app.set_visible_count(count(vault.visible_count));
         // The box writes the same text through its two-way binding as the user types; a
         // write of the model's own text is not a change.
@@ -1340,8 +1366,10 @@ fn activity_row(row: &ActivityRowView) -> ui::ActivityRow {
     }
 }
 
-fn item_row(item: &chaveiro_proto::VaultItem) -> ui::ItemRow {
+/// The row of `item`, of the vault called `vault` (empty beside one vault).
+fn item_row(vault: &str, item: &chaveiro_proto::VaultItem) -> ui::ItemRow {
     ui::ItemRow {
+        vault: vault.into(),
         name: model::display_name(item).into(),
         subtitle: item.subtitle.as_deref().unwrap_or_default().into(),
         kind: kind(item.item_type),

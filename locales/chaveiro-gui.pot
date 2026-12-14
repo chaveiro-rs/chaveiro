@@ -1044,6 +1044,10 @@ msgid "This agent is older than the window and cannot create SSH keys. Restart i
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Unlock the vault {vault} to create or import an SSH key there."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Unlock the vault to create or import an SSH key."
 msgstr ""
 
@@ -1205,6 +1209,14 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Could not copy: {message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Save or cancel the open form first, then choose another vault."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Answer the agent's dialog first, then choose another vault."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -1396,6 +1408,21 @@ msgid "Trash"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgctxt "vault"
+msgid "Locked"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgctxt "vault"
+msgid "Unavailable"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgctxt "vault"
+msgid "Logged out"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Loading…"
 msgstr ""
 
@@ -1405,6 +1432,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Waiting for approval in the chaveiro dialog…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "{summary} It goes to the vault {vault}."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -1422,6 +1453,12 @@ msgstr ""
 #: crates/chaveiro-gui/src/model.rs crates/chaveiro-gui/ui/tray.slint
 msgid "Connecting to the agent"
 msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "{unlocked} of {count} vault unlocked"
+msgid_plural "{unlocked} of {count} vaults unlocked"
+msgstr[0] ""
+msgstr[1] ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Vault unlocked"
@@ -1688,7 +1725,7 @@ msgstr ""
 msgid "Unlocked · {left} left"
 msgstr ""
 
-#: crates/chaveiro-gui/src/words.rs
+#: crates/chaveiro-gui/src/words.rs crates/chaveiro-gui/ui/app.slint
 msgid "Unlocked"
 msgstr ""
 
@@ -2869,6 +2906,14 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "{}, favorite"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "In the vault {}"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "{}, in the vault {}"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

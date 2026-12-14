@@ -33,6 +33,9 @@ component NavItem inherits Rectangle {
     accessible-role: tab;
     accessible-label: root.label;
     accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.clicked();
+    }
 
     HorizontalLayout {
         padding-left: 10px;
@@ -144,7 +147,20 @@ component Sidebar inherits Rectangle {
             }
         }
 
-        NavItem {
+        // Several vaults: one entry each, its state where the one entry shows its count.
+        for vault[index] in App.vaults: NavItem {
+            icon: Icons.vault;
+            label: vault.name;
+            count: vault.state;
+            hint: index < 9 ? "Ctrl+Alt+\{index + 1}" : "";
+            selected: App.section == Section.vault && vault.chosen;
+            accessible-description: vault.unlocked ? @tr("Unlocked") : vault.state;
+            clicked => {
+                Actions.choose-vault(index);
+            }
+        }
+
+        if App.vaults.length == 0: NavItem {
             icon: Icons.vault;
             label: @tr("Vault");
             count: App.screen == Screen.unlocked ? "\{App.vault-item-count}" : "";
@@ -386,6 +402,11 @@ export component AppWindow inherits Window {
 
     // Ctrl+F searches what the section on screen lists; from the keys it goes to the vault.
     function start-search(text: string) {
+        // The shown vault is locked beside an unlocked one: the search opens there.
+        if (App.section != Section.activity && App.search-elsewhere) {
+            Actions.search-elsewhere(text);
+            return;
+        }
         if (App.section != Section.activity) {
             App.section = Section.vault;
             Actions.show-section(Section.vault);
@@ -403,6 +424,69 @@ export component AppWindow inherits Window {
             keys: @keys(Control + F);
             activated => {
                 root.start-search("");
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "1");
+            activated => {
+                Actions.choose-vault(0);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "2");
+            activated => {
+                Actions.choose-vault(1);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "3");
+            activated => {
+                Actions.choose-vault(2);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "4");
+            activated => {
+                Actions.choose-vault(3);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "5");
+            activated => {
+                Actions.choose-vault(4);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "6");
+            activated => {
+                Actions.choose-vault(5);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "7");
+            activated => {
+                Actions.choose-vault(6);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "8");
+            activated => {
+                Actions.choose-vault(7);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Alt + "9");
+            activated => {
+                Actions.choose-vault(8);
             }
         }
 
@@ -531,7 +615,7 @@ export component AppWindow inherits Window {
 
         key-pressed(event) => {
             // Typing anywhere in the vault goes to the search.
-            if (App.section == Section.vault && App.screen == Screen.unlocked && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && root.starts-search(event.text)) {
+            if (App.section == Section.vault && (App.screen == Screen.unlocked || App.search-elsewhere) && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && root.starts-search(event.text)) {
                 root.start-search(event.text);
                 return accept;
             }

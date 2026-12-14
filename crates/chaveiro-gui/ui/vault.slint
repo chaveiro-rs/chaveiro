@@ -21,12 +21,14 @@ export global UiState {
 component ItemListRow inherits Rectangle {
     in property <ItemRow> item;
     in property <bool> selected;
+    // The list holds items of several vaults: the row names its own.
+    in property <bool> marks-vault;
     callback clicked();
 
     height: 52px;
     accessible-role: list-item;
     accessible-label: root.item.favorite ? @tr("{}, favorite", root.item.name) : root.item.name;
-    accessible-description: root.item.subtitle;
+    accessible-description: !root.marks-vault ? root.item.subtitle : root.item.subtitle == "" ? @tr("In the vault {}", root.item.vault) : @tr("{}, in the vault {}", root.item.subtitle, root.item.vault);
     accessible-item-selected: root.selected;
 
     Rectangle {
@@ -97,6 +99,17 @@ component ItemListRow inherits Rectangle {
                     // Keeps the star beside the name rather than at the row's end.
                     Rectangle {
                         horizontal-stretch: 1;
+                    }
+
+                    // At most two fifths of the row: a long vault name is cut, not the item's.
+                    if root.marks-vault: Text {
+                        text: root.item.vault;
+                        max-width: root.width * 0.4;
+                        overflow: elide;
+                        color: Theme.faint;
+                        font-size: Theme.caption;
+                        vertical-alignment: center;
+                        accessible-role: none;
                     }
                 }
 
@@ -978,6 +991,7 @@ component UnlockedVault inherits VerticalLayout {
                 for row[index] in App.rows: ItemListRow {
                     item: row;
                     selected: index == App.selected-row;
+                    marks-vault: App.marks-vaults;
                     clicked => {
                         Actions.select-row(index);
                     }

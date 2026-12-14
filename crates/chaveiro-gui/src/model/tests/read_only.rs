@@ -16,7 +16,7 @@ fn database_model(name: &str) -> (AppModel, SharedFakeClipboard, Instant) {
     let effects = beside_quick_unlock(model.apply(poll_once(&daemon), now));
     if effects.contains(&Effect::Run(Job::FetchItems)) {
         let items = daemon.call(&Request::VaultItems { search: None, prompt: true });
-        model.apply(Event::Finished { job: Job::FetchItems, outcome: items }, now);
+        model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome: items }, now);
     }
     (model, clipboard, now)
 }

@@ -297,6 +297,11 @@ impl Approver for ProcessApprover {
         self.bundled && cfg!(windows)
     }
 
+    /// Only the bundled prompter shows the vault a request is about.
+    fn names_vaults(&self) -> bool {
+        self.bundled
+    }
+
     fn ask(
         &self,
         request: &PromptRequest,
@@ -555,6 +560,7 @@ mod tests {
             code_source: None,
             quick_unlock: None,
             quick_unlock_notice: None,
+            vault: None,
             timeout_ms,
         };
         let mut seen = Vec::new();
@@ -816,6 +822,7 @@ mod tests {
             code_source: None,
             quick_unlock: None,
             quick_unlock_notice: None,
+            vault: None,
             timeout_ms: 10_000,
         }
     }
@@ -970,6 +977,7 @@ mod tests {
             code_source: None,
             quick_unlock: None,
             quick_unlock_notice: None,
+            vault: None,
             timeout_ms: 10_000,
         };
         let mut secrets = Vec::new();

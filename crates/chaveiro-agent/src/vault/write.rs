@@ -2245,6 +2245,7 @@ fn approve(
         code_source: None,
         quick_unlock: None,
         quick_unlock_notice: None,
+        vault: state.vault_name_for_dialog(vault),
     };
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {

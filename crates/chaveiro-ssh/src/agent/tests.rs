@@ -77,6 +77,7 @@ struct ScriptedApproverState {
     while_next_is_open: Option<WhileOpen>,
     after_next_is_accepted: Option<WhileOpen>,
     runs_quick_unlock: bool,
+    names_vaults: bool,
 }
 
 /// A prompter that follows a script and records what it was asked.
@@ -93,6 +94,7 @@ impl ScriptedApprover {
             while_next_is_open: None,
             after_next_is_accepted: None,
             runs_quick_unlock: false,
+            names_vaults: false,
         })))
     }
 
@@ -123,6 +125,10 @@ impl ScriptedApprover {
         self.0.lock().unwrap().runs_quick_unlock = runs;
     }
 
+    fn set_names_vaults(&self, names: bool) {
+        self.0.lock().unwrap().names_vaults = names;
+    }
+
     /// A client's terminal, as the daemon offers it to a question.
     fn terminal() -> Self {
         let terminal = Self::new();
@@ -146,6 +152,10 @@ impl Approver for ScriptedApprover {
 
     fn runs_quick_unlock(&self) -> bool {
         self.0.lock().unwrap().runs_quick_unlock
+    }
+
+    fn names_vaults(&self) -> bool {
+        self.0.lock().unwrap().names_vaults
     }
 
     fn ask(
@@ -2286,6 +2296,7 @@ fn vault_unlock_question() -> Question {
         code_source: None,
         quick_unlock: None,
         quick_unlock_notice: None,
+        vault: None,
     }
 }
 
@@ -2465,6 +2476,32 @@ fn a_prompter_that_does_not_run_the_check_never_sees_it() {
     harness.approver.set_runs_quick_unlock(true);
     harness.approver.set_available(Prompter::Unavailable);
     assert!(!harness.agent.dialog_runs_quick_unlock(), "(no dialog): expected no check");
+}
+
+#[test]
+fn only_a_prompter_that_names_vaults_is_told_the_vault() {
+    let harness = Harness::new();
+    let question = || Question { vault: Some("work".to_owned()), ..vault_unlock_question() };
+    harness.approver.answer(Answer::secret("open sesame"));
+    let outcome =
+        harness.agent.ask_question(question(), None, &|| false, &mut |_| Judgement::Accept);
+    assert_eq!(outcome, QuestionOutcome::Accepted);
+    assert_eq!(
+        harness.approver.requests()[0].vault,
+        None,
+        "(prompter that does not name vaults): expected no vault, which it would refuse"
+    );
+
+    harness.approver.set_names_vaults(true);
+    harness.approver.answer(Answer::secret("open sesame"));
+    let outcome =
+        harness.agent.ask_question(question(), None, &|| false, &mut |_| Judgement::Accept);
+    assert_eq!(outcome, QuestionOutcome::Accepted);
+    assert_eq!(
+        harness.approver.requests()[1].vault.as_deref(),
+        Some("work"),
+        "(prompter that names vaults): expected the vault of the question"
+    );
 }
 
 #[test]

@@ -26,7 +26,10 @@ fn a_notice_of_the_keys_reads_in_portuguese_with_the_plural_of_the_count() {
     let render = |locked: u32, key: Option<&str>| {
         let (mut model, _, now) = unlocked_model();
         let job = Job::LockKeys { key: key.map(str::to_owned) };
-        model.apply(Event::Finished { job, outcome: Ok(Response::SshLocked { locked }) }, now);
+        model.apply(
+            Event::Finished { vault: None, job, outcome: Ok(Response::SshLocked { locked }) },
+            now,
+        );
         model.view(now).keys.notice.map(|(_, text)| text).unwrap_or_default()
     };
     in_portuguese(|| {
@@ -269,7 +272,7 @@ fn a_refused_action_names_what_was_attempted_in_portuguese() {
     let render = |job: Job| {
         let (mut model, _, now) = unlocked_model();
         let error = DaemonError::NotRunning { endpoint: "e".into() };
-        model.apply(Event::Finished { job, outcome: Err(error) }, now);
+        model.apply(Event::Finished { vault: None, job, outcome: Err(error) }, now);
         model.view(now).vault.notice.map(|(_, text)| text).unwrap_or_default()
     };
     in_portuguese(|| {

@@ -75,6 +75,11 @@ impl Approver for ScriptedDialog {
         self.0.lock().unwrap().runs_quick_unlock
     }
 
+    // As the bundled prompter, which shows the vault of a request.
+    fn names_vaults(&self) -> bool {
+        true
+    }
+
     fn ask(
         &self,
         request: &prompt::PromptRequest,

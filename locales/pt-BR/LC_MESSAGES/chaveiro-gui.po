@@ -800,6 +800,9 @@ msgstr "salvar a política de {name}"
 msgid "This agent is older than the window and cannot create SSH keys. Restart it with the new version to create or import one here."
 msgstr "Este agente é mais antigo que a janela e não pode criar chaves SSH. Reinicie-o com a nova versão para criar ou importar uma aqui."
 
+msgid "Unlock the vault {vault} to create or import an SSH key there."
+msgstr "Desbloqueie o cofre {vault} para criar ou importar uma chave SSH nele."
+
 msgid "Unlock the vault to create or import an SSH key."
 msgstr "Desbloqueie o cofre para criar ou importar uma chave SSH."
 
@@ -922,6 +925,12 @@ msgstr "Copiado: {label}"
 
 msgid "Could not copy: {message}"
 msgstr "Não foi possível copiar: {message}"
+
+msgid "Save or cancel the open form first, then choose another vault."
+msgstr "Salve ou cancele o formulário aberto antes de escolher outro cofre."
+
+msgid "Answer the agent's dialog first, then choose another vault."
+msgstr "Responda ao diálogo do agente antes de escolher outro cofre."
 
 msgid "Type the account's email first."
 msgstr "Digite primeiro o e-mail da conta."
@@ -1064,6 +1073,18 @@ msgstr "Todos os itens"
 msgid "Trash"
 msgstr "Lixeira"
 
+msgctxt "vault"
+msgid "Locked"
+msgstr "Bloqueado"
+
+msgctxt "vault"
+msgid "Unavailable"
+msgstr "Indisponível"
+
+msgctxt "vault"
+msgid "Logged out"
+msgstr "Desconectado"
+
 msgid "Loading…"
 msgstr "Carregando…"
 
@@ -1072,6 +1093,9 @@ msgstr "Digite a senha mestra no diálogo do chaveiro…"
 
 msgid "Waiting for approval in the chaveiro dialog…"
 msgstr "Aguardando aprovação no diálogo do chaveiro…"
+
+msgid "{summary} It goes to the vault {vault}."
+msgstr "{summary} Ela vai para o cofre {vault}."
 
 msgid "Answer the chaveiro dialog to unlock {name}."
 msgstr "Responda ao diálogo do chaveiro para desbloquear {name}."
@@ -1084,6 +1108,11 @@ msgstr "Responda ao diálogo do chaveiro para salvar a política de {name}."
 
 msgid "Connecting to the agent"
 msgstr "Conectando ao agente"
+
+msgid "{unlocked} of {count} vault unlocked"
+msgid_plural "{unlocked} of {count} vaults unlocked"
+msgstr[0] "{unlocked} de {count} cofre desbloqueado"
+msgstr[1] "{unlocked} de {count} cofres desbloqueados"
 
 msgid "Vault unlocked"
 msgstr "Cofre desbloqueado"
@@ -2173,6 +2202,12 @@ msgstr "Fechar a janela (o agente continua em execução)"
 
 msgid "{}, favorite"
 msgstr "{}, favorito"
+
+msgid "In the vault {}"
+msgstr "No cofre {}"
+
+msgid "{}, in the vault {}"
+msgstr "{}, no cofre {}"
 
 msgid "{}, hidden"
 msgstr "{}, oculto"

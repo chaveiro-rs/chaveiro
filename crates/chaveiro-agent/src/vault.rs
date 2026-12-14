@@ -2406,11 +2406,17 @@ pub struct VaultKeySource {
     /// What the key's dialog needs to offer Windows Hello for a locked vault. `None`
     /// offers the master password alone.
     quick_unlock: Option<Arc<VaultKeyQuickUnlock>>,
+    /// The vault's name for the key's dialog, beside several vaults.
+    dialog_vault: Option<String>,
 }
 
 impl KeySource for VaultKeySource {
     fn protection(&self) -> Protection {
         Protection::MasterPassword
+    }
+
+    fn vault_name(&self) -> Option<String> {
+        self.dialog_vault.clone()
     }
 
     /// The item's own policy, from the moment the vault is unlocked: the key was listed
@@ -2546,6 +2552,7 @@ pub fn load_vault_keys(
         &none_left,
         served,
         quick_unlock,
+        None,
     )
 }
 
@@ -2608,7 +2615,8 @@ pub fn claimed_fingerprints(
 /// As [`load_vault_keys`], for the vault `scope` names among several: the entries of
 /// another vault are left for it, and so are the keys with a fingerprint in
 /// `left_to_others` that no entry of `scope` selects: another vault holds them too, and
-/// its entry selects them.
+/// its entry selects them. `dialog_vault` is the vault's name for the keys' dialogs,
+/// beside several vaults.
 #[must_use]
 pub fn load_scoped_vault_keys(
     service: &Arc<VaultService>,
@@ -2617,6 +2625,7 @@ pub fn load_scoped_vault_keys(
     left_to_others: &BTreeSet<String>,
     served: &[KeyEntry],
     quick_unlock: Option<&Arc<VaultKeyQuickUnlock>>,
+    dialog_vault: Option<&str>,
 ) -> LoadedKeys {
     let mut items = service.ssh_keys();
     // The server lists items in an order of its own, which changes from one sync to the
@@ -2731,6 +2740,7 @@ pub fn load_scoped_vault_keys(
                 public_blob: public.blob.clone(),
                 tighten,
                 quick_unlock: quick_unlock.cloned(),
+                dialog_vault: dialog_vault.map(str::to_owned),
             }),
             // Read once: every change of the vault rebuilds the keys, so a certificate
             // renewed in the item is picked up by the sync that brings it.
@@ -5832,12 +5842,14 @@ pub(crate) mod tests {
         service.prove_password(MASTER_PASSWORD).unwrap();
 
         let home = VaultScope { name: Some("home"), takes_unnamed: false };
-        let at_home = load_scoped_vault_keys(&service, &config, home, &BTreeSet::new(), &[], None);
+        let at_home =
+            load_scoped_vault_keys(&service, &config, home, &BTreeSet::new(), &[], None, None);
         assert!(at_home.problems.is_empty(), "(home): received: {:?}", at_home.problems);
         assert_eq!(at_home.entries[0].name, "deploy", "(home): expected work's entry left out");
 
         let work = VaultScope { name: Some("work"), takes_unnamed: false };
-        let at_work = load_scoped_vault_keys(&service, &config, work, &BTreeSet::new(), &[], None);
+        let at_work =
+            load_scoped_vault_keys(&service, &config, work, &BTreeSet::new(), &[], None, None);
         assert_eq!(at_work.entries[0].name, "infra", "(work): expected its entry's name");
 
         let unnamed = ConfiguredSource::Vault {

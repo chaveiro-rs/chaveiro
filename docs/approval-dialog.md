@@ -10,6 +10,9 @@ gone a moment later.
   commit or tag?", "Reveal the password of “GitHub”?".
 - **The key**: its name, type and where it lives. For a field of the vault, the item and
   the field.
+- **Vault**: the vault the question is about, first among these lines, when the agent
+  serves [several vaults](configuration.md#several-vaults). Beside one vault the line is
+  not there.
 - **From**: this computer, a WSL distribution (`WSL · Ubuntu`), a container
   (`Container · docker 3f2a9c1d4e5b · user:[4026532456]`: the runtime and the first 12
   characters of the container id when its control group names one, and the first of the

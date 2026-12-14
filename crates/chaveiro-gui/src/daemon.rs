@@ -63,6 +63,21 @@ pub trait Daemon: Send + Sync {
     /// See [`DaemonError`].
     fn call(&self, request: &Request) -> Result<Response, DaemonError>;
 
+    /// As [`Daemon::call`], for the vault called `vault` of a daemon that serves several
+    /// (see [`chaveiro_proto::Client::name_vault`]). A daemon that cannot name a vault
+    /// refuses rather than send the request to another one.
+    ///
+    /// # Errors
+    ///
+    /// See [`DaemonError`].
+    fn call_in_vault(&self, vault: &str, request: &Request) -> Result<Response, DaemonError> {
+        let _ = request;
+        Err(DaemonError::Failed(format!(
+            "(vault {vault:?}): expected a daemon that serves several vaults | received: one \
+             that serves one; nothing was sent"
+        )))
+    }
+
     /// As [`Daemon::call`], but once connected it waits for the answer as long as it
     /// takes. For the window's poll, which says by itself when the agent is late and then
     /// keeps waiting on this one connection: on Windows each new connection to an agent
@@ -87,18 +102,23 @@ pub trait Daemon: Send + Sync {
     /// As [`Daemon::call`], for a request that waits on the daemon's dialog and that the
     /// user may withdraw meanwhile: [`Withdrawal::withdraw`] hangs up, which the daemon
     /// takes as the question cancelled and closes its dialog. A daemon that cannot hang up
-    /// answers as [`Daemon::call`] does, and the window ignores the late answer.
+    /// answers as [`Daemon::call`] does, and the window ignores the late answer. With
+    /// `vault`, the request is for that vault, as [`Daemon::call_in_vault`] sends it.
     ///
     /// # Errors
     ///
     /// See [`DaemonError`]; a withdrawn call fails however the connection ended.
     fn call_withdrawable(
         &self,
+        vault: Option<&str>,
         request: &Request,
         withdrawal: &Withdrawal,
     ) -> Result<Response, DaemonError> {
         let _ = withdrawal;
-        self.call(request)
+        match vault {
+            Some(vault) => self.call_in_vault(vault, request),
+            None => self.call(request),
+        }
     }
 }
 
@@ -234,6 +254,12 @@ impl Daemon for ControlDaemon {
         self.connect_unbounded()?.call(request).map_err(call_error)
     }
 
+    fn call_in_vault(&self, vault: &str, request: &Request) -> Result<Response, DaemonError> {
+        let mut client = self.connect()?;
+        client.name_vault(Some(vault.to_owned()));
+        client.call(request).map_err(call_error)
+    }
+
     fn watch(&self) -> Result<Box<dyn EventFeed>, DaemonError> {
         // Not bounded, the answer to the subscription included: events come when they
         // come. A subscription that gave up on a hung agent and tried again would take one
@@ -244,6 +270,7 @@ impl Daemon for ControlDaemon {
 
     fn call_withdrawable(
         &self,
+        vault: Option<&str>,
         request: &Request,
         withdrawal: &Withdrawal,
     ) -> Result<Response, DaemonError> {
@@ -259,7 +286,9 @@ impl Daemon for ControlDaemon {
         // The daemon sees the hang-up once both the stream and the interrupter are gone:
         // the interrupt ends the read below, which drops the stream.
         withdrawal.on_withdraw(Box::new(move || interrupter.interrupt()));
-        let answer = Client::new(stream).call(request).map_err(call_error);
+        let mut client = Client::new(stream);
+        client.name_vault(vault.map(str::to_owned));
+        let answer = client.call(request).map_err(call_error);
         withdrawal.forget();
         answer
     }
@@ -416,19 +445,77 @@ mod tests {
         }
     }
 
-    /// A daemon on `endpoint` that answers one `request` with `answer`.
+    /// A daemon on `endpoint` that answers one `request` with `answer`, and returns the
+    /// vault the request named.
     fn answer_once(
         endpoint: &Endpoint,
         request: Request,
         answer: Response,
-    ) -> std::thread::JoinHandle<()> {
+    ) -> std::thread::JoinHandle<Option<String>> {
         let listener = chaveiro_platform::ipc::Listener::bind(endpoint).unwrap();
         std::thread::spawn(move || {
             let mut connection = io::BufReader::new(listener.accept().unwrap());
             let received = chaveiro_proto::read_request(&mut connection).unwrap().unwrap();
-            assert_eq!(received.unwrap().request, request);
+            let received = received.unwrap();
+            assert_eq!(received.request, request);
             chaveiro_proto::write_response(connection.get_mut(), &answer).unwrap();
+            received.vault
         })
+    }
+
+    #[test]
+    fn a_call_in_a_vault_names_it_and_a_plain_call_names_none() {
+        let endpoint = test_endpoint("named-vault");
+        let answering_daemon = answer_once(&endpoint, Request::VaultLock, Response::Stopping);
+        let answer =
+            ControlDaemon::new(endpoint.clone()).call_in_vault("work", &Request::VaultLock);
+        assert_eq!(answer, Ok(Response::Stopping));
+        assert_eq!(
+            answering_daemon.join().unwrap().as_deref(),
+            Some("work"),
+            "(call in vault work): expected the request to name work"
+        );
+        remove_test_endpoint(&endpoint);
+
+        let endpoint = test_endpoint("unnamed-vault");
+        let answering_daemon = answer_once(&endpoint, Request::VaultLock, Response::Stopping);
+        let answer = ControlDaemon::new(endpoint.clone()).call(&Request::VaultLock);
+        assert_eq!(answer, Ok(Response::Stopping));
+        assert_eq!(
+            answering_daemon.join().unwrap(),
+            None,
+            "(plain call): expected no vault, so a single vault reads it as before"
+        );
+        remove_test_endpoint(&endpoint);
+    }
+
+    /// A daemon that knows only the plain call: the default refuses a named vault.
+    struct SingleVaultDaemon;
+
+    impl Daemon for SingleVaultDaemon {
+        fn call(&self, _request: &Request) -> Result<Response, DaemonError> {
+            Ok(Response::Stopping)
+        }
+
+        fn watch(&self) -> Result<Box<dyn EventFeed>, DaemonError> {
+            Err(DaemonError::Failed("no events".to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_daemon_that_cannot_name_a_vault_refuses_a_call_in_one() {
+        let error = SingleVaultDaemon.call_in_vault("work", &Request::VaultLock).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(vault \"work\"): expected a daemon that serves several vaults | received: one that \
+             serves one; nothing was sent"
+        );
+        let withdrawal = Withdrawal::default();
+        assert_eq!(
+            SingleVaultDaemon.call_withdrawable(None, &Request::VaultLock, &withdrawal),
+            Ok(Response::Stopping),
+            "(withdrawable call without a vault): expected the plain call"
+        );
     }
 
     fn remove_test_endpoint(endpoint: &Endpoint) {
@@ -482,8 +569,11 @@ mod tests {
             let withdrawal = withdrawal.clone();
             let endpoint = endpoint.clone();
             std::thread::spawn(move || {
-                ControlDaemon::new(endpoint)
-                    .call_withdrawable(&Request::VaultTrash { item: "x".into() }, &withdrawal)
+                ControlDaemon::new(endpoint).call_withdrawable(
+                    None,
+                    &Request::VaultTrash { item: "x".into() },
+                    &withdrawal,
+                )
             })
         };
         std::thread::sleep(std::time::Duration::from_millis(200));

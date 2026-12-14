@@ -815,6 +815,7 @@ fn the_bundled_dialog_asks_until_the_baseline_approves_the_prompter_the_file_nam
         code_source: None,
         quick_unlock: None,
         quick_unlock_notice: None,
+        vault: None,
         timeout_ms: 1000,
     };
 

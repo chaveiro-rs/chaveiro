@@ -140,6 +140,10 @@ msgid "the agent and the vault"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "the client, not chaveiro"
 msgstr ""
 

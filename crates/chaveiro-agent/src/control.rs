@@ -3068,17 +3068,26 @@ mod tests {
         let mut control = sandbox.control();
 
         vault_of(control.call(&Request::VaultUnlock));
-        let unlocked = Event::Vault { change: chaveiro_proto::VaultChange::Unlocked };
+        let unlocked = Event::Vault {
+            change: chaveiro_proto::VaultChange::Unlocked,
+            vault: Some("default".into()),
+        };
         let heard = listener.until(&unlocked);
         // The keys follow the vault, and are told first.
         assert!(heard.contains(&Event::SshKeys), "(unlock): received: {heard:?}");
 
         server.fail_syncs_with(Some(SyncError::Unavailable("offline".into())));
         refusal(control.call(&Request::VaultSync));
-        listener.until(&Event::Vault { change: chaveiro_proto::VaultChange::SyncFailed });
+        listener.until(&Event::Vault {
+            change: chaveiro_proto::VaultChange::SyncFailed,
+            vault: Some("default".into()),
+        });
 
         vault_of(control.call(&Request::VaultLock));
-        listener.until(&Event::Vault { change: chaveiro_proto::VaultChange::Locked });
+        listener.until(&Event::Vault {
+            change: chaveiro_proto::VaultChange::Locked,
+            vault: Some("default".into()),
+        });
 
         control.call(&Request::Reload).unwrap();
         let heard = listener.until(&Event::Reloaded);
