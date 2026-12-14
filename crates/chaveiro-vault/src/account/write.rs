@@ -285,11 +285,11 @@ fn send_write<T: HttpTransport>(
         client.write_cipher(token, request.method, &request.path, request.body.clone())
     };
     // A 401 means the server did not take the write, so sending it again is safe.
-    let answer = match send(&session.access_token) {
+    let answer = match send(session.access_token.as_str()) {
         Err(ApiError::Unauthorized) => {
             renew_session(client, session, api_key, now)?;
             *renewed = true;
-            match send(&session.access_token) {
+            match send(session.access_token.as_str()) {
                 Err(ApiError::Unauthorized) => {
                     return Err(WriteFailure::SessionEnded(
                         "the server refused a fresh access token",

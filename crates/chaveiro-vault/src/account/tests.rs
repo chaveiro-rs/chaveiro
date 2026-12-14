@@ -1082,9 +1082,9 @@ fn a_large_session_is_written_without_growing_its_buffer() {
     // Control characters are the worst case: JSON writes each as six bytes.
     let token = "\u{1}".repeat(8000);
     let session = Session {
-        access_token: Zeroizing::new(token.clone()),
+        access_token: PinnedToken::new(&token),
         expires_at: u64::MAX,
-        refresh_token: Some(Zeroizing::new(token)),
+        refresh_token: Some(PinnedToken::new(&token)),
     };
     let bytes = session.to_json().unwrap();
     assert_eq!(
@@ -1120,6 +1120,18 @@ fn a_session_stored_with_the_key_inside_still_reads() {
     let old = br#"{"accessToken":"a","expiresAt":5,"refreshToken":null,"clientId":"user.1","clientSecret":"s"}"#;
     let session: Session = serde_json::from_slice(old).unwrap();
     assert_eq!((session.access_token.as_str(), session.expires_at), ("a", 5));
+}
+
+#[test]
+fn a_pinned_token_reads_and_writes_as_the_text_it_holds() {
+    let token = PinnedToken::new("eyJhbGciOi.token");
+    assert_eq!(token.as_str(), "eyJhbGciOi.token");
+    assert_eq!(token.len(), 16);
+    assert_eq!(token.clone().as_str(), token.as_str(), "(a clone): expected the same text");
+    assert_eq!(serde_json::to_string(&token).unwrap(), "\"eyJhbGciOi.token\"");
+    let read: PinnedToken = serde_json::from_str("\"refresh-2\"").unwrap();
+    assert_eq!(read.as_str(), "refresh-2");
+    assert!(serde_json::from_str::<PinnedToken>("7").is_err(), "(a number): expected no token");
 }
 
 const API_CLIENT_ID: &str = "user.6f2b1c0e-3d4a-4b5c-8d9e-0a1b2c3d4e5f";
