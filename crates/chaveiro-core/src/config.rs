@@ -643,13 +643,13 @@ fn vault_name_problem(name: &str) -> Option<String> {
     }
     let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
     let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix).is_some_and(|digit| matches!(digit.as_bytes(), [b'1'..=b'9']))
+        stem.strip_prefix(prefix).is_some_and(|digit| matches!(digit.as_bytes(), [b'0'..=b'9']))
     };
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
     {
         return Some(format!(
-            "expected a name that is not a Windows device name (CON, PRN, AUX, NUL, COM1-COM9, \
-             LPT1-LPT9, with or without an extension) | received: {name:?}"
+            "expected a name that is not a Windows device name (CON, PRN, AUX, NUL, COM0-COM9, \
+             LPT0-LPT9, with or without an extension) | received: {name:?}"
         ));
     }
     None
@@ -1949,7 +1949,7 @@ relock_on = []
         let named = |name: &str| format!("[vaults.\"{name}\"]\nserver = \"https://v\"\n");
         for name in [
             ".", "..", ".hidden", "work.", "work ", "CON", "con", "nul.txt", "Aux.x.y", "PRN",
-            "COM1", "com9.log", "LPT1", "lpt9",
+            "COM1", "com9.log", "LPT1", "lpt9", "COM0", "lpt0.txt",
         ] {
             let problems = errors(&named(name));
             assert!(

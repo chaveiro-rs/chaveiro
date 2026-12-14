@@ -354,7 +354,7 @@ lock_after = "5m"
 
 A name is made of letters, digits, `_`, `-` and `.`, and names a directory of the vault's
 own, so it neither starts nor ends with `.`, is not a Windows device name (`CON`, `PRN`,
-`AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, with or without an extension), and is
+`AUX`, `NUL`, `COM0` to `COM9`, `LPT0` to `LPT9`, with or without an extension), and is
 not another vault's name in other letter case. `[vault]` is the vault called
 `default`, and nothing changes for a file that keeps it. A file has either one `[vault]`
 table or `[vaults.<name>]` tables, never both: move the settings of `[vault]` under
