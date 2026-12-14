@@ -574,8 +574,17 @@ impl DaemonState {
     /// Opens the reload dialog for a file that loosens the baseline just verified, with the
     /// proof a reload asks for. Approved, the file is loaded and becomes the baseline; not,
     /// the stricter configuration stays and the status says so.
+    ///
+    /// A file that loosens nothing, met by a record from a version that recorded no vault
+    /// sources, is sealed again with the sources in force: nothing else would rewrite that
+    /// record, and until then a vault without a source is known by its label alone.
     fn check_file_against_baseline(&self) {
         if !self.baseline.is_held_back() {
+            if self.baseline.needs_sources() {
+                let config = self.config_in_effect();
+                let entries = self.keys_of(&config).entries;
+                self.baseline.adopt_edited(&config, &entries);
+            }
             return;
         }
         let requester = chaveiro_ssh::agent::Requester::default();

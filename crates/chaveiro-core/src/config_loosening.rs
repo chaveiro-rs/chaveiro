@@ -271,10 +271,13 @@ pub struct SecuritySettings {
     pub allow_screen_capture: bool,
     /// The settings of each vault, by its name.
     pub vaults: BTreeMap<String, VaultSettings>,
-    /// What each vault reads, by its name, as [`VaultSource::identity`] writes it. A vault
-    /// of `vaults` that has none here matches any source: a baseline written before the
-    /// sources were recorded.
+    /// What each vault reads, by its name, as [`VaultSource::identity`] writes it.
     pub sources: BTreeMap<String, String>,
+    /// What names each vault, by its name, as [`VaultSource::label`] writes it. For a vault
+    /// of `vaults` with no source, a baseline written before the sources were recorded, it
+    /// is the label of the vault whose key sealed that baseline: all the record vouches
+    /// for. A vault with neither is one these settings do not know.
+    pub labels: BTreeMap<String, String>,
 }
 
 impl SecuritySettings {
@@ -294,14 +297,26 @@ impl SecuritySettings {
                 .iter()
                 .map(|vault| (vault.name.clone(), vault.source.identity()))
                 .collect(),
+            labels: config
+                .vaults
+                .iter()
+                .map(|vault| (vault.name.clone(), vault.source.label().to_owned()))
+                .collect(),
         }
     }
 
-    /// Whether these settings have the vault called `name`, reading what `source` names.
+    /// Whether these settings have the vault called `name` as `wanted` has it: by its
+    /// source, or, for a record without one, by the label of the vault that sealed it.
     #[must_use]
-    pub fn knows_vault(&self, name: &str, source: Option<&str>) -> bool {
-        self.vaults.contains_key(name)
-            && self.sources.get(name).is_none_or(|known| Some(known.as_str()) == source)
+    pub fn knows_vault(&self, name: &str, wanted: &Self) -> bool {
+        if !self.vaults.contains_key(name) {
+            return false;
+        }
+        match (self.sources.get(name), self.labels.get(name)) {
+            (Some(known), _) => wanted.sources.get(name) == Some(known),
+            (None, Some(label)) => wanted.labels.get(name) == Some(label),
+            (None, None) => false,
+        }
     }
 
     /// The settings no looser than `approved` or `wanted`, for the vaults of `wanted`. A
@@ -318,7 +333,7 @@ impl SecuritySettings {
                 .iter()
                 .map(|(name, settings)| {
                     let known = approved
-                        .knows_vault(name, wanted.sources.get(name).map(String::as_str))
+                        .knows_vault(name, wanted)
                         .then(|| approved.vaults.get(name))
                         .flatten();
                     let held = known.map_or_else(
@@ -329,16 +344,14 @@ impl SecuritySettings {
                 })
                 .collect(),
             sources: wanted.sources.clone(),
+            labels: wanted.labels.clone(),
         }
     }
 
     /// Whether `wanted` has a vault that `approved` does not know, by name and source.
     #[must_use]
     pub fn adds_vaults(approved: &Self, wanted: &Self) -> bool {
-        wanted
-            .vaults
-            .keys()
-            .any(|name| !approved.knows_vault(name, wanted.sources.get(name).map(String::as_str)))
+        wanted.vaults.keys().any(|name| !approved.knows_vault(name, wanted))
     }
 
     /// `config` with these settings in place of its own. A vault these hold no settings
@@ -608,8 +621,28 @@ mod tests {
             Gate::Confirm
         );
 
-        let without_sources = SecuritySettings { sources: BTreeMap::new(), ..approved };
-        assert!(!SecuritySettings::adds_vaults(&without_sources, &wanted));
+        // A record from before the sources were recorded vouches for the label of the
+        // vault whose key sealed it, and for nothing when a key file sealed it.
+        let sealed_by_its_vault = SecuritySettings { sources: BTreeMap::new(), ..approved.clone() };
+        assert!(
+            SecuritySettings::adds_vaults(&sealed_by_its_vault, &wanted),
+            "(no source, sealed by ~/work.kdbx, wanted ~/other.kdbx): expected an added vault"
+        );
+        let same_label = SecuritySettings {
+            sources: BTreeMap::new(),
+            labels: wanted.labels.clone(),
+            ..approved.clone()
+        };
+        assert!(
+            !SecuritySettings::adds_vaults(&same_label, &wanted),
+            "(no source, sealed by the vault wanted): expected the vault known"
+        );
+        let sealed_by_a_key_file =
+            SecuritySettings { sources: BTreeMap::new(), labels: BTreeMap::new(), ..approved };
+        assert!(
+            SecuritySettings::adds_vaults(&sealed_by_a_key_file, &wanted),
+            "(no source, sealed by a key file): expected an added vault"
+        );
 
         assert_eq!(
             changes(&work("~/work.kdbx"), &work("~/other.kdbx")),

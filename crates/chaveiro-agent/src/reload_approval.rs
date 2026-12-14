@@ -20,7 +20,7 @@ use std::sync::PoisonError;
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditSink};
 use chaveiro_core::config::Config;
 use chaveiro_core::config_loosening::{
-    RELOAD_PURPOSE_PREFIX, SettingChange, new_key_changes, setting_changes,
+    RELOAD_PURPOSE_PREFIX, SecuritySettings, SettingChange, new_key_changes, setting_changes,
 };
 use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy_change::{PolicyChange, changes_line, policy_changes};
@@ -89,9 +89,8 @@ impl Loosening {
         // not one the user approved: compared without it, it is asked about as added.
         let mut in_effect = state.config_in_effect();
         if let Some(approved) = state.baseline.approved_settings() {
-            in_effect
-                .vaults
-                .retain(|vault| approved.knows_vault(&vault.name, Some(&vault.source.identity())));
+            let served = SecuritySettings::of(&in_effect);
+            in_effect.vaults.retain(|vault| approved.knows_vault(&vault.name, &served));
         }
         let mut settings: Vec<SettingChange> =
             setting_changes(&in_effect, new).into_iter().filter(|change| change.loosens).collect();

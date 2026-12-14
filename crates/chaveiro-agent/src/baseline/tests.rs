@@ -1406,6 +1406,85 @@ fn a_vault_unlock_authenticates_the_baseline_and_a_loosened_vault_setting_is_ask
     );
 }
 
+/// A record of `config` as a version from before the sources were recorded wrote it: the
+/// default vault without its source.
+fn record_without_sources(config: &Config) -> Approved {
+    let mut approved = Approved::of(config, &[]);
+    if let Some(vault) = &mut approved.vault {
+        vault.source = None;
+    }
+    approved
+}
+
+/// #208: a record from the released version names no source. It vouches for the vault
+/// whose key sealed it, by the label the key is named after, and for no vault when a key
+/// file sealed it. Matching any source let a file point `[vault]` at another database or
+/// server and keep the settings approved for the first, with no dialog.
+#[test]
+fn a_record_without_sources_vouches_only_for_the_vault_that_sealed_it() {
+    let at = |server: &str| config_of(&format!("[vault]\nserver = \"{server}\"\n"));
+    let record = record_without_sources(&at("https://v"));
+
+    let sealed_by_the_vault = record.sealed_by("vault:https://v");
+    assert!(
+        !sealed_by_the_vault.is_loosened_by(&at("https://v"), &[]),
+        "(the vault that sealed it): expected it known"
+    );
+    assert!(
+        sealed_by_the_vault.is_loosened_by(&at("https://elsewhere"), &[]),
+        "([vault] pointed at another server): expected a loosening"
+    );
+    let sealed_by_a_key_file = record.sealed_by("key-file:SHA256:abc");
+    assert!(
+        sealed_by_a_key_file.is_loosened_by(&at("https://v"), &[]),
+        "(sealed by a key file): expected the vault unknown"
+    );
+    assert!(!record.records_every_source(), "(record without sources): expected it said");
+    assert!(Approved::of(&at("https://v"), &[]).records_every_source());
+}
+
+/// #208: a record from the released version is sealed again, with the sources, at the
+/// unlock that verifies it when the file loosens nothing: it would otherwise stay without
+/// them, since nothing else rewrites it.
+#[test]
+fn a_verified_record_without_sources_is_sealed_again_with_them() {
+    let config = format!("{HEADER}{VAULT_SECTION}");
+    let sandbox = Sandbox::new("baseline-legacy-sources", &config);
+    let account =
+        || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start_with_vault(&sandbox, &dialog, account());
+    let unlocked = caller_response(&first, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
+    wait_until("the baseline to be written", || baseline_text(&sandbox).is_some());
+    // What the released version would have written: the same record without the source,
+    // sealed by the same vault key.
+    let legacy = {
+        let inner = first.state().baseline.inner();
+        let key = inner.keys.values().next().expect("(baseline keys): expected the vault's");
+        let key = MacKey { id: key.id.clone(), bytes: key.bytes.clone() };
+        let mut record = parse(&baseline_text(&sandbox).unwrap()).unwrap().approved;
+        record.vault.as_mut().expect("(record): expected the default vault").source = None;
+        seal(&key, &record).unwrap()
+    };
+    stop(first);
+    fs::write(sandbox.options.paths.config_baseline(), &legacy).unwrap();
+    assert!(!legacy.contains("\"source\""), "(legacy record): expected no source");
+
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let second = start_with_vault(&sandbox, &dialog, account());
+    let unlocked = caller_response(&second, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
+    wait_until("the baseline sealed again with the source", || {
+        baseline_text(&sandbox).is_some_and(|text| text.contains("\"source\": \"bitwarden "))
+    });
+    assert_eq!(dialog.shown().len(), 1, "(dialogs): expected the unlock alone");
+    assert!(
+        status_of(&second).configuration.is_some_and(|standing| standing.verified),
+        "(status): expected the baseline verified"
+    );
+}
+
 /// #208: a file that renames the `[vault]` the baseline approved to `[vaults.x]`, same
 /// database, and loosens every setting while the agent is down is served the defaults for
 /// x until the unlock, and the unlock asks about x as a vault added. Holding x to its own

@@ -1185,7 +1185,12 @@ What a start does:
   Renaming `[vault]` to `[vaults.<name>]` makes such a vault, and so does adding `[vault]`
   to a file that had none. A baseline written by a version that read one `[vault]` at most
   always holds one, at the defaults when the file had none, so until it is written again it
-  counts a `[vault]` at the defaults or stricter as approved.
+  counts a `[vault]` at the defaults or stricter as approved. Such a baseline does not
+  record what the vault reads either. When the vault's key sealed it, it vouches for a
+  vault whose server or database path is the one that key is named after, and for no
+  other; when a key file sealed it, for no vault at all, so the first unlock after the
+  upgrade asks about the vault once. At the unlock that verifies it, when the file loosens
+  nothing, it is sealed again with what each vault reads.
 - A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
   until the baseline is verified and names it. Before that the baseline cannot be checked,
   so what it says about the prompter is not believed. A file that names another prompter
