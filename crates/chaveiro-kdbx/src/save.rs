@@ -176,8 +176,8 @@ impl Editor {
         let parameters =
             KdfParameters::from_dictionary(&VariantDictionary::parse(&dictionary_bytes)?)?;
         parameters.check_limits(limits)?;
-        let transformed =
-            TransformedKey::from_bytes(*RustCryptoEngine.derive(&parameters, key.expose_digest())?);
+        let derived = RustCryptoEngine.derive(&parameters, key.expose_digest())?;
+        let transformed = TransformedKey::copied_from(&derived);
         Ok((dictionary_bytes, parameters, transformed))
     }
 

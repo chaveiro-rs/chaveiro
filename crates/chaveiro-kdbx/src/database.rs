@@ -477,9 +477,9 @@ mod tests {
         let file = writer.write(&key(), &sample_xml(&writer));
         let header = Header::parse(&file).unwrap();
         let transformed = header.transform(&key(), &TransformLimits::HARD).unwrap();
-        let rebuilt = TransformedKey::from_bytes(*transformed.as_bytes());
+        let rebuilt = TransformedKey::copied_from(transformed.as_bytes());
         assert_sample(&Database::open(&file, &header, &rebuilt).unwrap());
-        let digest = CompositeKey::from_digest(*key().expose_digest());
+        let digest = CompositeKey::copied_from_digest(key().expose_digest());
         let again = header.transform(&digest, &TransformLimits::HARD).unwrap();
         assert_eq!(again.as_bytes(), transformed.as_bytes());
     }

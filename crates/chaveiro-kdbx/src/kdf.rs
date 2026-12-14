@@ -541,7 +541,7 @@ impl crate::header::Header {
     ) -> Result<TransformedKey, KdbxError> {
         self.kdf_parameters().check_limits(limits)?;
         let derived = engine.derive(self.kdf_parameters(), key.expose_digest())?;
-        Ok(TransformedKey::from_bytes(*derived))
+        Ok(TransformedKey::copied_from(&derived))
     }
 }
 
