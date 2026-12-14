@@ -680,3 +680,29 @@ fn the_card_hints_are_in_portuguese_and_still_never_repeat_the_number() {
         );
     });
 }
+
+#[test]
+fn only_a_field_typed_blind_or_a_custom_value_counts_as_a_secret_typed() {
+    let card = |key: &str, text: &str| ItemEdit::typed(ItemKind::Card, key, text.into()).unwrap();
+    let typing = [
+        (card("number", "4242424242424242"), true),
+        (card("code", "123"), true),
+        (card("notes", "pin 1234"), true),
+        (ItemEdit::Custom(CustomEdit::Value(0, "token".into())), true),
+        (card("number", ""), false),
+        (card("cardholder_name", "Ana"), false),
+        (card("name", "Visa"), false),
+        (ItemEdit::Clear(2), false),
+    ];
+    for (edit, secret) in typing {
+        assert_eq!(
+            edit.types_a_secret(ItemKind::Card),
+            secret,
+            "(card, {edit:?}): expected types_a_secret {secret}"
+        );
+    }
+    let passport = ItemEdit::typed(ItemKind::Identity, "passport_number", "X1".into()).unwrap();
+    assert!(passport.types_a_secret(ItemKind::Identity), "(identity, passport number)");
+    let city = ItemEdit::typed(ItemKind::Identity, "city", "Lisboa".into()).unwrap();
+    assert!(!city.types_a_secret(ItemKind::Identity), "(identity, city)");
+}

@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use chaveiro_core::burst::ProcessIdentity;
 use chaveiro_i18n::{LANGUAGE_VARIABLE, LanguageCell};
@@ -65,6 +66,9 @@ pub trait LaunchedWindow: Send {
 
     /// Whether it ended. A window that ended is reaped here.
     fn has_ended(&mut self) -> bool;
+
+    /// Ends it and reaps it: a window started in place of another that never came up.
+    fn end(&mut self);
 }
 
 /// Starts `chaveiro-gui` from beside the daemon's executable, on the user's display.
@@ -220,12 +224,39 @@ impl LaunchedWindow for ChildWindow {
         // A child that cannot be waited for is no window to trust.
         !matches!(self.child.try_wait(), Ok(None))
     }
+
+    fn end(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
+
+/// The refusal of `replace-window` to a client that is not the window.
+pub(crate) fn replacement_refused() -> ControlError {
+    ControlError::new(
+        ErrorCode::NotAllowed,
+        "(replace-window): expected a request from the agent's window | received: one from \
+         another process",
+    )
+}
+
+/// How long `replace-window` waits for the new window to subscribe before it ends it and
+/// keeps the old one. Well inside the window's own wait for the answer, the 10 s of
+/// `QUICK_ANSWER_WAIT`, so the old window hears which way it went.
+const REPLACEMENT_WAIT: Duration = Duration::from_secs(5);
+
+/// How often the wait for a new window checks that the window still runs.
+const REPLACEMENT_CHECK: Duration = Duration::from_millis(100);
 
 /// The one window the daemon may have open.
 pub(crate) struct WindowSlot {
     launcher: Box<dyn WindowLauncher>,
+    /// See [`REPLACEMENT_WAIT`]; shorter in tests.
+    replacement_wait: Duration,
     current: Mutex<Option<Box<dyn LaunchedWindow>>>,
+    /// Windows replaced by a new one that may not have ended yet: kept, like the current
+    /// one, until they are reaped, so their process ids cannot pass to another process.
+    replaced: Mutex<Vec<Box<dyn LaunchedWindow>>>,
     /// Looks at what is attached to the window, when the window is the program it records.
     watch: Option<Arc<HelperGuard>>,
     /// The window whose attachment was written to the audit log last, so a window that is
@@ -235,7 +266,14 @@ pub(crate) struct WindowSlot {
 
 impl WindowSlot {
     pub(crate) fn new(launcher: Box<dyn WindowLauncher>) -> Self {
-        Self { launcher, current: Mutex::new(None), watch: None, reported: Mutex::new(None) }
+        Self {
+            launcher,
+            replacement_wait: REPLACEMENT_WAIT,
+            current: Mutex::new(None),
+            replaced: Mutex::new(Vec::new()),
+            watch: None,
+            reported: Mutex::new(None),
+        }
     }
 
     /// Takes a window that has another program attached to it for no window: see
@@ -246,12 +284,23 @@ impl WindowSlot {
         self
     }
 
+    /// Waits `wait` for a new window to come up rather than [`REPLACEMENT_WAIT`].
+    #[cfg(test)]
+    pub(crate) fn waiting_for_replacements(mut self, wait: Duration) -> Self {
+        self.replacement_wait = wait;
+        self
+    }
+
     /// The window, if one is open. One that ended is forgotten here.
     fn open_window(&self) -> MutexGuard<'_, Option<Box<dyn LaunchedWindow>>> {
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         if current.as_mut().is_some_and(|window| window.has_ended()) {
             *current = None;
         }
+        self.replaced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain_mut(|window| !window.has_ended());
         current
     }
 
@@ -260,8 +309,8 @@ impl WindowSlot {
     /// open already.
     pub(crate) fn open(&self, events: &EventHub, tray: bool) -> Result<bool, ControlError> {
         let mut current = self.open_window();
-        if current.is_some() {
-            events.publish_to_window(&Event::Raise);
+        if let Some(window) = current.as_ref() {
+            events.publish_to_window(&Event::Raise, window.identity());
             return Ok(true);
         }
         let window = self.launcher.launch(WindowStart { tray, hidden: false })?;
@@ -283,6 +332,139 @@ impl WindowSlot {
             *current = Some(window);
         }
         Ok(())
+    }
+
+    /// Starts a new window hidden in the tray in place of `requester`, which must be the
+    /// window: from the answer on, the new process is the window and `requester` is a
+    /// client like any other, which ends by itself. The window asks for this when it hides
+    /// in the tray after it held a secret, so that no copy its toolkit freed without
+    /// wiping outlives the hide. The old window is kept until it is reaped.
+    ///
+    /// The new window takes over at once, so a `chaveiro gui` meanwhile raises it as it
+    /// subscribes (see [`EventHub::publish_to_window`]), but the answer waits for that
+    /// subscription, which a hidden window makes once its tray icon shows. A new window
+    /// that ends first or does not subscribe in time is ended, and the old one is the
+    /// window again: an error answers, and the old process stays. A new window still
+    /// starting when the old one has ended stays the window instead.
+    pub(crate) fn replace(
+        &self,
+        requester: &Requester,
+        events: &EventHub,
+    ) -> Result<(), ControlError> {
+        let (old, new_identity) = {
+            let mut current = self.open_window();
+            let peer = requester.lineage.as_ref().map(|lineage| lineage.process);
+            let is_current = current.as_ref().is_some_and(|window| {
+                window.identity().start_time.is_some() && Some(window.identity()) == peer
+            });
+            if !is_current {
+                return Err(replacement_refused());
+            }
+            let window = self.launcher.launch(WindowStart { tray: true, hidden: true })?;
+            let new_identity = window.identity();
+            // `is_current` held, so there was a window to take.
+            let Some(old) = current.replace(window) else { return Err(replacement_refused()) };
+            (old, new_identity)
+        };
+        // Not under the lock: the new window's `watch` asks `is_window` first.
+        if self.new_window_came_up(new_identity, events) {
+            let old_identity = old.identity();
+            diagnostics::info(format_args!(
+                "window process {} replaced by process {}, hidden in the tray",
+                old_identity.pid, new_identity.pid
+            ));
+            self.replaced.lock().unwrap_or_else(PoisonError::into_inner).push(old);
+            // A raise queued on the old window's subscription before the new one took over
+            // still reaches it, and the old process passes it on as it ends (see the
+            // window's `EndReplaced`). One held because the old window had no subscription
+            // then would be lost with it: the new window takes it.
+            if let Some(event) = events.drop_window(old_identity) {
+                events.publish_to_window(&event, new_identity);
+            }
+            return Ok(());
+        }
+        Err(self.take_back(old, new_identity, events))
+    }
+
+    /// Waits for the window `new` to subscribe, while it runs and for
+    /// [`WindowSlot::replacement_wait`] at most.
+    fn new_window_came_up(&self, new: ProcessIdentity, events: &EventHub) -> bool {
+        let deadline = Instant::now() + self.replacement_wait;
+        loop {
+            if events.wait_for_window(new, REPLACEMENT_CHECK) {
+                return true;
+            }
+            let still_current =
+                self.open_window().as_ref().is_some_and(|window| window.identity() == new);
+            if !still_current || Instant::now() >= deadline {
+                return false;
+            }
+        }
+    }
+
+    /// Makes `old` the window again after the window `new` started in its place did not
+    /// come up, and ends `new`; but when `old` has ended and `new` still runs, `new` stays
+    /// the window. The refusal says so.
+    fn take_back(
+        &self,
+        mut old: Box<dyn LaunchedWindow>,
+        new: ProcessIdentity,
+        events: &EventHub,
+    ) -> ControlError {
+        let mut current = self.open_window();
+        let new_runs = current.as_ref().is_some_and(|window| window.identity() == new);
+        let received = if new_runs { "no subscription in time" } else { "it ended" };
+        if new_runs && old.has_ended() {
+            // The old window heard it was no longer the window and ended meanwhile: ending
+            // the new one too would leave none. It stays, late, and keeps what was sent
+            // for it.
+            diagnostics::warning(format_args!(
+                "(window replacement): expected process {} to come up in the tray | received: \
+                 {received}; process {} ended, so it stays the window",
+                new.pid,
+                old.identity().pid
+            ));
+            return ControlError::new(
+                ErrorCode::Failed,
+                format!(
+                    "(replace-window): expected the new window to come up in the tray | \
+                     received: {received}"
+                ),
+            );
+        }
+        diagnostics::warning(format_args!(
+            "(window replacement): expected process {} to come up in the tray | received: \
+             {received}; process {} stays the window",
+            new.pid,
+            old.identity().pid
+        ));
+        if new_runs && let Some(mut unwanted) = current.take() {
+            unwanted.end();
+        }
+        let pending = events.drop_window(new);
+        if current.is_none() && !old.has_ended() {
+            let old_identity = old.identity();
+            *current = Some(old);
+            // A `chaveiro gui` meanwhile was meant for whichever window is up.
+            if let Some(event) = pending {
+                events.publish_to_window(&event, old_identity);
+            }
+        } else {
+            // Another window opened meanwhile, or the old one ended: it is not taken back.
+            // Its subscription closes, or it would go on taking itself for the window.
+            let _ = events.drop_window(old.identity());
+            if let (Some(event), Some(window)) = (pending, current.as_ref()) {
+                events.publish_to_window(&event, window.identity());
+            }
+            self.replaced.lock().unwrap_or_else(PoisonError::into_inner).push(old);
+        }
+        ControlError::new(
+            ErrorCode::Failed,
+            format!(
+                "(replace-window): expected the new window to come up in the tray | received: \
+                 {received}"
+            ),
+        )
     }
 
     /// Whether `requester` is the window: the very process the daemon started, by id and
@@ -316,8 +498,9 @@ impl WindowSlot {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
 
     use chaveiro_core::burst::Lineage;
 
@@ -328,12 +511,38 @@ pub(crate) mod tests {
     #[derive(Clone)]
     pub(crate) struct FakeWindowLauncher {
         identity: ProcessIdentity,
-        ended: Arc<AtomicBool>,
+        /// The identities the next launches take, in order, before `identity`.
+        next_identities: Arc<Mutex<Vec<ProcessIdentity>>>,
+        /// Whether each window launched so far has ended, in launch order.
+        ended: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
         launches: Arc<AtomicUsize>,
         starts: Arc<Mutex<Vec<WindowStart>>>,
+        /// Where each window subscribes as it starts, as a real one does once it is up;
+        /// `None` for windows that never subscribe.
+        comes_up_on: Arc<Mutex<Option<Arc<EventHub>>>>,
+        /// The subscriptions those windows hold, which end with the launcher.
+        subscriptions: Arc<Mutex<Vec<crate::events::Subscription>>>,
+        /// The next window ends as it starts, as one that finds no tray host does.
+        next_dies: Arc<AtomicBool>,
     }
 
     impl FakeWindowLauncher {
+        /// Each window it starts from now on subscribes to `hub` as it starts.
+        pub(crate) fn windows_come_up_on(&self, hub: Arc<EventHub>) {
+            *self.comes_up_on.lock().unwrap_or_else(PoisonError::into_inner) = Some(hub);
+        }
+
+        /// The next window it starts ends at once, without subscribing.
+        pub(crate) fn next_dies_at_start(&self) {
+            self.next_dies.store(true, Ordering::SeqCst);
+        }
+
+        /// Whether the window of the launch `number`, counted from 0, has ended.
+        pub(crate) fn window_ended(&self, number: usize) -> bool {
+            let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            ended.get(number).is_some_and(|flag| flag.load(Ordering::SeqCst))
+        }
+
         /// Its windows are this test process: a connection from the test is the window.
         pub(crate) fn this_process() -> Self {
             let pid = std::process::id();
@@ -346,10 +555,19 @@ pub(crate) mod tests {
         pub(crate) fn as_process(identity: ProcessIdentity) -> Self {
             Self {
                 identity,
-                ended: Arc::new(AtomicBool::new(false)),
+                next_identities: Arc::new(Mutex::new(Vec::new())),
+                ended: Arc::new(Mutex::new(Vec::new())),
                 launches: Arc::new(AtomicUsize::new(0)),
                 starts: Arc::new(Mutex::new(Vec::new())),
+                comes_up_on: Arc::new(Mutex::new(None)),
+                subscriptions: Arc::new(Mutex::new(Vec::new())),
+                next_dies: Arc::new(AtomicBool::new(false)),
             }
+        }
+
+        /// Its next window is the process `identity`; the ones after are as before.
+        pub(crate) fn next_as(&self, identity: ProcessIdentity) {
+            self.next_identities.lock().unwrap_or_else(PoisonError::into_inner).push(identity);
         }
 
         /// How each window was asked to start, in order.
@@ -357,9 +575,17 @@ pub(crate) mod tests {
             self.starts.lock().unwrap_or_else(PoisonError::into_inner).clone()
         }
 
-        /// Ends the window it started.
+        /// Ends the window it started last.
         pub(crate) fn end_window(&self) {
-            self.ended.store(true, Ordering::SeqCst);
+            self.end_window_number(self.launches().saturating_sub(1));
+        }
+
+        /// Ends the window of the launch `number`, counted from 0.
+        pub(crate) fn end_window_number(&self, number: usize) {
+            let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(flag) = ended.get(number) {
+                flag.store(true, Ordering::SeqCst);
+            }
         }
 
         pub(crate) fn launches(&self) -> usize {
@@ -380,14 +606,37 @@ pub(crate) mod tests {
         fn has_ended(&mut self) -> bool {
             self.ended.load(Ordering::SeqCst)
         }
+
+        fn end(&mut self) {
+            self.ended.store(true, Ordering::SeqCst);
+        }
     }
 
     impl WindowLauncher for FakeWindowLauncher {
         fn launch(&self, start: WindowStart) -> Result<Box<dyn LaunchedWindow>, ControlError> {
-            self.launches.fetch_add(1, Ordering::SeqCst);
             self.starts.lock().unwrap_or_else(PoisonError::into_inner).push(start);
-            self.ended.store(false, Ordering::SeqCst);
-            Ok(Box::new(FakeWindow { identity: self.identity, ended: Arc::clone(&self.ended) }))
+            let dies = self.next_dies.swap(false, Ordering::SeqCst);
+            let ended = Arc::new(AtomicBool::new(dies));
+            self.ended.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::clone(&ended));
+            self.launches.fetch_add(1, Ordering::SeqCst);
+            let identity = {
+                let mut next = self.next_identities.lock().unwrap_or_else(PoisonError::into_inner);
+                if next.is_empty() { self.identity } else { next.remove(0) }
+            };
+            let hub = self.comes_up_on.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(hub) = hub.filter(|_| !dies) {
+                let subscription = hub.subscribe(Some(identity)).map_err(|refusal| {
+                    ControlError::new(
+                        ErrorCode::Failed,
+                        format!("(fake window): expected a subscription | received: {refusal}"),
+                    )
+                })?;
+                self.subscriptions
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(subscription);
+            }
+            Ok(Box::new(FakeWindow { identity, ended }))
         }
     }
 
@@ -405,7 +654,7 @@ pub(crate) mod tests {
         let launcher = FakeWindowLauncher::as_process(WINDOW);
         let slot = WindowSlot::new(Box::new(launcher.clone()));
         let events = EventHub::default();
-        let window_events = events.subscribe(true).unwrap();
+        let window_events = events.subscribe(Some(WINDOW)).unwrap();
 
         assert_eq!(slot.open(&events, true), Ok(false));
         assert_eq!(slot.open(&events, true), Ok(true));
@@ -427,7 +676,7 @@ pub(crate) mod tests {
         let launcher = FakeWindowLauncher::as_process(WINDOW);
         let slot = WindowSlot::new(Box::new(launcher.clone()));
         let events = EventHub::default();
-        let window_events = events.subscribe(true).unwrap();
+        let window_events = events.subscribe(Some(WINDOW)).unwrap();
 
         slot.start_in_tray().unwrap();
         slot.start_in_tray().unwrap();
@@ -437,6 +686,277 @@ pub(crate) mod tests {
 
         assert_eq!(slot.open(&events, true), Ok(true));
         assert_eq!(window_events.queued(), [Event::Raise]);
+    }
+
+    const FRESH: ProcessIdentity = ProcessIdentity { pid: 4343, start_time: Some(88) };
+
+    /// A slot whose windows subscribe to the hub it returns as they start, with the window
+    /// `WINDOW` open and the next one to start `FRESH`.
+    fn slot_with_window_up() -> (FakeWindowLauncher, WindowSlot, Arc<EventHub>) {
+        let launcher = FakeWindowLauncher::as_process(WINDOW);
+        let events = Arc::new(EventHub::default());
+        launcher.windows_come_up_on(Arc::clone(&events));
+        let slot = WindowSlot::new(Box::new(launcher.clone()))
+            .waiting_for_replacements(Duration::from_millis(300));
+        slot.open(&events, true).unwrap();
+        launcher.next_as(FRESH);
+        (launcher, slot, events)
+    }
+
+    #[test]
+    fn the_window_replaced_hands_its_standing_to_a_new_one_hidden_in_the_tray() {
+        let (launcher, slot, events) = slot_with_window_up();
+        let old_subscription = events.subscribe(Some(WINDOW)).unwrap();
+
+        slot.replace(&requester_as(WINDOW), &events).unwrap();
+
+        assert_eq!(
+            launcher.starts(),
+            [WindowStart { tray: true, hidden: false }, WindowStart { tray: true, hidden: true }],
+            "(replace-window): expected the new window started hidden in the tray"
+        );
+        assert!(slot.is_window(&requester_as(FRESH)), "(new process): expected it the window");
+        assert!(!slot.is_window(&requester_as(WINDOW)), "(old process): expected a client");
+        assert_eq!(
+            old_subscription.try_next(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "(old window's subscription): expected it ended"
+        );
+        assert_eq!(slot.open(&events, true), Ok(true), "(chaveiro gui): expected a raise");
+        assert_eq!(launcher.launches(), 2, "(chaveiro gui): expected no third window");
+    }
+
+    #[test]
+    fn a_raise_during_the_replacement_reaches_the_new_window_as_it_comes_up() {
+        let launcher = FakeWindowLauncher::as_process(WINDOW);
+        let events = Arc::new(EventHub::default());
+        let slot = WindowSlot::new(Box::new(launcher.clone()))
+            .waiting_for_replacements(Duration::from_secs(30));
+        slot.open(&events, true).unwrap();
+        let old_subscription = events.subscribe(Some(WINDOW)).unwrap();
+        launcher.next_as(FRESH);
+
+        thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            // `chaveiro gui` while the new window is starting.
+            while !slot.is_window(&requester_as(FRESH)) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(slot.open(&events, true), Ok(true));
+            let fresh_subscription = events.subscribe(Some(FRESH)).unwrap();
+            assert_eq!(replacing.join().unwrap(), Ok(()));
+            assert_eq!(
+                fresh_subscription.queued(),
+                [Event::Raise],
+                "(new window, hidden): expected the raise sent while it started"
+            );
+        });
+        assert_eq!(old_subscription.queued(), [], "(old window): expected no raise");
+    }
+
+    #[test]
+    fn a_new_window_that_dies_at_start_is_given_up_and_the_old_one_kept() {
+        let (launcher, slot, events) = slot_with_window_up();
+        launcher.next_dies_at_start();
+
+        let refused = slot.replace(&requester_as(WINDOW), &events).unwrap_err();
+
+        assert_eq!(
+            refused.message,
+            "(replace-window): expected the new window to come up in the tray | received: it \
+             ended"
+        );
+        assert!(slot.is_window(&requester_as(WINDOW)), "(old process): expected the window");
+        assert!(!slot.is_window(&requester_as(FRESH)), "(dead process): expected no window");
+    }
+
+    #[test]
+    fn a_new_window_that_never_subscribes_is_ended_and_the_old_one_kept() {
+        let launcher = FakeWindowLauncher::as_process(WINDOW);
+        let events = Arc::new(EventHub::default());
+        let slot = WindowSlot::new(Box::new(launcher.clone()))
+            .waiting_for_replacements(Duration::from_millis(200));
+        slot.open(&events, true).unwrap();
+        let old_subscription = events.subscribe(Some(WINDOW)).unwrap();
+        launcher.next_as(FRESH);
+
+        let refused = slot.replace(&requester_as(WINDOW), &events).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "(replace-window): expected the new window to come up in the tray | received: no \
+             subscription in time"
+        );
+        assert!(launcher.window_ended(1), "(new window that never came up): expected it ended");
+        assert!(slot.is_window(&requester_as(WINDOW)), "(old process): expected the window");
+        assert_eq!(slot.open(&events, true), Ok(true));
+        assert_eq!(old_subscription.queued(), [Event::Raise], "(old window): expected it raised");
+    }
+
+    /// A slot with the window `WINDOW` open, subscribed through the returned subscription,
+    /// whose next window `FRESH` subscribes only when the test does it, and which waits
+    /// `wait` for it.
+    fn slot_replacing_into_a_silent_window(
+        wait: Duration,
+    ) -> (FakeWindowLauncher, WindowSlot, EventHub, crate::events::Subscription) {
+        let launcher = FakeWindowLauncher::as_process(WINDOW);
+        let events = EventHub::default();
+        let slot = WindowSlot::new(Box::new(launcher.clone())).waiting_for_replacements(wait);
+        slot.open(&events, true).unwrap();
+        let old_subscription = events.subscribe(Some(WINDOW)).unwrap();
+        launcher.next_as(FRESH);
+        (launcher, slot, events, old_subscription)
+    }
+
+    /// Waits until the slot took `FRESH` for its window, as `replace` does at once.
+    fn until_fresh_is_the_window(slot: &WindowSlot) {
+        while !slot.is_window(&requester_as(FRESH)) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_raise_during_a_failed_replacement_goes_back_to_the_old_window() {
+        let (launcher, slot, events, old_subscription) =
+            slot_replacing_into_a_silent_window(Duration::from_millis(500));
+
+        let refused = thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            until_fresh_is_the_window(&slot);
+            // `chaveiro gui` while the new window starts, which never comes up.
+            assert_eq!(slot.open(&events, true), Ok(true));
+            replacing.join().unwrap()
+        });
+
+        assert!(
+            refused.is_err(),
+            "(new window silent): expected a refusal | received: {refused:?}"
+        );
+        assert!(launcher.window_ended(1), "(new window): expected it ended");
+        assert_eq!(
+            old_subscription.queued(),
+            [Event::Raise],
+            "(old window, the window again): expected the raise handed back"
+        );
+    }
+
+    #[test]
+    fn a_new_window_outliving_the_old_one_stays_the_window() {
+        let (launcher, slot, events, _old_subscription) =
+            slot_replacing_into_a_silent_window(Duration::from_millis(300));
+
+        let refused = thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            until_fresh_is_the_window(&slot);
+            // The old window heard it was no longer the window and ended.
+            launcher.end_window_number(0);
+            assert_eq!(slot.open(&events, true), Ok(true), "(chaveiro gui): expected a raise");
+            replacing.join().unwrap()
+        });
+
+        assert!(refused.is_err(), "(new window late): expected a refusal | received: {refused:?}");
+        assert!(!launcher.window_ended(1), "(new window, old one gone): expected it kept running");
+        assert!(slot.is_window(&requester_as(FRESH)), "(new process): expected it the window");
+        let fresh_subscription = events.subscribe(Some(FRESH)).unwrap();
+        assert_eq!(
+            fresh_subscription.queued(),
+            [Event::Raise],
+            "(new window, subscribing late): expected the raise sent while it started"
+        );
+    }
+
+    #[test]
+    fn an_old_window_not_taken_back_loses_its_subscription() {
+        let (launcher, slot, events, old_subscription) =
+            slot_replacing_into_a_silent_window(Duration::from_secs(30));
+        let other = ProcessIdentity { pid: 4444, start_time: Some(99) };
+        launcher.next_as(other);
+
+        let refused = thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            until_fresh_is_the_window(&slot);
+            // The new window ends and another opens before the wait sees it.
+            let another = launcher.launch(WindowStart { tray: true, hidden: false }).unwrap();
+            *slot.current.lock().unwrap() = Some(another);
+            replacing.join().unwrap()
+        });
+
+        assert!(refused.is_err(), "(new window gone): expected a refusal | received: {refused:?}");
+        assert!(
+            slot.is_window(&requester_as(other)),
+            "(window opened meanwhile): expected it kept"
+        );
+        assert_eq!(
+            old_subscription.try_next(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "(old window, not taken back): expected its subscription ended"
+        );
+    }
+
+    #[test]
+    fn a_raise_held_for_the_old_window_passes_to_the_new_one() {
+        let launcher = FakeWindowLauncher::as_process(WINDOW);
+        let events = EventHub::default();
+        let slot = WindowSlot::new(Box::new(launcher.clone()))
+            .waiting_for_replacements(Duration::from_secs(30));
+        slot.open(&events, true).unwrap();
+        launcher.next_as(FRESH);
+        // `chaveiro gui` while the old window is between subscriptions: held for it.
+        events.publish_to_window(&Event::Raise, WINDOW);
+
+        let fresh_subscription = thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            until_fresh_is_the_window(&slot);
+            let fresh_subscription = events.subscribe(Some(FRESH)).unwrap();
+            assert_eq!(replacing.join().unwrap(), Ok(()));
+            fresh_subscription
+        });
+
+        assert_eq!(
+            fresh_subscription.queued(),
+            [Event::Raise],
+            "(new window): expected the raise held for the old one"
+        );
+    }
+
+    #[test]
+    fn a_replaced_window_is_kept_until_it_ends_and_then_reaped() {
+        let (launcher, slot, events) = slot_with_window_up();
+        slot.replace(&requester_as(WINDOW), &events).unwrap();
+        let kept = || slot.replaced.lock().unwrap().len();
+
+        drop(slot.open_window());
+        assert_eq!(kept(), 1, "(old window running): expected it kept unreaped");
+        launcher.end_window_number(0);
+        drop(slot.open_window());
+        assert_eq!(kept(), 0, "(old window ended): expected it reaped");
+        assert!(
+            slot.open_window().is_some(),
+            "(old window ended): expected the new window still open"
+        );
+    }
+
+    #[test]
+    fn only_the_window_can_have_itself_replaced() {
+        let launcher = FakeWindowLauncher::as_process(WINDOW);
+        let slot = WindowSlot::new(Box::new(launcher.clone()));
+        let events = EventHub::default();
+        let before_any = slot.replace(&requester_as(WINDOW), &events).unwrap_err();
+        assert_eq!(before_any.code, ErrorCode::NotAllowed, "(no window yet): {before_any:?}");
+
+        slot.open(&events, true).unwrap();
+        let other = ProcessIdentity { pid: 4242, start_time: Some(78) };
+        let refused = slot.replace(&requester_as(other), &events).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "(replace-window): expected a request from the agent's window | received: one from \
+             another process"
+        );
+        assert_eq!(
+            slot.replace(&Requester::default(), &events).unwrap_err().code,
+            ErrorCode::NotAllowed
+        );
+        assert_eq!(launcher.launches(), 1, "(refused replacements): expected no window started");
+        assert!(slot.is_window(&requester_as(WINDOW)), "(refused): expected the window kept");
     }
 
     #[test]

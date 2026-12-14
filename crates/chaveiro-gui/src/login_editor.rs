@@ -158,6 +158,17 @@ impl LoginEdit {
             _ => return None,
         })
     }
+
+    /// Whether the edit types a secret: a password, a TOTP secret, notes, or the value of
+    /// a custom field. A generated password comes as an answer, not as an edit.
+    #[must_use]
+    pub fn types_a_secret(&self) -> bool {
+        match self {
+            Self::Secret(_, text) => !text.is_empty(),
+            Self::Custom(edit) => edit.types_a_secret(),
+            _ => false,
+        }
+    }
 }
 
 const fn edit_name(edit: &LoginEdit) -> &'static str {

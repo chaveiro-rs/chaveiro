@@ -521,3 +521,23 @@ fn every_word_of_a_change_has_a_portuguese_wording() {
         assert_ne!(english, portuguese, "({name}): expected a Portuguese wording");
     }
 }
+
+#[test]
+fn only_a_typed_secret_or_custom_value_counts_as_a_secret_typed() {
+    let typing = [
+        (LoginEdit::Secret(SecretSlot::Password, "hunter2".into()), true),
+        (LoginEdit::Secret(SecretSlot::Totp, "JBSWY3DP".into()), true),
+        (LoginEdit::Secret(SecretSlot::Notes, "pin 1234".into()), true),
+        (LoginEdit::Custom(CustomEdit::Value(0, "token".into())), true),
+        (LoginEdit::Secret(SecretSlot::Password, String::new()), false),
+        (LoginEdit::Custom(CustomEdit::Name(0, "token".into())), false),
+        (LoginEdit::Name("GitHub".into()), false),
+        (LoginEdit::Username("ana".into()), false),
+        (LoginEdit::Uri(0, "https://github.com".into()), false),
+        (LoginEdit::ClearSecret(SecretSlot::Password), false),
+        (LoginEdit::Regenerate, false),
+    ];
+    for (edit, secret) in typing {
+        assert_eq!(edit.types_a_secret(), secret, "({edit:?}): expected types_a_secret {secret}");
+    }
+}

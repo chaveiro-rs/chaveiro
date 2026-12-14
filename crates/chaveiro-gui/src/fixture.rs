@@ -130,6 +130,10 @@ pub struct Scenario {
     /// recycle bin off does: its status says so, and a trash removes the item with nothing
     /// left in the trash and answers `deleted_for_good`.
     pub trash_deletes_for_good: bool,
+    /// The daemon lists and answers `replace-window`, though no new window starts. Without
+    /// it the fixture is older than the request, so its window keeps its process when it
+    /// hides after showing a secret: nothing would start the next one.
+    pub replaces_window: bool,
 }
 
 /// The requests of quick unlock, which an agent older than them does not know.
@@ -1202,6 +1206,9 @@ impl FixtureDaemon {
             status.capabilities = None;
         } else if status.capabilities.is_none() {
             let mut listed = chaveiro_proto::capabilities();
+            if !self.scenario.replaces_window {
+                listed.retain(|name| name != Request::ReplaceWindow.name());
+            }
             if self.scenario.without_item_types {
                 listed.retain(|name| {
                     !ITEM_TYPE_REQUESTS.contains(&name.as_str())
@@ -2684,6 +2691,19 @@ impl FixtureDaemon {
                 }
                 Ok(Response::WindowOpened { already: true })
             }
+            Request::ReplaceWindow if self.scenario.replaces_window && self.scenario.as_window => {
+                Ok(Response::WindowReplaced)
+            }
+            Request::ReplaceWindow if self.scenario.replaces_window => Err(refusal(
+                ErrorCode::NotAllowed,
+                "(replace-window): expected a request from the agent's window | received: one \
+                 from another process",
+            )),
+            // See `Scenario::replaces_window`.
+            Request::ReplaceWindow => Err(refusal(
+                ErrorCode::UnknownRequest,
+                "(request): expected a request this daemon knows | received: \"replace-window\"",
+            )),
             // A subscription takes a connection of its own, which a call does not have.
             Request::Watch => Err(refusal(
                 ErrorCode::Failed,
@@ -3328,6 +3348,35 @@ mod tests {
             open("vault").call(&Request::OpenWindow),
             Ok(Response::WindowOpened { already: true })
         );
+    }
+
+    #[test]
+    fn a_window_is_replaced_only_where_the_scenario_says_so() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
+        let with = |replaces_window: bool, as_window: bool| {
+            FixtureDaemon::with_scenario(&directory, |scenario| {
+                scenario.replaces_window = replaces_window;
+                scenario.as_window = as_window;
+            })
+            .unwrap()
+        };
+        let listed = |daemon: &FixtureDaemon| {
+            let Response::Status(status) = daemon.status() else { panic!("expected a status") };
+            status.capabilities.unwrap_or_default().iter().any(|name| name == "replace-window")
+        };
+        let code = |answer: Result<Response, DaemonError>| match answer {
+            Err(DaemonError::Refused(refusal)) => Some(refusal.code),
+            Ok(_) | Err(_) => None,
+        };
+
+        let older = with(false, true);
+        assert!(!listed(&older), "(default scenario): expected replace-window unlisted");
+        assert_eq!(code(older.call(&Request::ReplaceWindow)), Some(ErrorCode::UnknownRequest));
+        let replacing = with(true, true);
+        assert!(listed(&replacing), "(replaces_window): expected replace-window listed");
+        assert_eq!(replacing.call(&Request::ReplaceWindow), Ok(Response::WindowReplaced));
+        let not_its_window = with(true, false);
+        assert_eq!(code(not_its_window.call(&Request::ReplaceWindow)), Some(ErrorCode::NotAllowed));
     }
 
     fn next_of(feed: &mut dyn EventFeed) -> Option<Event> {

@@ -349,6 +349,11 @@ pub enum Request {
     /// Opens the daemon's own window: the daemon starts `chaveiro-gui` from beside its own
     /// executable, or raises the one it started. One window at a time.
     OpenWindow,
+    /// Sent by the daemon's own window as it hides in the tray after it held a secret: the
+    /// daemon starts a new window, hidden in the tray, and takes it for its window in place
+    /// of the sender, which then ends. The new process never held the secret, which the
+    /// toolkit of the old one freed without wiping. Refused to any other client.
+    ReplaceWindow,
 }
 
 impl Request {
@@ -392,6 +397,7 @@ impl Request {
             Self::Stop => "stop",
             Self::Watch => "watch",
             Self::OpenWindow => "open-window",
+            Self::ReplaceWindow => "replace-window",
         }
     }
 
@@ -418,7 +424,8 @@ impl Request {
             | Self::VaultGeneratePassword { .. }
             | Self::Stop
             | Self::Watch
-            | Self::OpenWindow => AnswerWait::Within(QUICK_ANSWER_WAIT),
+            | Self::OpenWindow
+            | Self::ReplaceWindow => AnswerWait::Within(QUICK_ANSWER_WAIT),
             Self::VaultSync => AnswerWait::Within(SERVER_ANSWER_WAIT),
             // A dialog or a terminal prompt, maybe behind other dialogs: as long as the
             // person takes. The daemon bounds each question by `prompt_timeout`.
@@ -559,6 +566,9 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "is_false")]
         already: bool,
     },
+    /// Answer to [`Request::ReplaceWindow`]: the new window runs, and the daemon no longer
+    /// takes the sender for its window.
+    WindowReplaced,
     /// The request was not carried out.
     Error(ControlError),
 }
@@ -2676,7 +2686,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 36] = [
+const KNOWN_REQUESTS: [&str; 37] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -2713,6 +2723,7 @@ const KNOWN_REQUESTS: [&str; 36] = [
     "stop",
     "watch",
     "open-window",
+    "replace-window",
 ];
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
@@ -3148,6 +3159,7 @@ mod tests {
             Request::Stop,
             Request::Watch,
             Request::OpenWindow,
+            Request::ReplaceWindow,
         ]
     }
 
@@ -3170,6 +3182,11 @@ mod tests {
             line(&Response::WindowOpened { already: true }),
             "{\"response\":\"window-opened\",\"already\":true}\n"
         );
+        assert_eq!(
+            request_line(&Request::ReplaceWindow),
+            "{\"version\":1,\"request\":\"replace-window\"}\n"
+        );
+        assert_eq!(line(&Response::WindowReplaced), "{\"response\":\"window-replaced\"}\n");
         assert_eq!(line(&Response::Watching { window: false }), "{\"response\":\"watching\"}\n");
         assert_eq!(
             line(&Response::Watching { window: true }),
@@ -4879,6 +4896,7 @@ mod tests {
             Response::Watching { window: true },
             Response::WindowOpened { already: false },
             Response::WindowOpened { already: true },
+            Response::WindowReplaced,
             Response::Error(ControlError::new(ErrorCode::UnknownKey, "no key named x")),
             Response::Error(
                 ControlError::new(ErrorCode::NotApproved, "denied").with_reason("user-denied"),
