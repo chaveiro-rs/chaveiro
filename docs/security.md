@@ -664,6 +664,15 @@ refusal comes before the agent is asked, so no dialog opens and no read is logge
 do that. A `kill -9` leaves what was copied where it was. Piped or redirected output is
 printed as before: the program on the other end is yours to trust.
 
+Marked as sensitive means, for the command and the window alike: on Windows, the formats
+that keep the copy out of clipboard history, cloud clipboard sync and the clipboard
+monitors that honour them; on Linux, `x-kde-passwordManagerHint`; on macOS,
+`org.nspasteboard.ConcealedType`, which history managers that follow nspasteboard.org
+skip, and a copy for this Mac only (`NSPasteboardContentsCurrentHostOnly`), which keeps it
+off Universal Clipboard and the user's other devices. Each is a request: a clipboard
+manager that ignores it keeps the secret, and any program running as you can read the
+clipboard while the secret is on it.
+
 The command line is in the process list before the command can harden itself, and in the
 shell's history, so no option takes a secret as its value. `--totp=<secret>`, `--number=`,
 `--code=`, `--hidden-field name=value` and `--identity ssn=` are refused without repeating

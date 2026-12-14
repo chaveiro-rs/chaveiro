@@ -883,6 +883,8 @@ name = "chaveiro-clipboard"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "windows-sys 0.101.0",
  "zeroize",
 ]

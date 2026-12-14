@@ -21,6 +21,11 @@
 //!   text instead of giving the selection up: under WSLg, Weston takes a selection nobody
 //!   owns and offers the Windows clipboard's copy of the secret again, so giving it up
 //!   clears nothing, on either side.
+//! - **macOS**: a secret carries `org.nspasteboard.ConcealedType`, which clipboard history
+//!   managers that follow nspasteboard.org skip, and is written for this Mac only
+//!   (`NSPasteboardContentsCurrentHostOnly`), so Universal Clipboard does not hand it to
+//!   the user's other devices. Whether the clipboard still holds it is told by a keyed
+//!   hash of the text, as on Linux.
 //!
 //! [`ClipboardWatch`] keeps the bookkeeping: what was copied, when it has to go, and whether
 //! it is still there to be taken away. Time is passed in, so tests run on a made-up clock.
@@ -33,6 +38,8 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroize;
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -197,7 +204,14 @@ fn put_sensitive(clipboard: &mut arboard::Clipboard, text: &str) -> Result<(), a
     clipboard.set().exclude_from_history().text(text)
 }
 
-#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+#[cfg(target_os = "macos")]
+fn put_sensitive(_clipboard: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
+    // Not through arboard: it clears the pasteboard itself before writing, which would drop
+    // the current-host-only option set here.
+    macos::put_concealed(text).map_err(|description| arboard::Error::Unknown { description })
+}
+
+#[cfg(not(any(windows, unix)))]
 fn put_sensitive(clipboard: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
     clipboard.set_text(text)
 }
@@ -664,6 +678,38 @@ mod tests {
             started.elapsed() < X11_HANDOFF,
             "(drop of an unused clipboard): expected no pause | received: {:?}",
             started.elapsed()
+        );
+    }
+
+    /// On the real pasteboard of the macOS runner: a secret carries the concealed marker and
+    /// is still recognised as this program's copy; plain text written after it carries no
+    /// marker.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sensitive_copy_is_concealed_on_macos_and_a_plain_one_is_not() {
+        use super::macos::{CONCEALED_TYPE, pasteboard_types};
+
+        let mut clipboard = SystemClipboard::new();
+        let secret = clipboard
+            .put("chaveiro concealed-type test", true)
+            .unwrap_or_else(|error| panic!("(sensitive copy): {error}"));
+        let after_secret = pasteboard_types();
+        let held = clipboard.holding(&secret);
+        clipboard
+            .put("chaveiro plain-type test", false)
+            .unwrap_or_else(|error| panic!("(plain copy): {error}"));
+        let after_plain = pasteboard_types();
+        let _ = clipboard.clear();
+
+        assert!(
+            after_secret.iter().any(|name| name == CONCEALED_TYPE),
+            "(after a sensitive copy): expected {CONCEALED_TYPE} among the types | received: \
+             {after_secret:?}"
+        );
+        assert_eq!(held, Holding::Ours, "(after a sensitive copy): expected the copy read back");
+        assert!(
+            !after_plain.iter().any(|name| name == CONCEALED_TYPE),
+            "(after a plain copy): expected no {CONCEALED_TYPE} | received: {after_plain:?}"
         );
     }
 
