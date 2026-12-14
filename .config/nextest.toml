@@ -17,9 +17,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 # The secret search against Vaultwarden derives the master key at each of its login,
 # unlocks and wrong tries, at 600,000 iterations of PBKDF2, and runs some twenty commands:
-# about 40 s on its own.
+# about 40 s on its own. Both runs give each command 60 s before they fail it themselves;
+# nextest must not kill them first, or the run's Drop never deletes its credential
+# entries and the failure names no command.
 [[profile.default.overrides]]
-filter = 'binary_id(chaveiro::secret_search) & test(a_vaultwarden_run_writes_no_secret_where_it_was_not_asked_to)'
+filter = 'binary_id(chaveiro::secret_search) & test(/^a_(keepass|vaultwarden)_run_writes_no_secret_where_it_was_not_asked_to$/)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 # These window tests time what is drawn against the clock: a countdown's seconds, a hover
