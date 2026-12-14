@@ -53,6 +53,100 @@ unsafe extern "C" {
     fn SecKeyCopyExternalRepresentation(key: SecKeyRef, error: *mut CFErrorRef) -> CFDataRef;
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFBooleanTrue: CFTypeRef;
+    fn CFStringCreateWithCString(
+        allocator: CFTypeRef,
+        text: *const c_char,
+        encoding: u32,
+    ) -> CFStringRef;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+}
+
+/// Set by the CI step that locks the runner's screen, to run
+/// [`an_enclave_key_unwraps_while_the_screen_is_locked`].
+const SCREEN_LOCK_VARIABLE: &str = "CHAVEIRO_TEST_SCREEN_LOCK";
+
+/// Whether the login session's screen is locked: `CGSSessionScreenIsLocked` true in
+/// `CGSessionCopyCurrentDictionary`. `None` without a window server session.
+fn screen_is_locked() -> Option<bool> {
+    // SAFETY: no arguments; the result follows the Copy rule.
+    let session = unsafe { CGSessionCopyCurrentDictionary() };
+    let session = Owned::new(session, "copy the window server session", ptr::null()).ok()?;
+    // SAFETY: a NUL-terminated literal; the result follows the Create rule.
+    let key = unsafe {
+        CFStringCreateWithCString(
+            ptr::null(),
+            c"CGSSessionScreenIsLocked".as_ptr(),
+            CF_STRING_ENCODING_UTF8,
+        )
+    };
+    let key = Owned::new(key, "make the lock key", ptr::null()).ok()?;
+    // SAFETY: a valid dictionary and key; the value is borrowed from the dictionary.
+    let value = unsafe { CFDictionaryGetValue(session.0, key.0) };
+    // SAFETY: both are valid CoreFoundation objects; `CFEqual` only reads them.
+    Some(!value.is_null() && unsafe { CFEqual(value, kCFBooleanTrue) } != 0)
+}
+
+/// Locks the screen with `pmset displaysleepnow` and waits up to a minute for the window
+/// server to say so. False when the runner's session did not lock.
+fn lock_the_screen() -> bool {
+    let status = std::process::Command::new("pmset").arg("displaysleepnow").status().unwrap();
+    assert!(status.success(), "(pmset displaysleepnow): expected success | received {status}");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        if screen_is_locked() == Some(true) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
+/// An enclave key made without access control, as each session's is, must keep unwrapping
+/// while the screen is locked: the agent seals and opens on a locked Mac (a key added by a
+/// timer, a vault synced in the background). A key made during the lock must work too.
+/// Runs only where the CI step that locks the screen sets [`SCREEN_LOCK_VARIABLE`].
+#[test]
+fn an_enclave_key_unwraps_while_the_screen_is_locked() {
+    if std::env::var_os(SCREEN_LOCK_VARIABLE).is_none() {
+        return;
+    }
+    let key = match SystemEnclaveKey::create() {
+        Ok(key) => key,
+        Err(error) => {
+            println!("::notice title=Secure Enclave, locked screen::no enclave key: {error}");
+            return;
+        }
+    };
+    let wrapped = key.wrap(&[9; SESSION_KEY_LEN]).unwrap();
+    assert_eq!(key.unwrap(&wrapped).unwrap().expose(), [9; SESSION_KEY_LEN], "(unlocked)");
+    if !lock_the_screen() {
+        println!(
+            "::warning::pmset displaysleepnow did not lock the session (CGSSessionScreenIsLocked \
+             never true); the enclave unwrap while locked went unchecked"
+        );
+        return;
+    }
+    let unwrapped = key.unwrap(&wrapped).map(|key| key.expose() == [9; SESSION_KEY_LEN]);
+    let created = SystemEnclaveKey::create().and_then(|new_key| {
+        let wrapped = new_key.wrap(&[3; SESSION_KEY_LEN])?;
+        new_key.unwrap(&wrapped).map(|key| key.expose() == [3; SESSION_KEY_LEN])
+    });
+    println!(
+        "::notice title=Secure Enclave, locked screen::with the screen locked, unwrap with a \
+         key made before the lock: {unwrapped:?}; a key made, wrapped and unwrapped during \
+         the lock: {created:?}"
+    );
+    assert_eq!(unwrapped, Ok(true), "(unwrap of a key made before the lock, screen locked)");
+    assert_eq!(created, Ok(true), "(a key made and used while the screen is locked)");
+}
+
 /// Checks that `key` lives in the enclave, not in software: its attributes name the
 /// Secure Enclave token, its private half refuses to be exported (a software key gives its
 /// bytes), and its public half exports. Returns the system's refusal.
@@ -141,3 +235,4 @@ fn the_secure_enclave_of_this_mac_seals_or_detection_says_why_not() {
         times[MEASURED_UNWRAPS - 1]
     );
 }
+

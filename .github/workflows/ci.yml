@@ -134,10 +134,18 @@ jobs:
       # `pmset displaysleepnow` locks the runner's session for real, some of the time. When
       # loginwindow posts its notify name, the monitor must have heard it; when it does not,
       # the test passes and emits a `::warning::` that the lock went unchecked. The session
-      # may stay locked, so this step comes last.
+      # may stay locked, so the steps that lock it come last.
       - name: a real screen lock reaches the session monitor
         if: runner.os == 'macOS'
         run: cargo nextest run --workspace --locked --profile ci -E 'binary_id(chaveiro-session) & test(a_real_screen_lock_delivers_locked)' --no-capture
+        env:
+          CHAVEIRO_TEST_SCREEN_LOCK: "1"
+      # An enclave key without access control must unwrap while the screen is locked. The
+      # test locks it again and waits for the window server to say so; when it never does,
+      # it passes with a `::warning::`, and its `::notice::` reports the unwraps otherwise.
+      - name: the Secure Enclave unwraps with the screen locked
+        if: runner.os == 'macOS'
+        run: cargo nextest run --workspace --locked --profile ci -E 'binary_id(chaveiro-platform) & test(an_enclave_key_unwraps_while_the_screen_is_locked)' --no-capture
         env:
           CHAVEIRO_TEST_SCREEN_LOCK: "1"
 
