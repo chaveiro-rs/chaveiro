@@ -41,6 +41,14 @@ mod token_store;
 mod write;
 
 use cache::{CacheDir, CacheIndex, CacheProblem, CachedSshKey, FORMAT, uuid_v4};
+
+/// Whether the account cache in `cache_dir` holds a login: its index, which only a login
+/// writes and a logout deletes. Opening an account creates the directory and its device
+/// id, so neither says that anyone logged in. An index that cannot be checked counts.
+#[must_use]
+pub fn cache_holds_a_login(cache_dir: &Path) -> bool {
+    cache::holds_a_login(cache_dir)
+}
 pub use quick_unlock::{
     Availability, CHALLENGE_LEN, DEFAULT_MAX_AGE_SECONDS, EnableQuickUnlockTicket,
     EnabledQuickUnlock, FakeQuickUnlockProvider, MIN_SECRET_LEN, OpenedQuickUnlockKey,

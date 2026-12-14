@@ -1011,13 +1011,19 @@ pub(crate) fn vault_cache_dir(cache_dir: &Path, name: &str) -> PathBuf {
     }
 }
 
-/// Whether the vault whose cache directory is `cache` was used before: the directory is
-/// there. One that cannot be checked counts as used, so a doubt warns.
-fn vault_history(cache: &Path) -> VaultHistory {
-    match fs::symlink_metadata(cache) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => VaultHistory::Unused,
-        Ok(_) | Err(_) => VaultHistory::Used,
-    }
+/// Whether the vault reading `source`, whose cache directory is `cache`, was used before.
+/// A Bitwarden account's directory is created at every start, so only the index a login
+/// writes counts. A KeePass database's directory is created only for what quick unlock
+/// keeps, so the directory counts. What cannot be checked counts as used: a doubt warns.
+fn vault_history(source: &VaultSource, cache: &Path) -> VaultHistory {
+    let used = match source {
+        VaultSource::Bitwarden { .. } => chaveiro_vault::account::cache_holds_a_login(cache),
+        VaultSource::KeePass { .. } => !matches!(
+            fs::symlink_metadata(cache),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        ),
+    };
+    if used { VaultHistory::Used } else { VaultHistory::Unused }
 }
 
 /// Opens the vault `configured` names. A vault that cannot be opened is a problem to
@@ -1031,7 +1037,7 @@ fn open_vault(
     let source = configured.source.label().to_owned();
     let cache = vault_cache_dir(&options.paths.cache_dir, &configured.name);
     // Before the account opens it, which creates it.
-    let history = vault_history(&cache);
+    let history = vault_history(&configured.source, &cache);
     let kind = match configured.source {
         VaultSource::Bitwarden { .. } => chaveiro_proto::VaultKind::Bitwarden,
         VaultSource::KeePass { .. } => chaveiro_proto::VaultKind::Keepass,

@@ -310,13 +310,12 @@ fn a_vault_added_to_an_approved_file_is_called_new() {
     );
 }
 
-/// #301: with no baseline but the vault's cache directory there, the vault was used
+/// #301: with no baseline but the vault's account cache holding a login, the vault was used
 /// before and its baseline went missing: the first unlock warns and is recorded.
 #[test]
 fn a_missing_baseline_warns_for_a_vault_used_before() {
     let sandbox =
-        Sandbox::new("source-missing-baseline", &server_vault("https://vault.example.com"));
-    fs::create_dir_all(vault_cache_dir(&sandbox.options.paths.cache_dir, "default")).unwrap();
+        missing_baseline("source-missing-baseline", &server_vault("https://vault.example.com"));
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let daemon = start_one(&sandbox, &dialog);
     unlock(&daemon, None);
@@ -344,24 +343,35 @@ fn a_first_run_does_not_warn_and_neither_does_the_next_start() {
     assert_eq!(dialog.shown()[0].unapproved_source, None, "(next start): expected no warning");
 }
 
+/// Review of #310, P2-3: a Bitwarden account's directory is there after any start, so only
+/// the index a login writes is a trace; a KeePass database's directory is one.
 #[test]
-fn a_vault_counts_as_used_before_when_anything_is_at_its_cache_directory() {
+fn a_vault_counts_as_used_before_only_by_what_its_use_leaves() {
     let sandbox = Sandbox::new("source-vault-history", "");
+    let server = VaultSource::Bitwarden { server: "https://v".into(), email: None };
+    let database = VaultSource::KeePass {
+        path: "~/work.kdbx".into(),
+        key_file: None,
+        accept_weak_kdf: false,
+    };
     let cache = vault_cache_dir(&sandbox.options.paths.cache_dir, "work");
-    assert_eq!(vault_history(&cache), VaultHistory::Unused, "(nothing there)");
-    fs::create_dir_all(cache.parent().unwrap()).unwrap();
-    fs::write(&cache, b"not a directory").unwrap();
-    assert_eq!(vault_history(&cache), VaultHistory::Used, "(a file in its place)");
-    fs::remove_file(&cache).unwrap();
+    assert_eq!(vault_history(&server, &cache), VaultHistory::Unused, "(nothing there)");
+    assert_eq!(vault_history(&database, &cache), VaultHistory::Unused, "(nothing there)");
     fs::create_dir_all(&cache).unwrap();
-    assert_eq!(vault_history(&cache), VaultHistory::Used, "(its directory)");
+    fs::write(cache.join("device-id"), b"3f2a").unwrap();
+    assert_eq!(vault_history(&server, &cache), VaultHistory::Unused, "(an account opened only)");
+    assert_eq!(vault_history(&database, &cache), VaultHistory::Used, "(a database's directory)");
+    fs::write(cache.join("index.json"), b"{}").unwrap();
+    assert_eq!(vault_history(&server, &cache), VaultHistory::Used, "(an account logged in)");
 }
 
-/// A start with no baseline and the default vault's cache directory there: used before,
+/// A start with no baseline and the default vault's account cache holding a login: used before,
 /// so its source is not approved.
 fn missing_baseline(label: &str, config: &str) -> Sandbox {
     let sandbox = Sandbox::new(label, config);
-    fs::create_dir_all(vault_cache_dir(&sandbox.options.paths.cache_dir, "default")).unwrap();
+    let cache = vault_cache_dir(&sandbox.options.paths.cache_dir, "default");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("index.json"), b"{}").unwrap();
     sandbox
 }
 

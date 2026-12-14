@@ -1945,3 +1945,19 @@ fn a_known_account_gives_its_kdf_only_to_a_login_of_the_same_account() {
 mod write;
 
 mod quick_unlock_flow;
+
+/// #301 review, P2-3: opening an account creates its directory and device id at every
+/// start, so only the index a login writes says the account was used; a logout takes it
+/// back.
+#[test]
+fn only_a_login_leaves_the_trace_of_an_account_used_before() {
+    let harness = Harness::new("trace-of-a-login");
+    assert!(!cache_holds_a_login(&harness.dir.0), "(nothing opened): expected no trace");
+    drop(harness.open());
+    assert!(harness.dir.0.is_dir(), "(opened): expected the directory created");
+    assert!(!cache_holds_a_login(&harness.dir.0), "(opened only): expected no trace");
+    let mut account = harness.logged_in();
+    assert!(cache_holds_a_login(&harness.dir.0), "(logged in): expected a trace");
+    account.logout().unwrap();
+    assert!(!cache_holds_a_login(&harness.dir.0), "(logged out): expected no trace");
+}

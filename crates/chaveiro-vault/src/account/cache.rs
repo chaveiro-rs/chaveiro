@@ -69,6 +69,14 @@ pub(crate) enum CacheProblem {
     Unusable(String),
 }
 
+/// See [`super::cache_holds_a_login`].
+pub(crate) fn holds_a_login(path: &Path) -> bool {
+    !matches!(
+        fs::symlink_metadata(path.join(INDEX)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    )
+}
+
 /// The cache directory of one account.
 #[derive(Debug, Clone)]
 pub(crate) struct CacheDir {

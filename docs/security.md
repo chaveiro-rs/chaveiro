@@ -1294,8 +1294,11 @@ What a start does:
   unlock opens, loads a file that names the source. A reload lists such a vault as added
   even when nothing else loosens, so the source is approved only through a dialog that
   names it.
-- With no baseline, the agent looks for a trace of an earlier run of each vault: its
-  cache directory, as it was before the start opened the vault. Without one, the start is
+- With no baseline, the agent looks for a trace of an earlier run of each vault, as it was
+  before the start opened the vault: for a Bitwarden account, the index of its cache,
+  which a login writes and a logout deletes (the directory itself is created at every
+  start); for a KeePass database, its cache directory, which quick unlock creates. A
+  KeePass vault without quick unlock leaves none. Without one, the start is
   taken as a first run: that vault's dialogs do not warn, and the debug log says so. A
   first install would otherwise warn on every new user's first login and teach them to
   click through it. With one, the vault was used before and its first unlock would have
