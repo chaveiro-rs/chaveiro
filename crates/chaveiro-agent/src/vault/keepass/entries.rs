@@ -245,15 +245,17 @@ impl ReadEntries {
         let mut by_id = BTreeMap::new();
         let mut keys = BTreeMap::new();
         let mut notes = Vec::new();
-        let mut listed = Vec::with_capacity(database.entries().len());
-        let mut entries = Vec::with_capacity(database.entries().len());
+        // Taken by value: each entry is sealed where it is, never copied.
+        let read = database.into_entries();
+        let mut listed = Vec::with_capacity(read.len());
+        let mut entries = Vec::with_capacity(read.len());
         let mut sealed_count = 0;
-        for (index, entry) in database.entries().iter().enumerate() {
+        for (index, entry) in read.into_iter().enumerate() {
             // The first of two entries with one UUID keeps it: a second would be reached
             // by no request.
-            by_id.entry(item_id(entry)).or_insert(index);
-            if let Some((key, warnings)) = key_of(entry) {
-                let name = name_of(entry);
+            by_id.entry(item_id(&entry)).or_insert(index);
+            if let Some((key, warnings)) = key_of(&entry) {
+                let name = name_of(&entry);
                 notes.extend(
                     warnings.into_iter().map(|warning| format!("(entry \"{name}\"): {warning}")),
                 );
@@ -262,9 +264,9 @@ impl ReadEntries {
                 }
                 keys.insert(index, key);
             }
-            listed.push(item(entry, keys.get(&index), write_refusal));
-            // A copy, sealed: the database and its plain values are dropped at the end.
-            let (held, count) = HeldEntry::seal(entry.clone(), session)?;
+            listed.push(item(&entry, keys.get(&index), write_refusal));
+            // Its values are wiped as each is sealed.
+            let (held, count) = HeldEntry::seal(entry, session)?;
             sealed_count += count;
             entries.push(held);
         }

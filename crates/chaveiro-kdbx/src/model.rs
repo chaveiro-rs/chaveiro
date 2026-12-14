@@ -305,6 +305,13 @@ impl Database {
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
+
+    /// The entries of [`Database::entries`], taken out of the database without a copy, for
+    /// a reader that keeps them and needs nothing else of it.
+    #[must_use]
+    pub fn into_entries(self) -> Vec<Entry> {
+        self.entries
+    }
 }
 
 #[cfg(test)]

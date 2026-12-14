@@ -795,4 +795,18 @@ mod tests {
             assert_eq!(database.recycle_bin_enabled(), bin.is_some());
         }
     }
+
+    #[test]
+    fn the_entries_taken_out_of_a_database_are_the_ones_it_lists() {
+        let writer = Kdbx4Writer::new();
+        let xml = database_xml("x", None, &sample_tree(), &mut writer.protector());
+        let database = open(&writer.write(&key(), &xml), &key()).unwrap();
+        let listed = database.entries().to_vec();
+        assert!(!listed.is_empty(), "(sample tree): expected entries");
+        assert_eq!(
+            database.into_entries(),
+            listed,
+            "(entries taken out): expected the listed ones"
+        );
+    }
 }
