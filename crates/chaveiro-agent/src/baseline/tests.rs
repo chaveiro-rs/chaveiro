@@ -1947,6 +1947,7 @@ fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
         code_source: None,
         quick_unlock: None,
         quick_unlock_notice: None,
+        vault: None,
         unapproved_source: warning.clone().filter(|_| warned),
         timeout_ms: 1000,
     };

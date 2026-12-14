@@ -293,6 +293,10 @@ impl Approver for WarningWitness {
     fn runs_quick_unlock(&self) -> bool {
         self.inner.runs_quick_unlock()
     }
+
+    fn names_vaults(&self) -> bool {
+        self.inner.names_vaults()
+    }
 }
 
 /// One key file as the baseline records it.
