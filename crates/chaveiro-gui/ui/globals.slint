@@ -270,6 +270,10 @@ export global App {
     in-out property <string> form-username;
     in property <[string]> form-uris;
     in property <bool> form-favorite;
+    // The item form hides the favorite and the custom fields of an SSH key, whose edit
+    // leaves the mark alone and whose fields carry its policy.
+    in property <bool> form-favorite-shown: true;
+    in property <bool> form-custom-shown: true;
     // The folder input shows only when the agent takes a folder with a write.
     in-out property <string> form-folder;
     in property <bool> form-folder-shown;

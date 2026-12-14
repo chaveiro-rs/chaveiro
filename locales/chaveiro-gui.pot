@@ -436,6 +436,34 @@ msgstr ""
 msgid "Country"
 msgstr ""
 
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "Approval"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "Kept for"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "At most"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "Locks on"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "Answers"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "Dialog"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "Burst"
+msgstr ""
+
 #: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/ui/form.slint crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint
 msgid "Name"
 msgstr ""
@@ -450,6 +478,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/item_editor.rs
 msgid "IDs"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "Policy"
 msgstr ""
 
 #: crates/chaveiro-gui/src/item_editor.rs
@@ -473,6 +505,34 @@ msgstr ""
 msgid "Dr"
 msgstr ""
 
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/policy_editor.rs
+msgid "no approval"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/policy_editor.rs
+msgid "one click per use"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/policy_editor.rs
+msgid "master password every use"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "any dialog"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "window dialog only"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "on"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "off"
+msgstr ""
+
 #: crates/chaveiro-gui/src/item_editor.rs
 msgid "(name): expected a name for the secure note | received: an empty one"
 msgstr ""
@@ -483,6 +543,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/item_editor.rs
 msgid "(name): expected a name for the identity | received: an empty one"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "(name): expected a name for the SSH key | received: an empty one"
 msgstr ""
 
 #: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/login_editor.rs
@@ -525,6 +589,10 @@ msgstr ""
 msgid "Give the identity a name to save it."
 msgstr ""
 
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "chaveiro ssh new makes an SSH key; this form edits one."
+msgstr ""
+
 #: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/login_editor.rs crates/chaveiro-gui/src/words.rs
 msgid "Edit {item}"
 msgstr ""
@@ -539,6 +607,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/item_editor.rs
 msgid "New identity"
+msgstr ""
+
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "New SSH key"
 msgstr ""
 
 #: crates/chaveiro-gui/src/item_editor.rs
@@ -1490,19 +1562,7 @@ msgid "The vault's master password on every use; nothing is kept."
 msgstr ""
 
 #: crates/chaveiro-gui/src/policy_editor.rs
-msgid "no approval"
-msgstr ""
-
-#: crates/chaveiro-gui/src/policy_editor.rs
-msgid "one click per use"
-msgstr ""
-
-#: crates/chaveiro-gui/src/policy_editor.rs
 msgid "passphrase every use"
-msgstr ""
-
-#: crates/chaveiro-gui/src/policy_editor.rs
-msgid "master password every use"
 msgstr ""
 
 #: crates/chaveiro-gui/src/policy_editor.rs

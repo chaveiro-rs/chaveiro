@@ -1441,8 +1441,7 @@ impl AppModel {
             if trash { item.item_type != VaultItemType::Login && !lists_refusals } else { !edited };
         if blocked {
             // The generic words send the user to the web vault, which a database file has
-            // not: its own reason (an SSH key entry is changed in the KeePass client) says
-            // where to go.
+            // not: the agent's own reason for the entry says where to go.
             if lists_refusals && self.offers().is_database() {
                 let listed = if trash { &item.trash_refusal } else { &item.edit_refusal };
                 if let Some(message) = listed {
@@ -1544,10 +1543,11 @@ impl AppModel {
     }
 
     /// Whether the vault's source has a place for items of `kind`: a database file has
-    /// notes, and cards and identities when the agent writes them as entries.
+    /// notes, and cards and identities when the agent writes them as entries. An SSH key
+    /// item is there to edit wherever it is listed; an account's listing says it refuses.
     fn holds(&self, kind: ItemKind) -> bool {
         match kind {
-            ItemKind::Note => true,
+            ItemKind::Note | ItemKind::SshKey => true,
             ItemKind::Card | ItemKind::Identity => self
                 .offers()
                 .holds_cards_and_identities(self.capable(capability::DATABASE_CARDS) == Some(true)),

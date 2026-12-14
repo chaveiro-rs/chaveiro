@@ -51,12 +51,6 @@ const IN_BIN: &str = "(vault write): expected an item outside the recycle bin | 
 const NOT_IN_BIN: &str = "(vault write): expected an item in the recycle bin | received: an item \
     outside it";
 
-/// Why the content of an SSH key entry is not rewritten: the daemon has no form of it that
-/// keeps the key, its settings and its policy together.
-const KEY_ENTRY: &str = "(vault write): expected a login or a secure note | received: an SSH key \
-    entry, whose content chaveiro does not rewrite; change it with your KeePass client, or \
-    remove it and make a new key";
-
 /// The strings every entry has, which are not custom fields.
 pub(super) const STANDARD_FIELDS: [&str; 5] = ["Title", "UserName", "Password", "URL", "Notes"];
 
@@ -556,10 +550,11 @@ fn item_type_of(entry: &Entry, key: Option<&EntryKey>) -> ItemType {
     }
 }
 
-/// What the item refuses, by the state of its entry: `(edit, trash, restore)`.
+/// What the item refuses, by the state of its entry: `(edit, trash, restore)`. An SSH key
+/// entry is edited as any other: the edit sets strings only, so its key and KeeAgent
+/// settings stay as they are.
 fn refusals_of(
     entry: &Entry,
-    item_type: ItemType,
     file: Option<&str>,
 ) -> (Option<String>, Option<String>, Option<String>) {
     let owned = |reason: &str| Some(reason.to_owned());
@@ -569,8 +564,7 @@ fn refusals_of(
     if entry.in_recycle_bin {
         return (owned(IN_BIN), owned(IN_BIN), None);
     }
-    let edit = (item_type == ItemType::SshKey).then(|| KEY_ENTRY.to_owned());
-    (edit, None, owned(NOT_IN_BIN))
+    (None, None, owned(NOT_IN_BIN))
 }
 
 fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> VaultItem {
@@ -579,8 +573,7 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
     let has_totp = totp_of(entry).is_some();
     let uris = uris_of(entry);
     let item_type = item_type_of(entry, key);
-    let (edit_refusal, trash_refusal, restore_refusal) =
-        refusals_of(entry, item_type, file_refusal);
+    let (edit_refusal, trash_refusal, restore_refusal) = refusals_of(entry, file_refusal);
     let mut stored_secrets = Vec::new();
     if has_password {
         stored_secrets.push(SecretField::Password);

@@ -31,12 +31,14 @@ use chaveiro_core::config::{Config, KeySource as ConfiguredSource, VaultKeySelec
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::{Gate, KeyPolicy};
 use chaveiro_core::policy_change::{PolicySetting as CorePolicySetting, policy_changes};
+use chaveiro_core::synced_policy::policy_setting;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, ErrorCode, FIELD_ORDER_TOUCHED, FOLDER_FIELD, PasswordRules, SecretText,
     SshKeyMaterial, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldKind, VaultIdentity,
     VaultIdentityChanges, VaultIdentityFields, VaultLogin, VaultLoginChanges, VaultNewSshKey,
-    VaultNote, VaultNoteChanges, VaultSshKeyCreated, VaultSshKeyPolicy, VaultWritten,
+    VaultNote, VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyCreated, VaultSshKeyPolicy,
+    VaultWritten,
 };
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_ssh::key::{PublicKeyInfo, UnlockError};
@@ -200,6 +202,7 @@ pub(crate) enum Changes<'a> {
     Note(&'a VaultNoteChanges),
     Card(&'a VaultCardChanges),
     Identity(&'a VaultIdentityChanges),
+    SshKey(&'a VaultSshKeyChanges),
 }
 
 impl Changes<'_> {
@@ -209,6 +212,7 @@ impl Changes<'_> {
             Self::Note(changes) => changes.touched(),
             Self::Card(changes) => changes.touched(),
             Self::Identity(changes) => changes.touched(),
+            Self::SshKey(changes) => changes.touched(),
         }
     }
 
@@ -218,15 +222,19 @@ impl Changes<'_> {
             Self::Note(changes) => changes.name.as_ref(),
             Self::Card(changes) => changes.name.as_ref(),
             Self::Identity(changes) => changes.name.as_ref(),
+            Self::SshKey(changes) => changes.name.as_ref(),
         }
     }
 
+    /// The custom fields set and removed. An SSH key edit sets none by name: its policy
+    /// fields are set by setting (see [`apply_ssh_key_changes`]).
     fn fields(&self) -> (&[VaultCustomField], &[String]) {
         match self {
             Self::Login(changes) => (&changes.fields, &changes.remove_fields),
             Self::Note(changes) => (&changes.fields, &changes.remove_fields),
             Self::Card(changes) => (&changes.fields, &changes.remove_fields),
             Self::Identity(changes) => (&changes.fields, &changes.remove_fields),
+            Self::SshKey(_) => (&[], &[]),
         }
     }
 
@@ -237,6 +245,7 @@ impl Changes<'_> {
             Self::Note(changes) => changes.folder.as_deref(),
             Self::Card(changes) => changes.folder.as_deref(),
             Self::Identity(changes) => changes.folder.as_deref(),
+            Self::SshKey(changes) => changes.folder.as_deref(),
         }
     }
 
@@ -247,6 +256,7 @@ impl Changes<'_> {
             Self::Note(changes) => changes.field_order.as_deref(),
             Self::Card(changes) => changes.field_order.as_deref(),
             Self::Identity(changes) => changes.field_order.as_deref(),
+            Self::SshKey(_) => None,
         }
     }
 
@@ -265,6 +275,7 @@ impl Changes<'_> {
             Self::Identity(changes) => {
                 (changes.name.as_ref(), changes.notes.as_ref(), changes.favorite)
             }
+            Self::SshKey(changes) => (changes.name.as_ref(), changes.notes.as_ref(), None),
         };
         let (fields, remove_fields) = self.fields();
         CommonChanges { name, notes, favorite, fields, remove_fields, order: self.field_order() }
@@ -276,6 +287,7 @@ impl Changes<'_> {
             Self::Note(_) => ItemType::SecureNote,
             Self::Card(_) => ItemType::Card,
             Self::Identity(_) => ItemType::Identity,
+            Self::SshKey(_) => ItemType::SshKey,
         }
     }
 
@@ -294,6 +306,9 @@ impl Changes<'_> {
             (Self::Identity(changes), EditableItem::Identity(item)) => {
                 apply_identity_changes(*item, changes)
                     .map(|item| EditableItem::Identity(Box::new(item)))
+            }
+            (Self::SshKey(changes), EditableItem::SshKey(item)) => {
+                apply_ssh_key_changes(item, changes).map(EditableItem::SshKey)
             }
             (changes, other) => Err(WriteError::Refused(format!(
                 "(vault edit): expected {} | received: {}",
@@ -329,12 +344,16 @@ impl Changes<'_> {
                 identity_edit_changes(&mut shown, changes, current);
                 prompt::ItemKind::Identity
             }
+            Self::SshKey(changes) => {
+                ssh_key_edit_changes(&mut shown, changes, current);
+                prompt::ItemKind::SshKey
+            }
         };
         let favorite = match self {
             Self::Note(changes) => changes.favorite,
             Self::Card(changes) => changes.favorite,
             Self::Identity(changes) => changes.favorite,
-            Self::Login(_) => None,
+            Self::Login(_) | Self::SshKey(_) => None,
         };
         field_changes(&mut shown, fields, remove_fields, self.field_order(), found);
         favorite_change(&mut shown, favorite);
@@ -414,6 +433,7 @@ impl Wanted<'_> {
                 ItemType::SecureNote => &[ItemType::SecureNote],
                 ItemType::Card => &[ItemType::Card],
                 ItemType::Identity => &[ItemType::Identity],
+                ItemType::SshKey => &[ItemType::SshKey],
                 _ => &[ItemType::Login],
             },
             Self::Trash { .. } | Self::Restore { .. } => WRITTEN_TYPES,
@@ -425,9 +445,9 @@ impl Wanted<'_> {
 const WRITTEN_TYPES: &[ItemType] =
     &[ItemType::Login, ItemType::SecureNote, ItemType::Card, ItemType::Identity, ItemType::SshKey];
 
-/// The item types whose content the daemon edits.
-const EDITED_TYPES: &[ItemType] =
-    &[ItemType::Login, ItemType::SecureNote, ItemType::Card, ItemType::Identity];
+/// The item types whose content the daemon edits. An SSH key's edit leaves the key alone;
+/// an account refuses it, a KeePass database takes it.
+const EDITED_TYPES: &[ItemType] = WRITTEN_TYPES;
 
 /// A save of an item of `kind`, for the dialog.
 const fn save_item(
@@ -607,6 +627,158 @@ fn identity_edit_changes(
         }
     }
     name_changed(shown, "notes", changes.notes.is_some());
+}
+
+/// The dialog's lines for an edit of an SSH key item that holds `current`: each setting of
+/// the policy it carries that changes, worded as `chaveiro ssh-set-policy` words it, then
+/// the notes by name. Policy fields set to the value they read as already get one line by
+/// name, so the dialog still says they are written.
+fn ssh_key_edit_changes(
+    shown: &mut Vec<prompt::LoginChange>,
+    changes: &VaultSshKeyChanges,
+    current: Option<&EditableItem>,
+) {
+    let current = match current {
+        Some(EditableItem::SshKey(item)) => Some(item),
+        _ => None,
+    };
+    let touches_policy = !changes.policy.is_empty() || !changes.reset_policy.is_empty();
+    let mut lines = Vec::new();
+    if let Some(item) = current {
+        let after = with_policy_changes(item.fields.clone(), changes);
+        let (old, _) = ssh_key_policy(&policy_pairs(&item.fields));
+        let (new, _) = ssh_key_policy(&policy_pairs(&after));
+        lines = policy_changes(&old, &new)
+            .into_iter()
+            .map(|change| prompt::LoginChange::Policy {
+                setting: change.setting.as_str().to_owned(),
+                from: change.from,
+                to: change.to,
+                loosens: change.loosens,
+            })
+            .collect();
+    }
+    if touches_policy && lines.is_empty() {
+        lines.push(named("policy"));
+    }
+    shown.extend(lines);
+    name_changed(shown, "notes", changes.notes.is_some());
+}
+
+/// The custom fields of an SSH key item as the policy reader takes them: (name, value) of
+/// each that holds a value, a checkbox as `true` or `false`.
+fn policy_pairs(fields: &[CustomField]) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .filter_map(|field| {
+            let value = match &field.value {
+                CustomValue::Text(Some(value)) => value.clone(),
+                CustomValue::Hidden(Some(value)) => value.as_str().to_owned(),
+                CustomValue::Boolean(Some(value)) => value.to_string(),
+                _ => return None,
+            };
+            Some((field_name(field).to_owned(), value))
+        })
+        .collect()
+}
+
+/// Whether `field` is a `chaveiro.*` field of policy `setting`, by the name the policy
+/// reader matches: any case, spaces around it ignored.
+fn is_policy_field(field: &CustomField, setting: &str) -> bool {
+    !matches!(field.value, CustomValue::Linked(_))
+        && policy_setting(field_name(field)).is_some_and(|name| name.eq_ignore_ascii_case(setting))
+}
+
+/// `fields` with the policy of `changes` written: a reset setting loses every field that
+/// carries it; a set one takes the new value in the first field that carries it, keeping
+/// that field's name and kind, and loses the others, so the item carries the value asked
+/// for and no other; a setting no field carries gets a `chaveiro.<setting>` text field at
+/// the end. Every other field stays as it was.
+fn with_policy_changes(
+    mut fields: Vec<CustomField>,
+    changes: &VaultSshKeyChanges,
+) -> Vec<CustomField> {
+    for setting in &changes.reset_policy {
+        fields.retain(|field| !is_policy_field(field, setting));
+    }
+    for (setting, value) in changes.policy.settings() {
+        let mut first = true;
+        fields.retain_mut(|field| {
+            if !is_policy_field(field, setting) {
+                return true;
+            }
+            if !std::mem::take(&mut first) {
+                return false;
+            }
+            field.value = match (&field.value, value.parse::<bool>()) {
+                (CustomValue::Hidden(_), _) => {
+                    CustomValue::Hidden(Some(Zeroizing::new(value.clone())))
+                }
+                (CustomValue::Boolean(_), Ok(flag)) => CustomValue::Boolean(Some(flag)),
+                _ => CustomValue::Text(Some(value.clone())),
+            };
+            true
+        });
+        if first {
+            fields.push(CustomField::text(format!("chaveiro.{setting}"), value));
+        }
+    }
+    fields
+}
+
+/// Refuses an SSH key item edit whose policy would not read back as asked: a value the
+/// reader warns about, a setting it does not know, one both set and reset, or a reset of a
+/// setting the item `listed` does not carry.
+fn check_ssh_key_policy(
+    name: &str,
+    changes: &VaultSshKeyChanges,
+    listed: &[FieldSummary],
+) -> Result<(), Refusal> {
+    let operation = format!("vault edit {name:?}");
+    let (_, warnings) = ssh_key_policy(&policy_fields(&changes.policy));
+    if let Some(warning) = warnings.first() {
+        return Err(Refusal::new(
+            "invalid-policy",
+            format!("({operation}) {warning}; nothing was saved"),
+        ));
+    }
+    let set: Vec<&str> = changes.policy.settings().into_iter().map(|(name, _)| name).collect();
+    for asked in &changes.reset_policy {
+        let Some(setting) =
+            VaultSshKeyPolicy::SETTINGS.into_iter().find(|known| known.eq_ignore_ascii_case(asked))
+        else {
+            return Err(Refusal::new(
+                "invalid-policy",
+                format!(
+                    "({operation} policy reset): expected one of {} | received: {asked:?}",
+                    VaultSshKeyPolicy::SETTINGS.join(", ")
+                ),
+            ));
+        };
+        if set.contains(&setting) {
+            return Err(Refusal::new(
+                "invalid-policy",
+                format!(
+                    "({operation} policy {setting}): expected it set or reset | received: both"
+                ),
+            ));
+        }
+        let carried = listed.iter().any(|field| {
+            field.kind != FieldKind::Linked
+                && policy_setting(&field.name)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(setting))
+        });
+        if !carried {
+            return Err(Refusal::new(
+                "unknown-field",
+                format!(
+                    "({operation} policy reset): expected a setting the item carries | \
+                     received: {setting}, which no chaveiro.{setting} field holds"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The dialog's lines for custom fields set, removed and put in another `order` on
@@ -1294,6 +1466,45 @@ fn check_name_free(
     Ok(())
 }
 
+/// Refuses renaming an SSH key item from `old` to `new` when an `item = "<name>"` entry of
+/// the configuration names either: away from it, the entry would name no item and its
+/// tighter policy would no longer apply; to it, the entry would take an item it did not
+/// mean. Matched exactly, as [`check_name_free`] matches.
+fn check_rename_keeps_entries(old: &str, new: &str, config: &Config) -> Result<(), Refusal> {
+    if old == new {
+        return Ok(());
+    }
+    let naming = |name: &str| {
+        config.keys.iter().find(|key| {
+            matches!(&key.source, ConfiguredSource::Vault {
+                selector: VaultKeySelector::ItemName(named), ..
+            } if named == name)
+        })
+    };
+    if let Some(entry) = naming(old) {
+        return Err(Refusal::new(
+            "name-taken",
+            format!(
+                "(vault edit {old:?}): expected a rename of an item no configured key names | \
+                 received: [keys.{}] names it with item = {old:?}; change that entry first, or \
+                 name the item by id with item_id",
+                entry.name
+            ),
+        ));
+    }
+    if let Some(entry) = naming(new) {
+        return Err(Refusal::new(
+            "name-taken",
+            format!(
+                "(vault edit {old:?}): expected a name no configured key names | received: \
+                 {new:?}, which [keys.{}] names with item = {new:?}; choose another name",
+                entry.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses the key of `public_key` when the vault or the agent holds it already, naming
 /// who holds it: an SSH key item other than `except_id`, compared by its public key, or by
 /// fingerprint when that does not parse, or a key the agent serves from a file.
@@ -1510,6 +1721,14 @@ fn carry_out(
             let mut current = None;
             if let Wanted::Edit { changes, .. } = wanted {
                 check_changes(found, *changes).map_err(|refusal| refuse(&target, refusal))?;
+                if let Changes::SshKey(VaultSshKeyChanges { name: Some(new_name), .. }) = changes {
+                    check_rename_keeps_entries(
+                        shown_name(found),
+                        new_name,
+                        &state.config_in_effect(),
+                    )
+                    .map_err(|refusal| refuse(&target, refusal))?;
+                }
                 // The content an edit starts from has to read back as it is stored. Read
                 // now, it also gives the dialog what an edit leaves as it is.
                 current = Some(vault.service.editable_item(&found.id).map_err(|error| {
@@ -1959,6 +2178,9 @@ fn check_changes(item: &VaultItem, changes: Changes<'_>) -> Result<(), Refusal> 
             ));
         }
     }
+    if let Changes::SshKey(changes) = changes {
+        check_ssh_key_policy(name, changes, &item.custom_fields)?;
+    }
     Ok(())
 }
 
@@ -1973,6 +2195,25 @@ const fn write_question(gate: Gate) -> (prompt::Ask, &'static str) {
     }
 }
 
+/// [`write_question`] for a write that does `action`, which asks for the master
+/// password when it loosens the policy of an SSH key, as `chaveiro ssh-set-policy` does: a
+/// click must not hand out what only the password should.
+fn write_question_for(gate: Gate, action: &prompt::Action) -> (prompt::Ask, &'static str) {
+    let changes = match action {
+        prompt::Action::SaveItem { changes, .. } | prompt::Action::SaveLogin { changes, .. } => {
+            changes.as_slice()
+        }
+        _ => &[],
+    };
+    if changes
+        .iter()
+        .any(|change| matches!(change, prompt::LoginChange::Policy { loosens: true, .. }))
+    {
+        return (prompt::Ask::MasterPassword, "master-password");
+    }
+    write_question(gate)
+}
+
 /// Asks the user about `operation`, on `target`, as `action` describes it. Returns the
 /// approval for the audit log, or the error the client gets, after recording a refusal
 /// worth recording.
@@ -1984,7 +2225,7 @@ fn approve(
     action: prompt::Action,
     target: &Target,
 ) -> Result<&'static str, ControlError> {
-    let (mut ask, mut approval) = write_question(state.vault_cli_gate());
+    let (mut ask, mut approval) = write_question_for(state.vault_cli_gate(), &action);
     // A terminal never answers yes or no: the master password stands in for the click.
     if ask == prompt::Ask::Confirm
         && state.agent.prompter_with(caller.terminal) == Prompter::Terminal
@@ -2299,6 +2540,26 @@ fn apply_note_changes(
         },
         Changes::Note(changes).common(),
     )?;
+    Ok(item)
+}
+
+/// The name, notes, folder and policy of an SSH key item with `changes` made: the name and
+/// notes as [`apply_changes`] makes them to a login, the policy as [`with_policy_changes`]
+/// writes it. The favorite flag and every other field stay as read.
+fn apply_ssh_key_changes(
+    mut item: NoteItem,
+    changes: &VaultSshKeyChanges,
+) -> Result<NoteItem, WriteError> {
+    apply_common(
+        Common {
+            name: &mut item.name,
+            notes: &mut item.notes,
+            favorite: &mut item.favorite,
+            fields: &mut item.fields,
+        },
+        Changes::SshKey(changes).common(),
+    )?;
+    item.fields = with_policy_changes(std::mem::take(&mut item.fields), changes);
     Ok(item)
 }
 
@@ -2801,6 +3062,35 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_that_loosens_a_key_policy_asks_for_the_master_password() {
+        let edit = |loosens: bool| prompt::Action::SaveItem {
+            kind: prompt::ItemKind::SshKey,
+            new: false,
+            changes: vec![prompt::LoginChange::Policy {
+                setting: "gate".into(),
+                from: if loosens { "master" } else { "none" }.into(),
+                to: if loosens { "none" } else { "master" }.into(),
+                loosens,
+            }],
+        };
+        assert_eq!(
+            write_question_for(Gate::Confirm, &edit(true)),
+            (prompt::Ask::MasterPassword, "master-password"),
+            "(gate master to none): expected the master password"
+        );
+        assert_eq!(
+            write_question_for(Gate::Confirm, &edit(false)),
+            (prompt::Ask::Confirm, "confirm"),
+            "(gate none to master): expected a click"
+        );
+        assert_eq!(
+            write_question_for(Gate::Master, &edit(false)),
+            (prompt::Ask::MasterPassword, "master-password"),
+            "(cli_gate master): expected what it asks"
+        );
+    }
+
+    #[test]
     fn a_write_asks_at_least_one_click_whatever_the_gate() {
         assert_eq!(write_question(Gate::None), (prompt::Ask::Confirm, "confirm"));
         assert_eq!(write_question(Gate::Confirm), (prompt::Ask::Confirm, "confirm"));
@@ -3264,6 +3554,193 @@ mod tests {
             other => panic!("(card edit): expected SaveItem | received: {other:?}"),
         };
         assert!(!shown.contains(&named("custom field order")), "received: {shown:?}");
+    }
+
+    /// An SSH key item's details: a policy carried in three fields, one of them under a
+    /// name the reader matches loosely, beside a field of the user's.
+    fn ssh_key_details() -> NoteItem {
+        NoteItem {
+            name: "deploy".into(),
+            notes: None,
+            fields: vec![
+                CustomField::text("server", "build-01"),
+                CustomField::text(" Chaveiro.Gate ", "master"),
+                CustomField::hidden("chaveiro.retain", Zeroizing::new("8h".to_owned())),
+                CustomField::text("chaveiro.prompt", "gui-only"),
+            ],
+            favorite: true,
+            folder_id: None,
+        }
+    }
+
+    fn policy_of(gate: Option<&str>, origins: Option<&[&str]>) -> VaultSshKeyPolicy {
+        VaultSshKeyPolicy {
+            gate: gate.map(str::to_owned),
+            origins: origins.map(names),
+            ..VaultSshKeyPolicy::default()
+        }
+    }
+
+    #[test]
+    fn an_ssh_key_policy_change_rewrites_its_own_fields_and_keeps_every_other() {
+        let changes = VaultSshKeyChanges {
+            name: Some("deploy prod".into()),
+            notes: Some(SecretText::new("rotated".into())),
+            policy: policy_of(Some("confirm"), Some(&["local"])),
+            reset_policy: names(&["prompt"]),
+            ..VaultSshKeyChanges::default()
+        };
+        let edited = apply_ssh_key_changes(ssh_key_details(), &changes).unwrap();
+        assert_eq!(edited.name, "deploy prod");
+        assert_eq!(edited.notes.as_deref().map(String::as_str), Some("rotated"));
+        assert!(edited.favorite, "(favorite): expected it kept");
+        assert_eq!(
+            edited.fields,
+            [
+                CustomField::text("server", "build-01"),
+                // The field's own name stays: only its value changes.
+                CustomField::text(" Chaveiro.Gate ", "confirm"),
+                // Untouched, kind included.
+                CustomField::hidden("chaveiro.retain", Zeroizing::new("8h".to_owned())),
+                CustomField::text("chaveiro.origins", "local"),
+            ],
+            "(fields): expected the gate rewritten in place, prompt gone, origins added"
+        );
+        // A duplicate of a set setting goes, so the item carries the one value asked for.
+        let mut twice = ssh_key_details();
+        twice.fields.push(CustomField::text("chaveiro.gate", "none"));
+        let only_gate =
+            VaultSshKeyChanges { policy: policy_of(Some("confirm"), None), ..changes.clone() };
+        let fields = with_policy_changes(twice.fields, &only_gate);
+        let gates: Vec<_> = fields.iter().filter(|field| is_policy_field(field, "gate")).collect();
+        assert_eq!(gates, [&CustomField::text(" Chaveiro.Gate ", "confirm")]);
+        // A checkbox that carries burst stays a checkbox.
+        let burst = vec![CustomField::boolean("chaveiro.burst", true)];
+        let off = VaultSshKeyChanges {
+            policy: VaultSshKeyPolicy { burst: Some(false), ..VaultSshKeyPolicy::default() },
+            ..VaultSshKeyChanges::default()
+        };
+        assert_eq!(
+            with_policy_changes(burst, &off),
+            [CustomField::boolean("chaveiro.burst", false)]
+        );
+    }
+
+    #[test]
+    fn policy_pairs_read_every_field_that_holds_a_value_and_policy_fields_match_loosely() {
+        let mut fields = ssh_key_details().fields;
+        fields.push(CustomField::boolean("chaveiro.burst", false));
+        fields.push(CustomField {
+            name: Some("chaveiro.origins".into()),
+            value: CustomValue::Linked(Some(100)),
+        });
+        let pairs: Vec<(String, String)> = policy_pairs(&fields);
+        assert_eq!(
+            pairs,
+            [
+                ("server".to_owned(), "build-01".to_owned()),
+                (" Chaveiro.Gate ".to_owned(), "master".to_owned()),
+                ("chaveiro.retain".to_owned(), "8h".to_owned()),
+                ("chaveiro.prompt".to_owned(), "gui-only".to_owned()),
+                ("chaveiro.burst".to_owned(), "false".to_owned()),
+            ]
+        );
+        assert!(is_policy_field(&fields[1], "gate") && !is_policy_field(&fields[0], "gate"));
+        assert!(!is_policy_field(&fields[5], "origins"), "(linked field): expected no match");
+    }
+
+    #[test]
+    fn an_ssh_key_policy_edit_is_checked_before_the_dialog() {
+        let mut found = crate::vault::tests::login_item("key-1", "deploy");
+        found.item_type = ItemType::SshKey;
+        found.custom_fields =
+            vec![summary("chaveiro.gate", FieldKind::Text), summary("server", FieldKind::Text)];
+        let refusal = |changes: VaultSshKeyChanges| {
+            check_changes(&found, Changes::SshKey(&changes))
+                .map_err(|refusal| (refusal.reason, refusal.error.message))
+        };
+        let reset = |settings: &[&str]| VaultSshKeyChanges {
+            reset_policy: names(settings),
+            ..VaultSshKeyChanges::default()
+        };
+        assert_eq!(refusal(reset(&["gate"])), Ok(()));
+        assert_eq!(refusal(reset(&["GATE"])), Ok(()), "(reset by name): expected any case");
+        let (reason, message) = refusal(reset(&["retain"])).unwrap_err();
+        assert_eq!(reason, "unknown-field");
+        assert!(message.contains("which no chaveiro.retain field holds"), "{message}");
+        let (reason, message) = refusal(reset(&["colour"])).unwrap_err();
+        assert_eq!(reason, "invalid-policy");
+        assert!(message.ends_with("received: \"colour\""), "{message}");
+        let both = VaultSshKeyChanges { policy: policy_of(Some("none"), None), ..reset(&["gate"]) };
+        assert_eq!(refusal(both).unwrap_err().0, "invalid-policy");
+        let typo = VaultSshKeyChanges {
+            policy: policy_of(Some("mastr"), None),
+            ..VaultSshKeyChanges::default()
+        };
+        let (reason, message) = refusal(typo).unwrap_err();
+        assert_eq!(reason, "invalid-policy");
+        assert!(message.ends_with("nothing was saved"), "{message}");
+        assert_eq!(refusal(VaultSshKeyChanges::default()).unwrap_err().0, "nothing-to-change");
+    }
+
+    #[test]
+    fn the_dialog_of_an_ssh_key_edit_words_each_policy_change_as_a_policy_edit_does() {
+        let current = EditableItem::SshKey(ssh_key_details());
+        let changes = VaultSshKeyChanges {
+            policy: policy_of(Some("none"), None),
+            reset_policy: names(&["retain"]),
+            notes: Some(SecretText::new("rotated".into())),
+            ..VaultSshKeyChanges::default()
+        };
+        let mut shown = Vec::new();
+        ssh_key_edit_changes(&mut shown, &changes, Some(&current));
+        let policy =
+            |setting: &str, from: &str, to: &str, loosens: bool| prompt::LoginChange::Policy {
+                setting: setting.into(),
+                from: from.into(),
+                to: to.into(),
+                loosens,
+            };
+        // The effective policy before and after, as the agent reads it from the fields: a
+        // master gate keeps nothing unlocked, so with it gone retain reads as the field
+        // says and the reset one as the default.
+        let pairs = |fields: &[(&str, &str)]| -> Vec<(String, String)> {
+            fields.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+        };
+        let before = ssh_key_policy(&pairs(&[
+            ("chaveiro.gate", "master"),
+            ("chaveiro.retain", "8h"),
+            ("chaveiro.prompt", "gui-only"),
+        ]))
+        .0;
+        let after =
+            ssh_key_policy(&pairs(&[("chaveiro.gate", "none"), ("chaveiro.prompt", "gui-only")])).0;
+        let mut expected: Vec<prompt::LoginChange> = policy_changes(&before, &after)
+            .into_iter()
+            .map(|change| policy(change.setting.as_str(), &change.from, &change.to, change.loosens))
+            .collect();
+        assert_eq!(expected[0], policy("gate", "master", "none", true));
+        expected.push(named("notes"));
+        assert_eq!(shown, expected);
+        // A value the item already carries changes nothing, and the dialog still says
+        // the policy is written.
+        let same = VaultSshKeyChanges {
+            policy: policy_of(Some("master"), None),
+            ..VaultSshKeyChanges::default()
+        };
+        let mut shown = Vec::new();
+        ssh_key_edit_changes(&mut shown, &same, Some(&current));
+        assert_eq!(shown, [named("policy")]);
+        assert!(matches!(
+            Changes::SshKey(&same).dialog(None, Some(&current)),
+            prompt::Action::SaveItem { kind: prompt::ItemKind::SshKey, new: false, .. }
+        ));
+    }
+
+    #[test]
+    fn an_ssh_key_without_its_key_is_never_created() {
+        let error = EditableItem::SshKey(ssh_key_details()).create().map(drop).unwrap_err();
+        assert!(error.to_string().contains("ssh new"), "(create): received: {error}");
     }
 
     #[test]
@@ -4241,18 +4718,30 @@ mod tests {
             // A login the account writes is refused nothing.
             let writable = listed(&running, "login-1");
             assert_eq!((writable.edit_refusal, writable.trash_refusal), (None, None));
-            // An item the account refuses, and an SSH key item, which only goes to the
-            // trash: each listed reason is the message of the write it stands for.
+            // An item the account refuses, and an SSH key item, which an account only moves
+            // to the trash: each listed reason is the message of the write it stands for,
+            // for the SSH key the edit of its own type.
+            let rename_key = Request::VaultEditSshKey {
+                item: "item-1".into(),
+                changes: VaultSshKeyChanges {
+                    name: Some("renamed".into()),
+                    ..VaultSshKeyChanges::default()
+                },
+            };
             for (id, edit, trash) in [
                 ("team-1", change_password("team-1"), Some("refused")),
-                ("item-1", change_password("item-1"), None),
+                ("item-1", rename_key, None),
             ] {
                 let item = listed(&running, id);
-                let edit_error = refused(
-                    running.call(&edit),
-                    ErrorCode::Failed,
-                    if id == "item-1" { "not-a-login" } else { "refused" },
-                );
+                let edit_error = refused(running.call(&edit), ErrorCode::Failed, "refused");
+                if id == "item-1" {
+                    assert!(
+                        edit_error.message.contains("received: a type 5 item"),
+                        "(SSH key edit on an account): expected the account's refusal | \
+                         received: {}",
+                        edit_error.message
+                    );
+                }
                 assert_eq!(
                     item.edit_refusal.as_deref(),
                     Some(edit_error.message.as_str()),
@@ -4659,6 +5148,58 @@ mod tests {
                 ErrorCode::VaultLocked,
                 "vault-locked",
             );
+        }
+
+        #[test]
+        fn a_rename_away_from_or_to_a_name_a_configured_entry_uses_is_refused_before_the_dialog() {
+            let entry = |name: &str| {
+                format!("[keys.{name}]\nsource = \"vault\"\nitem = \"{name}\"\ngate = \"master\"\n")
+            };
+            let rename = |item: &str, to: &str| Request::VaultEditSshKey {
+                item: item.into(),
+                changes: VaultSshKeyChanges {
+                    name: Some(to.into()),
+                    ..VaultSshKeyChanges::default()
+                },
+            };
+            // An SSH key item the account would edit, as a KeePass database does.
+            let editable_key = || {
+                FakeVaultAccount::locked().already_unlocked().with_item_of(
+                    VaultItem { item_type: ItemType::SshKey, ..login_item("item-1", "deploy") },
+                    &[],
+                )
+            };
+            for (label, configured, to, words) in [
+                (
+                    "away",
+                    "deploy",
+                    "renamed",
+                    "(vault edit \"deploy\"): expected a rename of an item no configured key \
+                     names | received: [keys.deploy] names it with item = \"deploy\"",
+                ),
+                (
+                    "onto",
+                    "infra",
+                    "infra",
+                    "(vault edit \"deploy\"): expected a name no configured key names | \
+                     received: \"infra\", which [keys.infra] names with item = \"infra\"",
+                ),
+            ] {
+                let running = Running::start(
+                    &format!("ssh-rename-entry-{label}"),
+                    &entry(configured),
+                    editable_key(),
+                    &[DialogAnswer::Approve],
+                );
+                let error =
+                    refused(running.call(&rename("item-1", to)), ErrorCode::Failed, "name-taken");
+                assert!(
+                    error.message.starts_with(words),
+                    "(rename {label}): expected {words:?} | received: {}",
+                    error.message
+                );
+                assert!(running.dialog.shown().is_empty(), "(rename {label}): expected no dialog");
+            }
         }
 
         #[test]

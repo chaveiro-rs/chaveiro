@@ -336,6 +336,27 @@ msgstr "Código postal"
 msgid "Country"
 msgstr "País"
 
+msgid "Approval"
+msgstr "Aprovação"
+
+msgid "Kept for"
+msgstr "Mantida por"
+
+msgid "At most"
+msgstr "No máximo"
+
+msgid "Locks on"
+msgstr "Bloqueia em"
+
+msgid "Answers"
+msgstr "Responde em"
+
+msgid "Dialog"
+msgstr "Diálogo"
+
+msgid "Burst"
+msgstr "Rajada"
+
 msgid "Name"
 msgstr "Nome"
 
@@ -347,6 +368,9 @@ msgstr "Endereço"
 
 msgid "IDs"
 msgstr "Documentos"
+
+msgid "Policy"
+msgstr "Política"
 
 msgctxt "card brand"
 msgid "Other"
@@ -364,6 +388,27 @@ msgstr "Srta."
 msgid "Dr"
 msgstr "Dr(a)."
 
+msgid "no approval"
+msgstr "sem aprovação"
+
+msgid "one click per use"
+msgstr "um clique por uso"
+
+msgid "master password every use"
+msgstr "senha mestra a cada uso"
+
+msgid "any dialog"
+msgstr "qualquer diálogo"
+
+msgid "window dialog only"
+msgstr "só o diálogo da janela"
+
+msgid "on"
+msgstr "ativada"
+
+msgid "off"
+msgstr "desativada"
+
 msgid "(name): expected a name for the secure note | received: an empty one"
 msgstr "(nome): esperado um nome para a nota segura | recebido: um nome vazio"
 
@@ -372,6 +417,9 @@ msgstr "(nome): esperado um nome para o cartão | recebido: um nome vazio"
 
 msgid "(name): expected a name for the identity | received: an empty one"
 msgstr "(nome): esperado um nome para a identidade | recebido: um nome vazio"
+
+msgid "(name): expected a name for the SSH key | received: an empty one"
+msgstr "(nome): esperado um nome para a chave SSH | recebido: um nome vazio"
 
 msgid "Removed on save"
 msgstr "Será removido"
@@ -403,6 +451,9 @@ msgstr "Dê um nome ao cartão para salvá-lo."
 msgid "Give the identity a name to save it."
 msgstr "Dê um nome à identidade para salvá-la."
 
+msgid "chaveiro ssh new makes an SSH key; this form edits one."
+msgstr "O chaveiro ssh new cria uma chave SSH; este formulário edita uma."
+
 msgid "Edit {item}"
 msgstr "Editar {item}"
 
@@ -414,6 +465,9 @@ msgstr "Novo cartão"
 
 msgid "New identity"
 msgstr "Nova identidade"
+
+msgid "New SSH key"
+msgstr "Nova chave SSH"
 
 msgid "(card number): expected digits only | received: other characters"
 msgstr "(número do cartão): esperado somente dígitos | recebido: outros caracteres"
@@ -1135,17 +1189,8 @@ msgstr "A frase secreta da chave a cada uso; nada é mantido."
 msgid "The vault's master password on every use; nothing is kept."
 msgstr "A senha mestra do cofre a cada uso; nada é mantido."
 
-msgid "no approval"
-msgstr "sem aprovação"
-
-msgid "one click per use"
-msgstr "um clique por uso"
-
 msgid "passphrase every use"
 msgstr "frase secreta a cada uso"
-
-msgid "master password every use"
-msgstr "senha mestra a cada uso"
 
 msgctxt "retention"
 msgid "Never"

@@ -155,8 +155,8 @@ msgstr "Põe o campo na área de transferência, fora do histórico dela onde o\
 msgid "Print a secret field although standard output is a terminal,\nwhere it stays in the scrollback (vault get)"
 msgstr "Imprime um campo secreto mesmo que a saída padrão seja um terminal,\nonde ele fica no histórico de rolagem (vault get)"
 
-msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity. For ssh new, the type of the key"
-msgstr "O que vault add salva ou vault edit altera: login (o padrão),\nnote, card ou identity. Em ssh new, o tipo da chave"
+msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity; vault edit also ssh-key, for the name,\nnotes, folder and policy of a key in a KeePass database. For\nssh new, the type of the key"
+msgstr "O que vault add salva ou vault edit altera: login (o padrão),\nnote, card ou identity; vault edit também ssh-key, para o nome,\nas notas, a pasta e a política de uma chave num banco KeePass. Em\nssh new, o tipo da chave"
 
 msgid "Fields of the login (vault add, vault edit). --uri repeats; in\nan edit it replaces the list, and an empty value clears a field.\n--notes goes with every type, and with ssh new and ssh import;\nin vault add and vault edit, --notes alone, or followed by\nanother option, is typed here without echo"
 msgstr "Campos do login (vault add, vault edit). --uri pode repetir; numa\nedição ele substitui a lista, e um valor vazio limpa um campo.\n--notes vale para todos os tipos, e para ssh new e ssh import;\nem vault add e vault edit, --notes sozinho, ou seguido de outra\nopção, é digitado aqui sem eco"
@@ -209,8 +209,11 @@ msgstr "Regras da senha (vault generate, --generate); por padrão, 20\ncaractere
 msgid "Print the public keys as authorized_keys lines (ssh keys)"
 msgstr "Imprime as chaves públicas como linhas de authorized_keys (ssh keys)"
 
-msgid "The new key's policy, saved in its item as chaveiro.* fields and\nread as the configuration reads them (ssh new, ssh import); a\nlist is comma-separated"
-msgstr "A política da nova chave, salva no item como campos chaveiro.* e\nlida como a configuração as lê (ssh new, ssh import); uma\nlista é separada por vírgulas"
+msgid "The key's policy, saved in its item as chaveiro.* fields and\nread as the configuration reads them (ssh new, ssh import,\nvault edit --type ssh-key); a list is comma-separated"
+msgstr "A política da chave, salva no item como campos chaveiro.* e\nlida como a configuração as lê (ssh new, ssh import,\nvault edit --type ssh-key); uma lista é separada por vírgulas"
+
+msgid "Remove the chaveiro.* field of a policy setting, such as gate or\nmax-retain, so the key takes the default; repeats or takes a\ncomma-separated list (vault edit --type ssh-key)"
+msgstr "Remove o campo chaveiro.* de um ajuste da política, como gate ou\nmax-retain, para a chave voltar ao padrão; repete-se ou aceita\numa lista separada por vírgulas (vault edit --type ssh-key)"
 
 msgid "The key file the database opens with, besides the password;\nmade now when it does not exist (vault keepass create,\nchange-key)"
 msgstr "O arquivo de chave com que o banco de dados abre, além da senha;\ncriado agora quando não existe (vault keepass create,\nchange-key)"

@@ -70,9 +70,11 @@ impl VaultWriting for KeePassAccount {
             ItemType::SecureNote => Ok(EditableItem::Note(note_of(entry))),
             ItemType::Card => Ok(EditableItem::Card(card_of(entry))),
             ItemType::Identity => Ok(EditableItem::Identity(Box::new(identity_of(entry)))),
+            // Its strings only: the attachments are never read for an edit.
+            ItemType::SshKey => Ok(EditableItem::SshKey(note_of(entry))),
             other => Err(VaultError::Unavailable(format!(
-                "(vault item {item_id}): expected a login, a secure note, a card or an identity | \
-                 received: {other:?}"
+                "(vault item {item_id}): expected a login, a secure note, a card, an identity or \
+                 an SSH key | received: {other:?}"
             ))),
         }
     }
@@ -630,6 +632,17 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
             expect_type(id, item_type, ItemType::Identity)?;
             let old = identity_of(entry);
             let edit = identity_edit(&old, item)?;
+            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
+        }
+        // The title, the notes and the custom strings (the `chaveiro.*` policy among them),
+        // as for a note: the edit names strings only, so the key attachment, the
+        // `KeeAgent.settings` attachment and the password that may be the key's passphrase
+        // are left exactly as they are.
+        VaultWrite::UpdateSshKey { id, item } => {
+            let (item_type, entry) = editable(entries, id)?;
+            expect_type(id, item_type, ItemType::SshKey)?;
+            let old = note_of(entry);
+            let edit = note_edit(&old, item)?;
             edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
         VaultWrite::Trash { id } => only(Change::Remove { uuid: uuid_of_id(id)? }, id),

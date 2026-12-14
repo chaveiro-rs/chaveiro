@@ -204,7 +204,7 @@ msgid "Print a secret field although standard output is a terminal,\nwhere it st
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity. For ssh new, the type of the key"
+msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity; vault edit also ssh-key, for the name,\nnotes, folder and policy of a key in a KeePass database. For\nssh new, the type of the key"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -276,7 +276,11 @@ msgid "Print the public keys as authorized_keys lines (ssh keys)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "The new key's policy, saved in its item as chaveiro.* fields and\nread as the configuration reads them (ssh new, ssh import); a\nlist is comma-separated"
+msgid "The key's policy, saved in its item as chaveiro.* fields and\nread as the configuration reads them (ssh new, ssh import,\nvault edit --type ssh-key); a list is comma-separated"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Remove the chaveiro.* field of a policy setting, such as gate or\nmax-retain, so the key takes the default; repeats or takes a\ncomma-separated list (vault edit --type ssh-key)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs

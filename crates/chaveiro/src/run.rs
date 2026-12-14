@@ -910,6 +910,14 @@ fn edit_item_request(
                 changes: VaultIdentityChanges { identity: fields, ..changes },
             }
         }
+        // `--notes` alone is the one secret an SSH key edit types.
+        ItemChanges::SshKey(mut changes) => {
+            let mut no_fields = Vec::new();
+            let mut set = set_login_secret(None, &mut changes.notes, &mut no_fields);
+            read_asked(asked, item, read_hidden, &mut set)?;
+            drop(set);
+            Request::VaultEditSshKey { item: item_name, changes }
+        }
     })
 }
 
@@ -952,6 +960,23 @@ fn check_orders_fields<S: Read + Write>(client: &mut Client<S>) -> Result<(), Fa
 /// list [`capability::FOLDER`]: an older agent would save the item where it was.
 fn check_takes_folders<S: Read + Write>(client: &mut Client<S>) -> Result<(), Failure> {
     check_agent_lists(client, "--folder", capability::FOLDER, "the folder")
+}
+
+/// Refuses `vault edit --type ssh-key` before anything is typed when the agent does not list
+/// `vault-edit-ssh-key`: an older agent does not know the request.
+fn check_edits_ssh_keys<S: Read + Write>(client: &mut Client<S>) -> Result<(), Failure> {
+    let Response::Status(status) = client.call(&Request::Status)? else {
+        return Err(Failure::UnexpectedAnswer { request: "status" });
+    };
+    if status.capabilities.unwrap_or_default().iter().any(|name| name == "vault-edit-ssh-key") {
+        return Ok(());
+    }
+    Err(Failure::OlderAgent(ControlError::new(
+        ErrorCode::UnknownRequest,
+        "(--type ssh-key): expected an agent that lists vault-edit-ssh-key | received: one \
+         that does not, older than the SSH key edit; nothing was sent"
+            .to_owned(),
+    )))
 }
 
 /// Refuses `option` unless the agent lists `capability`; an agent without it would save
@@ -1117,6 +1142,10 @@ pub fn write_to_vault<S: Read + Write + Sync>(
     };
     if names_folder {
         check_takes_folders(client)?;
+    }
+    // Before anything is typed: an agent older than the SSH key edit would refuse it after.
+    if matches!(command, Command::VaultEditItem { changes: ItemChanges::SshKey(_), .. }) {
+        check_edits_ssh_keys(client)?;
     }
     let mut generated = false;
     let (request, written) = match command {
@@ -3457,6 +3486,50 @@ mod tests {
             );
             assert!(!sent.contains("vault-edit-card"), "(older agent): nothing sent | {sent}");
         }
+    }
+
+    #[test]
+    fn an_ssh_key_edit_types_its_notes_and_goes_only_to_an_agent_that_lists_it() {
+        let command = Command::VaultEditItem {
+            item: "deploy".into(),
+            changes: ItemChanges::SshKey(chaveiro_proto::VaultSshKeyChanges {
+                reset_policy: vec!["gate".into()],
+                ..chaveiro_proto::VaultSshKeyChanges::default()
+            }),
+            asked: vec![AskedSecret::Notes],
+            json: false,
+            secrets_stdin: false,
+        };
+        let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
+        let status = |capabilities: Option<Vec<String>>| {
+            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
+        };
+
+        let (sent, prompts, result) = write_typing(
+            &command,
+            &["rotated in December"],
+            &[unlocked(), status(Some(chaveiro_proto::capabilities())), written("deploy", None)],
+        );
+        assert_eq!(result.unwrap(), "Saved the changes to deploy (3f1c2a9e).\n");
+        assert_eq!(prompts.len(), 1, "(prompts): expected the notes alone | {prompts:?}");
+        assert!(
+            sent.contains(r#""request":"vault-edit-ssh-key""#)
+                && sent.contains(r#""notes":"rotated in December""#)
+                && sent.contains(r#""reset_policy":["gate"]"#),
+            "(request): expected the typed notes and the reset | received: {sent}"
+        );
+
+        let older = vec!["status".to_owned(), "vault-edit-note".to_owned()];
+        let (result, sent, _, _) = converse_write(&command, &[unlocked(), status(Some(older))]);
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.starts_with(
+                "(--type ssh-key): expected an agent that lists vault-edit-ssh-key | received: \
+                 one that does not"
+            ),
+            "(older agent): received {error}"
+        );
+        assert!(!sent.contains("vault-edit-ssh-key"), "(older agent): nothing sent | {sent}");
     }
 
     #[test]

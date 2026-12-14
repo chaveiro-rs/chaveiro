@@ -153,7 +153,7 @@ export component ItemForm inherits Rectangle {
                             accessible-role: text;
                         }
 
-                        EditorCheck {
+                        if App.form-favorite-shown: EditorCheck {
                             text: @tr("Favorite");
                             checked: App.form-favorite;
                             enabled: root.open-for-edits;
@@ -202,7 +202,7 @@ export component ItemForm inherits Rectangle {
                         enabled: root.open-for-edits;
                     }
 
-                    CustomFields {
+                    if App.form-custom-shown: CustomFields {
                         enabled: root.open-for-edits;
                     }
                 }

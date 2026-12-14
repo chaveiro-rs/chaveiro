@@ -332,6 +332,9 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             item,
             Changes::Identity(changes),
         )),
+        Request::VaultEditSshKey { item, changes } => {
+            written_or_error(vault_write::edit_item(state, caller, item, Changes::SshKey(changes)))
+        }
         Request::VaultRestore { item } => {
             written_or_error(vault_write::restore(state, caller, item))
         }

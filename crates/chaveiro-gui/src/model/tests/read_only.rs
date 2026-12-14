@@ -81,23 +81,60 @@ fn a_database_offers_no_card_or_identity_to_an_agent_that_does_not_write_them_th
     );
 }
 
-/// An SSH key entry of a database is not rewritten, and the window says where to change it:
-/// the agent's reason, not the words that send an account's user to the web vault.
+/// An SSH key entry of a database opens the SSH key form, whose save sends the key's own
+/// edit, to an agent that lists it.
 #[test]
-fn an_ssh_key_entry_of_a_database_is_blocked_with_the_agents_reason_and_no_web_vault() {
+fn an_ssh_key_entry_of_a_database_opens_its_form_and_saves_by_its_own_request() {
+    let daemon = fixture("keepass");
     let (mut model, _, now) = database_model("keepass");
     select_named(&mut model, "deploy");
     let view = model.view(now);
     assert!(
-        view.vault.writes.blocked.contains("change it with your KeePass client")
-            && !view.vault.writes.blocked.contains("web vault"),
-        "(SSH key entry of a database): expected the agent's reason, without the web vault | \
-         received: {:?}",
-        view.vault.writes.blocked
+        view.vault.writes.can_edit && view.vault.writes.blocked.is_empty(),
+        "(SSH key entry of a database): expected Edit usable | received: {:?}",
+        view.vault.writes
     );
+    model.open_edit();
+    let form = model.view(now).vault.item_editor.expect("(edit): expected the item form");
+    assert_eq!((form.kind, form.editing), (ItemKind::SshKey, true));
+    assert!(!form.favorite_shown && !form.custom_shown);
+    let gate = form.fields.iter().position(|field| field.key == "gate").unwrap();
+    model.edit_item(ItemEdit::Choose(gate, 1));
+    let effects = model.save_form();
+    let Job::WriteItem { what, .. } = the_job(&effects) else {
+        panic!("(save): expected a write | received: {effects:?}");
+    };
+    let request = what.request();
+    let Request::VaultEditSshKey { changes, .. } = &request else {
+        panic!("(SSH key edit): expected vault-edit-ssh-key | received: {:?}", request.name());
+    };
+    assert_eq!(changes.policy.gate.as_deref(), Some("none"));
+    assert!(daemon.call(&request).is_ok(), "(fixture): expected the edit taken");
+
+    // An agent older than the SSH key edit offers no form for the entry.
+    let (mut older, _, now) = database_model("keepass");
+    let Event::Polled { mut status, keys, .. } = poll_once(&daemon) else {
+        panic!("(poll): expected the fixture to answer");
+    };
+    if let Some(listed) = &mut status.capabilities {
+        listed.retain(|name| name != "vault-edit-ssh-key");
+    }
+    older.apply(Event::Polled { status, keys, items: None }, now);
+    select_named(&mut older, "deploy");
+    assert!(!older.view(now).vault.writes.can_edit, "(older agent): expected Edit unusable");
+}
+
+/// An account's SSH key item stays unedited, with the account's refusal, which names the
+/// kinds it edits.
+#[test]
+fn an_accounts_ssh_key_item_is_blocked_with_the_refusal_of_its_type() {
+    let daemon = fixture_with(|_| {});
+    let (mut model, now) = writing_model(&daemon);
+    select_named(&mut model, "deploy");
+    let view = model.view(now);
     assert!(
-        !view.vault.writes.can_edit,
-        "(SSH key entry of a database): expected Edit unusable | received: {:?}",
+        !view.vault.writes.can_edit && view.vault.writes.blocked.contains("a type 5 item"),
+        "(account's SSH key): expected the type refusal | received: {:?}",
         view.vault.writes
     );
 }

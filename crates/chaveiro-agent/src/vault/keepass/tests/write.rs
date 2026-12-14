@@ -540,12 +540,85 @@ fn an_ssh_key_added_through_the_account_is_served_back_with_its_policy() {
     );
     let listed = item_named(&account.items().unwrap(), "deploy").clone();
     assert_eq!(listed.item_type, ItemType::SshKey);
-    assert!(
-        listed.edit_refusal.as_deref().is_some_and(|why| why.contains("SSH key")),
-        "(edit of an SSH key entry): expected a refusal that names it | received: {:?}",
-        listed.edit_refusal
-    );
+    assert_eq!(listed.edit_refusal, None, "(edit of an SSH key entry): expected it allowed");
     assert_eq!(listed.trash_refusal, None, "(trash of an SSH key entry): expected it allowed");
+}
+
+/// The attachments of the entry of `id`, as (name, bytes), in file order.
+fn attachments_of(account: &KeePassAccount, id: &str) -> Vec<(String, Vec<u8>)> {
+    entry_of(account, id)
+        .attachments
+        .iter()
+        .map(|attachment| (attachment.name.clone(), attachment.data.expose().to_vec()))
+        .collect()
+}
+
+#[test]
+fn an_ssh_key_edit_changes_its_strings_and_group_and_leaves_its_attachments_as_they_were() {
+    let scratch = Scratch::new("write-ssh-key-edit");
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), Vec::new()));
+    let mut account = reopened(&scratch);
+    let private_key = ssh_fixture("id_ed25519_plain");
+    let (public, _) = inspect_private_key_text(&private_key).unwrap();
+    let item = SshKeyItem {
+        name: "deploy".to_owned(),
+        private_key: Zeroizing::new(private_key),
+        public_key: public.authorized_keys_line("").unwrap(),
+        fingerprint: public.fingerprint.clone(),
+        notes: None,
+        fields: vec![
+            CustomField::text("chaveiro.gate", "master"),
+            CustomField::text("chaveiro.retain", "8h"),
+        ],
+        favorite: false,
+    };
+    let id = run_ok(&mut account, VaultWrite::CreateSshKey(&item)).item_id;
+    let attachments = attachments_of(&account, &id);
+    assert_eq!(attachments.len(), 2, "(attachments): expected the key and KeeAgent.settings");
+
+    let EditableItem::SshKey(mut details) = account.editable_item(&id).unwrap() else {
+        panic!("(editable item {id}): expected an SSH key");
+    };
+    assert_eq!((details.name.as_str(), details.folder_id.as_deref()), ("deploy", None));
+    details.name = "deploy prod".to_owned();
+    details.notes = secret("rotated 2026-12");
+    details.folder_id = Some("Work/Servers".to_owned());
+    details.fields[0] = CustomField::text("chaveiro.gate", "confirm");
+    details.fields.push(CustomField::text("chaveiro.origins", "local"));
+    run_ok(&mut account, VaultWrite::UpdateSshKey { id: &id, item: &details });
+
+    let account = reopened(&scratch);
+    assert_eq!(
+        attachments_of(&account, &id),
+        attachments,
+        "(attachments after an edit): expected the same names and bytes"
+    );
+    assert_eq!(string_of(&account, &id, "Title").as_deref(), Some("deploy prod"));
+    assert_eq!(string_of(&account, &id, "Notes").as_deref(), Some("rotated 2026-12"));
+    assert_eq!(string_of(&account, &id, "chaveiro.gate").as_deref(), Some("confirm"));
+    assert_eq!(string_of(&account, &id, "chaveiro.retain").as_deref(), Some("8h"));
+    assert_eq!(string_of(&account, &id, "chaveiro.origins").as_deref(), Some("local"));
+    let listed = item_named(&account.items().unwrap(), "deploy prod").clone();
+    assert_eq!(listed.folder.as_deref(), Some("Work/Servers"));
+    // Still served, by the same id, under the policy it now carries.
+    let keys = account.ssh_keys();
+    let [key] = keys.as_slice() else {
+        panic!("(keys after the edit): expected the one key | received: {keys:?}");
+    };
+    assert_eq!((key.id.as_str(), key.name.as_str()), (id.as_str(), "deploy prod"));
+    assert_eq!(key.policy.as_ref().map(|policy| policy.gate), Some(Gate::Confirm));
+    assert_eq!(account.ssh_key_problems(), BTreeMap::new());
+
+    // An SSH key write names an SSH key entry: a login is refused by name.
+    let mut account = account;
+    let login = run_ok(&mut account, VaultWrite::CreateLogin(&a_login("site"))).item_id;
+    let error = run(&mut account, VaultWrite::UpdateSshKey { id: &login, item: &details })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("expected SshKey content | received: the entry is a Login"),
+        "(SSH key edit of a login): received: {error}"
+    );
 }
 
 #[test]

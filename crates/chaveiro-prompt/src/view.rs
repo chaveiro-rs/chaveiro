@@ -321,6 +321,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         Action::SaveSshKey { policy, .. } | Action::RestoreSshKey { policy, .. } => {
             policy.iter().any(|setting| setting.caution)
         }
+        // An SSH key item's edit that loosens the policy it carries.
+        Action::SaveItem { changes, .. } => {
+            changes.iter().any(|change| matches!(change, LoginChange::Policy { loosens: true, .. }))
+        }
         _ => false,
     };
     // Nothing brings a deleted item back: the dialog is read first, as one that loosens.
@@ -695,6 +699,7 @@ enum SavedKind {
     SecureNote,
     Card,
     Identity,
+    SshKey,
 }
 
 impl SavedKind {
@@ -703,6 +708,7 @@ impl SavedKind {
             ItemKind::SecureNote => Self::SecureNote,
             ItemKind::Card => Self::Card,
             ItemKind::Identity => Self::Identity,
+            ItemKind::SshKey => Self::SshKey,
         }
     }
 }
@@ -750,6 +756,15 @@ fn save_headline(kind: SavedKind, new: bool, subject: &Subject) -> String {
             tr!("Save the changes to identity \u{201c}{item}\u{201d}?", item = item)
         }
         (SavedKind::Identity, false, None) => tr!("Save the changes to identity?").into(),
+        // A new SSH key has its own action; these say the same if one ever comes this way.
+        (SavedKind::SshKey, true, Some(item)) => {
+            tr!("Save the new SSH key \u{201c}{item}\u{201d}?", item = item)
+        }
+        (SavedKind::SshKey, true, None) => tr!("Save a new SSH key?").into(),
+        (SavedKind::SshKey, false, Some(item)) => {
+            tr!("Save the changes to SSH key \u{201c}{item}\u{201d}?", item = item)
+        }
+        (SavedKind::SshKey, false, None) => tr!("Save the changes to SSH key?").into(),
     }
 }
 
@@ -838,6 +853,15 @@ fn login_change_facts(changes: &[LoginChange]) -> Vec<Fact> {
             // wording and is shown as it came; see the notes on `LoginChange::Named`.
             LoginChange::FieldKind { what, caution } => {
                 kinds.push(Fact { label: tr!("Field"), value: what.clone(), caution: *caution });
+            }
+            // A policy change is never counted away either: it changes what the key does.
+            LoginChange::Policy { setting, from, to, loosens } => {
+                kinds.push(policy_change_fact(&PolicyChange {
+                    setting: setting.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    loosens: *loosens,
+                }));
             }
             LoginChange::Rename { name } => lines.push(fact(tr!("Name"), quoted(name))),
             LoginChange::Username { username: Some(username) } => {
@@ -2494,6 +2518,54 @@ mod tests {
         let mut request = vault_write_request(Ask::Confirm, note);
         request.subject = Subject::Configuration { path: "chaveiro.toml".into() };
         assert_eq!(describe(&request).headline, "Save the new secure note?");
+    }
+
+    #[test]
+    fn an_ssh_key_item_edit_lists_each_policy_change_first_and_marks_a_loosening_one() {
+        let policy = |setting: &str, from: &str, to: &str, loosens: bool| LoginChange::Policy {
+            setting: setting.into(),
+            from: from.into(),
+            to: to.into(),
+            loosens,
+        };
+        // More value lines than the dialog shows: the policy lines are never counted away.
+        let mut changes: Vec<LoginChange> = (1..=7)
+            .map(|n| LoginChange::UriAdded { uri: format!("https://site{n}.example") })
+            .collect();
+        changes.push(LoginChange::Rename { name: "laptop".into() });
+        changes.push(policy("gate", "confirm", "none", true));
+        changes.push(policy("retain", "8h", "never", false));
+        changes.push(LoginChange::Named { what: "notes".into() });
+        let edit = Action::SaveItem { kind: ItemKind::SshKey, new: false, changes };
+        let mut request = vault_write_request(Ask::Confirm, edit);
+        request.subject = Subject::VaultItem { item: "laptop".into() };
+        let view = describe(&request);
+        assert_eq!(view.headline, "Save the changes to SSH key “laptop”?");
+        let lines = change_lines(&view);
+        assert_eq!(
+            lines[..2],
+            [
+                ("Approval", "one click per use \u{2192} no approval"),
+                ("Kept for", "8 hours \u{2192} not kept unlocked"),
+            ],
+            "(policy lines): expected them first, worded as a policy edit; received: {lines:?}"
+        );
+        assert!(view.facts[0].caution && !view.facts[1].caution, "{:?}", view.facts);
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert_eq!(view.warning, loosening_warning());
+        assert!(view.starts_on_deny());
+        assert_eq!(lines.last(), Some(&("Also", "notes")));
+
+        // A tightening edit asks as any other save.
+        let tighter = Action::SaveItem {
+            kind: ItemKind::SshKey,
+            new: false,
+            changes: vec![policy("gate", "none", "confirm", false)],
+        };
+        let view = describe(&vault_write_request(Ask::MasterPassword, tighter));
+        assert_eq!(view.emblem, Emblem::Vault);
+        assert_eq!(view.warning, "");
+        assert_eq!(view.headline, "Save the changes to SSH key “GitHub”?");
     }
 
     #[test]

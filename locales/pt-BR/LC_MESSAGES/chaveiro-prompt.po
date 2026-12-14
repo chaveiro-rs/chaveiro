@@ -352,6 +352,12 @@ msgstr "Salvar as alterações na identidade “{item}”?"
 msgid "Save the changes to identity?"
 msgstr "Salvar as alterações na identidade?"
 
+msgid "Save the changes to SSH key “{item}”?"
+msgstr "Salvar as alterações na chave SSH “{item}”?"
+
+msgid "Save the changes to SSH key?"
+msgstr "Salvar as alterações na chave SSH?"
+
 msgid "user name"
 msgstr "nome de usuário"
 

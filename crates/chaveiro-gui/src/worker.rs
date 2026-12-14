@@ -19,7 +19,7 @@ use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, QUICK_ANSWER_WAIT, Request,
     Response, SecretText, SshKey, SshKeyMaterial, SshKeyPolicy, VaultCard, VaultCardChanges,
     VaultIdentity, VaultIdentityChanges, VaultLogin, VaultLoginChanges, VaultNewSshKey, VaultNote,
-    VaultNoteChanges, VaultSshKeyPolicy,
+    VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
 };
 
 use crate::activity::REQUESTED_RECORDS;
@@ -216,6 +216,8 @@ pub enum TypedChanges {
     Card(VaultCardChanges),
     /// To an identity.
     Identity(VaultIdentityChanges),
+    /// To the name, notes, folder and policy of an SSH key item.
+    SshKey(VaultSshKeyChanges),
 }
 
 impl TypedChanges {
@@ -226,6 +228,7 @@ impl TypedChanges {
             Self::Note(changes) => changes.touched(),
             Self::Card(changes) => changes.touched(),
             Self::Identity(changes) => changes.touched(),
+            Self::SshKey(changes) => changes.touched(),
         }
     }
 }
@@ -256,6 +259,9 @@ impl ItemWrite {
                     }
                     TypedChanges::Identity(changes) => {
                         Request::VaultEditIdentity { item, changes: changes.clone() }
+                    }
+                    TypedChanges::SshKey(changes) => {
+                        Request::VaultEditSshKey { item, changes: changes.clone() }
                     }
                 }
             }
@@ -1355,6 +1361,7 @@ mod tests {
             (TypedChanges::Note(VaultNoteChanges::default()), "vault-edit-note"),
             (TypedChanges::Card(VaultCardChanges::default()), "vault-edit-card"),
             (TypedChanges::Identity(VaultIdentityChanges::default()), "vault-edit-identity"),
+            (TypedChanges::SshKey(VaultSshKeyChanges::default()), "vault-edit-ssh-key"),
         ]
         .map(|(changes, name)| {
             let what = ItemWrite::EditTyped { item_id: "1".into(), changes: Box::new(changes) };

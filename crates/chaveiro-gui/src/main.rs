@@ -1514,7 +1514,10 @@ impl ItemFormRows {
             ItemKind::Note => VaultItemType::SecureNote,
             ItemKind::Card => VaultItemType::Card,
             ItemKind::Identity => VaultItemType::Identity,
+            ItemKind::SshKey => VaultItemType::SshKey,
         }));
+        app.set_form_favorite_shown(form.favorite_shown);
+        app.set_form_custom_shown(form.custom_shown);
         app.set_form_title(form.title.as_str().into());
         app.set_form_editing(form.editing);
         // Typed text is written back only when it differs, so the caret stays put.

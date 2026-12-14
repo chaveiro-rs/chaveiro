@@ -2152,12 +2152,8 @@ fn an_ssh_key_item_may_be_trashed_when_the_listing_says_so_but_not_edited() {
     select_named(&mut model, "backup host");
     let view = writes(&model, now);
     assert!(view.can_trash && !view.can_edit, "(ssh key item, listed): {view:?}");
-    assert!(
-        view.blocked
-            .contains("Only logins, secure notes, cards and identities can be changed here"),
-        "{}",
-        view.blocked
-    );
+    // The account's own refusal of the SSH key edit, as the listing gives it.
+    assert!(view.blocked.contains("received: a type 5 item"), "{}", view.blocked);
 
     let (mut model, now) = model_without_list(&daemon);
     select_named(&mut model, "backup host");
