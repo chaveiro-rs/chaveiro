@@ -268,6 +268,12 @@ pub struct ItemExtras {
     pub history: usize,
     /// Tags of a KeePass entry.
     pub tags: usize,
+    /// Whether a KeePass entry expires on a date.
+    pub expires: bool,
+    /// Whether a KeePass entry has auto-type settings of its own.
+    pub auto_type: bool,
+    /// Whether a Bitwarden login fills itself in on page load.
+    pub autofill_on_page_load: bool,
 }
 
 /// A folder a write names, as the vault knows it: [`VaultWriting::folder`].

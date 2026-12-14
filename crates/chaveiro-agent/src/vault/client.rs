@@ -665,7 +665,8 @@ impl VaultWriting for ClientAccount {
             passkeys: extras.passkeys,
             reprompt: extras.reprompt,
             history: extras.password_history,
-            tags: 0,
+            autofill_on_page_load: extras.autofill_on_page_load,
+            ..ItemExtras::default()
         })
     }
 

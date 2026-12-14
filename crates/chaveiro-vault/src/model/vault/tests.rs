@@ -890,12 +890,19 @@ fn item_extras_count_what_the_item_readers_leave_out() {
     login["passwordHistory"] = json!([{"password": "2.x|y|z"}]);
     login["login"]["fido2Credentials"] = json!([{"credentialId": "2.x|y|z"}]);
     login["reprompt"] = json!(1);
+    login["login"]["autofillOnPageLoad"] = json!(true);
     let plain = fixture.field_item("plain", 2, json!({"name": "Note", "secureNote": {}}), false);
     let vault = fixture.vault(vec![login, plain]);
 
     assert_eq!(
         vault.item_extras("login").unwrap(),
-        ItemExtras { attachments: 2, passkeys: 1, password_history: 1, reprompt: true }
+        ItemExtras {
+            attachments: 2,
+            passkeys: 1,
+            password_history: 1,
+            reprompt: true,
+            autofill_on_page_load: true
+        }
     );
     assert_eq!(vault.item_extras("plain").unwrap(), ItemExtras::default());
     assert!(

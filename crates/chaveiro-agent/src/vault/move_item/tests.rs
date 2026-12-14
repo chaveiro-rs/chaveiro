@@ -502,3 +502,110 @@ fn an_entry_moves_between_two_real_databases_and_leaves_no_unwiped_copy_of_its_s
     let left = reopened_personal.items().unwrap();
     assert!(left.is_empty(), "(personal.kdbx reopened): expected no item | received: {left:?}");
 }
+
+/// Two real databases, `personal` holding `entries` and `work` empty, in a daemon that
+/// asks through a dialog answering `answers`; returns the scratch directory too.
+fn two_databases(
+    label: &str,
+    entries: Vec<TestEntry>,
+    answers: &[DialogAnswer],
+) -> (crate::test_support::TestDirectory, Moving, std::path::PathBuf, std::path::PathBuf) {
+    let scratch = crate::test_support::TestDirectory::new(label);
+    let (personal, work) = (scratch.path().join("personal.kdbx"), scratch.path().join("work.kdbx"));
+    keepass_database(&personal, entries);
+    keepass_database(&work, Vec::new());
+    let path_of = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+    let config = format!(
+        "[vaults.personal]\nkind = \"keepass\"\npath = \"{}\"\nlock_after = \"never\"\n\
+         cli_gate = \"confirm\"\n\n[vaults.work]\nkind = \"keepass\"\npath = \"{}\"\n\
+         lock_after = \"never\"\ncli_gate = \"confirm\"\n",
+        path_of(&personal),
+        path_of(&work)
+    );
+    let accounts: Vec<(&str, Box<dyn VaultAccount>)> = vec![
+        ("personal", Box::new(keepass_account(&personal))),
+        ("work", Box::new(keepass_account(&work))),
+    ];
+    let moving = Moving::start_over(label, &config, accounts, answers);
+    (scratch, moving, personal, work)
+}
+
+#[test]
+fn a_totp_the_edit_does_not_read_is_refused_and_both_databases_stay_as_they_were() {
+    let field = |key: &str, value: &str| TestField {
+        key: key.into(),
+        value: value.into(),
+        protected: true,
+    };
+    let layouts = [
+        ("KeeWeb", vec![field("TimeOtp-Secret-Base32", "JBSWY3DPEHPK3PXP")]),
+        ("legacy", vec![field("TOTP Seed", "JBSWY3DPEHPK3PXP"), field("TOTP Settings", "30;6")]),
+    ];
+    for (layout, fields) in layouts {
+        let mut entry = TestEntry::login(9, "Bank", "ana", PASSWORD);
+        entry.fields.extend(fields);
+        let (_scratch, moving, personal, work) =
+            two_databases(&format!("move-totp-{layout}"), vec![entry], &[DialogAnswer::Approve]);
+        let (personal_before, work_before) =
+            (fs::read(&personal).unwrap(), fs::read(&work).unwrap());
+        let error = refused(moving.move_item("personal", "Bank", "work"));
+        assert_eq!(error.reason.as_deref(), Some("not-carried"), "({layout}): {}", error.message);
+        assert!(error.message.contains("TOTP"), "({layout}): received: {}", error.message);
+        assert!(moving.shown().is_empty(), "({layout}): expected no dialog");
+        assert_eq!(fs::read(&personal).unwrap(), personal_before, "({layout}): personal changed");
+        assert_eq!(fs::read(&work).unwrap(), work_before, "({layout}): work changed");
+    }
+}
+
+#[test]
+fn what_the_read_for_an_edit_leaves_out_is_named_or_refused() {
+    use chaveiro_vault::model::{ItemType, SecretField};
+
+    use super::{Unread, unread_part};
+
+    let listed = |item_type, secrets: &[SecretField]| crate::vault::VaultItem {
+        item_type,
+        stored_secrets: secrets.to_vec(),
+        username: None,
+        uris: Vec::new(),
+        custom_fields: Vec::new(),
+        ..crate::vault::tests::login_item("id-1", "Deploy")
+    };
+    let key_parts = EditableItem::SshKey(NoteItem { name: "Deploy".into(), ..NoteItem::default() });
+    // A KeePass SSH key entry's password is the key's passphrase: named, not refused.
+    let with_password =
+        listed(ItemType::SshKey, &[SecretField::Password, SecretField::SshPrivateKey]);
+    assert_eq!(unread_part(&with_password, &key_parts), Unread::Passphrase);
+    let plain = listed(ItemType::SshKey, &[SecretField::SshPrivateKey]);
+    assert_eq!(unread_part(&plain, &key_parts), Unread::Nothing);
+    // What an SSH key item has no place for is refused.
+    let with_user = crate::vault::VaultItem { username: Some("git".into()), ..plain.clone() };
+    assert_eq!(unread_part(&with_user, &key_parts), Unread::Part("the user name"));
+    let with_uri =
+        crate::vault::VaultItem { uris: vec!["https://git.example".into()], ..plain.clone() };
+    assert_eq!(unread_part(&with_uri, &key_parts), Unread::Part("a URI"));
+    let with_totp = listed(ItemType::SshKey, &[SecretField::Totp]);
+    assert_eq!(unread_part(&with_totp, &key_parts), Unread::Part("the TOTP"));
+
+    // A login whose listing holds a TOTP the read did not bring.
+    let login = LoginItem { totp: None, ..github() };
+    let listed_login = crate::vault::VaultItem {
+        username: Some("octo".into()),
+        uris: vec!["https://github.com".into()],
+        custom_fields: vec![chaveiro_vault::model::FieldSummary {
+            name: "pin".into(),
+            kind: chaveiro_vault::model::FieldKind::Hidden,
+        }],
+        ..listed(
+            ItemType::Login,
+            &[
+                SecretField::Password,
+                SecretField::Totp,
+                SecretField::Notes,
+                SecretField::CustomField(0),
+            ],
+        )
+    };
+    assert_eq!(unread_part(&listed_login, &EditableItem::Login(login)), Unread::Part("the TOTP"));
+    assert_eq!(unread_part(&listed_login, &EditableItem::Login(github())), Unread::Nothing);
+}

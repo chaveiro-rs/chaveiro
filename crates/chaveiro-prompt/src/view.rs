@@ -747,6 +747,12 @@ fn move_facts(
             LeftBehind::Folder { folder } => {
                 tr!("the folder {folder}; the new item is in none", folder = folder)
             }
+            LeftBehind::Passphrase => {
+                tr!("the key's passphrase; the key arrives without one").to_owned()
+            }
+            LeftBehind::Expiry => tr!("the expiry date").to_owned(),
+            LeftBehind::AutoType => tr!("the auto-type settings").to_owned(),
+            LeftBehind::AutofillOnPageLoad => tr!("autofill on page load").to_owned(),
         };
         facts.push(Fact { label: tr!("Not moved"), value, caution: true });
     }

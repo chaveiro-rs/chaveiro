@@ -601,6 +601,15 @@ pub enum LeftBehind {
         /// The folder's name, or a KeePass group path.
         folder: String,
     },
+    /// The passphrase a KeePass SSH key entry keeps in its password: the key arrives
+    /// without one.
+    Passphrase,
+    /// The date a KeePass entry expires on.
+    Expiry,
+    /// A KeePass entry's own auto-type settings: the new entry has the defaults.
+    AutoType,
+    /// A Bitwarden login's autofill on page load.
+    AutofillOnPageLoad,
 }
 
 /// The SSH user certificate an [`Action::SshLogin`] presents. The daemon has not verified

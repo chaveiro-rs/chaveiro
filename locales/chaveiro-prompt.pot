@@ -424,6 +424,22 @@ msgid "the folder {folder}; the new item is in none"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "the key's passphrase; the key arrives without one"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the expiry date"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the auto-type settings"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "autofill on page load"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Not moved"
 msgstr ""
 

@@ -350,6 +350,14 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String>
             prompt::LeftBehind::Folder { folder } => {
                 format!("Not moved: the folder {folder:?}; the new item is in none.")
             }
+            prompt::LeftBehind::Passphrase => {
+                "Not moved: the key's passphrase; the key arrives without one.".to_owned()
+            }
+            prompt::LeftBehind::Expiry => "Not moved: the expiry date.".to_owned(),
+            prompt::LeftBehind::AutoType => "Not moved: the auto-type settings.".to_owned(),
+            prompt::LeftBehind::AutofillOnPageLoad => {
+                "Not moved: autofill on page load.".to_owned()
+            }
         });
     }
     if *deletes_for_good {

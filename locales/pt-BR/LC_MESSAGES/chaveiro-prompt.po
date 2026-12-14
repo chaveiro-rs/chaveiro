@@ -323,6 +323,18 @@ msgstr[1] "{count} etiquetas"
 msgid "the folder {folder}; the new item is in none"
 msgstr "a pasta {folder}; o novo item fica sem pasta"
 
+msgid "the key's passphrase; the key arrives without one"
+msgstr "a frase secreta da chave; a chave chega sem ela"
+
+msgid "the expiry date"
+msgstr "a data de expiração"
+
+msgid "the auto-type settings"
+msgstr "as configurações de digitação automática"
+
+msgid "autofill on page load"
+msgstr "o preenchimento automático ao carregar a página"
+
 msgid "Not moved"
 msgstr "Não movido"
 

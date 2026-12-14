@@ -1308,3 +1308,28 @@ fn an_added_entry_goes_in_next_to_the_other_clients_entries() {
     let ids = theirs.entry_uuids();
     assert!(ids.contains(&uuid(0x40)) && ids.contains(&uuid(0x41)));
 }
+
+#[test]
+fn the_settings_of_an_entry_say_whether_it_expires_and_has_its_own_auto_type() {
+    let editor = fixture().editor();
+    assert_eq!(editor.settings_of(uuid(MAIL)), EntrySettings::default(), "(Mail as written)");
+    assert_eq!(editor.settings_of(uuid(0x55)), EntrySettings::default(), "(no such entry)");
+
+    // Mail is the first entry of the file: its times and its auto-type come first.
+    let writer = rich_writer();
+    let key = composite();
+    let xml = rich_xml(&mut writer.protector(), &bin_enabled())
+        .replacen("<Expires>False</Expires>", "<Expires>True</Expires>", 1)
+        .replacen(
+            "<AutoType><Enabled>True</Enabled></AutoType>",
+            "<AutoType><Enabled>True</Enabled><DefaultSequence>{USERNAME}{ENTER}</DefaultSequence></AutoType>",
+            1,
+        );
+    let editor = open_editor(&writer.write(&key, &xml), &key);
+    assert_eq!(
+        editor.settings_of(uuid(MAIL)),
+        EntrySettings { expires: true, auto_type_customized: true },
+        "(Mail with an expiry and a sequence of its own)"
+    );
+    assert_eq!(editor.settings_of(uuid(BANK)), EntrySettings::default(), "(Bank, untouched)");
+}

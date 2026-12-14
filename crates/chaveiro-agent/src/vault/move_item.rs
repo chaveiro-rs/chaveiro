@@ -38,7 +38,7 @@ use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultMoved};
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_vault::model::{
-    CustomField, CustomValue, FieldKind, IdentityItem, ItemType, NoteItem, SshKeyItem,
+    CustomField, CustomValue, FieldKind, IdentityItem, ItemType, NoteItem, SecretField, SshKeyItem,
 };
 use zeroize::Zeroizing;
 
@@ -389,6 +389,27 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
     if extras.tags > 0 {
         left_behind.push(prompt::LeftBehind::Tags { count: count(extras.tags) });
     }
+    if extras.expires {
+        left_behind.push(prompt::LeftBehind::Expiry);
+    }
+    if extras.auto_type {
+        left_behind.push(prompt::LeftBehind::AutoType);
+    }
+    if extras.autofill_on_page_load {
+        left_behind.push(prompt::LeftBehind::AutofillOnPageLoad);
+    }
+    // The read for an edit is a projection: what it leaves out would be lost, and the
+    // read-back, which goes through the same projection, would not see it.
+    match unread_part(found, &read) {
+        Unread::Nothing => {}
+        Unread::Passphrase => left_behind.push(prompt::LeftBehind::Passphrase),
+        Unread::Part(part) => {
+            return Err(not_carried(
+                "every part of the item read as the edit reads it",
+                format!("{part} in a form the agent does not read for an edit"),
+            ));
+        }
+    }
     let content = match read {
         EditableItem::SshKey(parts) => {
             let (Some(public_key), Some(fingerprint)) = (&found.public_key, &found.fingerprint)
@@ -458,6 +479,71 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
     };
     let (changes, parts) = described(&content, folder_name);
     Ok(Prepared { content, changes, left_behind, parts })
+}
+
+/// What the read of an item for an edit leaves out of what its listing says it holds.
+#[derive(Debug, PartialEq, Eq)]
+enum Unread {
+    Nothing,
+    /// The password of a KeePass SSH key entry: the key's passphrase, which the move
+    /// does not need, since it carries the key decrypted.
+    Passphrase,
+    /// A part that would be lost, by name.
+    Part(&'static str),
+}
+
+/// Compares what the listing of `found` says it holds with `read`, the item as an edit
+/// reads it: a TOTP in a layout the edit does not read, or a URI or custom field it
+/// skips, would be lost by a move.
+fn unread_part(found: &VaultItem, read: &EditableItem) -> Unread {
+    let holds = |secret: SecretField| found.stored_secrets.contains(&secret);
+    let set = |value: &Option<Zeroizing<String>>| value.as_ref().is_some_and(|v| !v.is_empty());
+    let (fields, notes) = match read {
+        EditableItem::Login(login) => {
+            if holds(SecretField::Totp) != set(&login.totp) {
+                return Unread::Part("the TOTP");
+            }
+            if holds(SecretField::Password) != set(&login.password) {
+                return Unread::Part("the password");
+            }
+            let uris =
+                login.uris.iter().filter(|uri| uri.uri.as_deref().is_some_and(|u| !u.is_empty()));
+            if uris.count() != found.uris.len() {
+                return Unread::Part("a URI");
+            }
+            if found.username.as_deref().is_some_and(|name| !name.is_empty())
+                && login.username.as_deref().is_none_or(str::is_empty)
+            {
+                return Unread::Part("the user name");
+            }
+            (&login.fields, &login.notes)
+        }
+        EditableItem::Note(item) => (&item.fields, &item.notes),
+        EditableItem::Card(item) => (&item.fields, &item.notes),
+        EditableItem::Identity(item) => (&item.fields, &item.notes),
+        EditableItem::SshKey(item) => {
+            if holds(SecretField::Totp) {
+                return Unread::Part("the TOTP");
+            }
+            if !found.uris.is_empty() {
+                return Unread::Part("a URI");
+            }
+            if found.username.as_deref().is_some_and(|name| !name.is_empty()) {
+                return Unread::Part("the user name");
+            }
+            (&item.fields, &item.notes)
+        }
+    };
+    if fields.len() != found.custom_fields.len() {
+        return Unread::Part("a custom field");
+    }
+    if holds(SecretField::Notes) != set(notes) {
+        return Unread::Part("the notes");
+    }
+    if matches!(read, EditableItem::SshKey(_)) && holds(SecretField::Password) {
+        return Unread::Passphrase;
+    }
+    Unread::Nothing
 }
 
 fn count(number: usize) -> u32 {

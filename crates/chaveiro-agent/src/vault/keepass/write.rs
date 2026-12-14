@@ -95,13 +95,17 @@ impl VaultWriting for KeePassAccount {
         let (attachments, tags) = unlocked.entries.attachments_and_tags(item_id)?;
         let uuid =
             uuid_of_id(item_id).map_err(|error| VaultError::Unavailable(error.to_string()))?;
-        let history = unlocked
-            .for_write()
-            .and_then(|read| read.open())
-            .map_err(VaultError::Unavailable)?
-            .history_of(uuid)
-            .len();
-        Ok(ItemExtras { attachments, passkeys: 0, reprompt: false, history, tags })
+        let editor =
+            unlocked.for_write().and_then(|read| read.open()).map_err(VaultError::Unavailable)?;
+        let settings = editor.settings_of(uuid);
+        Ok(ItemExtras {
+            attachments,
+            history: editor.history_of(uuid).len(),
+            tags,
+            expires: settings.expires,
+            auto_type: settings.auto_type_customized,
+            ..ItemExtras::default()
+        })
     }
 
     /// Plans the create as a write would, against the entries and groups as read, and

@@ -658,6 +658,8 @@ pub struct ItemExtras {
     pub password_history: usize,
     /// Whether the item asks for the master password again before it shows a secret.
     pub reprompt: bool,
+    /// Whether a login fills itself in when its page loads.
+    pub autofill_on_page_load: bool,
 }
 
 impl ItemExtras {
@@ -670,6 +672,11 @@ impl ItemExtras {
             passkeys: count(raw.get("login").and_then(|login| login.get("fido2Credentials"))),
             password_history: count(raw.get("passwordHistory")),
             reprompt: raw.get("reprompt").and_then(Value::as_u64).is_some_and(|value| value != 0),
+            autofill_on_page_load: raw
+                .get("login")
+                .and_then(|login| login.get("autofillOnPageLoad"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 }
