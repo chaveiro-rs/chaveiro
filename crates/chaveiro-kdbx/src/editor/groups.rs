@@ -11,11 +11,15 @@ use super::{
     element_uuid, insert_before_subgroups, not_found_entry, parse_uuid_text, times_element,
     touch_location, touch_modified, uuid_text,
 };
+use crate::limits::ParseLimits;
 use crate::model::Uuid;
 use crate::tree::{Element, Node};
 
 /// KeePass's standard folder icon.
 const FOLDER_ICON: u32 = 48;
+
+/// The XML depth of the root group: `KeePassFile`, `Root`, `Group`.
+const ROOT_GROUP_DEPTH: usize = 3;
 
 fn not_found_group(uuid: Uuid) -> EditError {
     EditError::NotFound(format!(
@@ -112,6 +116,35 @@ impl Editor {
         Ok(path)
     }
 
+    /// Refuses to put `element` into the group at `target` when the document would then nest
+    /// deeper than any reader of this crate opens ([`ParseLimits::HARD`]): the file would
+    /// save and then not open again. Checked before anything changes.
+    fn check_fits_under(target: &[usize], element: &Element, what: &str) -> Result<(), EditError> {
+        let depth = ROOT_GROUP_DEPTH + target.len() + element.height();
+        let cap = ParseLimits::HARD.max_xml_depth;
+        if depth > cap {
+            return Err(EditError::Invalid(format!(
+                "({what}): expected XML nesting of at most {cap} levels, which the file can be \
+                 opened with | received: {depth} levels after the change; put it in a group \
+                 nearer the root"
+            )));
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_fits_under`] for the group or entry at `path`.
+    fn check_move_fits(
+        &self,
+        path: &[usize],
+        target: &[usize],
+        what: &str,
+    ) -> Result<(), EditError> {
+        match self.element_at(path) {
+            Some(element) => Self::check_fits_under(target, element, what),
+            None => Ok(()),
+        }
+    }
+
     /// Takes the node at `path` out of its parent.
     fn detach(&mut self, path: &[usize]) -> Option<Element> {
         let (&index, parent) = path.split_last()?;
@@ -187,10 +220,11 @@ impl Editor {
                  restore it first"
             )));
         }
-        self.destination(group, "group to move the entry to")?;
+        let target = self.destination(group, "group to move the entry to")?;
         if self.parent_uuid(&path) == Some(group) {
             return Ok(Applied::Unchanged);
         }
+        self.check_move_fits(&path, &target, &format!("entry {uuid}"))?;
         let mut entry = self.detach(&path).ok_or_else(|| not_found_entry(uuid))?;
         touch_location(&mut entry, &self.stamp(context.now));
         self.attach(group, entry)?;
@@ -314,7 +348,7 @@ impl Editor {
                 )
             })?,
         };
-        self.destination(parent, "new group")?;
+        let target = self.destination(parent, "new group")?;
         let mut group = Element::new("Group");
         group.push(Element::leaf("UUID", &uuid_text(new.uuid)));
         group.push(Element::leaf("Name", &new.name));
@@ -326,6 +360,7 @@ impl Editor {
         group.push(Element::leaf("EnableAutoType", "null"));
         group.push(Element::leaf("EnableSearching", "null"));
         group.push(Element::leaf("LastTopVisibleEntry", &uuid_text(Uuid::default())));
+        Self::check_fits_under(&target, &group, &format!("group {}", new.uuid))?;
         self.attach(parent, group)?;
         Ok(Applied::Changed)
     }
@@ -401,6 +436,7 @@ impl Editor {
         if self.parent_uuid(&path) == Some(parent) {
             return Ok(Applied::Unchanged);
         }
+        self.check_move_fits(&path, &target, &format!("group {uuid}"))?;
         let mut group = self.detach(&path).ok_or_else(|| not_found_group(uuid))?;
         touch_location(&mut group, &self.stamp(context.now));
         self.attach(parent, group)?;
@@ -437,6 +473,9 @@ impl Editor {
             self.record_subtree_deletion(&group, context.now);
             return Ok(Applied::Changed);
         }
+        // A bin yet to be made goes under the root: one level below it.
+        let bin_path = self.recycle_bin().and_then(|bin| self.group_path(bin)).unwrap_or(vec![0]);
+        self.check_move_fits(&path, &bin_path, &format!("group {uuid}"))?;
         let bin = self.ensure_recycle_bin(context);
         // The bin was just made under the root, after this group: the path still holds.
         let mut group = self.detach(&path).ok_or_else(|| not_found_group(uuid))?;
@@ -471,6 +510,8 @@ impl Editor {
                 })
             });
         let root = self.root_group().and_then(element_uuid).ok_or_else(|| not_found_group(uuid))?;
+        let target = origin.and_then(|origin| self.group_path(origin)).unwrap_or_default();
+        self.check_move_fits(&path, &target, &format!("group {uuid}"))?;
         let mut group = self.detach(&path).ok_or_else(|| not_found_group(uuid))?;
         group.remove_children("PreviousParentGroup");
         touch_location(&mut group, &self.stamp(context.now));

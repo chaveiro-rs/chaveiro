@@ -33,6 +33,7 @@ use crate::gzip::gzip_compress;
 use crate::header::Compression;
 use crate::kdf::{KdfEngine, KdfParameters, RustCryptoEngine, TransformLimits};
 use crate::key::{CompositeKey, TransformedKey};
+use crate::limits::ParseLimits;
 use crate::tree::{Kdbx3Meta, write_tree};
 use crate::variant::VariantDictionary;
 
@@ -99,7 +100,8 @@ impl Editor {
     /// once, and the rest are renumbered.
     ///
     /// # Errors
-    /// [`KdbxError::LimitExceeded`] for a KDF cost above `limits`;
+    /// [`KdbxError::LimitExceeded`] for a KDF cost above `limits`, or a document nested
+    /// deeper than [`crate::ParseLimits::HARD`] lets a reader open;
     /// [`KdbxError::Unsupported`] for a KDBX 3.1 file that now holds what only KDBX 4 can
     /// ([`Editor::needs_kdbx4`]); [`KdbxError::Corrupt`] when the parts cannot form a file
     /// (an inner stream key the cipher rejects, an attachment reference outside the pool) or
@@ -118,6 +120,17 @@ impl Editor {
                     "{content}, which needs KDBX 4; save the file as KDBX 4 in KeePassXC or \
                      KeePass 2 first"
                 ),
+            ));
+        }
+        // The changes refuse to nest past the cap; this keeps any other way there from
+        // writing a file that does not open again.
+        let depth = self.root.height();
+        let cap = ParseLimits::HARD.max_xml_depth;
+        if depth > cap {
+            return Err(KdbxError::limit(
+                "XML element depth of the document",
+                cap as u64,
+                depth.to_string(),
             ));
         }
         let mut draw = |buffer: &mut [u8]| {

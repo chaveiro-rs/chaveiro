@@ -527,3 +527,88 @@ fn group_changes_survive_a_save() {
     assert_eq!(path_names(&database, MAIL), ["Recycle Bin", "Inner"]);
     assert_eq!(path_names(&database, BANK), ["Office"]);
 }
+
+// ----- nesting a reader opens -----
+
+/// The identifier of group `level` of chain `chain`, as many as a test needs.
+fn chain_uuid(chain: u8, level: u16) -> Uuid {
+    let [high, low] = level.to_be_bytes();
+    Uuid::from_bytes([0xC0, chain, high, low, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+}
+
+/// Adds `length` groups, each under the one before, the first under the root.
+fn add_chain(editor: &mut Editor, chain: u8, length: u16) {
+    for level in 0..length {
+        let parent = level.checked_sub(1).map(|above| chain_uuid(chain, above));
+        let change = Change::AddGroup(NewGroup {
+            uuid: chain_uuid(chain, level),
+            parent,
+            name: format!("{chain}-{level}"),
+            notes: String::new(),
+            icon: None,
+        });
+        editor.apply(&change, &context()).unwrap();
+    }
+}
+
+#[test]
+fn an_add_or_move_that_nests_deeper_than_a_reader_opens_is_refused() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    // KeePassFile > Root > Group root, then 251 groups each with Times > its leaf: 256 levels.
+    add_chain(&mut editor, 1, 251);
+    let one_more = Change::AddGroup(NewGroup {
+        uuid: uuid(SPARE),
+        parent: Some(chain_uuid(1, 250)),
+        name: "too deep".into(),
+        notes: String::new(),
+        icon: None,
+    });
+    let reason = invalid_text(editor.apply(&one_more, &context()), "add past the cap");
+    assert!(reason.contains("expected XML nesting of at most 256 levels"), "{reason}");
+    assert!(reason.contains("received: 257"), "{reason}");
+    assert!(editor.group_path(uuid(SPARE)).is_none(), "(refused add): expected no group");
+    open_saved(&save(&editor, &fixture.key, 1));
+
+    // Two chains of 130 that each open, one moved under the other.
+    let mut editor = fixture.editor();
+    add_chain(&mut editor, 2, 130);
+    add_chain(&mut editor, 3, 130);
+    let under = Change::MoveGroup { uuid: chain_uuid(3, 0), parent: chain_uuid(2, 129) };
+    let reason = invalid_text(editor.apply(&under, &context()), "move past the cap");
+    assert!(reason.contains("expected XML nesting of at most 256 levels"), "{reason}");
+    assert_eq!(
+        editor.groups().into_iter().find(|group| group.uuid == chain_uuid(3, 0)).unwrap().parent,
+        Some(uuid(ROOT)),
+        "(refused move): expected the group where it was"
+    );
+    // An entry with history moved to the bottom of a full chain.
+    let mut editor = fixture.editor();
+    add_chain(&mut editor, 4, 251);
+    let entry = Change::MoveEntry { uuid: uuid(MAIL), group: chain_uuid(4, 250) };
+    let reason = invalid_text(editor.apply(&entry, &context()), "entry past the cap");
+    assert!(reason.contains("expected XML nesting of at most 256 levels"), "{reason}");
+    assert_eq!(editor.group_of(uuid(MAIL)), Some(uuid(ROOT)));
+}
+
+#[test]
+fn a_save_of_a_document_nested_deeper_than_a_reader_opens_is_refused() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    let mut deep = Element::leaf("Deepest", "x");
+    for _ in 0..260 {
+        let mut above = Element::new("Unknown");
+        above.push(deep);
+        deep = above;
+    }
+    editor.element_at_mut(&[]).unwrap().push(deep);
+    let mut fill = SequentialFill::new(1);
+    let error = editor
+        .save(&fixture.key, &TransformLimits::HARD, &mut |buffer| fill.fill(buffer))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "(XML element depth of the document): expected at most 256 | received: 264"
+    );
+    assert!(fill.lengths.is_empty(), "(refused save): expected no random bytes drawn");
+}
