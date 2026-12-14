@@ -6,6 +6,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::path::Path;
 
+use chaveiro_core::secret::SecretBytes;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_passgen as generator;
 use chaveiro_proto::{
@@ -16,6 +17,7 @@ use chaveiro_proto::{
 };
 use chaveiro_ssh::key::UnlockError;
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
+use serde::ser::{Serialize, SerializeMap, Serializer};
 use zeroize::Zeroizing;
 
 use crate::api_key_input::ApiKeyInput;
@@ -112,7 +114,7 @@ impl From<CallError> for Failure {
     }
 }
 
-fn pretty_json<T: serde::Serialize>(value: &T) -> String {
+fn pretty_json<T: Serialize>(value: &T) -> String {
     serde_json::to_string_pretty(value).map_or_else(|_| String::new(), |json| json + "\n")
 }
 
@@ -388,10 +390,133 @@ fn announce_a_locked_key<S: Read + Write>(
     Ok(())
 }
 
+/// A field `vault get` released, its value moved out of the message into a buffer that is
+/// pinned in RAM once [`crate::hardening::harden_for`] has run, and wiped when it is
+/// dropped. `--copy` holds it for as long as the clipboard keeps it, so it must not reach
+/// swap in the meantime.
+pub struct ReleasedField {
+    /// The item's name.
+    pub item: String,
+    /// The item's id.
+    pub item_id: String,
+    /// The field, as the agent names it.
+    pub field: String,
+    /// The value, UTF-8 as it arrived.
+    value: SecretBytes,
+    /// For `totp`: how many seconds the code stays valid.
+    pub seconds_remaining: Option<u32>,
+}
+
+impl ReleasedField {
+    /// Moves the value of `received` into pinned memory. The message's own buffer is wiped
+    /// as `received` is dropped here.
+    #[must_use]
+    pub fn pin(received: VaultFieldValue) -> Self {
+        let VaultFieldValue { item, item_id, field, value, seconds_remaining } = received;
+        // `to_vec` allocates exactly the length, so the bytes are not moved once pinned.
+        let value = SecretBytes::new(value.expose().as_bytes().to_vec());
+        Self { item, item_id, field, value, seconds_remaining }
+    }
+
+    /// The value.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        // The bytes came from a `String`, so they are UTF-8; the fallback is never taken.
+        std::str::from_utf8(self.value.expose()).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for ReleasedField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReleasedField")
+            .field("item", &self.item)
+            .field("field", &self.field)
+            .field("value", &self.value)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The same JSON as the agent's [`VaultFieldValue`], which `vault get --json` prints.
+impl Serialize for ReleasedField {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("item", &self.item)?;
+        map.serialize_entry("item_id", &self.item_id)?;
+        map.serialize_entry("field", &self.field)?;
+        map.serialize_entry("value", self.value())?;
+        if let Some(seconds) = self.seconds_remaining {
+            map.serialize_entry("seconds_remaining", &seconds)?;
+        }
+        map.end()
+    }
+}
+
 /// The value of a field and a newline, in a buffer that is wiped and never grows: a copy
 /// a reallocation left behind would not be wiped.
-fn value_line(field: &VaultFieldValue) -> Zeroizing<String> {
-    secret_line(field.value.expose())
+fn value_line(field: &ReleasedField) -> Zeroizing<String> {
+    secret_line(field.value())
+}
+
+/// The most bytes JSON escaping makes of one byte: a control character becomes `\u00XX`.
+const JSON_ESCAPE_GROWTH: usize = 6;
+
+/// More than the keys, quotes, indentation, separators, `seconds_remaining` and the final
+/// newline of [`ReleasedField`]'s pretty JSON take, which is about 120 bytes.
+const RELEASED_FIELD_JSON_OVERHEAD: usize = 256;
+
+/// The most bytes the pretty JSON of `field` and a newline can take.
+fn released_field_json_bound(field: &ReleasedField) -> Option<usize> {
+    [field.item.len(), field.item_id.len(), field.field.len(), field.value.expose().len()]
+        .into_iter()
+        .try_fold(RELEASED_FIELD_JSON_OVERHEAD, |total, length| {
+            total.checked_add(length.checked_mul(JSON_ESCAPE_GROWTH)?)
+        })
+}
+
+/// Writes into a vector's spare capacity and refuses what would not fit, so the vector is
+/// never reallocated: a reallocation would free the old buffer without wiping it.
+struct WithinCapacity<'a>(&'a mut Vec<u8>);
+
+impl Write for WithinCapacity<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.0.capacity() - self.0.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "(secret buffer): expected room for the write | received: a full buffer",
+            ));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The pretty JSON of `field` and a newline, as `vault get --json` prints it, in a buffer
+/// that is wiped and never grows: its capacity is the bound computed up front, and a write
+/// past it fails rather than reallocate and leave an unwiped copy behind. Empty if it
+/// cannot be made, as [`pretty_json`] is.
+fn released_field_json(field: &ReleasedField) -> Zeroizing<String> {
+    let mut json = Zeroizing::new(Vec::new());
+    let reserved =
+        released_field_json_bound(field).is_some_and(|bound| json.try_reserve_exact(bound).is_ok());
+    if !reserved
+        || serde_json::to_writer_pretty(WithinCapacity(&mut json), field).is_err()
+        || WithinCapacity(&mut json).write_all(b"\n").is_err()
+    {
+        return Zeroizing::new(String::new());
+    }
+    // Moves the buffer out without copying it; what is left behind is empty.
+    match String::from_utf8(std::mem::take(&mut *json)) {
+        Ok(text) => Zeroizing::new(text),
+        // serde_json writes UTF-8 only; the bytes are wiped all the same.
+        Err(error) => {
+            drop(Zeroizing::new(error.into_bytes()));
+            Zeroizing::new(String::new())
+        }
+    }
 }
 
 /// The fields `vault get` prints without asking the user first: the ones that are not
@@ -430,7 +555,7 @@ pub fn refuse_a_secret_on_a_terminal(
 /// A field `vault get --copy` released, with how long the clipboard may keep it.
 pub struct FieldToCopy {
     /// The field and its value.
-    pub field: VaultFieldValue,
+    pub field: ReleasedField,
     /// `clipboard_clear` of the agent's configuration, in seconds. `None` from an agent that
     /// does not say.
     pub keep_for_seconds: Option<u64>,
@@ -463,6 +588,7 @@ pub fn fetch_field_to_copy<S: Read + Write + Sync>(
     let request = Request::VaultGet { item: item.clone(), field: field.clone(), prompt: true };
     match send(client, &request, terminal)? {
         Response::VaultField(released) => {
+            let released = ReleasedField::pin(released);
             if let Some(seconds) = released.seconds_remaining {
                 notice(&code_lifetime_notice(seconds));
             }
@@ -1211,9 +1337,10 @@ pub fn execute<S: Read + Write + Sync>(
             render::vault_items(style, &items, search.as_deref())
         }
         (Command::VaultGet { json: true, .. }, Response::VaultField(field)) => {
-            return Ok(Zeroizing::new(pretty_json(&field)));
+            return Ok(released_field_json(&ReleasedField::pin(field)));
         }
         (Command::VaultGet { json: false, .. }, Response::VaultField(field)) => {
+            let field = ReleasedField::pin(field);
             // Standard output carries the value alone, so that it can be piped.
             if let Some(seconds) = field.seconds_remaining {
                 notice(&code_lifetime_notice(seconds));
@@ -1463,13 +1590,21 @@ mod tests {
     }
 
     fn sample_field(field: &str, value: &str, seconds_remaining: Option<u32>) -> Response {
-        Response::VaultField(VaultFieldValue {
+        Response::VaultField(sample_field_value(field, value, seconds_remaining))
+    }
+
+    fn sample_field_value(
+        field: &str,
+        value: &str,
+        seconds_remaining: Option<u32>,
+    ) -> VaultFieldValue {
+        VaultFieldValue {
             item: "GitHub".into(),
             item_id: "0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10".into(),
             field: field.into(),
             value: SecretText::new(value.into()),
             seconds_remaining,
-        })
+        }
     }
 
     #[test]
@@ -1556,6 +1691,116 @@ mod tests {
         let (_, _, notices) =
             converse(&get("password", false), &[locked, sample_field("password", "x", None)]);
         assert_eq!(notices, [unlock_notice()]);
+    }
+
+    /// Records the regions a secret buffer asks to pin and unpin, standing in for the
+    /// platform's `mlock`/`VirtualLock`. Whether an unpinned region was wiped first is kept too.
+    struct RecordingMemoryGuard {
+        calls: std::sync::Mutex<Vec<(&'static str, usize, bool)>>,
+    }
+
+    impl chaveiro_core::secret::MemoryGuard for RecordingMemoryGuard {
+        fn lock(&self, region: &[u8]) {
+            self.calls.lock().unwrap().push(("lock", region.len(), false));
+        }
+
+        fn unlock(&self, region: &[u8]) {
+            let wiped = region.iter().all(|byte| *byte == 0);
+            self.calls.lock().unwrap().push(("unlock", region.len(), wiped));
+        }
+    }
+
+    static RECORDING_MEMORY_GUARD: RecordingMemoryGuard =
+        RecordingMemoryGuard { calls: std::sync::Mutex::new(Vec::new()) };
+
+    #[test]
+    fn a_released_field_is_pinned_while_held_and_wiped_before_it_is_unpinned() {
+        // The guard is process-wide; the value has a length no other test uses, so only its
+        // own calls are looked at.
+        const LENGTH: usize = 4111;
+        let registered = chaveiro_core::secret::set_memory_guard(&RECORDING_MEMORY_GUARD);
+        assert!(registered, "(memory guard): expected this test to register the only one");
+        let value = "s".repeat(LENGTH);
+
+        let released = ReleasedField::pin(sample_field_value("password", &value, None));
+        let calls_of_value = || -> Vec<(&str, usize, bool)> {
+            let calls = RECORDING_MEMORY_GUARD.calls.lock().unwrap();
+            calls.iter().copied().filter(|(_, length, _)| *length == LENGTH).collect()
+        };
+        assert_eq!(
+            calls_of_value(),
+            [("lock", LENGTH, false)],
+            "(released field): expected its value pinned while it is held"
+        );
+        assert_eq!(released.value(), value);
+
+        drop(released);
+        assert_eq!(
+            calls_of_value(),
+            [("lock", LENGTH, false), ("unlock", LENGTH, true)],
+            "(released field): expected its value wiped, then unpinned, when dropped"
+        );
+    }
+
+    #[test]
+    fn a_released_field_prints_the_same_json_as_the_agent_sent() {
+        for (value, seconds) in [("hunter2", None), ("49\"20\\39\u{e9}", Some(17))] {
+            let received = sample_field_value("totp", value, seconds);
+            let sent = serde_json::to_value(&received).unwrap();
+            let printed = serde_json::to_value(ReleasedField::pin(received)).unwrap();
+            assert_eq!(
+                printed, sent,
+                "({value:?}): expected the agent's JSON | received: {printed}"
+            );
+        }
+    }
+
+    /// The JSON `vault get --json` prints is built in one buffer that never grows, so no
+    /// reallocation leaves an unwiped copy; `to_string_pretty` grew its buffer as it went.
+    /// The worst cases for the bound: every byte escaped six-fold, and every field present.
+    #[test]
+    fn the_printed_json_fits_the_buffer_reserved_for_it_whatever_it_escapes() {
+        let control = "\u{1}".repeat(700);
+        let mixed = format!("\"\\\u{1f}\u{e9}{}", "\u{7}".repeat(50));
+        for (value, seconds) in [
+            ("", None),
+            ("hunter2", Some(0)),
+            (control.as_str(), Some(u32::MAX)),
+            (mixed.as_str(), Some(u32::MAX)),
+        ] {
+            let mut received = sample_field_value("totp", value, seconds);
+            received.item = control.clone();
+            received.item_id = mixed.clone();
+            received.field = control.clone();
+            let field = ReleasedField::pin(received);
+
+            let printed = released_field_json(&field);
+
+            assert_eq!(
+                printed.as_str(),
+                pretty_json(&field),
+                "({value:?}): expected the same text as to_string_pretty and a newline"
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_past_the_reserved_capacity_is_refused_and_the_buffer_does_not_move() {
+        let mut buffer = Vec::with_capacity(8);
+        let capacity = buffer.capacity();
+        let start = buffer.as_ptr();
+
+        WithinCapacity(&mut buffer).write_all(b"1234").unwrap();
+        let refused = WithinCapacity(&mut buffer).write_all(b"56789");
+
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(io::ErrorKind::WriteZero),
+            "(write past the capacity): expected it refused"
+        );
+        assert_eq!(buffer, b"1234", "(buffer): expected only the write that fit");
+        assert_eq!(buffer.capacity(), capacity, "(capacity): expected it unchanged");
+        assert_eq!(buffer.as_ptr(), start, "(buffer): expected it not reallocated");
     }
 
     fn vault_get_of(field: &str, json: bool, copy: bool, show: bool) -> Command {
@@ -1645,7 +1890,7 @@ mod tests {
         .map(|fetched| {
             (
                 fetched.field.field.clone(),
-                fetched.field.value.expose().to_owned(),
+                fetched.field.value().to_owned(),
                 fetched.keep_for_seconds,
             )
         });
@@ -1708,9 +1953,7 @@ mod tests {
 
     #[test]
     fn a_value_line_is_the_value_and_one_newline() {
-        let Response::VaultField(field) = sample_field("notes", "two\nlines", None) else {
-            panic!("expected a field");
-        };
+        let field = ReleasedField::pin(sample_field_value("notes", "two\nlines", None));
         let line = value_line(&field);
         assert_eq!(line.as_str(), "two\nlines\n");
         assert_eq!(line.capacity(), line.len(), "(value line): expected no room to grow into");
