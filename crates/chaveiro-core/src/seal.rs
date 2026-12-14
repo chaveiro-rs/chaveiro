@@ -113,7 +113,9 @@ impl std::error::Error for SealError {}
 /// Dropping it destroys the key.
 pub trait SessionKey: Send + Sync {
     /// Encrypts `plaintext` with `nonce` and `aad`; returns the ciphertext followed by the
-    /// [`SEAL_TAG_LEN`]-byte tag.
+    /// [`SEAL_TAG_LEN`]-byte tag. A backend whose system bounds one request may seal a long
+    /// value in parts, each with a tag and a nonce of its own drawn from `nonce`; what it
+    /// returns is then longer, and only its own [`SessionKey::open`] reads it.
     ///
     /// # Errors
     /// [`SealError::Backend`] when the backend fails.
@@ -384,6 +386,7 @@ impl SealingSession {
         Ok(SealedValue {
             session: Arc::downgrade(&self.inner),
             session_id: self.inner.id,
+            secret_len: plaintext.len(),
             nonce,
             ciphertext: ciphertext.into_boxed_slice(),
         })
@@ -418,6 +421,9 @@ impl SessionInner {
 pub struct SealedValue {
     session: Weak<SessionInner>,
     session_id: u64,
+    /// The secret's length, kept apart: a backend that seals in parts adds a tag per part,
+    /// so the ciphertext's length does not tell it.
+    secret_len: usize,
     nonce: [u8; SEAL_NONCE_LEN],
     ciphertext: Box<[u8]>,
 }
@@ -449,7 +455,7 @@ impl SealedValue {
     /// The length of the secret it holds.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.ciphertext.len().saturating_sub(SEAL_TAG_LEN)
+        self.secret_len
     }
 
     /// True when the secret it holds is empty.
@@ -603,6 +609,7 @@ mod tests {
         let forged = SealedValue {
             session: Arc::downgrade(&second.inner),
             session_id: second.id(),
+            secret_len: sealed.secret_len,
             nonce: sealed.nonce,
             ciphertext: sealed.ciphertext.clone(),
         };
@@ -653,6 +660,59 @@ mod tests {
 
         sealer.refuse_sessions.store(true, Ordering::Relaxed);
         assert_eq!(SealingSession::with_sealer(&sealer).unwrap_err(), refused("start a session"));
+    }
+
+    /// A sealer whose keys add a second tag's worth of bytes to what they seal, as a backend
+    /// that seals a long value in two parts does.
+    struct TwoPartSealer;
+
+    struct TwoPartKey {
+        inner: Box<dyn SessionKey>,
+    }
+
+    impl SessionKey for TwoPartKey {
+        fn seal(
+            &self,
+            nonce: &[u8; SEAL_NONCE_LEN],
+            aad: &[u8],
+            plaintext: &[u8],
+        ) -> Result<Vec<u8>, SealError> {
+            let mut sealed = self.inner.seal(nonce, aad, plaintext)?;
+            sealed.extend_from_slice(&[0; SEAL_TAG_LEN]);
+            Ok(sealed)
+        }
+
+        fn open(
+            &self,
+            nonce: &[u8; SEAL_NONCE_LEN],
+            aad: &[u8],
+            sealed: &[u8],
+        ) -> Result<SecretBytes, SealError> {
+            let first_part = sealed.get(..sealed.len().saturating_sub(SEAL_TAG_LEN));
+            self.inner.open(nonce, aad, first_part.unwrap_or_default())
+        }
+    }
+
+    impl MemorySealer for TwoPartSealer {
+        fn backend(&self) -> &'static str {
+            "two-part"
+        }
+
+        fn session_key(&self) -> Result<Box<dyn SessionKey>, SealError> {
+            Ok(Box::new(TwoPartKey { inner: InProcessSealer.session_key()? }))
+        }
+    }
+
+    #[test]
+    fn a_value_sealed_in_parts_still_tells_the_secret_s_length() {
+        let session = SealingSession::with_sealer(&TwoPartSealer).unwrap();
+        let sealed = session.seal(b"twelve bytes").unwrap();
+        assert_eq!(
+            sealed.len(),
+            12,
+            "(length of a value sealed with two tags): expected the secret's 12 bytes"
+        );
+        assert_eq!(sealed.unseal().unwrap().expose(), b"twelve bytes");
     }
 
     #[test]
