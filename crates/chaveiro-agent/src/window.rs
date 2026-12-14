@@ -447,6 +447,11 @@ impl WindowSlot {
             }
         } else {
             // Another window opened meanwhile, or the old one ended: it is not taken back.
+            // Its subscription closes, or it would go on taking itself for the window.
+            let _ = events.drop_window(old.identity());
+            if let (Some(event), Some(window)) = (pending, current.as_ref()) {
+                events.publish_to_window(&event, window.identity());
+            }
             self.replaced.lock().unwrap_or_else(PoisonError::into_inner).push(old);
         }
         ControlError::new(
@@ -852,6 +857,34 @@ pub(crate) mod tests {
             fresh_subscription.queued(),
             [Event::Raise],
             "(new window, subscribing late): expected the raise sent while it started"
+        );
+    }
+
+    #[test]
+    fn an_old_window_not_taken_back_loses_its_subscription() {
+        let (launcher, slot, events, old_subscription) =
+            slot_replacing_into_a_silent_window(Duration::from_secs(30));
+        let other = ProcessIdentity { pid: 4444, start_time: Some(99) };
+        launcher.next_as(other);
+
+        let refused = thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            until_fresh_is_the_window(&slot);
+            // The new window ends and another opens before the wait sees it.
+            let another = launcher.launch(WindowStart { tray: true, hidden: false }).unwrap();
+            *slot.current.lock().unwrap() = Some(another);
+            replacing.join().unwrap()
+        });
+
+        assert!(refused.is_err(), "(new window gone): expected a refusal | received: {refused:?}");
+        assert!(
+            slot.is_window(&requester_as(other)),
+            "(window opened meanwhile): expected it kept"
+        );
+        assert_eq!(
+            old_subscription.try_next(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "(old window, not taken back): expected its subscription ended"
         );
     }
 
