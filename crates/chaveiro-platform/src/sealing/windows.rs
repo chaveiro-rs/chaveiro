@@ -13,10 +13,10 @@
 use std::sync::{Mutex, PoisonError};
 
 use chaveiro_core::seal::{
-    MemorySealer, SEAL_NONCE_LEN, SESSION_KEY_LEN, SealError, SessionKey, aes256_gcm_open,
-    aes256_gcm_seal, random_bytes,
+    BatchValue, MemorySealer, SEAL_NONCE_LEN, SESSION_KEY_LEN, SealError, SessionKey,
+    aes256_gcm_open, aes256_gcm_seal, aes256_gcm_seal_batch, random_bytes,
 };
-use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::secret::{SecretBytes, scrub_call_stack};
 use windows_sys::Win32::Security::Cryptography::{
     CRYPTPROTECTMEMORY_BLOCK_SIZE, CRYPTPROTECTMEMORY_SAME_PROCESS, CryptProtectMemory,
     CryptUnprotectMemory,
@@ -110,6 +110,15 @@ impl SessionKey for ProtectedSessionKey {
         // The session id is the associated data, so the error can name it.
         let session = aad.try_into().map_or(0, u64::from_le_bytes);
         self.with_key(|key| aes256_gcm_open(BACKEND, session, key, nonce, aad, sealed))
+    }
+
+    /// One unprotect and one protect for the whole batch, and the stack the cipher used
+    /// wiped after: its key schedule starts with the key.
+    #[inline(never)]
+    fn seal_batch(&self, aad: &[u8], values: &[BatchValue<'_>]) -> Result<Vec<Vec<u8>>, SealError> {
+        let sealed = self.with_key(|key| aes256_gcm_seal_batch(BACKEND, key, aad, values));
+        scrub_call_stack();
+        sealed
     }
 }
 
@@ -218,5 +227,30 @@ mod tests {
             "(memory sealing, CryptProtectMemory): expected to use the session key | received: \
              it was wiped when the system failed to protect it again"
         );
+        let batch = [BatchValue { nonce: [0; SEAL_NONCE_LEN], plaintext: b"x" }];
+        assert!(key.seal_batch(b"", &batch).is_err(), "(wiped key, batch): expected an error");
+    }
+
+    #[test]
+    fn a_batch_seals_each_value_and_leaves_the_key_protected() {
+        let key = ProtectedSessionKey::generate().unwrap();
+        let values = [
+            BatchValue { nonce: [1; SEAL_NONCE_LEN], plaintext: b"first" },
+            BatchValue { nonce: [2; SEAL_NONCE_LEN], plaintext: b"second" },
+        ];
+        let sealed = key.seal_batch(b"aad", &values).unwrap();
+        assert_eq!(sealed.len(), 2);
+        for (sealed, value) in sealed.iter().zip(&values) {
+            assert_eq!(key.open(&value.nonce, b"aad", sealed).unwrap().expose(), value.plaintext);
+        }
+        let protected = key.state.lock().unwrap().buffer.expose().to_vec();
+        assert!(
+            aes256_gcm_open(BACKEND, 0, &protected, &values[0].nonce, b"aad", &sealed[0]).is_err(),
+            "(buffer after a batch): expected the key encrypted again, not in the clear"
+        );
+
+        let session = SealingSession::with_sealer(&ProtectedMemorySealer).unwrap();
+        let sealed = session.seal_all(&[b"vault", b"entries"]).unwrap();
+        assert_eq!(sealed[1].unseal().unwrap().expose(), b"entries");
     }
 }

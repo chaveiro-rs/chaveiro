@@ -64,6 +64,13 @@ unsafe impl GlobalAlloc for KeyScanningAllocator {
                 }
             }
         }
+        // Zeroed once looked at, armed or not, so that the stale bytes of a block reused
+        // later are never a piece of the key that an earlier free left: the test's own
+        // byte-reversed copy of the PKCS#8 bytes, made and freed before arming, otherwise
+        // shows up in the unwritten tail of a vector allocated under test. A block that
+        // holds the key when its owner frees it is still counted above, at that free.
+        // SAFETY: `block` holds `layout.size()` bytes the caller hands over to be freed.
+        unsafe { std::ptr::write_bytes(block, 0, layout.size()) };
         // SAFETY: the caller's contract for `dealloc` is `System`'s.
         unsafe { System.dealloc(block, layout) }
     }

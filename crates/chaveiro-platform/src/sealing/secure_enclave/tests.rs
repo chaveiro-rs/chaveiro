@@ -102,6 +102,28 @@ fn each_operation_asks_the_enclave_and_the_session_keeps_only_the_wrapped_key() 
 }
 
 #[test]
+fn a_batch_of_seals_asks_the_enclave_once() {
+    let sealer = EnclaveSealer { enclave: FakeSecureEnclave::new() };
+    let session = SealingSession::with_sealer(&sealer).unwrap();
+    let plaintexts: Vec<&[u8]> = vec![b"password", b"notes", b"attachment"];
+    let sealed = session.seal_all(&plaintexts).unwrap();
+    assert_eq!(
+        sealer.enclave.unwraps.load(Ordering::Relaxed),
+        1,
+        "(unwraps for a batch of three seals): expected 1"
+    );
+    for (value, plaintext) in sealed.iter().zip(&plaintexts) {
+        assert_eq!(value.unseal().unwrap().expose(), *plaintext);
+    }
+
+    sealer.enclave.refuse_unwraps.store(true, Ordering::Relaxed);
+    assert_eq!(
+        session.seal_all(&plaintexts).unwrap_err(),
+        fake_refusal("decrypt the session key in the Secure Enclave")
+    );
+}
+
+#[test]
 fn dropping_the_session_releases_the_enclave_key_and_its_values_fail() {
     let sealer = EnclaveSealer { enclave: FakeSecureEnclave::new() };
     let session = SealingSession::with_sealer(&sealer).unwrap();

@@ -77,15 +77,21 @@ fn system_sealer() -> Option<&'static dyn MemorySealer> {
     None
 }
 
-/// Seals [`PROBE`] and a value of [`LONG_PROBE_LEN`] bytes with `sealer` and opens them
-/// again.
+/// Seals [`PROBE`] and a value of [`LONG_PROBE_LEN`] bytes with `sealer`, one at a time and
+/// as a batch, and opens them again.
 fn probe(sealer: &dyn MemorySealer) -> Result<(), String> {
     let session = SealingSession::with_sealer(sealer).map_err(|error| error.to_string())?;
     let long_probe = vec![0xa5; LONG_PROBE_LEN];
-    for value in [PROBE, &long_probe] {
-        let opened = session.seal(value).and_then(|sealed| sealed.unseal());
-        match opened {
-            Ok(opened) if opened.expose() == value => {}
+    let values: [&[u8]; 2] = [PROBE, &long_probe];
+    let mut sealed = Vec::with_capacity(2 * values.len());
+    for value in values {
+        sealed.push(session.seal(value).map_err(|error| error.to_string())?);
+    }
+    sealed.extend(session.seal_all(&values).map_err(|error| error.to_string())?);
+    // The values one at a time, then the same values as a batch.
+    for (value, sealed) in values.iter().cycle().zip(&sealed) {
+        match sealed.unseal() {
+            Ok(opened) if opened.expose() == *value => {}
             Ok(_) => {
                 return Err(format!(
                     "(memory sealing, {}): expected a sealed value of {} bytes to open to what \
@@ -102,7 +108,7 @@ fn probe(sealer: &dyn MemorySealer) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use chaveiro_core::seal::{InProcessSealer, SEAL_NONCE_LEN, SealError, SessionKey};
+    use chaveiro_core::seal::{BatchValue, InProcessSealer, SEAL_NONCE_LEN, SealError, SessionKey};
     use chaveiro_core::secret::SecretBytes;
 
     use super::*;
@@ -131,6 +137,14 @@ mod tests {
         ) -> Result<SecretBytes, SealError> {
             Ok(SecretBytes::new(vec![0; sealed.len().saturating_sub(16)]))
         }
+
+        fn seal_batch(
+            &self,
+            aad: &[u8],
+            values: &[BatchValue<'_>],
+        ) -> Result<Vec<Vec<u8>>, SealError> {
+            values.iter().map(|value| self.seal(&value.nonce, aad, value.plaintext)).collect()
+        }
     }
 
     impl MemorySealer for GarblingSealer {
@@ -143,6 +157,55 @@ mod tests {
         }
     }
 
+    /// A sealer whose single seals work and whose batches seal zeros in place of the
+    /// values, as a backend broken in its batch path alone would.
+    struct BatchGarblingSealer;
+
+    struct BatchGarblingKey {
+        inner: Box<dyn SessionKey>,
+    }
+
+    impl SessionKey for BatchGarblingKey {
+        fn seal(
+            &self,
+            nonce: &[u8; SEAL_NONCE_LEN],
+            aad: &[u8],
+            plaintext: &[u8],
+        ) -> Result<Vec<u8>, SealError> {
+            self.inner.seal(nonce, aad, plaintext)
+        }
+
+        fn open(
+            &self,
+            nonce: &[u8; SEAL_NONCE_LEN],
+            aad: &[u8],
+            sealed: &[u8],
+        ) -> Result<SecretBytes, SealError> {
+            self.inner.open(nonce, aad, sealed)
+        }
+
+        fn seal_batch(
+            &self,
+            aad: &[u8],
+            values: &[BatchValue<'_>],
+        ) -> Result<Vec<Vec<u8>>, SealError> {
+            values
+                .iter()
+                .map(|value| self.inner.seal(&value.nonce, aad, &vec![0; value.plaintext.len()]))
+                .collect()
+        }
+    }
+
+    impl MemorySealer for BatchGarblingSealer {
+        fn backend(&self) -> &'static str {
+            "batch-garbling"
+        }
+
+        fn session_key(&self) -> Result<Box<dyn SessionKey>, SealError> {
+            Ok(Box::new(BatchGarblingKey { inner: InProcessSealer.session_key()? }))
+        }
+    }
+
     #[test]
     fn the_probe_passes_a_working_sealer_and_names_a_broken_one() {
         assert_eq!(probe(&InProcessSealer), Ok(()));
@@ -150,6 +213,12 @@ mod tests {
             probe(&GarblingSealer).unwrap_err(),
             "(memory sealing, garbling): expected a sealed value of 29 bytes to open to what \
              was sealed | received: other bytes"
+        );
+        assert_eq!(
+            probe(&BatchGarblingSealer).unwrap_err(),
+            "(memory sealing, batch-garbling): expected a sealed value of 29 bytes to open to \
+             what was sealed | received: other bytes",
+            "(a sealer broken in its batches alone): expected the probe to find it"
         );
     }
 

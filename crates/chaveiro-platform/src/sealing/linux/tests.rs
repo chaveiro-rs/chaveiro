@@ -107,6 +107,24 @@ fn values_longer_than_a_request_are_sealed_in_parts() {
 }
 
 #[test]
+fn a_batch_seals_each_value_in_the_kernel_long_ones_in_parts() {
+    if !af_alg_available("batch") {
+        return;
+    }
+    let session = SealingSession::with_sealer(&AfAlgSealer).unwrap();
+    let long = vec![0x3c; 2 * PART_LEN + 1];
+    let plaintexts: [&[u8]; 3] = [b"password", &long, b""];
+    let sealed = session.seal_all(&plaintexts).unwrap();
+    for (value, plaintext) in sealed.iter().zip(plaintexts) {
+        assert!(
+            value.unseal().unwrap().expose() == plaintext,
+            "({} bytes sealed in a batch): expected the value back",
+            plaintext.len()
+        );
+    }
+}
+
+#[test]
 fn parts_cannot_be_swapped_or_dropped() {
     if !af_alg_available("parts") {
         return;

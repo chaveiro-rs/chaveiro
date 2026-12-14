@@ -22,6 +22,7 @@ use std::fmt;
 
 use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
 use rand_core::CryptoRng;
+use zeroize::Zeroizing;
 
 use super::enc_string::{EncString, into_secret};
 use super::kdf::{Kdf, MasterKey};
@@ -175,14 +176,31 @@ impl SealedAccountKeys {
         organization_keys: HashMap<String, SymmetricKey>,
     ) -> Result<Self, SealError> {
         let session = SealingSession::start()?;
-        let user_key = session.seal(&account.user_key.to_bytes())?;
+        // Every key in one call, so the backend takes the session key out once for them:
+        // the user key, the private key when there is one, then the organization keys.
+        let user_key = account.user_key.to_bytes();
+        let organization_keys: Vec<(String, Zeroizing<Vec<u8>>)> =
+            organization_keys.into_iter().map(|(id, key)| (id, key.to_bytes())).collect();
+        let mut plaintexts: Vec<&[u8]> = vec![&user_key];
+        plaintexts.extend(account.private_key.as_ref().ok().map(RsaPrivateKey::pkcs8_der));
+        plaintexts.extend(organization_keys.iter().map(|(_, key)| key.as_slice()));
+        let count = plaintexts.len();
+        let mut sealed = session.seal_all(&plaintexts)?.into_iter();
+        drop(plaintexts);
+        // `seal_all` returns one value for each it is given; this names a backend that did not.
+        let missing = || SealError::Backend {
+            backend: session.backend(),
+            step: "seal the account's keys",
+            detail: format!("fewer sealed values than the {count} keys"),
+        };
+        let user_key = sealed.next().ok_or_else(missing)?;
         let private_key = match account.private_key {
-            Ok(key) => Ok(session.seal(key.pkcs8_der())?),
+            Ok(_) => Ok(sealed.next().ok_or_else(missing)?),
             Err(error) => Err(error),
         };
         let organization_keys = organization_keys
             .into_iter()
-            .map(|(id, key)| Ok((id, session.seal(&key.to_bytes())?)))
+            .map(|(id, _)| Ok((id, sealed.next().ok_or_else(missing)?)))
             .collect::<Result<_, SealError>>()?;
         Ok(Self {
             session,

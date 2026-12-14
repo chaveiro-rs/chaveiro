@@ -388,9 +388,8 @@ impl KeePassAccount {
         let OpenedFile { database, editor, cost, stamp, digest, bytes, transformed } = opened;
         let write_refusal = editor.as_ref().err().cloned();
         let session = self.start_session()?;
-        let sealed_key = session.seal(key.expose_digest())?;
-        let canary = session.seal(CANARY)?;
-        let sealed_transformed = session.seal(transformed.as_bytes())?;
+        let [sealed_key, canary, sealed_transformed] =
+            session.seal_each([key.expose_digest(), CANARY, transformed.as_bytes()])?;
         drop(transformed);
         let entries = ReadEntries::new(database, write_refusal.as_deref(), &session)?;
         let (entry_count, sealed_count) = entries.sealed_counts();

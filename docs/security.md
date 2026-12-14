@@ -487,15 +487,18 @@ Some copies remain out of reach:
 - Decrypted keys and passphrases sit in memory that is pinned out of swap and wiped when
   released.
 - Secrets the agent holds between requests are also sealed: encrypted in memory with
-  AES-256-GCM under a key of their own session, a fresh nonce each time, and the session's
-  id bound in as associated data. Each is opened for one operation and the clear copy is
+  AES-256-GCM under a key of their own session, a nonce of their own (the session counts
+  its values, and a new session draws a new key, so a nonce never repeats under a key), and
+  the session's id bound in as associated data. Each is opened for one operation and the clear copy is
   wiped after it. When a session ends (the vault locks, a retention runs out) its key is
   wiped, and what it sealed can no longer be opened: trying gives an error, not the old
   value. What is sealed is listed under [The vault](#the-vault) and [Quick
   unlock](#quick-unlock), plus SSH keys retained after a signature (`retain`).
   - On Windows the session keys are themselves kept encrypted with `CryptProtectMemory`
     (`CRYPTPROTECTMEMORY_SAME_PROCESS`), which the agent checks at start with a real seal
-    and open. A key lies in the clear only while a value is sealed or opened under it.
+    and open. A key lies in the clear only while a value is sealed or opened under it, or
+    while a read seals a batch of values: at most 256 values or 64 KiB, after which the
+    key is encrypted again and the stack the cipher used is wiped.
     A minidump or a memory scan from user mode finds ciphertext and the encrypted key;
     neither opens anything outside the agent's process. It does not protect against code
     running inside the agent, nor against a [full memory image](#a-full-memory-image) of
@@ -524,7 +527,8 @@ Some copies remain out of reach:
     (`kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM`) and wiped; each
     seal and open asks the enclave to decrypt it for that one operation, a median of 0.9 to
     1.4 ms on an Apple silicon CI runner, and wipes it after, with the stack the operation
-    used (AES's key schedule begins with the key). A test searches the readable memory of
+    used (AES's key schedule begins with the key). A read that seals a database's values
+    asks once per batch of at most 256 values or 64 KiB. A test searches the readable memory of
     a process holding a session and finds no copy of its key. Ending the session releases the
     enclave key, after which the wrapped key opens nothing. A dump of the agent, and a
     full memory image, hold wrapped keys and sealed values; code running inside the agent

@@ -8,7 +8,8 @@
 //! reference to the enclave key, whose private half never leaves the chip.
 //!
 //! Each seal and open asks the enclave to decrypt the AES key into a pinned buffer, runs
-//! AES-256-GCM with it and wipes it, with the stack the call used. Dropping the session releases the enclave key, and
+//! AES-256-GCM with it and wipes it, with the stack the call used; a batch of seals asks
+//! once for all of them. Dropping the session releases the enclave key, and
 //! the wrapped key opens nothing from then on. A dump of the agent holds the wrapped key
 //! and the sealed values, and nothing that opens either.
 //!
@@ -16,8 +17,8 @@
 //! fake on every system; `system::SystemSecureEnclave` is the real one, on macOS.
 
 use chaveiro_core::seal::{
-    MemorySealer, SEAL_NONCE_LEN, SESSION_KEY_LEN, SealError, SessionKey, aes256_gcm_open,
-    aes256_gcm_seal, random_bytes,
+    BatchValue, MemorySealer, SEAL_NONCE_LEN, SESSION_KEY_LEN, SealError, SessionKey,
+    aes256_gcm_open, aes256_gcm_seal, aes256_gcm_seal_batch, random_bytes,
 };
 use chaveiro_core::secret::{SecretBytes, scrub_call_stack};
 
@@ -120,6 +121,11 @@ impl SessionKey for WrappedSessionKey {
         // The session id is the associated data, so the error can name it.
         let session = aad.try_into().map_or(0, u64::from_le_bytes);
         self.with_key(|key| aes256_gcm_open(BACKEND, session, key, nonce, aad, sealed))
+    }
+
+    /// One unwrap by the enclave for the whole batch: each is a round trip to the chip.
+    fn seal_batch(&self, aad: &[u8], values: &[BatchValue<'_>]) -> Result<Vec<Vec<u8>>, SealError> {
+        self.with_key(|key| aes256_gcm_seal_batch(BACKEND, key, aad, values))
     }
 }
 
