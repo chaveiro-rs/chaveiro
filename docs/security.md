@@ -419,7 +419,9 @@ Some copies remain out of reach:
 - The bundled dialog and window start with an allow-list of the agent's environment: the
   display and session (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_*`,
   `DBUS_SESSION_BUS_ADDRESS`, `WSL*`), the locale (`LANG`, `LANGUAGE`, `LC_*`), `HOME`,
-  `USER`, `TMPDIR`, `TZ`, a few keyboard, cursor and scale settings, and chaveiro's own
+  `USER`, `TMPDIR`, `TZ`, a few keyboard, cursor and scale settings, the paths to font,
+  keyboard and cursor data that NixOS and Guix set (`FONTCONFIG_FILE`, `FONTCONFIG_PATH`,
+  `XLOCALEDIR`, `XCOMPOSEFILE`, `XKB_CONFIG_ROOT`, `XCURSOR_PATH`), and chaveiro's own
   `CHAVEIRO_*`. Graphics variables such as `LIBGL_DRIVERS_PATH`, `VK_ICD_FILENAMES` and
   `__EGL_VENDOR_LIBRARY_FILENAMES` load code into the process where the master password is
   typed, and they do not reach it; neither does `PATH`. macOS uses the same list (`DYLD_*`

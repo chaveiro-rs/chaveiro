@@ -34,7 +34,7 @@ pub const REMOVED_LOADER_VARIABLES: &str = "CHAVEIRO_REMOVED_LOADER_VARIABLES";
 
 /// The variables a bundled helper keeps by their exact name. See
 /// [`is_kept_for_bundled_helper`].
-const HELPER_VARIABLES: [&str; 20] = [
+const HELPER_VARIABLES: [&str; 31] = [
     // Where the user's files are, and who the user is.
     "HOME",
     "USER",
@@ -51,11 +51,25 @@ const HELPER_VARIABLES: [&str; 20] = [
     "XAUTHORITY",
     "DBUS_SESSION_BUS_ADDRESS",
     "AT_SPI_BUS_ADDRESS",
-    // How the keyboard composes and how the pointer looks.
+    // How the keyboard composes and how the pointer looks. Each names data files or a
+    // choice among them, never code: NixOS and Guix keep that data outside the usual
+    // directories and point to it from these.
     "XMODIFIERS",
     "XCOMPOSEFILE",
+    "XLOCALEDIR",
+    "XKB_CONFIG_ROOT",
+    "XKB_CONFIG_EXTRA_PATH",
+    "XKB_DEFAULT_RULES",
+    "XKB_DEFAULT_MODEL",
+    "XKB_DEFAULT_LAYOUT",
+    "XKB_DEFAULT_VARIANT",
+    "XKB_DEFAULT_OPTIONS",
+    "XCURSOR_PATH",
     "XCURSOR_THEME",
     "XCURSOR_SIZE",
+    // Where fontconfig finds its configuration, which names font files.
+    "FONTCONFIG_FILE",
+    "FONTCONFIG_PATH",
     // The choices Slint and winit read: the backend among those built in, and the scale.
     "SLINT_BACKEND",
     "SLINT_SCALE_FACTOR",
@@ -322,6 +336,13 @@ mod tests {
             "WSLENV",
             "CHAVEIRO_LANGUAGE",
             "CHAVEIRO_RUNTIME_DIR",
+            // Data paths NixOS and Guix set for fonts, the keyboard and the cursor.
+            "FONTCONFIG_FILE",
+            "FONTCONFIG_PATH",
+            "XLOCALEDIR",
+            "XCURSOR_PATH",
+            "XKB_CONFIG_ROOT",
+            "XKB_DEFAULT_LAYOUT",
         ] {
             assert!(
                 is_kept_for_bundled_helper(OsStr::new(kept)),
@@ -337,6 +358,9 @@ mod tests {
             "VK_ICD_FILENAMES",
             "GTK_MODULES",
             "GIO_EXTRA_MODULES",
+            // Paths too, but to modules that load code.
+            "GTK_PATH",
+            "GIO_MODULE_DIR",
             "PATH",
             "SSH_AUTH_SOCK",
             REMOVED_LOADER_VARIABLES,
