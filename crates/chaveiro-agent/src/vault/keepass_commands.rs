@@ -746,15 +746,25 @@ mod tests {
 
         let restarted = daemon.restarted_unlocked_with("brand new");
 
-        let Response::Status(status) = restarted.respond(&Request::Status) else {
-            panic!("(status): expected a status");
-        };
-        let standing = status.configuration.expect("(status): expected the baseline standing");
-        assert!(
-            standing.verified,
-            "(baseline after the key change and a restart): expected it trusted | received: {}",
-            standing.detail
-        );
+        // The unlock's key reaches the baseline on a thread of its own, as before the
+        // change, so the standing is read until it is verified. One left tampered never is.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let Response::Status(status) = restarted.respond(&Request::Status) else {
+                panic!("(status): expected a status");
+            };
+            let standing = status.configuration.expect("(status): expected the baseline standing");
+            if standing.verified {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "(baseline after the key change and a restart): expected it trusted within \
+                 10 s | received: {}",
+                standing.detail
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let audit = fs::read_to_string(restarted.sandbox.options.paths.audit_log()).unwrap();
         assert!(
             !audit.contains("baseline-mac"),
