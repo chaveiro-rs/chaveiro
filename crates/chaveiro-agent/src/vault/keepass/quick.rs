@@ -163,7 +163,13 @@ impl VaultQuickUnlocking for KeePassAccount {
             derive: Box::new(move |provider, context| {
                 let outcome =
                     sealed.derive(provider, context, &binding, &WORDING).and_then(|opened| {
-                        let Some(digest) = source_secret(opened.user_key()) else {
+                        // A sealing failure is the agent's, not the envelope's: it is kept.
+                        let user_key = opened.user_key().map_err(|error| {
+                            QuickUnlockOpenFailure::Provider(ProviderError::Failed {
+                                reason: error.to_string(),
+                            })
+                        })?;
+                        let Some(digest) = source_secret(&user_key) else {
                             return Err(QuickUnlockOpenFailure::Unusable {
                                 reason: "the envelope holds another kind of key than a \
                                          database's"

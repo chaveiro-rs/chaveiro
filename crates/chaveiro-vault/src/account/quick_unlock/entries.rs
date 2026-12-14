@@ -34,6 +34,7 @@
 
 use std::fmt;
 
+use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
 use chaveiro_core::secret::SecretBytes;
 use rand_core::CryptoRng;
 
@@ -297,16 +298,11 @@ impl<'store> QuickUnlockEntries<'store> {
         now: u64,
         rng: &mut impl CryptoRng,
     ) -> Result<(), QuickUnlockWriteError> {
-        let envelope = Envelope::seal(
-            &enrolment.user_key,
-            &enrolment.secret,
-            &enrolment.challenge,
-            binding,
-            now,
-            0,
-            rng,
-        )?;
-        self.store_proof(&enrolment.user_key, binding, now)?;
+        let user_key = enrolment.held.user_key().map_err(QuickUnlockWriteError::Crypto)?;
+        let secret = enrolment.held.secret().map_err(QuickUnlockWriteError::Crypto)?;
+        let envelope =
+            Envelope::seal(&user_key, &secret, &enrolment.challenge, binding, now, 0, rng)?;
+        self.store_proof(&user_key, binding, now)?;
         self.store_envelope(&envelope)
     }
 
@@ -329,9 +325,11 @@ impl<'store> QuickUnlockEntries<'store> {
         if limits.max_unlocks.is_none() {
             return Ok(());
         }
+        let user_key = opened.held.user_key().map_err(QuickUnlockWriteError::Crypto)?;
+        let secret = opened.held.secret().map_err(QuickUnlockWriteError::Crypto)?;
         let counted = Envelope::seal(
-            &opened.user_key,
-            &opened.secret,
+            &user_key,
+            &secret,
             &opened.challenge,
             binding,
             opened.created_at,
@@ -511,9 +509,11 @@ impl SealedQuickUnlockKey {
                 ),
             });
         }
+        let held = HeldKeyAndSecret::seal(&user_key, &secret).map_err(|error| {
+            QuickUnlockOpenFailure::Provider(ProviderError::Failed { reason: error.to_string() })
+        })?;
         Ok(OpenedQuickUnlockKey {
-            user_key,
-            secret,
+            held,
             proved_at: self.proof.proved_at,
             challenge: self.envelope.challenge,
             created_at: self.envelope.created_at,
@@ -522,11 +522,42 @@ impl SealedQuickUnlockKey {
     }
 }
 
+/// A user key and the provider's secret that seals it, held sealed in memory between the
+/// step that has them (the provider answered) and the step that uses them (the account is
+/// free again), which can be apart as long as another request holds the account. Dropping
+/// it ends their session.
+struct HeldKeyAndSecret {
+    // Held for its lifetime: dropping it is what makes the two values stop opening.
+    _session: SealingSession,
+    user_key: SealedValue,
+    secret: SealedValue,
+}
+
+impl HeldKeyAndSecret {
+    fn seal(user_key: &SymmetricKey, secret: &SecretBytes) -> Result<Self, SealError> {
+        let session = SealingSession::start()?;
+        Ok(Self {
+            user_key: session.seal(&user_key.to_bytes())?,
+            secret: session.seal(secret.expose())?,
+            _session: session,
+        })
+    }
+
+    /// The user key, opened for one use.
+    fn user_key(&self) -> Result<SymmetricKey, CryptoError> {
+        SymmetricKey::from_bytes(self.user_key.unseal()?.expose())
+    }
+
+    /// The provider's secret, opened for one use.
+    fn secret(&self) -> Result<SecretBytes, CryptoError> {
+        Ok(self.secret.unseal()?)
+    }
+}
+
 /// A key an envelope opened, whose password record verified. Holds the key and the
-/// provider's secret, and is wiped when dropped.
+/// provider's secret sealed in memory, and is wiped when dropped.
 pub struct OpenedQuickUnlockKey {
-    user_key: SymmetricKey,
-    secret: SecretBytes,
+    held: HeldKeyAndSecret,
     proved_at: u64,
     challenge: [u8; CHALLENGE_LEN],
     created_at: u64,
@@ -540,16 +571,12 @@ impl fmt::Debug for OpenedQuickUnlockKey {
 }
 
 impl OpenedQuickUnlockKey {
-    /// The key the envelope held.
-    #[must_use]
-    pub const fn user_key(&self) -> &SymmetricKey {
-        &self.user_key
-    }
-
-    /// The key the envelope held, to open the source with.
-    #[must_use]
-    pub fn into_user_key(self) -> SymmetricKey {
-        self.user_key
+    /// The key the envelope held, opened for one use: to open the source with.
+    ///
+    /// # Errors
+    /// [`CryptoError::Sealing`] when the sealed copy does not open.
+    pub fn user_key(&self) -> Result<SymmetricKey, CryptoError> {
+        self.held.user_key()
     }
 
     /// When the password last proved the source, by the record that verified.
@@ -575,11 +602,10 @@ impl OpenedQuickUnlockKey {
 }
 
 /// A new system credential and the key it will seal, for
-/// [`QuickUnlockEntries::store_enrolment`]. Holds the key and the provider's secret, and is
-/// wiped when dropped.
+/// [`QuickUnlockEntries::store_enrolment`]. Holds the key and the provider's secret sealed
+/// in memory, and is wiped when dropped.
 pub struct QuickUnlockEnrolment {
-    user_key: SymmetricKey,
-    secret: SecretBytes,
+    held: HeldKeyAndSecret,
     challenge: [u8; CHALLENGE_LEN],
 }
 
@@ -614,7 +640,9 @@ impl QuickUnlockEnrolment {
     ) -> Result<Self, ProviderError> {
         let secret = provider.enrol(&challenge, context)?;
         check_secret(&secret)?;
-        Ok(Self { user_key, secret, challenge })
+        let held = HeldKeyAndSecret::seal(&user_key, &secret)
+            .map_err(|error| ProviderError::Failed { reason: error.to_string() })?;
+        Ok(Self { held, challenge })
     }
 }
 
@@ -770,14 +798,14 @@ mod tests {
         assert_eq!(opened.proved_at(), FIRST_PASSWORD_AT);
         assert_eq!(opened.check_age(&LIMITS, FIRST_PASSWORD_AT + 50), Ok(()));
         assert_eq!(
-            opened.user_key().to_bytes().as_slice(),
+            opened.user_key().unwrap().to_bytes().as_slice(),
             DatabaseSource::secret_key(7).to_bytes().as_slice(),
             "(opened key): expected the key that was sealed"
         );
         assert_eq!(
-            opened.into_user_key().to_bytes().as_slice(),
+            opened.user_key().unwrap().to_bytes().as_slice(),
             [7u8; 64].as_slice(),
-            "(opened key bytes): expected the 64 bytes that were sealed"
+            "(opened key bytes, a second time): expected the 64 bytes that were sealed"
         );
         assert_ne!(challenge, [0u8; CHALLENGE_LEN], "(challenge): expected a random one");
     }
@@ -1252,5 +1280,25 @@ mod tests {
              QuickUnlockEnrolment { .. }",
             "(Debug of the key holders): expected type names only"
         );
+    }
+
+    #[test]
+    fn a_held_key_and_secret_open_until_they_are_dropped() {
+        let key = DatabaseSource::secret_key(7);
+        let secret = SecretBytes::new(vec![3; 32]);
+        let held = HeldKeyAndSecret::seal(&key, &secret).unwrap();
+        assert_eq!(held.user_key().unwrap().to_bytes().as_slice(), key.to_bytes().as_slice());
+        assert_eq!(held.secret().unwrap().expose(), secret.expose());
+
+        // A copy of the sealed bytes outlives the holder, as one left in freed memory would.
+        let HeldKeyAndSecret { _session: session, user_key, secret: sealed_secret } = held;
+        drop(session);
+        for (what, value) in [("user key", &user_key), ("secret", &sealed_secret)] {
+            let error = value.unseal().unwrap_err();
+            assert!(
+                matches!(error, SealError::SessionEnded { .. }),
+                "(held {what} after the holder ended): expected SessionEnded | received: {error}"
+            );
+        }
     }
 }

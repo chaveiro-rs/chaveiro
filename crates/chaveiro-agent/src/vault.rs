@@ -1993,10 +1993,16 @@ impl VaultService {
         if field == SecretField::SshPrivateKey {
             return Err(VaultError::Unavailable(PRIVATE_KEY_REFUSAL.to_owned()));
         }
+        let started = Instant::now();
         let revealed = self
             .account()
             .reveal(item_id, field, unix_seconds)?
             .filter(|revealed| !revealed.value.is_empty());
+        // What opening the sealed owner key and decrypting one field costs.
+        crate::diagnostics::debug(format_args!(
+            "timing: item {item_id}: revealed one field in {} µs",
+            started.elapsed().as_micros()
+        ));
         if revealed.is_some() {
             self.mark_used();
         }

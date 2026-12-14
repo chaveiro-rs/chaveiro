@@ -95,7 +95,8 @@ pub(crate) fn accept_each(
             continue;
         };
         let serve_connection = Arc::clone(&serve_connection);
-        let spawned = thread::Builder::new().name(thread_name.to_owned()).spawn(move || {
+        // Both connection loops scrub their stack after each request.
+        let spawned = chaveiro_core::secret::scrubbing_thread(thread_name).spawn(move || {
             let _slot = slot;
             serve_connection(stream);
         });

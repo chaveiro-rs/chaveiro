@@ -421,24 +421,64 @@ impl From<std::io::Error> for AccountError {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Session {
-    access_token: Zeroizing<String>,
+    access_token: PinnedToken,
     expires_at: u64,
-    refresh_token: Option<Zeroizing<String>>,
+    refresh_token: Option<PinnedToken>,
+}
+
+/// A token in pinned memory, wiped when dropped. Tokens are pinned but not sealed: one is
+/// sent with each request, so it would be opened about as often as it is held, and what it
+/// gives (the server's copy of the encrypted vault) the vault's own keys still guard.
+struct PinnedToken(chaveiro_core::secret::SecretBytes);
+
+impl PinnedToken {
+    fn new(text: &str) -> Self {
+        Self(chaveiro_core::secret::SecretBytes::new(text.as_bytes().to_vec()))
+    }
+
+    /// The token text.
+    fn as_str(&self) -> &str {
+        // Built from a `str` only, so the bytes are always UTF-8.
+        std::str::from_utf8(self.0.expose()).unwrap_or_default()
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Clone for PinnedToken {
+    fn clone(&self) -> Self {
+        Self(self.0.duplicate())
+    }
+}
+
+impl Serialize for PinnedToken {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for PinnedToken {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = Zeroizing::<String>::deserialize(deserializer)?;
+        Ok(Self::new(&text))
+    }
 }
 
 impl Session {
     fn new(tokens: Tokens, now: u64) -> Self {
         Self {
-            access_token: tokens.access_token,
+            access_token: PinnedToken::new(&tokens.access_token),
             expires_at: now.saturating_add(tokens.expires_in),
-            refresh_token: tokens.refresh_token,
+            refresh_token: tokens.refresh_token.as_deref().map(|token| PinnedToken::new(token)),
         }
     }
 
     /// A session with nothing in it, already expired: what a sync starts from when only
     /// the API key is left, so that its first step is to get a new one.
     fn expired() -> Self {
-        Self { access_token: Zeroizing::new(String::new()), expires_at: 0, refresh_token: None }
+        Self { access_token: PinnedToken::new(""), expires_at: 0, refresh_token: None }
     }
 
     /// An upper bound on the length of the session's JSON.
@@ -722,13 +762,14 @@ where
     /// A 32-byte key that only a holder of the account's user key can derive, for whatever
     /// the caller wants to authenticate: HKDF-SHA256 of the user key, with `label` as its
     /// context. A label names one use and no other, so two uses share no key. `None` unless
-    /// the account is unlocked.
+    /// the account is unlocked and its sealed user key opens.
     ///
     /// The user key itself never leaves the account, and the same account gives the same
     /// key on every unlock, so a record written under it can be checked after a restart.
     #[must_use]
     pub fn derived_key(&self, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
-        let user_key = self.vault()?.account().user_key();
+        // Opened for this derivation only.
+        let user_key = self.vault()?.keys().user_key().ok()?;
         let mut key = Zeroizing::new([0u8; 32]);
         // A 32-byte output is far below the HKDF limit, so this cannot fail.
         hkdf::Hkdf::<sha2::Sha256>::new(None, user_key.material())
@@ -817,7 +858,7 @@ where
     ) -> Option<SecurityState> {
         match &self.state {
             State::Unlocked { index, vault, .. } if index.user_id == user_id => {
-                vault.account().security_state()
+                vault.keys().security_state()
             }
             State::Locked { index, .. } if index.user_id == user_id => {
                 unlock_with_user_key(user_key.duplicate(), &index.account_keys.as_wrapped())
@@ -1217,8 +1258,10 @@ where
         let State::Unlocked { index, vault, .. } = &self.state else {
             return Err(self.wrong_state("sync", "unlocked"));
         };
-        let user_key = vault.account().user_key().duplicate();
-        let known_security_state = vault.account().security_state();
+        // Opened for this sync: it unlocks the account keys of the response, which the new
+        // vault seals again under a session of its own.
+        let user_key = vault.keys().user_key()?;
+        let known_security_state = vault.keys().security_state();
         let old = index.clone();
         if sync.profile.id != old.user_id {
             return Err(AccountError::Inconsistent {
@@ -1290,7 +1333,7 @@ where
             wrapped_user_key,
             self.clock.now_unix(),
         );
-        let vault = Vault::from_sync(sync, account, &mut self.rng);
+        let vault = Vault::from_sync(sync, account, &mut self.rng)?;
         new_index.ssh_keys = ssh_index(&vault);
         self.cache.store(&mut new_index, bytes)?;
         self.set_state(State::Unlocked {
@@ -1367,7 +1410,7 @@ where
             wrapped_user_key,
             self.clock.now_unix(),
         );
-        let vault = Vault::from_sync(sync, account, &mut self.rng);
+        let vault = Vault::from_sync(sync, account, &mut self.rng)?;
         index.ssh_keys = ssh_index(&vault);
         self.cache.store(&mut index, &bytes)?;
         self.save_session(&session)?;
@@ -1529,13 +1572,13 @@ fn fetch_sync<T: HttpTransport>(
         }
         *renewed = true;
     }
-    let bytes = match client.sync(&session.access_token) {
+    let bytes = match client.sync(session.access_token.as_str()) {
         Err(ApiError::Unauthorized) => {
             if let Err(outcome) = renew_session(client, session, api_key, now) {
                 return outcome;
             }
             *renewed = true;
-            match client.sync(&session.access_token) {
+            match client.sync(session.access_token.as_str()) {
                 Err(ApiError::Unauthorized) => {
                     return SyncFetchOutcome::SessionEnded {
                         reason: "the server refused a fresh access token",
@@ -1573,7 +1616,7 @@ fn renew_session<T: HttpTransport>(
     let ended = |reason| Err(SyncFetchOutcome::SessionEnded { reason });
     let refreshed = match &session.refresh_token {
         // A dead refresh token is no reason to give up while the key can log in again.
-        Some(refresh) => match client.refresh(refresh) {
+        Some(refresh) => match client.refresh(refresh.as_str()) {
             Err(error) if is_refusal(&error) && api_key.is_some() => None,
             result => Some(result),
         },
@@ -1596,11 +1639,12 @@ fn renew_session<T: HttpTransport>(
         Err(other) => return Err(SyncFetchOutcome::Failed(Box::new(other.into()))),
     };
     session.expires_at = now.saturating_add(tokens.expires_in);
-    session.access_token = tokens.access_token;
+    session.access_token = PinnedToken::new(&tokens.access_token);
     // A key login replaces the session whole, so a refresh token the server no longer
     // takes is not tried again; a refresh keeps the old one unless it got a new one.
     if by_key || tokens.refresh_token.is_some() {
-        session.refresh_token = tokens.refresh_token;
+        session.refresh_token =
+            tokens.refresh_token.as_deref().map(|token| PinnedToken::new(token));
     }
     Ok(())
 }
@@ -1816,7 +1860,7 @@ impl<T: HttpTransport> LoginTicket<T> {
             *remember = RememberUpdate::Store(token.clone());
         }
         let session = Session::new(tokens, self.now);
-        let bytes = self.client.sync(&session.access_token)?;
+        let bytes = self.client.sync(session.access_token.as_str())?;
         let sync = parse_sync(&bytes)?;
         let (kdf_record, salt, wrapped_user_key) = match sync.master_password_unlock() {
             Some(unlock) => unlock,
@@ -1858,7 +1902,7 @@ impl<T: HttpTransport> LoginTicket<T> {
     pub fn start_api_key_login(self, key: ApiKey) -> Result<ApiKeyLogin, AccountError> {
         let tokens = self.client.login_with_api_key(&key)?;
         let session = Session::new(tokens, self.now);
-        let sync_bytes = self.client.sync(&session.access_token)?;
+        let sync_bytes = self.client.sync(session.access_token.as_str())?;
         let sync = parse_sync(&sync_bytes)?;
         let (kdf_record, salt, wrapped_user_key) = match sync.master_password_unlock() {
             Some(unlock) => unlock,

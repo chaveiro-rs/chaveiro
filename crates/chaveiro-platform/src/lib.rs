@@ -8,6 +8,7 @@
 //!   a Unix socket in a private directory, or a Windows named pipe only its owner can open.
 //! - [`memory`]: secret buffers pinned in RAM, and the process-wide hardening against core
 //!   dumps, crash reports and other processes of the same user reading the daemon's memory.
+//! - [`sealing`]: where the key that seals unlocked secrets in memory lives on this system.
 //! - [`process`]: starting children with the user's normal access from a hardened daemon.
 //! - [`autostart`]: starting the agent at login, with a systemd user unit on Linux, a
 //!   LaunchAgent on macOS and the per-user `Run` key on Windows; [`autostart::systemd`] installs other user
@@ -60,6 +61,7 @@ pub mod process;
 pub mod process_tracing;
 pub mod safe_replace;
 pub mod screen;
+pub mod sealing;
 pub mod system_log;
 pub mod terminal;
 pub mod termination;

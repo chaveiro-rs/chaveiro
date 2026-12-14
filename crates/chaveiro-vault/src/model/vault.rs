@@ -26,7 +26,9 @@ use crate::crypto::CryptoError;
 use crate::crypto::cipher::{ItemKey, item_key, open_sealed_blob, owner_key};
 use crate::crypto::keys::SymmetricKey;
 use crate::crypto::totp::Totp;
-use crate::crypto::unlock::{AccountVersion, UnlockedAccount, decrypt_organization_key};
+use crate::crypto::unlock::{
+    AccountVersion, SealedAccountKeys, UnlockedAccount, decrypt_organization_key,
+};
 use chaveiro_core::synced_policy::{
     is_certificate_setting, no_looser_than_default, policy_from_fields, policy_setting,
 };
@@ -75,13 +77,13 @@ pub(crate) struct StoredItem<'a> {
 
 /// An unlocked vault.
 ///
-/// Holds the user key, the private key and the organization keys, the item summaries,
-/// and each item still encrypted. Secrets are decrypted one at a time by
-/// [`Vault::reveal`] and returned in a zeroizing string; nothing else of an item's
-/// secrets stays in memory. Dropping the vault wipes the keys.
+/// Holds the user key, the private key and the organization keys sealed in memory (see
+/// [`SealedAccountKeys`]), the item summaries, and each item still encrypted. Secrets are
+/// decrypted one at a time by [`Vault::reveal`], with the one key they need opened for
+/// that call, and returned in a zeroizing string; nothing else of an item's secrets or
+/// keys stays in memory. Dropping the vault ends the keys' sealing session.
 pub struct Vault {
-    account: UnlockedAccount,
-    organization_keys: HashMap<String, SymmetricKey>,
+    keys: SealedAccountKeys,
     items: Vec<Item>,
     folders: Vec<Folder>,
     collections: Vec<Collection>,
@@ -91,13 +93,29 @@ pub struct Vault {
 impl fmt::Debug for Vault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vault")
-            .field("version", &self.account.version())
-            .field("organizations", &self.organization_keys.len())
+            .field("version", &self.keys.version())
+            .field("organizations", &self.keys.organization_count())
             .field("items", &self.items.len())
             .field("folders", &self.folders.len())
             .field("collections", &self.collections.len())
             .field("warnings", &self.warnings.len())
             .finish()
+    }
+}
+
+/// The keys of an account in the clear, while a sync response is read. Sealed into a
+/// [`SealedAccountKeys`] once the vault is built.
+struct ReadingKeys {
+    account: UnlockedAccount,
+    organization_keys: HashMap<String, SymmetricKey>,
+}
+
+impl ReadingKeys {
+    fn item_key(&self, wire: &CipherWire) -> Result<ItemKey<'_>, CryptoError> {
+        let owner = owner_key(self.account.user_key(), wire.organization_id.as_deref(), |id| {
+            self.organization_keys.get(id)
+        })?;
+        item_key(owner, wire.key.as_deref())
     }
 }
 
@@ -109,20 +127,21 @@ impl Vault {
     /// key that does not open is a vault warning. Neither fails the call.
     ///
     /// # Errors
-    /// [`VaultError::Malformed`] when the body is not a sync response at all.
+    /// [`VaultError::Malformed`] when the body is not a sync response at all;
+    /// [`VaultError::Sealing`] when the keys do not seal.
     pub fn from_sync_json(
         sync_json: &[u8],
         account: UnlockedAccount,
         rng: &mut impl CryptoRng,
     ) -> Result<Self, VaultError> {
-        Ok(Self::from_sync(parse_sync(sync_json)?, account, rng))
+        Self::from_sync(parse_sync(sync_json)?, account, rng)
     }
 
     pub(crate) fn from_sync(
         sync: SyncResponse,
         account: UnlockedAccount,
         rng: &mut impl CryptoRng,
-    ) -> Self {
+    ) -> Result<Self, VaultError> {
         let mut warnings = Vec::new();
         let mut organization_keys = HashMap::new();
         for organization in &sync.profile.organizations {
@@ -175,21 +194,22 @@ impl Vault {
             })
             .collect();
 
-        let mut vault =
-            Self { account, organization_keys, items: Vec::new(), folders, collections, warnings };
-        vault.items = sync.ciphers.into_iter().map(|value| vault.read_item(value)).collect();
-        vault
+        let reading = ReadingKeys { account, organization_keys };
+        let items = sync.ciphers.into_iter().map(|value| read_item(&reading, value)).collect();
+        let keys = SealedAccountKeys::seal(reading.account, reading.organization_keys)
+            .map_err(VaultError::Sealing)?;
+        Ok(Self { keys, items, folders, collections, warnings })
     }
 
     /// The account version (field-level only, or with sealed blobs too).
     #[must_use]
     pub fn account_version(&self) -> AccountVersion {
-        self.account.version()
+        self.keys.version()
     }
 
-    /// The unlocked account, to re-check a later sync against the same user key.
-    pub(crate) fn account(&self) -> &UnlockedAccount {
-        &self.account
+    /// The account's keys, sealed, to open one for a write, a sync or a derived key.
+    pub(crate) fn keys(&self) -> &SealedAccountKeys {
+        &self.keys
     }
 
     /// Every item, in sync order.
@@ -241,7 +261,9 @@ impl Vault {
             id: id.to_owned(),
             reason: error.to_string(),
         };
-        let key = self.item_key(wire).map_err(unreadable)?;
+        // Opened for this call, and wiped when it returns.
+        let owner = self.owner_key_of(wire).map_err(unreadable)?;
+        let key = item_key(&owner, wire.key.as_deref()).map_err(unreadable)?;
         let item_type = item.summary.item_type;
         let text = match open_content(wire, &key).map_err(unreadable)? {
             Content::FieldLevel(view) => select(&view, field).map(|value| value.text(&key)),
@@ -331,7 +353,9 @@ impl Vault {
                 item.summary.item_type.wire_number()
             )));
         }
-        let key = self.item_key(wire).map_err(|error| unreadable(error.to_string()))?;
+        let owner = self.owner_key_of(wire).map_err(|error| unreadable(error.to_string()))?;
+        let key =
+            item_key(&owner, wire.key.as_deref()).map_err(|error| unreadable(error.to_string()))?;
         let content = open_content(wire, &key).map_err(|error| unreadable(error.to_string()))?;
         let mut read = match content {
             Content::FieldLevel(view) => T::from_view(&view, &key),
@@ -351,52 +375,51 @@ impl Vault {
         })
     }
 
-    /// The key the fields of `wire` are encrypted under.
-    pub(crate) fn item_key(&self, wire: &CipherWire) -> Result<ItemKey<'_>, CryptoError> {
-        let owner = owner_key(self.account.user_key(), wire.organization_id.as_deref(), |id| {
-            self.organization_keys.get(id)
-        })?;
-        item_key(owner, wire.key.as_deref())
+    /// The owner key of `wire`, opened for one use: the key its item key is wrapped under,
+    /// or its fields are encrypted under when it has none.
+    pub(crate) fn owner_key_of(&self, wire: &CipherWire) -> Result<SymmetricKey, CryptoError> {
+        self.keys.owner_key(wire.organization_id.as_deref())
     }
+}
 
-    fn read_item(&self, mut value: Value) -> Item {
-        camel_case_keys(&mut value);
-        let id = value.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let raw = value.clone();
-        let wire: CipherWire = match serde_json::from_value(value) {
-            Ok(wire) => wire,
-            Err(error) => {
-                let mut summary = skeleton(&id, None);
-                summary.readability = Readability::Unsupported {
-                    reason: format!(
-                        "(item JSON): expected the item shape | received: {}",
-                        crate::api::sanitize_message(&error.to_string())
-                    ),
-                };
-                return Item { summary, wire: None, raw };
-            }
-        };
-        let mut summary = skeleton(&wire.id, Some(&wire));
-        match self.item_key(&wire).and_then(|key| {
-            let content = open_content(&wire, &key)?;
-            match &content {
-                Content::FieldLevel(view) => fill(&mut summary, view, &key),
-                Content::SealedBlob(blob) => fill(&mut summary, &blob.view(), &key),
-            }
-            Ok(())
-        }) {
-            Ok(()) => {}
-            Err(error) => {
-                summary.readability = Readability::Unsupported { reason: error.to_string() };
-            }
-        }
-        if let ItemType::Unknown(number) = summary.item_type {
+/// Reads one item of a sync response with the keys in the clear.
+fn read_item(keys: &ReadingKeys, mut value: Value) -> Item {
+    camel_case_keys(&mut value);
+    let id = value.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let raw = value.clone();
+    let wire: CipherWire = match serde_json::from_value(value) {
+        Ok(wire) => wire,
+        Err(error) => {
+            let mut summary = skeleton(&id, None);
             summary.readability = Readability::Unsupported {
-                reason: format!("(item type): expected 1 to 8 | received: {number}"),
+                reason: format!(
+                    "(item JSON): expected the item shape | received: {}",
+                    crate::api::sanitize_message(&error.to_string())
+                ),
             };
+            return Item { summary, wire: None, raw };
         }
-        Item { summary, wire: Some(wire), raw }
+    };
+    let mut summary = skeleton(&wire.id, Some(&wire));
+    match keys.item_key(&wire).and_then(|key| {
+        let content = open_content(&wire, &key)?;
+        match &content {
+            Content::FieldLevel(view) => fill(&mut summary, view, &key),
+            Content::SealedBlob(blob) => fill(&mut summary, &blob.view(), &key),
+        }
+        Ok(())
+    }) {
+        Ok(()) => {}
+        Err(error) => {
+            summary.readability = Readability::Unsupported { reason: error.to_string() };
+        }
     }
+    if let ItemType::Unknown(number) = summary.item_type {
+        summary.readability = Readability::Unsupported {
+            reason: format!("(item type): expected 1 to 8 | received: {number}"),
+        };
+    }
+    Item { summary, wire: Some(wire), raw }
 }
 
 /// Parses a sync response body.

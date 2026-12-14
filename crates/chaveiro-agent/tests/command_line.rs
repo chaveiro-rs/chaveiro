@@ -103,6 +103,16 @@ fn check_prints_a_verdict_on_standard_output_and_exits_0_for_a_valid_file() {
         rest.starts_with("Install:\n  install directory  "),
         "(stdout): expected the writable build directory to be warned about | received: {rest}"
     );
+    // Last, what would seal the secrets of an unlocked vault.
+    let memory = if cfg!(windows) {
+        "Memory: unlocked secrets would be sealed under CryptProtectMemory.\n"
+    } else {
+        "Memory: unlocked secrets would only be pinned, not sealed: "
+    };
+    assert!(
+        rest.contains(memory),
+        "(stdout): expected the memory line {memory:?} | received: {rest}"
+    );
 }
 
 #[test]

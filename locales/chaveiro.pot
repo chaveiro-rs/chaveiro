@@ -503,6 +503,11 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgctxt "row label"
+msgid "sealed"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "row label"
 msgid "helpers"
 msgstr ""
 
@@ -886,6 +891,14 @@ msgid "{count} measure in effect"
 msgid_plural "{count} measures in effect"
 msgstr[0] ""
 msgstr[1] ""
+
+#: crates/chaveiro/src/render.rs
+msgid "no, only pinned (the key that seals unlocked secrets is in the agent's memory)"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "yes, under {backend}"
+msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid "readable by your programs (open to attach to until they harden themselves)"

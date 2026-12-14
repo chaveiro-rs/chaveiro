@@ -382,6 +382,10 @@ msgid "hardened"
 msgstr "proteção"
 
 msgctxt "row label"
+msgid "sealed"
+msgstr "selagem"
+
+msgctxt "row label"
 msgid "helpers"
 msgstr "auxiliares"
 
@@ -680,6 +684,12 @@ msgid "{count} measure in effect"
 msgid_plural "{count} measures in effect"
 msgstr[0] "{count} medida em vigor"
 msgstr[1] "{count} medidas em vigor"
+
+msgid "no, only pinned (the key that seals unlocked secrets is in the agent's memory)"
+msgstr "não, só fixados na RAM (a chave que sela os segredos desbloqueados está na memória do agente)"
+
+msgid "yes, under {backend}"
+msgstr "sim, com {backend}"
 
 msgid "readable by your programs (open to attach to until they harden themselves)"
 msgstr "legíveis pelos seus programas (um programa pode se anexar a eles até que se protejam)"

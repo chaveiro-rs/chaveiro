@@ -27,7 +27,7 @@ use chaveiro_platform::termination::Termination;
 use chaveiro_proto::{Event, ProblemKind};
 use chaveiro_session::{SessionEvent, SessionMonitor};
 use chaveiro_ssh::agent::{
-    Agent, AgentSettings, Approver, LOCKED_BY_STOP, SystemClock, lock_event,
+    Agent, AgentSettings, Approver, LOCKED_BY_STOP, SignTiming, SystemClock, lock_event,
 };
 use chaveiro_ssh::hosts::KnownHostsFiles;
 use chaveiro_ssh::origin::Transport;
@@ -1162,6 +1162,11 @@ impl Daemon {
         let events = Arc::new(EventHub::default());
         let keys_events = Arc::clone(&events);
         agent.watch_keys(Arc::new(move || keys_events.publish(&Event::SshKeys)));
+        if diagnostics::debug_enabled() {
+            agent.watch_timings(Arc::new(|timing| {
+                diagnostics::debug(format_args!("{}", timing_line(timing)))
+            }));
+        }
         // Every record written from here on, by any thread, tells the windows that the log
         // grew. `publish` never blocks: a subscriber that falls behind is dropped.
         let audit_events = Arc::clone(&events);
@@ -1196,12 +1201,17 @@ impl Daemon {
         // the user must not wait for a dialog that is open, and the dialog's unlock must
         // not wait for the answer. It does not keep the daemon alive.
         let follower = Arc::downgrade(&state);
-        thread::Builder::new()
-            .name("config-baseline".to_owned())
+        chaveiro_core::secret::scrubbing_thread("config-baseline")
             .spawn(move || {
                 for key in unlocked_keys {
                     let Some(state) = follower.upgrade() else { return };
                     state.offer_baseline_key(key);
+                    // The key was derived on the thread that unlocked, but checking the
+                    // baseline runs HMAC under it here, and a file that loosens the baseline
+                    // opens the reload dialog on this thread: its proof can check the master
+                    // password, and the reload rebuilds the key list, which opens the sealed
+                    // user key to derive the baseline's key again.
+                    chaveiro_core::secret::scrub_stack();
                 }
             })
             .map_err(StartError::Thread)?;
@@ -1212,8 +1222,7 @@ impl Daemon {
             let (sync_wanted, sync_wake) = mpsc::channel();
             let (idle_changed, idle_wake) = mpsc::channel();
             let follower = Arc::clone(&state);
-            thread::Builder::new()
-                .name("vault-changes".to_owned())
+            chaveiro_core::secret::scrubbing_thread("vault-changes")
                 .spawn(move || {
                     // The sender lives in the vault's service, which the state keeps: the
                     // loop ends with the process.
@@ -1221,6 +1230,10 @@ impl Daemon {
                         // A failed sync changed nothing the keys or the idle timer read.
                         if change != VaultChange::SyncFailed {
                             follower.rebuild_keys();
+                            // The rebuild derives the baseline's key from the unlocked
+                            // vault: from the user key, opened under its session key, or
+                            // from a KeePass database's key.
+                            chaveiro_core::secret::scrub_stack();
                             // What was just unlocked is as old as the last time it was open.
                             if change == VaultChange::Unlocked {
                                 let _ = sync_wanted.send(());
@@ -1242,12 +1255,13 @@ impl Daemon {
                 })
                 .map_err(StartError::Thread)?;
             let syncer = Arc::clone(&state);
-            thread::Builder::new()
-                .name("vault-sync".to_owned())
+            chaveiro_core::secret::scrubbing_thread("vault-sync")
                 .spawn(move || {
                     let Some(vault) = &syncer.vault else { return };
                     while sync_is_due(&sync_wake, syncer.vault_sync_look_interval(vault)) {
                         commands::sync_unattended(vault);
+                        // A sync opens the user key and reads every item with it.
+                        chaveiro_core::secret::scrub_stack();
                     }
                 })
                 .map_err(StartError::Thread)?;
@@ -1403,6 +1417,18 @@ fn start_session_monitor(state: &Arc<DaemonState>) -> Option<SessionMonitor> {
                 "no session events, keys will not lock on screen lock or sleep: {error}"
             ));
             None
+        }
+    }
+}
+
+/// The debug line of one timed step of a signature, in microseconds.
+fn timing_line(timing: SignTiming<'_>) -> String {
+    match timing {
+        SignTiming::OpenedRetained { key, took } => {
+            format!("timing: \"{key}\": opened the sealed retained key in {} µs", took.as_micros())
+        }
+        SignTiming::Signed { key, took } => {
+            format!("timing: \"{key}\": parsed and signed in {} µs", took.as_micros())
         }
     }
 }
@@ -1576,6 +1602,19 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_timing_line_names_the_key_the_step_and_the_microseconds() {
+        let took = Duration::from_micros(1234);
+        assert_eq!(
+            timing_line(SignTiming::OpenedRetained { key: "work", took }),
+            "timing: \"work\": opened the sealed retained key in 1234 µs"
+        );
+        assert_eq!(
+            timing_line(SignTiming::Signed { key: "work", took }),
+            "timing: \"work\": parsed and signed in 1234 µs"
+        );
     }
 
     /// Regression for issue #109: every daemon a test starts got `chaveiro-<16 hex>`

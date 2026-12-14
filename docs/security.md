@@ -73,17 +73,21 @@ goal against root is narrower: no key leaves the machine with lasting value.
 - **The quick unlock key** is made by Windows Hello, which keeps it in the TPM when the
   machine has one: root can ask Windows Hello for a signature, which still shows its own
   prompt, but cannot copy the key elsewhere.
-- **What is unlocked** is in the agent's memory and root can take it. Today every SSH key
-  chaveiro serves is there, in plain bytes, while it is retained and at the moment it
-  signs. Keys kept in hardware, which root could use but not carry away, are being worked
-  out (#207).
+- **What is unlocked** is in the agent's memory and root can take it. On Windows what the
+  agent holds between requests is [sealed](#the-agent-process) under a key the kernel
+  keeps, so a dump of the agent's process alone opens nothing; root can still run code
+  inside the agent, or read the kernel, and open it. Every SSH key is in plain bytes at
+  the moment it signs. Keys kept in hardware, which root could use but not carry away, are
+  being worked out (#207).
 
 ## A full memory image
 
 A hibernation file, a VM snapshot, a crash dump of the whole system or a cold boot attack
 holds everything in memory at that moment, pinned pages included: pinning keeps a page out
 of swap, not out of a hibernation file. It takes root or the disk to get one. Anything
-unlocked when the image was taken can be read from it, on every system.
+unlocked when the image was taken can be read from it, on every system: on Windows the
+key that seals the agent's secrets is in the kernel's memory, which the image holds beside
+the sealed values.
 
 What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
 its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in
@@ -102,6 +106,8 @@ works and where it stops.
 | Access list on the agent, the window and the dialog: query, wait and end only | malware as you | |
 | Left out of crash reports, no crash dialogs | malware as you | |
 | Secrets pinned out of swap (`VirtualLock`) and wiped when released | the disk | |
+| Secrets held between requests sealed, their key under `CryptProtectMemory` | a dump of the agent's process, by anyone | |
+| Stack wiped after each request | a dump of the agent's process | |
 | Quick unlock key in Windows Hello | root (cannot copy it) | a TPM for hardware |
 
 | Linux | Against | Needs |
@@ -109,6 +115,8 @@ works and where it stops.
 | Socket in a directory only you can enter, peer read from the kernel | malware as you, other users | |
 | Not dumpable, no core (`PR_SET_DUMPABLE`, `RLIMIT_CORE`) | malware as you | |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | enough `RLIMIT_MEMLOCK` |
+| Secrets held between requests sealed, their key pinned in the agent's memory | nothing beyond pinning yet | |
+| Stack wiped after each request | a dump of the agent's process | |
 
 | macOS | Against | Needs |
 | --- | --- | --- |
@@ -116,6 +124,8 @@ works and where it stops.
 | No debugger (`PT_DENY_ATTACH`), no core | malware as you | |
 | Task port closed by the hardened runtime | malware as you; root too while SIP is on | a Developer ID build |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | |
+| Secrets held between requests sealed, their key pinned in the agent's memory | nothing beyond pinning yet | |
+| Stack wiped after each request | a dump of the agent's process | |
 
 ## How requests are judged
 
@@ -336,6 +346,29 @@ Some copies remain out of reach:
   user cannot open it. The agent's control socket was not changed.
 - Decrypted keys and passphrases sit in memory that is pinned out of swap and wiped when
   released.
+- Secrets the agent holds between requests are also sealed: encrypted in memory with
+  AES-256-GCM under a key of their own session, a fresh nonce each time, and the session's
+  id bound in as associated data. Each is opened for one operation and the clear copy is
+  wiped after it. When a session ends (the vault locks, a retention runs out) its key is
+  wiped, and what it sealed can no longer be opened: trying gives an error, not the old
+  value. What is sealed is listed under [The vault](#the-vault) and [Quick
+  unlock](#quick-unlock), plus SSH keys retained after a signature (`retain`).
+  - On Windows the session keys are themselves kept encrypted with `CryptProtectMemory`
+    (`CRYPTPROTECTMEMORY_SAME_PROCESS`), which the agent checks at start with a real seal
+    and open. A key lies in the clear only while a value is sealed or opened under it.
+    A minidump or a memory scan from user mode finds ciphertext and the encrypted key;
+    neither opens anything outside the agent's process. It does not protect against code
+    running inside the agent, nor against a full memory image of the machine, which holds
+    the kernel's own key for that call (#206).
+  - Elsewhere, and on Windows if that check fails, the session keys are pinned and wiped
+    like any other secret but kept in the clear in the agent's memory: whoever can read
+    that memory can open what they seal. `chaveiro status` names the backend on its
+    `sealed` row, and `chaveiro-agent --check` lists the fallback as a problem.
+  - After each request, and after each rebuild of the key list that a vault unlock, sync
+    or lock sets off, the agent wipes 128 KiB of its stack below the loop that did the
+    work. Crypto code leaves copies there that no drop reaches, such as an AES key schedule:
+    a memory dump taken after a vault read found the user key in that dead stack, and
+    after a lock too, until this wipe.
 - On Linux the agent cannot be dumped or traced by your other programs
   (`PR_SET_DUMPABLE`), and its core size is zero. On Windows its process and threads carry
   an access list that keeps your other programs from reading its memory, and it is left out
@@ -1017,8 +1050,16 @@ What it does not cover:
   answer unlocks the vault; the item's own policy then decides the signature. With [quick
   unlock](#quick-unlock) on, that dialog offers Windows Hello under the same rule: only
   where the master password dialog would open.
-- A private key of the vault is decrypted in the agent's memory when it is first used and
-  dropped when the vault locks. It is never written to disk outside the encrypted copy.
+- While the vault is unlocked, the account's keys (the user key, the private key and the
+  keys of its organizations) are [sealed](#the-agent-process) in one session, which the
+  lock or the vault's timeout ends. A sync, a read or a write opens the one key it needs
+  and wipes it after. The secret fields of items stay encrypted in memory as the server
+  sent them: a field is decrypted when it is asked for.
+- A private key of the vault is decrypted from its item for each signature and wiped after
+  it. It is never written to disk outside the encrypted copy.
+- The access and refresh tokens are pinned out of swap and wiped when released, not
+  sealed. They are already stored outside the agent (next bullet), and they let the agent
+  sync, not open the vault.
 - The session tokens are kept by Credential Manager on Windows, in the Keychain on
   macOS (the data protection keychain for a Developer ID build, the login keychain
   otherwise), and on Linux in the Secret Service's default collection, or in files only you can
@@ -1331,7 +1372,10 @@ How it works:
   opened behind another window, it starts on the password field with a **Use Windows
   Hello** button instead, so a face in front of the camera does not unlock the vault
   before you chose to. A signature that opens the envelope unlocks the vault; the
-  audit log records `unlock` with the approval `quick-unlock`. Cancelling the Windows Hello
+  audit log records `unlock` with the approval `quick-unlock`. From the moment the
+  envelope opens, and while turning quick unlock on, the user key and the secret derived
+  from the signature are [sealed](#the-agent-process) in a session of their own, opened
+  for the step that needs them, and wiped when the unlock or the enrolment is done. Cancelling the Windows Hello
   prompt goes to the password field. If Windows Hello fails, is cancelled or is not set up,
   the dialog falls back to the password field with one line saying why; that attempt does
   not count as a wrong password.

@@ -40,6 +40,11 @@ Windows has no console, so a failure to start reaches only that file. The log is
 diagnosis: it never holds a secret, and the [audit log](#the-audit-log) is the record of what
 was signed.
 
+With `CHAVEIRO_LOG=debug` in its environment the agent also logs `debug` lines: how long
+each signature took, how long opening a [sealed](security.md#the-agent-process) retained
+key took, and how long each `vault get` took to decrypt its field. They name the key or
+the item id, never a value.
+
 A command that finds no agent exits with status 3 and says where to look: this file, the
 journal on Linux, `chaveiro-agent --check`, and on Linux `systemctl --user start
 chaveiro-agent` for an agent installed by `chaveiro autostart enable`. When
@@ -70,6 +75,10 @@ warning: it changes neither the verdict nor the exit status.
 [Replacing a program after the start](security.md#replacing-a-program-after-the-start)
 says what the agent does about it.
 
+Its last line, `Memory:`, says whether the agent would
+[seal](security.md#the-agent-process) the secrets it holds and under what, or why it
+would only pin them. That is information too, outside the verdict.
+
 It checks the configuration, the key files and that install, and nothing else: not whether the endpoint
 can be created, not whether another agent already runs (a start would then exit with
 status 3), not whether the audit log can be written, and not the vault, which it does not
@@ -79,6 +88,7 @@ contact, so vault keys are not checked.
 $ chaveiro-agent --check
 The configuration /home/ana/.config/chaveiro/config.toml is valid, but 1 key did not load; 1 key would be served:
   old  (key file): expected a readable file at /home/ana/.ssh/id_old | received: No such file or directory (os error 2)
+Memory: unlocked secrets would only be pinned, not sealed: no backend on linux yet
 
 $ echo $?
 1
@@ -197,6 +207,14 @@ a Developer ID build, the macOS data protection Keychain, a Secret
 Service collection on Linux, or the files under the state directory with the reason the
 Secret Service was not used. An agent older than the field leaves it out.
 
+The `sealed` row (`sealing` in `status --json`) says how the agent
+[seals](security.md#the-agent-process) the secrets it holds between requests: `yes, under
+CryptProtectMemory` on Windows, or `no, only pinned` when the key that seals them stays in
+the agent's memory (`in-process` in JSON), as on Linux and macOS. In that case `problems`
+also has a `hardening` entry whose message starts with `(secret memory)`, and so does a
+session that could not use the backend the agent started with. An agent older than the
+field leaves it out.
+
 On Linux `status` has a `helpers` line, and `status --json` a `helpers_readable` field,
 that say whether your programs can read the dialog and the window the agent starts: `true`
 when any of them can, `false` when none can. An older agent, and any other system, leave it
@@ -222,11 +240,13 @@ chaveiro-agent 0.1.0 · pid 79497 · up 2h 14m
   baseline  verified against the last baseline this device kept, at an unlock
   prompter  /usr/bin/chaveiro-prompt
   hardened  2 measures in effect
+  sealed    no, only pinned (the key that seals unlocked secrets is in the agent's memory)
   helpers   readable by your programs (open to attach to until they harden themselves)
 
 problems
   old  (key file): expected a readable file at /home/ana/.ssh/id_old | received: No such file or directory (os error 2)
   infra  (certificate): expected one valid now | received: one that ended 2026-12-07 14:00:00 UTC (key id "ana@example.com", serial 7)
+  hardening  (secret memory): expected unlocked secrets sealed under a key outside the agent's memory | received: only pinned, not sealed: no backend on linux yet
 
 $ chaveiro ssh keys
 NAME    TYPE      STATE            GATE        RETAIN  ORIGINS

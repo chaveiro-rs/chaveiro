@@ -332,6 +332,25 @@ fn unlock_lists_ssh_keys_from_the_decrypted_vault_not_the_index() {
 }
 
 #[test]
+fn a_lock_ends_the_session_the_vault_keys_are_sealed_under() {
+    let harness = Harness::new("sealed-keys-lock");
+    let mut account = harness.logged_in();
+    let sealed = account.vault().unwrap().keys().seal_secret(b"retained key").unwrap();
+    assert_eq!(sealed.unseal().unwrap().expose(), b"retained key");
+
+    account.lock();
+    let error = sealed.unseal().unwrap_err();
+    assert!(
+        matches!(error, chaveiro_core::seal::SealError::SessionEnded { .. }),
+        "(sealed secret after a lock): expected SessionEnded | received: {error}"
+    );
+
+    // A new unlock seals under a new session, which the old value is not of.
+    account.unlock(PASSWORD).unwrap();
+    assert!(sealed.unseal().is_err(), "(sealed secret after a new unlock): expected no opening");
+}
+
+#[test]
 fn a_derived_key_comes_from_the_user_key_and_exists_only_while_unlocked() {
     let harness = Harness::new("derived-key");
     let mut account = harness.logged_in();
@@ -358,7 +377,7 @@ fn a_derived_key_comes_from_the_user_key_and_exists_only_while_unlocked() {
         Some(&*first),
         "(after an unlock): expected the key to be the same"
     );
-    let user_key_bytes = account.vault().unwrap().account().user_key().material().to_vec();
+    let user_key_bytes = account.vault().unwrap().keys().user_key().unwrap().material().to_vec();
     assert!(
         !first.windows(8).any(|window| user_key_bytes.windows(8).any(|bytes| bytes == window)),
         "(derived key): expected no run of the user key's bytes"
@@ -772,7 +791,7 @@ fn forger() -> TestSigningKey {
 
 /// The verified security version of the unlocked account, if any.
 fn security_version(account: &TestAccount<'_>) -> Option<u64> {
-    account.vault()?.account().security_state().map(|state| state.version())
+    account.vault()?.keys().security_state().map(|state| state.version())
 }
 
 #[test]
@@ -1063,9 +1082,9 @@ fn a_large_session_is_written_without_growing_its_buffer() {
     // Control characters are the worst case: JSON writes each as six bytes.
     let token = "\u{1}".repeat(8000);
     let session = Session {
-        access_token: Zeroizing::new(token.clone()),
+        access_token: PinnedToken::new(&token),
         expires_at: u64::MAX,
-        refresh_token: Some(Zeroizing::new(token)),
+        refresh_token: Some(PinnedToken::new(&token)),
     };
     let bytes = session.to_json().unwrap();
     assert_eq!(
@@ -1101,6 +1120,18 @@ fn a_session_stored_with_the_key_inside_still_reads() {
     let old = br#"{"accessToken":"a","expiresAt":5,"refreshToken":null,"clientId":"user.1","clientSecret":"s"}"#;
     let session: Session = serde_json::from_slice(old).unwrap();
     assert_eq!((session.access_token.as_str(), session.expires_at), ("a", 5));
+}
+
+#[test]
+fn a_pinned_token_reads_and_writes_as_the_text_it_holds() {
+    let token = PinnedToken::new("eyJhbGciOi.token");
+    assert_eq!(token.as_str(), "eyJhbGciOi.token");
+    assert_eq!(token.len(), 16);
+    assert_eq!(token.clone().as_str(), token.as_str(), "(a clone): expected the same text");
+    assert_eq!(serde_json::to_string(&token).unwrap(), "\"eyJhbGciOi.token\"");
+    let read: PinnedToken = serde_json::from_str("\"refresh-2\"").unwrap();
+    assert_eq!(read.as_str(), "refresh-2");
+    assert!(serde_json::from_str::<PinnedToken>("7").is_err(), "(a number): expected no token");
 }
 
 const API_CLIENT_ID: &str = "user.6f2b1c0e-3d4a-4b5c-8d9e-0a1b2c3d4e5f";

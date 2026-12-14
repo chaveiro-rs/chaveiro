@@ -198,6 +198,9 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
     }
     rows.push((tr!("row label" => "prompter"), prompter));
     rows.push((tr!("row label" => "hardened"), hardening(style, &status.hardening)));
+    if let Some(backend) = &status.sealing {
+        rows.push((tr!("row label" => "sealed"), sealing_words(style, backend)));
+    }
     if let Some(readable) = status.helpers_readable {
         rows.push((tr!("row label" => "helpers"), helpers_readable_words(style, readable)));
     }
@@ -642,6 +645,19 @@ fn hardening(style: Style, measures: &[String]) -> String {
             count as u64,
             count = count
         ),
+    }
+}
+
+/// What keeps the key that seals the unlocked secrets: a backend of the system, or the
+/// agent's own memory, where a dump of the agent finds it beside them.
+fn sealing_words(style: Style, backend: &str) -> String {
+    if backend == chaveiro_proto::SEALING_IN_PROCESS {
+        style.paint(
+            Tone::Warning,
+            tr!("no, only pinned (the key that seals unlocked secrets is in the agent's memory)"),
+        )
+    } else {
+        style.paint(Tone::Good, &tr!("yes, under {backend}", backend = backend))
     }
 }
 
@@ -1309,6 +1325,7 @@ mod tests {
             keys: 2,
             unlocked_keys: 1,
             hardening: vec!["not_dumpable".into(), "core_size_zeroed".into()],
+            sealing: None,
             helpers_readable: None,
             update_installed: false,
             vault: None,
@@ -1943,6 +1960,28 @@ mod tests {
         );
         let one = DaemonStatus { hardening: vec!["not_dumpable".into()], ..sample_status() };
         assert!(status(Style::PLAIN, &one).contains("  hardened  1 measure in effect\n"));
+    }
+
+    #[test]
+    fn status_names_the_sealing_backend_and_warns_when_secrets_are_only_pinned() {
+        let sealed = DaemonStatus { sealing: Some("CryptProtectMemory".into()), ..sample_status() };
+        let text = status(Style::PLAIN, &sealed);
+        assert!(text.contains("  sealed    yes, under CryptProtectMemory\n"), "received:\n{text}");
+
+        let pinned = DaemonStatus {
+            sealing: Some(chaveiro_proto::SEALING_IN_PROCESS.into()),
+            ..sample_status()
+        };
+        let text = status(Style::PLAIN, &pinned);
+        assert!(
+            text.contains(
+                "  sealed    no, only pinned (the key that seals unlocked secrets is in the \
+                 agent's memory)\n"
+            ),
+            "received:\n{text}"
+        );
+        // An older daemon says nothing, and gets no row.
+        assert!(!status(Style::PLAIN, &sample_status()).contains("sealed"));
     }
 
     #[test]

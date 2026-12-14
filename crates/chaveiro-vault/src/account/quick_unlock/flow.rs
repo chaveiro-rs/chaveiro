@@ -334,7 +334,10 @@ where
             &binding,
             &mut self.rng,
         )?;
-        match self.unlock_with_user_key(opened.into_user_key(), cached) {
+        // A sealing failure is the agent's, not the envelope's: it is kept.
+        let user_key = opened.user_key()?;
+        drop(opened);
+        match self.unlock_with_user_key(user_key, cached) {
             Err(AccountError::Crypto(error)) => {
                 // The user key opened the envelope but not the account: it is not this
                 // account's key any more.

@@ -85,6 +85,9 @@ pub enum VaultError {
         /// Why.
         reason: String,
     },
+    /// The vault's keys did not seal in memory, or do not open: the sealing backend
+    /// failed.
+    Sealing(chaveiro_core::seal::SealError),
 }
 
 impl fmt::Display for VaultError {
@@ -103,6 +106,7 @@ impl fmt::Display for VaultError {
                 item_type.wire_number()
             ),
             Self::Unreadable { id, reason } => write!(f, "(item {id}): {reason}"),
+            Self::Sealing(error) => error.fmt(f),
         }
     }
 }

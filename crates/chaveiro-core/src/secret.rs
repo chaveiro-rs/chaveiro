@@ -65,6 +65,13 @@ impl SecretBytes {
         &self.bytes
     }
 
+    /// The secret bytes, to change in place: for a platform call that encrypts a buffer
+    /// where it lies, such as `CryptProtectMemory`. The length is fixed.
+    #[must_use]
+    pub fn expose_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+
     /// Number of bytes held.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -111,11 +118,153 @@ impl From<String> for SecretBytes {
     }
 }
 
+/// How much of the stack [`scrub_stack`] wipes: well past the deepest a request goes
+/// while it decrypts (a vault read reaches about 40 KiB below the connection's loop), and
+/// far inside [`SCRUBBING_THREAD_STACK_BYTES`].
+pub const STACK_SCRUB_BYTES: usize = 128 * 1024;
+
+/// The stack size of a thread that calls [`scrub_stack`], set explicitly because std's
+/// default follows `RUST_MIN_STACK`, which can make it smaller than the scrub itself.
+/// It is the size std uses when nothing lowers it.
+pub const SCRUBBING_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
+
+// Room for the scrub and, above it, the deepest request of the thread.
+const _: () = assert!(SCRUBBING_THREAD_STACK_BYTES >= 4 * STACK_SCRUB_BYTES);
+
+/// A builder for a thread named `name` that calls [`scrub_stack`]: its stack is
+/// [`SCRUBBING_THREAD_STACK_BYTES`], whatever `RUST_MIN_STACK` says.
+pub fn scrubbing_thread(name: impl Into<String>) -> std::thread::Builder {
+    std::thread::Builder::new().name(name.into()).stack_size(SCRUBBING_THREAD_STACK_BYTES)
+}
+
+/// Wipes the [`STACK_SCRUB_BYTES`] of the calling thread's stack below its frame.
+///
+/// Wiping a key on drop does not reach the copies a crypto library leaves on the stack
+/// while it works, such as the AES key schedule built before it moves into the cipher:
+/// they stay in the dead part of the stack until something overwrites them. A full
+/// memory dump of the agent found the vault's user key there after a read. A loop that
+/// serves requests calls this after each one, from its own frame, so the calls the
+/// request made lie in the wiped area. The thread needs a stack from
+/// [`scrubbing_thread`].
+#[inline(never)]
+pub fn scrub_stack() {
+    scrub_stack_then(|_| {});
+}
+
+/// [`scrub_stack`], handing the wiped area to `inspect` while it is still in place, so a
+/// test can tell where it lies and read it without touching dead memory.
+#[inline(never)]
+fn scrub_stack_then(inspect: impl FnOnce(&[u8])) {
+    let mut area = [0_u8; STACK_SCRUB_BYTES];
+    // Volatile writes: the compiler may not drop them as dead stores.
+    area.zeroize();
+    inspect(std::hint::black_box(&area));
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    /// Leaves a 4 KiB marker `levels` frames of at least 1 KiB below the caller's, as a
+    /// crypto library leaves a key schedule while a request runs. Returns the addresses
+    /// the marker took.
+    #[inline(never)]
+    fn leave_a_marker_below(levels: u8) -> std::ops::Range<usize> {
+        // Through references, so an unoptimized build makes no extra copies: the frames
+        // stay about this size in both profiles.
+        let padding = [levels; 1024];
+        std::hint::black_box(&padding);
+        if levels == 0 {
+            let marker = [0xA5_u8; 4096];
+            std::hint::black_box(&marker);
+            let start = marker.as_ptr().addr();
+            return start..start + marker.len();
+        }
+        let marker = leave_a_marker_below(levels - 1);
+        // Used after the call, so this frame stays under the deeper ones.
+        std::hint::black_box(&padding);
+        marker
+    }
+
+    #[test]
+    fn scrubbing_wipes_the_stack_a_deeper_call_left_behind() {
+        scrubbing_thread("scrub-coverage-test")
+            .spawn(|| {
+                let caller = std::hint::black_box(0_u8);
+                let caller_at = std::ptr::from_ref(&caller).addr();
+                let marker = leave_a_marker_below(16);
+                assert!(
+                    marker.end <= caller_at,
+                    "(marker): expected below the caller's frame at {caller_at:#x} | received: {marker:#x?}"
+                );
+                // The marker's frames are dead now: their memory is read only through the
+                // live area that took their place.
+                scrub_stack_then(|area| {
+                    let start = area.as_ptr().addr();
+                    let wiped = start..start + area.len();
+                    assert!(
+                        wiped.start <= marker.start && marker.end <= wiped.end,
+                        "(wiped area): expected to cover the marker at {marker:#x?} | received: {wiped:#x?}"
+                    );
+                    let offset = marker.start - wiped.start;
+                    let left = &area[offset..offset + marker.len()];
+                    let kept = left.iter().filter(|byte| **byte != 0).count();
+                    assert_eq!(
+                        kept, 0,
+                        "(marker bytes after the scrub): expected 0 not zero | received: {kept}"
+                    );
+                });
+            })
+            .expect("(scrubbing thread): expected it to start")
+            .join()
+            .expect("(scrub on a scrubbing thread): expected it to return | received: a panic");
+    }
+
+    /// Set for the child process of
+    /// [`a_scrubbing_thread_scrubs_with_a_small_rust_min_stack`].
+    const SMALL_MIN_STACK_CHILD_VARIABLE: &str = "CHAVEIRO_TEST_SCRUB_SMALL_MIN_STACK_CHILD";
+
+    /// The child's half: a scrub on a scrubbing thread. Does nothing outside the child.
+    #[test]
+    fn scrubbing_thread_child_scrubs() {
+        if std::env::var_os(SMALL_MIN_STACK_CHILD_VARIABLE).is_none() {
+            return;
+        }
+        scrubbing_thread("scrub-small-min-stack")
+            .spawn(|| {
+                std::hint::black_box(leave_a_marker_below(16));
+                scrub_stack();
+            })
+            .expect("(scrubbing thread): expected it to start")
+            .join()
+            .expect("(scrub with a small RUST_MIN_STACK): expected it to return");
+    }
+
+    #[test]
+    fn a_scrubbing_thread_scrubs_with_a_small_rust_min_stack() {
+        // std reads RUST_MIN_STACK once per process, so the small value goes to a child.
+        // Below the scrub's 128 KiB, a thread with std's default stack overflows.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "secret::tests::scrubbing_thread_child_scrubs",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SMALL_MIN_STACK_CHILD_VARIABLE, "1")
+            .env("RUST_MIN_STACK", "65536")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "(scrub with RUST_MIN_STACK=65536): expected the child's one test to pass | received: {} with stdout {stdout:?} and stderr {:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     /// Records what the buffer asked the platform to pin, standing in for mlock.
     struct RecordingMemoryGuard {
@@ -151,6 +300,15 @@ mod tests {
         bytes.extend_from_slice(b"key material");
         let secret = SecretBytes::new(bytes);
         assert_eq!(secret.expose(), b"key material");
+    }
+
+    #[test]
+    fn expose_mut_changes_the_bytes_in_place() {
+        let mut secret = SecretBytes::from(vec![1, 2, 3]);
+        let before = secret.expose().as_ptr();
+        secret.expose_mut().copy_from_slice(&[7, 8, 9]);
+        assert_eq!(secret.expose(), [7, 8, 9]);
+        assert_eq!(secret.expose().as_ptr(), before, "(buffer address): expected it unchanged");
     }
 
     #[test]

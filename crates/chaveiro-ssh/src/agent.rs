@@ -18,6 +18,7 @@ use chaveiro_core::engine::{
 };
 use chaveiro_core::policy::{Gate, KeyPolicy, Origin, RelockEvent, Retention};
 use chaveiro_core::refusal_pause::{PausedRetry, RefusalPauses};
+use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::wsl_hello::directory_shown_safely;
 use chaveiro_prompt_proto as proto;
@@ -326,12 +327,27 @@ pub struct Refusal {
     pub reason: String,
 }
 
+/// A private key the agent keeps between signatures, sealed in memory under a session of
+/// its own: each signature opens it, signs and wipes the opened copy, and ending the
+/// retention ends the session.
+///
+/// Only a key file's key is ever retained: a key behind the master password is at hand
+/// while its vault is unlocked, and the vault keeps its own keys sealed.
 struct Retained {
-    material: SecretBytes,
+    sealed: SealedValue,
+    /// Held for its lifetime: dropping it is what makes `sealed` stop opening.
+    _session: SealingSession,
     expires_at: Option<Instant>,
 }
 
 impl Retained {
+    /// Seals `material` under a new session.
+    fn seal(material: &SecretBytes, expires_at: Option<Instant>) -> Result<Self, SealError> {
+        let session = SealingSession::start()?;
+        let sealed = session.seal(material.expose())?;
+        Ok(Self { sealed, _session: session, expires_at })
+    }
+
     /// The same key, kept no longer than `ceiling` counted from `now`.
     ///
     /// The key was unlocked under an older policy, and when that happened is not
@@ -432,6 +448,29 @@ pub fn lock_event(reason: &str) -> AuditEvent {
 /// Told that the keys changed. See [`Agent::watch_keys`].
 pub type KeysWatcher = Arc<dyn Fn() + Send + Sync>;
 
+/// How long a step of a signature took, for the daemon's debug log: what sealing keys in
+/// memory costs. See [`Agent::watch_timings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignTiming<'a> {
+    /// Opening the sealed copy of a retained key.
+    OpenedRetained {
+        /// The key's name.
+        key: &'a str,
+        /// Wall-clock time of the open.
+        took: Duration,
+    },
+    /// Parsing the private key and signing, after the key was at hand.
+    Signed {
+        /// The key's name.
+        key: &'a str,
+        /// Wall-clock time of the parse and the signature.
+        took: Duration,
+    },
+}
+
+/// Told how long each step of a signature took. See [`Agent::watch_timings`].
+pub type TimingWatcher = Arc<dyn Fn(SignTiming<'_>) + Send + Sync>;
+
 /// The SSH agent.
 pub struct Agent {
     state: Mutex<State>,
@@ -443,6 +482,8 @@ pub struct Agent {
     // Called, with `state` unlocked, after a key was unlocked or locked or the key set
     // changed. See [`Agent::watch_keys`].
     keys_watcher: Mutex<Option<KeysWatcher>>,
+    // Called, with `state` unlocked, after each step of a signature that sealing affects.
+    timing_watcher: Mutex<Option<TimingWatcher>>,
     approver: Box<dyn Approver>,
     audit: Box<dyn AuditSink>,
     resolver: Box<dyn HostResolver>,
@@ -565,6 +606,7 @@ impl Agent {
             prompt_turn: Mutex::new(()),
             retention_changed: Condvar::new(),
             keys_watcher: Mutex::new(None),
+            timing_watcher: Mutex::new(None),
             approver,
             audit,
             resolver,
@@ -635,6 +677,21 @@ impl Agent {
     /// it should return at once. It may call the agent: no lock of the agent is held.
     pub fn watch_keys(&self, watcher: KeysWatcher) {
         *self.keys_watcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(watcher);
+    }
+
+    /// Calls `watcher` with the time each step of a signature took: the open of a sealed
+    /// retained key, and the signature. It replaces the watcher before it, and runs on the
+    /// signing thread, so it should return at once.
+    pub fn watch_timings(&self, watcher: TimingWatcher) {
+        *self.timing_watcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(watcher);
+    }
+
+    /// Tells the timing watcher about one step. The caller holds no lock of the agent.
+    fn timed(&self, timing: SignTiming<'_>) {
+        let watcher = self.timing_watcher.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(watcher) = watcher {
+            watcher(timing);
+        }
     }
 
     /// Tells the watcher that the keys changed. The caller holds no lock of the agent.
@@ -1239,7 +1296,11 @@ impl Agent {
         approval: &str,
     ) -> Result<Vec<u8>, Refusal> {
         event.approval = Some(approval.to_owned());
-        match sign(material, data, flags) {
+        let started = Instant::now();
+        let signed = sign(material, data, flags);
+        let key = event.subject.as_deref().unwrap_or_default();
+        self.timed(SignTiming::Signed { key, took: started.elapsed() });
+        match signed {
             Ok(signature) => {
                 event.outcome = AuditOutcome::Allowed;
                 self.audit.record(event);
@@ -1266,7 +1327,21 @@ impl Agent {
                     Some(retained)
                         if retained.expires_at.is_none_or(|expires_at| expires_at > now) =>
                     {
-                        return Some(retained.material.duplicate());
+                        let started = Instant::now();
+                        match retained.sealed.unseal() {
+                            Ok(material) => {
+                                let took = started.elapsed();
+                                drop(state);
+                                self.timed(SignTiming::OpenedRetained { key: &entry.name, took });
+                                return Some(material);
+                            }
+                            // The sealing backend failed: the key is no longer retained,
+                            // and the source is asked again.
+                            Err(_) => {
+                                slot.retained = None;
+                                true
+                            }
+                        }
                     }
                     Some(_) => {
                         slot.retained = None;
@@ -1625,21 +1700,27 @@ impl Agent {
         approved: &Approved,
         now: Instant,
     ) {
+        // Sealed before the state is locked, so the backend call does not hold up other
+        // requests. A key that does not seal is not retained, and the next signature asks
+        // again.
+        let sealed =
+            approved.retain.filter(|retain| *retain > Retention::Never).and_then(|retain| {
+                let expires_at = match retain {
+                    // A duration from configuration or the vault can be too large to add
+                    // to the clock; such a deadline is as good as never, so the key stays
+                    // for the session instead of the addition panicking.
+                    Retention::For(duration) => now.checked_add(duration),
+                    Retention::Never | Retention::Session => None,
+                };
+                Retained::seal(&approved.material, expires_at).ok()
+            });
         let mut state = self.state();
         let mut retained = false;
-        if let Some(retain) = approved.retain
-            && retain > Retention::Never
+        if let Some(sealed) = sealed
             // The key set may have been replaced while the dialog was open.
             && let Some(slot) = state.slot_mut(entry)
         {
-            let expires_at = match retain {
-                // A duration from configuration or the vault can be too large to add to
-                // the clock; such a deadline is as good as never, so the key stays for
-                // the session instead of the addition panicking under the state lock.
-                Retention::For(duration) => now.checked_add(duration),
-                Retention::Never | Retention::Session => None,
-            };
-            slot.retained = Some(Retained { material: approved.material.duplicate(), expires_at });
+            slot.retained = Some(sealed);
             self.retention_changed.notify_all();
             retained = true;
         }

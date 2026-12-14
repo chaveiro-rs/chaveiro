@@ -692,6 +692,10 @@ pub enum ErrorCode {
     Other,
 }
 
+/// The [`DaemonStatus::sealing`] of a daemon that seals secrets under a key in its own
+/// memory: they are pinned, not sealed out of its reach.
+pub const SEALING_IN_PROCESS: &str = "in-process";
+
 /// Answer to [`Request::Status`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
@@ -724,6 +728,12 @@ pub struct DaemonStatus {
     /// `process_access_restricted` and so on. Empty when none is in effect.
     #[serde(default)]
     pub hardening: Vec<String>,
+    /// What keeps the key that seals the secrets of an unlocked vault and of retained SSH
+    /// keys: a backend of the system (`CryptProtectMemory`), or [`SEALING_IN_PROCESS`] when
+    /// that key sits in the daemon's own memory and the secrets are only pinned. Absent from
+    /// a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealing: Option<String>,
     /// Whether the user's own programs can read the dialog and the window programs the
     /// daemon starts: `Some(true)` when any of them can, `Some(false)` when none can. On
     /// Linux a program the user cannot read starts non-dumpable from its exec, which one
@@ -4558,6 +4568,7 @@ mod tests {
             keys: 2,
             unlocked_keys: 1,
             hardening: vec!["not_dumpable".into()],
+            sealing: Some("CryptProtectMemory".into()),
             helpers_readable: Some(true),
             update_installed: false,
             vault: Some(sample_vault()),
@@ -4573,6 +4584,23 @@ mod tests {
             }],
             capabilities: Some(capabilities()),
         }
+    }
+
+    #[test]
+    fn the_sealing_backend_is_read_back_and_an_old_daemon_says_nothing() {
+        let line = serde_json::to_string(&sample_status()).unwrap();
+        assert!(
+            line.contains(r#""sealing":"CryptProtectMemory""#),
+            "(status json): expected the sealing backend | received: {line}"
+        );
+        let without =
+            serde_json::to_string(&DaemonStatus { sealing: None, ..sample_status() }).unwrap();
+        assert!(
+            !without.contains("sealing"),
+            "(status json): expected no sealing field for None | received: {without}"
+        );
+        let read: DaemonStatus = serde_json::from_str(&without).unwrap();
+        assert_eq!(read.sealing, None);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -20,9 +21,18 @@ const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 static LOG_FILE: Mutex<Option<File>> = Mutex::new(None);
 
+/// Whether debug lines are written: off unless the environment asks for them.
+static DEBUG: AtomicBool = AtomicBool::new(false);
+
+/// The environment variable that turns debug lines on, with the value `debug`.
+pub const LOG_LEVEL_VARIABLE: &str = "CHAVEIRO_LOG";
+
 /// How much a line matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
+    /// What a developer measuring the daemon wants, such as how long a step took. Written
+    /// only when [`LOG_LEVEL_VARIABLE`] is `debug`.
+    Debug,
     /// Normal operation.
     Info,
     /// Something is off and the daemon carries on.
@@ -34,6 +44,7 @@ pub enum Level {
 impl Level {
     const fn label(self) -> &'static str {
         match self {
+            Self::Debug => "debug",
             Self::Info => "info",
             Self::Warning => "warn",
             Self::Error => "error",
@@ -64,14 +75,32 @@ fn format_line(time: SystemTime, level: Level, message: fmt::Arguments<'_>) -> S
     format!("{} {:<5} {message}\n", rfc3339_utc(time), level.label())
 }
 
+/// Turns debug lines on when `value`, the value of [`LOG_LEVEL_VARIABLE`], is `debug`.
+pub fn set_level_from(value: Option<&str>) {
+    DEBUG.store(value.is_some_and(|value| value.eq_ignore_ascii_case("debug")), Ordering::Relaxed);
+}
+
+/// Whether debug lines are written, so a caller can skip measuring what nobody reads.
+pub fn debug_enabled() -> bool {
+    DEBUG.load(Ordering::Relaxed)
+}
+
 /// Writes one log line.
 pub fn log(level: Level, message: fmt::Arguments<'_>) {
+    if level == Level::Debug && !debug_enabled() {
+        return;
+    }
     let line = format_line(SystemTime::now(), level, message);
     // Nowhere to report a failure to log; both writes are best effort.
     let _ = std::io::stderr().write_all(line.as_bytes());
     if let Some(file) = LOG_FILE.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         let _ = file.write_all(line.as_bytes());
     }
+}
+
+/// Logs a measurement, when debug lines are on.
+pub fn debug(message: fmt::Arguments<'_>) {
+    log(Level::Debug, message);
 }
 
 /// Logs normal operation.
@@ -108,6 +137,22 @@ mod tests {
         assert_eq!(line, "2026-12-07T17:09:14.000Z warn  key work:\\nnot found\n");
         assert!(format_line(time, Level::Info, format_args!("x")).contains(" info  x"));
         assert!(format_line(time, Level::Error, format_args!("x")).contains(" error x"));
+        assert!(format_line(time, Level::Debug, format_args!("x")).contains(" debug x"));
+    }
+
+    #[test]
+    fn debug_lines_are_on_only_when_the_environment_says_debug() {
+        for (value, expected) in
+            [(None, false), (Some("info"), false), (Some("debug"), true), (Some("DEBUG"), true)]
+        {
+            set_level_from(value);
+            assert_eq!(
+                debug_enabled(),
+                expected,
+                "({LOG_LEVEL_VARIABLE}={value:?}): expected debug lines {expected}"
+            );
+        }
+        set_level_from(None);
     }
 
     #[test]

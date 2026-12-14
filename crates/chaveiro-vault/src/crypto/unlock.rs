@@ -17,6 +17,10 @@
 //! The unlocked account keeps only the verified forms, so later code that encrypts to the
 //! account or reads its security version cannot use what the server sent unchecked.
 
+use std::collections::HashMap;
+use std::fmt;
+
+use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
 use rand_core::CryptoRng;
 
 use super::enc_string::{EncString, into_secret};
@@ -122,6 +126,142 @@ impl UnlockedAccount {
     #[must_use]
     pub fn security_state(&self) -> Option<SecurityState> {
         self.signatures.as_ref().map(|signatures| signatures.security_state)
+    }
+}
+
+/// The keys of an unlocked account, sealed in memory between two uses: the user key, the
+/// private key and the organization keys, each a [`SealedValue`] of a [`SealingSession`]
+/// this value owns. What is not secret (the version, the verified security state) stays
+/// as it is.
+///
+/// Each use opens the one key it needs into a value the caller drops right after: nothing
+/// stays open between two requests. Dropping this ends the session, so a sealed copy of a
+/// key left anywhere opens nothing.
+pub struct SealedAccountKeys {
+    session: SealingSession,
+    version: AccountVersion,
+    user_key: SealedValue,
+    /// A V1 account unlocks without its private key: see [`UnlockedAccount::private_key`].
+    private_key: Result<SealedValue, CryptoError>,
+    signatures: Option<VerifiedSignatures>,
+    /// By organization id.
+    organization_keys: HashMap<String, SealedValue>,
+}
+
+impl fmt::Debug for SealedAccountKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SealedAccountKeys")
+            .field("session", &self.session)
+            .field("version", &self.version)
+            .field("organizations", &self.organization_keys.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<SealError> for CryptoError {
+    fn from(error: SealError) -> Self {
+        Self::Sealing(error)
+    }
+}
+
+impl SealedAccountKeys {
+    /// Seals the keys of `account` and `organization_keys` under a new session, and drops
+    /// the plain ones.
+    ///
+    /// # Errors
+    /// The [`SealError`] when no session starts or a key does not seal.
+    pub fn seal(
+        account: UnlockedAccount,
+        organization_keys: HashMap<String, SymmetricKey>,
+    ) -> Result<Self, SealError> {
+        let session = SealingSession::start()?;
+        let user_key = session.seal(&account.user_key.to_bytes())?;
+        let private_key = match account.private_key {
+            Ok(key) => Ok(session.seal(key.pkcs8_der())?),
+            Err(error) => Err(error),
+        };
+        let organization_keys = organization_keys
+            .into_iter()
+            .map(|(id, key)| Ok((id, session.seal(&key.to_bytes())?)))
+            .collect::<Result<_, SealError>>()?;
+        Ok(Self {
+            session,
+            version: account.version,
+            user_key,
+            private_key,
+            signatures: account.signatures,
+            organization_keys,
+        })
+    }
+
+    /// The account version.
+    #[must_use]
+    pub fn version(&self) -> AccountVersion {
+        self.version
+    }
+
+    /// The verified security state; `None` on a V1 account.
+    #[must_use]
+    pub fn security_state(&self) -> Option<SecurityState> {
+        self.signatures.as_ref().map(|signatures| signatures.security_state)
+    }
+
+    /// How many organization keys opened at unlock.
+    #[must_use]
+    pub fn organization_count(&self) -> usize {
+        self.organization_keys.len()
+    }
+
+    /// The user key, opened for one use.
+    ///
+    /// # Errors
+    /// [`CryptoError::Sealing`] when it does not open.
+    pub fn user_key(&self) -> Result<SymmetricKey, CryptoError> {
+        SymmetricKey::from_bytes(self.user_key.unseal()?.expose())
+    }
+
+    /// The RSA private key, opened for one use.
+    ///
+    /// # Errors
+    /// Why a V1 account has none, as [`UnlockedAccount::private_key`]; [`CryptoError::Sealing`]
+    /// when it does not open.
+    pub fn private_key(&self) -> Result<RsaPrivateKey, CryptoError> {
+        let sealed = self.private_key.as_ref().map_err(Clone::clone)?;
+        RsaPrivateKey::from_pkcs8_der(sealed.unseal()?)
+    }
+
+    /// The owner key of an item, opened for one use: the key of organization
+    /// `organization_id`, or the user key for a personal item.
+    ///
+    /// # Errors
+    /// [`CryptoError::WrongKey`] for an organization whose key did not open at unlock;
+    /// [`CryptoError::Sealing`] when the key does not open.
+    pub fn owner_key(&self, organization_id: Option<&str>) -> Result<SymmetricKey, CryptoError> {
+        let Some(id) = organization_id else { return self.user_key() };
+        let sealed = self.organization_keys.get(id).ok_or_else(|| {
+            CryptoError::wrong_key(
+                "organization item",
+                format!("the key of organization {id}"),
+                "no key for it",
+            )
+        })?;
+        SymmetricKey::from_bytes(sealed.unseal()?.expose())
+    }
+
+    /// Seals `secret` under the same session as the keys, so it opens exactly as long as
+    /// they do: for a secret the account's unlock gives access to, such as the private
+    /// key of an SSH key item that the agent keeps.
+    ///
+    /// # Errors
+    /// The session's [`SealError`].
+    pub fn seal_secret(&self, secret: &[u8]) -> Result<SealedValue, SealError> {
+        self.session.seal(secret)
+    }
+
+    /// The backend that holds the session's key.
+    #[must_use]
+    pub fn sealing_backend(&self) -> &'static str {
+        self.session.backend()
     }
 }
 
