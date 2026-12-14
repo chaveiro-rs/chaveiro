@@ -447,14 +447,15 @@ Some copies remain out of reach:
     session's AES key is encrypted to that key's public half
     (`kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM`) and wiped; each
     seal and open asks the enclave to decrypt it for that one operation, a median of 0.9 to
-    1.4 ms on an Apple silicon CI runner, and wipes it after. Ending the session releases the
+    1.4 ms on an Apple silicon CI runner, and wipes it after, with the stack the operation
+    used (AES's key schedule begins with the key). A test searches the readable memory of
+    a process holding a session and finds no copy of its key. Ending the session releases the
     enclave key, after which the wrapped key opens nothing. A dump of the agent, and a
     full memory image, hold wrapped keys and sealed values; code running inside the agent
     can still ask the enclave to open them while the session lasts. A Mac without a
     Secure Enclave (Intel without a T2 chip), or one whose enclave refuses, falls back as
     below, and the agent checks this at start with a real seal and open.
   - Where one of these checks fails, and on other systems, the session keys are pinned
-
     and wiped like any other secret but kept in the clear in the agent's memory: whoever
     can read that memory can open what they seal. `chaveiro status` names the backend on
     its `sealed` row and lists the fallback as a problem, with the reason;
