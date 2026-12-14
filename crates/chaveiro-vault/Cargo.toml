@@ -17,6 +17,7 @@ cbc = { workspace = true, features = ["block-padding", "zeroize"] }
 chaveiro-core = { workspace = true }
 chaveiro-passgen = { workspace = true }
 chaveiro-totp = { workspace = true }
+crypto-bigint = { workspace = true, features = ["zeroize"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
 hkdf = { workspace = true }
 hmac = { workspace = true, features = ["zeroize"] }

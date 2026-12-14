@@ -68,6 +68,9 @@ cbc = { version = "0.2.1", default-features = false }
 chacha20 = { version = "0.10.2", default-features = false }
 # The gzip trailer of a KDBX payload is checked against this CRC-32. Already in the lockfile.
 crc32fast = { version = "1.5.6", default-features = false }
+# The fixed-size integers and constant-time Montgomery exponentiation of the RSA-OAEP
+# decryption in chaveiro-vault. Already in the lockfile as `rsa`'s big-integer crate.
+crypto-bigint = { version = "0.7.12", default-features = false }
 getrandom = { version = "0.4.4", default-features = false }
 hkdf = { version = "0.13.0", default-features = false }
 hmac = { version = "0.13.0", default-features = false }

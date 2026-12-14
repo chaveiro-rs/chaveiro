@@ -6,7 +6,7 @@ use std::fmt;
 
 use chaveiro_core::secret::SecretBytes;
 use rand_core::CryptoRng;
-use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use rsa::pkcs8::DecodePublicKey;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -16,6 +16,7 @@ use super::cose::{self, ContentFormat};
 use super::enc_string::EncString;
 use super::encoding::hex_encode;
 use super::primitives::{pad_to_minimum, unpad};
+use super::rsa_oaep;
 
 /// Size of a key id.
 pub const KEY_ID_SIZE: usize = 16;
@@ -522,10 +523,10 @@ fn derive_cbc_hmac_id(key: &[u8; 64]) -> KeyId {
 
 /// An RSA private key as PKCS#8 DER, the form both account versions store.
 ///
-/// Only [`RsaPrivateKey::decrypt`] turns the key into the `rsa` crate's big integers. That
-/// crate frees the intermediate values of the work (resized copies of the primes, their
-/// Montgomery parameters, `p - 1`) without wiping them, so an unlock, which only needs to
-/// know that the key is well formed and which public key it has, reads the DER in place.
+/// The key is never turned into the `rsa` crate's big integers: that crate frees the
+/// intermediate values of the work (resized copies of the primes, their Montgomery
+/// parameters, `p - 1`) without wiping them. An unlock reads the DER in place, and
+/// [`RsaPrivateKey::decrypt`] reads `n`, `e` and `d` from it into fixed-size integers.
 pub struct RsaPrivateKey {
     der: SecretBytes,
 }
@@ -578,47 +579,39 @@ impl RsaPrivateKey {
     /// and 6, empty label. The MAC part of 5 and 6 is ignored, as the reference does. `rng`
     /// blinds the private-key operation.
     ///
+    /// The decryption runs on fixed-size integers that never reach the heap; the thread's
+    /// stack scrub wipes what it leaves on the stack.
+    ///
     /// # Errors
     /// [`CryptoError::WrongKey`] for a symmetric EncString; [`CryptoError::Unauthentic`] when
-    /// OAEP decoding fails.
+    /// OAEP decoding fails; [`CryptoError::Unsupported`] for a modulus outside 1024 to 4096
+    /// bits.
     pub fn decrypt(
         &self,
         encrypted: &EncString,
         rng: &mut impl CryptoRng,
     ) -> Result<SecretBytes, CryptoError> {
-        const WHAT: &str = "RSA EncString";
-        let key = parse_rsa(self.der.expose())?;
-        let result = match encrypted {
+        let fields = rsa_key_fields(self.der.expose())?;
+        match encrypted {
             EncString::RsaOaepSha256 { data } | EncString::RsaOaepSha256HmacSha256 { data, .. } => {
-                key.decrypt_blinded(rng, rsa::Oaep::<Sha256>::new(), data)
+                rsa_oaep::decrypt::<Sha256>(&fields, data, &[], rng)
             }
             EncString::RsaOaepSha1 { data } | EncString::RsaOaepSha1HmacSha256 { data, .. } => {
-                key.decrypt_blinded(rng, rsa::Oaep::<sha1::Sha1>::new(), data)
+                rsa_oaep::decrypt::<sha1::Sha1>(&fields, data, &[], rng)
             }
-            other => {
-                return Err(CryptoError::wrong_key(
-                    WHAT,
-                    "a symmetric key",
-                    format!("an RSA key for a type {} EncString", other.type_number()),
-                ));
-            }
-        };
-        result.map(SecretBytes::new).map_err(|_| CryptoError::Unauthentic { what: WHAT })
+            other => Err(CryptoError::wrong_key(
+                "RSA EncString",
+                "a symmetric key",
+                format!("an RSA key for a type {} EncString", other.type_number()),
+            )),
+        }
     }
 }
 
-/// Builds the `rsa` crate's key, for a private-key operation. What this frees unwiped stays
-/// in the heap: see `docs/security.md`.
-fn parse_rsa(der: &[u8]) -> Result<rsa::PrivateKey, CryptoError> {
-    rsa::PrivateKey::from_pkcs8_der(der).map_err(|error| {
-        CryptoError::malformed("RSA private key", "PKCS#8 DER of an RSA key", error.to_string())
-    })
-}
-
 /// The PKCS#1 fields of a PKCS#8 RSA private key, borrowed from `der`: decoding them
-/// allocates nothing and copies no byte of the key. Refuses what [`parse_rsa`] refuses
-/// for its form: another algorithm, and multi-prime keys.
-fn rsa_key_fields(der: &[u8]) -> Result<rsa::pkcs1::RsaPrivateKeyRef<'_>, CryptoError> {
+/// allocates nothing and copies no byte of the key. Refuses another algorithm, and
+/// multi-prime keys.
+pub(crate) fn rsa_key_fields(der: &[u8]) -> Result<rsa::pkcs1::RsaPrivateKeyRef<'_>, CryptoError> {
     use rsa::pkcs8::der::Decode as _;
     let malformed = |received: String| {
         CryptoError::malformed("RSA private key", "PKCS#8 DER of an RSA key", received)

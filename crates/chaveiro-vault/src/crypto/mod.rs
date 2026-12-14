@@ -24,6 +24,7 @@ pub mod kdf;
 pub mod keys;
 mod primitives;
 pub(crate) use primitives::{hmac_sha256, hmac_sha256_verify};
+mod rsa_oaep;
 pub mod signing;
 pub use chaveiro_totp as totp;
 pub mod unlock;
