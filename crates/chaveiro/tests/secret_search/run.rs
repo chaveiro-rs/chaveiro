@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use chaveiro_agent::daemon::{Daemon, Options, Replacements};
 use chaveiro_agent::diagnostics;
+use chaveiro_agent::vault::client::CredentialTokenStore;
 use chaveiro_core::engine::Prompter;
 use chaveiro_platform::credentials;
 use chaveiro_platform::ipc::Stream;
@@ -25,6 +26,7 @@ use chaveiro_platform::paths::Paths;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 use chaveiro_ssh_parse::wire::{Reader, Writer};
+use chaveiro_vault::account::TokenStore;
 
 use crate::search::{Finding, KnownSecret, findings_in};
 
@@ -77,11 +79,16 @@ const SANDBOX_PLACE: &str = "sandbox";
 /// Where an entry of the credential store is named in a finding: this and its name.
 const CREDENTIAL_STORE_PLACE: &str = "credential store";
 
-/// The names the agent keeps entries under in the credential store (see the account code
+/// The names the agent keeps tokens under in the credential store (see the account code
 /// of `chaveiro-vault`). The stores have no listing on every system, so they are read by
 /// name; a new entry is one more name here.
 const CREDENTIAL_NAMES: &[&str] =
     &["session", "api-key", "remember-device", "quick-unlock", "quick-unlock-proof"];
+
+/// The offline copies the agent keeps tokens for, under the cache directory: a server
+/// account's and a KeePass database's. Each names its entries apart (see
+/// `CredentialTokenStore`), so the same path must be given here as the daemon gives.
+const TOKEN_COPIES: &[&[&str]] = &[&["vault"], &["vault", "keepass"]];
 
 /// A user who approves every dialog and, when one asks for a secret, types the line in a
 /// file of the run: the test changes it to type a wrong master password.
@@ -411,20 +418,26 @@ impl SecretSearchRun {
             .count()
     }
 
-    /// The entry the agent kept under `name` in the run's credential store, if any. The
-    /// store is the one the agent picked: Credential Manager or the Keychain under the
-    /// run's test namespace, files under the sandbox's state directory on Linux.
+    /// The token the agent kept under `name` in the run's credential store for any of its
+    /// offline copies, read as the agent reads it. The store is the one the agent picked:
+    /// Credential Manager or the Keychain under the run's test namespace, files under the
+    /// sandbox's state directory on Linux.
     pub(crate) fn stored_credential(&self, name: &str) -> Option<Vec<u8>> {
-        let store =
-            credentials::default_store(&self.paths.state_dir, &self.paths.credential_namespace);
-        let entry = store.get(name).unwrap_or_else(|error| {
-            panic!("(credential store entry {name}): expected it readable | received: {error}")
-        });
-        entry.map(|secret| secret.expose().to_vec())
+        TOKEN_COPIES.iter().find_map(|parts| {
+            let copy =
+                parts.iter().fold(self.paths.cache_dir.clone(), |path, part| path.join(part));
+            let store =
+                credentials::default_store(&self.paths.state_dir, &self.paths.credential_namespace);
+            let entry = CredentialTokenStore::new(store, &copy).get(name).unwrap_or_else(|error| {
+                panic!("(credential store entry {name}): expected it readable | received: {error}")
+            });
+            entry.map(|secret| secret.to_vec())
+        })
     }
 
     /// Searches every place of [`SEARCHED_PLACES`] for `secrets`, once the agent stopped.
-    /// `kept_on_purpose` are (label, place prefix) pairs a value is stored in by design.
+    /// `kept_on_purpose` are (label, place pattern) pairs a value is stored in by design;
+    /// see [`place_matches`].
     pub(crate) fn search(
         &self,
         secrets: &[KnownSecret],
@@ -492,13 +505,29 @@ impl SecretSearchRun {
             allowed.extend(
                 kept_on_purpose
                     .iter()
-                    .filter(|(_, prefix)| place.starts_with(prefix))
+                    .filter(|(_, pattern)| place_matches(&place, pattern))
                     .map(|(label, _)| *label),
             );
             findings.extend(findings_in(&place, &bytes, secrets, &allowed));
         }
         findings
     }
+}
+
+/// Whether `place` matches `pattern`, where each `*` stands for any text, empty included,
+/// and the rest must be there as written. The token files carry a hash of their offline
+/// copy and a part number in their names, which a pattern skips over.
+pub(crate) fn place_matches(place: &str, pattern: &str) -> bool {
+    let mut pieces = pattern.split('*');
+    let first = pieces.next().unwrap_or_default();
+    let Some(mut rest) = place.strip_prefix(first) else { return false };
+    let pieces: Vec<&str> = pieces.collect();
+    let Some((last, middle)) = pieces.split_last() else { return rest.is_empty() };
+    for piece in middle {
+        let Some(at) = rest.find(piece) else { return false };
+        rest = &rest[at + piece.len()..];
+    }
+    rest.ends_with(last)
 }
 
 /// Every regular file under `root`, by its path relative to it with `/` between the parts,
@@ -603,6 +632,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_place_pattern_skips_what_each_star_stands_for_and_matches_the_rest_exactly() {
+        let pattern = "sandbox/state/credentials/vault.*.session.*";
+        for (place, expected) in [
+            ("sandbox/state/credentials/vault.0123abcd.session.0", true),
+            ("sandbox/state/credentials/vault.0123abcd.session.", true),
+            ("sandbox/state/credentials/vault.0123abcd.api-key.0", false),
+            ("sandbox/state/agent.log", false),
+        ] {
+            assert_eq!(
+                place_matches(place, pattern),
+                expected,
+                "(place {place} against {pattern}): expected a match: {expected}"
+            );
+        }
+        assert!(place_matches("credential store/api-key", "credential store/api-key"));
+        assert!(
+            !place_matches("credential store/api-key-old", "credential store/api-key"),
+            "(pattern without a star): expected the whole place to match, not a prefix"
+        );
+    }
+
     /// An entry of the credential store is searched, under its name, before the run's
     /// `Drop` deletes it.
     #[test]
@@ -613,9 +664,12 @@ mod tests {
         for log in ["agent.log", "audit.jsonl"] {
             fs::write(run.paths.state_dir.join(log), "").unwrap();
         }
+        // Written as the agent writes an account's session, in parts behind a length line.
         let store =
             credentials::default_store(&run.paths.state_dir, &run.paths.credential_namespace);
-        store.set("session", VALUE.as_bytes()).unwrap();
+        CredentialTokenStore::new(store, &run.paths.cache_dir.join("vault"))
+            .set("session", VALUE.as_bytes())
+            .unwrap();
         run.agent_output = Some((Vec::new(), Vec::new()));
         let places: BTreeSet<String> = run
             .search(&[KnownSecret::new("planted", VALUE)], &[])

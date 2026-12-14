@@ -379,13 +379,14 @@ fn a_vaultwarden_run_writes_no_secret_where_it_was_not_asked_to() {
     secrets.extend(session_token_secrets(&run));
     // The API key and the session are kept in the credential store, as docs/security.md
     // says: Credential Manager or the Keychain, and where no system store is used (Linux
-    // without a Secret Service, and every test run there) files under the state directory.
+    // without a Secret Service, and every test run there) files under the state directory,
+    // named `vault.<copy>.<entry>.<part>`.
     let mut kept_on_purpose = Vec::new();
     for (label, entry) in
         [(API_KEY, "api-key"), (ACCESS_TOKEN, "session"), (REFRESH_TOKEN, "session")]
     {
         kept_on_purpose.push((label, format!("credential store/{entry}")));
-        kept_on_purpose.push((label, format!("sandbox/state/credentials/{entry}")));
+        kept_on_purpose.push((label, format!("sandbox/state/credentials/vault.*.{entry}.*")));
     }
     let kept_on_purpose: Vec<(&str, &str)> =
         kept_on_purpose.iter().map(|(label, place)| (*label, place.as_str())).collect();
