@@ -120,8 +120,22 @@ impl From<String> for SecretBytes {
 
 /// How much of the stack [`scrub_stack`] wipes: well past the deepest a request goes
 /// while it decrypts (a vault read reaches about 40 KiB below the connection's loop), and
-/// far inside the 2 MiB a thread gets.
+/// far inside [`SCRUBBING_THREAD_STACK_BYTES`].
 pub const STACK_SCRUB_BYTES: usize = 128 * 1024;
+
+/// The stack size of a thread that calls [`scrub_stack`], set explicitly because std's
+/// default follows `RUST_MIN_STACK`, which can make it smaller than the scrub itself.
+/// It is the size std uses when nothing lowers it.
+pub const SCRUBBING_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
+
+// Room for the scrub and, above it, the deepest request of the thread.
+const _: () = assert!(SCRUBBING_THREAD_STACK_BYTES >= 4 * STACK_SCRUB_BYTES);
+
+/// A builder for a thread named `name` that calls [`scrub_stack`]: its stack is
+/// [`SCRUBBING_THREAD_STACK_BYTES`], whatever `RUST_MIN_STACK` says.
+pub fn scrubbing_thread(name: impl Into<String>) -> std::thread::Builder {
+    std::thread::Builder::new().name(name.into()).stack_size(SCRUBBING_THREAD_STACK_BYTES)
+}
 
 /// Wipes the [`STACK_SCRUB_BYTES`] of the calling thread's stack below its frame.
 ///
@@ -130,7 +144,8 @@ pub const STACK_SCRUB_BYTES: usize = 128 * 1024;
 /// they stay in the dead part of the stack until something overwrites them. A full
 /// memory dump of the agent found the vault's user key there after a read. A loop that
 /// serves requests calls this after each one, from its own frame, so the calls the
-/// request made lie in the wiped area.
+/// request made lie in the wiped area. The thread needs a stack from
+/// [`scrubbing_thread`].
 #[inline(never)]
 pub fn scrub_stack() {
     let mut area = [0_u8; STACK_SCRUB_BYTES];
@@ -145,23 +160,69 @@ mod tests {
 
     use super::*;
 
-    /// Leaves a marker in a frame below the caller's, as a crypto library leaves a key.
+    /// Leaves a 4 KiB marker `levels` frames of at least 1 KiB below the caller's, as a
+    /// crypto library leaves a key schedule while a request runs. Returns the addresses
+    /// the marker took.
     #[inline(never)]
-    fn leave_a_marker_on_the_stack() -> usize {
-        let marker = std::hint::black_box([0xA5_u8; 4096]);
-        std::ptr::from_ref(&marker) as usize
+    fn leave_a_marker_below(levels: u8) -> std::ops::Range<usize> {
+        // Through references, so an unoptimized build makes no extra copies: the frames
+        // stay about this size in both profiles.
+        let padding = [levels; 1024];
+        std::hint::black_box(&padding);
+        if levels == 0 {
+            let marker = [0xA5_u8; 4096];
+            std::hint::black_box(&marker);
+            let start = marker.as_ptr().addr();
+            return start..start + marker.len();
+        }
+        let marker = leave_a_marker_below(levels - 1);
+        // Used after the call, so this frame stays under the deeper ones.
+        std::hint::black_box(&padding);
+        marker
+    }
+
+    /// Set for the child process of
+    /// [`a_scrubbing_thread_scrubs_with_a_small_rust_min_stack`].
+    const SMALL_MIN_STACK_CHILD_VARIABLE: &str = "CHAVEIRO_TEST_SCRUB_SMALL_MIN_STACK_CHILD";
+
+    /// The child's half: a scrub on a scrubbing thread. Does nothing outside the child.
+    #[test]
+    fn scrubbing_thread_child_scrubs() {
+        if std::env::var_os(SMALL_MIN_STACK_CHILD_VARIABLE).is_none() {
+            return;
+        }
+        scrubbing_thread("scrub-small-min-stack")
+            .spawn(|| {
+                std::hint::black_box(leave_a_marker_below(16));
+                scrub_stack();
+            })
+            .expect("(scrubbing thread): expected it to start")
+            .join()
+            .expect("(scrub with a small RUST_MIN_STACK): expected it to return");
     }
 
     #[test]
-    fn scrubbing_the_stack_runs_on_a_thread_with_the_default_stack() {
-        let reached = std::thread::spawn(|| {
-            let marker_at = leave_a_marker_on_the_stack();
-            scrub_stack();
-            marker_at
-        })
-        .join()
-        .expect("(scrub_stack on a new thread): expected it to return | received: a panic");
-        assert_ne!(reached, 0);
+    fn a_scrubbing_thread_scrubs_with_a_small_rust_min_stack() {
+        // std reads RUST_MIN_STACK once per process, so the small value goes to a child.
+        // Below the scrub's 128 KiB, a thread with std's default stack overflows.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "secret::tests::scrubbing_thread_child_scrubs",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SMALL_MIN_STACK_CHILD_VARIABLE, "1")
+            .env("RUST_MIN_STACK", "65536")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "(scrub with RUST_MIN_STACK=65536): expected the child's one test to pass | received: {} with stdout {stdout:?} and stderr {:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// Records what the buffer asked the platform to pin, standing in for mlock.

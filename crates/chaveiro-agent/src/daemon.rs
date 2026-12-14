@@ -1201,8 +1201,7 @@ impl Daemon {
         // the user must not wait for a dialog that is open, and the dialog's unlock must
         // not wait for the answer. It does not keep the daemon alive.
         let follower = Arc::downgrade(&state);
-        thread::Builder::new()
-            .name("config-baseline".to_owned())
+        chaveiro_core::secret::scrubbing_thread("config-baseline")
             .spawn(move || {
                 for key in unlocked_keys {
                     let Some(state) = follower.upgrade() else { return };
@@ -1249,8 +1248,7 @@ impl Daemon {
                 })
                 .map_err(StartError::Thread)?;
             let syncer = Arc::clone(&state);
-            thread::Builder::new()
-                .name("vault-sync".to_owned())
+            chaveiro_core::secret::scrubbing_thread("vault-sync")
                 .spawn(move || {
                     let Some(vault) = &syncer.vault else { return };
                     while sync_is_due(&sync_wake, syncer.vault_sync_look_interval(vault)) {
