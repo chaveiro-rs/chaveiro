@@ -68,7 +68,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::config::{Config, VaultConfig, default_file_key_policy};
+use chaveiro_core::config::{Config, VaultConfig, VaultSource, default_file_key_policy};
 use chaveiro_core::config_loosening::{SecuritySettings, VaultSettings};
 use chaveiro_core::duration::{format_duration, parse_duration};
 use chaveiro_core::engine::{Prompter, Protection};
@@ -595,6 +595,25 @@ fn seal(key: &MacKey, approved: &Approved) -> Result<String, String> {
     .map_err(|error| error.to_string())
 }
 
+/// A vault source as [`VaultSource::identity`] writes it, in the words a dialog shows: the
+/// server and, in brackets, the account (`https://vault.example.com (ana@example.com)`), or
+/// the database path. An identity of a kind this build does not know is shown as it is.
+fn source_words(identity: &str) -> String {
+    if let Some(path) = identity.strip_prefix("keepass ") {
+        return path.to_owned();
+    }
+    if let Some(rest) = identity.strip_prefix("bitwarden ") {
+        // The server is a URL, which holds no space; the email follows it, empty when the
+        // file names none.
+        return match rest.split_once(' ') {
+            Some((server, "")) => server.to_owned(),
+            Some((server, email)) => format!("{server} ({email})"),
+            None => rest.to_owned(),
+        };
+    }
+    identity.to_owned()
+}
+
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -713,6 +732,10 @@ struct Inner {
     held_back: bool,
     /// True while what `floor` holds is not on disk, for lack of a key.
     unwritten: bool,
+    /// True while `floor` vouches for no vault source: it is what the file said at a start
+    /// without a baseline, which nobody approved, or a baseline whose MAC did not match.
+    /// Recording it at an unlock does not change that before the next start.
+    sources_unvouched: bool,
 }
 
 /// The baseline of the configuration and what a restart does with it. See the module docs.
@@ -748,6 +771,7 @@ impl ConfigBaseline {
             approved_prompter: started_prompter.clone(),
             held_back: false,
             unwritten: false,
+            sources_unvouched: false,
         };
         let read = file
             .read()
@@ -848,6 +872,46 @@ impl ConfigBaseline {
         if inner.standing == Standing::NoBaseline {
             inner.floor = Some(Approved::of(config, entries));
             inner.unwritten = true;
+            inner.sources_unvouched = true;
+        }
+    }
+
+    /// What the dialogs of the vault called `name`, which reads `source`, say about it
+    /// before they take a password: `None` when the configuration the user last approved
+    /// names that vault with that source, else what it reads now and, when that
+    /// configuration named the vault, what it read there.
+    ///
+    /// A baseline read at start counts before its MAC is checked: it can be checked only
+    /// by an unlock, and a forged one is caught by the first one (see `docs/security.md`).
+    /// Nothing counts as approved without a baseline, with one that cannot be read, or
+    /// once one failed its MAC.
+    pub(crate) fn unapproved_source(
+        &self,
+        name: &str,
+        source: &VaultSource,
+    ) -> Option<proto::UnapprovedVaultSource> {
+        let inner = self.inner();
+        let unapproved = |approved: Option<String>| {
+            Some(proto::UnapprovedVaultSource {
+                source: source_words(&source.identity()),
+                approved,
+            })
+        };
+        let settings = match &inner.floor {
+            Some(floor) if !inner.sources_unvouched => floor.settings().ok(),
+            _ => None,
+        };
+        let Some(settings) = settings.filter(|settings| settings.vaults.contains_key(name)) else {
+            return unapproved(None);
+        };
+        match (settings.sources.get(name), settings.labels.get(name)) {
+            (Some(known), _) if *known == source.identity() => None,
+            (Some(known), _) => unapproved(Some(source_words(known))),
+            // A record from before sources were recorded vouches for the label of the vault
+            // whose key sealed it, and for nothing more.
+            (None, Some(label)) if label == source.label() => None,
+            (None, Some(label)) => unapproved(Some(label.clone())),
+            (None, None) => unapproved(None),
         }
     }
 
@@ -855,9 +919,13 @@ impl ConfigBaseline {
     /// a reload that loosened nothing or that they allowed. The prompter it names is
     /// approved with the rest, which is why a reload asks about one it has not seen.
     /// Written at once when a key is held to sign it, else at the next unlock.
+    ///
+    /// The vault sources `config` names count as approved from then on. A policy edit's
+    /// [`ConfigBaseline::adopt_edited`] approves none: its dialog shows no vault.
     pub(crate) fn adopt(&self, config: &Config, entries: &[KeyEntry]) {
         let mut inner = self.inner();
         inner.approved_prompter.clone_from(&config.agent.prompter);
+        inner.sources_unvouched = false;
         self.take_as_approved(inner, Approved::of(config, entries));
     }
 
@@ -967,6 +1035,7 @@ impl ConfigBaseline {
                 ..AuditEvent::new(AuditAction::Policy, AuditOutcome::Refused)
             });
             inner.stored = None;
+            inner.sources_unvouched = true;
             inner.standing = Standing::Tampered { key_id: id };
             Offer::Tampered
         }

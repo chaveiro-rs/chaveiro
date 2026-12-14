@@ -284,6 +284,7 @@ mod tests {
             quick_unlock: None,
             quick_unlock_notice: None,
             vault: None,
+            unapproved_source: None,
             timeout_ms: 60_000,
         }
     }

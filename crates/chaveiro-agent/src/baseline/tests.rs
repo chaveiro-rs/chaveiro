@@ -220,6 +220,90 @@ fn a_known_vault_name_pointed_at_another_source_loosens_the_baseline() {
     );
 }
 
+/// #301: a source is approved when the baseline names the vault with it; the dialogs say
+/// what it reads now and, for a known vault, what the baseline names.
+#[test]
+fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
+    let approved_text = "[vaults.default]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n\
+                         [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n";
+    let approved = config_of(approved_text);
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let baseline = baseline_over(&file, &audit, &approved, true);
+    baseline.adopt(&approved, &[]);
+    let source_of = |text: &str, name: &str| config_of(text).vault(name).unwrap().source.clone();
+
+    assert_eq!(baseline.unapproved_source("default", &source_of(approved_text, "default")), None);
+    assert_eq!(baseline.unapproved_source("work", &source_of(approved_text, "work")), None);
+    assert_eq!(
+        baseline.unapproved_source(
+            "default",
+            &source_of(
+                "[vault]\nserver = \"https://evil\"\nemail = \"ana@example.com\"\n",
+                "default"
+            )
+        ),
+        Some(proto::UnapprovedVaultSource {
+            source: "https://evil (ana@example.com)".into(),
+            approved: Some("https://v (ana@example.com)".into()),
+        }),
+        "(changed server): expected both"
+    );
+    assert_eq!(
+        baseline.unapproved_source(
+            "work",
+            &source_of("[vaults.work]\nkind = \"keepass\"\npath = \"~/other.kdbx\"\n", "work")
+        ),
+        Some(proto::UnapprovedVaultSource {
+            source: "~/other.kdbx".into(),
+            approved: Some("~/work.kdbx".into()),
+        }),
+        "(changed path): expected both"
+    );
+    assert_eq!(
+        baseline.unapproved_source(
+            "extra",
+            &source_of("[vaults.extra]\nserver = \"https://v\"\n", "extra")
+        ),
+        Some(proto::UnapprovedVaultSource { source: "https://v".into(), approved: None }),
+        "(a vault the baseline does not name): expected it new"
+    );
+}
+
+/// #301: what the file says at a start without a baseline is recorded at the first unlock,
+/// but nobody approved its sources in this run; a reload does. A baseline whose MAC fails
+/// vouches for none.
+#[test]
+fn a_source_counts_as_approved_only_once_someone_approved_it() {
+    let text = "[vault]\nserver = \"https://v\"\n";
+    let config = config_of(text);
+    let source = config.vault("default").unwrap().source.clone();
+    let new = Some(proto::UnapprovedVaultSource { source: "https://v".into(), approved: None });
+
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first_run = baseline_over(&file, &audit, &config, true);
+    assert_eq!(first_run.unapproved_source("default", &source), new, "(no baseline)");
+    first_run.begin_unrecorded(&config, &[]);
+    assert_eq!(first_run.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
+    assert_eq!(first_run.unapproved_source("default", &source), new, "(recorded in this run)");
+    first_run.adopt(&config, &[]);
+    assert_eq!(first_run.unapproved_source("default", &source), None, "(after a reload)");
+
+    let next = baseline_over(&file, &audit, &config, true);
+    assert_eq!(next.unapproved_source("default", &source), None, "(the next start)");
+    assert_eq!(next.offer(mac_key("vault:https://v", 9)), Offer::Tampered);
+    assert_eq!(next.unapproved_source("default", &source), new, "(failed MAC): expected unvouched");
+}
+
+#[test]
+fn a_source_reads_as_its_server_and_account_or_its_database() {
+    assert_eq!(source_words("bitwarden https://v ana@example.com"), "https://v (ana@example.com)");
+    assert_eq!(source_words("bitwarden https://v "), "https://v");
+    assert_eq!(source_words("keepass ~/my vault.kdbx"), "~/my vault.kdbx");
+    assert_eq!(source_words("other thing"), "other thing", "(unknown kind): expected as it is");
+}
+
 #[test]
 fn what_one_run_records_the_next_start_verifies_with_the_same_key() {
     let directory = key_directory("baseline-roundtrip");
@@ -816,6 +900,7 @@ fn the_bundled_dialog_asks_until_the_baseline_approves_the_prompter_the_file_nam
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: None,
+        unapproved_source: None,
         timeout_ms: 1000,
     };
 

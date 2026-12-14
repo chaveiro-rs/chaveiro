@@ -380,6 +380,7 @@ pub(crate) fn unlock(
         quick_unlock: check,
         quick_unlock_notice: notice,
         vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault.service.unapproved_source(),
     };
     let mut quick_unlocked = false;
     let outcome =
@@ -623,6 +624,7 @@ pub(crate) fn enable_quick_unlock(
         )),
         quick_unlock_notice: None,
         vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault.service.unapproved_source(),
     };
     let mut pending = Some(pending);
     let mut enabled = false;
@@ -927,6 +929,10 @@ mod tests {
             name: "default".into(),
             named_table: false,
             source: "https://vault.example.com".into(),
+            configured_source: chaveiro_core::config::VaultSource::Bitwarden {
+                server: "https://vault.example.com".into(),
+                email: None,
+            },
             kind: chaveiro_proto::VaultKind::Bitwarden,
             service,
             quick_unlock: Arc::new(FakeQuickUnlockSystem::default()),
@@ -1196,10 +1202,15 @@ mod tests {
             }
         }
 
+        /// The records of the audit log, but for the first unlock of an unapproved source,
+        /// which a sandbox without a baseline writes at its first unlock (#301): the tests
+        /// here are about the other records.
         fn audit(&self) -> Vec<String> {
+            let unapproved = format!(r#""reason":"{}""#, crate::daemon::UNAPPROVED_SOURCE_REASON);
             std::fs::read_to_string(self.sandbox.options.paths.audit_log())
                 .unwrap_or_default()
                 .lines()
+                .filter(|line| !line.contains(&unapproved))
                 .map(str::to_owned)
                 .collect()
         }

@@ -43,6 +43,10 @@ pub struct Question {
     /// The name of the vault the question is about, when the daemon serves several. Dropped
     /// for a prompter that does not name vaults ([`Approver::names_vaults`]).
     pub vault: Option<String>,
+    /// The vault's source, when the configuration the user last approved does not name it.
+    /// Sent to every prompter, unlike the check: one that cannot show it refuses the
+    /// request, and the secret is not typed into a dialog that does not warn.
+    pub unapproved_source: Option<proto::UnapprovedVaultSource>,
 }
 
 /// What the caller makes of one approving answer.
@@ -175,6 +179,7 @@ impl Agent {
             quick_unlock,
             quick_unlock_notice,
             vault: question.vault.filter(|_| approver.names_vaults()),
+            unapproved_source: question.unapproved_source,
             timeout_ms: u64::try_from(self.settings().prompt_timeout.as_millis())
                 .unwrap_or(u64::MAX),
         };

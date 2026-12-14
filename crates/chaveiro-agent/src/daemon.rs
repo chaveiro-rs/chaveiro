@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use chaveiro_core::audit::AuditSink;
+use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::config::{
     Config, ConfigErrors, VaultConfig, VaultSource, WindowConfig, database_key, expand_home,
 };
@@ -57,6 +57,10 @@ use crate::vault::{
 use crate::window::{ProgramWindowLauncher, WindowLauncher, WindowSlot};
 use chaveiro_proto::{ControlError, ErrorCode};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The reason of the record of the first unlock of a vault whose source the baseline of the
+/// configuration does not name.
+pub(crate) const UNAPPROVED_SOURCE_REASON: &str = "unapproved-source";
 
 /// What the daemon needs to know to start.
 #[derive(Debug, Clone)]
@@ -196,6 +200,9 @@ pub(crate) struct OpenVault {
     /// What names it: the server's URL or the path of the database file, as the
     /// configuration wrote it then.
     pub(crate) source: String,
+    /// Where it reads from, as the configuration said at start: what the baseline of the
+    /// configuration has to name before its dialogs stop warning about it.
+    pub(crate) configured_source: VaultSource,
     /// What kind of source it comes from.
     pub(crate) kind: chaveiro_proto::VaultKind,
     pub(crate) service: Arc<VaultService>,
@@ -582,8 +589,61 @@ impl DaemonState {
         if self.vault_key_for_baseline().is_some_and(|current| key.is_replaced_by(&current)) {
             return;
         }
-        if self.baseline.offer(key) == Offer::Verified {
+        let offered = self.baseline.offer(key);
+        // A baseline that failed its MAC vouches for no source any more.
+        self.follow_source_approvals();
+        if offered == Offer::Verified {
             self.check_file_against_baseline();
+        }
+    }
+
+    /// The unapproved source of the vault that reads the database at `path`, for the dialog
+    /// that creates it: see [`crate::vault::VaultService::unapproved_source`]. `None` when
+    /// no vault reads that file, or the one that does is approved. Paths compare as the
+    /// start compares two vaults' databases.
+    pub(crate) fn unapproved_source_of_database(
+        &self,
+        path: &Path,
+    ) -> Option<chaveiro_prompt_proto::UnapprovedVaultSource> {
+        let file = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let wanted = database_key(&file.to_string_lossy());
+        self.vaults
+            .iter()
+            .find(|vault| {
+                database_file_key(&vault.configured_source, &self.options.home).as_ref()
+                    == Some(&wanted)
+            })
+            .and_then(|vault| vault.service.unapproved_source())
+    }
+
+    /// Tells each vault whether the baseline names its source, for the dialogs that take
+    /// its secrets, and records the first unlock of a vault whose source it does not name.
+    /// Called after each change of the baseline and each change of a vault.
+    fn follow_source_approvals(&self) {
+        for vault in &self.vaults {
+            vault.service.set_unapproved_source(
+                self.baseline.unapproved_source(&vault.name, &vault.configured_source),
+            );
+            let Some(unapproved) = vault.service.first_unapproved_unlock() else { continue };
+            let purpose = match &unapproved.approved {
+                Some(approved) => format!(
+                    "first unlock of a source the configuration baseline does not name: it \
+                     reads {} and the baseline names {approved}",
+                    unapproved.source
+                ),
+                None => format!(
+                    "first unlock of a source the configuration baseline does not name: it \
+                     reads {} and the baseline names no such vault",
+                    unapproved.source
+                ),
+            };
+            self.audit.record(AuditEvent {
+                purpose: Some(purpose),
+                reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
+                subject: Some(vault.source.clone()),
+                vault: vault.audit_name(),
+                ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
+            });
         }
     }
 
@@ -672,6 +732,7 @@ impl DaemonState {
             Serving::Edited => self.baseline.adopt_edited(config, &loaded.entries),
             Serving::HeldToBaseline => self.baseline.hold_back_entries(&mut loaded.entries),
         }
+        self.follow_source_approvals();
         self.offer_vault_key_to_baseline();
         loaded.problems.extend(self.fixed_at_start_problems(config));
         for problem in &loaded.problems {
@@ -1028,6 +1089,7 @@ fn open_vault(
                     name: configured.name.clone(),
                     named_table: configured.table != "vault",
                     source,
+                    configured_source: configured.source.clone(),
                     kind,
                     service,
                     quick_unlock,
@@ -1863,6 +1925,9 @@ fn timing_line(timing: SignTiming<'_>) -> String {
 
 #[cfg(test)]
 mod several_vaults_tests;
+
+#[cfg(test)]
+mod source_approval_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

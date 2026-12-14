@@ -1945,6 +1945,8 @@ struct FakeVaultQuickUnlockState {
     /// The policy a sync brought for the key, in place of the one it carried.
     synced_policy: Option<KeyPolicy>,
     records: Vec<AuditEvent>,
+    /// What the vault's source says while the user has not approved it.
+    unapproved_source: Option<proto::UnapprovedVaultSource>,
 }
 
 impl FakeVaultQuickUnlock {
@@ -2048,6 +2050,10 @@ impl KeySource for SealedVaultKey {
 
     fn origins_named_locally(&self) -> Vec<OriginRule> {
         self.named_locally.clone()
+    }
+
+    fn unapproved_source(&self) -> Option<proto::UnapprovedVaultSource> {
+        self.quick_unlock.0.lock().unwrap().unapproved_source.clone()
     }
 
     fn quick_unlock(&self, _give_up: &dyn Fn() -> bool) -> QuickUnlockOffer<'_> {
@@ -2180,6 +2186,41 @@ fn an_entry_reports_the_policy_its_source_vouches_for_once_it_can() {
     assert_eq!(entry.policy_in_effect(), carried, "(unlocked vault)");
 }
 
+/// #301: the dialog that takes the master password of a vault whose source the user has
+/// not approved says so; the dialog of a key whose vault is open takes no password and
+/// does not.
+#[test]
+fn only_a_dialog_that_unlocks_the_vault_carries_its_unapproved_source() {
+    let hello = FakeVaultQuickUnlock::default();
+    let unapproved = proto::UnapprovedVaultSource {
+        source: "https://vault.attacker.example (ana@example.com)".to_owned(),
+        approved: Some("https://vault.example.com (ana@example.com)".to_owned()),
+    };
+    hello.0.lock().unwrap().unapproved_source = Some(unapproved.clone());
+    let (harness, unlocked) = serve_sealed_vault_key(
+        Harness::new(),
+        KeyPolicy::vault_default(),
+        KeyPolicy::vault_default(),
+        Vec::new(),
+        &hello,
+    );
+    let blob = fixture_public_blob("id_ed25519_plain");
+
+    harness.approver.answer(Answer::secret(MASTER_PASSWORD));
+    harness.approver.answer(Answer::approve());
+    call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0));
+    assert!(unlocked.load(Ordering::SeqCst), "(first signature): expected the vault unlocked");
+    call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0));
+
+    let requests = harness.approver.requests();
+    assert_eq!(requests[0].ask, proto::Ask::MasterPassword);
+    assert_eq!(requests[0].unapproved_source, Some(unapproved), "(locked vault's dialog)");
+    assert!(
+        requests[1..].iter().all(|request| request.unapproved_source.is_none()),
+        "(open vault's dialogs): expected no source | received: {requests:?}"
+    );
+}
+
 #[test]
 fn a_dialog_that_unlocks_the_vault_still_has_to_pass_the_policy_it_reveals() {
     // The item allows requests from WSL only; the locked vault could not know.
@@ -2297,6 +2338,7 @@ fn vault_unlock_question() -> Question {
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: None,
+        unapproved_source: None,
     }
 }
 
@@ -2441,6 +2483,25 @@ fn a_quick_unlock_answer_needs_no_password_and_a_failed_one_is_not_a_wrong_attem
             proto::Verdict::Accepted,
         ]
     );
+}
+
+/// #301: the unapproved source goes to every prompter, unlike the check: one that cannot
+/// show it fails to read the request and so cannot take the password.
+#[test]
+fn a_question_carries_its_unapproved_source_to_a_prompter_without_the_check() {
+    let harness = Harness::new();
+    harness.approver.script(Dialog::Answers(vec![Answer::secret("open sesame")]));
+    let unapproved =
+        proto::UnapprovedVaultSource { source: "~/work.kdbx".to_owned(), approved: None };
+    let question =
+        Question { unapproved_source: Some(unapproved.clone()), ..vault_unlock_question() };
+
+    let outcome =
+        harness.agent.ask_question(question, None, &|| false, &mut judge_the_check_or_the_password);
+
+    assert_eq!(outcome, QuestionOutcome::Accepted);
+    assert!(!harness.agent.dialog_runs_quick_unlock(), "(prompter): expected no check");
+    assert_eq!(harness.approver.requests()[0].unapproved_source, Some(unapproved));
 }
 
 #[test]

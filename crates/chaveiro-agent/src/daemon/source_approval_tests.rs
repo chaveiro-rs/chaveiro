@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! #301: a dialog that takes the master password of a vault whose source the baseline of
+//! the configuration does not name says so before anything is typed, and the audit log
+//! records the first unlock of such a source. Driven with the scripted dialog.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::thread;
+
+use chaveiro_core::policy::KeyPolicy;
+use chaveiro_prompt_proto::{self as proto, UnapprovedVaultSource};
+use chaveiro_proto::{Request, Response};
+use chaveiro_ssh::agent::Requester;
+
+use super::tests::Sandbox;
+use super::*;
+use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
+
+/// A `[vault]` on `server` for one named account.
+fn server_vault(server: &str) -> String {
+    format!("\n[vault]\nserver = \"{server}\"\nemail = \"ana@example.com\"\n")
+}
+
+/// A default vault on a server and a KeePass vault `work` reading `path`.
+fn two_vaults(path: &str) -> String {
+    format!(
+        "\n[vaults.default]\nserver = \"https://vault.example.com\"\n\n\
+         [vaults.work]\nkind = \"keepass\"\npath = \"{path}\"\n"
+    )
+}
+
+fn account() -> FakeVaultAccount {
+    FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default())
+}
+
+/// A daemon whose only vault is the fake `account`, asking through `dialog`.
+fn start_one_with(sandbox: &Sandbox, dialog: &ScriptedDialog, account: FakeVaultAccount) -> Daemon {
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        vault_account: Some(Box::new(account)),
+        ..Replacements::default()
+    };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+/// A daemon whose only vault is a locked fake account, asking through `dialog`.
+fn start_one(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
+    start_one_with(sandbox, dialog, account())
+}
+
+/// A daemon of [`two_vaults`], each a fake account, asking through `dialog`.
+fn start_two(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("default".into(), Box::new(account()));
+    accounts.insert("work".into(), Box::new(FakeVaultAccount::locked()));
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+fn call(daemon: &Daemon, vault: Option<&str>, request: &Request) -> Response {
+    let requester = Requester::default();
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: false,
+        vault,
+        audit_vault: None,
+    };
+    crate::control::respond(daemon.state(), request, &caller)
+}
+
+fn unlock(daemon: &Daemon, vault: Option<&str>) {
+    let unlocked = call(daemon, vault, &Request::VaultUnlock);
+    assert!(
+        matches!(unlocked, Response::Vault(_)),
+        "(vault unlock {vault:?}): expected the vault unlocked | received: {unlocked:?}"
+    );
+}
+
+fn stop(daemon: Daemon) {
+    daemon.stopper().stop(StopReason::Requested);
+    drop(daemon.wait());
+}
+
+/// The records of the first unlock of an unapproved source.
+fn unapproved_unlock_records(sandbox: &Sandbox) -> Vec<String> {
+    fs::read_to_string(sandbox.options.paths.audit_log())
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains(&format!(r#""reason":"{UNAPPROVED_SOURCE_REASON}""#)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Waits for what another thread of the daemon does after an unlock.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..2000 {
+        if done() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("(waiting for {what}): expected it within 20 s | received: not yet");
+}
+
+fn baseline_written(sandbox: &Sandbox) -> bool {
+    sandbox.options.paths.config_baseline().is_file()
+}
+
+/// A first session of `config`: the first unlock of the default vault records the
+/// baseline, its dialog warning that no approved configuration names the vault yet.
+fn after_a_first_session(label: &str, config: &str, two: bool) -> Sandbox {
+    let sandbox = Sandbox::new(label, config);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = if two { start_two(&sandbox, &dialog) } else { start_one(&sandbox, &dialog) };
+    unlock(&first, None);
+    wait_until("the baseline to be written", || baseline_written(&sandbox));
+    let shown = dialog.shown();
+    assert_eq!(
+        shown[0].unapproved_source.as_ref().map(|source| source.approved.clone()),
+        Some(None),
+        "(first run, no baseline): expected the vault called new | received: {:?}",
+        shown[0].unapproved_source
+    );
+    stop(first);
+    sandbox
+}
+
+#[test]
+fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() {
+    let sandbox = after_a_first_session(
+        "source-changed-server",
+        &server_vault("https://vault.example.com"),
+        false,
+    );
+    assert_eq!(unapproved_unlock_records(&sandbox).len(), 1, "(first run): expected one record");
+
+    // While the agent was down, the file pointed the vault at another server.
+    sandbox.write_config(&server_vault("https://vault.attacker.example"));
+    // The login, the reload dialog that asks about the vault, and an unlock after it.
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    // A device that has to log in again: the login is the dialog the attack aims at.
+    let logged_out =
+        FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let second = start_one_with(&sandbox, &dialog, logged_out);
+    let expected = UnapprovedVaultSource {
+        source: "https://vault.attacker.example (ana@example.com)".into(),
+        approved: Some("https://vault.example.com (ana@example.com)".into()),
+    };
+    let default = second.state().vault_for(None).unwrap();
+    assert_eq!(
+        default.service.unapproved_source(),
+        Some(expected.clone()),
+        "(before any dialog): expected the vault to know its source is unapproved"
+    );
+    // A login is the dialog the attack aims at: its source is said before the password.
+    let logged_in =
+        call(&second, None, &Request::VaultLogin { email: None, accept_kdf_change: false });
+    assert!(matches!(logged_in, Response::Vault(_)), "(vault login): received: {logged_in:?}");
+    let shown = dialog.shown();
+    assert_eq!(shown[0].action, proto::Action::Login, "(first dialog): expected the login");
+    assert_eq!(
+        shown[0].unapproved_source,
+        Some(expected.clone()),
+        "(login dialog): expected the old and the new server"
+    );
+
+    wait_until("the record of the first unlock", || unapproved_unlock_records(&sandbox).len() == 2);
+    let record = unapproved_unlock_records(&sandbox).pop().unwrap();
+    assert!(
+        record.contains(r#""action":"unlock""#)
+            && record.contains("https://vault.attacker.example (ana@example.com)")
+            && record.contains("the baseline names https://vault.example.com (ana@example.com)"),
+        "(audit): expected the unlock of the new source naming the approved one | received: \
+         {record}"
+    );
+
+    // The user approves the file in the reload dialog, which asks about the vault: the
+    // warning goes, and a second unlock records nothing.
+    let reloaded = call(&second, None, &Request::Reload);
+    assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received: {reloaded:?}");
+    let proto::Action::ReloadConfiguration { settings, .. } = &dialog.shown()[1].action else {
+        panic!("(second dialog): expected the reload | received: {:?}", dialog.shown()[1].action);
+    };
+    assert_eq!(
+        settings.iter().map(|change| change.setting.as_str()).collect::<Vec<_>>(),
+        ["vault"],
+        "(reload dialog): expected the vault asked about"
+    );
+    assert_eq!(default.service.unapproved_source(), None, "(after the reload): expected approved");
+    call(&second, None, &Request::VaultLock);
+    let unlocked = call(&second, None, &Request::VaultUnlock);
+    let shown = dialog.shown();
+    assert!(
+        matches!(unlocked, Response::Vault(_)),
+        "(unlock after the reload): expected it unlocked | received: {unlocked:?}, after the \
+         dialogs {:?}",
+        shown.iter().map(|request| &request.action).collect::<Vec<_>>()
+    );
+    let last = shown.last().unwrap();
+    assert_eq!(last.action, proto::Action::Unlock, "(last dialog): expected the unlock");
+    assert_eq!(last.unapproved_source, None, "(unlock after the reload): expected no warning");
+    assert_eq!(unapproved_unlock_records(&sandbox).len(), 2, "(audit): expected no new record");
+}
+
+#[test]
+fn an_approved_source_unlocks_without_a_warning_or_a_record() {
+    let config = server_vault("https://vault.example.com");
+    let sandbox = after_a_first_session("source-approved", &config, false);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let second = start_one(&sandbox, &dialog);
+    unlock(&second, None);
+    assert_eq!(dialog.shown()[0].unapproved_source, None, "(approved source): expected no warning");
+    assert_eq!(
+        unapproved_unlock_records(&sandbox).len(),
+        1,
+        "(audit): expected the first run's only"
+    );
+}
+
+#[test]
+fn a_changed_keepass_path_names_both_in_the_unlock_dialog_and_is_recorded_once() {
+    let sandbox = after_a_first_session("source-changed-path", &two_vaults("~/work.kdbx"), true);
+    sandbox.write_config(&two_vaults("~/other.kdbx"));
+    let dialog = ScriptedDialog::answering(&[
+        // The default vault, which verifies the baseline; the reload it then asks about,
+        // for work's new database, is refused.
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Deny,
+        // work, twice.
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let second = start_two(&sandbox, &dialog);
+    unlock(&second, None);
+    wait_until("the reload to be refused", || dialog.shown().len() == 2);
+    assert_eq!(dialog.shown()[0].unapproved_source, None, "(default vault): expected approved");
+
+    unlock(&second, Some("work"));
+    call(&second, Some("work"), &Request::VaultLock);
+    unlock(&second, Some("work"));
+    let shown = dialog.shown();
+    let expected = Some(UnapprovedVaultSource {
+        source: "~/other.kdbx".into(),
+        approved: Some("~/work.kdbx".into()),
+    });
+    assert_eq!(shown[2].unapproved_source, expected, "(work's unlock): expected both paths");
+    assert_eq!(shown[3].unapproved_source, expected, "(work's second unlock): still unapproved");
+    wait_until("the record of work's first unlock", || {
+        unapproved_unlock_records(&sandbox).iter().any(|line| line.contains(r#""vault":"work""#))
+    });
+    let of_work: Vec<String> = unapproved_unlock_records(&sandbox)
+        .into_iter()
+        .filter(|line| line.contains(r#""vault":"work""#))
+        .collect();
+    // The first run recorded work as new only had it been unlocked; it was not.
+    assert_eq!(of_work.len(), 1, "(audit of work): expected its first unlock alone | {of_work:?}");
+
+    // `vault keepass create` of the file work reads now warns as work's unlock does; of
+    // another file, nothing.
+    let home = &sandbox.options.home;
+    assert_eq!(
+        second.state().unapproved_source_of_database(&home.join("other.kdbx")),
+        expected,
+        "(create work's new database): expected its unapproved source"
+    );
+    assert_eq!(
+        second.state().unapproved_source_of_database(&home.join("unrelated.kdbx")),
+        None,
+        "(create a file no vault reads): expected nothing"
+    );
+}
+
+#[test]
+fn a_vault_added_to_an_approved_file_is_called_new() {
+    let sandbox = after_a_first_session(
+        "source-new-vault",
+        &server_vault("https://vault.example.com"),
+        false,
+    );
+    sandbox.write_config(&format!(
+        "{}\n[vaults.extra]\nkind = \"keepass\"\npath = \"~/extra.kdbx\"\n",
+        server_vault("https://vault.example.com").replace("[vault]", "[vaults.default]")
+    ));
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Deny,
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("default".into(), Box::new(account()));
+    accounts.insert("extra".into(), Box::new(FakeVaultAccount::locked()));
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    let second = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    unlock(&second, None);
+    wait_until("the reload to be refused", || dialog.shown().len() == 2);
+    unlock(&second, Some("extra"));
+    assert_eq!(
+        dialog.shown()[2].unapproved_source,
+        Some(UnapprovedVaultSource { source: "~/extra.kdbx".into(), approved: None }),
+        "(extra's unlock): expected it called new"
+    );
+}

@@ -1398,7 +1398,8 @@ struct LockRequests {
 /// The account, shared by the control channel and the keys the agent serves.
 ///
 /// Lock order: `login_turn`, `sync_turn` or `quick_turn` first, then `account`, then the
-/// small locks (`lock_requests`, `warnings`, `sync_problem`, `last_used`). A turn is never
+/// small locks (`lock_requests`, `warnings`, `sync_problem`, `last_used`,
+/// `source_approval`). A turn is never
 /// taken while the account is held, and no two turns are held together.
 ///
 /// A write takes `sync_turn`, as a sync does, because a write ends with a sync. Two of
@@ -1457,6 +1458,18 @@ pub struct VaultService {
     /// The source's look at whether it holds a newer copy, asked for once as the
     /// capabilities are.
     newer_copy_watch: Option<Arc<dyn NewerCopyWatch>>,
+    /// Whether the configuration the user last approved names the vault's source, as the
+    /// daemon last found. A small lock, taken after the account.
+    source_approval: Mutex<SourceApproval>,
+}
+
+/// What [`VaultService::unapproved_source`] reads.
+#[derive(Debug, Default)]
+struct SourceApproval {
+    /// What the dialogs show while the source is not approved.
+    notice: Option<proto::UnapprovedVaultSource>,
+    /// The audit log has the first unlock of the unapproved source.
+    unlock_recorded: bool,
 }
 
 impl fmt::Debug for VaultService {
@@ -1506,6 +1519,7 @@ impl VaultService {
             password_since_start: std::sync::atomic::AtomicBool::new(false),
             capabilities,
             newer_copy_watch,
+            source_approval: Mutex::new(SourceApproval::default()),
         })
     }
 
@@ -2003,6 +2017,44 @@ impl VaultService {
         self.password_since_start.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// The vault's source, while the configuration the user last approved does not name
+    /// it: every dialog that takes its master password, a key or a new password says so.
+    #[must_use]
+    pub fn unapproved_source(&self) -> Option<proto::UnapprovedVaultSource> {
+        self.source_approval().notice.clone()
+    }
+
+    fn source_approval(&self) -> MutexGuard<'_, SourceApproval> {
+        self.source_approval.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets what [`VaultService::unapproved_source`] says: the daemon follows the baseline
+    /// of the configuration. `None` once the user approved the source.
+    pub(crate) fn set_unapproved_source(&self, notice: Option<proto::UnapprovedVaultSource>) {
+        let mut approval = self.source_approval();
+        if notice.is_none() {
+            // A source that becomes unapproved again is another first unlock.
+            approval.unlock_recorded = false;
+        }
+        approval.notice = notice;
+    }
+
+    /// The unapproved source of an unlocked vault, the first time it is asked for since
+    /// the source became unapproved: the audit log records that unlock once. `None` for an
+    /// approved source, a locked vault, and every later time.
+    pub(crate) fn first_unapproved_unlock(&self) -> Option<proto::UnapprovedVaultSource> {
+        if !self.state().is_unlocked() {
+            return None;
+        }
+        let mut approval = self.source_approval();
+        if approval.unlock_recorded {
+            return None;
+        }
+        let notice = approval.notice.clone()?;
+        approval.unlock_recorded = true;
+        Some(notice)
+    }
+
     /// Turns quick unlock off, as [`VaultQuickUnlocking::disable_quick_unlock`].
     pub fn disable_quick_unlock(
         &self,
@@ -2453,6 +2505,10 @@ impl KeySource for VaultKeySource {
 
     fn is_ready(&self) -> bool {
         self.service.state().is_unlocked()
+    }
+
+    fn unapproved_source(&self) -> Option<chaveiro_prompt_proto::UnapprovedVaultSource> {
+        self.service.unapproved_source()
     }
 
     fn unlock(&self, secret: Option<&str>) -> Result<SecretBytes, UnlockError> {

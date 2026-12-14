@@ -119,6 +119,16 @@ pub struct PromptRequest {
     /// prompter shipped with the daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<String>,
+    /// The vault the request takes a master password, a key or a new password for reads a
+    /// source the configuration the user last approved does not name. The prompter says so
+    /// before anything is typed and asks for a deliberate step to answer. Absent for a
+    /// source the user approved and for a request about no vault.
+    ///
+    /// Added in version 1 of the contract without a change of number. A prompter built
+    /// before it fails to read a request that carries it, which counts as a denial: a
+    /// prompter that cannot show the warning cannot take the password either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unapproved_source: Option<UnapprovedVaultSource>,
     /// Milliseconds the user has, counted from when the prompter receives the request. A
     /// relative value keeps the two processes independent of wall-clock adjustments.
     pub timeout_ms: u64,
@@ -163,6 +173,21 @@ pub struct QuickUnlock {
     pub credential: String,
     /// The bytes to sign, in base64 (standard alphabet, with padding).
     pub challenge: String,
+}
+
+/// A vault source the configuration the user last approved does not name: see
+/// [`PromptRequest::unapproved_source`]. Someone who can edit the configuration file could
+/// have pointed the vault at a server or a database of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct UnapprovedVaultSource {
+    /// What the vault reads now, in words: the server and the account, or the database.
+    pub source: String,
+    /// What the vault read in the configuration the user last approved, when that one
+    /// named it. Absent for a vault it did not name, and when there is no such
+    /// configuration yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<String>,
 }
 
 /// What a [`QuickUnlock`] does.
@@ -1057,6 +1082,7 @@ mod tests {
             quick_unlock: None,
             quick_unlock_notice: None,
             vault: None,
+            unapproved_source: None,
             timeout_ms: 90_000,
         }
     }
@@ -1347,6 +1373,40 @@ mod tests {
         assert!(
             error.to_string().contains("unknown field `quick-unlock-notice`"),
             "(old prompter): expected it to refuse the notice | received: {error}"
+        );
+    }
+
+    #[test]
+    fn an_unapproved_vault_source_has_a_stable_wire_form_that_old_prompters_refuse() {
+        let changed = PromptRequest {
+            quick_unlock: None,
+            unapproved_source: Some(UnapprovedVaultSource {
+                source: "https://evil.example (ana@example.com)".into(),
+                approved: Some("https://vault.example.com (ana@example.com)".into()),
+            }),
+            ..vault_unlock_with_hello()
+        };
+        let json = serde_json::to_value(&changed).unwrap();
+        assert_eq!(
+            json["unapproved-source"],
+            serde_json::json!({
+                "source": "https://evil.example (ana@example.com)",
+                "approved": "https://vault.example.com (ana@example.com)"
+            })
+        );
+        let line = serde_json::to_string(&changed).unwrap();
+        assert_eq!(serde_json::from_str::<PromptRequest>(&line).unwrap(), changed);
+
+        let new = UnapprovedVaultSource { source: "~/work.kdbx".into(), approved: None };
+        assert_eq!(
+            serde_json::to_value(&new).unwrap(),
+            serde_json::json!({ "source": "~/work.kdbx" })
+        );
+
+        let error = serde_json::from_str::<RequestBeforeQuickUnlock>(&line).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field `unapproved-source`"),
+            "(old prompter): expected it to refuse the unapproved source | received: {error}"
         );
     }
 

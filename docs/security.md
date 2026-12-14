@@ -1276,6 +1276,21 @@ What a start does:
   other; when a key file sealed it, for no vault at all, so the first unlock after the
   upgrade asks about the vault once. At the unlock that verifies it, when the file loosens
   nothing, it is sealed again with what each vault reads.
+- Holding the settings is not enough for such a vault: its login or unlock dialog takes a
+  master password, which a file that points `[vault]` at a server of its own would
+  collect. So every dialog that takes a vault's master password, API key or new password
+  (login, unlock, the use of a vault key while the vault is locked, turning quick unlock
+  on, and a KeePass database's new key, or the creation of the file a vault reads) says
+  so before anything is typed, while the baseline does not name the vault with what it
+  reads: it shows what the vault reads now and, for a vault the baseline knows, what the
+  baseline names, starts on Cancel with the password field left for the user to move to,
+  keeps its approving button off until its list was read, and does not start Windows
+  Hello on its own. A prompter too old to show this refuses the request. The audit log
+  gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
+  a source in a run. The warning goes once a reload, or the reload dialog the verifying
+  unlock opens, loads a file that names the source. With no baseline, nothing names any
+  source, so the first run warns too; recording its baseline at the first unlock does not
+  count as approving until the next start, while a reload does.
 - A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
   until the baseline is verified and names it. Before that the baseline cannot be checked,
   so what it says about the prompter is not believed. A file that names another prompter
@@ -1318,7 +1333,13 @@ What this still does not stop:
   no vault, trust the file as it stands: there is nothing to hold it to.
 - Until the first unlock the baseline cannot be authenticated, so it is believed only for
   what cannot harm: it can make the agent stricter, never looser. A forged baseline that
-  names the attacker's prompter does not get it used.
+  names the attacker's prompter does not get it used. The vault sources it names are the
+  exception: they decide whether that first unlock warns, and checking them needs the
+  key that unlock gives. A forged baseline that names the attacker's server is caught by
+  that unlock (the MAC fails, the audit log says so, and later dialogs warn), after the
+  password was typed without a warning. A login sends that password's hash to the
+  server; an unlock of an account the device holds does not. An older baseline put back
+  with its file names only sources you once approved.
 - The derived key sits in the agent's memory, with the keys the agent already holds there;
   hardening protects both alike.
 - A vault key the agent did not serve before is not compared: its policy is bounded by
