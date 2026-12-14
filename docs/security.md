@@ -1521,8 +1521,20 @@ When the vault is a KeePass database file, the above holds with these difference
   the last unlock saw are reported.
 - Clients draw new seeds at every save, so the key a derivation gives opens one save only.
   To follow the file while it is unlocked the agent keeps the 32-byte digest of the
-  password and key file in memory, wiped when the vault locks, and derives again at each
-  reload. A reload that fails leaves what was read in place and says why.
+  password and key file, and derives again at each reload. A reload that fails leaves what
+  was read in place and says why.
+- That digest and the key the derivation gave for the file as read are
+  [sealed](#the-agent-process) in a session of that read, which a lock, the vault's
+  timeout or the next read of the file ends. A reload, a password check, a write, a change
+  of master key and the key that authenticates the [baseline](#restarting) each open the
+  digest, and wipe it after. The agent keeps no decrypted copy of the document for
+  writing: it keeps the file's bytes as it read them, still encrypted, and a write or a
+  change of master key opens the derived key, decrypts them into an editor while other
+  requests go on, and drops the editor once the file is saved. The entries read are held
+  decrypted, in memory wiped when the vault locks. The inner stream key, which hides
+  protected values inside the file, is used while the file is parsed and not kept.
+- When the system sealer stops working while the database is unlocked, nothing sealed
+  opens any more. The agent logs why and locks the vault, which a new unlock seals again.
 - A locked database lists its SSH keys from a record in the cache directory
   (`vault/keepass.json`): the name, entry id and public key of each, and the settings of
   the last key derivation. Nothing vouches for it, so it decides nothing, as with the

@@ -962,6 +962,20 @@ pub trait VaultAccount: Send {
     /// Drops the keys. Locking a vault that is not unlocked does nothing.
     fn lock(&mut self);
 
+    /// A value sealed in the session the unlocked vault's secrets are sealed in, for a test
+    /// to see that session end. `None` while locked, and for an account that seals nothing.
+    #[cfg(test)]
+    fn sealing_probe(&self) -> Option<chaveiro_core::seal::SealedValue> {
+        None
+    }
+
+    /// Why the memory sealer of the unlocked vault fails, when it does: the vault then
+    /// looks unlocked and nothing it sealed opens, so [`VaultService`] locks it. `None`
+    /// while it works, while locked, and for an account that seals nothing.
+    fn sealer_failure(&self) -> Option<String> {
+        None
+    }
+
     /// A 32-byte key for authenticating a record of the agent's own, which only whoever
     /// can unlock this vault can derive: a one-way function of the account's secret key
     /// with `label` as its context. `None` while locked, and for a source whose secrets a
@@ -1588,6 +1602,7 @@ impl VaultService {
     pub fn sync(&self) -> Result<(), SyncError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
         let result = self.sync_once();
+        let result = self.sealer_checked(result);
         match &result {
             Ok(()) => {
                 // The copy is the server's now, trash included.
@@ -1637,6 +1652,12 @@ impl VaultService {
     /// leaves the write standing; [`Written::sync_problem`] says why, and
     /// [`VaultService::sync_problem`] too unless a lock or other change came first.
     pub fn write(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
+        let written = self.write_once(plan);
+        self.sealer_checked(written)
+    }
+
+    /// [`VaultService::write`], before a failure is looked into.
+    fn write_once(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
         let send = {
             let mut account = self.account();
@@ -1743,6 +1764,15 @@ impl VaultService {
         &self,
         change: &MasterKeyChange<'_>,
     ) -> Result<KeyChanged, KeyChangeError> {
+        let changed = self.change_master_key_once(change);
+        self.sealer_checked(changed)
+    }
+
+    /// [`VaultService::change_master_key`], before a failure is looked into.
+    fn change_master_key_once(
+        &self,
+        change: &MasterKeyChange<'_>,
+    ) -> Result<KeyChanged, KeyChangeError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
         let send = {
             let mut account = self.account();
@@ -1787,10 +1817,14 @@ impl VaultService {
     }
 
     /// The key of [`VaultAccount::derived_key`] for `label`, when the vault is unlocked and
-    /// its source has one.
+    /// its source has one. A key missing because the memory sealer failed locks the vault.
     #[must_use]
     pub fn derived_key(&self, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
-        self.account().derived_key(label)
+        let key = self.account().derived_key(label);
+        if key.is_none() {
+            self.lock_if_sealer_failed();
+        }
+        key
     }
 
     /// The SSH key items, less the ones moved to the trash since the latest sync.
@@ -1827,17 +1861,18 @@ impl VaultService {
     /// Proves the master password: unlocks a locked vault, and checks the password against
     /// an unlocked one without changing it.
     pub fn prove_password(&self, password: &str) -> Result<(), VaultError> {
-        let unlocked_now = {
+        let proved = {
             let mut account = self.account();
             if account.state().is_unlocked() {
-                account.verify_password(password)?;
-                false
+                account.verify_password(password).map(|()| false)
             } else {
-                let reported = account.unlock(password)?;
-                self.kept_warnings().take(reported);
-                true
+                account.unlock(password).map(|reported| {
+                    self.kept_warnings().take(reported);
+                    true
+                })
             }
         };
+        let unlocked_now = self.sealer_checked(proved)?;
         self.password_proved();
         self.mark_used();
         if unlocked_now {
@@ -2006,6 +2041,29 @@ impl VaultService {
             self.announce(VaultChange::Locked);
         }
         was_unlocked
+    }
+
+    /// Locks the vault when its memory sealer fails ([`VaultAccount::sealer_failure`]), and
+    /// logs why: it would look unlocked while every request fails, and a derived key would
+    /// be missing with nothing said. Asked after a request that failed or came back empty,
+    /// so a working vault pays nothing for it. Must not be called with the account held.
+    fn lock_if_sealer_failed(&self) {
+        let failure = self.account().sealer_failure();
+        if let Some(reason) = failure {
+            crate::diagnostics::error(format_args!(
+                "vault: (memory sealing): expected the unlocked vault's values to open | \
+                 received: {reason}; locking it, unlock it again"
+            ));
+            self.lock(&format!("its memory sealer failed: {reason}"));
+        }
+    }
+
+    /// `result`, after locking the vault if it failed because the memory sealer did.
+    fn sealer_checked<T, E>(&self, result: Result<T, E>) -> Result<T, E> {
+        if result.is_err() {
+            self.lock_if_sealer_failed();
+        }
+        result
     }
 
     fn login_turn(&self) -> MutexGuard<'_, ()> {
@@ -2221,10 +2279,9 @@ impl VaultService {
             return Err(VaultError::Unavailable(PRIVATE_KEY_REFUSAL.to_owned()));
         }
         let started = Instant::now();
-        let revealed = self
-            .account()
-            .reveal(item_id, field, unix_seconds)?
-            .filter(|revealed| !revealed.value.is_empty());
+        // Bound first: the account is released before a failure is looked into.
+        let revealed = self.account().reveal(item_id, field, unix_seconds);
+        let revealed = self.sealer_checked(revealed)?.filter(|revealed| !revealed.value.is_empty());
         // What opening the sealed owner key and decrypting one field costs.
         crate::diagnostics::debug(format_args!(
             "timing: item {item_id}: revealed one field in {} µs",
@@ -2249,7 +2306,8 @@ impl VaultService {
         item_id: &str,
         listed_public_blob: &[u8],
     ) -> Result<SecretBytes, UnlockError> {
-        let text = self.account().ssh_private_key(item_id).map_err(|error| match error {
+        let text = self.account().ssh_private_key(item_id);
+        let text = self.sealer_checked(text).map_err(|error| match error {
             VaultError::WrongPassword => UnlockError::WrongSecret,
             VaultError::Unavailable(reason) => UnlockError::Unavailable(reason),
         })?;

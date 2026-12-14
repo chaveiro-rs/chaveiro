@@ -176,7 +176,7 @@ impl VaultQuickUnlocking for KeePassAccount {
                                     .to_owned(),
                             });
                         };
-                        let key = CompositeKey::from_digest(*digest);
+                        let key = CompositeKey::copied_from_digest(&digest);
                         // The slow part, here so the account is free meanwhile.
                         let file = read_database_file(&location.database)
                             .map_err(OpenFailure::Unavailable)
@@ -230,6 +230,8 @@ impl VaultQuickUnlocking for KeePassAccount {
             // The file cannot be read now: the envelope is as good as it was.
             Err(OpenFailure::Unavailable(reason)) => return Err(unavailable(reason)),
         };
+        // Sealed before the unlock is counted: one that fails here uses up none of them.
+        let sealed = self.seal_read(file, &key).map_err(unavailable)?;
         if let Some(store) = &self.quick_unlock {
             QuickUnlockEntries::new(store.tokens.as_ref())
                 .count_unlock(&opened, &limits, &binding_of(&self.location), &mut system_rng())
@@ -240,7 +242,7 @@ impl VaultQuickUnlocking for KeePassAccount {
         // key: one that is what an empty password gives, with or without the key file,
         // holds no secret.
         self.password_in_key = password_is_in_key(&self.location, &key);
-        Ok(self.take(file, key))
+        Ok(self.take_sealed(sealed))
     }
 
     fn start_enable_quick_unlock(&mut self) -> Result<QuickUnlockEnrolment, QuickUnlockFailure> {

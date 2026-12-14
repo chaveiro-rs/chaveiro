@@ -73,7 +73,7 @@ fn string_of(account: &KeePassAccount, id: &str, key: &str) -> Option<String> {
 
 fn history_len(account: &KeePassAccount, id: &str) -> usize {
     let uuid = mapping::uuid_of_id(id).unwrap();
-    account.unlocked.as_ref().unwrap().editor.as_ref().unwrap().history_of(uuid).len()
+    account.unlocked.as_ref().unwrap().editor().unwrap().history_of(uuid).len()
 }
 
 fn editable_login(account: &KeePassAccount, id: &str) -> LoginItem {
@@ -982,7 +982,7 @@ fn an_entry_without_the_marker_stays_a_login_and_a_marker_it_does_not_take_is_ke
 /// The groups of the file as it is now, by path, the root group left out.
 fn group_paths(scratch: &Scratch) -> Vec<String> {
     let account = reopened(scratch);
-    let editor = account.unlocked.as_ref().unwrap().editor.as_ref().unwrap();
+    let editor = account.unlocked.as_ref().unwrap().editor().unwrap();
     editor.groups().into_iter().skip(1).map(|group| group.path.join("/")).collect()
 }
 

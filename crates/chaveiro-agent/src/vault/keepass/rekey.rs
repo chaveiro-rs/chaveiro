@@ -21,12 +21,14 @@ use chaveiro_platform::safe_replace::ReplaceSteps;
 use sha2::{Digest, Sha256};
 
 use super::write::{
-    Landed, OnDisk, SavePlace, fill_random, newer_file_failure, read_on_disk, unix_seconds,
+    Landed, OnDisk, SavePlace, fill_random, newer_file_failure, nothing_written, read_on_disk,
+    unix_seconds,
 };
 use super::{
-    FileRead, KeePassAccount, KeePassLocation, candidate_keys, check_key_file_for, in_database,
-    read_key_file, read_only_reason, transform_limits,
+    FileRead, KeePassAccount, KeePassLocation, ReadForWrite, candidate_keys, check_key_file_for,
+    in_database, read_key_file, read_only_reason, transform_limits,
 };
+use crate::diagnostics;
 use crate::vault::{
     KeyChangeError, KeyChanged, KeyFileChange, MasterKeyChange, SentWrite, VaultError,
     VaultKeyChanging, WriteError, WriteSend,
@@ -42,9 +44,11 @@ impl VaultKeyChanging for KeePassAccount {
         if let Some(reason) = read_only_reason(&self.location.database) {
             return Err(WriteError::Refused(reason));
         }
-        let base =
-            unlocked.editor.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
-        let kept_password = current_password(&self.location, &unlocked.key, change)?;
+        if let Err(reason) = &unlocked.editable {
+            return Err(WriteError::Refused(reason.clone()));
+        }
+        let old_key = unlocked.composite_key().map_err(WriteError::Unavailable)?;
+        let kept_password = current_password(&self.location, &old_key, change)?;
         let password = match change.new_password {
             Some("") => {
                 return Err(WriteError::Refused(
@@ -78,14 +82,16 @@ impl VaultKeyChanging for KeePassAccount {
         let new_key =
             CompositeKey::new(password, key_file_bytes.as_ref().map(|bytes| bytes.as_slice()))
                 .map_err(|error| WriteError::Refused(error.to_string()))?;
+        // The key only: the file is opened in the job, as a write opens it.
+        let source = unlocked.for_write().map_err(WriteError::Unavailable)?;
         let job = KeyChangeJob {
             generation: self.generation,
             location: self.location.clone(),
             new_location: KeePassLocation { key_file, ..self.location.clone() },
-            old_key: CompositeKey::from_digest(*unlocked.key.expose_digest()),
+            old_key,
             new_key,
             password_in_new_key: password.is_some_and(|password| !password.is_empty()),
-            base: base.clone(),
+            source,
             read: unlocked.file,
             steps: Arc::clone(&self.replace_steps),
         };
@@ -122,18 +128,30 @@ impl VaultKeyChanging for KeePassAccount {
         let current = generation == self.generation && self.unlocked.is_some();
         // Whatever unlock or quick unlock was on its way started from the old key.
         self.generation += 1;
-        let locked = match opened {
-            Some(opened) if current => {
-                self.password_in_key = password_in_new_key;
-                let _ = self.take(opened, new_key);
-                false
-            }
+        // A key that did not seal leaves the account with the old one, which opens the file
+        // no more: locked, as below, and the log says why.
+        let taken = match opened {
+            Some(opened) if current => match self.take(opened, new_key) {
+                Ok(_) => true,
+                Err(reason) => {
+                    diagnostics::warning(format_args!(
+                        "vault {}: (database under its new master key): expected it sealed \
+                         as read | received: {reason}; locked",
+                        self.name
+                    ));
+                    false
+                }
+            },
+            _ => false,
+        };
+        let locked = if taken {
+            self.password_in_key = password_in_new_key;
+            false
+        } else {
             // Another program saved right after, or the vault locked or unlocked again: what
             // the account holds is not the file, and the old key opens it no more.
-            _ => {
-                self.unlocked = None;
-                true
-            }
+            self.unlocked = None;
+            true
         };
         Ok(KeyChanged {
             key_file: self.location.key_file.clone(),
@@ -193,8 +211,8 @@ struct KeyChangeJob {
     old_key: CompositeKey,
     new_key: CompositeKey,
     password_in_new_key: bool,
-    /// The database as the account read it.
-    base: Editor,
+    /// The database as the account read it, still to open.
+    source: ReadForWrite,
     read: FileRead,
     steps: Arc<dyn ReplaceSteps + Send + Sync>,
 }
@@ -235,7 +253,7 @@ impl KeyChangeJob {
         let database = &self.location.database;
         let OnDisk { path, bytes, stamp } = read_on_disk(database)?;
         let mut editor = if <[u8; 32]>::from(Sha256::digest(&bytes)) == self.read.digest {
-            self.base.clone()
+            self.source.open().map_err(nothing_written)?
         } else {
             // Another program saved since the unlock: its file is the one that gets the new
             // key, so what it did stays.
@@ -255,6 +273,6 @@ impl KeyChangeJob {
                 ))
             })?;
         let place = SavePlace { location: &self.location, path: &path, stamp };
-        place.put_in_place(&editor, &saved, self.steps.as_ref())
+        place.put_in_place(&editor, saved, self.steps.as_ref())
     }
 }
