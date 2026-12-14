@@ -29,12 +29,33 @@ pub struct Config {
     pub agent: AgentConfig,
     /// How the agent runs its password manager window.
     pub window: WindowConfig,
-    /// The vault server. `None` runs the agent with local key files only.
-    pub vault: Option<VaultConfig>,
+    /// The vaults, in the order of the file: one for each `[vaults.<name>]` table, or the
+    /// one `[vault]` names, called [`VaultConfig::DEFAULT_NAME`]. None runs the agent with
+    /// local key files only.
+    pub vaults: Vec<VaultConfig>,
     /// Configured keys, in the order they appear in the file. The agent lists them to
     /// `ssh` in this order, and servers count every key offered against their attempt
     /// limit.
     pub keys: Vec<KeyConfig>,
+}
+
+impl Config {
+    /// The vault called `name`.
+    #[must_use]
+    pub fn vault(&self, name: &str) -> Option<&VaultConfig> {
+        self.vaults.iter().find(|vault| vault.name == name)
+    }
+
+    /// The vault a request that names none is for: the one called
+    /// [`VaultConfig::DEFAULT_NAME`], or the only one. `None` when there is no vault, or
+    /// several and none of them is the default.
+    #[must_use]
+    pub fn default_vault(&self) -> Option<&VaultConfig> {
+        match self.vaults.as_slice() {
+            [only] => Some(only),
+            several => several.iter().find(|vault| vault.name == VaultConfig::DEFAULT_NAME),
+        }
+    }
 }
 
 /// Settings of the agent as a whole.
@@ -134,9 +155,15 @@ impl VaultSource {
     }
 }
 
-/// Settings of the vault.
+/// Settings of one vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultConfig {
+    /// What the vault is called: the `<name>` of `[vaults.<name>]`, or
+    /// [`VaultConfig::DEFAULT_NAME`] for `[vault]`.
+    pub name: String,
+    /// The table the file writes it in, `vault` or `vaults.<name>`, which names its
+    /// settings in messages: `vault.lock_after`, `vaults.work.lock_after`.
+    pub table: String,
     /// Where the vault comes from.
     pub source: VaultSource,
     /// Idle time after which the vault locks. `None` keeps it unlocked until an event or
@@ -161,6 +188,9 @@ pub struct VaultConfig {
 }
 
 impl VaultConfig {
+    /// The name of the vault `[vault]` writes, and of the one a request that names no
+    /// vault is for when there are several.
+    pub const DEFAULT_NAME: &str = "default";
     /// How long an unlocked vault may go unused when the configuration does not say.
     pub const DEFAULT_LOCK_AFTER: Duration = Duration::from_secs(15 * 60);
     /// How long a copied secret stays on the clipboard when the configuration does not say.
@@ -209,11 +239,26 @@ pub enum KeySource {
     /// An SSH key item in the vault. The synced policy comes from the item; this entry can
     /// only tighten it.
     Vault {
+        /// The vault that holds the item: `vault = "<name>"`. `None` only where the file
+        /// has one vault or none, and then it is that one.
+        vault: Option<String>,
         /// Which item.
         selector: VaultKeySelector,
         /// The local restrictions.
         tighten: PolicyOverride,
     },
+}
+
+impl KeySource {
+    /// Whether this is a vault key that the vault called `vault` holds: one naming it, or
+    /// one naming none, which the file allows only beside a single vault.
+    #[must_use]
+    pub fn is_held_by_vault(&self, vault: &str) -> bool {
+        match self {
+            Self::Vault { vault: named, .. } => named.as_deref().is_none_or(|name| name == vault),
+            Self::File { .. } => false,
+        }
+    }
 }
 
 /// How a `[keys.<name>]` entry names a vault item.
@@ -274,12 +319,12 @@ impl FromStr for Config {
             }])
         })?;
         let mut problems = Problems::default();
-        let config = Self {
-            agent: validate_agent(raw.agent.unwrap_or_default(), &mut problems),
-            window: validate_window(raw.window.unwrap_or_default(), &mut problems),
-            vault: raw.vault.map(|vault| validate_vault(vault, &mut problems)),
-            keys: validate_keys(raw.keys, &mut problems),
-        };
+        // In the order of the file's usual tables, so the problems are too.
+        let agent = validate_agent(raw.agent.unwrap_or_default(), &mut problems);
+        let window = validate_window(raw.window.unwrap_or_default(), &mut problems);
+        let vaults = validate_vaults(raw.vault, raw.vaults, &mut problems);
+        let keys = validate_keys(raw.keys, &vaults, &mut problems);
+        let config = Self { agent, window, vaults, keys };
         if problems.0.is_empty() { Ok(config) } else { Err(ConfigErrors(problems.0)) }
     }
 }
@@ -322,6 +367,7 @@ struct RawConfig {
     agent: Option<RawAgent>,
     window: Option<RawWindow>,
     vault: Option<RawVault>,
+    vaults: Option<BTreeMap<String, Spanned<RawVault>>>,
     #[serde(default)]
     keys: BTreeMap<String, Spanned<RawKey>>,
 }
@@ -365,6 +411,7 @@ struct RawVault {
 #[serde(deny_unknown_fields)]
 struct RawKey {
     source: Option<String>,
+    vault: Option<String>,
     path: Option<String>,
     item_id: Option<String>,
     fingerprint: Option<String>,
@@ -486,40 +533,131 @@ fn validate_window(raw: RawWindow, problems: &mut Problems) -> WindowConfig {
     window
 }
 
-/// Reports a `[vault]` setting that belongs to another `kind` than the one in force.
-fn only_for_kind(problems: &mut Problems, setting: &str, set: bool, kind: &str, written: &str) {
+/// Checks the vaults of the file: `[vault]`, read as one called
+/// [`VaultConfig::DEFAULT_NAME`], or the `[vaults.<name>]` tables, in the order of the
+/// file. Not both: which one a request without a name is for would be anybody's guess.
+fn validate_vaults(
+    legacy: Option<RawVault>,
+    named: Option<BTreeMap<String, Spanned<RawVault>>>,
+    problems: &mut Problems,
+) -> Vec<VaultConfig> {
+    let named = match (legacy, named) {
+        (Some(_), Some(named)) if !named.is_empty() => {
+            problems.add(
+                "vaults",
+                "expected either one [vault] table or [vaults.<name>] tables | received: both; \
+                 move the settings of [vault] to [vaults.default]",
+            );
+            return Vec::new();
+        }
+        (Some(raw), _) => {
+            return vec![validate_vault(VaultConfig::DEFAULT_NAME, "vault", raw, problems)];
+        }
+        (None, named) => named.unwrap_or_default(),
+    };
+    // The map sorts by name; the span of each table restores the order of the file.
+    let mut entries: Vec<(String, Spanned<RawVault>)> = named.into_iter().collect();
+    entries.sort_by_key(|(_, raw)| raw.span().start);
+    let mut vaults: Vec<VaultConfig> = Vec::with_capacity(entries.len());
+    for (name, raw) in entries {
+        let table = format!("vaults.{name}");
+        if !is_plain_name(&name) {
+            problems.add(
+                &table,
+                format!(
+                    "expected a name made of letters, digits, '_', '-' or '.' | received: {name:?}"
+                ),
+            );
+        }
+        let vault = validate_vault(&name, &table, raw.into_inner(), problems);
+        if let Some(other) = vaults.iter().find(|other| same_source(&other.source, &vault.source)) {
+            let (setting, what) = match &vault.source {
+                VaultSource::KeePass { .. } => ("path", "a database"),
+                VaultSource::Bitwarden { .. } => ("email", "an account"),
+            };
+            problems.add(
+                format!("{table}.{setting}"),
+                format!(
+                    "expected {what} no other vault opens | received: the one of {}; each vault \
+                     keeps its own copy, session and lock, so one source in two would unlock \
+                     and lock apart from itself",
+                    other.table
+                ),
+            );
+        }
+        vaults.push(vault);
+    }
+    vaults
+}
+
+/// Whether two vaults read the same source: one database file, or one account on one
+/// server. Accounts that the file does not name by email cannot be told apart here.
+fn same_source(one: &VaultSource, other: &VaultSource) -> bool {
+    match (one, other) {
+        (VaultSource::KeePass { path: one, .. }, VaultSource::KeePass { path: other, .. }) => {
+            !one.is_empty() && one == other
+        }
+        (
+            VaultSource::Bitwarden { server: one_server, email: Some(one_email) },
+            VaultSource::Bitwarden { server: other_server, email: Some(other_email) },
+        ) => one_server == other_server && one_email.eq_ignore_ascii_case(other_email),
+        _ => false,
+    }
+}
+
+/// Whether `name` is made of the characters a key or a vault name may have: ASCII letters,
+/// digits, `_`, `-` and `.`, and at least one.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Reports a setting of the vault table `table` that belongs to another `kind` than the
+/// one in force.
+fn only_for_kind(
+    problems: &mut Problems,
+    table: &str,
+    setting: &str,
+    set: bool,
+    kind: &str,
+    written: &str,
+) {
     if set {
         problems.add(
-            format!("vault.{setting}"),
+            format!("{table}.{setting}"),
             format!("expected it only with kind = \"{kind}\" | received: kind = \"{written}\""),
         );
     }
 }
 
-/// The source `[vault]` names, with every setting of the other kind reported.
-fn validate_vault_source(raw: &RawVault, problems: &mut Problems) -> VaultSource {
+/// The source the vault table `table` names, with every setting of the other kind
+/// reported.
+fn validate_vault_source(table: &str, raw: &RawVault, problems: &mut Problems) -> VaultSource {
+    let at = |setting: &str| format!("{table}.{setting}");
     match raw.kind.as_deref() {
         Some("keepass") => {
-            only_for_kind(problems, "server", raw.server.is_some(), "bitwarden", "keepass");
-            only_for_kind(problems, "email", raw.email.is_some(), "bitwarden", "keepass");
+            let mut other_kind = |setting, set| {
+                only_for_kind(problems, table, setting, set, "bitwarden", "keepass");
+            };
+            other_kind("server", raw.server.is_some());
+            other_kind("email", raw.email.is_some());
             // Nothing to sync with: the file is read again when it changes.
-            let interval = raw.sync_interval.is_some();
-            only_for_kind(problems, "sync_interval", interval, "bitwarden", "keepass");
+            other_kind("sync_interval", raw.sync_interval.is_some());
             let path = match raw.path.as_deref().map(|path| file_location(path, "a .kdbx file")) {
                 Some(Ok(path)) => path,
                 Some(Err(message)) => {
-                    problems.add("vault.path", message);
+                    problems.add(at("path"), message);
                     String::new()
                 }
                 None => {
                     problems
-                        .add("vault.path", "expected the path of a .kdbx file | received: nothing");
+                        .add(at("path"), "expected the path of a .kdbx file | received: nothing");
                     String::new()
                 }
             };
             let key_file = raw.key_file.as_deref().and_then(|key_file| {
                 file_location(key_file, "a key file")
-                    .map_err(|message| problems.add("vault.key_file", message))
+                    .map_err(|message| problems.add(at("key_file"), message))
                     .ok()
             });
             VaultSource::KeePass {
@@ -532,22 +670,24 @@ fn validate_vault_source(raw: &RawVault, problems: &mut Problems) -> VaultSource
             let written = kind.unwrap_or("bitwarden");
             if written != "bitwarden" {
                 problems.add(
-                    "vault.kind",
+                    at("kind"),
                     format!("expected bitwarden | keepass | received: {written:?}"),
                 );
             }
-            only_for_kind(problems, "path", raw.path.is_some(), "keepass", written);
-            only_for_kind(problems, "key_file", raw.key_file.is_some(), "keepass", written);
-            let weak = raw.accept_weak_kdf.is_some();
-            only_for_kind(problems, "accept_weak_kdf", weak, "keepass", written);
+            let mut other_kind = |setting, set| {
+                only_for_kind(problems, table, setting, set, "keepass", written);
+            };
+            other_kind("path", raw.path.is_some());
+            other_kind("key_file", raw.key_file.is_some());
+            other_kind("accept_weak_kdf", raw.accept_weak_kdf.is_some());
             let server = match raw.server.as_deref().map(validate_server) {
                 Some(Ok(server)) => server,
                 Some(Err(message)) => {
-                    problems.add("vault.server", message);
+                    problems.add(at("server"), message);
                     String::new()
                 }
                 None => {
-                    problems.add("vault.server", "expected a server URL | received: nothing");
+                    problems.add(at("server"), "expected a server URL | received: nothing");
                     String::new()
                 }
             };
@@ -559,14 +699,14 @@ fn validate_vault_source(raw: &RawVault, problems: &mut Problems) -> VaultSource
     }
 }
 
-fn validate_vault(raw: RawVault, problems: &mut Problems) -> VaultConfig {
-    let source = validate_vault_source(&raw, problems);
-    let cli_gate = match problems.parse("vault.cli_gate", raw.cli_gate.as_deref(), Gate::from_str) {
+/// Checks the vault called `name`, written as the table `table`.
+fn validate_vault(name: &str, table: &str, raw: RawVault, problems: &mut Problems) -> VaultConfig {
+    let at = |setting: &str| format!("{table}.{setting}");
+    let source = validate_vault_source(table, &raw, problems);
+    let cli_gate = match problems.parse(&at("cli_gate"), raw.cli_gate.as_deref(), Gate::from_str) {
         Some(Gate::Passphrase) => {
-            problems.add(
-                "vault.cli_gate",
-                "expected none | confirm | master | received: \"passphrase\"",
-            );
+            problems
+                .add(at("cli_gate"), "expected none | confirm | master | received: \"passphrase\"");
             Gate::Confirm
         }
         Some(gate) => gate,
@@ -575,7 +715,7 @@ fn validate_vault(raw: RawVault, problems: &mut Problems) -> VaultConfig {
     let lock_after = match raw.lock_after.as_deref() {
         Some("never") => None,
         other => problems
-            .parse("vault.lock_after", other, |text| {
+            .parse(&at("lock_after"), other, |text| {
                 parse_duration(text).map_err(|_| {
                     format!("expected never | a duration such as 15m | received: {text:?}")
                 })
@@ -583,11 +723,11 @@ fn validate_vault(raw: RawVault, problems: &mut Problems) -> VaultConfig {
             .or(other.is_none().then_some(VaultConfig::DEFAULT_LOCK_AFTER)),
     };
     let sync_interval = problems
-        .parse("vault.sync_interval", raw.sync_interval.as_deref(), parse_duration)
+        .parse(&at("sync_interval"), raw.sync_interval.as_deref(), parse_duration)
         .map_or(VaultConfig::DEFAULT_SYNC_INTERVAL, |interval| {
             if interval < VaultConfig::MIN_SYNC_INTERVAL {
                 problems.add(
-                    "vault.sync_interval",
+                    at("sync_interval"),
                     format!(
                         "expected at least 1m | received: {:?}",
                         raw.sync_interval.as_deref().unwrap_or_default()
@@ -597,7 +737,7 @@ fn validate_vault(raw: RawVault, problems: &mut Problems) -> VaultConfig {
             interval
         });
     let quick_unlock_max_age = problems
-        .parse("vault.quick_unlock_max_age", raw.quick_unlock_max_age.as_deref(), parse_duration)
+        .parse(&at("quick_unlock_max_age"), raw.quick_unlock_max_age.as_deref(), parse_duration)
         .map_or(VaultConfig::DEFAULT_QUICK_UNLOCK_MAX_AGE, |age| {
             let allowed =
                 VaultConfig::MIN_QUICK_UNLOCK_MAX_AGE..=VaultConfig::MAX_QUICK_UNLOCK_MAX_AGE;
@@ -605,7 +745,7 @@ fn validate_vault(raw: RawVault, problems: &mut Problems) -> VaultConfig {
                 age
             } else {
                 problems.add(
-                    "vault.quick_unlock_max_age",
+                    at("quick_unlock_max_age"),
                     format!(
                         "expected 1h to 90d | received: {:?}",
                         raw.quick_unlock_max_age.as_deref().unwrap_or_default()
@@ -615,15 +755,17 @@ fn validate_vault(raw: RawVault, problems: &mut Problems) -> VaultConfig {
             }
         });
     VaultConfig {
+        name: name.to_owned(),
+        table: table.to_owned(),
         source,
         lock_after,
         relock_on: problems
-            .parse_list("vault.relock_on", raw.relock_on.as_deref())
+            .parse_list(&at("relock_on"), raw.relock_on.as_deref())
             .map(BTreeSet::from_iter)
             .unwrap_or_else(RelockEvent::defaults),
         cli_gate,
         clipboard_clear: problems
-            .parse("vault.clipboard_clear", raw.clipboard_clear.as_deref(), parse_duration)
+            .parse(&at("clipboard_clear"), raw.clipboard_clear.as_deref(), parse_duration)
             .unwrap_or(VaultConfig::DEFAULT_CLIPBOARD_CLEAR),
         sync_interval,
         quick_unlock_max_age,
@@ -663,6 +805,7 @@ fn validate_server(server: &str) -> Result<String, String> {
 
 fn validate_keys(
     raw: BTreeMap<String, Spanned<RawKey>>,
+    vaults: &[VaultConfig],
     problems: &mut Problems,
 ) -> Vec<KeyConfig> {
     // The map sorts by name; the span of each table restores the order of the file.
@@ -672,9 +815,7 @@ fn validate_keys(
     let mut keys = Vec::with_capacity(entries.len());
     for (name, raw_key) in entries {
         let location = format!("keys.{name}");
-        if name.is_empty()
-            || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        {
+        if !is_plain_name(&name) {
             problems.add(
                 &location,
                 format!(
@@ -683,7 +824,7 @@ fn validate_keys(
             );
         }
         let problems_before = problems.0.len();
-        let source = validate_key(&location, raw_key.into_inner(), problems);
+        let source = validate_key(&location, raw_key.into_inner(), vaults, problems);
         if problems.0.len() == problems_before {
             keys.extend(source.map(|source| KeyConfig { name, source }));
         }
@@ -691,7 +832,56 @@ fn validate_keys(
     keys
 }
 
-fn validate_key(location: &str, raw: RawKey, problems: &mut Problems) -> Option<KeySource> {
+/// The vault a vault key's `vault` names, checked against the `vaults` of the file. `None`
+/// when it names none and the file has at most one vault; a missing name beside several
+/// is reported, since the agent would have to guess where the item is.
+fn validate_key_vault(
+    location: &str,
+    named: Option<String>,
+    vaults: &[VaultConfig],
+    problems: &mut Problems,
+) -> Option<String> {
+    let names =
+        || vaults.iter().map(|vault| format!("{:?}", vault.name)).collect::<Vec<_>>().join(" | ");
+    match named {
+        Some(name) if vaults.iter().any(|vault| vault.name == name) => Some(name),
+        Some(name) if vaults.is_empty() => {
+            problems.add(
+                format!("{location}.vault"),
+                format!(
+                    "expected the name of a vault of the file | received: {name:?}; the file has \
+                     no [vault] or [vaults.<name>] table"
+                ),
+            );
+            None
+        }
+        Some(name) => {
+            problems.add(
+                format!("{location}.vault"),
+                format!("expected one of {} | received: {name:?}", names()),
+            );
+            None
+        }
+        None if vaults.len() > 1 => {
+            problems.add(
+                format!("{location}.vault"),
+                format!(
+                    "expected the vault that holds the item, one of {} | received: nothing",
+                    names()
+                ),
+            );
+            None
+        }
+        None => None,
+    }
+}
+
+fn validate_key(
+    location: &str,
+    raw: RawKey,
+    vaults: &[VaultConfig],
+    problems: &mut Problems,
+) -> Option<KeySource> {
     let at = |field: &str| format!("{location}.{field}");
     let gate = problems.parse(&at("gate"), raw.gate.as_deref(), Gate::from_str);
     let retain = problems.parse(&at("retain"), raw.retain.as_deref(), Retention::from_str);
@@ -709,6 +899,7 @@ fn validate_key(location: &str, raw: RawKey, problems: &mut Problems) -> Option<
     match raw.source.as_deref().unwrap_or("file") {
         "file" => {
             for (field, present) in [
+                ("vault", raw.vault.is_some()),
                 ("item_id", raw.item_id.is_some()),
                 ("fingerprint", raw.fingerprint.is_some()),
                 ("item", raw.item.is_some()),
@@ -771,6 +962,7 @@ fn validate_key(location: &str, raw: RawKey, problems: &mut Problems) -> Option<
                     "expected none | confirm | master for a vault key | received: \"passphrase\"",
                 );
             }
+            let vault = validate_key_vault(location, raw.vault, vaults, problems);
             let selectors: Vec<VaultKeySelector> = [
                 raw.item_id.map(VaultKeySelector::ItemId),
                 raw.fingerprint.map(VaultKeySelector::Fingerprint),
@@ -799,6 +991,7 @@ fn validate_key(location: &str, raw: RawKey, problems: &mut Problems) -> Option<
                 );
             }
             Some(KeySource::Vault {
+                vault,
                 selector,
                 tighten: PolicyOverride {
                     gate,
@@ -983,7 +1176,7 @@ origins = ["local"]
     fn empty_file_is_a_valid_local_only_configuration() {
         let config: Config = "".parse().unwrap();
         assert_eq!(config, Config::default());
-        assert_eq!(config.vault, None);
+        assert_eq!(config.vaults, []);
         assert_eq!(config.agent.prompt_timeout, Duration::from_secs(90));
         assert_eq!(config.agent.burst, Duration::from_secs(30));
     }
@@ -992,7 +1185,7 @@ origins = ["local"]
     fn reference_configuration_loads_with_every_profile() {
         let config: Config = REFERENCE.parse().unwrap();
 
-        let vault = config.vault.as_ref().unwrap();
+        let vault = config.vaults.first().unwrap();
         assert_eq!(vault.source.label(), "https://vault.example.com");
         assert_eq!(vault.lock_after, Some(Duration::from_secs(900)));
         assert_eq!(
@@ -1027,6 +1220,7 @@ origins = ["local"]
         assert_eq!(
             config.keys[3].source,
             KeySource::Vault {
+                vault: None,
                 selector: VaultKeySelector::Fingerprint("SHA256:abcdef".into()),
                 tighten: PolicyOverride {
                     gate: Some(Gate::Master),
@@ -1075,7 +1269,7 @@ origins = ["local"]
             ("left out", &unset, RelockEvent::defaults()),
             ("relock_on = []", &emptied, BTreeSet::new()),
         ] {
-            let vault = config.vault.as_ref().map(|vault| vault.relock_on.clone());
+            let vault = config.vaults.first().map(|vault| vault.relock_on.clone());
             assert_eq!(
                 vault.as_ref(),
                 Some(&expected),
@@ -1171,7 +1365,10 @@ prompt = "tty"
             "http://[::1]:8222",
         ] {
             let config: Config = format!("[vault]\nserver = \"{server}\"\n").parse().unwrap();
-            assert_eq!(config.vault.unwrap().source.label(), server.trim_end_matches('/'));
+            assert_eq!(
+                config.vaults.into_iter().next().unwrap().source.label(),
+                server.trim_end_matches('/')
+            );
         }
         for server in [
             "http://vault.example.com",
@@ -1203,7 +1400,7 @@ prompt = "tty"
     #[test]
     fn quick_unlock_settings_default_to_fourteen_days_and_after_a_restart() {
         let default: Config = "[vault]\nserver = \"https://v\"\n".parse().unwrap();
-        let vault = default.vault.unwrap();
+        let vault = default.vaults.into_iter().next().unwrap();
         assert_eq!(vault.quick_unlock_max_age, Duration::from_secs(14 * 24 * 3600));
         assert!(vault.quick_unlock_after_restart);
 
@@ -1211,7 +1408,7 @@ prompt = "tty"
                            quick_unlock_after_restart = false\n"
             .parse()
             .unwrap();
-        let vault = set.vault.unwrap();
+        let vault = set.vaults.into_iter().next().unwrap();
         assert_eq!(vault.quick_unlock_max_age, Duration::from_secs(7 * 24 * 3600));
         assert!(!vault.quick_unlock_after_restart);
     }
@@ -1227,7 +1424,7 @@ prompt = "tty"
                 Ok(config) => assert!(
                     accepted,
                     "(quick_unlock_max_age {age}): expected a refusal | received: {:?}",
-                    config.vault.map(|vault| vault.quick_unlock_max_age)
+                    config.vaults.into_iter().next().map(|vault| vault.quick_unlock_max_age)
                 ),
                 Err(errors) => {
                     assert!(!accepted, "(quick_unlock_max_age {age}): received: {errors}");
@@ -1251,9 +1448,12 @@ prompt = "tty"
     fn vault_lock_after_accepts_never_and_defaults_to_fifteen_minutes() {
         let never: Config =
             "[vault]\nserver = \"https://v\"\nlock_after = \"never\"\n".parse().unwrap();
-        assert_eq!(never.vault.unwrap().lock_after, None);
+        assert_eq!(never.vaults.into_iter().next().unwrap().lock_after, None);
         let default: Config = "[vault]\nserver = \"https://v\"\n".parse().unwrap();
-        assert_eq!(default.vault.unwrap().lock_after, Some(Duration::from_secs(900)));
+        assert_eq!(
+            default.vaults.into_iter().next().unwrap().lock_after,
+            Some(Duration::from_secs(900))
+        );
         assert_eq!(
             errors("[vault]\nserver = \"https://v\"\nlock_after = \"soon\"\n"),
             ["(vault.lock_after): expected never | a duration such as 15m | received: \"soon\""]
@@ -1429,8 +1629,8 @@ prompt = "tty"
             server: "https://v".into(),
             email: Some("ana@example.com".into()),
         };
-        assert_eq!(implied.vault.as_ref().map(|vault| &vault.source), Some(&source));
-        assert_eq!(named.vault, implied.vault);
+        assert_eq!(implied.vaults.first().map(|vault| &vault.source), Some(&source));
+        assert_eq!(named.vaults, implied.vaults);
         assert_eq!(source.label(), "https://v");
         assert_eq!(source.email(), Some("ana@example.com"));
     }
@@ -1438,7 +1638,7 @@ prompt = "tty"
     #[test]
     fn a_keepass_vault_names_a_file_and_maybe_a_key_file() {
         let bare: Config = "[vault]\nkind = \"keepass\"\npath = \"~/keys.kdbx\"\n".parse().unwrap();
-        let bare = bare.vault.unwrap();
+        let bare = bare.vaults.into_iter().next().unwrap();
         assert_eq!(
             bare.source,
             VaultSource::KeePass {
@@ -1458,7 +1658,7 @@ prompt = "tty"
                             lock_after = \"5m\"\n"
             .parse()
             .unwrap();
-        let full = full.vault.unwrap();
+        let full = full.vaults.into_iter().next().unwrap();
         assert_eq!(
             full.source,
             VaultSource::KeePass {
@@ -1608,5 +1808,157 @@ prompt = "tty"
             typo.to_string().contains("trays"),
             "(unknown key): expected it named | received: {typo}"
         );
+    }
+
+    const TWO_VAULTS: &str = "\
+[vaults.personal]
+server = \"https://vault.example.com\"
+email = \"ana@example.com\"
+
+[vaults.work]
+kind = \"keepass\"
+path = \"~/work.kdbx\"
+lock_after = \"5m\"
+relock_on = []
+";
+
+    /// #208: `[vault]` is one vault called `default`, and the default one.
+    #[test]
+    fn a_vault_table_is_one_vault_called_default() {
+        let config: Config = "[vault]\nserver = \"https://vault.example.com\"\n".parse().unwrap();
+        let names: Vec<(&str, &str)> =
+            config.vaults.iter().map(|vault| (vault.name.as_str(), vault.table.as_str())).collect();
+        assert_eq!(names, [("default", "vault")]);
+        assert_eq!(config.default_vault().map(|vault| vault.name.as_str()), Some("default"));
+    }
+
+    /// #208: `[vaults.<name>]` tables keep the order of the file, each with its settings.
+    #[test]
+    fn vaults_tables_are_read_in_the_order_of_the_file() {
+        let config: Config =
+            format!("{TWO_VAULTS}\n[vaults.archive]\nkind = \"keepass\"\npath = \"~/old.kdbx\"\n")
+                .parse()
+                .unwrap();
+        let names: Vec<(&str, &str)> =
+            config.vaults.iter().map(|vault| (vault.name.as_str(), vault.table.as_str())).collect();
+        assert_eq!(
+            names,
+            [
+                ("personal", "vaults.personal"),
+                ("work", "vaults.work"),
+                ("archive", "vaults.archive")
+            ]
+        );
+        let work = config.vault("work").unwrap();
+        assert_eq!(work.lock_after, Some(Duration::from_secs(300)));
+        assert_eq!(work.relock_on, BTreeSet::new());
+        let personal = config.vault("personal").unwrap();
+        assert_eq!(personal.relock_on, RelockEvent::defaults());
+        // Several vaults and none called `default`: a request must name one.
+        assert_eq!(config.default_vault(), None);
+        let one: Config = "[vaults.only]\nserver = \"https://v\"\n".parse().unwrap();
+        assert_eq!(one.default_vault().map(|vault| vault.name.as_str()), Some("only"));
+    }
+
+    /// #208: what is wrong with a vault table is named under that table.
+    #[test]
+    fn a_problem_in_a_named_vault_is_reported_under_its_table() {
+        assert_eq!(
+            errors("[vaults.work]\nkind = \"keepass\"\nlock_after = \"soon\"\n"),
+            [
+                "(vaults.work.path): expected the path of a .kdbx file | received: nothing",
+                "(vaults.work.lock_after): expected never | a duration such as 15m | received: \"soon\"",
+            ]
+        );
+        assert_eq!(
+            errors("[vaults.\"my vault\"]\nserver = \"https://v\"\n"),
+            [
+                "(vaults.my vault): expected a name made of letters, digits, '_', '-' or '.' | received: \"my vault\""
+            ]
+        );
+    }
+
+    /// #208: `[vault]` beside `[vaults.<name>]` would leave which vault a request is for
+    /// to a guess.
+    #[test]
+    fn a_vault_table_beside_vaults_tables_is_refused() {
+        assert_eq!(
+            errors(&format!("[vault]\nserver = \"https://v\"\n\n{TWO_VAULTS}")),
+            ["(vaults): expected either one [vault] table or [vaults.<name>] tables | received: \
+              both; move the settings of [vault] to [vaults.default]"]
+        );
+    }
+
+    /// #208: two vaults that read one database, or one named account, would lock and
+    /// unlock apart from each other.
+    #[test]
+    fn two_vaults_of_one_source_are_refused() {
+        assert_eq!(
+            errors(
+                "[vaults.a]\nkind = \"keepass\"\npath = \"~/one.kdbx\"\n\
+                 [vaults.b]\nkind = \"keepass\"\npath = \"~/one.kdbx\"\n"
+            ),
+            ["(vaults.b.path): expected a database no other vault opens | received: the one of \
+              vaults.a; each vault keeps its own copy, session and lock, so one source in two \
+              would unlock and lock apart from itself"]
+        );
+        let accounts = errors(
+            "[vaults.a]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n\
+             [vaults.b]\nserver = \"https://v/\"\nemail = \"Ana@Example.com\"\n",
+        );
+        assert!(
+            accounts.len() == 1 && accounts[0].starts_with("(vaults.b.email): expected an account"),
+            "(two vaults of one account): expected one problem on vaults.b.email | received: {accounts:?}"
+        );
+        // Two accounts on one server are two vaults.
+        let config: Config = "[vaults.a]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n\
+                              [vaults.b]\nserver = \"https://v\"\nemail = \"rui@example.com\"\n"
+            .parse()
+            .unwrap();
+        assert_eq!(config.vaults.len(), 2);
+    }
+
+    /// #208: a vault key names its vault, which it must beside several.
+    #[test]
+    fn a_vault_key_names_one_of_the_vaults() {
+        let config: Config = format!(
+            "{TWO_VAULTS}\n[keys.deploy]\nsource = \"vault\"\nvault = \"work\"\nitem = \"deploy\"\n"
+        )
+        .parse()
+        .unwrap();
+        let source = &config.keys[0].source;
+        assert!(matches!(source, KeySource::Vault { vault: Some(name), .. } if name == "work"));
+        assert!(source.is_held_by_vault("work") && !source.is_held_by_vault("personal"));
+
+        assert_eq!(
+            errors(&format!(
+                "{TWO_VAULTS}\n[keys.deploy]\nsource = \"vault\"\nitem = \"deploy\"\n"
+            )),
+            ["(keys.deploy.vault): expected the vault that holds the item, one of \"personal\" | \
+              \"work\" | received: nothing"]
+        );
+        assert_eq!(
+            errors(&format!(
+                "{TWO_VAULTS}\n[keys.deploy]\nsource = \"vault\"\nvault = \"home\"\nitem = \"deploy\"\n"
+            )),
+            ["(keys.deploy.vault): expected one of \"personal\" | \"work\" | received: \"home\""]
+        );
+        assert_eq!(
+            errors("[keys.deploy]\nsource = \"vault\"\nvault = \"work\"\nitem = \"deploy\"\n"),
+            [
+                "(keys.deploy.vault): expected the name of a vault of the file | received: \"work\"; \
+              the file has no [vault] or [vaults.<name>] table"
+            ]
+        );
+        assert_eq!(
+            errors("[keys.work]\npath = \"~/.ssh/id_ed25519\"\nvault = \"work\"\n"),
+            ["(keys.work.vault): expected no vault selector on a file key | received: a value"]
+        );
+        // Beside one vault the name may be left out, and the key is that vault's.
+        let single: Config = "[vault]\nserver = \"https://v\"\n\
+                              [keys.deploy]\nsource = \"vault\"\nitem = \"deploy\"\n"
+            .parse()
+            .unwrap();
+        assert!(single.keys[0].source.is_held_by_vault(VaultConfig::DEFAULT_NAME));
     }
 }

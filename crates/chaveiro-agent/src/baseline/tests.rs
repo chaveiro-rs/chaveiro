@@ -122,6 +122,49 @@ fn recorded(
     file
 }
 
+/// #208: a record of one `[vault]` serializes as it did before a file could name several
+/// vaults, so the MAC of a baseline written then holds; one of several vaults keeps each by
+/// name, and reads back as written.
+#[test]
+fn a_baseline_keeps_each_vault_by_name_and_one_vault_as_it_did() {
+    let single = config_of("[vault]\nserver = \"https://v\"\ncli_gate = \"master\"\n");
+    let text = serde_json::to_string(&Approved::of(&single, &[])).unwrap();
+    assert!(
+        text.contains(r#""vault":{"cli_gate":"master""#) && !text.contains("vaults"),
+        "(one [vault]): expected the record of before | received: {text}"
+    );
+
+    let several = config_of(
+        "[vaults.default]\nserver = \"https://v\"\n\
+         [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\ncli_gate = \"none\"\n",
+    );
+    let approved = Approved::of(&several, &[]);
+    let read: Approved = serde_json::from_str(&serde_json::to_string(&approved).unwrap()).unwrap();
+    assert_eq!(read, approved, "(several vaults): expected the record read back as written");
+    let settings = read.settings().unwrap();
+    assert_eq!(settings.vaults.keys().map(String::as_str).collect::<Vec<_>>(), ["default", "work"]);
+    assert_eq!(settings.vaults["work"].cli_gate, Gate::None);
+}
+
+/// #208: a vault the baseline does not know loosens it, whatever its settings; dropping
+/// one does not.
+#[test]
+fn a_vault_the_baseline_does_not_know_loosens_it() {
+    let approved = Approved::of(&config_of("[vault]\nserver = \"https://v\"\n"), &[]);
+    let added = config_of(
+        "[vaults.default]\nserver = \"https://v\"\n\
+         [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\ncli_gate = \"master\"\n",
+    );
+    assert!(approved.is_loosened_by(&added, &[]), "(a vault added): expected a loosening");
+    let renamed = config_of("[vaults.default]\nserver = \"https://v\"\n");
+    assert!(
+        !approved.is_loosened_by(&renamed, &[]),
+        "([vault] as [vaults.default]): expected none"
+    );
+    let both = Approved::of(&added, &[]);
+    assert!(!both.is_loosened_by(&renamed, &[]), "(a vault dropped): expected no loosening");
+}
+
 #[test]
 fn what_one_run_records_the_next_start_verifies_with_the_same_key() {
     let directory = key_directory("baseline-roundtrip");
@@ -780,6 +823,7 @@ fn start_with_vault(
     let replacements = Replacements {
         approver: Some(Box::new(dialog.clone())),
         vault_account: Some(Box::new(account)),
+        named_vault_accounts: Default::default(),
         ..Replacements::default()
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
@@ -787,8 +831,14 @@ fn start_with_vault(
 
 fn caller_response(daemon: &Daemon, request: &Request) -> Response {
     let requester = Requester::default();
-    let caller =
-        Caller { requester: &requester, hung_up: &|| false, terminal: None, window: false };
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: false,
+        vault: None,
+        audit_vault: None,
+    };
     respond(daemon.state(), request, &caller)
 }
 
@@ -1272,12 +1322,16 @@ fn a_vault_unlock_authenticates_the_baseline_and_a_loosened_vault_setting_is_ask
         DialogAnswer::Secret(MASTER_PASSWORD),
     ]);
     let second = start_with_vault(&sandbox, &dialog, account());
-    assert_eq!(second.state().vault_cli_gate(), Gate::Master, "(before the unlock): stricter");
+    assert_eq!(
+        second.state().vault_cli_gate("default"),
+        Gate::Master,
+        "(before the unlock): stricter"
+    );
 
     let unlocked = caller_response(&second, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the reload dialog to be answered", || {
-        second.state().vault_cli_gate() == Gate::Confirm
+        second.state().vault_cli_gate("default") == Gate::Confirm
     });
 
     let shown = dialog.shown();

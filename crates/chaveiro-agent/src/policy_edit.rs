@@ -32,26 +32,27 @@ const VAULT_LOCKED: &str = "unlock the vault to change the policy of its keys";
 
 /// How far an edit may take each served key, as `ssh-keys` reports it.
 pub(crate) struct EditLimits {
-    /// The policies the vault's items carry, by fingerprint; `None` while the vault is
-    /// locked or absent, when no item's policy can be trusted.
-    carried: Option<Vec<(String, KeyPolicy)>>,
+    /// The policies the unlocked vaults' items carry, by fingerprint.
+    carried: Vec<(String, KeyPolicy)>,
+    /// Whether a vault is locked, or there is none: a key not among `carried` may be one
+    /// whose policy no vault can vouch for now.
+    some_vault_locked: bool,
 }
 
 impl EditLimits {
-    /// The limits as the vault stands now.
+    /// The limits as the vaults stand now.
     pub(crate) fn of(state: &DaemonState) -> Self {
-        let carried = state.vault.as_ref().filter(|vault| is_unlocked(vault)).map(|vault| {
-            vault
-                .service
-                .ssh_keys()
-                .into_iter()
-                .filter_map(|item| {
-                    let fingerprint = fingerprint_of(item.public_key.as_deref())?;
-                    Some((fingerprint, item.policy.unwrap_or_else(KeyPolicy::vault_default)))
-                })
-                .collect()
-        });
-        Self { carried }
+        let unlocked = state.vaults.iter().filter(|vault| is_unlocked(vault));
+        let carried = unlocked
+            .flat_map(|vault| vault.service.ssh_keys())
+            .filter_map(|item| {
+                let fingerprint = fingerprint_of(item.public_key.as_deref())?;
+                Some((fingerprint, item.policy.unwrap_or_else(KeyPolicy::vault_default)))
+            })
+            .collect();
+        let some_vault_locked =
+            state.vaults.is_empty() || state.vaults.iter().any(|vault| !is_unlocked(vault));
+        Self { carried, some_vault_locked }
     }
 
     /// What an edit of `key` may do: anything for a key file; at most what the item
@@ -60,12 +61,12 @@ impl EditLimits {
         if key.kind == prompt::KeySource::File {
             return SshKeyPolicyEdit::default();
         }
-        let Some(carried) = &self.carried else {
-            return SshKeyPolicyEdit { ceiling: None, blocked: Some(VAULT_LOCKED.to_owned()) };
-        };
-        match carried.iter().find(|(fingerprint, _)| *fingerprint == key.public.fingerprint) {
+        match self.carried.iter().find(|(fingerprint, _)| *fingerprint == key.public.fingerprint) {
             Some((_, policy)) => {
                 SshKeyPolicyEdit { ceiling: Some(wire_policy(policy)), blocked: None }
+            }
+            None if self.some_vault_locked => {
+                SshKeyPolicyEdit { ceiling: None, blocked: Some(VAULT_LOCKED.to_owned()) }
             }
             None => SshKeyPolicyEdit {
                 ceiling: None,
@@ -215,6 +216,7 @@ fn edit(
             item_name: &item.name,
             carried: &item.carried,
             served_name: name,
+            vault: item.vault.named_table.then_some(item.vault.name.as_str()),
         },
     };
     let rewrite =
@@ -325,7 +327,10 @@ fn vault_item_of<'a>(
 ) -> Result<EditedItem<'a>, Refused> {
     let refused =
         |code, reason, message: String| Refused::new(AuditOutcome::Refused, code, reason, message);
-    let vault = state.vault.as_ref().ok_or_else(|| {
+    // The vault whose items hold the key. With none, the default one, whose answer says
+    // that it is locked or holds no such item.
+    let held_by = state.vault_of_key(&status.public.fingerprint);
+    let vault = held_by.or_else(|| state.default_or_first_vault()).ok_or_else(|| {
         refused(
             ErrorCode::NoVault,
             "no-vault",

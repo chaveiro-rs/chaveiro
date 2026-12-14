@@ -10,7 +10,8 @@
 //! # What it holds
 //!
 //! The name, fingerprint and policy of each key file served, the settings a reload
-//! compares (`agent.burst` and the `[vault]` settings) and `agent.prompter`. A vault key is
+//! compares (`agent.burst` and the settings of each vault, by its name) and
+//! `agent.prompter`. A vault key is
 //! not in it: its policy comes from its item, which the file can only tighten, and the
 //! vault is what the user's account protects.
 //!
@@ -67,7 +68,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::config::{Config, default_file_key_policy};
+use chaveiro_core::config::{Config, VaultConfig, default_file_key_policy};
 use chaveiro_core::config_loosening::{SecuritySettings, VaultSettings};
 use chaveiro_core::duration::{format_duration, parse_duration};
 use chaveiro_core::engine::{Prompter, Protection};
@@ -309,7 +310,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// `[vault]`, each setting at its default when the file had no section.
+/// The settings of one vault, each at its default when the file had no table for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovedVault {
@@ -333,23 +334,24 @@ impl ApprovedVault {
         }
     }
 
-    fn to_settings(&self) -> Result<VaultSettings, String> {
+    /// The settings, read back. `table` names the vault's table in an error.
+    fn to_settings(&self, table: &str) -> Result<VaultSettings, String> {
         let duration = |setting: &str, text: &str| {
-            parse_duration(text).map_err(|message| format!("(vault.{setting}): {message}"))
+            parse_duration(text).map_err(|message| format!("({table}.{setting}): {message}"))
         };
         let mut relock_on = BTreeSet::new();
         for event in &self.relock_on {
             relock_on.insert(
                 event
                     .parse::<RelockEvent>()
-                    .map_err(|message| format!("(vault.relock_on): {message}"))?,
+                    .map_err(|message| format!("({table}.relock_on): {message}"))?,
             );
         }
         Ok(VaultSettings {
             cli_gate: self
                 .cli_gate
                 .parse::<Gate>()
-                .map_err(|message| format!("(vault.cli_gate): {message}"))?,
+                .map_err(|message| format!("({table}.cli_gate): {message}"))?,
             lock_after: match self.lock_after.as_str() {
                 "never" => None,
                 text => Some(duration("lock_after", text)?),
@@ -368,7 +370,14 @@ impl ApprovedVault {
 pub(crate) struct Approved {
     keys: Vec<ApprovedKey>,
     agent: ApprovedAgent,
+    /// The vault called `default`: the one of a `[vault]` table, or `[vaults.default]`.
+    /// Every record has it, at the defaults for a file without it, as one written before a
+    /// file could name several vaults did.
     vault: ApprovedVault,
+    /// The other vaults, by name. Left out while there is none, so a record of one vault
+    /// serializes as it did and its MAC, computed over the serialization, holds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    vaults: BTreeMap<String, ApprovedVault>,
 }
 
 impl Approved {
@@ -391,7 +400,19 @@ impl Approved {
                 prompter: config.agent.prompter.clone(),
                 allow_screen_capture: settings.allow_screen_capture,
             },
-            vault: ApprovedVault::of(&settings.vault),
+            vault: ApprovedVault::of(
+                &settings
+                    .vaults
+                    .get(VaultConfig::DEFAULT_NAME)
+                    .cloned()
+                    .unwrap_or_else(VaultSettings::defaults),
+            ),
+            vaults: settings
+                .vaults
+                .iter()
+                .filter(|(name, _)| *name != VaultConfig::DEFAULT_NAME)
+                .map(|(name, vault)| (name.clone(), ApprovedVault::of(vault)))
+                .collect(),
         }
     }
 
@@ -399,10 +420,15 @@ impl Approved {
     fn settings(&self) -> Result<SecuritySettings, String> {
         let burst = parse_duration(&self.agent.burst)
             .map_err(|message| format!("(agent.burst): {message}"))?;
+        let mut vaults = BTreeMap::new();
+        vaults.insert(VaultConfig::DEFAULT_NAME.to_owned(), self.vault.to_settings("vault")?);
+        for (name, vault) in &self.vaults {
+            vaults.insert(name.clone(), vault.to_settings(&format!("vaults.{name}"))?);
+        }
         Ok(SecuritySettings {
             burst,
             allow_screen_capture: self.agent.allow_screen_capture,
-            vault: self.vault.to_settings()?,
+            vaults,
         })
     }
 
@@ -431,7 +457,11 @@ impl Approved {
         }
         let Ok(approved) = self.settings() else { return false };
         let wanted = SecuritySettings::of(config);
-        if SecuritySettings::stricter(&approved, &wanted) != wanted {
+        // A vault the user did not approve serves its keys and takes a master password in
+        // the agent's dialogs, whatever its settings.
+        if SecuritySettings::stricter(&approved, &wanted) != wanted
+            || SecuritySettings::adds_vaults(&approved, &wanted)
+        {
             return true;
         }
         entries.iter().filter(|entry| entry.kind == proto::KeySource::File).any(|entry| {

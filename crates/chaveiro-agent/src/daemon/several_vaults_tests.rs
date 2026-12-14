@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! #208: a daemon with several vaults keeps one state for each. An unlock, a lock, a
+//! wrong password, a timer or a session event of one vault leaves the others as they are.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::thread;
+
+use chaveiro_core::policy::KeyPolicy;
+use chaveiro_proto::{Request, Response};
+use chaveiro_ssh::agent::Requester;
+
+use super::tests::{Sandbox, config_with_key};
+use super::*;
+use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::vault::VaultSshKey;
+use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, fixture};
+
+/// Two vaults: `home` on a server, locking on a screen lock, and `work` in a database
+/// that nothing but a lock request closes.
+const TWO_VAULTS: &str = "
+[vaults.home]
+server = \"https://vault.example.com\"
+lock_after = \"never\"
+relock_on = [\"screen-lock\"]
+
+[vaults.work]
+kind = \"keepass\"
+path = \"~/work.kdbx\"
+lock_after = \"never\"
+relock_on = []
+";
+
+/// A locked account holding one SSH key, `name`, from the key fixture `fixture_name`.
+fn account_with(name: &str, fixture_name: &str) -> FakeVaultAccount {
+    // Its own key turns its events off, so only the vault's table decides.
+    let policy = KeyPolicy { relock_on: BTreeSet::new(), ..KeyPolicy::vault_default() };
+    let key = VaultSshKey {
+        id: format!("item-{name}"),
+        name: name.to_owned(),
+        public_key: Some(fixture(&format!("{fixture_name}.pub"))),
+        policy: Some(policy),
+    };
+    FakeVaultAccount::locked().with_item(key, &fixture(fixture_name))
+}
+
+/// A daemon of `config` whose vault `home` holds the key `deploy` and `work` the key
+/// `build`, asking through `dialog`.
+fn start_two(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("home".into(), Box::new(account_with("deploy", "id_ed25519_plain")));
+    accounts.insert("work".into(), Box::new(account_with("build", "id_ed25519_plain_second")));
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+/// Answers `request` for the vault called `vault`, or the default one.
+fn call(daemon: &Daemon, vault: Option<&str>, request: &Request) -> Response {
+    let requester = Requester::default();
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: false,
+        vault,
+        audit_vault: None,
+    };
+    crate::control::respond(daemon.state(), request, &caller)
+}
+
+fn named<'a>(daemon: &'a Daemon, name: &str) -> &'a OpenVault {
+    daemon.state().vault_for(Some(name)).unwrap()
+}
+
+fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
+    fs::read_to_string(sandbox.options.paths.audit_log())
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Waits for `holds`: the key list follows each vault on a thread of its own.
+fn eventually(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..300 {
+        if holds() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("({what}): expected it within 3 s | received: not yet");
+}
+
+#[test]
+fn each_vault_of_the_file_is_opened_with_its_keys_in_the_order_of_the_file() {
+    let sandbox = Sandbox::new("vaults-open", &format!("{}{TWO_VAULTS}", config_with_key("file")));
+    let daemon = start_two(&sandbox, &ScriptedDialog::default());
+    let names: Vec<&str> = daemon.state().vaults.iter().map(|vault| vault.name.as_str()).collect();
+    assert_eq!(names, ["home", "work"], "(vaults): expected the order of the file");
+    let served: Vec<String> = daemon.agent().statuses().into_iter().map(|key| key.name).collect();
+    assert_eq!(served, ["file", "deploy", "build"], "(served keys): expected each vault's");
+    let home = named(&daemon, "home");
+    let work = named(&daemon, "work");
+    let fingerprint_of = |name: &str| {
+        let statuses = daemon.agent().statuses();
+        statuses.iter().find(|key| key.name == name).unwrap().public.fingerprint.clone()
+    };
+    assert!(home.holds_key(&fingerprint_of("deploy")) && !home.holds_key(&fingerprint_of("build")));
+    assert!(work.holds_key(&fingerprint_of("build")) && !work.holds_key(&fingerprint_of("deploy")));
+    // Several vaults and none called `default`: a request that names none is refused.
+    let error = daemon.state().vault_for(None).err().unwrap();
+    assert_eq!(
+        error.message,
+        "(vault): expected the name of the vault, one of \"home\" | \"work\" | received: none; \
+         the agent has several and none is called \"default\""
+    );
+    let error = daemon.state().vault_for(Some("office")).err().unwrap();
+    assert!(
+        error.message.starts_with(
+            "(vault \"office\"): expected one of \"home\" | \"work\" | received: \"office\""
+        ),
+        "(unknown vault): received: {}",
+        error.message
+    );
+}
+
+#[test]
+fn an_unlock_a_wrong_password_and_a_lock_change_only_the_vault_they_name() {
+    let sandbox = Sandbox::new("vaults-apart", &format!("{}{TWO_VAULTS}", config_with_key("file")));
+    let dialog = ScriptedDialog::answering(&[
+        // `work`: a wrong password, then the dialog is closed.
+        DialogAnswer::Secret("not the password"),
+        DialogAnswer::Deny,
+        // `home`: the password.
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        // `work`: the password.
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let daemon = start_two(&sandbox, &dialog);
+    let (home, work) = (named(&daemon, "home"), named(&daemon, "work"));
+
+    let refused = call(&daemon, Some("work"), &Request::VaultUnlock);
+    assert!(matches!(refused, Response::Error(_)), "(wrong password): received: {refused:?}");
+    assert!(!home.service.state().is_unlocked() && !work.service.state().is_unlocked());
+
+    let unlocked = call(&daemon, Some("home"), &Request::VaultUnlock);
+    assert!(
+        matches!(&unlocked, Response::Vault(status) if status.server == "https://vault.example.com"),
+        "(vault unlock home): expected the status of home | received: {unlocked:?}"
+    );
+    assert!(home.service.state().is_unlocked(), "(home): expected unlocked");
+    assert!(!work.service.state().is_unlocked(), "(work): expected still locked");
+    // Each dialog named its own vault.
+    let servers: Vec<String> = dialog
+        .shown()
+        .iter()
+        .map(|shown| match &shown.subject {
+            chaveiro_prompt_proto::Subject::Vault { server, .. } => server.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(servers, ["~/work.kdbx", "https://vault.example.com"]);
+
+    let unlocked = call(&daemon, Some("work"), &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock work): received: {unlocked:?}");
+    let locked = call(&daemon, Some("home"), &Request::VaultLock);
+    assert!(matches!(locked, Response::Vault(_)), "(vault lock home): received: {locked:?}");
+    assert!(!home.service.state().is_unlocked(), "(home): expected locked");
+    assert!(work.service.state().is_unlocked(), "(work): expected still unlocked");
+
+    // The records of a named vault say which one.
+    let audit = audit_lines(&sandbox);
+    let unlock_of = |vault: &str| {
+        audit.iter().any(|line| {
+            line.contains(r#""action":"unlock""#)
+                && line.contains(r#""outcome":"allowed""#)
+                && line.contains(&format!(r#""vault":"{vault}""#))
+        })
+    };
+    assert!(unlock_of("home") && unlock_of("work"), "(audit): expected both unlocks | {audit:?}");
+    // The dialog closed after the wrong password: work's unlock is denied, not home's.
+    let denied: Vec<&String> =
+        audit.iter().filter(|line| line.contains(r#""outcome":"denied""#)).collect();
+    assert!(
+        denied.len() == 1 && denied[0].contains(r#""vault":"work""#),
+        "(audit): expected one denied unlock, of work | received: {denied:?}"
+    );
+
+    // A lock request that names no vault locks every one.
+    call(&daemon, Some("home"), &Request::VaultUnlock);
+    let all = call(&daemon, None, &Request::VaultLock);
+    assert!(matches!(all, Response::Vault(_)), "(vault lock): received: {all:?}");
+    assert!(!home.service.state().is_unlocked() && !work.service.state().is_unlocked());
+}
+
+#[test]
+fn a_session_event_locks_only_the_vaults_whose_table_names_it() {
+    let sandbox = Sandbox::new("vaults-session", TWO_VAULTS);
+    let daemon = start_two(&sandbox, &ScriptedDialog::default());
+    let (home, work) = (named(&daemon, "home"), named(&daemon, "work"));
+    home.service.prove_password(MASTER_PASSWORD).unwrap();
+    work.service.prove_password(MASTER_PASSWORD).unwrap();
+    // Until the list is rebuilt from the open vaults, the keys have the cautious policy
+    // of a locked one, which locks on every event.
+    eventually("the key list rebuilt after the unlocks", || {
+        daemon.agent().statuses().iter().all(|key| key.policy.relock_on.is_empty())
+    });
+
+    on_session_event(daemon.state(), SessionEvent::Locked);
+    assert!(!home.service.state().is_unlocked(), "(screen lock): expected home locked");
+    assert!(work.service.state().is_unlocked(), "(screen lock): expected work still open");
+    let audit = audit_lines(&sandbox);
+    let last = audit.last().map(String::as_str).unwrap_or_default();
+    assert!(
+        last.contains(r#""reason":"screen-lock""#) && last.contains(r#""vault":"home""#),
+        "(audit): expected the screen lock of home | received: {last}"
+    );
+}
+
+#[test]
+fn a_vault_s_timer_follows_its_own_table() {
+    let config = TWO_VAULTS.replacen("lock_after = \"never\"", "lock_after = \"1s\"", 1);
+    let sandbox = Sandbox::new("vaults-idle", &config);
+    let daemon = start_two(&sandbox, &ScriptedDialog::default());
+    assert_eq!(daemon.state().vault_lock_after("home"), Some(Duration::from_secs(1)));
+    assert_eq!(daemon.state().vault_lock_after("work"), None);
+    let (home, work) = (named(&daemon, "home"), named(&daemon, "work"));
+    home.service.prove_password(MASTER_PASSWORD).unwrap();
+    work.service.prove_password(MASTER_PASSWORD).unwrap();
+    eventually("home locked when its time is up", || !home.service.state().is_unlocked());
+    assert!(work.service.state().is_unlocked(), "(work, lock_after never): expected open");
+}
+
+#[test]
+fn the_default_vault_keeps_the_cache_directory_of_a_vault_table() {
+    let cache = Path::new("cache");
+    assert_eq!(vault_cache_dir(cache, "default"), cache.join("vault"));
+    assert_eq!(vault_cache_dir(cache, "work"), cache.join("vaults").join("work"));
+}
+
+#[test]
+fn a_vault_table_reads_as_the_default_vault_and_its_records_name_none() {
+    let config = "\n[vault]\nserver = \"https://vault.example.com\"\n";
+    let sandbox = Sandbox::new("vaults-single", config);
+    let account = account_with("deploy", "id_ed25519_plain");
+    let replacements = Replacements {
+        approver: Some(Box::new(ScriptedDialog::answering(&[DialogAnswer::Secret(
+            MASTER_PASSWORD,
+        )]))),
+        vault_account: Some(Box::new(account)),
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let default = daemon.state().vault_for(None).unwrap();
+    assert_eq!((default.name.as_str(), default.named_table), ("default", false));
+    assert!(matches!(call(&daemon, None, &Request::VaultUnlock), Response::Vault(_)));
+    let audit = audit_lines(&sandbox);
+    assert!(
+        audit.iter().any(|line| line.contains(r#""action":"unlock""#)),
+        "(audit): expected the unlock | received: {audit:?}"
+    );
+    assert!(
+        audit.iter().all(|line| !line.contains(r#""vault":"#)),
+        "(audit of a [vault] table): expected no vault name | received: {audit:?}"
+    );
+}
+
+/// #208: the vaults are opened at start; a file that points one elsewhere, drops one or
+/// adds one is reported under that vault's table until a restart.
+#[test]
+fn a_vault_changed_in_the_file_is_reported_under_its_table() {
+    let sandbox = Sandbox::new("vaults-fixed", TWO_VAULTS);
+    let daemon = start_two(&sandbox, &ScriptedDialog::default());
+    let problems_of = |text: &str| -> Vec<(String, String)> {
+        let config: Config = text.parse().unwrap();
+        daemon
+            .state()
+            .fixed_at_start_problems(&config)
+            .into_iter()
+            .map(|problem| (problem.name, problem.message))
+            .collect()
+    };
+    assert_eq!(problems_of(TWO_VAULTS), [], "(the file as at start): expected nothing");
+    let moved = TWO_VAULTS.replace("~/work.kdbx", "~/other.kdbx");
+    assert_eq!(
+        problems_of(&moved),
+        [(
+            "vaults.work.path".to_owned(),
+            "changed to ~/other.kdbx; the daemon keeps ~/work.kdbx until it is restarted"
+                .to_owned()
+        )]
+    );
+    let added = format!("{TWO_VAULTS}\n[vaults.extra]\nserver = \"https://extra.example.com\"\n");
+    assert_eq!(
+        problems_of(&added),
+        [(
+            "vaults.extra.server".to_owned(),
+            "changed to https://extra.example.com; the daemon keeps no vault until it is \
+             restarted"
+                .to_owned()
+        )]
+    );
+    let dropped = "[vaults.home]\nserver = \"https://vault.example.com\"\nlock_after = \"never\"\n\
+                   relock_on = [\"screen-lock\"]\n";
+    assert_eq!(
+        problems_of(dropped),
+        [(
+            "vaults.work.server".to_owned(),
+            "changed to no vault; the daemon keeps ~/work.kdbx until it is restarted".to_owned()
+        )]
+    );
+}

@@ -27,27 +27,24 @@ use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 use crate::diagnostics;
 
-/// The vault of a daemon that has one.
-pub(super) fn open_vault(state: &DaemonState) -> Result<&OpenVault, ControlError> {
-    state.vault.as_ref().ok_or_else(|| {
-        // The file this agent reads, which `--config` may have moved from the default.
-        ControlError::new(
-            ErrorCode::NoVault,
-            format!(
-                "(vault): expected a [vault] section the agent could open at start | received: \
-                 none; add `server = \"<url>\"` under [vault] in {} and restart the agent \
-                 (`chaveiro stop`, then `chaveiro-agent`), or see `chaveiro status` for a \
-                 vault that did not open",
-                state.options.config_file.display()
-            ),
-        )
-    })
+/// The vault `caller` asks about: the one it names, or the default one.
+pub(super) fn open_vault<'state>(
+    state: &'state DaemonState,
+    caller: &Caller<'_>,
+) -> Result<&'state OpenVault, ControlError> {
+    state.vault_for(caller.vault)
 }
 
 /// The vault as the control channel shows it.
 pub(crate) fn status_of(daemon: &DaemonState, vault: &OpenVault) -> VaultStatus {
-    let ssh_keys =
-        daemon.agent.statuses().iter().filter(|key| key.kind == prompt::KeySource::Vault).count();
+    let ssh_keys = daemon
+        .agent
+        .statuses()
+        .iter()
+        .filter(|key| {
+            key.kind == prompt::KeySource::Vault && vault.holds_key(&key.public.fingerprint)
+        })
+        .count();
     let (state, account, login_required, reason) = match vault.service.state() {
         VaultState::LoggedOut { reason } => {
             (chaveiro_proto::VaultState::LoggedOut, None, false, reason)
@@ -79,9 +76,9 @@ pub(crate) fn status_of(daemon: &DaemonState, vault: &OpenVault) -> VaultStatus 
         // getting smaller that what it shows was read again.
         synced_seconds_ago: vault.service.last_sync().map(|synced| now.saturating_sub(synced)),
         sync_problem: vault.service.sync_problem(),
-        configured_email: daemon.vault_email(),
-        cli_gate: Some(daemon.vault_cli_gate().to_string()),
-        clipboard_clear_seconds: Some(daemon.vault_clipboard_clear().as_secs()),
+        configured_email: daemon.vault_email(&vault.name),
+        cli_gate: Some(daemon.vault_cli_gate(&vault.name).to_string()),
+        clipboard_clear_seconds: Some(daemon.vault_clipboard_clear(&vault.name).as_secs()),
         login_method: vault.service.login_method().map(|method| match method {
             LoginMethod::Password => VaultLoginMethod::Password,
             LoginMethod::ApiKey => VaultLoginMethod::ApiKey,
@@ -95,8 +92,11 @@ pub(crate) fn status_of(daemon: &DaemonState, vault: &OpenVault) -> VaultStatus 
 }
 
 /// Answers `vault-status`.
-pub(crate) fn status(state: &DaemonState) -> Result<VaultStatus, ControlError> {
-    open_vault(state).map(|vault| status_of(state, vault))
+pub(crate) fn status(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+) -> Result<VaultStatus, ControlError> {
+    open_vault(state, caller).map(|vault| status_of(state, vault))
 }
 
 /// A record about the vault as a whole, on behalf of `caller`.
@@ -113,9 +113,11 @@ pub(crate) fn vault_event(
 }
 
 /// `record` with where a control request came from: the local machine, since the control
-/// channel takes no forwarded clients, and the program that sent it.
+/// channel takes no forwarded clients, and the program that sent it; and the vault it is
+/// about, unless the record names one already.
 pub(crate) fn caller_event(record: AuditEvent, caller: &Caller<'_>) -> AuditEvent {
     AuditEvent {
+        vault: record.vault.or_else(|| caller.audit_vault.map(str::to_owned)),
         origin: Some("local".to_owned()),
         process: caller.requester.process.as_ref().map(|process| AuditProcess {
             pid: process.pid,
@@ -232,8 +234,8 @@ pub(super) fn not_for_this_vault(
 }
 
 /// Answers `vault-sync`: brings the vault from the server and serves what it holds now.
-pub(crate) fn sync(state: &DaemonState) -> Result<VaultStatus, ControlError> {
-    let vault = open_vault(state)?;
+pub(crate) fn sync(state: &DaemonState, caller: &Caller<'_>) -> Result<VaultStatus, ControlError> {
+    let vault = open_vault(state, caller)?;
     if !vault.service.capabilities().sync {
         return Err(not_for_this_vault(vault, chaveiro_proto::SourceOperation::Sync));
     }
@@ -329,7 +331,7 @@ pub(crate) fn unlock(
     state: &DaemonState,
     caller: &Caller<'_>,
 ) -> Result<VaultStatus, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     let account = match vault.service.state() {
         VaultState::Unlocked { .. } => return Ok(status_of(state, vault)),
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "unlock")),
@@ -419,7 +421,7 @@ fn quick_unlock_offer<'vault>(
     offer_quick_unlock(
         &vault.service,
         &*vault.quick_unlock,
-        &state.quick_unlock_settings(),
+        &state.quick_unlock_settings(&vault.name),
         &vault.source,
         give_up,
     )
@@ -471,7 +473,7 @@ pub(crate) fn quick_unlock_status_of(
     state: &DaemonState,
     vault: &OpenVault,
 ) -> Result<VaultQuickUnlock, ControlError> {
-    let settings = state.quick_unlock_settings();
+    let settings = state.quick_unlock_settings(&vault.name);
     let held = vault.service.quick_unlock_status(&settings.limits).map_err(|error| {
         ControlError::new(
             ErrorCode::Failed,
@@ -518,8 +520,11 @@ pub(crate) fn quick_unlock_status_of(
 }
 
 /// Answers `vault-quick-unlock-status`.
-pub(crate) fn quick_unlock_status(state: &DaemonState) -> Result<VaultQuickUnlock, ControlError> {
-    let vault = open_vault(state)?;
+pub(crate) fn quick_unlock_status(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+) -> Result<VaultQuickUnlock, ControlError> {
+    let vault = open_vault(state, caller)?;
     quick_unlock_status_of(state, vault)
 }
 
@@ -530,7 +535,7 @@ pub(crate) fn enable_quick_unlock(
     state: &DaemonState,
     caller: &Caller<'_>,
 ) -> Result<VaultQuickUnlock, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     if !vault.service.capabilities().quick_unlock {
         return Err(not_for_this_vault(vault, chaveiro_proto::SourceOperation::TurnQuickUnlockOn));
     }
@@ -567,7 +572,7 @@ pub(crate) fn enable_quick_unlock(
         .service
         .quick_unlock_credential()
         .ok_or_else(|| logged_out(vault, "turn quick unlock on"))?;
-    let settings = state.quick_unlock_settings();
+    let settings = state.quick_unlock_settings(&vault.name);
     // Without an envelope, a credential the dialog makes serves nothing unless this
     // enrolment finishes; with one, the dialog reuses its credential, which stays.
     let was_off = matches!(
@@ -696,13 +701,13 @@ pub(crate) fn disable_quick_unlock(
     state: &DaemonState,
     caller: &Caller<'_>,
 ) -> Result<VaultQuickUnlock, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     let account = match vault.service.state() {
         VaultState::LoggedOut { .. } => return quick_unlock_status_of(state, vault),
         VaultState::Locked { email, .. } | VaultState::Unlocked { email, .. } => email,
     };
     let was_on = !matches!(
-        vault.service.quick_unlock_status(&state.quick_unlock_settings().limits),
+        vault.service.quick_unlock_status(&state.quick_unlock_settings(&vault.name).limits),
         Ok(QuickUnlockStatus::NotEnrolled)
     );
     // Without a name there is no credential to delete: the account is logged out.
@@ -733,11 +738,21 @@ pub(crate) fn disable_quick_unlock(
     quick_unlock_status_of(state, vault)
 }
 
-/// Answers `vault-lock`.
+/// Answers `vault-lock`. Without a vault named, every vault locks, and the answer is the
+/// status of the default one, or of the first.
 pub(crate) fn lock(state: &DaemonState, caller: &Caller<'_>) -> Result<VaultStatus, ControlError> {
-    let vault = open_vault(state)?;
-    lock_on_request(state, vault, caller);
-    Ok(status_of(state, vault))
+    if caller.vault.is_some() || state.vaults.len() < 2 {
+        let vault = open_vault(state, caller)?;
+        lock_on_request(state, vault, caller);
+        return Ok(status_of(state, vault));
+    }
+    for vault in &state.vaults {
+        lock_on_request(state, vault, caller);
+    }
+    state.default_or_first_vault().map(|vault| status_of(state, vault)).ok_or_else(|| {
+        // Not reached: there are at least two.
+        ControlError::new(ErrorCode::NoVault, "(vault lock): expected a vault | received: none")
+    })
 }
 
 /// Answers `vault-logout`: the account leaves this device.
@@ -745,7 +760,7 @@ pub(crate) fn logout(
     state: &DaemonState,
     caller: &Caller<'_>,
 ) -> Result<VaultStatus, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     if !vault.service.capabilities().login {
         return Err(not_for_this_vault(vault, chaveiro_proto::SourceOperation::LogOut));
     }
@@ -782,6 +797,8 @@ pub(crate) fn lock_on_request(state: &DaemonState, vault: &OpenVault, caller: &C
     let email = locked_account(vault);
     state.audit.record(AuditEvent {
         reason: Some(LOCKED_BY_USER.to_owned()),
+        // Named here: `ssh lock` and a lock of every vault are no request about one.
+        vault: vault.audit_name(),
         ..vault_event(AuditAction::Lock, AuditOutcome::Allowed, &email, caller)
     });
     state.rebuild_keys();
@@ -817,6 +834,7 @@ fn record_unattended_lock(state: &DaemonState, vault: &OpenVault, reason: &str) 
     state.audit.record(AuditEvent {
         subject: Some(locked_account(vault)),
         reason: Some(reason.to_owned()),
+        vault: vault.audit_name(),
         ..AuditEvent::new(AuditAction::Lock, AuditOutcome::Allowed)
     });
     diagnostics::info(format_args!("vault {}: locked ({reason})", vault.source));
@@ -883,6 +901,8 @@ mod tests {
 
     fn open(service: Arc<VaultService>) -> OpenVault {
         OpenVault {
+            name: "default".into(),
+            named_table: false,
             source: "https://vault.example.com".into(),
             kind: chaveiro_proto::VaultKind::Bitwarden,
             service,
@@ -941,8 +961,14 @@ mod tests {
         provider: &FakeQuickUnlockProvider,
     ) -> Result<(), QuickUnlockFailure> {
         let requester = Requester::default();
-        let caller =
-            Caller { requester: &requester, hung_up: &|| false, terminal: None, window: false };
+        let caller = Caller {
+            requester: &requester,
+            hung_up: &|| false,
+            terminal: None,
+            window: false,
+            vault: None,
+            audit_vault: None,
+        };
         match vault.service.start_quick_unlock(&QuickUnlockLimits::default())? {
             Some(pending) => {
                 let record = vault_event(
@@ -1095,6 +1121,7 @@ mod tests {
             let replacements = Replacements {
                 approver: Some(Box::new(dialog.clone())),
                 vault_account: Some(Box::new(account)),
+                named_vault_accounts: Default::default(),
                 window_launcher: None,
                 quick_unlock_system: Some(Arc::clone(&system) as Arc<dyn QuickUnlockSystem>),
                 system_log: None,
@@ -1107,8 +1134,14 @@ mod tests {
 
         fn call(&self, request: &Request) -> Response {
             let requester = Requester::default();
-            let caller =
-                Caller { requester: &requester, hung_up: &|| false, terminal: None, window: false };
+            let caller = Caller {
+                requester: &requester,
+                hung_up: &|| false,
+                terminal: None,
+                window: false,
+                vault: None,
+                audit_vault: None,
+            };
             respond(self.daemon.state(), request, &caller)
         }
 
@@ -1330,7 +1363,7 @@ mod tests {
         let account = account_with_key(KeyPolicy::vault_default()).with_quick_unlock();
         let answers = [DialogAnswer::Check(signed()), DialogAnswer::Secret(MASTER_PASSWORD)];
         let running = QuickDaemon::start("quick-unlock-sign-lock", "", account, &answers);
-        let service = Arc::clone(&running.daemon.state().vault.as_ref().unwrap().service);
+        let service = Arc::clone(&running.daemon.state().default_vault().unwrap().service);
         let locked_meanwhile = Arc::new(std::sync::atomic::AtomicBool::new(false));
         running.dialog.while_open({
             let locked_meanwhile = Arc::clone(&locked_meanwhile);
@@ -1575,7 +1608,7 @@ mod tests {
             FakeVaultAccount::locked().already_unlocked(),
             &[DialogAnswer::SecretWithCheck(MASTER_PASSWORD, signed())],
         );
-        let service = Arc::clone(&running.daemon.state().vault.as_ref().unwrap().service);
+        let service = Arc::clone(&running.daemon.state().default_vault().unwrap().service);
         running.dialog.while_open(move || {
             service.lock("user");
         });
@@ -1661,7 +1694,7 @@ mod tests {
             &[],
         );
         let state = running.daemon.state();
-        let vault = state.vault.as_ref().unwrap();
+        let vault = state.default_vault().unwrap();
         // Another unlock's dialog is open and holds the turn.
         let first = vault.service.start_quick_unlock(&QuickUnlockLimits::default()).unwrap();
         assert!(first.is_some(), "(setup): expected the first quick unlock started");

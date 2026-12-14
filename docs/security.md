@@ -1118,12 +1118,15 @@ anything:
   `clipboard_clear`, a longer `quick_unlock_max_age`, and `quick_unlock_after_restart` or
   `[agent].allow_screen_capture` turned on loosen. A setting the file leaves out counts at
   its default: `relock_on` left out names every event, so writing `relock_on = []` is asked
-  first.
+  first. With [several vaults](configuration.md#several-vaults) each vault's settings are
+  compared with those of the vault of the same name, and a vault the file adds loosens by
+  itself: it serves its SSH keys and takes a master password in the agent's dialogs.
 - When nothing loosens, the file loads as before, without a dialog and without a record.
 - When something does, one dialog lists every loosened key with its changes and every
   loosened setting, and starts on Cancel. It asks for one proof, whatever the number of
   keys: the master password when this device holds a vault account and the reload loosens
-  a vault key, a `[vault]` setting or a served key file with a passphrase; otherwise the
+  a vault key, a vault's setting or a served key file with a passphrase (with several
+  vaults, the password of the default vault, or of the first one logged in); otherwise the
   passphrase of the first loosened key the agent already serves with one, named in the
   dialog; a click only when no such key loosens. A key the new file adds never supplies
   the proof, and the passphrase is checked against the key as the agent serves it: whoever
@@ -1149,7 +1152,7 @@ start only; approving it is what lets that start use it.
 A restart has no running configuration to compare the file with, so the agent keeps one: a
 baseline of what you last approved, in `config-baseline.json` in the state directory. It
 holds, for each key file served, its name, fingerprint and policy; the `[agent].burst` and
-`[vault]` settings a reload compares; and `[agent].prompter`. It is written whenever the
+each vault's settings a reload compares, by the vault's name; and `[agent].prompter`. It is written whenever the
 agent loads something you approved: a reload that loosened nothing or that you allowed, a
 policy edit from the window, and the first unlock of a start that found no baseline.
 
@@ -1159,7 +1162,9 @@ program cannot read for itself: the user key of the vault account while the vaul
 unlocked, or else the decrypted private key of a key file that has a passphrase, when its
 passphrase unlocks it. The derived key stays in the agent's memory for the run, so it can
 sign after the vault locks. It is never written, logged or sent. When more than one is
-held, the vault's signs; among key files the one whose fingerprint sorts first does. The
+held, the vault's signs; among key files the one whose fingerprint sorts first does. With
+several vaults only the vault called `default`, or the first one when none is, gives a
+key: one key checks the baseline, and a second vault would only be another way past it. The
 baseline names which, so a start knows which unlock checks it. A KeePass database opened by
 a key file alone has no such secret and gives no key.
 
@@ -1171,7 +1176,9 @@ What a start does:
   `[vault]` times; a key's own `burst` is on only when every side whose gate asks has it
   on, so a file that turns the gate off does not take the approved burst away); a key the
   baseline does not know gets what an entry that sets only its path gets. A file that only
-  tightens is served as written.
+  tightens is served as written. A vault the baseline does not know opens with the
+  settings the file gives it, and the file counts as loosening, so the unlock that checks
+  the baseline asks about it.
 - A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
   until the baseline is verified and names it. Before that the baseline cannot be checked,
   so what it says about the prompter is not believed. A file that names another prompter
@@ -1340,7 +1347,10 @@ What it does not cover:
   entries are named `chaveiro/<name>`; an agent started with `CHAVEIRO_STATE_DIR` or
   `CHAVEIRO_PIPE_PREFIX` set names them `chaveiro-<16 hex>/<name>`, so a sandbox neither
   reads nor deletes the real install's tokens
-  ([how](configuration.md#credentials-of-a-second-instance)).
+  ([how](configuration.md#credentials-of-a-second-instance)). With
+  [several vaults](configuration.md#several-vaults), each vault's entries carry a part
+  derived from its own cache directory, so one vault never reads, replaces or deletes
+  another's session; the vault called `default` keeps the names a `[vault]` table used.
 - On Linux the tokens, the API key and the quick unlock envelope of a KeePass database
   are items of the Secret Service's default collection (`org.freedesktop.secrets` on the
   session bus: GNOME Keyring, KWallet, KeePassXC) when a provider answers and the
@@ -1578,7 +1588,7 @@ When the vault is a KeePass database file, the above holds with these difference
   the paths of the database and its key file. An envelope that no longer opens the
   database, because its password changed, is deleted with its Windows Hello key.
 
-Not supported: challenge-response keys, and more than one vault.
+Not supported: challenge-response keys.
 
 #### Saving a KeePass database
 

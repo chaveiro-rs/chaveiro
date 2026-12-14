@@ -39,7 +39,8 @@ fn account_to_log_in(
         VaultState::Locked { email, .. } | VaultState::Unlocked { email, .. } => Some(email),
     };
     let requested = requested.map(str::trim).filter(|email| !email.is_empty());
-    let wanted = requested.map(str::to_owned).or_else(|| state.vault_email()).or(held.clone());
+    let wanted =
+        requested.map(str::to_owned).or_else(|| state.vault_email(&vault.name)).or(held.clone());
     let Some(wanted) = wanted else {
         return Err(ControlError::new(
             ErrorCode::Malformed,
@@ -191,7 +192,7 @@ pub(crate) fn login(
     email: Option<&str>,
     accept_kdf_change: bool,
 ) -> Result<VaultStatus, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     if !vault.service.capabilities().login {
         return Err(not_for_this_vault(vault, chaveiro_proto::SourceOperation::LogIn));
     }
@@ -247,7 +248,7 @@ pub(crate) fn login_with_api_key(
     client_secret: &str,
     accept_kdf_change: bool,
 ) -> Result<VaultStatus, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     if !vault.service.capabilities().login {
         return Err(not_for_this_vault(vault, chaveiro_proto::SourceOperation::LogIn));
     }
@@ -276,7 +277,8 @@ pub(crate) fn login_with_api_key(
             };
             // Before the server names the account, the record names the one the device
             // knows of, if any: never the key.
-            let account = held_account(vault).or_else(|| state.vault_email()).unwrap_or_default();
+            let account =
+                held_account(vault).or_else(|| state.vault_email(&vault.name)).unwrap_or_default();
             state.audit.record(AuditEvent {
                 reason: Some(reason.to_owned()),
                 subject: Some(account).filter(|account| !account.is_empty()),

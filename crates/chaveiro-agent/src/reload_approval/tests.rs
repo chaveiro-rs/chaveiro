@@ -43,6 +43,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, account: Option<FakeVaultAc
     let replacements = Replacements {
         approver: Some(Box::new(dialog.clone())),
         vault_account: account.map(|account| Box::new(account) as _),
+        named_vault_accounts: Default::default(),
         window_launcher: None,
         quick_unlock_system: None,
         system_log: None,
@@ -65,7 +66,14 @@ fn client_process() -> Requester {
 }
 
 fn reload_as(daemon: &Daemon, requester: &Requester) -> Response {
-    let caller = Caller { requester, hung_up: &|| false, terminal: None, window: false };
+    let caller = Caller {
+        requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: false,
+        vault: None,
+        audit_vault: None,
+    };
     respond(daemon.state(), &Request::Reload, &caller)
 }
 
@@ -333,7 +341,7 @@ fn a_loosened_vault_setting_asks_for_the_master_password() {
         (keys, settings, passphrase_of),
         (Vec::new(), vec!["vault.cli_gate".to_owned()], None)
     );
-    assert_eq!(daemon.state().vault_cli_gate(), chaveiro_core::policy::Gate::Confirm);
+    assert_eq!(daemon.state().vault_cli_gate("default"), chaveiro_core::policy::Gate::Confirm);
 }
 
 #[test]
