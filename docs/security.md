@@ -476,7 +476,10 @@ a pin the system refuses (a low `RLIMIT_MEMLOCK` on Linux) is not reported, and 
 used all the same. A field `vault get` receives moves into such a buffer as soon as it
 is read, and stays there while `--copy` waits to take it off the clipboard. The line
 printed to standard output, or the JSON of `--json`, is a second copy that is wiped
-after it is written but not pinned.
+after it is written but not pinned. Each is built in one buffer sized for the longest
+text the field could make, so no reallocation leaves an unwiped copy behind; that holds
+up to the write to standard output, not for what the terminal or the program reading the
+output does with it.
 
 The commands that hold no secret (`status`, `ssh keys`, `ssh lock`, `ssh setup`, `vault
 status`, `lock`, `sync`, `logout`, `quick-unlock`, `gui`, `log`, `reload`, `stop`, and

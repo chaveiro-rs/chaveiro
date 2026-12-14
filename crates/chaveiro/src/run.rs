@@ -457,6 +457,68 @@ fn value_line(field: &ReleasedField) -> Zeroizing<String> {
     secret_line(field.value())
 }
 
+/// The most bytes JSON escaping makes of one byte: a control character becomes `\u00XX`.
+const JSON_ESCAPE_GROWTH: usize = 6;
+
+/// More than the keys, quotes, indentation, separators, `seconds_remaining` and the final
+/// newline of [`ReleasedField`]'s pretty JSON take, which is about 120 bytes.
+const RELEASED_FIELD_JSON_OVERHEAD: usize = 256;
+
+/// The most bytes the pretty JSON of `field` and a newline can take.
+fn released_field_json_bound(field: &ReleasedField) -> Option<usize> {
+    [field.item.len(), field.item_id.len(), field.field.len(), field.value.expose().len()]
+        .into_iter()
+        .try_fold(RELEASED_FIELD_JSON_OVERHEAD, |total, length| {
+            total.checked_add(length.checked_mul(JSON_ESCAPE_GROWTH)?)
+        })
+}
+
+/// Writes into a vector's spare capacity and refuses what would not fit, so the vector is
+/// never reallocated: a reallocation would free the old buffer without wiping it.
+struct WithinCapacity<'a>(&'a mut Vec<u8>);
+
+impl Write for WithinCapacity<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.0.capacity() - self.0.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "(secret buffer): expected room for the write | received: a full buffer",
+            ));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The pretty JSON of `field` and a newline, as `vault get --json` prints it, in a buffer
+/// that is wiped and never grows: its capacity is the bound computed up front, and a write
+/// past it fails rather than reallocate and leave an unwiped copy behind. Empty if it
+/// cannot be made, as [`pretty_json`] is.
+fn released_field_json(field: &ReleasedField) -> Zeroizing<String> {
+    let mut json = Zeroizing::new(Vec::new());
+    let reserved =
+        released_field_json_bound(field).is_some_and(|bound| json.try_reserve_exact(bound).is_ok());
+    if !reserved
+        || serde_json::to_writer_pretty(WithinCapacity(&mut json), field).is_err()
+        || WithinCapacity(&mut json).write_all(b"\n").is_err()
+    {
+        return Zeroizing::new(String::new());
+    }
+    // Moves the buffer out without copying it; what is left behind is empty.
+    match String::from_utf8(std::mem::take(&mut *json)) {
+        Ok(text) => Zeroizing::new(text),
+        // serde_json writes UTF-8 only; the bytes are wiped all the same.
+        Err(error) => {
+            drop(Zeroizing::new(error.into_bytes()));
+            Zeroizing::new(String::new())
+        }
+    }
+}
+
 /// The fields `vault get` prints without asking the user first: the ones that are not
 /// secret. Every other field, a custom field included, follows `cli_gate` in the agent.
 /// The agent knows a field by its name in any case.
@@ -1267,7 +1329,7 @@ pub fn execute<S: Read + Write + Sync>(
             render::vault_items(style, &items, search.as_deref())
         }
         (Command::VaultGet { json: true, .. }, Response::VaultField(field)) => {
-            return Ok(Zeroizing::new(pretty_json(&ReleasedField::pin(field))));
+            return Ok(released_field_json(&ReleasedField::pin(field)));
         }
         (Command::VaultGet { json: false, .. }, Response::VaultField(field)) => {
             let field = ReleasedField::pin(field);
@@ -1682,6 +1744,54 @@ mod tests {
                 "({value:?}): expected the agent's JSON | received: {printed}"
             );
         }
+    }
+
+    /// The JSON `vault get --json` prints is built in one buffer that never grows, so no
+    /// reallocation leaves an unwiped copy; `to_string_pretty` grew its buffer as it went.
+    /// The worst cases for the bound: every byte escaped six-fold, and every field present.
+    #[test]
+    fn the_printed_json_fits_the_buffer_reserved_for_it_whatever_it_escapes() {
+        let control = "\u{1}".repeat(700);
+        let mixed = format!("\"\\\u{1f}\u{e9}{}", "\u{7}".repeat(50));
+        for (value, seconds) in [
+            ("", None),
+            ("hunter2", Some(0)),
+            (control.as_str(), Some(u32::MAX)),
+            (mixed.as_str(), Some(u32::MAX)),
+        ] {
+            let mut received = sample_field_value("totp", value, seconds);
+            received.item = control.clone();
+            received.item_id = mixed.clone();
+            received.field = control.clone();
+            let field = ReleasedField::pin(received);
+
+            let printed = released_field_json(&field);
+
+            assert_eq!(
+                printed.as_str(),
+                pretty_json(&field),
+                "({value:?}): expected the same text as to_string_pretty and a newline"
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_past_the_reserved_capacity_is_refused_and_the_buffer_does_not_move() {
+        let mut buffer = Vec::with_capacity(8);
+        let capacity = buffer.capacity();
+        let start = buffer.as_ptr();
+
+        WithinCapacity(&mut buffer).write_all(b"1234").unwrap();
+        let refused = WithinCapacity(&mut buffer).write_all(b"56789");
+
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(io::ErrorKind::WriteZero),
+            "(write past the capacity): expected it refused"
+        );
+        assert_eq!(buffer, b"1234", "(buffer): expected only the write that fit");
+        assert_eq!(buffer.capacity(), capacity, "(capacity): expected it unchanged");
+        assert_eq!(buffer.as_ptr(), start, "(buffer): expected it not reallocated");
     }
 
     fn vault_get_of(field: &str, json: bool, copy: bool, show: bool) -> Command {
