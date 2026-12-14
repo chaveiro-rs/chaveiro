@@ -238,7 +238,14 @@ fn assemble(
     chaveiro_gui::select_slint_language();
     window.on_starts_search(|typed| model::starts_search(&typed));
     let poller = Poller::start(Arc::clone(&daemon), Arc::clone(&sink), model.poll_cadence())?;
-    let watcher = Watcher::start(Arc::clone(&daemon), Arc::clone(&sink))?;
+    // A window started hidden subscribes once its tray icon shows (see
+    // `Shell::tray_host_answered`): the daemon that replaces its window takes the
+    // subscription for the sign that the new one is up.
+    let watcher = if model.hidden() {
+        None
+    } else {
+        Some(Watcher::start(Arc::clone(&daemon), Arc::clone(&sink))?)
+    };
     let shell = Rc::new(Shell::new(window.as_weak(), model, daemon, sink, (poller, watcher)));
     shell.install_models(&window);
     SHELL.with(|cell| cell.replace(Some(Rc::clone(&shell))));
@@ -635,8 +642,9 @@ struct Shell {
     withdrawals: RefCell<HashMap<u64, Withdrawal>>,
     /// Dropped when the window closes, which ends the polling thread.
     poller: RefCell<Option<Poller>>,
-    /// Holds the subscription to the daemon's events for as long as the process runs.
-    _watcher: Watcher,
+    /// Holds the subscription to the daemon's events for as long as the process runs, from
+    /// the start or, started hidden, from when the tray icon shows.
+    watcher: RefCell<Option<Watcher>>,
     cadence: Cell<Option<Duration>>,
     /// An effect asked for a poll that `settle_polling` has not sent yet.
     poll_wanted: Cell<bool>,
@@ -685,7 +693,7 @@ impl Shell {
         model: AppModel,
         daemon: Arc<dyn Daemon>,
         sink: EventSink,
-        (poller, watcher): (Poller, Watcher),
+        (poller, watcher): (Poller, Option<Watcher>),
     ) -> Self {
         Self {
             window,
@@ -696,7 +704,7 @@ impl Shell {
             sink,
             withdrawals: RefCell::new(HashMap::new()),
             poller: RefCell::new(Some(poller)),
-            _watcher: watcher,
+            watcher: RefCell::new(watcher),
             timer: Timer::default(),
             items: Rc::new(FilteredRows::default()),
             items_generation: Cell::new(u64::MAX),
@@ -781,7 +789,19 @@ impl Shell {
             self.close();
             return;
         }
+        self.start_watching();
         self.refresh();
+    }
+
+    /// Subscribes to the daemon's events, if this window has not yet.
+    fn start_watching(&self) {
+        if self.watcher.borrow().is_some() {
+            return;
+        }
+        match Watcher::start(Arc::clone(&self.daemon), Arc::clone(&self.sink)) {
+            Ok(watcher) => drop(self.watcher.replace(Some(watcher))),
+            Err(message) => eprintln!("chaveiro-gui: {message}"),
+        }
     }
 
     fn install_models(&self, window: &AppWindow) {
@@ -870,12 +890,13 @@ impl Shell {
                     self.start_job(Job::ReplaceWindow);
                 }
                 Effect::EndReplaced { raise_new } => {
-                    // Only a window brought back while the daemon was asked gets here with
-                    // something copied since; nothing it copied outlives it.
+                    // Nothing this window copied outlives it.
                     self.model.borrow_mut().clear_clipboard_now();
                     if raise_new {
-                        // The daemon sends the new window `raise`. Best effort: this
-                        // process ends either way, and the tray icon still opens it.
+                        // The user asked for the window while the daemon replaced it. The
+                        // daemon sends the new window `raise`, as it subscribes if it has
+                        // not yet. Best effort: this process ends either way, and the tray
+                        // icon still opens it.
                         let _ = self.daemon.call(&chaveiro_proto::Request::OpenWindow);
                     }
                     let _ = slint::quit_event_loop();
@@ -888,7 +909,12 @@ impl Shell {
                 // Not sent yet: a change of cadence in the same step polls as well, and one
                 // poll serves both (see `settle_polling`).
                 Effect::PollNow => self.poll_wanted.set(true),
-                Effect::Raise => self.raise(),
+                // Held while the daemon replaces this window; see `AppModel::raise_now`.
+                Effect::Raise => {
+                    if self.model.borrow_mut().raise_now() {
+                        self.raise();
+                    }
+                }
                 Effect::Close => {
                     // Nothing this window copied outlives it: the daemon that would have
                     // started it again is gone.

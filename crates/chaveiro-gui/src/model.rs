@@ -169,6 +169,9 @@ enum Replacement {
     Idle,
     /// The daemon was asked; its answer has not come.
     Asked,
+    /// The answer was lost (no answer in time, a dropped connection): the daemon may have
+    /// replaced this window all the same. [`Job::CheckStanding`] asks.
+    Unanswered,
     /// The daemon could not start the new window: asked again at the next hide.
     Failed,
     /// The daemon is older than the request: never asked again.
@@ -409,6 +412,9 @@ pub struct AppModel {
     /// copies of the text it drew without wiping them; only a new process is rid of them.
     held_secret: bool,
     replacement: Replacement,
+    /// The user asked for the window while the daemon was replacing it: shown by
+    /// whichever process stays, once the answer is in.
+    raise_after_replacement: bool,
 }
 
 impl AppModel {
@@ -462,6 +468,7 @@ impl AppModel {
             toast: None,
             held_secret: false,
             replacement: Replacement::Idle,
+            raise_after_replacement: false,
         }
     }
 
@@ -571,6 +578,10 @@ impl AppModel {
             Event::Finished { job, outcome } => self.finished(job, outcome, now),
             Event::Watching { window } => {
                 if self.watch == Watch::WindowLost && !window {
+                    // The daemon replaced this window, and its answer is late or lost.
+                    if matches!(self.replacement, Replacement::Asked | Replacement::Unanswered) {
+                        return self.end_replaced();
+                    }
                     // A daemon that started again knows nothing of this process: the
                     // window it trusted is gone, and an ordinary one stays behind.
                     return vec![Effect::Close];
@@ -787,6 +798,7 @@ impl AppModel {
                 self.field_finished(&item_id, &field, purpose, outcome, now)
             }
             Job::ReplaceWindow => self.replacement_answered(outcome),
+            Job::CheckStanding => self.standing_checked(outcome),
             Job::LockKeys { key } => {
                 self.keys_notice = Some(match outcome {
                     Ok(Response::SshLocked { locked }) => Notice::passing(
@@ -2465,6 +2477,9 @@ impl AppModel {
             && self.hidden
             && self.held_secret
             && !self.clipboard_pending()
+            // A form a save left open (denied, failed) waits for the user, who closes it
+            // after bringing the window back; the next hide asks.
+            && !self.unsaved_form_open()
             && self.watch == (Watch::Open { window: true })
             // An agent that lists what it supports and not this would refuse it.
             && self.capable(chaveiro_proto::Request::ReplaceWindow.name()) != Some(false);
@@ -2475,25 +2490,79 @@ impl AppModel {
         vec![Effect::ReplaceProcess]
     }
 
+    /// A form whose content would go with this process: the login or item form, the new
+    /// key's, or a policy being edited.
+    const fn unsaved_form_open(&self) -> bool {
+        self.form_open() || self.key_creator.is_some() || self.policy_editor.is_some()
+    }
+
     /// The daemon's answer to [`Job::ReplaceWindow`].
     fn replacement_answered(&mut self, outcome: Result<Response, DaemonError>) -> Vec<Effect> {
         match outcome {
-            Ok(Response::WindowReplaced) => {
-                self.replacement = Replacement::Done;
-                vec![Effect::EndReplaced { raise_new: !self.hidden }]
-            }
+            Ok(Response::WindowReplaced) => self.end_replaced(),
             Err(DaemonError::Refused(refusal)) if refusal.code == ErrorCode::UnknownRequest => {
                 self.replacement = Replacement::Unsupported;
-                Vec::new()
+                self.raise_kept_window()
             }
-            // A window that could not start, a refusal (a program attached to this one), or
-            // an agent that did not answer: this process stays, as it would have without
-            // the request, and asks again at the next hide.
-            Ok(_) | Err(_) => {
+            // A window that could not start or a refusal (a program attached to this one):
+            // this process stays, as it would have without the request, and asks again at
+            // the next hide.
+            Ok(_) | Err(DaemonError::Refused(_)) => {
                 self.replacement = Replacement::Failed;
-                Vec::new()
+                self.raise_kept_window()
+            }
+            // No answer: the daemon may have replaced this window and lost only the
+            // answer. Ask where this process stands.
+            Err(_) => {
+                self.replacement = Replacement::Unanswered;
+                vec![Effect::Run(Job::CheckStanding)]
             }
         }
+    }
+
+    /// The answer to [`Job::CheckStanding`], after the answer to the replacement was lost.
+    fn standing_checked(&mut self, outcome: Result<Response, DaemonError>) -> Vec<Effect> {
+        if self.replacement != Replacement::Unanswered {
+            return Vec::new();
+        }
+        match outcome {
+            // Another process is the window: this one ends as if the answer had come.
+            Ok(Response::Watching { window: false }) => self.end_replaced(),
+            // Still the window, or no telling: it stays. If the daemon did replace it, its
+            // subscription ends and the next one says so (see `Event::Watching`).
+            _ => {
+                self.replacement = Replacement::Failed;
+                self.raise_kept_window()
+            }
+        }
+    }
+
+    /// The daemon replaced this window: the process ends, and the new window comes up in
+    /// its place if the user asked for the window meanwhile.
+    fn end_replaced(&mut self) -> Vec<Effect> {
+        self.replacement = Replacement::Done;
+        let raise_new = std::mem::take(&mut self.raise_after_replacement) || !self.hidden;
+        vec![Effect::EndReplaced { raise_new }]
+    }
+
+    /// This process stays the window: a raise the user asked for meanwhile comes now.
+    fn raise_kept_window(&mut self) -> Vec<Effect> {
+        if std::mem::take(&mut self.raise_after_replacement) {
+            vec![Effect::Raise]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether the window may come up now. Not while the daemon is replacing it: the user
+    /// could open a form or start a request in a process about to end. The raise is kept
+    /// for whichever process stays the window (see [`Effect::EndReplaced`]).
+    pub fn raise_now(&mut self) -> bool {
+        if matches!(self.replacement, Replacement::Asked | Replacement::Unanswered) {
+            self.raise_after_replacement = true;
+            return false;
+        }
+        true
     }
 
     /// The window came back out of the tray. The keyboard focus follows from the system.

@@ -163,10 +163,10 @@ fn a_replacement_that_failed_is_asked_again_at_the_next_hide_only() {
     reveal_a_password(&mut model, now);
     model.hide_to_tray();
     assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess]);
-    let failed = Err(DaemonError::Failed(
-        "(window chaveiro-gui): expected the window program to start | received: no such file"
-            .into(),
-    ));
+    let failed = Err(DaemonError::Refused(ControlError::new(
+        ErrorCode::Failed,
+        "(window chaveiro-gui): expected the window program to start | received: no such file",
+    )));
 
     assert_eq!(answer_replacement(&mut model, failed, now), [], "(failed): expected it kept");
     assert_eq!(model.replacement_if_due(), [], "(same hide): expected no second ask");
@@ -176,21 +176,128 @@ fn a_replacement_that_failed_is_asked_again_at_the_next_hide_only() {
     assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess], "(next hide)");
 }
 
-#[test]
-fn a_window_brought_back_while_the_daemon_is_asked_raises_the_new_one_as_it_ends() {
+/// A model hidden in the tray after it revealed a secret, that has just asked the daemon
+/// for a new window.
+fn asked_for_a_new_window() -> (AppModel, FixtureDaemon, Instant) {
     let (mut model, _, daemon, now) = the_daemons_window(true);
     reveal_a_password(&mut model, now);
     model.hide_to_tray();
     assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess]);
+    (model, daemon, now)
+}
 
-    model.show_from_tray();
+/// What a connection that hung up before the answer reads as.
+fn lost_answer() -> Result<Response, DaemonError> {
+    Err(DaemonError::NoAnswer("(replace-window): expected an answer within 10 s".into()))
+}
+
+fn standing(model: &mut AppModel, window: bool, now: Instant) -> Vec<Effect> {
+    let outcome = Ok(Response::Watching { window });
+    model.apply(Event::Finished { job: Job::CheckStanding, outcome }, now)
+}
+
+#[test]
+fn a_window_asked_for_while_the_daemon_replaces_it_comes_up_as_the_new_one() {
+    let (mut model, daemon, now) = asked_for_a_new_window();
+
+    assert!(!model.raise_now(), "(tray icon clicked while asked): expected the window kept down");
+    assert!(model.hidden(), "(while asked): expected it still hidden");
     let answer = daemon.call(&Request::ReplaceWindow);
 
     assert_eq!(
         answer_replacement(&mut model, answer, now),
         [Effect::EndReplaced { raise_new: true }],
-        "(shown again before the answer): expected the new window raised in its place"
+        "(asked for before the answer): expected the new window raised in its place"
     );
+}
+
+#[test]
+fn a_window_asked_for_while_a_replacement_fails_comes_up_itself() {
+    let (mut model, _, now) = asked_for_a_new_window();
+    assert!(!model.raise_now(), "(while asked)");
+    let failed = Err(DaemonError::Refused(ControlError::new(
+        ErrorCode::Failed,
+        "(replace-window): expected the new window to come up in the tray | received: it ended",
+    )));
+
+    assert_eq!(answer_replacement(&mut model, failed, now), [Effect::Raise], "(kept process)");
+    assert!(model.raise_now(), "(after the answer): expected raises to pass");
+}
+
+#[test]
+fn a_lost_answer_asks_where_the_window_stands_and_ends_if_replaced() {
+    let (mut model, _, now) = asked_for_a_new_window();
+
+    assert_eq!(
+        answer_replacement(&mut model, lost_answer(), now),
+        [Effect::Run(Job::CheckStanding)],
+        "(no answer): expected the standing asked"
+    );
+    assert!(!model.raise_now(), "(standing unknown): expected a raise held");
+    assert_eq!(
+        standing(&mut model, false, now),
+        [Effect::EndReplaced { raise_new: true }],
+        "(no longer the window): expected this process to end, raising the new one"
+    );
+}
+
+#[test]
+fn a_lost_answer_keeps_a_window_that_is_still_the_window() {
+    let (mut model, _, now) = asked_for_a_new_window();
+    answer_replacement(&mut model, lost_answer(), now);
+
+    assert_eq!(standing(&mut model, true, now), [], "(still the window): expected it kept");
+    assert_eq!(model.replacement_if_due(), [], "(same hide): expected no second ask");
+    model.show_from_tray();
+    model.hide_to_tray();
+    assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess], "(next hide)");
+}
+
+#[test]
+fn a_window_whose_subscription_the_daemon_dropped_ends_once_it_is_a_client() {
+    let (mut model, _, now) = asked_for_a_new_window();
+    answer_replacement(&mut model, lost_answer(), now);
+
+    model.apply(Event::WatchEnded, now);
+    assert_eq!(
+        model.apply(Event::Watching { window: false }, now),
+        [Effect::EndReplaced { raise_new: false }],
+        "(subscribed again as a client): expected the end of a replaced window"
+    );
+}
+
+#[test]
+fn a_form_left_open_by_a_denied_save_is_not_dropped_by_a_new_process() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
+    let daemon = FixtureDaemon::with_scenario(&directory, |scenario| {
+        scenario.as_window = true;
+        scenario.replaces_window = true;
+    })
+    .unwrap_or_else(|message| panic!("{message}"));
+    let (mut model, now) = writing_model(&daemon);
+    model.apply(Event::Watching { window: true }, now);
+    model.open_new_login();
+    model.edit_login(LoginEdit::Name("Bank".into()));
+    model.edit_login(LoginEdit::Secret(crate::login_editor::SecretSlot::Password, "x".into()));
+    let effects = model.save_form();
+    let Some(Effect::Run(save)) = effects.into_iter().next() else {
+        panic!("(save): expected a write to run");
+    };
+    // Hidden while the dialog is up: the form waits for its answer.
+    model.hide_to_tray();
+    let denied = Err(DaemonError::Refused(
+        ControlError::new(ErrorCode::NotApproved, "denied").with_reason("user-denied"),
+    ));
+    model.apply(Event::Finished { job: save, outcome: denied }, now);
+    assert!(model.login_editor.is_some(), "(denied save, hidden): expected the form kept open");
+    assert_eq!(model.form_waiting_write(), None, "(denied save): expected the write answered");
+
+    assert_eq!(model.replacement_if_due(), [], "(form open): expected no new process");
+
+    model.show_from_tray();
+    model.close_form();
+    model.hide_to_tray();
+    assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess], "(form closed, next hide)");
 }
 
 #[test]

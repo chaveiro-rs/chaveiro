@@ -121,6 +121,10 @@ pub enum Job {
     /// A new window in place of this one, which then ends: see
     /// [`crate::model::AppModel::replacement_if_due`].
     ReplaceWindow,
+    /// Whether the daemon still takes this process for its window, after the answer to
+    /// [`Job::ReplaceWindow`] was lost: a `watch` that is closed once answered, which
+    /// answers [`Response::Watching`].
+    CheckStanding,
 }
 
 /// What a [`Job::CreateSshKey`] makes.
@@ -319,6 +323,8 @@ impl Job {
             Self::WriteItem { what, .. } => what.request(),
             Self::FetchTrash => Request::VaultTrashed { search: None, prompt: false },
             Self::ReplaceWindow => Request::ReplaceWindow,
+            // Not sent through `call`: see `run_job`.
+            Self::CheckStanding => Request::Watch,
             // Not reached: `request` reads an import first.
             Self::CreateSshKey { key, .. } => generated_key_request(key),
         }
@@ -486,6 +492,22 @@ pub fn start_withdrawable_job(
     start_on_thread(daemon, job, Some(withdrawal), sink);
 }
 
+/// Sends `job`'s request and waits for the answer. [`Job::CheckStanding`] subscribes
+/// instead, reads only whether the daemon took this process for its window, and hangs up.
+fn run_job(
+    daemon: &dyn Daemon,
+    job: &Job,
+    withdrawal: Option<&Withdrawal>,
+) -> Result<Response, DaemonError> {
+    if *job == Job::CheckStanding {
+        return daemon.watch().map(|feed| Response::Watching { window: feed.is_window() });
+    }
+    job.request().and_then(|request| match withdrawal {
+        Some(withdrawal) => daemon.call_withdrawable(&request, withdrawal),
+        None => daemon.call(&request),
+    })
+}
+
 fn start_on_thread(
     daemon: &Arc<dyn Daemon>,
     job: Job,
@@ -496,10 +518,7 @@ fn start_on_thread(
     let thread_sink = Arc::clone(sink);
     let job_for_thread = job.clone();
     let spawned = thread::Builder::new().name("chaveiro-gui-job".to_owned()).spawn(move || {
-        let outcome = job_for_thread.request().and_then(|request| match &withdrawal {
-            Some(withdrawal) => daemon.call_withdrawable(&request, withdrawal),
-            None => daemon.call(&request),
-        });
+        let outcome = run_job(daemon.as_ref(), &job_for_thread, withdrawal.as_ref());
         thread_sink(Event::Finished { job: job_for_thread, outcome });
     });
     if let Err(error) = spawned {
