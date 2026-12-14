@@ -2,11 +2,15 @@
 
 //! A KDBX writer and fixture builders for tests.
 //!
-//! The crate reads databases and never writes one. This module exists so tests, here and in
-//! the crates that read vaults, can build files with arbitrary parameters: any outer cipher,
-//! KDF, compression, block size and inner stream, with the XML supplied by the test or built
-//! from [`TestGroup`] and [`TestEntry`]. It is compiled for this crate's tests and behind
-//! the `test-support` feature, and it may panic on invalid input: it is not production code.
+//! The crate writes databases with [`crate::Editor::save`], but only from a document it read
+//! and with fresh random seeds. This module exists so tests, here and in the crates that read
+//! vaults, can build files the editor never would: any document text (elements of other
+//! clients, `Meta/Binaries` in a KDBX 4 file, attachments stored inside an entry, a wrong
+//! header hash), small blocks, fixed seeds, and damaged files. The XML is supplied by the
+//! test or built from [`TestGroup`] and [`TestEntry`]. A test checks that, given the seeds
+//! and document of a real save, both writers produce the editor's bytes exactly. It is
+//! compiled for this crate's tests and behind the `test-support` feature, and it may panic
+//! on invalid input: it is not production code.
 //!
 //! Everything is deterministic: seeds and IVs are fields the test sets, never drawn from a
 //! random source.
@@ -226,7 +230,7 @@ pub struct Kdbx4Writer {
     pub compression: Compression,
     pub kdf: WriterKdf,
     pub master_seed: [u8; 32],
-    pub kdf_seed: [u8; 32],
+    pub kdf_seed: Vec<u8>,
     pub encryption_iv: Vec<u8>,
     pub inner_stream: InnerStreamChoice,
     pub inner_stream_key: Vec<u8>,
@@ -255,7 +259,7 @@ impl Kdbx4Writer {
             compression: Compression::Gzip,
             kdf: WriterKdf::Aes { rounds: 2 },
             master_seed: [0x11; 32],
-            kdf_seed: [0x22; 32],
+            kdf_seed: vec![0x22; 32],
             encryption_iv: vec![0x33; 16],
             inner_stream: InnerStreamChoice::ChaCha20,
             inner_stream_key: (0..64u8).map(|n| n ^ 0x5c).collect(),
@@ -288,7 +292,7 @@ impl Kdbx4Writer {
             WriterKdf::Aes { rounds } => encode(&[
                 ("$UUID", Variant::Bytes(KDF_AES_KDBX3.to_vec())),
                 ("R", Variant::U64(rounds)),
-                ("S", Variant::Bytes(self.kdf_seed.to_vec())),
+                ("S", Variant::Bytes(self.kdf_seed.clone())),
             ]),
             WriterKdf::Argon2 { variant, version, memory_bytes, iterations, parallelism } => {
                 encode(&[
@@ -303,7 +307,7 @@ impl Kdbx4Writer {
                         ),
                     ),
                     ("V", Variant::U32(version)),
-                    ("S", Variant::Bytes(self.kdf_seed.to_vec())),
+                    ("S", Variant::Bytes(self.kdf_seed.clone())),
                     ("P", Variant::U32(parallelism)),
                     ("I", Variant::U64(iterations)),
                     ("M", Variant::U64(memory_bytes)),
@@ -439,7 +443,7 @@ impl Kdbx3Writer {
             Compression::Gzip => gzip_compress(xml.as_bytes()),
         };
         let mut stream = self.stream_start_bytes.to_vec();
-        stream.extend(write_hashed_blocks(&payload, self.block_size));
+        stream.extend_from_slice(&write_hashed_blocks(&payload, self.block_size));
         let encrypted =
             encrypt_outer(self.cipher, &keys.cipher_key, &self.encryption_iv, &stream).unwrap();
         let mut file = header_bytes;

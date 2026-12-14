@@ -1,6 +1,6 @@
 [package]
 name = "chaveiro-kdbx"
-description = "Sans-I/O reader for KeePass KDBX 3.1 and 4.x databases and editor for KDBX 4"
+description = "Sans-I/O reader and editor for KeePass KDBX 3.1 and 4.x databases"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

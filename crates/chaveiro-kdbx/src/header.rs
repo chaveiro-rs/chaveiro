@@ -125,7 +125,7 @@ pub struct Header {
     /// The KDBX 4 KDF dictionary as the file holds it, which a save keeps whole and edits
     /// only in its seed.
     pub(crate) kdf_dictionary: Option<VariantDictionary>,
-    /// KDBX 4 header fields this crate does not read (the comment, the public custom data of
+    /// Header fields this crate does not read (the comment, the public custom data of
     /// plugins), in file order, which a save writes back as they are.
     pub(crate) extra_fields: Vec<(u8, Vec<u8>)>,
     pub(crate) legacy: Option<LegacyFields>,
@@ -254,11 +254,7 @@ impl Header {
                 FIELD_INNER_STREAM_ID if !is_v4 => fields.inner_stream_id = Some(data),
                 FIELD_KDF_PARAMETERS if is_v4 => fields.kdf_parameters = Some(data),
                 // Comment, public custom data and fields this crate does not know.
-                _ => {
-                    if is_v4 {
-                        extra_fields.push((id, data.to_vec()));
-                    }
-                }
+                _ => extra_fields.push((id, data.to_vec())),
             }
         }
         let header_length = bytes.len() - cursor.remaining();
@@ -631,6 +627,17 @@ mod tests {
             (FIELD_TRANSFORM_SEED, vec![0; 3]),
         ];
         assert!(Header::parse(&fields.encode()).is_ok());
+    }
+
+    #[test]
+    fn a_kdbx_3_header_keeps_the_fields_it_does_not_read_for_a_save() {
+        let mut fields = HeaderFields::kdbx3(1);
+        fields.extra = vec![(1, b"a comment".to_vec()), (200, vec![1, 2, 3])];
+        let header = Header::parse(&fields.encode()).unwrap();
+        assert_eq!(
+            header.extra_fields, fields.extra,
+            "(KDBX 3 fields this crate does not read): expected them kept in file order"
+        );
     }
 
     #[test]

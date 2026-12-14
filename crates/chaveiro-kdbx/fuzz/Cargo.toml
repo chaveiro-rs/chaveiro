@@ -1,10 +1,14 @@
-# Fuzz targets for the reader, run with cargo-fuzz on a nightly toolchain:
+# Fuzz targets for the reader and the editor, run with cargo-fuzz on a nightly toolchain:
 #
 #     cargo +nightly fuzz run header -- -max_total_time=60
 #
 # from crates/chaveiro-kdbx. The fixtures make a good first corpus:
 #
 #     cargo +nightly fuzz run header fuzz/corpus/header tests/fixtures
+#
+# The editor target builds its own small databases and needs no corpus:
+#
+#     cargo +nightly fuzz run editor -- -max_total_time=300 -max_len=4096
 [package]
 name = "chaveiro-kdbx-fuzz"
 version = "0.0.0"
@@ -16,7 +20,8 @@ license = "GPL-3.0-or-later"
 cargo-fuzz = true
 
 [dependencies]
-chaveiro-kdbx = { path = ".." }
+# The test writers build the editor target's small databases.
+chaveiro-kdbx = { path = "..", features = ["test-support"] }
 libfuzzer-sys = "0.4"
 
 # A workspace of its own: the targets need a nightly compiler and a sanitizer, which the
@@ -26,6 +31,13 @@ libfuzzer-sys = "0.4"
 [[bin]]
 name = "header"
 path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "editor"
+path = "fuzz_targets/editor.rs"
 test = false
 doc = false
 bench = false

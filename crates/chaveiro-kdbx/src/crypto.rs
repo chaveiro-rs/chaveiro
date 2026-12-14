@@ -192,6 +192,16 @@ impl InnerStreamKind {
             Self::ChaCha20 => 3,
         }
     }
+
+    /// The bytes of key a save draws for the stream, as KeePass draws them: the 32 bytes
+    /// Salsa20's key derives from, the 64 ChaCha20's key and nonce derive from. A file's own
+    /// key may be any length, so a save never copies it.
+    pub(crate) fn key_length(self) -> usize {
+        match self {
+            Self::Salsa20 => 32,
+            Self::ChaCha20 => 64,
+        }
+    }
 }
 
 enum InnerCipher {

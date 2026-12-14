@@ -313,6 +313,18 @@ impl KdfParameters {
     }
 }
 
+/// AES-KDF of `rounds` under `seed` as a KDBX 4 dictionary, with the `$UUID` KDBX 3 files
+/// and KeePassXC use. The editor keeps a KDBX 3 file's two header fields in this form, so
+/// that a save draws a new seed the same way for both versions.
+pub(crate) fn aes_kdf_dictionary(seed: &[u8; 32], rounds: u64) -> VariantDictionary {
+    use crate::variant::Variant;
+    VariantDictionary::from_entries(&[
+        ("$UUID", Variant::Bytes(UUID_AES_KDF_KDBX3.to_vec())),
+        ("R", Variant::U64(rounds)),
+        ("S", Variant::Bytes(seed.to_vec())),
+    ])
+}
+
 fn fixed_seed(seed: &[u8]) -> Result<[u8; 32], KdbxError> {
     <[u8; 32]>::try_from(seed).map_err(|_| {
         KdbxError::corrupt("AES-KDF seed", "32 bytes", format!("{} bytes", seed.len()))
@@ -618,6 +630,16 @@ mod tests {
                 iterations: 3,
                 parallelism: 2
             }
+        );
+    }
+
+    #[test]
+    fn the_aes_kdf_dictionary_reads_back_as_the_same_parameters() {
+        let dictionary = aes_kdf_dictionary(&[7; 32], 6_000);
+        assert!(
+            KdfParameters::from_dictionary(&dictionary).unwrap()
+                == KdfParameters::aes([7; 32], 6_000).unwrap(),
+            "(AES-KDF dictionary): expected the seed and rounds it was built from"
         );
     }
 

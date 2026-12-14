@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Changing a KDBX 4 database and keeping everything in it that was not changed.
+//! Changing a KDBX 3.1 or 4 database and keeping everything in it that was not changed.
 //!
 //! An [`Editor`] holds the document as a tree ([`crate::tree`]) beside the header settings
-//! and the attachment pool. A [`Change`] edits that tree the way KeePassXC does:
+//! and the attachment pool. A save writes the version it read: a KDBX 3.1 file stays KDBX
+//! 3.1, and content only KDBX 4 can hold is refused for it rather than upgraded behind the
+//! caller's back (see [`Editor::needs_kdbx4`]). A [`Change`] edits that tree the way
+//! KeePassXC does:
 //!
 //! - an edit pushes the old state of the entry to its history, honouring the database's
 //!   `HistoryMaxItems` and `HistoryMaxSize`, and sets the modification and access times;
@@ -39,12 +42,17 @@ use crate::database::decrypt_file;
 use crate::document::decode_base64;
 use crate::error::KdbxError;
 use crate::header::{Cipher, Compression, Header, Version};
+use crate::kdf::{KdfParameters, aes_kdf_dictionary};
 use crate::key::TransformedKey;
 use crate::limits::ParseLimits;
 use crate::model::{SecretBytes, Uuid};
-use crate::time::format_binary;
-use crate::tree::{Element, Node, parse_tree};
+use crate::time::TimeSpelling;
+use crate::tree::{BinaryPool, Element, Node, PoolBinary, parse_tree};
 use crate::variant::VariantDictionary;
+
+/// The first version that records where an entry or group was before it went to the
+/// recycle bin (`PreviousParentGroup`).
+const PREVIOUS_PARENT_VERSION: Version = Version { major: 4, minor: 1 };
 
 /// KeePass's defaults for the history of an entry.
 const DEFAULT_HISTORY_MAX_ITEMS: i64 = 10;
@@ -200,14 +208,7 @@ impl std::fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
-/// An attachment of the pool, as the inner header holds it.
-#[derive(Clone)]
-pub(crate) struct PoolBinary {
-    pub(crate) flags: u8,
-    pub(crate) data: SecretBytes,
-}
-
-/// A KDBX 4 database that can be changed and saved.
+/// A KDBX 3.1 or 4 database that can be changed and saved.
 ///
 /// Holds the whole document, secrets decrypted, until it is dropped, and wipes them then.
 /// `Debug` prints sizes only.
@@ -216,13 +217,18 @@ pub struct Editor {
     pub(crate) version: Version,
     pub(crate) cipher: Cipher,
     pub(crate) compression: Compression,
+    /// The KDF parameters as a KDBX 4 dictionary. A KDBX 3 file's transform seed and rounds
+    /// are held as the AES-KDF dictionary they amount to.
     pub(crate) kdf_dictionary: VariantDictionary,
     pub(crate) extra_header_fields: Vec<(u8, Vec<u8>)>,
     pub(crate) inner_stream: InnerStreamKind,
-    pub(crate) inner_key_length: usize,
+    /// Every attachment, whichever way the file stored it; entries refer to them by index.
     pub(crate) pool: Vec<PoolBinary>,
     /// The `KeePassFile` element.
     pub(crate) root: Element,
+    /// What [`Editor::kdbx4_only_content`] found when the file was read: a KDBX 3 file
+    /// that already held it is written back as it was.
+    kdbx4_content_at_open: BTreeSet<&'static str>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -258,38 +264,37 @@ impl EntryContent {
 }
 
 impl Editor {
-    /// Reads `bytes`, opened with `header` and `key`, for editing.
+    /// Reads `bytes`, opened with `header` and `key`, for editing. KDBX 3.1 and 4 both open;
+    /// attachments are read wherever the file keeps them (the KDBX 4 inner header, KDBX 3
+    /// `Meta/Binaries`, or inside an entry).
     ///
     /// # Errors
-    /// [`KdbxError::Unsupported`] for a KDBX 3 file, which is read and never rewritten here,
-    /// and for an attachment stored inside an entry instead of the pool; the errors of
-    /// [`crate::Database::open`] otherwise.
+    /// The errors of [`crate::Database::open`].
     pub fn open(
         bytes: &[u8],
         header: &Header,
         key: &TransformedKey,
         limits: &ParseLimits,
     ) -> Result<Self, KdbxError> {
-        let (Some(dictionary), true) = (&header.kdf_dictionary, header.is_v4()) else {
-            return Err(KdbxError::unsupported(
-                "file format to change",
-                "KDBX 4",
-                format!(
-                    "KDBX {}; open and save it with KeePassXC or KeePass 2 to upgrade it",
-                    header.version()
-                ),
-            ));
+        let kdf_dictionary = match (&header.kdf_dictionary, header.kdf_parameters()) {
+            (Some(dictionary), _) => dictionary.clone(),
+            (None, KdfParameters::Aes { seed, rounds }) => aes_kdf_dictionary(seed, *rounds),
+            // A KDBX 3 header has only the AES-KDF fields.
+            (None, KdfParameters::Argon2 { .. }) => {
+                return Err(KdbxError::corrupt("header", "AES-KDF fields", "Argon2"));
+            }
         };
         let limits = limits.clamped();
-        let decrypted = decrypt_file(bytes, header, key, &limits)?;
+        let mut decrypted = decrypt_file(bytes, header, key, &limits)?;
         let inner_stream = InnerStreamKind::from_id(decrypted.stream_id)?;
         let mut stream = InnerStream::new(inner_stream, &decrypted.stream_key)?;
-        let root = parse_tree(
-            decrypted.xml()?,
-            &mut stream,
-            limits.max_xml_depth,
-            limits.max_xml_elements,
-        )?;
+        let inner_binaries = std::mem::take(&mut decrypted.binaries)
+            .into_iter()
+            .zip(&decrypted.binary_flags)
+            .map(|(data, flags)| PoolBinary { flags: *flags, data })
+            .collect();
+        let mut pool = BinaryPool::from_inner_header(inner_binaries);
+        let root = parse_tree(decrypted.xml()?, &mut stream, &limits, &mut pool)?;
         if root.name != "KeePassFile" || root.child("Root").and_then(|r| r.child("Group")).is_none()
         {
             return Err(KdbxError::corrupt(
@@ -298,24 +303,31 @@ impl Editor {
                 root.name.chars().take(32).collect::<String>(),
             ));
         }
-        let pool: Vec<PoolBinary> = decrypted
-            .binaries
-            .iter()
-            .zip(&decrypted.binary_flags)
-            .map(|(data, flags)| PoolBinary { flags: *flags, data: data.clone() })
-            .collect();
-        let editor = Self {
+        let mut editor = Self {
             version: header.version(),
             cipher: header.cipher(),
             compression: header.compression(),
-            kdf_dictionary: dictionary.clone(),
+            kdf_dictionary,
             extra_header_fields: header.extra_fields.clone(),
             inner_stream,
-            inner_key_length: decrypted.stream_key.len(),
-            pool,
+            pool: pool.binaries,
             root,
+            kdbx4_content_at_open: BTreeSet::new(),
         };
+        // KDBX 4 authenticates its header with the HMAC; KDBX 3 only by this hash, which the
+        // reader checks too.
+        if !header.is_v4()
+            && let Some(claimed) = editor.meta_text("HeaderHash")
+            && decode_base64("HeaderHash", &claimed)?.as_slice() != header.header_digest()
+        {
+            return Err(KdbxError::corrupt(
+                "Meta HeaderHash",
+                "the SHA-256 of the file header",
+                "a different digest",
+            ));
+        }
         editor.check_references()?;
+        editor.kdbx4_content_at_open = editor.kdbx4_only_content();
         Ok(editor)
     }
 
@@ -323,6 +335,69 @@ impl Editor {
     #[must_use]
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    /// What the document holds that KDBX 3.1 cannot, and the file did not hold when it was
+    /// read: a save of a KDBX 3.1 file refuses it rather than turn the file into KDBX 4
+    /// unasked. `None` for a KDBX 4 file, and for every change this editor makes to a KDBX
+    /// 3.1 one; it is there for a caller to ask before a save, and for changes to come.
+    #[must_use]
+    pub fn needs_kdbx4(&self) -> Option<String> {
+        if self.version.major >= 4 {
+            return None;
+        }
+        let added: Vec<&str> =
+            self.kdbx4_only_content().difference(&self.kdbx4_content_at_open).copied().collect();
+        (!added.is_empty()).then(|| added.join(", "))
+    }
+
+    /// The kinds of content only KDBX 4 defines, as KeePass 2 decides when a file must be
+    /// KDBX 4: custom data of a group or an entry, a previous parent group (4.1), tags on a
+    /// group (4.1).
+    fn kdbx4_only_content(&self) -> BTreeSet<&'static str> {
+        fn walk(element: &Element, found: &mut BTreeSet<&'static str>) {
+            let is_group = element.name == "Group";
+            let custom_data =
+                element.child("CustomData").is_some_and(|data| data.elements().next().is_some());
+            match element.name.as_str() {
+                "Group" | "Entry" if custom_data => {
+                    found.insert(if is_group {
+                        "custom data of a group"
+                    } else {
+                        "custom data of an entry"
+                    });
+                }
+                _ => {}
+            }
+            if matches!(element.name.as_str(), "Group" | "Entry")
+                && element.child("PreviousParentGroup").is_some()
+            {
+                found.insert("the group an item was in before the recycle bin");
+            }
+            if is_group && element.child_text("Tags").is_some_and(|tags| !tags.trim().is_empty()) {
+                found.insert("tags of a group");
+            }
+            for child in element.elements() {
+                if matches!(child.name.as_str(), "Group" | "Entry" | "History") {
+                    walk(child, found);
+                }
+            }
+        }
+        let mut found = BTreeSet::new();
+        if let Some(root) = self.root_group() {
+            walk(root, &mut found);
+        }
+        found
+    }
+
+    /// A time as this file's version spells it.
+    fn stamp(&self, unix: i64) -> String {
+        TimeSpelling::of_major_version(self.version.major).format(unix)
+    }
+
+    /// Whether moves to the recycle bin record `PreviousParentGroup` (KDBX 4.1 and later).
+    fn records_previous_parent(&self) -> bool {
+        self.version >= PREVIOUS_PARENT_VERSION
     }
 
     /// Whether [`Change::Remove`] deletes an entry for good, which is what it does when the
@@ -703,7 +778,7 @@ impl Editor {
         entry.push(Element::leaf("BackgroundColor", ""));
         entry.push(Element::leaf("OverrideURL", ""));
         entry.push(Element::leaf("Tags", &new.tags.join(";")));
-        entry.push(times_element(context.now));
+        entry.push(times_element(&self.stamp(context.now)));
         for field in &new.fields {
             let protected = field.protected.unwrap_or_else(|| self.default_protection(&field.key));
             entry.push(string_element(&field.key, &field.value, protected));
@@ -782,7 +857,7 @@ impl Editor {
         self.trim_history(&mut history);
         entry.remove_children("History");
         entry.push(history);
-        touch_modified(&mut entry, context.now);
+        touch_modified(&mut entry, &self.stamp(context.now));
         let slot = self.element_at_mut(&path).ok_or_else(|| not_found_entry(uuid))?;
         *slot = entry;
         Ok(Applied::Changed)
@@ -863,9 +938,9 @@ impl Editor {
         let Node::Element(mut entry) = parent.children.remove(index) else {
             return Err(not_found_entry(uuid));
         };
-        touch_location(&mut entry, context.now);
+        touch_location(&mut entry, &self.stamp(context.now));
         // KDBX 4.1 remembers where the entry was, for a restore.
-        if self.version.minor >= 1
+        if self.records_previous_parent()
             && let Some(parent_uuid) = parent_uuid
         {
             entry.set_child_text("PreviousParentGroup", &uuid_text(parent_uuid));
@@ -887,12 +962,13 @@ impl Editor {
             return bin;
         }
         let bin = context.spare_uuid;
+        let now = self.stamp(context.now);
         let mut group = Element::new("Group");
         group.push(Element::leaf("UUID", &uuid_text(bin)));
         group.push(Element::leaf("Name", "Recycle Bin"));
         group.push(Element::leaf("Notes", ""));
         group.push(Element::leaf("IconID", "43"));
-        group.push(times_element(context.now));
+        group.push(times_element(&now));
         group.push(Element::leaf("IsExpanded", "True"));
         group.push(Element::leaf("DefaultAutoTypeSequence", ""));
         group.push(Element::leaf("EnableAutoType", "null"));
@@ -903,7 +979,7 @@ impl Editor {
         }
         if let Some(meta) = self.root.child_mut("Meta") {
             meta.set_child_text("RecycleBinUUID", &uuid_text(bin));
-            meta.set_child_text("RecycleBinChanged", &time_text(context.now));
+            meta.set_child_text("RecycleBinChanged", &now);
         }
         bin
     }
@@ -911,10 +987,11 @@ impl Editor {
     /// Notes a deleted entry in `Root/DeletedObjects`, which tells another client that
     /// merges not to bring it back.
     fn record_deletion(&mut self, uuid: Uuid, now: i64) {
+        let now = self.stamp(now);
         let Some(root) = self.root.child_mut("Root") else { return };
         let mut deleted = Element::new("DeletedObject");
         deleted.push(Element::leaf("UUID", &uuid_text(uuid)));
-        deleted.push(Element::leaf("DeletionTime", &time_text(now)));
+        deleted.push(Element::leaf("DeletionTime", &now));
         if root.child("DeletedObjects").is_none() {
             root.push(Element::new("DeletedObjects"));
         }
@@ -944,7 +1021,7 @@ impl Editor {
             return Err(not_found_entry(uuid));
         };
         entry.remove_children("PreviousParentGroup");
-        touch_location(&mut entry, context.now);
+        touch_location(&mut entry, &self.stamp(context.now));
         // The root group when the file does not say where the entry was.
         let target = origin.unwrap_or_default();
         let group = self.element_at_mut(&target).ok_or_else(|| not_found_entry(uuid))?;
@@ -1044,38 +1121,34 @@ fn element_uuid(element: &Element) -> Option<Uuid> {
     parse_uuid_text(&element.child_text("UUID")?)
 }
 
-/// A time as a KDBX 4 document spells it.
-fn time_text(unix: i64) -> String {
-    format_binary(unix)
-}
-
-fn times_element(now: i64) -> Element {
+/// A new `Times` element, every time `now` (already spelled for the file's version).
+fn times_element(now: &str) -> Element {
     let mut times = Element::new("Times");
     for name in ["CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime"] {
-        times.push(Element::leaf(name, &time_text(now)));
+        times.push(Element::leaf(name, now));
     }
     times.push(Element::leaf("Expires", "False"));
     times.push(Element::leaf("UsageCount", "0"));
-    times.push(Element::leaf("LocationChanged", &time_text(now)));
+    times.push(Element::leaf("LocationChanged", now));
     times
 }
 
-fn touch_modified(entry: &mut Element, now: i64) {
+fn touch_modified(entry: &mut Element, now: &str) {
     if entry.child("Times").is_none() {
         entry.push(times_element(now));
         return;
     }
     if let Some(times) = entry.child_mut("Times") {
-        times.set_child_text("LastModificationTime", &time_text(now));
-        times.set_child_text("LastAccessTime", &time_text(now));
+        times.set_child_text("LastModificationTime", now);
+        times.set_child_text("LastAccessTime", now);
     }
 }
 
 /// Records that the entry moved: its `LocationChanged` time, which clients that merge use to
 /// tell which move is the newest.
-fn touch_location(entry: &mut Element, now: i64) {
+fn touch_location(entry: &mut Element, now: &str) {
     match entry.child_mut("Times") {
-        Some(times) => times.set_child_text("LocationChanged", &time_text(now)),
+        Some(times) => times.set_child_text("LocationChanged", now),
         None => entry.push(times_element(now)),
     }
 }

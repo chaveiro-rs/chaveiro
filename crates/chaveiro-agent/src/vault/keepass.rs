@@ -708,7 +708,7 @@ fn open_transformed(
     stamp: FileStamp,
 ) -> Result<OpenedFile, KdbxError> {
     let database = Database::open(bytes, header, transformed)?;
-    // A file that reads and cannot be rewritten (KDBX 3, an attachment stored in the entry)
+    // A file that reads and cannot be rewritten (an attachment reference to no binary, say)
     // stays readable, and says why it is not written.
     let editor = Editor::open(bytes, header, transformed, &ParseLimits::default())
         .map_err(|error| error.to_string());

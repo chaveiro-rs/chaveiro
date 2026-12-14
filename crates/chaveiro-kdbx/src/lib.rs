@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A KeePass (KDBX 3.1, 4.0 and 4.1) database reader, and an editor for KDBX 4, with no I/O.
+//! A KeePass (KDBX 3.1, 4.0 and 4.1) database reader and editor, with no I/O.
 //!
 //! The caller hands over the bytes of a file and gets groups, entries and attachments back,
 //! or changes the database and gets the bytes of the new file. Nothing here touches the file
@@ -72,8 +72,11 @@
 //! understand (custom data, icons, deleted objects, plugin settings, history), and applies
 //! a [`Change`]: adding, editing, removing or restoring an entry. [`Editor::save`] writes it
 //! as a new file with a new master seed, IV, KDF seed and inner stream key, the same KDF cost
-//! and ciphers, and an attachment pool that is garbage-collected and deduplicated. Only
-//! KDBX 4 is written; a KDBX 3 file stays read-only here. Comments in the XML are dropped.
+//! and ciphers, and an attachment pool that is garbage-collected and deduplicated. A file is
+//! written in the version it was read: a KDBX 3.1 file stays KDBX 3.1, attachments in
+//! `Meta/Binaries` and the header hash in `Meta`, and a change that needs KDBX 4 is refused
+//! ([`Editor::needs_kdbx4`]). Attachments stored inside an entry move to the pool. Comments
+//! in the XML are dropped.
 //!
 //! [`Editor::apply_over`] applies a change made on one version of a file to a newer version
 //! another program saved, and refuses when the two touched the same field of an entry.

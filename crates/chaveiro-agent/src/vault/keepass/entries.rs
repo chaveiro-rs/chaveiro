@@ -100,7 +100,7 @@ pub(super) struct ReadEntries {
     /// nothing, a key that cannot be served.
     notes: Vec<String>,
     /// Why no entry of this file is changed, when the file is one the daemon cannot write
-    /// (KDBX 3), in `expected | received` words.
+    /// (the editor refused to open it), in `expected | received` words.
     write_refusal: Option<String>,
 }
 

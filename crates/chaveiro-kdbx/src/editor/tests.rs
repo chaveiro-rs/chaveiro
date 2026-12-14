@@ -7,7 +7,10 @@ use crate::key::CompositeKey;
 use crate::model::Database;
 use crate::save::Saved;
 use crate::test_support::{InnerStreamChoice, Kdbx4Writer, Protector, WriterKdf, escape};
+use crate::time::format_binary;
 use crate::variant::{Variant, encode};
+
+mod formats;
 
 const NOW: i64 = 1_800_000_000;
 const CREATED: i64 = 1_700_000_000;
@@ -230,23 +233,25 @@ fn read_database(bytes: &[u8], key: &CompositeKey) -> Database {
 }
 
 /// A named fake random source: bytes counting up from `start`, so two saves with different
-/// starts differ and a test can see what was asked for.
+/// starts differ and a test can see what was asked for and what it got.
 struct SequentialFill {
     next: u8,
     lengths: Vec<usize>,
+    drawn: Vec<Vec<u8>>,
 }
 
 impl SequentialFill {
     fn new(start: u8) -> Self {
-        Self { next: start, lengths: Vec::new() }
+        Self { next: start, lengths: Vec::new(), drawn: Vec::new() }
     }
 
     fn fill(&mut self, buffer: &mut [u8]) -> std::io::Result<()> {
         self.lengths.push(buffer.len());
-        for byte in buffer {
+        for byte in buffer.iter_mut() {
             *byte = self.next;
             self.next = self.next.wrapping_add(1);
         }
+        self.drawn.push(buffer.to_vec());
         Ok(())
     }
 }
@@ -616,28 +621,6 @@ fn text_that_needs_escaping_and_characters_xml_cannot_hold_round_trip() {
 // ----- refusals when opening -----
 
 #[test]
-fn a_kdbx_3_file_is_refused_with_the_way_to_upgrade_it() {
-    let writer = crate::test_support::Kdbx3Writer::new();
-    let key = composite();
-    let mut protector = writer.protector();
-    let xml = crate::test_support::database_xml(
-        "v3",
-        None,
-        &crate::test_support::TestGroup::default(),
-        &mut protector,
-    );
-    let bytes = writer.write(&key, &crate::test_support::with_header_hash(&xml));
-    let header = Header::parse(&bytes).unwrap();
-    let transformed = header.transform(&key, &TransformLimits::HARD).unwrap();
-    let error = Editor::open(&bytes, &header, &transformed, &ParseLimits::default()).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "(file format to change): expected KDBX 4 | received: KDBX 3.1; open and save it with \
-         KeePassXC or KeePass 2 to upgrade it"
-    );
-}
-
-#[test]
 fn an_attachment_that_is_not_in_the_pool_is_refused_when_opening() {
     let key = composite();
     let writer = Kdbx4Writer::new();
@@ -653,7 +636,7 @@ fn an_attachment_that_is_not_in_the_pool_is_refused_when_opening() {
     let error = Editor::open(&bytes, &header, &transformed, &ParseLimits::default()).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "(attachment reference): expected an index below 0 | received: 4"
+        "(attachment reference): expected the ID of a binary in the pool | received: 4"
     );
 }
 
