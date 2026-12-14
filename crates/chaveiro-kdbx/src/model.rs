@@ -287,7 +287,8 @@ impl Database {
         self.recycle_bin_enabled
     }
 
-    /// The recycle bin group's identifier, if the file names one.
+    /// The recycle bin group's identifier, if the file names a group below the root. A file
+    /// naming the root group, or a group it does not have, has no bin.
     #[must_use]
     pub fn recycle_bin_uuid(&self) -> Option<Uuid> {
         self.recycle_bin_uuid
