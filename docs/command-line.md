@@ -156,6 +156,9 @@ chaveiro vault add <name>    Save a new login, or with --type a note, card or id
                              the agent asks you to approve it
 chaveiro vault edit <item>   Change the fields given and keep the rest
 chaveiro vault rm <item>     Move an item to the trash
+chaveiro vault move <item> --to <vault>
+                             Move an item to another vault, approved once; the original
+                             goes to its vault's trash once the copy reads back
 chaveiro vault restore <item>
                              Bring an item back from the trash
 chaveiro vault generate      Print a new random password; needs no agent
@@ -192,7 +195,7 @@ A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout
 write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
-`vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault restore`,
+`vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
 `vault keepass create`, `vault keepass change-key` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
@@ -978,6 +981,38 @@ $ chaveiro vault rm 0b9c1a6e
 Approve the change in the chaveiro dialog.
 Deleted GitHub (0b9c1a6e) for good; it cannot be restored.
 ```
+
+#### Moving an item to another vault
+
+`chaveiro vault move <item> --to <vault>` moves an item of the vault `--vault` names (or
+the default one) into another vault of the configuration, Bitwarden or KeePass either
+way. Both vaults must be unlocked. The agent reads the item, secrets included, writes it
+into the other vault as a new item, reads it back, and only then moves the original to
+its vault's trash, or deletes it for good on a KeePass database without a recycle bin.
+One dialog asks for the whole move, naming both vaults, the item and what it holds, with
+secrets named only. It asks as the stricter vault's `cli_gate` wants a write asked, and
+marks a target that asks less than the source.
+
+```console
+$ chaveiro vault move GitHub --vault home --to work
+Approve the change in the chaveiro dialog.
+Moved GitHub to the vault work (5d0e7c41). The original is in the trash of home (0b9c1a6e).
+```
+
+A move carries the name, every field of the item, its notes, custom fields, URIs, TOTP
+secret and favorite mark, and the folder of the same name in the other vault, which has
+to exist there. It leaves the item's earlier versions (the password history) and a KeePass
+entry's tags with the original, and an SSH key item goes in no folder; the dialog names
+what stays behind. It refuses, before the dialog: attachments, passkeys, the master
+password re-prompt, linked custom fields, what a KeePass database cannot store (a
+favorite, a checkbox field, a URI match type), organization items and accounts at
+security version 2 or more, and an SSH key item a `[keys.<name>]` entry names. For that
+one, point the entry at the other vault after the move, or remove it, then move.
+
+When something fails half way, nothing is lost. If the new item cannot be written or
+does not read back as written, the original stays where it was; when the original cannot
+be trashed, the answer says the item is in both vaults, with both ids, and the
+`vault rm` that removes the original.
 
 The password is never an option's value. `vault add` asks for it twice without echo,
 `--secrets-stdin` reads it from standard input with the other secrets (see below),

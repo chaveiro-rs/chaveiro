@@ -431,6 +431,7 @@ fn main() -> ExitCode {
         | Command::VaultAddItem { .. }
         | Command::VaultEditItem { .. }
         | Command::VaultRm { .. }
+        | Command::VaultMove { .. }
         | Command::VaultRestore { .. } => run::write_to_vault(
             &command,
             &mut client,

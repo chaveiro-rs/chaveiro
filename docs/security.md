@@ -1650,6 +1650,26 @@ What it does not cover:
   secrets of the item cross the control channel as described
   [above](#the-control-channel). The command line takes a password from a prompt
   without echo, from standard input, or from the generator, never from an argument.
+- `chaveiro vault move` moves an item to another vault as a new item there. The agent
+  does all of it: no client holds the item's secrets on the way, and its own copies are
+  wiped once written. It writes the target first and reads the new item back; only when
+  it reads back as written does it trash the original, or delete it for good on a KeePass
+  database without a recycle bin, which the dialog says. A target write that fails or does
+  not read back leaves the original as it was; a trash that fails leaves the item in both
+  vaults, and the answer names both vaults and both ids. The original is never removed
+  before the target holds the item. One dialog asks for both writes, as strictly as the
+  stricter vault's `cli_gate` (the master password, when asked for, is that vault's), and
+  marks a target whose `cli_gate` asks less than the source's, with a warning, starting on
+  Deny. It names both vaults, the item and its fields as a save does, and what stays with
+  the original (earlier versions, tags, an SSH key item's folder). The agent works the
+  move out again after you approve and refuses it if the item or either vault changed
+  meanwhile. Refused before the dialog: a vault that is locked or not written, the same
+  vault twice, an item the source would not write, what a move does not carry
+  (attachments, passkeys, the re-prompt, linked fields), what the target cannot store,
+  a folder the target lacks, and an SSH key item a `[keys.<name>]` entry names, since the
+  entry would then name an item that is gone and its policy would no longer apply. The
+  audit log records one `write` of the original, with its id, whose purpose reads
+  `move to "<vault>" as <new id>` and the names of the parts moved; never a value.
 - `chaveiro ssh new` and `ssh import` save a new SSH key item, with the same approval as a
   login write. The dialog shows the key type, the fingerprint and every setting of the
   policy the key will be served with, defaults included, in words. A setting looser than

@@ -104,6 +104,11 @@ pub fn usage() -> String {
                  An item other than a login needs its --type"),
         ),
         ("  vault rm <item>", tr!("Move an item to the trash")),
+        (
+            "  vault move <item> --to <vault>",
+            tr!("Move an item to another vault, approved once; the original goes\n\
+                 to its vault's trash once the copy reads back"),
+        ),
         ("  vault restore <item>", tr!("Bring an item back from the trash; asks as vault add")),
         ("  vault generate", tr!("Print a new random password; needs no agent")),
         (
@@ -179,7 +184,7 @@ pub fn usage() -> String {
             "      --json",
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
                  vault, vault quick-unlock, vault list, vault get, vault add,\n\
-                 vault edit, vault rm, vault restore, vault keepass, log)"),
+                 vault edit, vault rm, vault move, vault restore, vault keepass, log)"),
         ),
         (
             "      --yes",
@@ -523,6 +528,16 @@ pub enum Command {
     VaultRm {
         /// The item's id or name.
         item: String,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault move <item> --to <vault>`: the item goes to another vault as a new
+    /// item, and the original to its vault's trash.
+    VaultMove {
+        /// The item's id or name, in the vault `--vault` names.
+        item: String,
+        /// The vault it goes to.
+        to: String,
         /// Print JSON.
         json: bool,
     },
@@ -1957,6 +1972,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultAddItem { .. }
             | Command::VaultEditItem { .. }
             | Command::VaultRm { .. }
+            | Command::VaultMove { .. }
             | Command::VaultRestore { .. }
             | Command::VaultKeepassChangeKey { .. }
     )
@@ -1964,7 +1980,8 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
 
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
 const VAULT_COMMANDS: &str = "vault, vault status, unlock, lock, login, logout, sync, \
-     quick-unlock, list, get, add, edit, rm, restore, keepass change-key, ssh new or ssh import";
+     quick-unlock, list, get, add, edit, rm, move, restore, keepass change-key, ssh new or ssh \
+     import";
 
 /// Parses the arguments after the program name into the command alone; see
 /// [`parse_invocation`] for the vault it names.
@@ -2003,6 +2020,7 @@ pub fn parse_invocation(
     let mut yes = false;
     let (mut copy, mut show) = (false, false);
     let mut key_file: Option<String> = None;
+    let mut move_to: Option<String> = None;
     let (mut no_key_file, mut keep_password) = (false, false);
     while let Some(argument) = parser.next().map_err(|error| error.to_string())? {
         if let Some(secret) = &after_bare_secret
@@ -2046,6 +2064,15 @@ pub fn parse_invocation(
             Long("show") => show = true,
             Long("key-file") => key_file = Some(option_value(&mut parser, "--key-file", "a file")?),
             Long("no-key-file") => no_key_file = true,
+            Long("to") => {
+                let name = option_value(&mut parser, "--to", "a vault's name")?;
+                if name.is_empty() {
+                    return Err("(--to): expected the name of the vault the item goes to, such \
+                                as work | received: an empty name"
+                        .to_owned());
+                }
+                move_to = Some(name);
+            }
             Long("keep-password") => keep_password = true,
             Long("vault") => {
                 let name = option_value(&mut parser, "--vault", "a vault's name")?;
@@ -2184,6 +2211,15 @@ pub fn parse_invocation(
             keepass_change_key(key_file.take(), no_key_file, keep_password, json)?
         }
         ["vault", "rm", item] => Command::VaultRm { item: (*item).to_owned(), json },
+        ["vault", "move", item] => match move_to.take() {
+            Some(to) => Command::VaultMove { item: (*item).to_owned(), to, json },
+            None => {
+                return Err(format!(
+                    "(vault move {item}): expected --to <vault>, the vault the item goes to | \
+                     received: none"
+                ));
+            }
+        },
         ["vault", "restore", item] => Command::VaultRestore { item: (*item).to_owned(), json },
         ["gui"] => Command::Gui,
         ["log"] => Command::Log { lines: lines.unwrap_or(DEFAULT_LOG_LINES), json },
@@ -2214,6 +2250,7 @@ pub fn parse_invocation(
             | Command::VaultAddItem { .. }
             | Command::VaultEditItem { .. }
             | Command::VaultRm { .. }
+            | Command::VaultMove { .. }
             | Command::VaultRestore { .. }
             | Command::VaultKeepassCreate { .. }
             | Command::VaultKeepassChangeKey { .. }
@@ -2223,9 +2260,14 @@ pub fn parse_invocation(
         return Err(option_misplaced(
             "--json",
             "status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, \
-             vault get, vault add, vault edit, vault rm, vault restore, vault keepass or log",
+             vault get, vault add, vault edit, vault rm, vault move, vault restore, vault keepass \
+             or log",
             &words,
         ));
+    }
+    // Taken by `vault move` above; left here, it was given to another command.
+    if move_to.is_some() {
+        return Err(option_misplaced("--to", "vault move", &words));
     }
     // Taken by the KeePass commands above; left here, they were given to another one.
     if key_file.is_some() {
@@ -2720,11 +2762,11 @@ mod tests {
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_all(&["stop", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault restore, vault keepass or log | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault keepass or log | received: it with stop"
         );
         assert_eq!(
             parse_all(&["vault", "unlock", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault restore, vault keepass or log | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault keepass or log | received: it with vault unlock"
         );
         assert_eq!(
             parse_all(&["status", "--public"]).unwrap_err(),
@@ -2791,6 +2833,7 @@ mod tests {
             "vault add <name>",
             "vault edit <item>",
             "vault rm <item>",
+            "vault move <item> --to <vault>",
             "vault restore <item>",
             "--trash",
             "vault generate",
@@ -3253,6 +3296,31 @@ mod tests {
         assert_eq!(
             parse_all(&["vault", "generate"]),
             Ok(Command::VaultGenerate { rules: PasswordRules::default() })
+        );
+    }
+
+    #[test]
+    fn vault_move_takes_the_target_vault_and_the_source_from_vault() {
+        let invocation = parse_invocation(
+            ["vault", "move", "GitHub", "--to", "work", "--vault", "home"].map(OsString::from),
+        )
+        .unwrap();
+        assert_eq!(
+            invocation.command,
+            Command::VaultMove { item: "GitHub".into(), to: "work".into(), json: false }
+        );
+        assert_eq!(invocation.vault.as_deref(), Some("home"));
+        assert_eq!(
+            parse_all(&["vault", "move", "GitHub"]).unwrap_err(),
+            "(vault move GitHub): expected --to <vault>, the vault the item goes to | received: \
+             none"
+        );
+        assert_eq!(
+            parse_all(&["vault", "rm", "GitHub", "--to", "work"]).unwrap_err(),
+            "(--to): expected it with vault move | received: it with vault rm"
+        );
+        assert!(
+            parse_all(&["vault", "move", "GitHub", "--to="]).unwrap_err().starts_with("(--to)")
         );
     }
 

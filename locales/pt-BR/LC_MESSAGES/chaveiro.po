@@ -77,6 +77,9 @@ msgstr "Altera os campos informados e mantém o resto; pede como vault add.\nUm 
 msgid "Move an item to the trash"
 msgstr "Move um item para a lixeira"
 
+msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back"
+msgstr "Move um item para outro cofre, com uma aprovação; o original vai\npara a lixeira do cofre dele depois que a cópia é conferida"
+
 msgid "Bring an item back from the trash; asks as vault add"
 msgstr "Restaura um item da lixeira; pede como vault add"
 
@@ -143,8 +146,8 @@ msgstr "Opções:"
 msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in the configuration; without it, the vault called default,\nor the only one. vault lock without it locks every vault"
 msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome na configuração; sem ela, o cofre chamado default, ou o\núnico. vault lock sem ela bloqueia todos os cofres"
 
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, vault keepass, log)"
-msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault keepass, log)"
+msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault keepass, log)"
 
 msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks"
 msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta"
@@ -666,6 +669,15 @@ msgstr " A senha foi gerada: execute `chaveiro vault sync`; depois `chaveiro vau
 
 msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
 msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `chaveiro vault sync` o traz.\n"
+
+msgid "Moved {item} to the vault {to} ({to_id})."
+msgstr "{item} movido para o cofre {to} ({to_id})."
+
+msgid "The original in {from} ({from_id}) is deleted for good: that database has no recycle bin."
+msgstr "O original em {from} ({from_id}) foi apagado de vez: esse banco de dados não tem lixeira."
+
+msgid "The original is in the trash of {from} ({from_id})."
+msgstr "O original está na lixeira de {from} ({from_id})."
 
 msgid "Saved the new {algorithm} key {item} ({short_id}), {fingerprint}.\n"
 msgstr "Nova chave {algorithm} salva: {item} ({short_id}), {fingerprint}.\n"

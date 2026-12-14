@@ -100,6 +100,10 @@ msgid "Move an item to the trash"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Bring an item back from the trash; asks as vault add"
 msgstr ""
 
@@ -188,7 +192,7 @@ msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault keepass, log)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -870,6 +874,18 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Moved {item} to the vault {to} ({to_id})."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The original in {from} ({from_id}) is deleted for good: that database has no recycle bin."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The original is in the trash of {from} ({from_id})."
 msgstr ""
 
 #: crates/chaveiro/src/render.rs

@@ -18,8 +18,8 @@ use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
     KeepassCreated, KeepassKeyChanged, MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey,
     SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultItem, VaultItemType,
-    VaultLoginMethod, VaultQuickUnlock, VaultRow, VaultSshKeyCreated, VaultState, VaultStatus,
-    VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
+    VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow, VaultSshKeyCreated, VaultState,
+    VaultStatus, VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -664,6 +664,42 @@ pub fn vault_written(written: Written, answer: &VaultWritten, generated: bool) -
         )),
         (false, _) => {}
     }
+    text.push('\n');
+    if let Some(problem) = &answer.sync_problem {
+        text.push_str(&tr!(
+            "The server has it, but this device does not show it yet: {problem}. \
+             `chaveiro vault sync` brings it.\n",
+            problem = problem
+        ));
+    }
+    text
+}
+
+/// `chaveiro vault move`: where the item is now, and where the original went.
+#[must_use]
+pub fn vault_moved(answer: &VaultMoved) -> String {
+    let short = |id: &str| id.chars().take(SHORT_ITEM_ID_LENGTH).collect::<String>();
+    let (to_id, from_id) = (short(&answer.to_id), short(&answer.from_id));
+    let mut text = tr!(
+        "Moved {item} to the vault {to} ({to_id}).",
+        item = answer.item,
+        to = answer.to,
+        to_id = to_id
+    );
+    text.push(' ');
+    text.push_str(&if answer.deleted_for_good {
+        tr!(
+            "The original in {from} ({from_id}) is deleted for good: that database has no recycle bin.",
+            from = answer.from,
+            from_id = from_id
+        )
+    } else {
+        tr!(
+            "The original is in the trash of {from} ({from_id}).",
+            from = answer.from,
+            from_id = from_id
+        )
+    });
     text.push('\n');
     if let Some(problem) = &answer.sync_problem {
         text.push_str(&tr!(
@@ -2926,6 +2962,30 @@ mod tests {
         assert_eq!(
             vault_written(Written::Restored, &answer(None), false),
             "Brought Mail (3f1c2a9e) back from the trash.\n"
+        );
+    }
+
+    #[test]
+    fn a_move_says_where_the_item_and_the_original_are() {
+        let answer = |deleted_for_good, sync_problem: Option<&str>| VaultMoved {
+            item: "GitHub".into(),
+            from: "home".into(),
+            from_id: "47899195-77aa-4c3e-9b0e-1d2c3b4a5f60".into(),
+            to: "work".into(),
+            to_id: "3f1c2a9e-0000-4000-8000-000000000000".into(),
+            deleted_for_good,
+            sync_problem: sync_problem.map(str::to_owned),
+        };
+        assert_eq!(
+            vault_moved(&answer(false, None)),
+            "Moved GitHub to the vault work (3f1c2a9e). The original is in the trash of home \
+             (47899195).\n"
+        );
+        assert_eq!(
+            vault_moved(&answer(true, Some("offline"))),
+            "Moved GitHub to the vault work (3f1c2a9e). The original in home (47899195) is \
+             deleted for good: that database has no recycle bin.\nThe server has it, but this \
+             device does not show it yet: offline. `chaveiro vault sync` brings it.\n"
         );
     }
 
