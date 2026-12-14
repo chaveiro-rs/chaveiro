@@ -791,7 +791,7 @@ fn a_database_is_described_by_its_header_alone() {
 
 mod write;
 
-mod rekey;
+pub(crate) mod rekey;
 
 mod quick_unlock {
     use std::sync::{Arc, Mutex};

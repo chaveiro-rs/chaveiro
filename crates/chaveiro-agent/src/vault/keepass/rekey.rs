@@ -28,8 +28,8 @@ use super::{
     read_key_file, read_only_reason, transform_limits,
 };
 use crate::vault::{
-    KeyChanged, KeyFileChange, MasterKeyChange, SentWrite, VaultError, VaultKeyChanging,
-    WriteError, WriteSend,
+    KeyChangeError, KeyChanged, KeyFileChange, MasterKeyChange, SentWrite, VaultError,
+    VaultKeyChanging, WriteError, WriteSend,
 };
 
 impl VaultKeyChanging for KeePassAccount {
@@ -92,17 +92,27 @@ impl VaultKeyChanging for KeePassAccount {
         Ok(Box::new(move || SentWrite::new(job.send())))
     }
 
-    fn finish_key_change(&mut self, sent: SentWrite) -> Result<KeyChanged, WriteError> {
-        let Some(SentKeyChange { generation, new_location, new_key, password_in_new_key, landed }) =
-            sent.into_inner::<SentKeyChange>()
+    fn finish_key_change(&mut self, sent: SentWrite) -> Result<KeyChanged, KeyChangeError> {
+        let Some(SentKeyChange {
+            generation,
+            new_location,
+            new_key,
+            password_in_new_key,
+            landed,
+            file_unchanged,
+        }) = sent.into_inner::<SentKeyChange>()
         else {
-            return Err(WriteError::Unavailable(
-                "(master key change result): expected what this database's own change sent | \
-                 received: something else"
-                    .to_owned(),
-            ));
+            return Err(KeyChangeError {
+                error: WriteError::Unavailable(
+                    "(master key change result): expected what this database's own change \
+                     sent | received: something else"
+                        .to_owned(),
+                ),
+                nothing_written: false,
+            });
         };
-        let Landed { opened, .. } = landed?;
+        let Landed { opened, .. } =
+            landed.map_err(|error| KeyChangeError { error, nothing_written: file_unchanged })?;
         // From here the file holds the new key, whatever happened to the account meanwhile:
         // the next unlock and quick unlock have to know.
         self.location = new_location;
@@ -196,12 +206,23 @@ struct SentKeyChange {
     new_key: CompositeKey,
     password_in_new_key: bool,
     landed: Result<Landed, WriteError>,
+    /// After a failure, the database file read again is the one the save started from.
+    file_unchanged: bool,
 }
 
 impl KeyChangeJob {
     fn send(self) -> SentKeyChange {
+        let digest_of = |path: &std::path::Path| {
+            std::fs::read(path).ok().map(|bytes| <[u8; 32]>::from(Sha256::digest(&bytes)))
+        };
+        let before = digest_of(&self.location.database);
         let landed = self.save();
+        // A failed replacement can still have put the new file in place (a rename that
+        // reports an error after it happened): only the bytes on disk prove it did not.
+        let file_unchanged =
+            landed.is_err() && before.is_some() && digest_of(&self.location.database) == before;
         SentKeyChange {
+            file_unchanged,
             generation: self.generation,
             new_location: self.new_location,
             new_key: self.new_key,

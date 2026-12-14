@@ -163,7 +163,7 @@ impl KeePassAccount {
     /// The same database, put in place by `steps` when it is saved.
     #[cfg(test)]
     #[must_use]
-    fn with_replace_steps(mut self, steps: Arc<dyn ReplaceSteps + Send + Sync>) -> Self {
+    pub(crate) fn with_replace_steps(mut self, steps: Arc<dyn ReplaceSteps + Send + Sync>) -> Self {
         self.replace_steps = steps;
         self
     }
@@ -765,4 +765,4 @@ fn kdf_warnings(now: KdfCost, before: Option<KdfCost>) -> Vec<VaultWarning> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
-mod tests;
+pub(crate) mod tests;

@@ -13,7 +13,8 @@ use super::write::{
 };
 use super::*;
 use crate::vault::{
-    KeyChanged, KeyFileChange, MasterKeyChange, VaultKeyChanging, VaultWrite, WriteError,
+    KeyChangeError, KeyChanged, KeyFileChange, MasterKeyChange, VaultKeyChanging, VaultWrite,
+    WriteError,
 };
 
 /// Runs a key change as the service does: started under the account, saved without it,
@@ -22,7 +23,15 @@ fn change_key(
     account: &mut KeePassAccount,
     change: &MasterKeyChange<'_>,
 ) -> Result<KeyChanged, WriteError> {
-    let send = account.start_key_change(change)?;
+    change_key_marked(account, change).map_err(|failure| failure.error)
+}
+
+/// [`change_key`], with the failure's word on whether the file was written.
+fn change_key_marked(
+    account: &mut KeePassAccount,
+    change: &MasterKeyChange<'_>,
+) -> Result<KeyChanged, KeyChangeError> {
+    let send = account.start_key_change(change).map_err(KeyChangeError::before_writing)?;
     let sent = send();
     account.finish_key_change(sent)
 }
@@ -574,6 +583,72 @@ fn a_new_database_whose_key_file_is_a_database_or_its_own_path_is_refused() {
         assert!(
             refused.contains("expected a file other than a KeePass database"),
             "(key file {what}): expected the refusal | received: {refused}"
+        );
+    }
+}
+
+// ----- a failure that may have written -----
+
+/// The real file system, whose rename puts the file in place and then reports a failure,
+/// as a rename can when the disk answers late.
+pub(crate) struct RenameLandsThenFails {
+    pub(crate) real: SystemSteps,
+}
+
+impl ReplaceSteps for RenameLandsThenFails {
+    fn write_new(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        permissions: Option<fs::Permissions>,
+    ) -> std::io::Result<()> {
+        self.real.write_new(path, contents, permissions)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.real.rename(from, to)?;
+        Err(std::io::Error::other("injected: the rename reported a failure after it happened"))
+    }
+
+    fn sync_directory(&self, directory: &Path) -> std::io::Result<()> {
+        self.real.sync_directory(directory)
+    }
+}
+
+#[test]
+fn a_failure_says_whether_the_file_was_proved_untouched() {
+    let new_password = MasterKeyChange {
+        current_password: WRITTEN_PASSWORD,
+        new_password: Some("brand new"),
+        key_file: KeyFileChange::Keep,
+    };
+    for (steps, nothing_written, what) in [
+        (
+            FailingSteps::at(FailAt::Rename) as Arc<dyn ReplaceSteps + Send + Sync>,
+            true,
+            "a rename that failed",
+        ),
+        (
+            Arc::new(RenameLandsThenFails { real: SystemSteps::new() }) as _,
+            false,
+            "a rename that landed",
+        ),
+    ] {
+        let scratch = Scratch::new("rekey-marked-failure");
+        scratch.hold_bytes(&database_of_two_logins(&mut Kdbx4Writer::new()));
+        let mut account = scratch.account_accepting_weak_kdf().with_replace_steps(steps);
+        account.unlock(WRITTEN_PASSWORD).unwrap();
+
+        let failed = change_key_marked(&mut account, &new_password).unwrap_err();
+
+        assert_eq!(
+            failed.nothing_written, nothing_written,
+            "({what}): expected nothing_written {nothing_written} | received: {failed:?}"
+        );
+        assert_eq!(
+            opens_with(&scratch.database(), None, "brand new"),
+            !nothing_written,
+            "({what}): expected the new key in the file exactly when something was written"
         );
     }
 }

@@ -27,7 +27,7 @@ use super::keepass::{
     make_key_file, new_database_key_derivation,
 };
 use super::write::write_failure;
-use super::{KeyFileChange, MasterKeyChange, QuickUnlockStatus, VaultState};
+use super::{KeyChangeError, KeyFileChange, MasterKeyChange, QuickUnlockStatus, VaultState};
 use crate::control::Caller;
 use crate::daemon::DaemonState;
 
@@ -290,13 +290,22 @@ pub(crate) fn change_key(
     };
     let changed = match vault.service.change_master_key(&change) {
         Ok(changed) => changed,
-        Err(error) => {
-            if key_file_created && let Some(file) = key_file {
-                // Made for a key the database did not take.
-                let _ = fs::remove_file(file);
-            }
-            let (reason, failure) =
+        Err(KeyChangeError { error, nothing_written }) => {
+            let (reason, mut failure) =
                 write_failure(OPERATION, &vault.source, vault.kind, None, &error);
+            if key_file_created && let Some(file) = key_file {
+                if nothing_written {
+                    // Made for a key the database proved not to take.
+                    let _ = fs::remove_file(file);
+                } else {
+                    // The file may hold the new key now, and opens with nothing else.
+                    failure.message.push_str(&format!(
+                        "; the key file {} made for the new key is kept: the database may \
+                         need it now",
+                        file.display()
+                    ));
+                }
+            }
             state.audit.record(AuditEvent {
                 reason: Some(reason.to_owned()),
                 ..database_event(AuditOutcome::Failed, &path, CHANGE_MASTER_KEY, caller)
@@ -326,6 +335,9 @@ pub(crate) fn change_key(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use chaveiro_platform::safe_replace::ReplaceSteps;
 
     use chaveiro_kdbx::CompositeKey;
     use chaveiro_kdbx::test_support::{Kdbx4Writer, TestEntry, TestGroup, database_xml};
@@ -353,6 +365,16 @@ mod tests {
 
     impl DatabaseDaemon {
         fn start(label: &str, answers: &[DialogAnswer], locked: bool) -> Self {
+            Self::start_saving_with(label, answers, locked, None)
+        }
+
+        /// [`Self::start`], with the database put in place by `steps` when it is saved.
+        fn start_saving_with(
+            label: &str,
+            answers: &[DialogAnswer],
+            locked: bool,
+            steps: Option<Arc<dyn ReplaceSteps + Send + Sync>>,
+        ) -> Self {
             let config = format!("{}{KEEPASS_VAULT_SECTION}", config_with_key("work"));
             let sandbox = Sandbox::new(label, &config);
             let database = sandbox.options.home.join("work.kdbx");
@@ -374,6 +396,9 @@ mod tests {
                 },
                 &sandbox.options.paths.cache_dir,
             );
+            if let Some(steps) = steps {
+                account = account.with_replace_steps(steps);
+            }
             if !locked {
                 account.unlock(OLD_PASSWORD).unwrap();
             }
@@ -624,5 +649,39 @@ mod tests {
         assert!(request(None, false, true).problem().is_some(), "(nothing changes)");
         assert_eq!(request(None, true, true).problem(), None, "(key file removed only)");
         assert_eq!(request(None, false, false).problem(), None, "(password only)");
+    }
+
+    #[test]
+    fn a_key_file_made_for_a_change_that_may_have_landed_is_kept_and_named() {
+        let steps = Arc::new(crate::vault::keepass::tests::rekey::RenameLandsThenFails {
+            real: SystemSteps::new(),
+        });
+        let daemon = DatabaseDaemon::start_saving_with(
+            "keepass-change-key-landed",
+            &[DialogAnswer::Secret(OLD_PASSWORD), DialogAnswer::Secret("brand new")],
+            false,
+            Some(steps),
+        );
+        let key_file = daemon.sandbox.options.home.join("made.keyx");
+        let request = Request::VaultKeepassChangeKey {
+            key_file: Some(key_file.display().to_string()),
+            remove_key_file: false,
+            keep_password: false,
+        };
+
+        let answer = daemon.respond(&request);
+
+        let Response::Error(error) = &answer else {
+            panic!("(rename that landed and failed): expected an error | received: {answer:?}");
+        };
+        assert!(
+            key_file.exists(),
+            "(key file made for the new key): expected it kept | received: deleted; error: {error:?}"
+        );
+        assert!(
+            error.message.contains("made for the new key is kept"),
+            "(error): expected the kept key file named | received: {}",
+            error.message
+        );
     }
 }

@@ -1196,6 +1196,26 @@ pub struct KeyChanged {
     pub locked: bool,
 }
 
+/// Why a master key change failed, and whether that proves the database file was left
+/// as it was. A key file made for the new key can go only when it was: a file that may
+/// hold the new key needs it.
+#[derive(Debug)]
+pub struct KeyChangeError {
+    /// What went wrong.
+    pub error: WriteError,
+    /// The database file is the one the change started from, read again after the
+    /// failure: nothing under the new key took its place.
+    pub nothing_written: bool,
+}
+
+impl KeyChangeError {
+    /// A failure before anything was written.
+    #[must_use]
+    pub fn before_writing(error: WriteError) -> Self {
+        Self { error, nothing_written: true }
+    }
+}
+
 /// What a vault whose master key the user can change adds: a KeePass database.
 pub trait VaultKeyChanging {
     /// Checks `change.current_password` against the key the vault is unlocked with, makes
@@ -1207,7 +1227,10 @@ pub trait VaultKeyChanging {
     /// Takes what the save brought back: from now on the account opens the file with the
     /// new key, and quick unlock, which sealed the old one, is off (its envelope and its
     /// system credential deleted).
-    fn finish_key_change(&mut self, sent: SentWrite) -> Result<KeyChanged, WriteError>;
+    ///
+    /// # Errors
+    /// [`KeyChangeError`], which says whether the file is proved untouched.
+    fn finish_key_change(&mut self, sent: SentWrite) -> Result<KeyChanged, KeyChangeError>;
 }
 
 /// What a vault that seals its key under a system credential adds.
@@ -1703,28 +1726,34 @@ impl VaultService {
     pub fn change_master_key(
         &self,
         change: &MasterKeyChange<'_>,
-    ) -> Result<KeyChanged, WriteError> {
+    ) -> Result<KeyChanged, KeyChangeError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
         let send = {
             let mut account = self.account();
-            key_changing(account.as_mut())?;
+            key_changing(account.as_mut()).map_err(KeyChangeError::before_writing)?;
             let state = account.state();
             if !state.is_unlocked() {
-                return Err(WriteError::NotUnlocked(not_unlocked_for_write(&state)));
+                return Err(KeyChangeError::before_writing(WriteError::NotUnlocked(
+                    not_unlocked_for_write(&state),
+                )));
             }
-            key_changing(account.as_mut())?.start_key_change(change)?
+            key_changing(account.as_mut())
+                .and_then(|account| account.start_key_change(change))
+                .map_err(KeyChangeError::before_writing)?
         };
         let sent = send();
         // Without the read-only check of the start: the file may hold the new key already,
         // and the account must learn it whatever happened to the file since.
         let changed = {
             let mut account = self.account();
-            let finishing = account.key_change_capability().ok_or_else(|| {
-                WriteError::Unavailable(
+            let finishing = account.key_change_capability().ok_or_else(|| KeyChangeError {
+                error: WriteError::Unavailable(
                     "(master key): expected the vault that started the change | received: \
                      one that no longer changes its key"
                         .to_owned(),
-                )
+                ),
+                // The file may hold the new key: nothing says otherwise.
+                nothing_written: false,
             })?;
             finishing.finish_key_change(sent)?
         };
