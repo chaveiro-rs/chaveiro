@@ -574,6 +574,28 @@ Some copies remain out of reach:
   To end an agent that hangs, run `chaveiro stop --force`, which asks for that right
   alone ([how it finds the process](command-line.md#stopping-an-agent-that-hangs)), or
   end it from an elevated shell.
+- On Windows the access list does not bind the program that starts a process:
+  `CreateProcess` hands it a handle with full access, and any program of yours can copy that
+  handle out of it and read the agent's memory through the copy. Explorer starts the `Run`
+  key entry at login; PowerShell's `Start-Process`, `cmd`'s `start` and
+  `chaveiro autostart enable` close their handle at once, but a script that keeps the
+  process object (`[Diagnostics.Process]::Start`) keeps a handle with all access for as long
+  as it runs. So the agent does not serve from the process its launcher started. That first
+  process restricts its own access list, starts the agent's program again with the
+  restricted list from the start and no console, and turns the full handle it got back
+  into one that can only query and wait (about 10 µs later in tests). It exits once the
+  second process serves, with status 0, or with the second process's status if that one
+  ends first, so a launcher sees the exit codes it saw before. The first process lived 80
+  to 350 ms in these runs, elevated or not; in that window the launcher still holds full access to it, and
+  through it could change what the second process becomes. A launcher that is already
+  hostile gains nothing new from this: it chose which program to start. `chaveiro status
+  --json` lists `launcher_handle_dropped` among the measures once the agent runs that way;
+  if the restart fails, the agent serves from the first process and reports the measure as
+  failed. A test enumerates every handle in the system
+  (`NtQuerySystemInformation`) and checks that no program of yours holds more than query,
+  wait and end on the restarted process, and that the same check catches a launcher that
+  keeps its handle. Not checked: Explorer at a real login, since the check needs a
+  session that starts the agent from the `Run` key.
 - The dialog is a separate program that lives for one question. A UI toolkit cannot promise
   to wipe the text you typed, so the process ending is what clears it.
 - At most 128 connections are served at once on the agent's socket, and 16 on the control

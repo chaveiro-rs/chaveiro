@@ -215,7 +215,7 @@ fn spawn_in_window<P>(
     let state = DEFAULT_ACCESS.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(access) = state.as_ref() else {
         let (request, prepared) = prepare()?;
-        return Ok((create_process(&request, None, extra_flags)?, prepared));
+        return Ok((create_process(&request, None, extra_flags, &[])?, prepared));
     };
     let restricted = SecurityDescriptor::from_sddl(&access.restricted_sddl)?;
     // SAFETY: `original` holds the TOKEN_DEFAULT_DACL the system wrote, for which it is
@@ -226,7 +226,8 @@ fn spawn_in_window<P>(
     let mut window = SpawnWindow { restricted: &restricted, closed: false };
     // The request goes with the closure, so the child's ends of the pipes close here.
     let created = prepare().and_then(|(request, prepared)| {
-        create_process(&request, Some(&restricted), extra_flags).map(|created| (created, prepared))
+        create_process(&request, Some(&restricted), extra_flags, &[])
+            .map(|created| (created, prepared))
     });
     // Puts the restricted list back, then sweeps the threads.
     match (created, window.close()) {
@@ -371,6 +372,20 @@ fn restricted_access_sddl(user_sid: &str) -> String {
 fn restricted_sddl() -> io::Result<String> {
     let sid = CurrentUser::query()?.sid_string()?;
     Ok(restricted_access_sddl(&sid))
+}
+
+/// The restricted access list for the current user, as a descriptor to give a child at
+/// its creation.
+pub(crate) fn restricted_descriptor() -> io::Result<SecurityDescriptor> {
+    SecurityDescriptor::from_sddl(&restricted_sddl()?)
+}
+
+/// Gives this process and its threads `descriptor`, and leaves the token's default list
+/// alone: for a process that starts a child with the user's normal default list, and
+/// hands it nothing it would want the user's other programs to reach.
+pub(crate) fn restrict_process_and_threads(descriptor: &SecurityDescriptor) -> io::Result<()> {
+    descriptor.apply("the process", current_process())?;
+    restrict_threads(descriptor)
 }
 
 /// Rewrites the access list of every thread of this process that is still open to the
@@ -629,6 +644,8 @@ mod tests {
     const BIRTH_SPAWNER_ROLE: &str = "birth-spawner";
     /// Says how it was born, over its standard streams.
     const BIRTH_REPORT_ROLE: &str = "birth-report";
+    /// Restricts its process and threads as the first process of a restart does.
+    const RESTART_LAUNCHER_ROLE: &str = "restart-launcher";
     const STRAY_NAME_VARIABLE: &str = "CHAVEIRO_TEST_STRAY_NAME";
     const STRAY_VALUE_VARIABLE: &str = "CHAVEIRO_TEST_STRAY_VALUE";
     const EXTRA_VARIABLE: &str = "CHAVEIRO_TEST_EXTRA_VARIABLE";
@@ -1395,6 +1412,28 @@ mod tests {
         report_and_wait("birth-checked");
     }
 
+    /// Restricts this process and its threads, then checks that its token's default list
+    /// is the one it started with, which the restarted agent is born with.
+    fn run_restart_launcher() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (parked, parked_id) = parked_thread(&stop);
+        let default_before = default_dacl_entries();
+
+        restrict_process_and_threads(&restricted_descriptor().unwrap()).unwrap();
+
+        let expected = expected_entries();
+        assert_eq!(
+            default_dacl_entries(),
+            default_before,
+            "(token default list after restricting the process): expected it unchanged"
+        );
+        assert_eq!(object_entries(parked.as_raw_handle()), expected, "(thread started before)");
+        report_and_wait(&format!("thread-before={parked_id}"));
+        stop.store(true, Ordering::Release);
+        parked.thread().unpark();
+        parked.join().unwrap();
+    }
+
     /// Runs this test binary's role, if it is a re-executed child. Returns true if it was.
     fn played_child_role(test: &str) -> bool {
         match hardened_child_role().as_deref() {
@@ -1402,6 +1441,7 @@ mod tests {
             Some(LEAF_ROLE) => run_leaf_child(),
             Some(BIRTH_SPAWNER_ROLE) => run_birth_spawner(test),
             Some(BIRTH_REPORT_ROLE) => report_birth(),
+            Some(RESTART_LAUNCHER_ROLE) => run_restart_launcher(),
             Some(RESTRICTED_SPAWNER_ROLE) => run_restricted_spawner(),
             Some(ECHO_ROLE) => echo_one_line(),
             Some(PIPE_AND_SPAWN_ROLE) => pipe_and_spawn_then_echo(test),
@@ -1480,6 +1520,28 @@ mod tests {
                     open_thread(id, THREAD_TAKEOVER),
                 );
             }
+        });
+    }
+
+    /// The first process of a restart: its process and threads refuse its user, while the
+    /// token's default list, which the restarted agent inherits, stays normal.
+    #[test]
+    fn a_restart_launcher_restricts_its_process_and_threads_but_not_its_token() {
+        const NAME: &str = "a_restart_launcher_restricts_its_process_and_threads_but_not_its_token";
+        if played_child_role(NAME) {
+            return;
+        }
+        probe_hardened_child(NAME, RESTART_LAUNCHER_ROLE, |child, report| {
+            assert_eq!(object_entries(child.as_raw_handle()), expected_entries(), "(process list)");
+            assert_refused_unless_administrator(
+                "OpenProcess(VM_READ)",
+                open_process(child.id(), PROCESS_VM_READ),
+            );
+            let id: u32 = value_after(report, "thread-before=").parse().unwrap();
+            assert_refused_unless_administrator(
+                &format!("OpenThread(takeover) on thread {id}"),
+                open_thread(id, THREAD_TAKEOVER),
+            );
         });
     }
 

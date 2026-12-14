@@ -17,9 +17,10 @@
 //! whose process and first thread are born with the same lists, and makes the pipes they
 //! need inside [`crate::process::with_default_access`].
 //!
-//! On Windows one gap remains: whoever launched the process keeps the full-access process
-//! handle `CreateProcess` returned, and another process of the same user can duplicate it
-//! out of that launcher.
+//! On Windows, whoever launched the process keeps the full-access process handle
+//! `CreateProcess` returned, and another process of the same user can duplicate it out of
+//! that launcher. The agent closes that gap by starting again out of the launcher's reach:
+//! see [`crate::restart`].
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -39,6 +40,8 @@ mod windows;
 use unix as sys;
 #[cfg(windows)]
 use windows as sys;
+#[cfg(windows)]
+pub(crate) use windows::{restrict_process_and_threads, restricted_descriptor};
 
 /// How one hardening measure went.
 #[derive(Debug)]

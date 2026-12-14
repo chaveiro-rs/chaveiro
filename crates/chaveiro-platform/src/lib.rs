@@ -12,6 +12,8 @@
 //! - [`process`]: starting children with the user's normal access from a hardened daemon.
 //! - [`environment`]: the agent started again without the variables that load code into
 //!   it, and the variables its dialog and window keep.
+//! - [`restart`]: the agent starting itself again, out of reach of whoever launched it, on
+//!   Windows.
 //! - [`autostart`]: starting the agent at login, with a systemd user unit on Linux, a
 //!   LaunchAgent on macOS and the per-user `Run` key on Windows; [`autostart::systemd`] installs other user
 //!   services the same way.
@@ -71,6 +73,7 @@ pub mod panic_report;
 pub mod paths;
 pub mod process;
 pub mod process_tracing;
+pub mod restart;
 pub mod safe_replace;
 pub mod screen;
 pub mod sealing;

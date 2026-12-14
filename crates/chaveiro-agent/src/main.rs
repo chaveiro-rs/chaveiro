@@ -16,6 +16,7 @@ use chaveiro_platform::console;
 use chaveiro_platform::environment::{self, LoaderStart};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::paths::Paths;
+use chaveiro_platform::restart::{self, Restart};
 use chaveiro_platform::system_log::{self, SystemLog};
 use chaveiro_platform::termination;
 
@@ -115,8 +116,8 @@ fn main() -> ExitCode {
     // Only a command that has something to print takes the console of whoever typed it:
     // a daemon holding one would end when that terminal closed. In a debug build, and on
     // other systems, the process has its streams already and this does nothing.
-    let config_file = match arguments::parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Run { config_file }) => config_file,
+    let (config_file, started_signal) = match arguments::parse(std::env::args_os().skip(1)) {
+        Ok(Invocation::Run { config_file, started_signal }) => (config_file, started_signal),
         Ok(Invocation::Check { config_file }) => {
             // The check reads the key files the configuration names, so what it holds
             // gets what the prompter and the window get: no dumps, no reach for the
@@ -144,6 +145,14 @@ fn main() -> ExitCode {
         }
     };
 
+    // On Windows the process the launcher started only starts the agent again, out of the
+    // launcher's reach, and exits with the status the agent gives it. Before anything else:
+    // the log, the lock and the endpoints are the second process's.
+    let (started, restarted) = match restart::restart_detached(started_signal) {
+        Restart::Exit { code } => std::process::exit(code),
+        Restart::CarryOn { started, outcome } => (started, outcome),
+    };
+
     let paths = match Paths::from_process_environment() {
         Ok(paths) => paths,
         Err(error) => {
@@ -157,7 +166,7 @@ fn main() -> ExitCode {
     }
     log_loader_start(loader_start);
     // Before any key is read: the measures protect only what comes after them.
-    hardening::harden_process();
+    hardening::harden_process(restarted);
     let Some(home) = std::env::home_dir() else {
         diagnostics::error(format_args!(
             "(home directory): expected one for this user | received: none"
@@ -187,6 +196,8 @@ fn main() -> ExitCode {
                     "a request to terminate will end the daemon without clean-up: {error}"
                 ));
             }
+            // The first process, if any, exits now with status 0: the agent serves.
+            started.send();
             // After the handler is in place, so a SIGTERM while the service manager or
             // the registry answers still ends the daemon cleanly.
             autostart_notice::warn_if_registration_is_stale();
