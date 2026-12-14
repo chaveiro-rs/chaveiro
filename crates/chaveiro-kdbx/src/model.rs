@@ -64,7 +64,10 @@ impl fmt::Debug for Uuid {
 pub struct SecretString(Zeroizing<String>);
 
 impl SecretString {
-    pub(crate) fn new(text: String) -> Self {
+    /// Takes `text` as a secret. For the reader, and for a caller that keeps an entry's
+    /// values elsewhere (sealed, say) and puts one back for a single use.
+    #[must_use]
+    pub fn new(text: String) -> Self {
         Self(Zeroizing::new(text))
     }
 
@@ -92,7 +95,9 @@ impl fmt::Debug for SecretString {
 pub struct SecretBytes(Zeroizing<Vec<u8>>);
 
 impl SecretBytes {
-    pub(crate) fn new(bytes: Zeroizing<Vec<u8>>) -> Self {
+    /// Takes `bytes` as a secret, as [`SecretString::new`] takes text.
+    #[must_use]
+    pub fn new(bytes: Zeroizing<Vec<u8>>) -> Self {
         Self(bytes)
     }
 

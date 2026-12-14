@@ -272,6 +272,101 @@ fn a_sealer_that_fails_while_unlocked_locks_the_vault_and_the_log_says_why() {
 }
 
 #[test]
+fn the_values_of_the_entries_are_sealed_in_the_session_of_the_read_and_kept_out_of_plain() {
+    let (_scratch, account) = unlocked_fixture("sealed-values");
+    let unlocked = account.unlocked.as_ref().unwrap();
+    let session = unlocked._session.id();
+    let sealed: Vec<&SealedValue> = unlocked.entries.sealed_values().collect();
+    assert!(
+        sealed.len() > 10,
+        "(sealed values): expected the fixture's secrets | received: {}",
+        sealed.len()
+    );
+    assert!(
+        sealed.iter().all(|value| value.session_id() == session),
+        "(sealed values): expected every one in the session of the read"
+    );
+    // The secrets the other tests reveal from this file are nowhere in what stays plain.
+    for shape in unlocked.entries.shapes() {
+        for field in &shape.fields {
+            for secret in ["current-password-3", "first pet: Rex"] {
+                assert!(
+                    !field.value.expose().contains(secret),
+                    "(plain string {} of \"{}\"): expected no secret | received: {secret}",
+                    field.key,
+                    shape.title().unwrap_or_default()
+                );
+            }
+        }
+        assert!(
+            shape.attachments.iter().all(|attachment| attachment.data.is_empty()),
+            "(attachments of \"{}\"): expected them all sealed",
+            shape.title().unwrap_or_default()
+        );
+    }
+    // What the listing shows still reads, and every secret it lists opens.
+    let items = account.items().unwrap();
+    let login = item_named(&items, "Example login");
+    assert_eq!(login.username.as_deref(), Some("alice"));
+    assert_eq!(
+        revealed(&account, login, SecretField::Password).as_deref(),
+        Some("current-password-3")
+    );
+}
+
+#[test]
+fn no_value_of_an_entry_opens_once_the_session_of_its_read_ended() {
+    let (_scratch, mut account) = unlocked_fixture("sealed-values-ended");
+    let items: Vec<VaultItem> =
+        account.items().unwrap().into_iter().chain(account.trashed_items().unwrap()).collect();
+    let Unlocked { _session, key, canary, copy, entries, editable, file, read_at } =
+        account.unlocked.take().unwrap();
+    drop(_session);
+    account.unlocked = Some(Unlocked {
+        _session: SealingSession::start().unwrap(),
+        key,
+        canary,
+        copy,
+        entries,
+        editable,
+        file,
+        read_at,
+    });
+
+    let ended = |what: String, error: VaultError| {
+        assert!(
+            error.to_string().contains("expected its sealing session"),
+            "({what}): expected the ended session named | received: {error}"
+        );
+    };
+    let mut tried = 0;
+    for item in &items {
+        for field in
+            item.stored_secrets.iter().filter(|field| **field != SecretField::SshPrivateKey)
+        {
+            let error = account.reveal(&item.id, *field, 1_700_000_000).unwrap_err();
+            ended(format!("{} {field:?}", item.name), error);
+            tried += 1;
+        }
+        if item.public_key.is_some() {
+            ended(
+                format!("{} private key", item.name),
+                account.ssh_private_key(&item.id).unwrap_err(),
+            );
+            tried += 1;
+        }
+    }
+    assert!(tried > 5, "(values tried): expected the fixture's secrets | received: {tried}");
+    let login = item_named(&items, "Example login");
+    ended("editable login".to_owned(), account.editable_item(&login.id).unwrap_err());
+    // The listing holds no secret, and still lists.
+    assert_eq!(
+        account.items().unwrap().len(),
+        items.len() - account.trashed_items().unwrap().len()
+    );
+}
+
+#[test]
 fn a_sealed_database_key_of_another_length_is_refused() {
     let session = SealingSession::start().unwrap();
     let short = session.seal(&[7; 16]).unwrap();

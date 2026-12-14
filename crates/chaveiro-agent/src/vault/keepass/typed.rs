@@ -110,6 +110,12 @@ pub(super) fn is_typed_string(entry: &Entry, key: &str) -> bool {
     })
 }
 
+/// Whether string `key` is one of the strings of `kind` that a listing shows: not one of
+/// its secrets, which are protected.
+pub(super) fn is_listed_typed_string(kind: TypedKind, key: &str) -> bool {
+    kind.strings().iter().any(|(name, protected)| !protected && *name == key)
+}
+
 /// The value of string `key` of `entry`, when it holds one.
 pub(super) fn plain_of(entry: &Entry, key: &str) -> Option<String> {
     entry

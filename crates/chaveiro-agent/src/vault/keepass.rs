@@ -16,12 +16,13 @@
 //! Locking drops both.
 //!
 //! The keys are sealed ([`chaveiro_core::seal`]) in a session of the read, which a lock,
-//! the vault's timeout or the next read of the file ends: the composite key, and the key
-//! the derivation gave for the file as read. A write keeps no editor between two requests:
-//! it opens the transformed key, and its job decrypts the bytes that were read, which are
-//! kept as they came, encrypted. A password check, a reread, a write, a change of master
-//! key and a derived key open the composite key, and each wipes it after. A sealer that
-//! fails while the database is unlocked locks it ([`VaultAccount::sealer_failure`]).
+//! the vault's timeout or the next read of the file ends: the composite key, the key the
+//! derivation gave for the file as read, and the values of the entries (see `entries`).
+//! A write keeps no editor between two requests: it opens the transformed key, and its job
+//! decrypts the bytes that were read, which are kept as they came, encrypted. A password
+//! check, a reread, a write, a change of master key and a derived key open the composite
+//! key, and each wipes it after. A sealer that fails while the database is unlocked locks
+//! it ([`VaultAccount::sealer_failure`]).
 //!
 //! What only a server has is absent: there is no login, and nothing is uploaded. See
 //! `entries` for what an entry is here, `mapping` for how an item becomes the strings of
@@ -363,12 +364,12 @@ impl KeePassAccount {
         Ok(format!("KDBX {}.{} with {cost}{weak}", version.major, version.minor))
     }
 
-    /// Takes a database that was read and opened: its entries, its keys sealed in a new
+    /// Takes a database that was read and opened: its entries and its keys sealed in a new
     /// session, and what there is to remember and to warn about. The session of the read
     /// before, if any, ends here.
     ///
     /// # Errors
-    /// Why the keys did not seal, in `expected | received` words; the account is then as it
+    /// Why a value did not seal, in `expected | received` words; the account is then as it
     /// was.
     fn take(&mut self, opened: OpenedFile, key: CompositeKey) -> Result<Vec<VaultWarning>, String> {
         let sealed = self.seal_read(opened, &key).map_err(|error| error.to_string())?;
@@ -376,22 +377,26 @@ impl KeePassAccount {
         Ok(self.take_sealed(sealed))
     }
 
-    /// Seals the keys of a read in a new session, and changes nothing of the account: a
-    /// caller with more to do on an unlock (count it, note the password) does it once this
-    /// went through, so a failure here leaves no trace.
+    /// Seals the keys and the entries of a read in a new session, and changes nothing of the
+    /// account: a caller with more to do on an unlock (count it, note the password) does it
+    /// once this went through, so a failure here leaves no trace.
     ///
     /// # Errors
     /// The sealer's.
     fn seal_read(&self, opened: OpenedFile, key: &CompositeKey) -> Result<SealedRead, SealError> {
         let started = std::time::Instant::now();
-        let OpenedFile { entries, editor, cost, stamp, digest, bytes, transformed } = opened;
+        let OpenedFile { database, editor, cost, stamp, digest, bytes, transformed } = opened;
+        let write_refusal = editor.as_ref().err().cloned();
         let session = self.start_session()?;
         let sealed_key = session.seal(key.expose_digest())?;
         let canary = session.seal(CANARY)?;
         let sealed_transformed = session.seal(transformed.as_bytes())?;
         drop(transformed);
+        let entries = ReadEntries::new(database, write_refusal.as_deref(), &session)?;
+        let (entry_count, sealed_count) = entries.sealed_counts();
         diagnostics::debug(format_args!(
-            "timing: vault {}: sealed what the read holds in {} µs",
+            "timing: vault {}: sealed {sealed_count} values of {entry_count} entries and the \
+             keys in {} µs",
             self.name,
             started.elapsed().as_micros()
         ));
@@ -915,7 +920,8 @@ fn transform_limits() -> TransformLimits {
 /// A database file opened with a key, on its way to the account, which seals what it keeps
 /// of it ([`KeePassAccount::take`]).
 struct OpenedFile {
-    entries: ReadEntries,
+    /// The entries as read, in plain until the account seals them.
+    database: Database,
     /// The file as a write changes it, or why it cannot be written. The account keeps
     /// what a write asks of it, not the editor.
     editor: Result<Editor, String>,
@@ -978,9 +984,8 @@ fn open_transformed(
     // stays readable, and says why it is not written.
     let editor = Editor::open(bytes, header, &transformed, &ParseLimits::default())
         .map_err(|error| error.to_string());
-    let write_refusal = editor.as_ref().err().cloned();
     Ok(OpenedFile {
-        entries: ReadEntries::new(database, write_refusal),
+        database,
         editor,
         cost,
         stamp,

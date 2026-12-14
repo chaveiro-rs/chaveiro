@@ -22,14 +22,26 @@
 //! what is unlocked here, and the path is another machine's as often as not.
 //!
 //! Attachments other than the key are not shown, and neither is an entry's history.
+//!
+//! Between two requests the entries are sealed in the session of the read: every
+//! attachment, and every string but the ones the listing shows (title, user name,
+//! addresses, a card's or an identity's plain strings). The listing itself is worked out
+//! once, at the read. A request opens the strings it needs into a copy of the entry, which
+//! wipes them when dropped: a `vault get` the one string, a TOTP code the strings of the
+//! seed, a signature the key's attachment and the password that may be its passphrase, a
+//! write every string of the entry it changes.
 
 use std::collections::BTreeMap;
 
 use chaveiro_core::policy::KeyPolicy;
+use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::synced_policy::{is_certificate_setting, policy_setting, ssh_key_policy};
 use chaveiro_core::vault_item::{FieldKind, FieldSummary, ItemType, SecretField};
-use chaveiro_kdbx::{Database, Entry, Field, KeeAgentLocation};
+use chaveiro_kdbx::{
+    Attachment, Database, Entry, Field, KeeAgentLocation, SecretBytes as KdbxSecretBytes,
+    SecretString,
+};
 use chaveiro_ssh::key::{
     UnlockError, inspect_private_key_text, private_key_text_without_passphrase,
 };
@@ -38,8 +50,8 @@ use zeroize::Zeroizing;
 
 use super::mapping::id_of_uuid;
 use super::typed::{
-    TYPE_FIELD, TypedKind, card_subtitle, identity_subtitle, is_typed_string, listed_card,
-    listed_identity, secret_key, stored_typed_secrets, typed_kind,
+    TYPE_FIELD, TypedKind, card_subtitle, identity_subtitle, is_listed_typed_string,
+    is_typed_string, listed_card, listed_identity, secret_key, stored_typed_secrets, typed_kind,
 };
 use crate::vault::{PRIVATE_KEY_REFUSAL, RevealedSecret, VaultError, VaultItem, VaultSshKey};
 
@@ -88,19 +100,124 @@ enum EntryKey {
     },
 }
 
-/// An opened database and what was worked out of it once, when it was read.
+/// An entry as the account keeps it between requests: what the listing shows in plain, and
+/// every other value sealed.
+///
+/// `shape` is the entry with each sealed value emptied. A request opens the values it needs
+/// into a copy of it ([`HeldEntry::opened`]), which wipes them when dropped.
+struct HeldEntry {
+    shape: Entry,
+    /// The sealed value of each string emptied in `shape`, by its index there; `None` for a
+    /// string kept in plain.
+    sealed_fields: Vec<Option<SealedValue>>,
+    /// The sealed content of each attachment, by its index in `shape`, where it is emptied.
+    sealed_attachments: Vec<SealedValue>,
+}
+
+impl HeldEntry {
+    /// Seals the values of `entry` in `session`: every attachment, and every string but the
+    /// empty ones and those the listing shows ([`is_listed_string`]). Returns how many values
+    /// were sealed too.
+    fn seal(mut entry: Entry, session: &SealingSession) -> Result<(Self, usize), SealError> {
+        let plain: Vec<bool> = entry
+            .fields
+            .iter()
+            .map(|field| field.value.is_empty() || is_listed_string(&entry, &field.key))
+            .collect();
+        let mut sealed_fields = Vec::with_capacity(entry.fields.len());
+        for (field, plain) in entry.fields.iter_mut().zip(plain) {
+            if plain {
+                sealed_fields.push(None);
+                continue;
+            }
+            // Taken out and dropped, which wipes it, once sealed.
+            let value = std::mem::replace(&mut field.value, SecretString::new(String::new()));
+            sealed_fields.push(Some(session.seal(value.expose().as_bytes())?));
+        }
+        let mut sealed_attachments = Vec::with_capacity(entry.attachments.len());
+        for attachment in &mut entry.attachments {
+            let data = std::mem::replace(
+                &mut attachment.data,
+                KdbxSecretBytes::new(Zeroizing::new(Vec::new())),
+            );
+            sealed_attachments.push(session.seal(data.expose())?);
+        }
+        let count = sealed_fields.iter().flatten().count() + sealed_attachments.len();
+        Ok((Self { shape: entry, sealed_fields, sealed_attachments }, count))
+    }
+
+    /// A copy of the entry with the strings `field` picks (by index and string) and the
+    /// attachments `attachment` picks opened. The others stay empty.
+    ///
+    /// # Errors
+    /// Why a value does not open: the session ended (a lock, the vault's timeout), the
+    /// backend failed.
+    fn opened(
+        &self,
+        field: impl Fn(usize, &Field) -> bool,
+        attachment: impl Fn(&Attachment) -> bool,
+    ) -> Result<Entry, VaultError> {
+        let unopened = |error: SealError| {
+            VaultError::Unavailable(format!("(entry \"{}\"): {error}", name_of(&self.shape)))
+        };
+        let mut entry = self.shape.clone();
+        for (index, (held, sealed)) in entry.fields.iter_mut().zip(&self.sealed_fields).enumerate()
+        {
+            let Some(sealed) = sealed.as_ref().filter(|_| field(index, held)) else { continue };
+            let opened = sealed.unseal().map_err(unopened)?;
+            // Sealed from a string, so it is UTF-8; the error holds no copy of the bytes.
+            let text = std::str::from_utf8(opened.expose()).map_err(|_| {
+                VaultError::Unavailable(format!(
+                    "(entry \"{}\" string {}): expected text | received: other bytes",
+                    name_of(&self.shape),
+                    held.key
+                ))
+            })?;
+            held.value = SecretString::new(text.to_owned());
+        }
+        for (held, sealed) in entry.attachments.iter_mut().zip(&self.sealed_attachments) {
+            if attachment(held) {
+                held.data = KdbxSecretBytes::new(Zeroizing::new(
+                    sealed.unseal().map_err(unopened)?.expose().to_vec(),
+                ));
+            }
+        }
+        Ok(entry)
+    }
+
+    /// Every sealed value of the entry, for a test to check their session.
+    #[cfg(test)]
+    fn sealed_values(&self) -> impl Iterator<Item = &SealedValue> {
+        self.sealed_fields.iter().flatten().chain(&self.sealed_attachments)
+    }
+}
+
+/// Whether string `key` of `entry` is one the listing shows, and so is kept in plain: the
+/// title, the user name, the addresses, the type marker, and the plain strings of a card
+/// or an identity. Every other string is sealed, custom fields shown as text included: a
+/// person may keep a secret in one, and only `vault get` reads them.
+fn is_listed_string(entry: &Entry, key: &str) -> bool {
+    matches!(key, "Title" | "UserName" | "URL" | TYPE_FIELD)
+        || is_extra_url(key)
+        || typed_kind(entry).is_some_and(|kind| is_listed_typed_string(kind, key))
+}
+
+/// The entries of an opened database, sealed, and what was worked out of them once, when it
+/// was read.
 pub(super) struct ReadEntries {
-    database: Database,
-    /// The index into [`Database::entries`] of each entry, by item id.
+    entries: Vec<HeldEntry>,
+    /// The listing of each entry, by index: worked out at the read, because it needs values
+    /// that are sealed after it (whether a password is there, a card's last digits).
+    listed: Vec<VaultItem>,
+    /// The index into `entries` of each entry, by item id.
     by_id: BTreeMap<String, usize>,
     /// The SSH key of each entry that has KeeAgent settings, by index.
     keys: BTreeMap<usize, EntryKey>,
     /// What the reading found that the log should say: a `chaveiro.*` string that says
     /// nothing, a key that cannot be served.
     notes: Vec<String>,
-    /// Why no entry of this file is changed, when the file is one the daemon cannot write
-    /// (the editor refused to open it), in `expected | received` words.
-    write_refusal: Option<String>,
+    /// How many values are sealed, for the log.
+    sealed_count: usize,
 }
 
 impl std::fmt::Debug for ReadEntries {
@@ -108,37 +225,72 @@ impl std::fmt::Debug for ReadEntries {
         f.debug_struct("ReadEntries")
             .field("entries", &self.by_id.len())
             .field("keys", &self.keys.len())
+            .field("sealed", &self.sealed_count)
             .finish_non_exhaustive()
     }
 }
 
 impl ReadEntries {
-    /// Works out the items and keys of `database`. `write_refusal` is why the file cannot
-    /// be written, when it cannot; every item then says so.
-    pub(super) fn new(database: Database, write_refusal: Option<String>) -> Self {
+    /// Works out the items and keys of `database`, then seals its values in `session` and
+    /// drops it. `write_refusal` is why the file cannot be written, when it cannot; every
+    /// item then says so.
+    ///
+    /// # Errors
+    /// The session's error when a value does not seal.
+    pub(super) fn new(
+        database: Database,
+        write_refusal: Option<&str>,
+        session: &SealingSession,
+    ) -> Result<Self, SealError> {
         let mut by_id = BTreeMap::new();
         let mut keys = BTreeMap::new();
         let mut notes = Vec::new();
+        let mut listed = Vec::with_capacity(database.entries().len());
+        let mut entries = Vec::with_capacity(database.entries().len());
+        let mut sealed_count = 0;
         for (index, entry) in database.entries().iter().enumerate() {
             // The first of two entries with one UUID keeps it: a second would be reached
             // by no request.
             by_id.entry(item_id(entry)).or_insert(index);
-            let Some((key, warnings)) = key_of(entry) else { continue };
-            let name = name_of(entry);
-            notes.extend(
-                warnings.into_iter().map(|warning| format!("(entry \"{name}\"): {warning}")),
-            );
-            if let EntryKey::Unusable { reason } = &key {
-                notes.push(format!("(entry \"{name}\"): {reason}"));
+            if let Some((key, warnings)) = key_of(entry) {
+                let name = name_of(entry);
+                notes.extend(
+                    warnings.into_iter().map(|warning| format!("(entry \"{name}\"): {warning}")),
+                );
+                if let EntryKey::Unusable { reason } = &key {
+                    notes.push(format!("(entry \"{name}\"): {reason}"));
+                }
+                keys.insert(index, key);
             }
-            keys.insert(index, key);
+            listed.push(item(entry, keys.get(&index), write_refusal));
+            // A copy, sealed: the database and its plain values are dropped at the end.
+            let (held, count) = HeldEntry::seal(entry.clone(), session)?;
+            sealed_count += count;
+            entries.push(held);
         }
-        Self { database, by_id, keys, notes, write_refusal }
+        Ok(Self { entries, listed, by_id, keys, notes, sealed_count })
     }
 
     /// What the log should say about the reading.
     pub(super) fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// How many entries there are, and how many values of theirs are sealed.
+    pub(super) fn sealed_counts(&self) -> (usize, usize) {
+        (self.entries.len(), self.sealed_count)
+    }
+
+    /// Every sealed value, for a test to check their session.
+    #[cfg(test)]
+    pub(super) fn sealed_values(&self) -> impl Iterator<Item = &SealedValue> {
+        self.entries.iter().flat_map(HeldEntry::sealed_values)
+    }
+
+    /// What is kept in plain of each entry, for a test to look for secrets in it.
+    #[cfg(test)]
+    pub(super) fn shapes(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().map(|held| &held.shape)
     }
 
     /// The SSH keys outside the recycle bin, the ones that cannot be served included:
@@ -172,57 +324,71 @@ impl ReadEntries {
     /// SSH key `item_id` when it is in the recycle bin.
     pub(super) fn trashed_ssh_key(&self, item_id: &str) -> Option<VaultSshKey> {
         let index = *self.by_id.get(item_id)?;
-        let entry = self.database.entries().get(index)?;
+        let entry = &self.entries.get(index)?.shape;
         let key = self.keys.get(&index)?;
         entry.in_recycle_bin.then(|| ssh_key(entry, key))
     }
 
     /// The items in the recycle bin (`trashed`) or outside it.
     pub(super) fn items(&self, trashed: bool) -> Vec<VaultItem> {
-        self.database
-            .entries()
+        self.entries
             .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.in_recycle_bin == trashed)
-            .map(|(index, entry)| item(entry, self.keys.get(&index), self.write_refusal.as_deref()))
+            .zip(&self.listed)
+            .filter(|(held, _)| held.shape.in_recycle_bin == trashed)
+            .map(|(_, listed)| listed.clone())
             .collect()
     }
 
-    /// The type of item `item_id` as the listing gives it, and the entry.
-    pub(super) fn typed_entry(&self, item_id: &str) -> Result<(ItemType, &Entry), VaultError> {
-        let entry = self.entry(item_id)?;
-        let key = self.by_id.get(item_id).and_then(|index| self.keys.get(index));
-        Ok((item_type_of(entry, key), entry))
+    /// The type of item `item_id` as the listing gives it, and the entry with its strings
+    /// opened, for a change to it.
+    pub(super) fn typed_entry(&self, item_id: &str) -> Result<(ItemType, Entry), VaultError> {
+        let index = self.index(item_id)?;
+        let entry = self.held(index)?.opened(|_, _| true, |_| false)?;
+        let item_type = self.listed.get(index).map_or(ItemType::Login, |listed| listed.item_type);
+        Ok((item_type, entry))
     }
 
-    /// One secret of item `item_id`; see [`crate::vault::VaultAccount::reveal`].
+    /// One secret of item `item_id`; see [`crate::vault::VaultAccount::reveal`]. Only the
+    /// strings that make it are opened.
     pub(super) fn reveal(
         &self,
         item_id: &str,
         field: SecretField,
         unix_seconds: u64,
     ) -> Result<Option<RevealedSecret>, VaultError> {
-        let entry = self.entry(item_id)?;
+        let held = self.held(self.index(item_id)?)?;
+        let shape = &held.shape;
         let plain = |value: &str| {
             (!value.is_empty()).then(|| RevealedSecret {
                 value: Zeroizing::new(value.to_owned()),
                 seconds_remaining: None,
             })
         };
+        // The one string the field is, by its name.
+        let named = |key: &str| held.opened(|_, string| string.key == key, |_| false);
         Ok(match field {
-            SecretField::Password => entry.password().and_then(|value| plain(value.expose())),
-            SecretField::Notes => entry.notes().and_then(|value| plain(value.expose())),
+            SecretField::Password => named("Password")?.password().and_then(|v| plain(v.expose())),
+            SecretField::Notes => named("Notes")?.notes().and_then(|value| plain(value.expose())),
             SecretField::CustomField(index) => {
-                custom_fields(entry).nth(index).and_then(|field| plain(field.value.expose()))
+                // Numbered as the listing numbers them, which the shape tells: by name.
+                let Some(wanted) = custom_fields(shape).nth(index) else { return Ok(None) };
+                let position = shape.fields.iter().position(|field| std::ptr::eq(field, wanted));
+                let entry = held.opened(|at, _| Some(at) == position, |_| false)?;
+                position
+                    .and_then(|at| entry.fields.get(at))
+                    .and_then(|field| plain(field.value.expose()))
             }
-            SecretField::Totp => match totp_of(entry) {
-                None => None,
-                Some(Err(reason)) => return Err(VaultError::Unavailable(reason)),
-                Some(Ok(totp)) => Some(RevealedSecret {
-                    value: totp.generate(unix_seconds),
-                    seconds_remaining: Some(totp.seconds_remaining(unix_seconds)),
-                }),
-            },
+            SecretField::Totp => {
+                let entry = held.opened(|_, string| is_totp_field(&string.key), |_| false)?;
+                match totp_of(&entry) {
+                    None => None,
+                    Some(Err(reason)) => return Err(VaultError::Unavailable(reason)),
+                    Some(Ok(totp)) => Some(RevealedSecret {
+                        value: totp.generate(unix_seconds),
+                        seconds_remaining: Some(totp.seconds_remaining(unix_seconds)),
+                    }),
+                }
+            }
             SecretField::SshPrivateKey => {
                 return Err(VaultError::Unavailable(PRIVATE_KEY_REFUSAL.to_owned()));
             }
@@ -231,22 +397,27 @@ impl ReadEntries {
             | SecretField::CardCode
             | SecretField::Ssn
             | SecretField::PassportNumber
-            | SecretField::LicenseNumber => typed_kind(entry)
-                .and_then(|kind| secret_key(kind, field))
-                .and_then(|key| entry.field(key))
-                .and_then(|value| plain(value.value.expose())),
+            | SecretField::LicenseNumber => {
+                match typed_kind(shape).and_then(|kind| secret_key(kind, field)) {
+                    Some(key) => {
+                        named(key)?.field(key).and_then(|value| plain(value.value.expose()))
+                    }
+                    None => None,
+                }
+            }
             // What the newer kinds hold: no entry is one.
             SecretField::AccountNumber | SecretField::Pin => None,
         })
     }
 
     /// The private key of SSH key `item_id` as OpenSSH text with no passphrase of its
-    /// own, which is what the agent turns into the key it signs with.
+    /// own, which is what the agent turns into the key it signs with. Only the attachment
+    /// and the password are opened, and wiped once the text is made.
     pub(super) fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
         let unavailable = |reason: String| VaultError::Unavailable(reason);
-        let entry = self.entry(item_id)?;
-        let index = self.by_id.get(item_id).copied().unwrap_or(usize::MAX);
-        let name = name_of(entry);
+        let index = self.index(item_id)?;
+        let held = self.held(index)?;
+        let name = name_of(&held.shape);
         let attachment = match self.keys.get(&index) {
             Some(EntryKey::Usable { attachment, .. }) => attachment,
             Some(EntryKey::Unusable { reason }) => {
@@ -258,6 +429,8 @@ impl ReadEntries {
                 )));
             }
         };
+        let entry =
+            held.opened(|_, string| string.key == "Password", |held| held.name == *attachment)?;
         let text = entry
             .attachment(attachment)
             .and_then(|held| std::str::from_utf8(held.data.expose()).ok())
@@ -281,20 +454,35 @@ impl ReadEntries {
         })
     }
 
-    pub(super) fn entry(&self, item_id: &str) -> Result<&Entry, VaultError> {
-        self.by_id.get(item_id).and_then(|index| self.database.entries().get(*index)).ok_or_else(
-            || {
-                VaultError::Unavailable(format!(
-                    "(vault item {item_id}): expected an entry of the database | received: none"
-                ))
-            },
-        )
+    /// Entry `item_id` with every value opened, attachments included, for a test to read
+    /// what a write left.
+    #[cfg(test)]
+    pub(super) fn entry(&self, item_id: &str) -> Result<Entry, VaultError> {
+        self.held(self.index(item_id)?)?.opened(|_, _| true, |_| true)
     }
 
-    /// The entries that have a key, in the recycle bin (`trashed`) or outside it.
+    /// Where entry `item_id` is among the entries, or why it is not there.
+    pub(super) fn index(&self, item_id: &str) -> Result<usize, VaultError> {
+        self.by_id.get(item_id).copied().ok_or_else(|| {
+            VaultError::Unavailable(format!(
+                "(vault item {item_id}): expected an entry of the database | received: none"
+            ))
+        })
+    }
+
+    fn held(&self, index: usize) -> Result<&HeldEntry, VaultError> {
+        self.entries.get(index).ok_or_else(|| {
+            VaultError::Unavailable(format!(
+                "(vault item at {index}): expected an entry of the database | received: none"
+            ))
+        })
+    }
+
+    /// The entries that have a key, in the recycle bin (`trashed`) or outside it, as their
+    /// shapes: the listing's strings, no secret.
     fn keyed_entries(&self, trashed: bool) -> impl Iterator<Item = (&Entry, &EntryKey)> {
         self.keys.iter().filter_map(move |(index, key)| {
-            let entry = self.database.entries().get(*index)?;
+            let entry = &self.entries.get(*index)?.shape;
             (entry.in_recycle_bin == trashed).then_some((entry, key))
         })
     }
@@ -630,5 +818,120 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
         restore_refusal,
         card: (kind == Some(TypedKind::Card)).then(|| listed_card(entry)),
         identity: (kind == Some(TypedKind::Identity)).then(|| listed_identity(entry)),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
+mod tests {
+    use chaveiro_kdbx::{Times, Uuid};
+
+    use super::*;
+
+    fn string(key: &str, value: &str) -> Field {
+        Field { key: key.to_owned(), value: SecretString::new(value.to_owned()), protected: false }
+    }
+
+    /// An entry of `strings`, with one attachment.
+    fn entry_of(strings: &[(&str, &str)]) -> Entry {
+        Entry {
+            uuid: Uuid::from_bytes([3; 16]),
+            group: 0,
+            group_path: Vec::new(),
+            in_recycle_bin: false,
+            fields: strings.iter().map(|(key, value)| string(key, value)).collect(),
+            tags: Vec::new(),
+            times: Times::default(),
+            attachments: vec![Attachment {
+                name: "id_key".to_owned(),
+                data: KdbxSecretBytes::new(Zeroizing::new(b"key text".to_vec())),
+            }],
+        }
+    }
+
+    fn values(entry: &Entry) -> Vec<(&str, &str)> {
+        entry.fields.iter().map(|field| (field.key.as_str(), field.value.expose())).collect()
+    }
+
+    #[test]
+    fn what_the_listing_shows_stays_plain_and_every_other_value_is_sealed() {
+        let entry = entry_of(&[
+            ("Title", "site"),
+            ("UserName", "ana"),
+            ("Password", "hunter2"),
+            ("URL", "https://one.example"),
+            ("KP2A_URL_1", "https://two.example"),
+            ("Notes", "a note"),
+            ("Account", "shown as text"),
+            ("otp", "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP"),
+            ("Empty", ""),
+        ]);
+        let session = SealingSession::start().unwrap();
+        let (held, count) = HeldEntry::seal(entry, &session).unwrap();
+
+        assert_eq!(
+            values(&held.shape),
+            [
+                ("Title", "site"),
+                ("UserName", "ana"),
+                ("Password", ""),
+                ("URL", "https://one.example"),
+                ("KP2A_URL_1", "https://two.example"),
+                ("Notes", ""),
+                ("Account", ""),
+                ("otp", ""),
+                ("Empty", ""),
+            ],
+            "(shape): expected the listing's strings only"
+        );
+        assert!(held.shape.attachments[0].data.is_empty(), "(attachment): expected it emptied");
+        // Password, notes, the custom string, the seed, and the attachment.
+        assert_eq!(count, 5, "(values sealed): expected 5 | received: {count}");
+        assert!(held.sealed_values().all(|sealed| sealed.session_id() == session.id()));
+    }
+
+    #[test]
+    fn a_request_opens_only_the_values_it_names() {
+        let entry = entry_of(&[("Title", "site"), ("Password", "hunter2"), ("Notes", "a note")]);
+        let session = SealingSession::start().unwrap();
+        let (held, _) = HeldEntry::seal(entry, &session).unwrap();
+
+        let password = held.opened(|_, string| string.key == "Password", |_| false).unwrap();
+        assert_eq!(values(&password), [("Title", "site"), ("Password", "hunter2"), ("Notes", "")]);
+        assert!(password.attachments[0].data.is_empty(), "(attachment): expected it closed");
+
+        let key = held.opened(|_, _| false, |attachment| attachment.name == "id_key").unwrap();
+        assert_eq!(key.attachments[0].data.expose(), b"key text");
+        assert_eq!(key.password().map(SecretString::expose), Some(""));
+
+        drop(session);
+        let error = held.opened(|_, _| true, |_| true).unwrap_err();
+        assert!(
+            error.to_string().contains("expected its sealing session"),
+            "(entry after its session ended): expected the session named | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_card_keeps_its_plain_strings_in_plain_and_its_number_and_code_sealed() {
+        let card = entry_of(&[
+            ("Title", "Visa"),
+            (TYPE_FIELD, "card"),
+            ("Cardholder", "Ana"),
+            ("Brand", "Visa"),
+            ("Card number", "4111111111111111"),
+            ("Expiry month", "12"),
+            ("Security code", "123"),
+        ]);
+        let listed: Vec<&str> = card
+            .fields
+            .iter()
+            .filter(|field| is_listed_string(&card, &field.key))
+            .map(|field| field.key.as_str())
+            .collect();
+        assert_eq!(listed, ["Title", TYPE_FIELD, "Cardholder", "Brand", "Expiry month"]);
+        // Without the marker the same names are custom strings, sealed.
+        let login = entry_of(&[("Cardholder", "Ana")]);
+        assert!(!is_listed_string(&login, "Cardholder"));
     }
 }

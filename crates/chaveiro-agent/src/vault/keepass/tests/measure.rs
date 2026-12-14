@@ -74,11 +74,12 @@ fn measure(what: &str, runs: usize, mut step: impl FnMut()) -> Duration {
         .collect();
     times.sort();
     let median = times[times.len() / 2];
+    let micros = |time: Duration| time.as_secs_f64() * 1e6;
     println!(
-        "{what}: median {} µs, min {} µs, max {} µs ({runs} runs)",
-        median.as_micros(),
-        times[0].as_micros(),
-        times[times.len() - 1].as_micros()
+        "{what}: median {:.1} µs, min {:.1} µs, max {:.1} µs ({runs} runs)",
+        micros(median),
+        micros(times[0]),
+        micros(times[times.len() - 1])
     );
     median
 }

@@ -68,6 +68,7 @@ impl VaultWriting for KeePassAccount {
             ));
         };
         let (item_type, entry) = unlocked.entries.typed_entry(item_id)?;
+        let entry = &entry;
         match item_type {
             ItemType::Login => Ok(EditableItem::Login(login_of(entry))),
             ItemType::SecureNote => Ok(EditableItem::Note(note_of(entry))),
@@ -624,6 +625,7 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         VaultWrite::CreateSshKey(item) => created(new_ssh_key(random_uuid()?, item)?, None)?,
         VaultWrite::UpdateLogin { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
+            let entry = &entry;
             expect_type(id, item_type, ItemType::Login)?;
             let old = login_of(entry);
             let edit = login_edit(entry, &old, item)?;
@@ -631,6 +633,7 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         }
         VaultWrite::UpdateNote { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
+            let entry = &entry;
             expect_type(id, item_type, ItemType::SecureNote)?;
             let old = note_of(entry);
             let edit = note_edit(&old, item)?;
@@ -644,6 +647,7 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         }
         VaultWrite::UpdateCard { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
+            let entry = &entry;
             expect_type(id, item_type, ItemType::Card)?;
             let old = card_of(entry);
             let edit = card_edit(&old, item)?;
@@ -651,6 +655,7 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         }
         VaultWrite::UpdateIdentity { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
+            let entry = &entry;
             expect_type(id, item_type, ItemType::Identity)?;
             let old = identity_of(entry);
             let edit = identity_edit(&old, item)?;
@@ -662,6 +667,7 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         // are left exactly as they are.
         VaultWrite::UpdateSshKey { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
+            let entry = &entry;
             expect_type(id, item_type, ItemType::SshKey)?;
             let old = note_of(entry);
             let edit = note_edit(&old, item)?;
@@ -672,15 +678,21 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
     })
 }
 
-/// Entry `id` and the type it lists as, when it may be changed: it is in the database and
-/// outside the recycle bin.
-fn editable<'a>(
-    entries: &'a ReadEntries,
+/// Entry `id`, its strings opened for this write, and the type it lists as, when it may be
+/// changed: it is in the database and outside the recycle bin.
+fn editable(
+    entries: &ReadEntries,
     id: &str,
-) -> Result<(ItemType, &'a chaveiro_kdbx::Entry), WriteError> {
-    // The daemon adds what to run next to an item that is missing.
-    let (item_type, entry) =
-        entries.typed_entry(id).map_err(|error| WriteError::ItemMissing(error.to_string()))?;
+) -> Result<(ItemType, chaveiro_kdbx::Entry), WriteError> {
+    let (item_type, entry) = entries.typed_entry(id).map_err(|error| {
+        // The daemon adds what to run next to an item that is missing; one whose values do
+        // not open (the vault locked meanwhile) is not missing.
+        if entries.index(id).is_err() {
+            WriteError::ItemMissing(error.to_string())
+        } else {
+            WriteError::Unavailable(error.to_string())
+        }
+    })?;
     if entry.in_recycle_bin {
         return Err(WriteError::Refused(
             "(vault write): expected an item outside the recycle bin | received: an item in it; \
