@@ -574,11 +574,18 @@ fn validate_vaults(
     let mut vaults: Vec<VaultConfig> = Vec::with_capacity(entries.len());
     for (name, raw) in entries {
         let table = format!("vaults.{name}");
-        if !is_plain_name(&name) {
+        if let Some(problem) = vault_name_problem(&name) {
+            problems.add(&table, problem);
+        } else if let Some(other) =
+            vaults.iter().find(|other| other.name.eq_ignore_ascii_case(&name))
+        {
+            // One directory on a file system that ignores case, as Windows and macOS do.
             problems.add(
                 &table,
                 format!(
-                    "expected a name made of letters, digits, '_', '-' or '.' | received: {name:?}"
+                    "expected a name no other vault has, ignoring case | received: {name:?}, \
+                     beside {:?}",
+                    other.name
                 ),
             );
         }
@@ -616,6 +623,36 @@ fn same_source(one: &VaultSource, other: &VaultSource) -> bool {
         ) => one_server == other_server && one_email.eq_ignore_ascii_case(other_email),
         _ => false,
     }
+}
+
+/// What is wrong with `name` as the name of a vault, which is also the name of its
+/// directory under the cache directory: characters outside [`is_plain_name`], `.` and
+/// `..`, which leave that directory, a name Windows would trim (a leading dot hides it
+/// elsewhere, so it is refused too), and a Windows device name, which opens the device
+/// whatever extension follows.
+fn vault_name_problem(name: &str) -> Option<String> {
+    if !is_plain_name(name) {
+        return Some(format!(
+            "expected a name made of letters, digits, '_', '-' or '.' | received: {name:?}"
+        ));
+    }
+    if name.starts_with('.') || name.ends_with('.') {
+        return Some(format!(
+            "expected a name that neither starts nor ends with '.' | received: {name:?}"
+        ));
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|digit| matches!(digit.as_bytes(), [b'1'..=b'9']))
+    };
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+    {
+        return Some(format!(
+            "expected a name that is not a Windows device name (CON, PRN, AUX, NUL, COM1-COM9, \
+             LPT1-LPT9, with or without an extension) | received: {name:?}"
+        ));
+    }
+    None
 }
 
 /// Whether `name` is made of the characters a key or a vault name may have: ASCII letters,
@@ -1888,6 +1925,38 @@ relock_on = []
             [
                 "(vaults.my vault): expected a name made of letters, digits, '_', '-' or '.' | received: \"my vault\""
             ]
+        );
+    }
+
+    /// #208: a vault's name is a directory under the cache directory. `.` and `..` leave
+    /// it, Windows drops a trailing dot or space and opens a device for `CON` or `nul.txt`,
+    /// and two names one case apart are one directory on Windows and macOS.
+    #[test]
+    fn a_vault_name_that_is_no_directory_of_its_own_is_refused() {
+        let named = |name: &str| format!("[vaults.\"{name}\"]\nserver = \"https://v\"\n");
+        for name in [
+            ".", "..", ".hidden", "work.", "work ", "CON", "con", "nul.txt", "Aux.x.y", "PRN",
+            "COM1", "com9.log", "LPT1", "lpt9",
+        ] {
+            let problems = errors(&named(name));
+            assert!(
+                problems.iter().any(
+                    |problem| problem.starts_with(&format!("(vaults.{name}): expected a name"))
+                ),
+                "(vault {name:?}): expected its name refused | received: {problems:?}"
+            );
+        }
+        for name in ["console", "com10", "lpt", "nul_", "work.v2", "a.b"] {
+            let read = named(name).parse::<Config>();
+            assert!(read.is_ok(), "(vault {name:?}): expected it accepted | received: {read:?}");
+        }
+        assert_eq!(
+            errors(
+                "[vaults.Work]\nserver = \"https://v\"\nemail = \"a@example.com\"\n\
+                 [vaults.work]\nserver = \"https://v\"\nemail = \"b@example.com\"\n"
+            ),
+            ["(vaults.work): expected a name no other vault has, ignoring case | received: \
+              \"work\", beside \"Work\""]
         );
     }
 
