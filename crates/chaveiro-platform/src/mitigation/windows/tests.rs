@@ -9,7 +9,9 @@
 //! ([`PrivateDesktop`]), with its two pump processes moved there, so the DLL loads into
 //! nothing else the user runs.
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,7 +19,9 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, FreeLibrary, GENERIC_ALL, HMODULE};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
+};
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, CreateDesktopW, HDESK, OpenDesktopW, SetThreadDesktop,
 };
@@ -42,6 +46,9 @@ const PROBE_DIRECTORY_VARIABLE: &str = "CHAVEIRO_TEST_PROBE_DIR";
 /// The private desktop the pump role moves its message thread to.
 const DESKTOP_VARIABLE: &str = "CHAVEIRO_TEST_HOOK_DESKTOP";
 const READY_PREFIX: &str = "chaveiro-pump-thread=";
+/// Set to make the hook test fail, instead of skipping, where the logon session refuses a
+/// global hook with any module. CI sets it on Windows, whose runners take one.
+const REQUIRE_GLOBAL_HOOKS_VARIABLE: &str = "CHAVEIRO_TEST_GLOBAL_HOOKS";
 
 const HOOK_PROBE_SOURCE: &str = r#"
 use std::ffi::c_void;
@@ -123,8 +130,8 @@ struct PrivateDesktop {
 }
 
 impl PrivateDesktop {
-    fn new() -> Self {
-        let name = format!("chaveiro-test-hooks-{}", std::process::id());
+    fn new(label: &str) -> Self {
+        let name = format!("chaveiro-test-hooks-{label}-{}", std::process::id());
         let wide_name = wide(&name);
         // SAFETY: the name is NUL-terminated; no device, mode or attributes.
         let handle = unsafe {
@@ -356,7 +363,7 @@ fn a_global_window_hook_dll_is_loaded_into_a_plain_process_but_not_a_protected_o
         return pump_messages();
     }
     remove_stale_scratch_directories();
-    let desktop = PrivateDesktop::new();
+    let desktop = PrivateDesktop::new("pumps");
     let markers = ScratchDirectory::new("hook-markers");
     let probe_directory = ScratchDirectory::new("hook-probe");
     let library = hook_probe(&probe_directory.0);
@@ -368,7 +375,7 @@ fn a_global_window_hook_dll_is_loaded_into_a_plain_process_but_not_a_protected_o
 
     // The hook is set from a thread on the private desktop, so it reaches only the pumps.
     let desktop_name = desktop.name.clone();
-    let (loaded_into_plain, loaded_into_protected) = std::thread::spawn(move || {
+    let watched = std::thread::spawn(move || {
         move_this_thread_to_desktop(&desktop_name);
         hook_and_watch(
             &library,
@@ -376,15 +383,32 @@ fn a_global_window_hook_dll_is_loaded_into_a_plain_process_but_not_a_protected_o
             (protected_thread, &protected_marker),
         )
     })
-    .join()
-    .unwrap();
+    .join();
 
+    // The pumps end whatever happened above: left running, each would hold its desktop and
+    // this test's output pipe open for good.
     for pump in [&mut plain, &mut protected] {
         // SAFETY: plain values.
         unsafe { PostThreadMessageW(pump.thread, WM_QUIT, 0, 0) };
         let _ = pump.child.wait();
     }
     drop(desktop);
+
+    let (loaded_into_plain, loaded_into_protected) =
+        match watched.unwrap_or_else(|panic| std::panic::resume_unwind(panic)) {
+            Ok(loaded) => loaded,
+            Err(refused) => {
+                let control = global_hook_with_a_system_module();
+                let diagnosis = refused.diagnosis(&control);
+                if refused.session_refuses_every_module(&control)
+                    && std::env::var_os(REQUIRE_GLOBAL_HOOKS_VARIABLE).is_none()
+                {
+                    eprintln!("skipped: {diagnosis}");
+                    return;
+                }
+                panic!("{diagnosis}");
+            }
+        };
 
     assert!(
         loaded_into_plain,
@@ -398,6 +422,167 @@ fn a_global_window_hook_dll_is_loaded_into_a_plain_process_but_not_a_protected_o
     );
 }
 
+/// `SetWindowsHookExW` refused the probe's global hook.
+#[derive(Debug)]
+struct HookRefused {
+    library: PathBuf,
+    error: io::Error,
+    /// The probe's file name as the loader still had it right after the refusal; `None`
+    /// when the module was no longer loaded.
+    loaded_as: Option<PathBuf>,
+}
+
+impl HookRefused {
+    /// Whether the session, and not the probe, is what refused: the probe's hook and a
+    /// hook with one of the system's own modules were both refused for a module not found,
+    /// while the probe was loaded.
+    fn session_refuses_every_module(&self, control: &io::Result<()>) -> bool {
+        let module_not_found =
+            |error: &io::Error| error.raw_os_error() == Some(ERROR_MOD_NOT_FOUND as i32);
+        module_not_found(&self.error)
+            && self.loaded_as.is_some()
+            && control.as_ref().is_err_and(module_not_found)
+    }
+
+    /// What went wrong, with what tells the causes apart: the DLL's path, whether it was
+    /// still loaded, and whether a system module fared any better.
+    fn diagnosis(&self, control: &io::Result<()>) -> String {
+        let loaded = match &self.loaded_as {
+            Some(name) => format!("the probe was still loaded, as {}", name.display()),
+            None => "the probe was no longer loaded".to_owned(),
+        };
+        let cause = match control {
+            Ok(()) => "a global hook with user32.dll was set: the session takes hook modules, \
+                       so this probe is what it refused"
+                .to_owned(),
+            Err(error) if self.session_refuses_every_module(control) => format!(
+                "a global hook with user32.dll was refused too ({error}): this logon session \
+                 takes no new global hook module, whichever DLL it is"
+            ),
+            Err(error) => format!("a global hook with user32.dll was refused too: {error}"),
+        };
+        format!(
+            "(SetWindowsHookExW with {}): expected a global hook | received: {}; {loaded}; \
+             {cause}",
+            self.library.display(),
+            self.error
+        )
+    }
+}
+
+/// The file name the loader has for `module`, or `None` when it is not loaded.
+fn module_file_name(module: HMODULE) -> Option<PathBuf> {
+    let mut buffer = vec![0u16; 32_768];
+    let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+    // SAFETY: the buffer is writable for `capacity` UTF-16 units.
+    let length = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), capacity) };
+    let length = usize::try_from(length).ok().filter(|&length| length > 0)?;
+    buffer.truncate(length);
+    Some(PathBuf::from(OsString::from_wide(&buffer)))
+}
+
+/// Sets a global `WH_GETMESSAGE` hook with a module of the system's own, user32.dll with its
+/// `CallNextHookEx` as the procedure, from a thread on a desktop of its own, and removes it
+/// at once. No thread on that desktop reads a message, so the procedure never runs. This
+/// tells a session that takes no hook module from one that refuses only the probe.
+fn global_hook_with_a_system_module() -> io::Result<()> {
+    let desktop = PrivateDesktop::new("control");
+    let desktop_name = desktop.name.clone();
+    let outcome = std::thread::spawn(move || {
+        move_this_thread_to_desktop(&desktop_name);
+        let user32 = wide("user32.dll");
+        // SAFETY: the name is NUL-terminated; this process links user32.dll, so it is loaded.
+        let module = unsafe { GetModuleHandleW(user32.as_ptr()) };
+        if module.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `module` is loaded; the name is NUL-terminated.
+        let procedure = unsafe { GetProcAddress(module, c"CallNextHookEx".as_ptr().cast()) }
+            .ok_or_else(io::Error::last_os_error)?;
+        // SAFETY: both are `extern "system"` pointers. The hook is never called: nothing on
+        // this thread's desktop reads messages before it is removed.
+        let procedure = unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(i32, usize, isize) -> isize,
+            >(procedure)
+        };
+        // SAFETY: the procedure lives in `module`, which stays loaded.
+        let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(procedure), module, 0) };
+        if hook.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `hook` is the hook set above, unhooked once.
+        unsafe { UnhookWindowsHookEx(hook) };
+        Ok(())
+    })
+    .join()
+    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    drop(desktop);
+    outcome
+}
+
+#[test]
+fn a_hook_refusal_is_put_on_the_session_only_when_a_system_module_is_refused_too() {
+    let not_found = || io::Error::from_raw_os_error(ERROR_MOD_NOT_FOUND as i32);
+    let refused = |error: io::Error, loaded_as: Option<&str>| HookRefused {
+        library: PathBuf::from(r"C:\scratch\chaveiro_hook_probe.dll"),
+        error,
+        loaded_as: loaded_as.map(PathBuf::from),
+    };
+    let loaded = Some(r"C:\scratch\chaveiro_hook_probe.dll");
+    let cases = [
+        (refused(not_found(), loaded), Err(not_found()), true, "takes no new global hook"),
+        (refused(not_found(), loaded), Ok(()), false, "this probe is what it refused"),
+        (refused(not_found(), None), Err(not_found()), false, "no longer loaded"),
+        (refused(io::Error::from_raw_os_error(5), loaded), Err(not_found()), false, "refused too"),
+    ];
+    for (refusal, control, on_the_session, phrase) in cases {
+        let diagnosis = refusal.diagnosis(&control);
+        assert_eq!(
+            refusal.session_refuses_every_module(&control),
+            on_the_session,
+            "(refusal {refusal:?}, control {control:?}): expected the session blamed: \
+             {on_the_session} | received: the opposite; diagnosis: {diagnosis}"
+        );
+        assert!(
+            diagnosis.contains(r"C:\scratch\chaveiro_hook_probe.dll") && diagnosis.contains(phrase),
+            "(diagnosis of {refusal:?}): expected the DLL path and {phrase:?} | received: \
+             {diagnosis}"
+        );
+    }
+}
+
+#[test]
+fn the_loader_names_a_loaded_module_by_its_file() {
+    // SAFETY: a null name asks for this program's own module.
+    let program = unsafe { GetModuleHandleW(ptr::null()) };
+    let named = module_file_name(program);
+    let expected = std::env::current_exe().unwrap();
+    assert_eq!(
+        named.as_deref().map(Path::canonicalize).transpose().unwrap(),
+        Some(expected.canonicalize().unwrap()),
+        "(module file name of this program): expected {} | received: {named:?}",
+        expected.display()
+    );
+}
+
+/// The check the hook test falls back on when its probe is refused. Where the session takes
+/// global hooks, as on CI, it must set one with user32.dll.
+#[test]
+fn a_global_hook_with_a_system_module_is_set_on_a_desktop_of_its_own() {
+    match global_hook_with_a_system_module() {
+        Ok(()) => {}
+        Err(error) if std::env::var_os(REQUIRE_GLOBAL_HOOKS_VARIABLE).is_none() => {
+            eprintln!("skipped: this logon session refuses a global hook with user32.dll: {error}");
+        }
+        Err(error) => panic!(
+            "({REQUIRE_GLOBAL_HOOKS_VARIABLE} set; global hook with user32.dll): expected set | \
+             received: {error}"
+        ),
+    }
+}
+
 /// Sets a global `WH_GETMESSAGE` hook from `library` on this thread's desktop, posts to
 /// both pump threads until the plain one's marker shows up or 10 s pass, then unhooks.
 /// Returns whether each marker exists.
@@ -405,12 +590,18 @@ fn hook_and_watch(
     library: &Path,
     (plain_thread, plain_marker): (u32, &Path),
     (protected_thread, protected_marker): (u32, &Path),
-) -> (bool, bool) {
+) -> Result<(bool, bool), HookRefused> {
+    let library_path = library.to_path_buf();
     let library = wide(&library.display().to_string());
     // SAFETY: the path is NUL-terminated; the probe does nothing in this process, which
     // does not have the marker variable.
     let module: HMODULE = unsafe { LoadLibraryW(library.as_ptr()) };
-    assert!(!module.is_null(), "(probe DLL): {}", io::Error::last_os_error());
+    assert!(
+        !module.is_null(),
+        "(LoadLibraryW {}): expected the probe DLL loaded | received: {}",
+        library_path.display(),
+        io::Error::last_os_error()
+    );
     // SAFETY: `module` is loaded; the name is NUL-terminated.
     let hook_procedure = unsafe { GetProcAddress(module, c"probe_hook".as_ptr().cast()) }
         .expect("(probe_hook): expected exported");
@@ -424,7 +615,14 @@ fn hook_and_watch(
     // SAFETY: the procedure lives in `module`, which stays loaded until after the unhook;
     // thread 0 hooks every program on this thread's desktop, the private one.
     let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(hook_procedure), module, 0) };
-    assert!(!hook.is_null(), "(SetWindowsHookExW): {}", io::Error::last_os_error());
+    if hook.is_null() {
+        let error = io::Error::last_os_error();
+        let refused =
+            HookRefused { library: library_path, error, loaded_as: module_file_name(module) };
+        // SAFETY: loaded above; no hook uses it.
+        unsafe { FreeLibrary(module) };
+        return Err(refused);
+    }
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while !plain_marker.exists() && Instant::now() < deadline {
@@ -444,7 +642,7 @@ fn hook_and_watch(
     unsafe { UnhookWindowsHookEx(hook) };
     // SAFETY: loaded above; its hook is gone.
     unsafe { FreeLibrary(module) };
-    loaded
+    Ok(loaded)
 }
 
 /// The fallback of an agent that serves without the restart: a process born without the
