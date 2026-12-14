@@ -979,11 +979,11 @@ fn open_transformed(
     cost: KdfCost,
     stamp: FileStamp,
 ) -> Result<OpenedFile, KdbxError> {
-    let database = Database::open(bytes, header, &transformed)?;
-    // A file that reads and cannot be rewritten (an attachment reference to no binary, say)
-    // stays readable, and says why it is not written.
-    let editor = Editor::open(bytes, header, &transformed, &ParseLimits::default())
-        .map_err(|error| error.to_string());
+    // One decryption for both. A file that reads and cannot be rewritten stays readable,
+    // and says why it is not written.
+    let (database, editor) =
+        Database::open_with_editor(bytes, header, &transformed, &ParseLimits::default())?;
+    let editor = editor.map_err(|error| error.to_string());
     Ok(OpenedFile {
         database,
         editor,

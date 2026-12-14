@@ -69,7 +69,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::crypto::{InnerStream, InnerStreamKind};
-use crate::database::decrypt_file;
+use crate::database::{Decrypted, decrypt_file};
 use crate::document::decode_base64;
 use crate::error::KdbxError;
 use crate::header::{Cipher, Compression, Header, Version};
@@ -397,6 +397,19 @@ impl EntryContent {
     }
 }
 
+/// The KDF settings a save of a file under `header` writes back: its own dictionary, or the
+/// AES-KDF fields of a KDBX 3 header as one.
+pub(crate) fn kdf_dictionary_of(header: &Header) -> Result<VariantDictionary, KdbxError> {
+    match (&header.kdf_dictionary, header.kdf_parameters()) {
+        (Some(dictionary), _) => Ok(dictionary.clone()),
+        (None, KdfParameters::Aes { seed, rounds }) => Ok(aes_kdf_dictionary(seed, *rounds)),
+        // A KDBX 3 header has only the AES-KDF fields.
+        (None, KdfParameters::Argon2 { .. }) => {
+            Err(KdbxError::corrupt("header", "AES-KDF fields", "Argon2"))
+        }
+    }
+}
+
 impl Editor {
     /// Reads `bytes`, opened with `header` and `key`, for editing. KDBX 3.1 and 4 both open;
     /// attachments are read wherever the file keeps them (the KDBX 4 inner header, KDBX 3
@@ -410,25 +423,31 @@ impl Editor {
         key: &TransformedKey,
         limits: &ParseLimits,
     ) -> Result<Self, KdbxError> {
-        let kdf_dictionary = match (&header.kdf_dictionary, header.kdf_parameters()) {
-            (Some(dictionary), _) => dictionary.clone(),
-            (None, KdfParameters::Aes { seed, rounds }) => aes_kdf_dictionary(seed, *rounds),
-            // A KDBX 3 header has only the AES-KDF fields.
-            (None, KdfParameters::Argon2 { .. }) => {
-                return Err(KdbxError::corrupt("header", "AES-KDF fields", "Argon2"));
-            }
-        };
+        let kdf_dictionary = kdf_dictionary_of(header)?;
         let limits = limits.clamped();
         let mut decrypted = decrypt_file(bytes, header, key, &limits)?;
+        let binaries = std::mem::take(&mut decrypted.binaries);
+        Self::from_decrypted(&decrypted, binaries, header, kdf_dictionary, &limits)
+    }
+
+    /// The editor of a file [`decrypt_file`] decrypted, with its inner-header attachments
+    /// `binaries`, which the caller takes out of `decrypted` or copies. `limits` are clamped.
+    pub(crate) fn from_decrypted(
+        decrypted: &Decrypted,
+        binaries: Vec<SecretBytes>,
+        header: &Header,
+        kdf_dictionary: VariantDictionary,
+        limits: &ParseLimits,
+    ) -> Result<Self, KdbxError> {
         let inner_stream = InnerStreamKind::from_id(decrypted.stream_id)?;
         let mut stream = InnerStream::new(inner_stream, &decrypted.stream_key)?;
-        let inner_binaries = std::mem::take(&mut decrypted.binaries)
+        let inner_binaries = binaries
             .into_iter()
             .zip(&decrypted.binary_flags)
             .map(|(data, flags)| PoolBinary { flags: *flags, data })
             .collect();
         let mut pool = BinaryPool::from_inner_header(inner_binaries);
-        let root = parse_tree(decrypted.xml()?, &mut stream, &limits, &mut pool)?;
+        let root = parse_tree(decrypted.xml()?, &mut stream, limits, &mut pool)?;
         if root.name != "KeePassFile" || root.child("Root").and_then(|r| r.child("Group")).is_none()
         {
             return Err(KdbxError::corrupt(

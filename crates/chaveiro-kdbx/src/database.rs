@@ -11,6 +11,7 @@ use crate::crypto::{
     strip_padding,
 };
 use crate::document::{Document, parse_document};
+use crate::editor::{Editor, kdf_dictionary_of};
 use crate::error::KdbxError;
 use crate::gzip::gunzip;
 use crate::header::{Compression, Header};
@@ -134,12 +135,47 @@ impl Database {
         let mut decrypted = decrypt_file(bytes, header, key, &limits)?;
         // The pool moves into the parser; the XML is read in place.
         let binaries = std::mem::take(&mut decrypted.binaries);
+        Self::from_decrypted(&decrypted, binaries, header, &limits)
+    }
+
+    /// Opens the database in `bytes` as [`Database::open_with_limits`] does, and an
+    /// [`Editor`] of it from the same decryption, which a caller that reads the file and may
+    /// write it then needs only once. The editor's error does not fail the read: a file can
+    /// read and still not rewrite (an attachment reference to no binary, say).
+    ///
+    /// # Errors
+    /// As [`Database::open`], for the database.
+    pub fn open_with_editor(
+        bytes: &[u8],
+        header: &Header,
+        key: &TransformedKey,
+        limits: &ParseLimits,
+    ) -> Result<(Self, Result<Editor, KdbxError>), KdbxError> {
+        let limits = limits.clamped();
+        let mut decrypted = decrypt_file(bytes, header, key, &limits)?;
+        let binaries = std::mem::take(&mut decrypted.binaries);
+        // Each takes its own pool; the editor's is a copy, wiped with it.
+        let editor = kdf_dictionary_of(header).and_then(|kdf_dictionary| {
+            Editor::from_decrypted(&decrypted, binaries.clone(), header, kdf_dictionary, &limits)
+        });
+        let database = Self::from_decrypted(&decrypted, binaries, header, &limits)?;
+        Ok((database, editor))
+    }
+
+    /// The database of a file [`decrypt_file`] decrypted, with its inner-header attachments
+    /// `binaries`. `limits` are clamped.
+    fn from_decrypted(
+        decrypted: &Decrypted,
+        binaries: Vec<SecretBytes>,
+        header: &Header,
+        limits: &ParseLimits,
+    ) -> Result<Self, KdbxError> {
         let xml = decrypted.xml()?;
         let mut stream = InnerStream::new(
             InnerStreamKind::from_id(decrypted.stream_id)?,
             &decrypted.stream_key,
         )?;
-        let parsed = parse_document(xml, &mut stream, binaries, &limits)?;
+        let parsed = parse_document(xml, &mut stream, binaries, limits)?;
         // KDBX 4 authenticates the header with its HMAC; only KDBX 3 repeats its hash in the
         // XML, and KeePass checks it only when the element is there.
         if let Some(claimed) = &parsed.header_hash
@@ -794,6 +830,38 @@ mod tests {
             assert!(database.entries().iter().all(|entry| !entry.in_recycle_bin));
             assert_eq!(database.recycle_bin_enabled(), bin.is_some());
         }
+    }
+
+    #[test]
+    fn a_database_opened_with_its_editor_is_the_one_each_opens_alone() {
+        let mut writer = Kdbx4Writer::new();
+        writer.binaries.push(b"attached".to_vec());
+        let mut tree = sample_tree();
+        if let Some(entry) = tree.entries.first_mut() {
+            entry.attachments = vec![("a.txt".to_owned(), 0)];
+        }
+        let xml = database_xml("x", Some([9; 16]), &tree, &mut writer.protector());
+        let file = writer.write(&key(), &xml);
+        let header = Header::parse(&file).unwrap();
+        let transformed = header.transform(&key(), &TransformLimits::HARD).unwrap();
+        let limits = ParseLimits::default();
+
+        let (database, editor) =
+            Database::open_with_editor(&file, &header, &transformed, &limits).unwrap();
+        let editor = editor.unwrap();
+        let alone = Editor::open(&file, &header, &transformed, &limits).unwrap();
+        assert_eq!(database, open(&file, &key()).unwrap(), "(database): expected as opened alone");
+        assert_eq!(editor.groups(), alone.groups(), "(editor groups): expected as opened alone");
+        assert_eq!(editor.entry_uuids(), alone.entry_uuids());
+        // With the same random bytes, the two write the same file.
+        let save = |editor: &Editor| {
+            let mut fill = |buffer: &mut [u8]| {
+                buffer.fill(7);
+                Ok(())
+            };
+            editor.save(&key(), &TransformLimits::HARD, &mut fill).unwrap().bytes
+        };
+        assert!(save(&editor) == save(&alone), "(editor saved): expected the file alone writes");
     }
 
     #[test]
