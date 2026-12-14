@@ -148,10 +148,17 @@ pub fn scrubbing_thread(name: impl Into<String>) -> std::thread::Builder {
 /// [`scrubbing_thread`].
 #[inline(never)]
 pub fn scrub_stack() {
+    scrub_stack_then(|_| {});
+}
+
+/// [`scrub_stack`], handing the wiped area to `inspect` while it is still in place, so a
+/// test can tell where it lies and read it without touching dead memory.
+#[inline(never)]
+fn scrub_stack_then(inspect: impl FnOnce(&[u8])) {
     let mut area = [0_u8; STACK_SCRUB_BYTES];
     // Volatile writes: the compiler may not drop them as dead stores.
     area.zeroize();
-    std::hint::black_box(&area);
+    inspect(std::hint::black_box(&area));
 }
 
 #[cfg(test)]
@@ -179,6 +186,40 @@ mod tests {
         // Used after the call, so this frame stays under the deeper ones.
         std::hint::black_box(&padding);
         marker
+    }
+
+    #[test]
+    fn scrubbing_wipes_the_stack_a_deeper_call_left_behind() {
+        scrubbing_thread("scrub-coverage-test")
+            .spawn(|| {
+                let caller = std::hint::black_box(0_u8);
+                let caller_at = std::ptr::from_ref(&caller).addr();
+                let marker = leave_a_marker_below(16);
+                assert!(
+                    marker.end <= caller_at,
+                    "(marker): expected below the caller's frame at {caller_at:#x} | received: {marker:#x?}"
+                );
+                // The marker's frames are dead now: their memory is read only through the
+                // live area that took their place.
+                scrub_stack_then(|area| {
+                    let start = area.as_ptr().addr();
+                    let wiped = start..start + area.len();
+                    assert!(
+                        wiped.start <= marker.start && marker.end <= wiped.end,
+                        "(wiped area): expected to cover the marker at {marker:#x?} | received: {wiped:#x?}"
+                    );
+                    let offset = marker.start - wiped.start;
+                    let left = &area[offset..offset + marker.len()];
+                    let kept = left.iter().filter(|byte| **byte != 0).count();
+                    assert_eq!(
+                        kept, 0,
+                        "(marker bytes after the scrub): expected 0 not zero | received: {kept}"
+                    );
+                });
+            })
+            .expect("(scrubbing thread): expected it to start")
+            .join()
+            .expect("(scrub on a scrubbing thread): expected it to return | received: a panic");
     }
 
     /// Set for the child process of
