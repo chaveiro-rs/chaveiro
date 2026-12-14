@@ -2230,6 +2230,10 @@ fn dividers_follow_the_pointer_and_recover_after_a_narrow_window() {
     let app = view.global::<App>();
     app.set_screen(ui::Screen::Unlocked);
     view.show().unwrap_or_else(|error| panic!("(divider window): {error}"));
+    // The two presses at the end are a double click only if they fall within Slint's click
+    // interval on the display's clock. On the wall clock, a slow frame drawn between them
+    // under load let the interval run out, so every press here happens at one moment.
+    let _clock = display.hold_clock();
     let draw = |width| display.render(width, 680).unwrap_or_else(|error| panic!("{error}"));
     let drag = |from, to| {
         let position = slint::LogicalPosition::new(from, 340.0);
