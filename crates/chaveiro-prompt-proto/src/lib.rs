@@ -39,6 +39,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
+pub mod wiped_json;
+
 /// Version of the contract. A prompter refuses a request with a higher major version.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -835,16 +837,7 @@ pub struct PromptResponse {
     pub decision: Decision,
     /// The passphrase or master password, when the request asked for one and the user
     /// approved.
-    ///
-    /// The field is decoded from the raw JSON text, so a response with a secret needs a
-    /// `serde_json` deserializer that borrows its input, such as `from_slice` or
-    /// [`read_message`]: `serde_json` decodes an escaped string into a buffer of its own
-    /// and frees it unwiped.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_optional_secret"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<Secret>,
     /// The retention the user picked, one of the offered choices. Absent means the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -899,98 +892,12 @@ pub enum Verdict {
 /// keep their own copies that this type cannot reach; a prompter limits their lifetime by
 /// exiting as soon as the daemon accepts the response.
 ///
-/// [`PromptResponse::secret`] is decoded from the line [`read_message`] wipes, straight into
-/// this value. A secret elsewhere (the signature of a quick unlock, which is base64 and
-/// has nothing to escape) goes through `serde_json`, whose buffer for an escaped string is
-/// freed unwiped.
+/// [`read_message`] decodes it from the line it wipes, escapes included, through
+/// [`wiped_json::from_slice`]: `serde_json::from_slice` would leave the decoded text of an
+/// escaped secret in a buffer it frees unwiped.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Secret(String);
-
-/// Reads [`PromptResponse::secret`] through [`secret_from_json_string`].
-fn deserialize_optional_secret<'de, D>(deserializer: D) -> Result<Option<Secret>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw: Option<&'de serde_json::value::RawValue> = Deserialize::deserialize(deserializer)?;
-    raw.map(|raw| secret_from_json_string(raw.get()).map_err(serde::de::Error::custom)).transpose()
-}
-
-/// Decodes `raw`, the JSON text of a string with its quotes, into a [`Secret`].
-///
-/// `serde_json` decodes a string with an escape (`\"`, `\\`, `\uXXXX`) into a scratch
-/// buffer it frees without wiping. This decodes into the secret's own buffer instead, sized
-/// for the encoded text up front: decoding never makes text longer, so the buffer does not
-/// grow and leave a copy behind either.
-///
-/// # Errors
-///
-/// What is wrong with `raw` when it is not a JSON string. The message never holds `raw`.
-fn secret_from_json_string(raw: &str) -> Result<Secret, String> {
-    let Some(mut rest) = raw.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
-        return Err("(secret): expected a JSON string | received: another JSON value".to_owned());
-    };
-    // Wiped on every return, the failed ones included.
-    let mut secret = Secret(String::with_capacity(rest.len()));
-    while let Some(backslash) = rest.find('\\') {
-        let (plain, escape) = rest.split_at(backslash);
-        secret.0.push_str(plain);
-        let mut escaped = escape.chars().skip(1);
-        let (decoded, used) = match escaped.next() {
-            Some('"') => ('"', 2),
-            Some('\\') => ('\\', 2),
-            Some('/') => ('/', 2),
-            Some('b') => ('\u{8}', 2),
-            Some('f') => ('\u{c}', 2),
-            Some('n') => ('\n', 2),
-            Some('r') => ('\r', 2),
-            Some('t') => ('\t', 2),
-            Some('u') => decode_unicode_escape(escape)?,
-            _ => {
-                return Err("(secret): expected a JSON escape after \\ | received: another \
-                            character or the end"
-                    .to_owned());
-            }
-        };
-        secret.0.push(decoded);
-        rest = escape.get(used..).unwrap_or_default();
-    }
-    secret.0.push_str(rest);
-    Ok(secret)
-}
-
-/// Decodes the `\uXXXX` escape, or the `\uXXXX\uXXXX` surrogate pair, at the start of
-/// `escape`. Returns the character and how many bytes of `escape` it took.
-fn decode_unicode_escape(escape: &str) -> Result<(char, usize), String> {
-    const HIGH_SURROGATES: std::ops::Range<u32> = 0xD800..0xDC00;
-    const LOW_SURROGATES: std::ops::Range<u32> = 0xDC00..0xE000;
-    // The code unit of the `\uXXXX` that starts at `start`. `from_str_radix` would also
-    // take a sign, so the digits are checked first.
-    let unit_at = |start: usize| {
-        let digits = escape.get(start..)?.get(..6)?.strip_prefix("\\u")?;
-        digits.bytes().all(|byte| byte.is_ascii_hexdigit()).then_some(())?;
-        u32::from_str_radix(digits, 16).ok()
-    };
-    let Some(high) = unit_at(0) else {
-        return Err("(secret): expected \\u and four hex digits | received: fewer".to_owned());
-    };
-    if !HIGH_SURROGATES.contains(&high) {
-        // A lone low surrogate is no character.
-        return char::from_u32(high).map(|decoded| (decoded, 6)).ok_or_else(|| {
-            "(secret): expected a character in \\u | received: a lone low surrogate".to_owned()
-        });
-    }
-    let Some(low) = unit_at(6).filter(|low| LOW_SURROGATES.contains(low)) else {
-        return Err(
-            "(secret): expected a low surrogate after a high one | received: none".to_owned()
-        );
-    };
-    let code_point =
-        0x1_0000 + ((high - HIGH_SURROGATES.start) << 10) + (low - LOW_SURROGATES.start);
-    char::from_u32(code_point).map(|decoded| (decoded, 12)).ok_or_else(|| {
-        "(secret): expected a character in \\u | received: an invalid surrogate pair".to_owned()
-    })
-}
 
 impl Secret {
     /// Wraps `value`.
@@ -1049,7 +956,7 @@ fn serialize_line<T: Serialize>(message: &T) -> io::Result<Zeroizing<Vec<u8>>> {
 /// it must wipe what it hands out, as `std::io::BufReader` does not.
 pub fn read_message<T: DeserializeOwned>(source: &mut impl BufRead) -> io::Result<Option<T>> {
     let Some(line) = read_line(source)? else { return Ok(None) };
-    serde_json::from_slice(&line).map(Some).map_err(|error| {
+    wiped_json::from_slice(&line).map(Some).map_err(|error| {
         // serde_json errors name a line and column but never echo the input, so a secret
         // in a malformed message does not leak into logs through this path.
         invalid(format!(
@@ -1770,38 +1677,39 @@ mod tests {
     #[test]
     fn every_json_escape_in_a_secret_is_decoded() {
         // Escapes serde_json does not write but another prompter may.
-        let encoded = r#""\/\b\féé😀A""#;
-        let secret = secret_from_json_string(encoded).unwrap();
-        assert_eq!(secret.expose(), "/\u{8}\u{c}éé😀A");
-        assert_eq!(secret.expose(), serde_json::from_str::<String>(encoded).unwrap());
-        assert!(
-            secret.0.capacity() <= encoded.len(),
-            "(decoded secret): expected the buffer sized up front, at most {} bytes | \
-             received: {}",
-            encoded.len(),
-            secret.0.capacity()
-        );
+        let line = "{\"id\":\"1\",\"decision\":\"approve\",\"secret\":\"\\/\\b\\f\\u00e9é\\ud83d\\ude00A\"}\n";
+        let read = read_message::<PromptResponse>(&mut Cursor::new(line)).unwrap().unwrap();
+        assert_eq!(read.secret.as_ref().map(Secret::expose), Some("/\u{8}\u{c}éé😀A"));
     }
 
     #[test]
     fn a_broken_escape_in_a_secret_is_an_error() {
-        for encoded in [
-            r#""\udc00""#,
-            r#""\ud83d""#,
-            r#""\ud83dA""#,
-            r#""\u12""#,
-            r#""\u+123""#,
-            r#""\x""#,
-            r#""\""#,
-            "5",
-        ] {
-            let error = secret_from_json_string(encoded).map(|_| ()).unwrap_err();
-            assert!(
-                error.starts_with("(secret): expected "),
-                "(secret {encoded}): expected an error naming what was expected | received: \
-                 {error}"
-            );
-        }
+        let line = "{\"id\":\"1\",\"decision\":\"approve\",\"secret\":\"\\ud83d\"}\n";
+        let error = read_message::<PromptResponse>(&mut Cursor::new(line)).unwrap_err();
+        assert!(
+            error.to_string().contains("(JSON string): expected a low surrogate"),
+            "(lone high surrogate): expected the decoder's error | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_quick_unlock_signature_with_escapes_reads_back_as_it_was_written() {
+        // The answer is an internally tagged enum: serde buffers it before the variant is
+        // known, which a borrowed raw value cannot pass through.
+        let response = PromptResponse {
+            id: "1".into(),
+            decision: Decision::Approve,
+            secret: None,
+            retention: None,
+            burst: false,
+            quick_unlock: Some(QuickUnlockAnswer::Signed {
+                signature: Secret::new("sig \"with\" \\ escapes\n".into()),
+            }),
+        };
+        let mut stream = Vec::new();
+        write_message(&mut stream, &response).unwrap();
+        let read = read_message::<PromptResponse>(&mut Cursor::new(stream)).unwrap();
+        assert_eq!(read, Some(response), "(quick unlock signature): expected it back unchanged");
     }
 
     #[test]
