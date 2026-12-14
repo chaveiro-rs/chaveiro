@@ -273,46 +273,12 @@ pub(super) fn restore_saved_mode() {
 #[cfg(test)]
 mod tests {
     use windows_sys::Win32::System::Console::{
-        AllocConsole, COORD, FreeConsole, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
-        KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, ReadConsoleOutputCharacterW, WriteConsoleInputW,
+        AllocConsole, COORD, FreeConsole, ReadConsoleOutputCharacterW,
     };
 
     use super::super::{Echo, read_line};
     use super::*;
-
-    /// Puts `text` in the console's input buffer as key presses, as someone typing would.
-    fn type_on_console(input: &File, text: &str) {
-        let records: Vec<INPUT_RECORD> = text
-            .encode_utf16()
-            .flat_map(|unit| {
-                [1, 0].map(|down| INPUT_RECORD {
-                    EventType: u16::try_from(KEY_EVENT).unwrap(),
-                    Event: INPUT_RECORD_0 {
-                        KeyEvent: KEY_EVENT_RECORD {
-                            bKeyDown: down,
-                            wRepeatCount: 1,
-                            // Enter needs its key code for the console to end the line.
-                            wVirtualKeyCode: if unit == 13 { 0x0D } else { 0 },
-                            wVirtualScanCode: 0,
-                            uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit },
-                            dwControlKeyState: 0,
-                        },
-                    },
-                })
-            })
-            .collect();
-        let mut written = 0_u32;
-        // SAFETY: `records` holds the count passed, and `written` is writable.
-        let ok = unsafe {
-            WriteConsoleInputW(
-                input.as_raw_handle(),
-                records.as_ptr(),
-                u32::try_from(records.len()).unwrap(),
-                &raw mut written,
-            )
-        };
-        assert_ne!(ok, 0, "(WriteConsoleInputW): received: {}", io::Error::last_os_error());
-    }
+    use crate::win32::type_on_console;
 
     /// The first `length` characters of the console screen.
     fn screen_text(output: &File, length: usize) -> String {

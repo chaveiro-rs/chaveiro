@@ -9,27 +9,20 @@
 //! same input, a byte at a time, into buffers that are wiped. Nothing is read past the last
 //! line taken, and nothing in `chaveiro` reads standard input through `std::io::stdin()`, so
 //! that buffer is never filled.
+//!
+//! A Windows console is read as UTF-16 and decoded to UTF-8, as `std::io::stdin()` does, so
+//! that a non-ASCII secret typed there arrives as the text typed and not in the console's
+//! code page (see [`chaveiro_platform::standard_input`]).
 
-use std::fs::File;
-use std::io;
+use chaveiro_platform::standard_input::StandardInput;
 
 /// A second handle to standard input, read without a buffer. Dropping it closes that
 /// handle only.
 ///
 /// # Errors
 /// The process has no standard input, or the system would not copy its handle.
-pub fn unbuffered_standard_input() -> Result<File, String> {
-    #[cfg(unix)]
-    let handle = {
-        use std::os::fd::AsFd;
-        io::stdin().as_fd().try_clone_to_owned().map(File::from)
-    };
-    #[cfg(windows)]
-    let handle = {
-        use std::os::windows::io::AsHandle;
-        io::stdin().as_handle().try_clone_to_owned().map(File::from)
-    };
-    handle.map_err(|error| {
+pub fn unbuffered_standard_input() -> Result<StandardInput, String> {
+    StandardInput::open().map_err(|error| {
         format!("(standard input): expected a handle to read the secrets from | received: {error}")
     })
 }
