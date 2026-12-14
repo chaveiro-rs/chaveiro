@@ -50,6 +50,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, account: Option<FakeVaultAc
         system_log: None,
         display_finder: None,
         executable: None,
+        idle_clock: None,
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }
