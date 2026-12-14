@@ -283,6 +283,11 @@ impl Monitor {
         Monitor::start_watching(delivery, ScreenLockNames::SYSTEM)
     }
 
+    /// The sleep is acknowledged after the callback returns.
+    pub(crate) fn suspend_wait_reader(&self) -> crate::SuspendWaitReader {
+        crate::SuspendWaitReader::new(crate::SuspendWait::Notification)
+    }
+
     /// Starts a monitor that takes `screen_lock` as the screen lock and unlock names.
     fn start_watching(
         delivery: Arc<Delivery>,
@@ -1206,6 +1211,7 @@ mod tests {
     fn public_monitor_starts_and_stops() {
         let monitor = crate::SessionMonitor::start(|_| {}).unwrap();
         assert_eq!(format!("{monitor:?}"), "SessionMonitor { .. }");
+        assert_eq!(monitor.suspend_wait(), crate::SuspendWait::Notification);
         drop(monitor);
     }
 }

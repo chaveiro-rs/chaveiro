@@ -8,6 +8,12 @@
 //! `LockedHint` changes. The session bus carries `ActiveChanged` from the freedesktop and
 //! GNOME screen savers, which covers desktops that never set `LockedHint`.
 //!
+//! logind does not wait for a signal's listeners unless they hold an inhibitor. The system
+//! bus reader holds a `delay` inhibitor for sleep and shutdown: on `PrepareForSleep(true)`
+//! or `PrepareForShutdown(true)` it runs the callback, which locks, and only then closes
+//! the inhibitor's descriptor so logind goes on. On `PrepareForSleep(false)`, a cancelled
+//! shutdown, or a new logind, it takes a new one.
+//!
 //! Dropping the monitor shuts the sockets down, which wakes each blocked reader with
 //! end-of-file, and then joins the readers.
 
@@ -18,17 +24,19 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::SessionEvent;
 use crate::dbus::{
-    self, BUS_INTERFACE, BUS_NAME, BUS_PATH, BusAddress, Call, Connection, Message, MessageType,
+    self, BUS_INTERFACE, BUS_NAME, BUS_PATH, BusAddress, Call, Connection, Endian, Message,
+    MessageType, Writer,
 };
 use crate::delivery::Delivery;
+use crate::{SessionEvent, SuspendWait, SuspendWaitReader};
 
 const SYSTEM_BUS_DEFAULT: &str = "unix:path=/run/dbus/system_bus_socket";
 /// How long connecting and subscribing may block on an unresponsive bus.
@@ -40,6 +48,10 @@ const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const SCREEN_SAVERS: [&str; 2] = ["org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver"];
+/// What the delay inhibitor holds back: a suspend and a shutdown both lock first.
+const INHIBIT_WHAT: &str = "sleep:shutdown";
+const INHIBIT_WHO: &str = "chaveiro";
+const INHIBIT_WHY: &str = "Lock the vault and keys before sleeping or shutting down";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bus {
@@ -112,6 +124,8 @@ pub(crate) struct Monitor {
     /// Handles to the reader sockets, to shut them down from `Drop`.
     sockets: Vec<UnixStream>,
     readers: Vec<JoinHandle<()>>,
+    /// Whether the system bus reader holds the inhibitor, which it updates.
+    suspend_wait: SuspendWaitReader,
 }
 
 impl Monitor {
@@ -132,12 +146,30 @@ impl Monitor {
         user_id: u32,
         delivery: &Arc<Delivery>,
     ) -> io::Result<Monitor> {
-        let mut monitor = Monitor { sockets: Vec::new(), readers: Vec::new() };
+        let mut monitor = Monitor {
+            sockets: Vec::new(),
+            readers: Vec::new(),
+            suspend_wait: SuspendWaitReader::new(SuspendWait::Racing(NO_SYSTEM_BUS.to_owned())),
+        };
         let mut failures = Vec::new();
         for candidate in candidates {
-            let started = connect(candidate, user_id).and_then(|(connection, watch)| {
+            let started = connect(candidate, user_id).and_then(|(mut connection, watch)| {
+                // Taken after the subscriptions, so that the PrepareForSleep it waits for
+                // cannot go unheard.
+                let inhibitor = match &watch {
+                    Watch::System(system) => {
+                        let mut inhibitor = SleepInhibitor::new(monitor.suspend_wait.clone());
+                        if system.login1_owner.is_some() {
+                            inhibitor.take(&mut connection);
+                        } else {
+                            inhibitor.release(NO_LOGIND);
+                        }
+                        Some(inhibitor)
+                    }
+                    Watch::Session => None,
+                };
                 monitor
-                    .spawn_reader(candidate.bus, connection, watch, Arc::clone(delivery))
+                    .spawn_reader(candidate.bus, connection, watch, inhibitor, Arc::clone(delivery))
                     .map_err(|error| format!("{} bus reader thread: {error}", candidate.bus))
             });
             if let Err(failure) = started {
@@ -161,15 +193,27 @@ impl Monitor {
         bus: Bus,
         mut connection: Connection,
         mut watch: Watch,
+        mut inhibitor: Option<SleepInhibitor>,
         delivery: Arc<Delivery>,
     ) -> io::Result<()> {
         let socket = connection.socket()?;
         let reader =
             thread::Builder::new().name(format!("chaveiro-session-{bus}")).spawn(move || {
-                // Ends when `Drop` shuts the socket down or the bus hangs up.
+                // Ends when `Drop` shuts the socket down or the bus hangs up. The
+                // inhibitor's descriptor closes with the thread.
                 while let Ok(message) = connection.next_message() {
                     if let Some(event) = watch.event_for(&message) {
                         delivery.deliver(event);
+                    }
+                    // After the callback has returned: logind goes on to sleep once the
+                    // descriptor is closed.
+                    if let (Some(step), Some(inhibitor)) =
+                        (watch.take_inhibitor_step(), inhibitor.as_mut())
+                    {
+                        match step {
+                            InhibitorStep::Take => inhibitor.take(&mut connection),
+                            InhibitorStep::Release(reason) => inhibitor.release(reason),
+                        }
                     }
                 }
             })?;
@@ -177,10 +221,116 @@ impl Monitor {
         self.readers.push(reader);
         Ok(())
     }
+
+    pub(crate) fn suspend_wait_reader(&self) -> SuspendWaitReader {
+        self.suspend_wait.clone()
+    }
+
+    #[cfg(test)]
+    fn suspend_wait(&self) -> SuspendWait {
+        self.suspend_wait.get()
+    }
+}
+
+const NO_SYSTEM_BUS: &str = "the system bus could not be reached";
+const NO_LOGIND: &str = "logind is not running";
+const RELEASED: &str = "released for the suspend or shutdown in progress";
+const STOPPED: &str = "the session monitor has stopped";
+
+/// What to do with the inhibitor after a signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InhibitorStep {
+    /// Take a new one: a resume, a cancelled shutdown, or a new logind. One still held is
+    /// closed once the new one is.
+    Take,
+    /// Close it, for the reason given.
+    Release(&'static str),
+}
+
+impl InhibitorStep {
+    /// After `PrepareForSleep` or `PrepareForShutdown` with `starting`.
+    fn for_prepare(starting: bool) -> InhibitorStep {
+        if starting { InhibitorStep::Release(RELEASED) } else { InhibitorStep::Take }
+    }
+}
+
+/// logind's `delay` inhibitor for sleep and shutdown, held as the descriptor `Inhibit`
+/// returned: logind waits until it is closed, up to its `InhibitDelayMaxSec`.
+struct SleepInhibitor {
+    held: Option<OwnedFd>,
+    /// Shared with [`Monitor::suspend_wait_reader`].
+    state: SuspendWaitReader,
+}
+
+impl SleepInhibitor {
+    fn new(state: SuspendWaitReader) -> SleepInhibitor {
+        SleepInhibitor { held: None, state }
+    }
+
+    /// Asks logind for a new inhibitor. Without one the monitor works as before, with the
+    /// callback racing the suspend, and the state says why.
+    fn take(&mut self, connection: &mut Connection) {
+        match inhibit(connection) {
+            Ok(descriptor) => {
+                // Replacing closes the old descriptor, if any, after the new one is held.
+                self.held = Some(descriptor);
+                self.state.set(SuspendWait::Inhibitor);
+            }
+            Err(reason) => self.release(&reason),
+        }
+    }
+
+    fn release(&mut self, reason: &str) {
+        // The state first, so that it never claims an inhibitor already closed.
+        self.state.set(SuspendWait::Racing(reason.to_owned()));
+        self.held = None;
+    }
+}
+
+/// Calls `Inhibit(what, who, why, "delay")` and returns the descriptor of the reply, or
+/// why there is none.
+fn inhibit(connection: &mut Connection) -> Result<OwnedFd, String> {
+    if !connection.passes_descriptors() {
+        return Err("the system bus does not pass file descriptors".to_owned());
+    }
+    let mut body = Writer::new(Endian::NATIVE);
+    for argument in [INHIBIT_WHAT, INHIBIT_WHO, INHIBIT_WHY, "delay"] {
+        body.string(argument);
+    }
+    let call = Call {
+        destination: LOGIN1,
+        path: LOGIN1_PATH,
+        interface: MANAGER,
+        member: "Inhibit",
+        signature: "ssss",
+        body: &body.into_bytes(),
+    };
+    let refused = |error: &dyn fmt::Display| format!("no delay inhibitor from logind: {error}");
+    let (reply, descriptors) =
+        connection.call_within(call, SETUP_TIMEOUT).map_err(|error| refused(&error))?;
+    if reply.signature != "h" {
+        return Err(refused(&format!(
+            "(Inhibit): expected a reply of signature h | received: {:?}",
+            reply.signature
+        )));
+    }
+    let index = reply.body().unix_fd_index().map_err(|error| refused(&error))?;
+    let count = descriptors.len();
+    usize::try_from(index).ok().and_then(|index| descriptors.into_iter().nth(index)).ok_or_else(
+        || {
+            refused(&format!(
+                "(Inhibit): expected a descriptor index under {count} | received: {index}"
+            ))
+        },
+    )
 }
 
 impl Drop for Monitor {
     fn drop(&mut self) {
+        // A reader that holds the inhibitor closes it as it exits; a reader of the state
+        // must not go on reading that a suspend waits.
+        let stopped = || SuspendWait::Racing(STOPPED.to_owned());
+        self.suspend_wait.set(stopped());
         for socket in &self.sockets {
             let _ = socket.shutdown(Shutdown::Both);
         }
@@ -194,6 +344,8 @@ impl Drop for Monitor {
         for reader in self.readers.drain(..) {
             let _ = reader.join();
         }
+        // Again, over whatever a reader set while it was being stopped.
+        self.suspend_wait.set(stopped());
     }
 }
 
@@ -285,7 +437,7 @@ fn subscribe(connection: &mut Connection, bus: Bus) -> io::Result<Watch> {
                     ),
                 )?;
             }
-            Ok(Watch::System(SystemWatch { login1_owner, session_path }))
+            Ok(Watch::System(SystemWatch { login1_owner, session_path, inhibitor_step: None }))
         }
         Bus::Session => {
             for interface in SCREEN_SAVERS {
@@ -328,6 +480,15 @@ impl Watch {
             Watch::Session => screen_saver_event(message),
         }
     }
+
+    /// What the last message means for the inhibitor, once: set by [`Watch::event_for`],
+    /// and acted on after the callback has returned.
+    pub(crate) fn take_inhibitor_step(&mut self) -> Option<InhibitorStep> {
+        match self {
+            Watch::System(watch) => watch.inhibitor_step.take(),
+            Watch::Session => None,
+        }
+    }
 }
 
 pub(crate) struct SystemWatch {
@@ -336,6 +497,8 @@ pub(crate) struct SystemWatch {
     login1_owner: Option<String>,
     /// The caller's session object, when it has one.
     session_path: Option<String>,
+    /// What the last message asks of the inhibitor.
+    inhibitor_step: Option<InhibitorStep>,
 }
 
 impl SystemWatch {
@@ -357,14 +520,16 @@ impl SystemWatch {
             if locked { SessionEvent::Locked } else { SessionEvent::Unlocked }
         };
         match (interface, member, message.signature.as_str()) {
-            (MANAGER, "PrepareForSleep", "b") => Some(if first_boolean(message)? {
-                SessionEvent::Suspending
-            } else {
-                SessionEvent::Resumed
-            }),
+            (MANAGER, "PrepareForSleep", "b") => {
+                let starting = first_boolean(message)?;
+                self.inhibitor_step = Some(InhibitorStep::for_prepare(starting));
+                Some(if starting { SessionEvent::Suspending } else { SessionEvent::Resumed })
+            }
             // `false` means a shutdown was cancelled.
             (MANAGER, "PrepareForShutdown", "b") => {
-                first_boolean(message)?.then_some(SessionEvent::Ending)
+                let starting = first_boolean(message)?;
+                self.inhibitor_step = Some(InhibitorStep::for_prepare(starting));
+                starting.then_some(SessionEvent::Ending)
             }
             (MANAGER, "SessionRemoved", "so") => {
                 let mut body = message.body();
@@ -393,6 +558,11 @@ impl SystemWatch {
         };
         if name == LOGIN1 {
             self.login1_owner = Some(new_owner.to_owned()).filter(|owner| !owner.is_empty());
+            // An inhibitor of the old logind means nothing to a new one.
+            self.inhibitor_step = Some(match self.login1_owner {
+                Some(_) => InhibitorStep::Take,
+                None => InhibitorStep::Release(NO_LOGIND),
+            });
         }
     }
 }
@@ -496,11 +666,65 @@ mod tests {
         Watch::System(SystemWatch {
             login1_owner: Some(LOGIN1_OWNER.to_owned()),
             session_path: Some(SESSION_PATH.to_owned()),
+            inhibitor_step: None,
         })
     }
 
     fn system_event(message: &Message) -> Option<SessionEvent> {
         system_watch().event_for(message)
+    }
+
+    /// The event and the inhibitor step one message gives a fresh watch.
+    fn system_event_and_step(message: &Message) -> (Option<SessionEvent>, Option<InhibitorStep>) {
+        let mut watch = system_watch();
+        let event = watch.event_for(message);
+        (event, watch.take_inhibitor_step())
+    }
+
+    #[test]
+    fn power_signals_release_the_inhibitor_when_starting_and_take_it_when_ending() {
+        let released = Some(InhibitorStep::Release(RELEASED));
+        let take = Some(InhibitorStep::Take);
+        let prepare =
+            |member, starting| from_logind(LOGIN1_PATH, MANAGER, member, "b", &boolean(starting));
+        let cases = [
+            ("PrepareForSleep", true, Some(Suspending), released),
+            ("PrepareForSleep", false, Some(Resumed), take),
+            ("PrepareForShutdown", true, Some(Ending), released),
+            ("PrepareForShutdown", false, None, take),
+        ];
+        for (member, starting, event, step) in cases {
+            assert_eq!(
+                system_event_and_step(&prepare(member, starting)),
+                (event, step),
+                "({member}({starting})): expected {event:?} and step {step:?}"
+            );
+        }
+        let removed = from_logind(
+            LOGIN1_PATH,
+            MANAGER,
+            "SessionRemoved",
+            "so",
+            &session_removed("32", SESSION_PATH),
+        );
+        assert_eq!(
+            system_event_and_step(&removed),
+            (Some(Ending), None),
+            "(SessionRemoved): expected Ending with the inhibitor kept, as logind has no \
+             inhibitor for a logout"
+        );
+        let forged = incoming(
+            Endian::Little,
+            ":1.99",
+            LOGIN1_PATH,
+            MANAGER,
+            "PrepareForSleep",
+            "b",
+            &boolean(true),
+        );
+        assert_eq!(system_event_and_step(&forged), (None, None), "(forged sleep)");
+        let mut session = Watch::Session;
+        assert_eq!(session.take_inhibitor_step(), None, "(session bus): expected no step");
     }
 
     #[test]
@@ -660,6 +884,7 @@ mod tests {
         let mut without_logind = Watch::System(SystemWatch {
             login1_owner: None,
             session_path: Some(SESSION_PATH.to_owned()),
+            inhibitor_step: None,
         });
         let lock = from_logind(SESSION_PATH, SESSION, "Lock", "", &[]);
         assert_eq!(without_logind.event_for(&lock), None, "(no login1 owner): expected no event");
@@ -683,13 +908,24 @@ mod tests {
         };
         // Only the bus itself may announce a new owner.
         assert_eq!(watch.event_for(&owner_changed(":1.99", ":1.99")), None);
+        assert_eq!(watch.take_inhibitor_step(), None, "(forged owner): expected no step");
         assert_eq!(watch.event_for(&lock_from(":1.99")), None);
 
         assert_eq!(watch.event_for(&owner_changed(BUS_NAME, ":1.7")), None);
+        assert_eq!(
+            watch.take_inhibitor_step(),
+            Some(InhibitorStep::Take),
+            "(new logind): expected a new inhibitor"
+        );
         assert_eq!(watch.event_for(&lock_from(LOGIN1_OWNER)), None);
         assert_eq!(watch.event_for(&lock_from(":1.7")), Some(Locked));
 
         assert_eq!(watch.event_for(&owner_changed(BUS_NAME, "")), None);
+        assert_eq!(
+            watch.take_inhibitor_step(),
+            Some(InhibitorStep::Release(NO_LOGIND)),
+            "(logind gone): expected the inhibitor released"
+        );
         assert_eq!(watch.event_for(&lock_from(":1.7")), None, "(logind gone): expected no event");
     }
 
@@ -813,6 +1049,178 @@ mod tests {
         drop_promptly(monitor);
     }
 
+    fn prepare_for(bus: &FakeBus, member: &str, starting: bool) -> Vec<u8> {
+        bus.signal(LOGIN1_OWNER, LOGIN1_PATH, MANAGER, member, "b", &boolean(starting))
+    }
+
+    /// Waits for the reader thread to record `expected`, which it does just after the fake
+    /// has sent or seen closed the descriptor.
+    fn expect_suspend_wait(monitor: &Monitor, expected: &SuspendWait, context: &str) {
+        let deadline = std::time::Instant::now() + crate::test_support::PATIENCE;
+        loop {
+            let received = monitor.suspend_wait();
+            if &received == expected {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "({context}): expected {expected:?} | received: {received:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// #222: logind waits for the lock. A delay inhibitor is held from the start, still
+    /// held while the callback locks, released once it has returned, and taken again on
+    /// resume.
+    #[test]
+    fn a_suspend_waits_for_the_callback_under_a_delay_inhibitor() {
+        let bus = FakeBus::start(FakeBusScript::LOGIND);
+        let (entered, callback_entered) = std::sync::mpsc::channel();
+        let (finish, finish_callback) = std::sync::mpsc::channel::<()>();
+        let delivery = Delivery::new(move |event| {
+            let _ = entered.send(event);
+            if event == Suspending {
+                // The lock is still running until the test says it is done.
+                let _ = finish_callback.recv_timeout(crate::test_support::PATIENCE);
+            }
+        });
+        let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
+        assert_eq!(
+            bus.inhibitor_arguments(),
+            [["sleep:shutdown", "chaveiro", INHIBIT_WHY, "delay"]],
+            "(Inhibit at start): expected one delay inhibitor for sleep and shutdown"
+        );
+        bus.expect_inhibitors_held(&[true], "at start");
+        assert_eq!(monitor.suspend_wait(), SuspendWait::Inhibitor);
+
+        bus.emit(&prepare_for(&bus, "PrepareForSleep", true));
+        assert_eq!(
+            callback_entered.recv_timeout(crate::test_support::PATIENCE),
+            Ok(Suspending),
+            "(PrepareForSleep true): expected the callback to start"
+        );
+        assert_eq!(bus.inhibitors_held(), [true], "(callback still locking): expected it held");
+        finish.send(()).unwrap();
+        bus.expect_inhibitors_held(&[false], "after the suspend callback returned");
+
+        bus.emit(&prepare_for(&bus, "PrepareForSleep", false));
+        assert_eq!(callback_entered.recv_timeout(crate::test_support::PATIENCE), Ok(Resumed));
+        bus.expect_inhibitors_held(&[false, true], "after resume");
+        expect_suspend_wait(&monitor, &SuspendWait::Inhibitor, "after resume");
+        let reader = monitor.suspend_wait_reader();
+        drop_promptly(monitor);
+        bus.expect_inhibitors_held(&[false, false], "after the monitor was dropped");
+        assert_eq!(
+            reader.get(),
+            SuspendWait::Racing(STOPPED.to_owned()),
+            "(reader after the monitor was dropped)"
+        );
+    }
+
+    /// A shutdown waits for the lock the same way, and one cancelled gives the inhibitor
+    /// back. A session's removal is a logout, which logind has no inhibitor for: the
+    /// inhibitor stays, for the suspends after it.
+    #[test]
+    fn a_shutdown_waits_for_the_callback_and_a_cancelled_one_retakes_the_inhibitor() {
+        let bus = FakeBus::start(FakeBusScript::LOGIND);
+        let (delivery, events) = record_events();
+        let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
+        bus.expect_inhibitors_held(&[true], "at start");
+
+        bus.emit(&bus.signal(
+            LOGIN1_OWNER,
+            LOGIN1_PATH,
+            MANAGER,
+            "SessionRemoved",
+            "so",
+            &session_removed("32", SESSION_PATH),
+        ));
+        expect_events(&events, &[Ending]);
+        bus.expect_inhibitors_held(&[true], "after the session was removed");
+
+        bus.emit(&prepare_for(&bus, "PrepareForShutdown", true));
+        bus.expect_inhibitors_held(&[false], "after PrepareForShutdown(true) was handled");
+        assert_eq!(monitor.suspend_wait(), SuspendWait::Racing(RELEASED.to_owned()));
+        bus.emit(&prepare_for(&bus, "PrepareForShutdown", false));
+        bus.expect_inhibitors_held(&[false, true], "after the shutdown was cancelled");
+        // The second Ending is back to back with the first, so the filter drops it.
+        expect_no_more_events(&events);
+        drop_promptly(monitor);
+    }
+
+    /// Without an inhibitor the events still arrive; the monitor says why the lock may
+    /// race the suspend.
+    #[test]
+    fn without_an_inhibitor_events_still_arrive_and_the_reason_is_kept() {
+        let cases = [
+            (
+                "refused",
+                FakeBusScript { grant_inhibitors: false, ..FakeBusScript::LOGIND },
+                "no delay inhibitor from logind: (org.freedesktop.login1.Manager.Inhibit): \
+                 expected a reply | received: org.freedesktop.DBus.Error.AccessDenied \
+                 Permission denied",
+            ),
+            (
+                "no descriptors",
+                FakeBusScript { agree_unix_fds: false, ..FakeBusScript::LOGIND },
+                "the system bus does not pass file descriptors",
+            ),
+            ("no logind", FakeBusScript { login1_owner: None, ..FakeBusScript::LOGIND }, NO_LOGIND),
+        ];
+        for (case, script, reason) in cases {
+            let bus = FakeBus::start(script);
+            let (delivery, events) = record_events();
+            let monitor =
+                Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
+            assert_eq!(
+                monitor.suspend_wait(),
+                SuspendWait::Racing(reason.to_owned()),
+                "({case}): expected the lock to race the suspend, and why"
+            );
+            assert_eq!(bus.inhibitors_held(), [], "({case}): expected no inhibitor");
+            if script.login1_owner.is_some() {
+                bus.emit(&prepare_for(&bus, "PrepareForSleep", true));
+                expect_events(&events, &[Suspending]);
+            }
+            drop_promptly(monitor);
+        }
+    }
+
+    #[test]
+    fn a_logind_that_starts_later_gets_asked_for_an_inhibitor() {
+        let bus = FakeBus::start(FakeBusScript { login1_owner: None, ..FakeBusScript::LOGIND });
+        let (delivery, _events) = record_events();
+        let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
+        assert_eq!(monitor.suspend_wait(), SuspendWait::Racing(NO_LOGIND.to_owned()));
+        bus.emit(&bus.signal(
+            BUS_NAME,
+            BUS_PATH,
+            BUS_INTERFACE,
+            "NameOwnerChanged",
+            "sss",
+            &name_owner_changed(LOGIN1, "", LOGIN1_OWNER),
+        ));
+        bus.expect_inhibitors_held(&[true], "after logind started");
+        expect_suspend_wait(&monitor, &SuspendWait::Inhibitor, "after logind started");
+        drop_promptly(monitor);
+    }
+
+    #[test]
+    fn without_the_system_bus_the_lock_races_the_suspend() {
+        let bus = FakeBus::start(FakeBusScript::LOGIND);
+        let (delivery, _events) = record_events();
+        let monitor = Monitor::start_on(
+            &[missing(Bus::System), bus.candidates(Bus::Session)],
+            1000,
+            &delivery,
+        )
+        .unwrap();
+        assert_eq!(monitor.suspend_wait(), SuspendWait::Racing(NO_SYSTEM_BUS.to_owned()));
+        assert_eq!(bus.inhibitor_arguments(), Vec::<Vec<String>>::new(), "(session bus)");
+        drop_promptly(monitor);
+    }
+
     #[test]
     fn setup_authenticates_and_subscribes_to_the_callers_session() {
         let bus = FakeBus::start(FakeBusScript::LOGIND);
@@ -820,7 +1228,8 @@ mod tests {
         let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
         let calls = bus.calls();
         assert_eq!(calls.first().map(String::as_str), Some("AUTH EXTERNAL 31303030"));
-        assert_eq!(calls.get(1).map(String::as_str), Some("org.freedesktop.DBus.Hello()"));
+        assert_eq!(calls.get(1).map(String::as_str), Some("NEGOTIATE_UNIX_FD"));
+        assert_eq!(calls.get(2).map(String::as_str), Some("org.freedesktop.DBus.Hello()"));
         for expected in [
             "org.freedesktop.DBus.GetNameOwner(org.freedesktop.login1)",
             "org.freedesktop.login1.Manager.GetSession(auto)",
@@ -1016,7 +1425,8 @@ mod tests {
     }
 
     /// Needs a real system bus with logind, as on a systemd distribution or WSL with
-    /// systemd enabled. Locks nothing; it only subscribes and unsubscribes.
+    /// systemd enabled. Locks nothing; it subscribes, takes logind's delay inhibitor, and
+    /// lets both go.
     #[test]
     #[ignore = "needs a running system bus with logind"]
     fn real_system_bus_accepts_the_subscriptions() {
@@ -1040,8 +1450,16 @@ mod tests {
         drop(connection);
 
         let monitor = Monitor::start_on(&[system], effective_user_id(), &delivery).unwrap();
+        // polkit lets any local user take a delay inhibitor by default.
+        assert_eq!(
+            monitor.suspend_wait(),
+            SuspendWait::Inhibitor,
+            "(real logind): expected a delay inhibitor"
+        );
         drop_promptly(monitor);
         let public = crate::SessionMonitor::start(|_| {}).unwrap();
+        assert_eq!(public.suspend_wait(), SuspendWait::Inhibitor, "(public monitor)");
+        assert_eq!(public.suspend_wait_reader().get(), SuspendWait::Inhibitor, "(its reader)");
         drop_promptly(public);
     }
 }

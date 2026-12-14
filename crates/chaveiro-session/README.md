@@ -27,13 +27,18 @@ notifications), it runs once.
 - **Linux**: logind on the system bus (`PrepareForSleep`, `PrepareForShutdown`,
   `SessionRemoved`, and the caller's session `Lock`, `Unlock` and `LockedHint`), plus
   `ActiveChanged` from the freedesktop and GNOME screen savers on the session bus. One
-  missing bus is fine; `start` fails only when neither is reachable.
+  missing bus is fine; `start` fails only when neither is reachable. The monitor holds a
+  logind `delay` inhibitor for sleep and shutdown, and closes it only after the callback for
+  `Suspending` or `Ending` has returned, so logind waits for it (up to its
+  `InhibitDelayMaxSec`, 5 seconds by default). It takes a new one on resume.
+  `SessionMonitor::suspend_wait` says whether one is held, and why not when it is not.
+  A logout has no inhibitor in logind, so `SessionRemoved` does not wait.
 
-The crate has its own small D-Bus client: it connects, authenticates, subscribes, and
-decodes signals in either byte order, with every length bounds-checked. That keeps the
-dependencies to `libc` on Linux and `windows-sys` on Windows; macOS declares the few system
-framework functions it calls and needs no crate. It does not reconnect if the
-bus restarts.
+The crate has its own small D-Bus client: it connects, authenticates, subscribes, receives
+the inhibitor's file descriptor, and decodes signals in either byte order, with every length
+bounds-checked. That keeps the dependencies to `libc` on Linux and `windows-sys` on
+Windows; macOS declares the few system framework functions it calls and needs no crate. It
+does not reconnect if the bus restarts.
 
 Events are hints. Another process of the same user can forge them, so use them only to
 tighten security: lock on `Locked`, `Suspending` and `Ending`, and never unlock on

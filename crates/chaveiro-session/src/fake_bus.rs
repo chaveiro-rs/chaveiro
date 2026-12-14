@@ -3,20 +3,31 @@
 //! An in-process stand-in for a D-Bus daemon, for end-to-end tests of the Linux backend.
 //!
 //! [`FakeBus`] listens on a Unix socket in the temp directory, accepts one client, performs
-//! the SASL handshake, and answers `Hello`, `AddMatch`, `GetNameOwner` and `GetSession` the
-//! way the system bus with logind does. Tests then [`FakeBus::emit`] signals built with
-//! [`FakeBus::signal`].
+//! the SASL handshake, and answers `Hello`, `AddMatch`, `GetNameOwner`, `GetSession` and
+//! `Inhibit` the way the system bus with logind does. Tests then [`FakeBus::emit`] signals
+//! built with [`FakeBus::signal`].
+//!
+//! An inhibitor it grants is one end of a socket pair, sent to the client with
+//! `SCM_RIGHTS`; the fake keeps the other end, which reads end-of-file once the client has
+//! closed its descriptor, as logind sees an inhibitor released.
+
+// Sending a descriptor takes `sendmsg`, which std does not wrap.
+#![allow(unsafe_code)]
 
 use std::io::{self, Read, Write};
+use std::mem;
 use std::net::Shutdown;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use crate::dbus::{self, BusAddress, Endian, MessageType, Outgoing, Writer};
 use crate::linux::{Bus, BusCandidates};
+use crate::test_support::PATIENCE;
 
 /// The unique name the fake gives logind.
 pub(crate) const LOGIN1_OWNER: &str = ":1.2";
@@ -33,6 +44,11 @@ pub(crate) struct FakeBusScript {
     pub(crate) login1_owner: Option<&'static str>,
     /// `None` makes `GetSession("auto")` fail, as for a process outside any session.
     pub(crate) session_path: Option<&'static str>,
+    /// `false` answers `NEGOTIATE_UNIX_FD` with `ERROR`, as a bus that passes no
+    /// descriptors does.
+    pub(crate) agree_unix_fds: bool,
+    /// `false` refuses `Inhibit` with `AccessDenied`, as polkit may.
+    pub(crate) grant_inhibitors: bool,
 }
 
 impl FakeBusScript {
@@ -41,7 +57,32 @@ impl FakeBusScript {
         accept_auth: true,
         login1_owner: Some(LOGIN1_OWNER),
         session_path: Some(SESSION_PATH),
+        agree_unix_fds: true,
+        grant_inhibitors: true,
     };
+}
+
+/// An inhibitor the fake granted.
+struct FakeInhibitor {
+    /// The `ssss` arguments of the `Inhibit` call: what, who, why, mode.
+    arguments: Vec<String>,
+    /// The fake's end of the pair whose other end went to the client.
+    kept_end: UnixStream,
+}
+
+impl FakeInhibitor {
+    /// Whether the client still holds its descriptor: its end closed reads as end-of-file.
+    fn is_held(&self) -> bool {
+        if self.kept_end.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let mut byte = [0u8; 1];
+        match (&self.kept_end).read(&mut byte) {
+            Ok(0) => false,
+            Ok(_) => true,
+            Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+        }
+    }
 }
 
 /// The fake daemon. Dropping it removes the socket file.
@@ -50,8 +91,11 @@ pub(crate) struct FakeBus {
     /// The write side of the accepted connection, shared by replies and emitted signals so
     /// that messages never interleave.
     client: Arc<Mutex<Option<UnixStream>>>,
-    /// What the client sent: the AUTH line, then `Interface.Member(first string argument)`.
+    /// What the client sent: the AUTH line, `NEGOTIATE_UNIX_FD` when it asked for
+    /// descriptors, then `Interface.Member(first string argument)`.
     calls: Arc<Mutex<Vec<String>>>,
+    /// Every inhibitor granted, oldest first.
+    inhibitors: Arc<Mutex<Vec<FakeInhibitor>>>,
     next_serial: AtomicU32,
 }
 
@@ -69,17 +113,51 @@ impl FakeBus {
             path,
             client: Arc::new(Mutex::new(None)),
             calls: Arc::new(Mutex::new(Vec::new())),
+            inhibitors: Arc::new(Mutex::new(Vec::new())),
             next_serial: AtomicU32::new(1000),
         };
         let client = Arc::clone(&bus.client);
         let calls = Arc::clone(&bus.calls);
+        let inhibitors = Arc::clone(&bus.inhibitors);
         thread::spawn(move || {
             if let Ok((stream, _)) = listener.accept() {
                 // The client hanging up ends the conversation; nothing to report.
-                let _ = serve(stream, script, &client, &calls);
+                let _ = serve(stream, script, &client, &calls, &inhibitors);
             }
         });
         bus
+    }
+
+    /// The arguments of each inhibitor granted so far, oldest first.
+    pub(crate) fn inhibitor_arguments(&self) -> Vec<Vec<String>> {
+        self.inhibitors
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|inhibitor| inhibitor.arguments.clone())
+            .collect()
+    }
+
+    /// Whether each inhibitor granted so far is still held by the client, oldest first.
+    pub(crate) fn inhibitors_held(&self) -> Vec<bool> {
+        self.inhibitors.lock().unwrap().iter().map(FakeInhibitor::is_held).collect()
+    }
+
+    /// Waits until [`FakeBus::inhibitors_held`] is `expected`, and fails with what it was
+    /// after [`PATIENCE`]: the client takes and releases inhibitors on its reader thread.
+    pub(crate) fn expect_inhibitors_held(&self, expected: &[bool], context: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let held = self.inhibitors_held();
+            if held == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "({context}): expected inhibitors held {expected:?} | received: {held:?}"
+            );
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     pub(crate) fn candidates(&self, bus: Bus) -> BusCandidates {
@@ -146,6 +224,7 @@ fn serve(
     script: FakeBusScript,
     client: &Mutex<Option<UnixStream>>,
     calls: &Mutex<Vec<String>>,
+    inhibitors: &Mutex<Vec<FakeInhibitor>>,
 ) -> io::Result<()> {
     let mut nul = [0u8; 1];
     stream.read_exact(&mut nul)?;
@@ -156,7 +235,17 @@ fn serve(
         return stream.write_all(b"REJECTED EXTERNAL\r\n");
     }
     stream.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")?;
-    let begin = read_line(&mut stream)?;
+    let mut begin = read_line(&mut stream)?;
+    if begin == "NEGOTIATE_UNIX_FD" {
+        calls.lock().unwrap().push(begin);
+        let answer: &[u8] = if script.agree_unix_fds {
+            b"AGREE_UNIX_FD\r\n"
+        } else {
+            b"ERROR \"no descriptors here\"\r\n"
+        };
+        stream.write_all(answer)?;
+        begin = read_line(&mut stream)?;
+    }
     assert_eq!(begin, "BEGIN", "(FakeBus): expected BEGIN after OK");
     *client.lock().unwrap() = Some(stream.try_clone()?);
 
@@ -178,6 +267,8 @@ fn serve(
         };
         calls.lock().unwrap().push(format!("{interface}.{member}({argument})"));
 
+        // The client's end of a granted inhibitor, sent with the reply.
+        let mut inhibitor_end = None;
         let (signature, body, error) = match member.as_str() {
             "Hello" => ("s", string(CLIENT_NAME), None),
             "AddMatch" => ("", Vec::new(), None),
@@ -193,6 +284,21 @@ fn serve(
                     Some("org.freedesktop.login1.NoSuchSession"),
                 ),
             },
+            "Inhibit" if script.grant_inhibitors && call.signature == "ssss" => {
+                let mut body = call.body();
+                let arguments = (0..4)
+                    .map(|_| body.string().map(str::to_owned))
+                    .collect::<io::Result<Vec<String>>>()?;
+                let (kept_end, client_end) = UnixStream::pair()?;
+                inhibitors.lock().unwrap().push(FakeInhibitor { arguments, kept_end });
+                inhibitor_end = Some(client_end);
+                let mut index = Writer::new(Endian::Little);
+                index.u32(0);
+                ("h", index.into_bytes(), None)
+            }
+            "Inhibit" => {
+                ("s", string("Permission denied"), Some("org.freedesktop.DBus.Error.AccessDenied"))
+            }
             _ => ("s", string("unknown"), Some("org.freedesktop.DBus.Error.UnknownMethod")),
         };
         serial += 1;
@@ -210,16 +316,60 @@ fn serve(
                 destination: CLIENT_NAME,
                 sender: "org.freedesktop.DBus",
                 signature,
+                unix_fds: u32::from(inhibitor_end.is_some()),
                 body: &body,
                 ..Outgoing::EMPTY
             },
         );
         let mut client = client.lock().unwrap();
-        match client.as_mut() {
-            Some(writer) => writer.write_all(&reply)?,
-            None => return Ok(()),
+        match (client.as_mut(), inhibitor_end) {
+            (Some(writer), Some(end)) => send_with_descriptor(writer, &reply, end.as_raw_fd())?,
+            (Some(writer), None) => writer.write_all(&reply)?,
+            (None, _) => return Ok(()),
         }
+        // The client's end, if any, closes here: only the client's copy keeps it open.
     }
+}
+
+/// Writes `bytes` with `descriptor` attached to the first of them, as dbus-daemon sends a
+/// message that carries descriptors.
+pub(crate) fn send_with_descriptor(
+    stream: &mut UnixStream,
+    bytes: &[u8],
+    descriptor: RawFd,
+) -> io::Result<()> {
+    let descriptor_size = size_of::<RawFd>() as u32;
+    let mut iov = libc::iovec { iov_base: bytes.as_ptr().cast_mut().cast(), iov_len: bytes.len() };
+    // Aligned for a cmsghdr, with room for one header and one descriptor.
+    let mut control = [0u64; 4];
+    // SAFETY: an all-zero msghdr is valid: null pointers with zero lengths.
+    let mut header: libc::msghdr = unsafe { mem::zeroed() };
+    header.msg_iov = &raw mut iov;
+    header.msg_iovlen = 1;
+    header.msg_control = control.as_mut_ptr().cast();
+    // SAFETY: CMSG_SPACE only computes a size.
+    header.msg_controllen = unsafe { libc::CMSG_SPACE(descriptor_size) } as _;
+    // SAFETY: `header` names a control buffer of CMSG_SPACE(4) bytes.
+    let message = unsafe { libc::CMSG_FIRSTHDR(&raw const header) };
+    assert!(!message.is_null(), "(FakeBus sendmsg): expected room for a control message");
+    // SAFETY: CMSG_LEN only computes a size.
+    let length = unsafe { libc::CMSG_LEN(descriptor_size) };
+    // SAFETY: `message` is the aligned header at the start of `control`.
+    unsafe { (*message).cmsg_level = libc::SOL_SOCKET };
+    // SAFETY: as above.
+    unsafe { (*message).cmsg_type = libc::SCM_RIGHTS };
+    // SAFETY: as above.
+    unsafe { (*message).cmsg_len = length as _ };
+    // SAFETY: `message` is a header inside `control`.
+    let data = unsafe { libc::CMSG_DATA(message) };
+    // SAFETY: `control` has room for one descriptor after the header; the data need not
+    // be aligned for it.
+    unsafe { data.cast::<RawFd>().write_unaligned(descriptor) };
+    // SAFETY: `header` and everything it points to live across the call.
+    let sent = unsafe { libc::sendmsg(stream.as_raw_fd(), &raw const header, 0) };
+    let sent = usize::try_from(sent).map_err(|_| io::Error::last_os_error())?;
+    // The descriptor went with the first byte; anything the call did not take follows.
+    stream.write_all(bytes.get(sent..).unwrap_or_default())
 }
 
 fn read_line(stream: &mut UnixStream) -> io::Result<String> {

@@ -93,7 +93,7 @@ and swap encryption, hibernation, Yama, System Integrity Protection. These are n
 never part of the verdict; [The settings of the
 machine](security.md#the-settings-of-the-machine) lists them. `chaveiro status` shows the
 same under `machine`, and also the credential store when it is the files of the state
-directory.
+directory, and on Linux whether a suspend waits for the lock (`suspend-wait`).
 
 It checks the configuration, the key files and that install, and nothing else: not whether the endpoint
 can be created, not whether another agent already runs (a start would then exit with

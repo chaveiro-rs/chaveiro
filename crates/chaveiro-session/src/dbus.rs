@@ -7,18 +7,28 @@
 //! either byte order. Bodies are read with [`Reader`], which can skip a value of any
 //! signature, so callers decode the few fields they need and ignore the rest.
 //!
+//! The connection asks to receive file descriptors (`NEGOTIATE_UNIX_FD`), which logind's
+//! `Inhibit` returns, and reads the socket with `recvmsg` so that descriptors sent with a
+//! message reach the caller instead of being closed by the kernel.
+//!
 //! Every length on the wire is checked before it is used. Malformed input is an error,
 //! never a panic, and a message too large to be one of the signals this crate wants is
 //! skipped without being buffered.
+
+// `recvmsg` and its control messages have no safe wrapper in std.
+#![allow(unsafe_code)]
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::mem;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::path::PathBuf;
+use std::ptr;
 use std::time::Duration;
 
 /// Largest message read into memory. The signals this crate decodes are under 1 KiB, and a
@@ -48,6 +58,11 @@ const FIELD_REPLY_SERIAL: u8 = 5;
 const FIELD_DESTINATION: u8 = 6;
 const FIELD_SENDER: u8 = 7;
 const FIELD_SIGNATURE: u8 = 8;
+const FIELD_UNIX_FDS: u8 = 9;
+/// Room for the control message of one `recvmsg`, in `u64`s so that the `cmsghdr` in it is
+/// aligned: a 16-byte header and up to 16 descriptors, the system bus's default limit per
+/// message. logind's `Inhibit` sends one; the kernel closes any beyond the room.
+const CONTROL_WORDS: usize = 10;
 
 /// `(D-Bus <what>): expected <expected> | received: <received>`, as `InvalidData`.
 fn invalid(what: &str, expected: &str, received: impl fmt::Display) -> io::Error {
@@ -138,6 +153,8 @@ pub(crate) struct Message {
     pub(crate) reply_serial: Option<u32>,
     pub(crate) sender: Option<String>,
     pub(crate) signature: String,
+    /// How many file descriptors came with the message; `h` values in the body index them.
+    pub(crate) unix_fds: u32,
     endian: Endian,
     body: Vec<u8>,
 }
@@ -220,6 +237,11 @@ impl<'a> Reader<'a> {
     pub(crate) fn u32(&mut self) -> io::Result<u32> {
         self.align(4)?;
         Ok(self.endian.read_u32(self.fixed()?))
+    }
+
+    /// An `h` value: the index of a descriptor among those sent with the message.
+    pub(crate) fn unix_fd_index(&mut self) -> io::Result<u32> {
+        self.u32()
     }
 
     pub(crate) fn boolean(&mut self) -> io::Result<bool> {
@@ -439,6 +461,7 @@ pub(crate) fn decode_message(bytes: &[u8]) -> io::Result<Message> {
         reply_serial: None,
         sender: None,
         signature: String::new(),
+        unix_fds: 0,
         endian,
         body: Vec::new(),
     };
@@ -497,7 +520,8 @@ fn read_header_field(reader: &mut Reader<'_>, message: &mut Message) -> io::Resu
         (FIELD_DESTINATION, "s") => drop(reader.string()?),
         (FIELD_SENDER, "s") => message.sender = text(reader)?,
         (FIELD_SIGNATURE, "g") => message.signature = reader.signature()?.to_owned(),
-        (FIELD_PATH..=FIELD_SIGNATURE, _) => {
+        (FIELD_UNIX_FDS, "u") => message.unix_fds = reader.u32()?,
+        (FIELD_PATH..=FIELD_UNIX_FDS, _) => {
             return Err(invalid(
                 "header field",
                 &format!("the specified type for field {code}"),
@@ -632,6 +656,8 @@ pub(crate) struct Outgoing<'a> {
     pub(crate) destination: &'a str,
     pub(crate) sender: &'a str,
     pub(crate) signature: &'a str,
+    /// Descriptors sent with the message; 0 leaves the field out.
+    pub(crate) unix_fds: u32,
     pub(crate) body: &'a [u8],
 }
 
@@ -648,6 +674,7 @@ impl Outgoing<'static> {
         destination: "",
         sender: "",
         signature: "",
+        unix_fds: 0,
         body: &[],
     };
 }
@@ -683,6 +710,9 @@ pub(crate) fn encode(endian: Endian, message: &Outgoing<'_>) -> Vec<u8> {
     }
     if !message.signature.is_empty() {
         field(FIELD_SIGNATURE, "g", &|writer| writer.signature(message.signature));
+    }
+    if message.unix_fds > 0 {
+        field(FIELD_UNIX_FDS, "u", &|writer| writer.u32(message.unix_fds));
     }
     writer.end_array(fields);
     writer.pad(8);
@@ -767,12 +797,74 @@ fn unescape(value: &str) -> Option<Vec<u8>> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
+/// Reads the socket with `recvmsg` and keeps the descriptors that arrive with the bytes. A
+/// plain `read` would have the kernel close them unseen.
+struct DescriptorReader<'a> {
+    stream: &'a UnixStream,
+    received: Vec<OwnedFd>,
+}
+
+impl Read for DescriptorReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut iov = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
+        let mut control = [0u64; CONTROL_WORDS];
+        // SAFETY: an all-zero msghdr is valid: null pointers with zero lengths.
+        let mut header: libc::msghdr = unsafe { mem::zeroed() };
+        header.msg_iov = &raw mut iov;
+        header.msg_iovlen = 1;
+        header.msg_control = control.as_mut_ptr().cast();
+        header.msg_controllen = size_of_val(&control) as _;
+        // SAFETY: `header` points at `iov` and `control`, which outlive the call. The
+        // descriptors come close-on-exec, so no program the caller starts inherits them.
+        let read = unsafe {
+            libc::recvmsg(self.stream.as_raw_fd(), &raw mut header, libc::MSG_CMSG_CLOEXEC)
+        };
+        let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+        self.keep_descriptors(&header);
+        Ok(read)
+    }
+}
+
+impl DescriptorReader<'_> {
+    /// Takes ownership of every descriptor in the `SCM_RIGHTS` messages of `header`.
+    fn keep_descriptors(&mut self, header: &libc::msghdr) {
+        // SAFETY: `header` was filled in by recvmsg; its control length bounds the walk.
+        let mut message = unsafe { libc::CMSG_FIRSTHDR(header) };
+        while !message.is_null() {
+            // SAFETY: CMSG_FIRSTHDR and CMSG_NXTHDR return only headers that lie whole
+            // within the control buffer.
+            let control = unsafe { ptr::read(message) };
+            if control.cmsg_level == libc::SOL_SOCKET && control.cmsg_type == libc::SCM_RIGHTS {
+                // SAFETY: `message` is a header within the buffer.
+                let data = unsafe { libc::CMSG_DATA(message) };
+                // The data runs from `data` to the end of the header's length.
+                let header_length = data as usize - message as usize;
+                let count = (control.cmsg_len as usize).saturating_sub(header_length)
+                    / size_of::<libc::c_int>();
+                for index in 0..count {
+                    let slot = data.cast::<libc::c_int>().wrapping_add(index);
+                    // SAFETY: the kernel wrote `count` descriptors from `data` on, which need
+                    // not be aligned for an int.
+                    let descriptor = unsafe { slot.read_unaligned() };
+                    // SAFETY: SCM_RIGHTS made a new descriptor for this process, which
+                    // nothing else owns.
+                    self.received.push(unsafe { OwnedFd::from_raw_fd(descriptor) });
+                }
+            }
+            // SAFETY: `message` is a header within the buffer `header` describes.
+            message = unsafe { libc::CMSG_NXTHDR(header, message) };
+        }
+    }
+}
+
 /// An authenticated connection that has said `Hello`.
 pub(crate) struct Connection {
     stream: UnixStream,
     next_serial: u32,
     /// Signals that arrived while a call waited for its reply, oldest first.
     pending: VecDeque<Message>,
+    /// Whether the bus agreed to pass file descriptors (`NEGOTIATE_UNIX_FD`).
+    passes_descriptors: bool,
 }
 
 /// A method call to make with [`Connection::call`].
@@ -797,7 +889,12 @@ impl Connection {
         let stream = address.connect()?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
-        let mut connection = Connection { stream, next_serial: 1, pending: VecDeque::new() };
+        let mut connection = Connection {
+            stream,
+            next_serial: 1,
+            pending: VecDeque::new(),
+            passes_descriptors: false,
+        };
         connection.authenticate(user_id)?;
         connection.call(Call {
             destination: BUS_NAME,
@@ -820,6 +917,11 @@ impl Connection {
         self.stream.try_clone()
     }
 
+    /// Whether the bus agreed to pass file descriptors to this connection.
+    pub(crate) fn passes_descriptors(&self) -> bool {
+        self.passes_descriptors
+    }
+
     fn authenticate(&mut self, user_id: u32) -> io::Result<()> {
         // EXTERNAL takes the user ID as decimal text, hex-encoded.
         let hex_user: String =
@@ -832,6 +934,10 @@ impl Connection {
                 format!("(D-Bus auth): expected OK <guid> | received: {reply:?}"),
             ));
         }
+        // logind's `Inhibit` returns a descriptor, which the bus passes only to a connection
+        // that asked. A bus that cannot answers `ERROR`, and the connection goes on without.
+        self.stream.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
+        self.passes_descriptors = self.read_auth_line()? == "AGREE_UNIX_FD";
         self.stream.write_all(b"BEGIN\r\n")
     }
 
@@ -852,6 +958,26 @@ impl Connection {
     /// Calls a method and waits for its reply. An error reply becomes an `io::Error` that
     /// names the D-Bus error.
     pub(crate) fn call(&mut self, call: Call<'_>) -> io::Result<Message> {
+        self.call_with_descriptors(call).map(|(reply, _descriptors)| reply)
+    }
+
+    /// [`Connection::call`] that gives up after `timeout`, for a call made after
+    /// [`Connection::wait_without_timeout`].
+    pub(crate) fn call_within(
+        &mut self,
+        call: Call<'_>,
+        timeout: Duration,
+    ) -> io::Result<(Message, Vec<OwnedFd>)> {
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.set_write_timeout(Some(timeout))?;
+        let reply = self.call_with_descriptors(call);
+        self.wait_without_timeout()?;
+        reply
+    }
+
+    /// [`Connection::call`], with the descriptors the reply carries, which its `h` values
+    /// index.
+    fn call_with_descriptors(&mut self, call: Call<'_>) -> io::Result<(Message, Vec<OwnedFd>)> {
         let serial = self.next_serial;
         self.next_serial = serial.checked_add(1).unwrap_or(1);
         let bytes = encode(
@@ -870,10 +996,17 @@ impl Connection {
         );
         self.stream.write_all(&bytes)?;
         loop {
-            let message = self.receive()?;
+            let (message, descriptors) = self.receive()?;
             match message.message_type {
                 MessageType::MethodReturn if message.reply_serial == Some(serial) => {
-                    return Ok(message);
+                    if usize::try_from(message.unix_fds).ok() != Some(descriptors.len()) {
+                        return Err(invalid(
+                            "unix fds",
+                            &format!("{} descriptors with the reply", message.unix_fds),
+                            descriptors.len(),
+                        ));
+                    }
+                    return Ok((message, descriptors));
                 }
                 MessageType::Error if message.reply_serial == Some(serial) => {
                     return Err(io::Error::other(format!(
@@ -897,19 +1030,27 @@ impl Connection {
 
     /// The next message, blocking. Messages that are malformed or too large to buffer are
     /// skipped; only a broken stream is an error.
+    /// Descriptors that come with a message are closed: no signal this crate reads has any.
     pub(crate) fn next_message(&mut self) -> io::Result<Message> {
         match self.pending.pop_front() {
             Some(message) => Ok(message),
-            None => self.receive(),
+            None => self.receive().map(|(message, _descriptors)| message),
         }
     }
 
-    fn receive(&mut self) -> io::Result<Message> {
+    /// The next message and the descriptors that came with it.
+    ///
+    /// The bus sends a message's descriptors with its first bytes, and a frame is read to
+    /// its exact length, never into the next one, so whatever arrives while one frame is
+    /// read belongs to that frame. Descriptors of a frame that is skipped or does not decode
+    /// are closed with it.
+    fn receive(&mut self) -> io::Result<(Message, Vec<OwnedFd>)> {
         loop {
-            if let Frame::Message(bytes) = read_frame(&mut self.stream, MAX_BUFFERED_MESSAGE)?
+            let mut reader = DescriptorReader { stream: &self.stream, received: Vec::new() };
+            if let Frame::Message(bytes) = read_frame(&mut reader, MAX_BUFFERED_MESSAGE)?
                 && let Ok(message) = decode_message(&bytes)
             {
-                return Ok(message);
+                return Ok((message, reader.received));
             }
         }
     }
@@ -1242,6 +1383,73 @@ mod tests {
             "unix:path=/run/dbus/system_bus_socket"
         );
         assert_eq!(BusAddress::Abstract(b"/tmp/x".to_vec()).to_string(), "unix:abstract=/tmp/x");
+    }
+
+    #[test]
+    fn unix_fds_header_round_trips_and_h_reads_its_index() {
+        let mut index = Writer::new(Endian::Big);
+        index.u32(0);
+        let reply = encode(
+            Endian::Big,
+            &Outgoing {
+                message_type: MessageType::MethodReturn,
+                reply_serial: Some(4),
+                signature: "h",
+                unix_fds: 1,
+                body: &index.into_bytes(),
+                ..Outgoing::EMPTY
+            },
+        );
+        let message = decode_message(&reply).unwrap();
+        assert_eq!(message.unix_fds, 1, "(UNIX_FDS field): expected 1");
+        assert_eq!(message.body().unix_fd_index().unwrap(), 0);
+        let without = encode(
+            Endian::Little,
+            &Outgoing {
+                message_type: MessageType::MethodReturn,
+                reply_serial: Some(4),
+                ..Outgoing::EMPTY
+            },
+        );
+        assert_eq!(decode_message(&without).unwrap().unix_fds, 0, "(no field): expected 0");
+    }
+
+    /// Descriptors belong to the frame whose bytes they came with: none for a frame sent
+    /// without, one for the frame after it.
+    #[test]
+    fn descriptors_are_kept_with_the_frame_they_arrived_with() {
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        let (passed, mut kept) = UnixStream::pair().unwrap();
+        let plain = signal(Endian::Little, "Lock", "", &[]);
+        let carrying = encode(
+            Endian::Little,
+            &Outgoing {
+                message_type: MessageType::MethodReturn,
+                reply_serial: Some(2),
+                unix_fds: 1,
+                ..Outgoing::EMPTY
+            },
+        );
+        sender.write_all(&plain).unwrap();
+        crate::fake_bus::send_with_descriptor(&mut sender, &carrying, passed.as_raw_fd()).unwrap();
+        drop(passed);
+
+        let mut first = DescriptorReader { stream: &receiver, received: Vec::new() };
+        assert!(
+            matches!(read_frame(&mut first, MAX_BUFFERED_MESSAGE).unwrap(), Frame::Message(bytes) if bytes == plain)
+        );
+        assert_eq!(first.received.len(), 0, "(frame sent without): expected no descriptor");
+        let mut second = DescriptorReader { stream: &receiver, received: Vec::new() };
+        assert!(
+            matches!(read_frame(&mut second, MAX_BUFFERED_MESSAGE).unwrap(), Frame::Message(bytes) if bytes == carrying)
+        );
+        assert_eq!(second.received.len(), 1, "(frame sent with one): expected one descriptor");
+        // It is the end that was sent: what goes in comes out of its pair.
+        let mut received = UnixStream::from(second.received.pop().unwrap());
+        received.write_all(b"x").unwrap();
+        let mut byte = [0u8; 1];
+        kept.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"x", "(received descriptor): expected the other end of the pair");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,7 +26,7 @@ use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_platform::system_log::SystemLog;
 use chaveiro_platform::termination::Termination;
 use chaveiro_proto::{Event, ProblemKind};
-use chaveiro_session::{SessionEvent, SessionMonitor};
+use chaveiro_session::{SessionEvent, SessionMonitor, SuspendWait, SuspendWaitReader};
 use chaveiro_ssh::agent::{
     Agent, AgentSettings, Approver, LOCKED_BY_STOP, SignTiming, SystemClock, lock_event,
 };
@@ -249,6 +249,9 @@ pub(crate) struct DaemonState {
     /// Where the unlocks hand the keys that authenticate the baseline. Another thread takes
     /// them from there: see [`DaemonState::offer_baseline_key`].
     baseline_keys: Mutex<mpsc::Sender<MacKey>>,
+    /// Whether a suspend waits for the session event's lock, read from the session monitor
+    /// the [`Daemon`] owns. Unset when the monitor did not start.
+    pub(crate) suspend_wait: OnceLock<SuspendWaitReader>,
 }
 
 /// What a key list is built to do with the baseline.
@@ -1236,6 +1239,7 @@ impl Daemon {
             screen_capture,
             baseline,
             baseline_keys: Mutex::new(baseline_keys),
+            suspend_wait: OnceLock::new(),
         });
         // Follows the unlocks apart from the threads that unlock: what the baseline asks
         // the user must not wait for a dialog that is open, and the dialog's unlock must
@@ -1448,10 +1452,20 @@ fn on_session_event(state: &DaemonState, event: SessionEvent) {
 /// Locks keys on session events. Without the monitor the daemon still works; keys then
 /// lock by retention and by hand only.
 fn start_session_monitor(state: &Arc<DaemonState>) -> Option<SessionMonitor> {
-    let state = Arc::clone(state);
-    let monitor = SessionMonitor::start(move |event| on_session_event(&state, event));
+    let callback_state = Arc::clone(state);
+    let monitor = SessionMonitor::start(move |event| on_session_event(&callback_state, event));
     match monitor {
-        Ok(monitor) => Some(monitor),
+        Ok(monitor) => {
+            // The status reads it apart from the monitor, which the daemon owns.
+            let reader = monitor.suspend_wait_reader();
+            if let SuspendWait::Racing(reason) = reader.get() {
+                diagnostics::warning(format_args!(
+                    "a lock on suspend may race the suspend: {reason}"
+                ));
+            }
+            let _ = state.suspend_wait.set(reader);
+            Some(monitor)
+        }
         Err(error) => {
             diagnostics::warning(format_args!(
                 "no session events, keys will not lock on screen lock or sleep: {error}"
