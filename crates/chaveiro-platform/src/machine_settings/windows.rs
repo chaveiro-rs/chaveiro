@@ -184,11 +184,14 @@ mod system {
             // SAFETY: `value` is released once, after its last read.
             let _ = unsafe { PropVariantClear(&raw mut value) };
             Ok((number != NO_VALUE).then_some(number))
-        })();
-        // SAFETY: matches the `CoInitializeEx` above, on the same thread, after `store` and
-        // `value` were dropped at the end of the closure.
+        })()
+        // Turned into text here: a COM error holds the thread's `IErrorInfo`, which must be
+        // released before the apartment is left.
+        .map_err(failed);
+        // SAFETY: matches the `CoInitializeEx` above, on the same thread, after `store`,
+        // `value` and any error were dropped.
         unsafe { CoUninitialize() };
-        read.map_err(failed)
+        read
     }
 
     /// What `GetPwrCapabilities` says of hibernation.
