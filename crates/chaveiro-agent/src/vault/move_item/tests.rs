@@ -7,6 +7,8 @@ use std::fs;
 use std::sync::Arc;
 
 use chaveiro_core::policy::KeyPolicy;
+use chaveiro_kdbx::CompositeKey;
+use chaveiro_kdbx::test_support::{Kdbx4Writer, TestEntry, TestField, TestGroup, database_xml};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{Request, Response, VaultMoved};
 use chaveiro_ssh::agent::Requester;
@@ -18,9 +20,11 @@ use zeroize::Zeroizing;
 use crate::control::Caller;
 use crate::daemon::tests::Sandbox;
 use crate::daemon::{Daemon, Replacements};
+use crate::test_support::freed_memory::unwiped_copies_freed;
 use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::vault::keepass::{KeePassAccount, KeePassLocation};
 use crate::vault::tests::{FakeVaultAccount, FakeVaultServer, MASTER_PASSWORD, fixture};
-use crate::vault::{EditableItem, ItemExtras, VaultAccount, WriteError};
+use crate::vault::{EditableItem, ItemExtras, VaultAccount, VaultWriting, WriteError};
 
 /// Two vaults that ask a click before a write, and a third, `open`, that asks nothing.
 const VAULTS: &str = "
@@ -66,35 +70,52 @@ struct Moving {
     daemon: Daemon,
     sandbox: Sandbox,
     dialog: ScriptedDialog,
+    /// The servers of the fake accounts, by vault.
     servers: BTreeMap<String, Arc<FakeVaultServer>>,
+    /// How many vaults were unlocked at the start, each with a dialog.
+    unlocked: usize,
 }
 
 impl Moving {
-    /// Starts the daemon; the dialog answers the unlocks, then `answers`.
+    /// Starts the daemon over fake accounts; the dialog answers the unlocks, then `answers`.
     fn start(
         label: &str,
         config: &str,
         accounts: Vec<(&str, FakeVaultAccount)>,
         answers: &[DialogAnswer],
     ) -> Self {
+        let mut servers = BTreeMap::new();
+        let mut boxed: Vec<(&str, Box<dyn VaultAccount>)> = Vec::new();
+        for (name, account) in accounts {
+            servers.insert(name.to_owned(), account.server());
+            boxed.push((name, Box::new(account)));
+        }
+        Self { servers, ..Self::start_over(label, config, boxed, answers) }
+    }
+
+    /// Starts the daemon over any accounts, each unlocked with [`MASTER_PASSWORD`].
+    fn start_over(
+        label: &str,
+        config: &str,
+        accounts: Vec<(&str, Box<dyn VaultAccount>)>,
+        answers: &[DialogAnswer],
+    ) -> Self {
         let sandbox = Sandbox::new(label, config);
         let mut script = vec![DialogAnswer::Secret(MASTER_PASSWORD); accounts.len()];
         script.extend_from_slice(answers);
         let dialog = ScriptedDialog::answering(&script);
-        let mut named: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
-        let mut servers = BTreeMap::new();
-        for (name, account) in accounts {
-            servers.insert(name.to_owned(), account.server());
-            named.insert(name.to_owned(), Box::new(account));
-        }
+        let names: Vec<String> = accounts.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let named: BTreeMap<String, Box<dyn VaultAccount>> =
+            accounts.into_iter().map(|(name, account)| (name.to_owned(), account)).collect();
         let replacements = Replacements {
             approver: Some(Box::new(dialog.clone())),
             named_vault_accounts: named,
             ..Replacements::default()
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-        let moving = Self { daemon, sandbox, dialog, servers };
-        for name in moving.servers.keys() {
+        let moving =
+            Self { daemon, sandbox, dialog, servers: BTreeMap::new(), unlocked: names.len() };
+        for name in &names {
             let unlocked = moving.call(name, &Request::VaultUnlock);
             assert!(matches!(unlocked, Response::Vault(_)), "(unlock {name}): {unlocked:?}");
         }
@@ -135,7 +156,7 @@ impl Moving {
 
     /// The dialogs of the test, after the unlocks.
     fn shown(&self) -> Vec<prompt::PromptRequest> {
-        self.dialog.shown().into_iter().skip(self.servers.len()).collect()
+        self.dialog.shown().into_iter().skip(self.unlocked).collect()
     }
 
     fn audit(&self) -> String {
@@ -392,4 +413,92 @@ fn an_ssh_key_item_a_key_entry_names_is_refused_with_the_entry() {
     let error = refused(moving.move_item("home", "deploy", "work"));
     assert_eq!(error.reason.as_deref(), Some("named-by-entry"));
     assert!(error.message.contains("[keys.deploy] names it"), "{}", error.message);
+}
+
+/// A KeePass database under [`MASTER_PASSWORD`] at `path`, without a recycle bin, holding
+/// `entries` in its root group.
+fn keepass_database(path: &std::path::Path, entries: Vec<TestEntry>) {
+    let writer = Kdbx4Writer::new();
+    let root = TestGroup { uuid: [1; 16], name: "Root".into(), entries, groups: Vec::new() };
+    let xml = database_xml("Moved", None, &root, &mut writer.protector());
+    let key = CompositeKey::new(Some(MASTER_PASSWORD), None).unwrap();
+    fs::write(path, writer.write(&key, &xml)).unwrap();
+}
+
+/// An account over the database at `path`, its cache beside it, not unlocked.
+fn keepass_account(path: &std::path::Path) -> KeePassAccount {
+    let location =
+        KeePassLocation { database: path.to_owned(), key_file: None, accept_weak_kdf: true };
+    KeePassAccount::open(location, &path.with_extension("cache"))
+}
+
+#[test]
+fn an_entry_moves_between_two_real_databases_and_leaves_no_unwiped_copy_of_its_secrets() {
+    let scratch = crate::test_support::TestDirectory::new("move-keepass-files");
+    let (personal, work) = (scratch.path().join("personal.kdbx"), scratch.path().join("work.kdbx"));
+    let mut entry = TestEntry::login(7, "GitHub", "octo", PASSWORD);
+    entry.fields.push(TestField {
+        key: "URL".into(),
+        value: "https://github.com".into(),
+        protected: false,
+    });
+    entry.fields.push(TestField { key: "PIN".into(), value: "2468".into(), protected: true });
+    keepass_database(&personal, vec![entry]);
+    keepass_database(&work, Vec::new());
+    let path_of = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+    let config = format!(
+        "[vaults.personal]\nkind = \"keepass\"\npath = \"{}\"\nlock_after = \"never\"\n\
+         cli_gate = \"confirm\"\n\n[vaults.work]\nkind = \"keepass\"\npath = \"{}\"\n\
+         lock_after = \"never\"\ncli_gate = \"confirm\"\n",
+        path_of(&personal),
+        path_of(&work)
+    );
+    let accounts: Vec<(&str, Box<dyn VaultAccount>)> = vec![
+        ("personal", Box::new(keepass_account(&personal))),
+        ("work", Box::new(keepass_account(&work))),
+    ];
+    let moving = Moving::start_over("move-keepass", &config, accounts, &[DialogAnswer::Approve]);
+
+    // The whole move, from the request to the answer, on this thread: every copy of the
+    // password it frees is wiped first.
+    let mut answer = None;
+    let freed = unwiped_copies_freed(PASSWORD.as_bytes(), || {
+        answer = Some(moving.move_item("personal", "GitHub", "work"));
+    });
+    let answer = moved(answer.unwrap());
+    assert_eq!(
+        freed, 0,
+        "(move between databases): expected no unwiped copy of the password freed | received: {freed}"
+    );
+    assert!(answer.deleted_for_good, "(personal, no recycle bin): expected the original deleted");
+    let prompt::Action::MoveItem { deletes_for_good, .. } = &moving.shown()[0].action else {
+        panic!("(dialog): expected a move");
+    };
+    assert!(deletes_for_good, "(dialog): expected it to say the original is deleted for good");
+    drop(moving);
+
+    // Both files, read cold.
+    let mut reopened_work = keepass_account(&work);
+    reopened_work.unlock(MASTER_PASSWORD).unwrap();
+    let items = reopened_work.items().unwrap();
+    let moved_item = items
+        .iter()
+        .find(|item| item.name == "GitHub")
+        .unwrap_or_else(|| panic!("(work.kdbx reopened): expected GitHub | received: {items:?}"));
+    assert_eq!(moved_item.id, answer.to_id);
+    let EditableItem::Login(login) = reopened_work.editable_item(&moved_item.id).unwrap() else {
+        panic!("(work.kdbx reopened): expected a login");
+    };
+    assert_eq!(login.username.as_deref(), Some("octo"));
+    assert_eq!(login.password.as_deref().map(String::as_str), Some(PASSWORD));
+    assert_eq!(login.uris.first().and_then(|uri| uri.uri.as_deref()), Some("https://github.com"));
+    let pin = login.fields.iter().find(|field| field.name.as_deref() == Some("PIN"));
+    assert!(
+        matches!(pin.map(|field| &field.value), Some(CustomValue::Hidden(Some(value))) if value.as_str() == "2468"),
+        "(work.kdbx reopened): expected the hidden PIN | received: {pin:?}"
+    );
+    let mut reopened_personal = keepass_account(&personal);
+    reopened_personal.unlock(MASTER_PASSWORD).unwrap();
+    let left = reopened_personal.items().unwrap();
+    assert!(left.is_empty(), "(personal.kdbx reopened): expected no item | received: {left:?}");
 }
