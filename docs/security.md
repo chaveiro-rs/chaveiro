@@ -803,9 +803,13 @@ for its own, leaves the process as it was.
 
 The agent answers once the new window is up in the tray, which it tells by its
 subscription to the agent's events. A new window that ends first, or is not up within 5
-seconds, is ended, and the old one stays the window. From the switch on, only the new
-window hears the agent's requests to come up: the old one's subscription is closed. A
-`chaveiro gui` while the new window starts brings it up as soon as it is. Opening the
+seconds, is ended, and the old one stays the window, with two exceptions. If the old
+window has ended by then, a new one that still runs stays the window, late. If another
+window opened meanwhile, that one stays, and the old one's subscription is closed. From
+the switch on, the agent's requests to come up go to the new window. The old window's
+subscription is closed once the new one subscribes; a request it had already received
+then, it passes on as it ends. A `chaveiro gui` while the new window starts brings it up
+as soon as it is. Opening the
 window from the old tray icon while the agent is asked waits for the answer, and then
 brings up whichever process stays. When the answer is lost, the old window asks the agent
 whether it is still the window, and ends if it is not.
