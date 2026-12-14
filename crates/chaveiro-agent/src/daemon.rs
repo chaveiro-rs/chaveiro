@@ -1206,7 +1206,11 @@ impl Daemon {
                 for key in unlocked_keys {
                     let Some(state) = follower.upgrade() else { return };
                     state.offer_baseline_key(key);
-                    // The key derivation behind it opened the user key.
+                    // The key was derived on the thread that unlocked, but checking the
+                    // baseline runs HMAC under it here, and a file that loosens the baseline
+                    // opens the reload dialog on this thread: its proof can check the master
+                    // password, and the reload rebuilds the key list, which opens the sealed
+                    // user key to derive the baseline's key again.
                     chaveiro_core::secret::scrub_stack();
                 }
             })
@@ -1218,8 +1222,7 @@ impl Daemon {
             let (sync_wanted, sync_wake) = mpsc::channel();
             let (idle_changed, idle_wake) = mpsc::channel();
             let follower = Arc::clone(&state);
-            thread::Builder::new()
-                .name("vault-changes".to_owned())
+            chaveiro_core::secret::scrubbing_thread("vault-changes")
                 .spawn(move || {
                     // The sender lives in the vault's service, which the state keeps: the
                     // loop ends with the process.
@@ -1227,6 +1230,10 @@ impl Daemon {
                         // A failed sync changed nothing the keys or the idle timer read.
                         if change != VaultChange::SyncFailed {
                             follower.rebuild_keys();
+                            // The rebuild derives the baseline's key from the unlocked
+                            // vault: from the user key, opened under its session key, or
+                            // from a KeePass database's key.
+                            chaveiro_core::secret::scrub_stack();
                             // What was just unlocked is as old as the last time it was open.
                             if change == VaultChange::Unlocked {
                                 let _ = sync_wanted.send(());

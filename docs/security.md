@@ -363,8 +363,9 @@ Some copies remain out of reach:
     like any other secret but kept in the clear in the agent's memory: whoever can read
     that memory can open what they seal. `chaveiro status` names the backend on its
     `sealed` row, and `chaveiro-agent --check` lists the fallback as a problem.
-  - After each request the agent wipes 128 KiB of its stack below the loop that served
-    it. Crypto code leaves copies there that no drop reaches, such as an AES key schedule:
+  - After each request, and after each rebuild of the key list that a vault unlock, sync
+    or lock sets off, the agent wipes 128 KiB of its stack below the loop that did the
+    work. Crypto code leaves copies there that no drop reaches, such as an AES key schedule:
     a memory dump taken after a vault read found the user key in that dead stack, and
     after a lock too, until this wipe.
 - On Linux the agent cannot be dumped or traced by your other programs
