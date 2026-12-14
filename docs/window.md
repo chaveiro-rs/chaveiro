@@ -304,7 +304,9 @@ with an agent older than key files sent whole.
   for a vault key) at every use, each with a line on what it means.
 - **Kept unlocked for** and **At most, when asked for longer**: never, 15 minutes, an hour,
   8 hours, the session, or a duration you type, such as `30m` or `1h30m`.
-- **Locks again on**: screen lock, suspend, log out.
+- **Locks again on**: screen lock, suspend, log out. A key whose entry or item names no
+  events locks on all three (on macOS, on screen lock and suspend), and they show as on;
+  turning one off is marked as making the key easier to use.
 - **Answers requests from**: the origins, one per row, and a field to add one (`local`,
   `wsl`, `container`, `unknown`, `forwarded:<host>`); a malformed one is named under the field.
 - Whether the dialog alone may approve (never a terminal), and whether it offers a burst of

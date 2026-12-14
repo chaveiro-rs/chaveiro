@@ -142,6 +142,20 @@ pub enum RelockEvent {
     Logout,
 }
 
+impl RelockEvent {
+    /// The events a vault, a key file entry and a vault key item lock on when they name
+    /// none: every event this platform reports, so that walking away from the computer
+    /// leaves nothing open. macOS reports no logout (a logout there is a screen lock).
+    #[must_use]
+    pub fn defaults() -> BTreeSet<Self> {
+        let mut events = BTreeSet::from([Self::ScreenLock, Self::Suspend]);
+        if cfg!(not(target_os = "macos")) {
+            events.insert(Self::Logout);
+        }
+        events
+    }
+}
+
 impl FromStr for RelockEvent {
     type Err = String;
 
@@ -384,14 +398,15 @@ pub struct KeyPolicy {
 
 impl KeyPolicy {
     /// The policy of a vault SSH key that carries no `chaveiro.*` fields and has no local
-    /// entry: one click per use, local requests only.
+    /// entry: one click per use, local requests only, locked again with the system
+    /// ([`RelockEvent::defaults`]).
     #[must_use]
     pub fn vault_default() -> Self {
         Self {
             gate: Gate::Confirm,
             retain: Retention::Session,
             max_retain: Retention::Session,
-            relock_on: BTreeSet::new(),
+            relock_on: RelockEvent::defaults(),
             origins: vec![OriginRule::Local],
             prompt: PromptMode::Any,
             burst: true,
@@ -537,6 +552,18 @@ mod tests {
             "lock".parse::<RelockEvent>().unwrap_err(),
             "expected screen-lock | suspend | logout | received: \"lock\""
         );
+    }
+
+    #[test]
+    fn the_default_relock_events_are_every_event_the_platform_reports() {
+        let expected: &[RelockEvent] = if cfg!(target_os = "macos") {
+            &[RelockEvent::ScreenLock, RelockEvent::Suspend]
+        } else {
+            &[RelockEvent::ScreenLock, RelockEvent::Suspend, RelockEvent::Logout]
+        };
+        let received: Vec<RelockEvent> = RelockEvent::defaults().into_iter().collect();
+        assert_eq!(received, expected, "(RelockEvent::defaults): expected {expected:?}");
+        assert_eq!(KeyPolicy::vault_default().relock_on, RelockEvent::defaults());
     }
 
     #[test]

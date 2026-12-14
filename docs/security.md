@@ -32,7 +32,8 @@ A program running as you has your files, your network and your display. Against 
   unless its `origins` say so: see [Containers](#containers). This also keeps root on a
   remote host from using your forwarded agent beyond what you allowed.
 - It cannot wait for a key or a vault left open for days. Retention has a ceiling, a vault
-  locks after going unused, and screen lock, suspend and logout lock both again.
+  locks after going unused, and screen lock, suspend and logout lock both again unless
+  their `relock_on` turns them off.
 - It cannot use a private key it reads on disk: a key file without a passphrase is refused
   unless its entry says `allow_unencrypted = true`, and a file key never leaves the device,
   so a leaked vault does not reach it.
@@ -84,9 +85,9 @@ holds everything in memory at that moment, pinned pages included: pinning keeps 
 of swap, not out of a hibernation file. It takes root or the disk to get one. Anything
 unlocked when the image was taken can be read from it, on every system.
 
-What keeps a vault out of it is locking first. A vault or key that locks on `suspend`
-(`relock_on`) is wiped before the system sleeps, and so is not in the hibernation file
-written after that. On Linux the lock races the suspend until the agent holds an inhibitor
+What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
+its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in
+the hibernation file written after that. On Linux the lock races the suspend until the agent holds an inhibitor
 (#222). Full-disk encryption (BitLocker, FileVault, LUKS) keeps the hibernation file and
 swap unreadable to someone who takes the disk while the machine is off.
 
@@ -820,7 +821,8 @@ anything:
 - Outside the keys, a longer `[agent].burst`, a weaker `[vault].cli_gate`, a longer
   `lock_after` (or `never`), an event taken out of `[vault].relock_on`, a longer
   `clipboard_clear`, a longer `quick_unlock_max_age` and `quick_unlock_after_restart`
-  turned on loosen. A setting the file leaves out counts at its default.
+  turned on loosen. A setting the file leaves out counts at its default: `relock_on`
+  left out names every event, so writing `relock_on = []` is asked first.
 - When nothing loosens, the file loads as before, without a dialog and without a record.
 - When something does, one dialog lists every loosened key with its changes and every
   loosened setting, and starts on Cancel. It asks for one proof, whatever the number of

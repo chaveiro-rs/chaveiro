@@ -138,7 +138,8 @@ pub struct VaultConfig {
     /// Idle time after which the vault locks. `None` keeps it unlocked until an event or
     /// the user locks it.
     pub lock_after: Option<Duration>,
-    /// Session events that lock the vault.
+    /// Session events that lock the vault: [`RelockEvent::defaults`] when the file names
+    /// none, nothing for `relock_on = []`.
     pub relock_on: BTreeSet<RelockEvent>,
     /// What a secret field read by the CLI or another IPC client requires.
     pub cli_gate: Gate,
@@ -613,7 +614,7 @@ fn validate_vault(raw: RawVault, problems: &mut Problems) -> VaultConfig {
         relock_on: problems
             .parse_list("vault.relock_on", raw.relock_on.as_deref())
             .map(BTreeSet::from_iter)
-            .unwrap_or_default(),
+            .unwrap_or_else(RelockEvent::defaults),
         cli_gate,
         clipboard_clear: problems
             .parse("vault.clipboard_clear", raw.clipboard_clear.as_deref(), parse_duration)
@@ -895,7 +896,7 @@ fn file_key_policy(
         gate,
         retain,
         max_retain,
-        relock_on: input.relock_on.unwrap_or_default(),
+        relock_on: input.relock_on.unwrap_or_else(RelockEvent::defaults),
         origins: input.origins.unwrap_or_else(|| vec![OriginRule::Local]),
         prompt: input.prompt.unwrap_or_default(),
         burst: input.burst.unwrap_or(gate == Gate::Confirm),
@@ -1050,7 +1051,33 @@ origins = ["local"]
         assert_eq!(policy.origins, [OriginRule::Local]);
         assert_eq!(policy.prompt, PromptMode::Any);
         assert!(policy.burst);
-        assert!(policy.relock_on.is_empty());
+        assert_eq!(policy.relock_on, RelockEvent::defaults());
+    }
+
+    /// #208: what names no events locks with the system; `relock_on = []` keeps it open.
+    #[test]
+    fn relock_on_left_out_locks_with_the_system_and_an_empty_list_keeps_it_open() {
+        let unset: Config = "[vault]\nserver = \"https://vault.example.com\"\n\
+                             [keys.work]\npath = \"w\"\n"
+            .parse()
+            .unwrap();
+        let emptied: Config = "[vault]\nserver = \"https://vault.example.com\"\nrelock_on = []\n\
+                               [keys.work]\npath = \"w\"\nrelock_on = []\n"
+            .parse()
+            .unwrap();
+        for (case, config, expected) in [
+            ("left out", &unset, RelockEvent::defaults()),
+            ("relock_on = []", &emptied, BTreeSet::new()),
+        ] {
+            let vault = config.vault.as_ref().map(|vault| vault.relock_on.clone());
+            assert_eq!(
+                vault.as_ref(),
+                Some(&expected),
+                "(vault.relock_on {case}): expected {expected:?} | received: {vault:?}"
+            );
+            let key = file_policy(config, "work").relock_on;
+            assert_eq!(key, expected, "(keys.work.relock_on {case}): expected {expected:?}");
+        }
     }
 
     #[test]

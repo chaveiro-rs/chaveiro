@@ -1753,7 +1753,9 @@ fn new_key_policy(asked: &VaultSshKeyPolicy) -> SshKeyPolicy {
         gate: asked.gate.clone().unwrap_or_else(|| "confirm".to_owned()),
         retain: asked.retain.clone().unwrap_or_else(|| "session".to_owned()),
         max_retain: asked.max_retain.clone().unwrap_or_else(|| "session".to_owned()),
-        relock_on: asked.relock_on.clone().unwrap_or_default(),
+        relock_on: asked.relock_on.clone().unwrap_or_else(|| {
+            chaveiro_core::policy::RelockEvent::defaults().iter().map(ToString::to_string).collect()
+        }),
         origins: asked.origins.clone().unwrap_or_else(|| vec!["local".to_owned()]),
         gui_only: asked.prompt.as_deref() == Some("gui-only"),
         burst: asked.burst.unwrap_or(true),

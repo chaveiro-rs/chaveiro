@@ -1940,6 +1940,45 @@ pub(crate) mod tests {
         assert!(last_audit_record().contains(r#""reason":"suspend""#));
     }
 
+    /// #208: a `[vault]` that names no `relock_on` locks on a screen lock and on suspend;
+    /// with `relock_on = []`, and a key item that turns its events off too, it stays open.
+    #[test]
+    fn a_vault_without_relock_on_locks_with_the_system_and_an_empty_list_keeps_it_open() {
+        for (case, relock_line, stays_open) in
+            [("left out", "", false), ("relock_on = []", "relock_on = []\n", true)]
+        {
+            let config = format!("{VAULT_SECTION}lock_after = \"never\"\n{relock_line}");
+            let label = if stays_open { "vault-relock-none" } else { "vault-relock-default" };
+            let sandbox = Sandbox::new(label, &config);
+            // The key item turns its own events off, so only the section decides.
+            let carried = KeyPolicy {
+                relock_on: std::collections::BTreeSet::new(),
+                ..KeyPolicy::vault_default()
+            };
+            let account = FakeVaultAccount::locked().with_key("item-1", "deploy", carried);
+            let daemon = start_with_vault(&sandbox, "deny", account);
+            let vault = daemon.state.vault.as_ref().unwrap();
+            for event in [SessionEvent::Locked, SessionEvent::Suspending] {
+                vault.service.prove_password(MASTER_PASSWORD).unwrap();
+                // Until the list is rebuilt from the open vault, the key has the cautious
+                // policy of a locked one.
+                eventually("the key list rebuilt after the unlock", || {
+                    daemon
+                        .agent()
+                        .statuses()
+                        .iter()
+                        .any(|key| key.name == "deploy" && key.policy.relock_on.is_empty())
+                });
+                on_session_event(&daemon.state, event);
+                let open = vault.service.state().is_unlocked();
+                assert_eq!(
+                    open, stays_open,
+                    "(vault relock_on {case}, {event:?}): expected open = {stays_open} | received: {open}"
+                );
+            }
+        }
+    }
+
     /// Regression (review of #33): a screen lock while a login was on the network found
     /// the vault locked and did nothing; the login then unlocked it behind the lock.
     #[test]
