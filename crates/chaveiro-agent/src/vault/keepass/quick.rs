@@ -176,7 +176,7 @@ impl VaultQuickUnlocking for KeePassAccount {
                                     .to_owned(),
                             });
                         };
-                        let key = CompositeKey::from_digest(*digest);
+                        let key = CompositeKey::copied_from_digest(&digest);
                         // The slow part, here so the account is free meanwhile.
                         let file = read_database_file(&location.database)
                             .map_err(OpenFailure::Unavailable)

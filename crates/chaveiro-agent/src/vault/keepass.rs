@@ -171,7 +171,7 @@ impl Unlocked {
     /// # Errors
     /// Why it does not open, in `expected | received` words.
     fn composite_key(&self) -> Result<CompositeKey, String> {
-        Ok(CompositeKey::from_digest(*open_key(&self.key)?))
+        with_opened_key(&self.key, CompositeKey::copied_from_digest)
     }
 
     /// What one write needs to open the file as read: the transformed key unsealed, and the
@@ -184,7 +184,7 @@ impl Unlocked {
         if let Err(reason) = &self.editable {
             return Err(reason.clone());
         }
-        let transformed = TransformedKey::from_bytes(*open_key(&self.copy.transformed)?);
+        let transformed = with_opened_key(&self.copy.transformed, TransformedKey::copied_from)?;
         Ok(ReadForWrite { bytes: Arc::clone(&self.copy.bytes), transformed })
     }
 
@@ -195,17 +195,22 @@ impl Unlocked {
     }
 }
 
-/// A 32-byte key sealed here, opened for one use and wiped when dropped.
+/// Opens a 32-byte key sealed here for one use: `use_key` reads it where it was unsealed,
+/// and that buffer is wiped when this returns. Handing out a reference rather than an array
+/// keeps the key from being copied to the stack on its way to the boxed key types.
 ///
 /// # Errors
 /// Why it does not open (the session ended, the backend failed), or a value of another
 /// length, in `expected | received` words.
-fn open_key(sealed: &SealedValue) -> Result<Zeroizing<[u8; 32]>, String> {
+fn with_opened_key<T>(
+    sealed: &SealedValue,
+    use_key: impl FnOnce(&[u8; 32]) -> T,
+) -> Result<T, String> {
     let opened = sealed.unseal().map_err(|error| error.to_string())?;
-    let bytes = <[u8; 32]>::try_from(opened.expose()).map_err(|_| {
+    let key = <&[u8; 32]>::try_from(opened.expose()).map_err(|_| {
         format!("(sealed database key): expected 32 bytes | received: {}", opened.len())
     })?;
-    Ok(Zeroizing::new(bytes))
+    Ok(use_key(key))
 }
 
 /// What [`Unlocked::canary`] holds: no secret.

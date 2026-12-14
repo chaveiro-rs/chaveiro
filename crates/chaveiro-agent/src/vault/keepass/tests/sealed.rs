@@ -276,9 +276,9 @@ fn a_sealed_database_key_of_another_length_is_refused() {
     let session = SealingSession::start().unwrap();
     let short = session.seal(&[7; 16]).unwrap();
     assert_eq!(
-        open_key(&short).map(|_| ()).unwrap_err(),
+        with_opened_key(&short, |_| ()).unwrap_err(),
         "(sealed database key): expected 32 bytes | received: 16"
     );
     let right = session.seal(&[7; 32]).unwrap();
-    assert_eq!(*open_key(&right).unwrap(), [7; 32]);
+    assert_eq!(with_opened_key(&right, |key| *key).unwrap(), [7; 32]);
 }
