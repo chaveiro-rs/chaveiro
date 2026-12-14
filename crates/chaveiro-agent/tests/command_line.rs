@@ -31,7 +31,9 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(label: &str) -> Self {
-        let directory = std::env::temp_dir()
+        // Not `temp_dir()` itself: on macOS a socket under it passes the 104 bytes of
+        // `sun_path`, and a run that should serve would end at its start.
+        let directory = chaveiro_platform::paths::Paths::sandbox_base_directory()
             .join(format!("chaveiro-agent-command-line-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(directory.join("home")).unwrap();
@@ -336,7 +338,10 @@ fn a_run_of_a_serving_agent_returns_and_ends_the_process_it_restarted_as() {
     let runner = thread::spawn(move || {
         // No configuration file: the agent serves an empty one until it is ended.
         let result = sandbox.run_until(&[], Duration::from_secs(3));
-        let _ = sender.send(result.map(|output| output.status));
+        let _ =
+            sender.send(result.map(|output| {
+                (output.status, String::from_utf8_lossy(&output.stderr).into_owned())
+            }));
     });
 
     let result = receiver.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
@@ -348,7 +353,7 @@ fn a_run_of_a_serving_agent_returns_and_ends_the_process_it_restarted_as() {
     runner.join().unwrap();
     if cfg!(windows) {
         assert!(
-            matches!(&result, Ok(status) if status.code() == Some(0)),
+            matches!(&result, Ok((status, _)) if status.code() == Some(0)),
             "(first process of a serving agent): expected status 0 once the second serves | \
              received: {result:?}"
         );
