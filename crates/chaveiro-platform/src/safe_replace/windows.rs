@@ -71,6 +71,17 @@ pub(crate) fn move_replacing(from: &Path, to: &Path) -> io::Result<()> {
     if moved == 0 { Err(last_error("MoveFileExW")) } else { Ok(()) }
 }
 
+/// Moves `from` to `to` unless something is at `to`, and returns once the move is on
+/// disk. Without `MOVEFILE_REPLACE_EXISTING` the system refuses a name that is taken.
+pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let source = wide_path(from);
+    let destination = wide_path(to);
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    let moved =
+        unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if moved == 0 { Err(last_error("MoveFileExW")) } else { Ok(()) }
+}
+
 /// `path` as the NUL-terminated UTF-16 the system takes.
 fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
