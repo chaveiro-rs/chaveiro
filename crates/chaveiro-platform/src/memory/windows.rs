@@ -35,6 +35,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{Hardening, HardeningScope, MeasureOutcome};
+use crate::mitigation::Policies;
 use crate::process::windows::{CreatedProcess, create_process};
 use crate::process::{ChildProcess, ChildRequest};
 use crate::win32::{CurrentUser, SecurityDescriptor, last_error};
@@ -215,7 +216,7 @@ fn spawn_in_window<P>(
     let state = DEFAULT_ACCESS.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(access) = state.as_ref() else {
         let (request, prepared) = prepare()?;
-        return Ok((create_process(&request, None, extra_flags)?, prepared));
+        return Ok((create_process(&request, None, extra_flags, Policies::ALL)?, prepared));
     };
     let restricted = SecurityDescriptor::from_sddl(&access.restricted_sddl)?;
     // SAFETY: `original` holds the TOKEN_DEFAULT_DACL the system wrote, for which it is
@@ -226,7 +227,8 @@ fn spawn_in_window<P>(
     let mut window = SpawnWindow { restricted: &restricted, closed: false };
     // The request goes with the closure, so the child's ends of the pipes close here.
     let created = prepare().and_then(|(request, prepared)| {
-        create_process(&request, Some(&restricted), extra_flags).map(|created| (created, prepared))
+        create_process(&request, Some(&restricted), extra_flags, Policies::ALL)
+            .map(|created| (created, prepared))
     });
     // Puts the restricted list back, then sweeps the threads.
     match (created, window.close()) {
@@ -1219,7 +1221,12 @@ mod tests {
             }
         };
         opened.retain(|handle| handle.as_raw_handle() == own);
-        // SAFETY: `own` is open; `stray` may be no handle, which the call reports as false.
+        // A child born with strict handle checks ends when it uses a value that is no
+        // handle, so the table says first whether the value is one here.
+        if !crate::handle_table::is_open_in_this_process(stray.addr()) {
+            return "not inherited";
+        }
+        // SAFETY: both are open handles of this process.
         if unsafe { CompareObjectHandles(own, stray) } != 0 { "inherited" } else { "not inherited" }
     }
 

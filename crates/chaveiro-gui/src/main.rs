@@ -77,6 +77,9 @@ mod headless_tests;
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // First thing: a library loaded from here on comes from System32, never from the
+    // working directory or PATH. Best effort; nothing to report from this program.
+    let _ = chaveiro_platform::mitigation::restrict_library_search();
     // Before anything that can panic: the default hook would print the message, and with it
     // whatever value the program was holding.
     chaveiro_platform::panic_report::install();

@@ -40,6 +40,7 @@ use windows_sys::Win32::System::Threading::{
 use super::{Restart, STARTED_SIGNAL_OPTION, SignalName, StartedSignal};
 use crate::ipc::windows::ensure_owned_by_current_user;
 use crate::memory::{MeasureOutcome, restrict_process_and_threads, restricted_descriptor};
+use crate::mitigation::Policies;
 use crate::process::windows::{CreatedProcess, create_process};
 use crate::process::{ChildRequest, ChildStdio};
 use crate::win32::{CurrentUser, SecurityDescriptor, last_error, wide};
@@ -67,7 +68,7 @@ pub(super) fn restart_detached(arguments: Vec<OsString>) -> Restart {
             .stdin(ChildStdio::inherit())
             .stdout(ChildStdio::inherit())
             .stderr(ChildStdio::inherit());
-        launch(request, |request, name| request.args([STARTED_SIGNAL_OPTION, name]))
+        launch(request, Policies::ALL, |request, name| request.args([STARTED_SIGNAL_OPTION, name]))
     });
     match launched {
         Ok(Launched { code, .. }) => Restart::Exit { code },
@@ -91,7 +92,7 @@ pub(crate) struct Launched {
     pub(crate) full_access_held: Duration,
 }
 
-/// Starts `request`, with the name of the started signal's pipe handed to it by
+/// Starts `request`, born with `policies`, with the name of the started signal's pipe handed to it by
 /// `with_signal`, as the second process of a restart, then waits for it to serve or end.
 ///
 /// The error is one from before the child runs unattended: a child this cannot keep a
@@ -99,6 +100,7 @@ pub(crate) struct Launched {
 /// returns how it ended.
 pub(crate) fn launch(
     request: ChildRequest,
+    policies: Policies,
     with_signal: impl FnOnce(ChildRequest, &str) -> ChildRequest,
 ) -> io::Result<Launched> {
     let descriptor = restricted_descriptor()?;
@@ -109,7 +111,7 @@ pub(crate) fn launch(
     let name = SignalName::random()?;
     let pipe = create_signal_pipe(&name)?;
     let request = with_signal(request, &name.to_string());
-    let created = create_process(&request, Some(&descriptor), DETACHED_PROCESS)?;
+    let created = create_process(&request, Some(&descriptor), DETACHED_PROCESS, policies)?;
     let opened = Instant::now();
     let kept = keep_wait_access(&created);
     let child_id = created.id;

@@ -15,6 +15,7 @@ use chaveiro_agent::{autostart_notice, check, diagnostics, hardening};
 use chaveiro_platform::console;
 use chaveiro_platform::environment::{self, LoaderStart};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
+use chaveiro_platform::mitigation;
 use chaveiro_platform::paths::Paths;
 use chaveiro_platform::restart::{self, Restart};
 use chaveiro_platform::system_log::{self, SystemLog};
@@ -95,12 +96,16 @@ fn check(config_file: Option<PathBuf>) -> ExitCode {
 /// [`environment::start_without_loader_variables`], which `main` calls first.
 #[allow(unsafe_code, reason = "the loader start changes the environment; see SAFETY")]
 fn start_without_loader_variables_from_main() -> LoaderStart {
-    // SAFETY: only `main` calls this, before anything else, so this is the only thread.
+    // SAFETY: only `main` calls this, before anything that starts a thread (the library
+    // search restriction before it starts none), so this is the only thread.
     unsafe { environment::start_without_loader_variables() }
 }
 
 fn main() -> ExitCode {
-    // Before anything else: on Linux, a loader variable in the environment starts the agent
+    // First thing: a library loaded from here on comes from System32, never from the
+    // working directory or PATH. The status reports how it went.
+    let library_search = mitigation::restrict_library_search();
+    // Then, on Linux, a loader variable in the environment starts the agent
     // again without it, so the library it names is not in the process that holds the keys.
     // Nothing is read or held yet, and this does not return when it starts again.
     let loader_start = start_without_loader_variables_from_main();
@@ -167,7 +172,7 @@ fn main() -> ExitCode {
     }
     log_loader_start(loader_start);
     // Before any key is read: the measures protect only what comes after them.
-    hardening::harden_process(restarted);
+    hardening::harden_process(restarted, library_search);
     let Some(home) = std::env::home_dir() else {
         diagnostics::error(format_args!(
             "(home directory): expected one for this user | received: none"

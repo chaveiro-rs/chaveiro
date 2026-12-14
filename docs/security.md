@@ -624,6 +624,28 @@ Some copies remain out of reach:
   wait and end on the restarted process, and that the same check catches a launcher that
   keeps its handle. Not checked: Explorer at a real login, since the check needs a
   session that starts the agent from the `Run` key.
+- On Windows the restarted agent is born with mitigation policies, set at creation
+  (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`) because an AppInit DLL loads with `user32`,
+  before `main` could set them: no AppInit DLLs, Winsock LSPs, global window hooks or
+  legacy IMEs (`extension_points_disabled`); no images from a network share or with a low
+  integrity label, and System32 first (`remote_images_blocked`,
+  `low_label_images_blocked`, `system32_images_preferred`); a stale handle ends the process
+  instead of reaching whatever reused it (`strict_handle_checks`); only images Microsoft
+  signed and no code generated at run time (`microsoft_signed_only`,
+  `dynamic_code_prohibited`). The window and the dialog are born with the same seven: Slint
+  draws them with its software renderer, so no graphics driver needs loading. The cost is
+  that an input method Microsoft did not sign does not load into the window or the dialog
+  either; such an input method would otherwise see every key of a passphrase. Every
+  program first limits the libraries it loads after its start to System32
+  (`library_search_system32`), so none comes from the working directory or `PATH`.
+  The agent reads each policy back from the system (`GetProcessMitigationPolicy`):
+  `chaveiro status` counts the ones in effect and `--json` names them, and one that is off,
+  as when the restart failed, is listed under problems. A test sets a global
+  `SetWindowsHookEx` hook from another process and shows its DLL loaded into a process
+  without the policies and not into one with them. AppInit DLLs were not tried: they need
+  an administrator to set them in `HKLM` and Secure Boot turns them off; the readback of
+  `extension_points_disabled` is what covers them. `chaveiro-agent --check` does not run
+  as the restarted agent, so it has no policies to read back and does not list them.
 - The dialog is a separate program that lives for one question. A UI toolkit cannot promise
   to wipe the text you typed, so the process ending is what clears it.
 - At most 128 connections are served at once on the agent's socket, and 16 on the control

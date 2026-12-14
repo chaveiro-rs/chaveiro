@@ -33,11 +33,13 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::{ChildKind, ChildProcess, ChildRequest, StdioSource};
+use crate::mitigation::Policies;
 use crate::win32::{SecurityDescriptor, last_error};
 
 /// A console program the daemon starts must not flash a console window before its own.
@@ -122,10 +124,13 @@ impl CreatedChild {
 ///
 /// Of the handles this process holds open and inheritable, only the three standard
 /// streams are inherited, through `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
+///
+/// The child is born with `policies` (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`).
 pub(crate) fn create_process(
     request: &ChildRequest,
     descriptor: Option<&SecurityDescriptor>,
     extra_flags: u32,
+    policies: Policies,
 ) -> io::Result<CreatedProcess> {
     let application = wide_checked(request.program.as_os_str(), "program")?;
     let mut command_line = command_line(&request.program, &request.arguments)?;
@@ -150,8 +155,12 @@ pub(crate) fn create_process(
 
     // A stream this process does not have (no handle) has nothing to inherit.
     let inherited: Vec<HANDLE> = streams.iter().flatten().map(AsRawHandle::as_raw_handle).collect();
-    let attribute_list =
-        if inherited.is_empty() { None } else { Some(HandleList::new(inherited)?) };
+    let inherit = !inherited.is_empty();
+    let attribute_list = if !inherit && policies == Policies::NONE {
+        None
+    } else {
+        Some(AttributeList::new(inherited, policies.creation_value())?)
+    };
     let mut flags = CREATE_UNICODE_ENVIRONMENT | NO_CONSOLE_WINDOW | extra_flags;
     if let Some(list) = &attribute_list {
         startup.lpAttributeList = list.as_raw();
@@ -180,7 +189,7 @@ pub(crate) fn create_process(
             command_line.as_mut_ptr(),
             attributes,
             attributes,
-            i32::from(attribute_list.is_some()),
+            i32::from(inherit),
             flags,
             environment.as_ptr().cast(),
             ptr::null(),
@@ -259,20 +268,24 @@ fn duplicate_inheritable(source: HANDLE) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(duplicate) })
 }
 
-/// A `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` attribute list, deleted on drop. It keeps the
-/// handle values because the attribute must stay valid until the list is deleted.
-struct HandleList {
+/// An attribute list with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` and
+/// `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, each when it has something to say, deleted on
+/// drop. It keeps the values because an attribute must stay valid until the list is
+/// deleted.
+struct AttributeList {
     /// u64 elements give the alignment the opaque list wants.
     buffer: Vec<u64>,
     handles: Box<[HANDLE]>,
+    policies: Box<u64>,
 }
 
-impl HandleList {
-    fn new(handles: Vec<HANDLE>) -> io::Result<Self> {
+impl AttributeList {
+    fn new(handles: Vec<HANDLE>, policies: u64) -> io::Result<Self> {
+        let count = u32::from(!handles.is_empty()) + u32::from(policies != 0);
         let mut size = 0_usize;
         // SAFETY: a null list asks for the size; the call fails by design with
         // ERROR_INSUFFICIENT_BUFFER, which is checked.
-        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &raw mut size) };
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &raw mut size) };
         let error = io::Error::last_os_error();
         if size == 0 || error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
             return Err(io::Error::new(
@@ -285,27 +298,46 @@ impl HandleList {
         let mut buffer = vec![0_u64; size.div_ceil(8)];
         let list: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
         // SAFETY: `buffer` is writable for `size` bytes, as the first call asked.
-        if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &raw mut size) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(list, count, 0, &raw mut size) } == 0 {
             return Err(last_error("InitializeProcThreadAttributeList"));
         }
         // From here the list is initialised, and dropping `self` deletes it.
         let handles = handles.into_boxed_slice();
-        let this = Self { buffer, handles };
-        // SAFETY: the list is initialised; `handles` is a slice of open inheritable
-        // handles that `this` keeps alive and in place until the list is deleted.
-        let ok = unsafe {
-            UpdateProcThreadAttribute(
-                this.as_raw(),
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                this.handles.as_ptr().cast(),
-                size_of_val(&*this.handles),
-                ptr::null_mut(),
-                ptr::null(),
-            )
-        };
-        if ok == 0 {
-            return Err(last_error("UpdateProcThreadAttribute(HANDLE_LIST)"));
+        let this = Self { buffer, handles, policies: Box::new(policies) };
+        if !this.handles.is_empty() {
+            // SAFETY: the list is initialised; `handles` is a slice of open inheritable
+            // handles that `this` keeps alive and in place until the list is deleted.
+            let ok = unsafe {
+                UpdateProcThreadAttribute(
+                    this.as_raw(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                    this.handles.as_ptr().cast(),
+                    size_of_val(&*this.handles),
+                    ptr::null_mut(),
+                    ptr::null(),
+                )
+            };
+            if ok == 0 {
+                return Err(last_error("UpdateProcThreadAttribute(HANDLE_LIST)"));
+            }
+        }
+        if *this.policies != 0 {
+            // SAFETY: as above; the 64-bit policy word stays boxed in `this`.
+            let ok = unsafe {
+                UpdateProcThreadAttribute(
+                    this.as_raw(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize,
+                    ptr::from_ref::<u64>(&this.policies).cast(),
+                    size_of::<u64>(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                )
+            };
+            if ok == 0 {
+                return Err(last_error("UpdateProcThreadAttribute(MITIGATION_POLICY)"));
+            }
         }
         Ok(this)
     }
@@ -315,7 +347,7 @@ impl HandleList {
     }
 }
 
-impl Drop for HandleList {
+impl Drop for AttributeList {
     fn drop(&mut self) {
         // SAFETY: the list was initialised in `new` and is deleted once.
         unsafe { DeleteProcThreadAttributeList(self.as_raw()) };
