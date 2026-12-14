@@ -293,6 +293,13 @@ impl ReadEntries {
         self.entries.iter().map(|held| &held.shape)
     }
 
+    /// What the read worked out and keeps in plain beside the entries (the listing, the
+    /// keys, the notes for the log), written out for a test to look for secrets in it.
+    #[cfg(test)]
+    pub(super) fn worked_out(&self) -> String {
+        format!("{:?}\n{:?}\n{:?}", self.listed, self.keys, self.notes)
+    }
+
     /// The SSH keys outside the recycle bin, the ones that cannot be served included:
     /// those have no public key, and [`ReadEntries::ssh_key_problems`] says why.
     pub(super) fn ssh_keys(&self) -> Vec<VaultSshKey> {

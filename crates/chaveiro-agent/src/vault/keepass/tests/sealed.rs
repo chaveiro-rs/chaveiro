@@ -377,3 +377,104 @@ fn a_sealed_database_key_of_another_length_is_refused() {
     let right = session.seal(&[7; 32]).unwrap();
     assert_eq!(with_opened_key(&right, |key| *key).unwrap(), [7; 32]);
 }
+
+/// The secrets of [`every_kind_of_entry`], by the entry that holds them.
+const LOGIN_SECRETS: [&str; 4] =
+    ["login-password-7q", "login-notes-7q", "hidden-field-7q", "JBSWY3DPEHPK3PXP"];
+/// A login's custom field shown as text: sealed while held, like the others.
+const TEXT_FIELD_SECRET: &str = "text-field-7q";
+const CARD_SECRETS: [&str; 2] = ["4111111111111111", "card-code-7q"];
+const IDENTITY_SECRETS: [&str; 3] = ["078-05-1120", "X12345678Q", "D-1234-5678-90"];
+const KEY_ENTRY_SECRET: &str = "key-entry-token-7q";
+
+/// An unlocked database with a login, a card, an identity and an SSH key entry, each with
+/// the secrets its kind holds.
+fn every_kind_of_entry(label: &str) -> (Scratch, KeePassAccount) {
+    let scratch = Scratch::new(label);
+    let mut writer = Kdbx4Writer::new();
+    let mut login = TestEntry::login(1, "site", "ana", LOGIN_SECRETS[0]);
+    login.fields.extend([
+        field("Notes", LOGIN_SECRETS[1], false),
+        field("Recovery", LOGIN_SECRETS[2], true),
+        field("otp", &format!("otpauth://totp/x?secret={}", LOGIN_SECRETS[3]), true),
+        field("PIN", TEXT_FIELD_SECRET, false),
+    ]);
+    let mut card = TestEntry::login(2, "visa", "", "");
+    card.fields.extend([
+        field("chaveiro.type", "card", false),
+        field("Brand", "Visa", false),
+        field("Card number", CARD_SECRETS[0], true),
+        field("Security code", CARD_SECRETS[1], true),
+    ]);
+    let mut identity = TestEntry::login(3, "papers", "ana", "");
+    identity.fields.extend([
+        field("chaveiro.type", "identity", false),
+        field("First name", "Ana", false),
+        field("Social security number", IDENTITY_SECRETS[0], true),
+        field("Passport number", IDENTITY_SECRETS[1], true),
+        field("License number", IDENTITY_SECRETS[2], true),
+    ]);
+    let key = ssh_entry(
+        &mut writer,
+        4,
+        "deploy key",
+        KEY_PASSPHRASE,
+        &ssh_fixture("id_ed25519"),
+        vec![field("chaveiro.gate", "none", false), field("Deploy token", KEY_ENTRY_SECRET, true)],
+    );
+    scratch.hold_bytes(&written_database(&writer, vec![login, card, identity, key]));
+    let mut account = scratch.account_accepting_weak_kdf();
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+    (scratch, account)
+}
+
+/// Every secret [`every_kind_of_entry`] holds, the private key's text included.
+fn every_secret() -> Vec<String> {
+    let private_key = ssh_fixture("id_ed25519");
+    // A line of the key's body: the armour lines are the same in every key.
+    let key_body = private_key.lines().nth(2).unwrap().to_owned();
+    LOGIN_SECRETS
+        .into_iter()
+        .chain([TEXT_FIELD_SECRET, KEY_ENTRY_SECRET, KEY_PASSPHRASE])
+        .chain(CARD_SECRETS)
+        .chain(IDENTITY_SECRETS)
+        .map(str::to_owned)
+        .chain([key_body])
+        .collect()
+}
+
+#[test]
+fn what_a_read_works_out_and_keeps_in_plain_holds_no_secret_of_any_kind_of_entry() {
+    let (_scratch, account) = every_kind_of_entry("sealed-worked-out");
+    let unlocked = account.unlocked.as_ref().unwrap();
+    let items = account.items().unwrap();
+    for (name, item_type) in [
+        ("site", ItemType::Login),
+        ("visa", ItemType::Card),
+        ("papers", ItemType::Identity),
+        ("deploy key", ItemType::SshKey),
+    ] {
+        let item = item_named(&items, name);
+        assert_eq!(item.item_type, item_type, "(entry {name:?}): expected a {item_type:?}");
+    }
+    let shapes: Vec<String> = unlocked
+        .entries
+        .shapes()
+        .flat_map(|shape| shape.fields.iter().map(|field| field.value.expose().to_owned()))
+        .collect();
+    let kept = [
+        ("listing, keys and notes", unlocked.entries.worked_out()),
+        ("what a write plans against", format!("{:?}", unlocked.editable)),
+        ("plain strings", shapes.join("\n")),
+    ];
+    for secret in every_secret() {
+        for (what, text) in &kept {
+            assert!(
+                !text.contains(&secret),
+                "({what}): expected no secret | received: {secret} in\n{text}"
+            );
+        }
+    }
+    // The card's last four digits are listed by design, and only those.
+    assert_eq!(item_named(&items, "visa").subtitle.as_deref(), Some("Visa, *1111"));
+}
