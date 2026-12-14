@@ -184,6 +184,10 @@ msgid "Options:"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in the configuration; without it, the vault called default,\nor the only one. vault lock without it locks every vault"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, vault keepass, log)"
 msgstr ""
 
@@ -513,10 +517,6 @@ msgid "keys"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "{account} at {server}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
 msgctxt "row label"
 msgid "vault"
 msgstr ""
@@ -564,6 +564,34 @@ msgstr ""
 #: crates/chaveiro/src/render.rs
 msgctxt "row label"
 msgid "helpers"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "{account} at {server}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "no lock timer"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "locks after {time} unused"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "no lock events"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "locks on {events}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "quick unlock on"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "quick unlock off"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs

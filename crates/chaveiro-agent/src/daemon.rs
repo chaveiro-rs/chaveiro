@@ -483,7 +483,7 @@ impl DaemonState {
 
     /// How long the unlocked vault called `vault` may go unused before it locks, by the
     /// configuration in effect. `None` never locks it for that.
-    fn vault_lock_after(&self, vault: &str) -> Option<Duration> {
+    pub(crate) fn vault_lock_after(&self, vault: &str) -> Option<Duration> {
         self.vault_setting(vault, |configured| {
             configured
                 .map_or(Some(VaultConfig::DEFAULT_LOCK_AFTER), |configured| configured.lock_after)
@@ -502,6 +502,15 @@ impl DaemonState {
                     && key.policy.relock_on.contains(&event)
                     && self.serves_key(vault, &key.public.fingerprint)
             })
+    }
+
+    /// The session events that lock `vault`, as [`DaemonState::vault_relocks_on`] reads
+    /// them, in their order.
+    pub(crate) fn vault_relock_events(&self, vault: &OpenVault) -> Vec<RelockEvent> {
+        [RelockEvent::ScreenLock, RelockEvent::Suspend, RelockEvent::Logout]
+            .into_iter()
+            .filter(|event| self.vault_relocks_on(vault, *event))
+            .collect()
     }
 
     /// Whether `event` locks every vault the daemon has, for a note that everything

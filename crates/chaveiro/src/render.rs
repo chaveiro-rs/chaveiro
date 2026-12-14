@@ -18,8 +18,8 @@ use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
     KeepassCreated, KeepassKeyChanged, MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey,
     SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultItem, VaultItemType,
-    VaultLoginMethod, VaultQuickUnlock, VaultSshKeyCreated, VaultState, VaultStatus, VaultWritten,
-    local_time_words, parse_rfc3339_utc, utc_time_words,
+    VaultLoginMethod, VaultQuickUnlock, VaultRow, VaultSshKeyCreated, VaultState, VaultStatus,
+    VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -202,17 +202,15 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
         ));
     }
     rows.push((tr!("row label" => "keys"), keys));
-    if let Some(vault) = &status.vault {
-        let (state, tone) = vault_state_word(vault);
-        let whose = match (VaultOffers::of(vault).kind_name(), &vault.account) {
-            // A file is named by its path: its account is only the file's name.
-            (Some(kind), _) => format!("{kind} {}", vault.server),
-            (None, Some(account)) => {
-                tr!("{account} at {server}", account = account, server = vault.server)
-            }
-            (None, None) => vault.server.clone(),
-        };
-        rows.push((tr!("row label" => "vault"), format!("{} · {whose}", style.paint(tone, state))));
+    if status.vaults.is_empty() {
+        // An agent older than the rows says only what its one vault is.
+        if let Some(vault) = &status.vault {
+            rows.push((tr!("row label" => "vault"), vault_state_and_source(style, vault)));
+        }
+    } else {
+        for row in &status.vaults {
+            rows.push((tr!("row label" => "vault"), vault_row_words(style, row)));
+        }
     }
     // Where the vault's tokens, API key and quick unlock key are kept: the one thing a
     // person who stores secrets in a keyring asks of the status.
@@ -242,6 +240,53 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
     out.push_str(&machine_section(style, &status.machine));
     out.push_str(&problems_section(style, &status.problems));
     out
+}
+
+/// `unlocked · ana@example.com at https://vault.example.com`: the state of `vault` and
+/// where it comes from.
+fn vault_state_and_source(style: Style, vault: &VaultStatus) -> String {
+    let (state, tone) = vault_state_word(vault);
+    let whose = match (VaultOffers::of(vault).kind_name(), &vault.account) {
+        // A file is named by its path: its account is only the file's name.
+        (Some(kind), _) => format!("{kind} {}", vault.server),
+        (None, Some(account)) => {
+            tr!("{account} at {server}", account = account, server = vault.server)
+        }
+        (None, None) => vault.server.clone(),
+    };
+    format!("{} · {whose}", style.paint(tone, state))
+}
+
+/// One vault's row of `chaveiro status`: its name, state and source, then how it locks
+/// and whether quick unlock is on.
+fn vault_row_words(style: Style, row: &VaultRow) -> String {
+    let timer = if row.lock_after == "never" {
+        tr!("no lock timer").to_owned()
+    } else {
+        tr!("locks after {time} unused", time = row.lock_after)
+    };
+    let events = if row.relock_on.is_empty() {
+        tr!("no lock events").to_owned()
+    } else {
+        tr!("locks on {events}", events = row.relock_on.join(", "))
+    };
+    let mut words = format!(
+        "{} · {} · {timer} · {events}",
+        style.paint(Tone::Strong, &row.name),
+        vault_state_and_source(style, &row.status)
+    );
+    match row.quick_unlock {
+        Some(true) => {
+            words.push_str(" · ");
+            words.push_str(tr!("quick unlock on"));
+        }
+        Some(false) => {
+            words.push_str(" · ");
+            words.push_str(tr!("quick unlock off"));
+        }
+        None => {}
+    }
+    words
 }
 
 /// What the `update` row of `chaveiro status` says when the agent's program was replaced
@@ -1465,6 +1510,7 @@ mod tests {
             helpers_readable: None,
             update_installed: false,
             vault: None,
+            vaults: Vec::new(),
             credential_store: None,
             configuration: None,
             machine: Vec::new(),
@@ -1532,6 +1578,42 @@ mod tests {
             logged_out.contains("  vault     logged out · https://vault.example.com\n"),
             "received:\n{logged_out}"
         );
+    }
+
+    /// #208: with several vaults, a row for each, named, with how it locks; the vault an
+    /// older agent sends alone keeps its one row.
+    #[test]
+    fn status_has_a_row_for_each_vault_with_its_name_timer_events_and_quick_unlock() {
+        let home = VaultRow {
+            name: "home".into(),
+            status: sample_vault(VaultState::Unlocked),
+            lock_after: "15m".into(),
+            relock_on: vec!["screen-lock".into(), "suspend".into()],
+            quick_unlock: Some(true),
+        };
+        let work = VaultRow {
+            name: "work".into(),
+            status: sample_database(VaultState::Locked),
+            lock_after: "never".into(),
+            relock_on: Vec::new(),
+            quick_unlock: None,
+        };
+        let two = DaemonStatus {
+            vault: Some(home.status.clone()),
+            vaults: vec![home, work],
+            ..sample_status()
+        };
+        let shown = status(Style::PLAIN, &two);
+        assert!(
+            shown.contains(
+                "  vault     home · unlocked · ana@example.com at https://vault.example.com · \
+                 locks after 15m unused · locks on screen-lock, suspend · quick unlock on\n\
+                 \x20 vault     work · locked · KeePass database ~/work.kdbx · no lock timer · \
+                 no lock events\n"
+            ),
+            "(status with two vaults): expected a row for each | received:\n{shown}"
+        );
+        assert_eq!(shown.matches("  vault  ").count(), 2, "(rows): expected two | {shown}");
     }
 
     /// A KeePass database an agent that does not write to it opened (as an older one

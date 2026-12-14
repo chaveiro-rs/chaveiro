@@ -636,3 +636,48 @@ server = \"https://vault.example.com\"
         "(work): expected still logged out"
     );
 }
+
+/// #208: `chaveiro status` lists every vault in the order of the file, with its name, its
+/// state, its timer and the events that lock it, and keeps `vault` for the first one when
+/// none is called `default`.
+#[test]
+fn the_status_has_a_row_for_each_vault_with_its_own_state_timer_and_events() {
+    let config = TWO_VAULTS.replacen("lock_after = \"never\"", "lock_after = \"15m\"", 1);
+    let sandbox = Sandbox::new("vaults-status", &config);
+    let daemon =
+        start_two(&sandbox, &ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]));
+    let unlocked = call(&daemon, Some("work"), &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock work): received: {unlocked:?}");
+
+    let Response::Status(status) = call(&daemon, None, &Request::Status) else {
+        panic!("(status): expected a status");
+    };
+    let rows: Vec<(&str, chaveiro_proto::VaultState, &str)> = status
+        .vaults
+        .iter()
+        .map(|row| (row.name.as_str(), row.status.state, row.lock_after.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("home", chaveiro_proto::VaultState::Locked, "15m"),
+            ("work", chaveiro_proto::VaultState::Unlocked, "never"),
+        ],
+        "(status rows): expected home locked and work unlocked, each with its own timer"
+    );
+    // Home's table locks on a screen lock; its key, whose policy is read at the unlock,
+    // adds the defaults meanwhile. Work's table and unlocked key name no event.
+    let (home, work) = (&status.vaults[0], &status.vaults[1]);
+    assert!(
+        home.relock_on.first().map(String::as_str) == Some("screen-lock"),
+        "(home relock_on): expected screen-lock first | received: {:?}",
+        home.relock_on
+    );
+    assert_eq!(work.relock_on, Vec::<String>::new(), "(work relock_on): expected none");
+    assert_eq!(
+        status.vault.as_ref().map(|vault| vault.server.as_str()),
+        Some("https://vault.example.com"),
+        "(status vault): expected the first vault, as before the rows"
+    );
+    assert_eq!(status.vault.as_ref(), Some(&status.vaults[0].status));
+}

@@ -1003,6 +1003,46 @@ fn check_agent_lists<S: Read + Write>(
     )))
 }
 
+/// The name of the vault an agent older than [`capability::VAULT_NAMES`] has: the one
+/// `[vault]` reads as.
+const OLDER_AGENTS_VAULT: &str = "default";
+
+/// Names `vault`, the one `--vault` gave, in every request `client` sends from now on.
+/// An agent that does not list [`capability::VAULT_NAMES`] ignores the name and answers
+/// for its one vault, so it is refused before any vault request is sent, unless the name
+/// is that vault's.
+///
+/// # Errors
+///
+/// [`Failure::OlderAgent`] for such an agent and another name; the status could not be
+/// read.
+pub fn name_the_vault<S: Read + Write>(
+    client: &mut Client<S>,
+    vault: Option<&str>,
+) -> Result<(), Failure> {
+    let Some(vault) = vault else {
+        return Ok(());
+    };
+    let Response::Status(status) = client.call(&Request::Status)? else {
+        return Err(Failure::UnexpectedAnswer { request: "status" });
+    };
+    if status.capabilities.unwrap_or_default().iter().any(|name| name == capability::VAULT_NAMES) {
+        client.name_vault(Some(vault.to_owned()));
+        return Ok(());
+    }
+    if vault == OLDER_AGENTS_VAULT {
+        return Ok(());
+    }
+    Err(Failure::OlderAgent(ControlError::new(
+        ErrorCode::UnknownRequest,
+        format!(
+            "(--vault {vault:?}): expected an agent that lists {} | received: one that does \
+             not, which serves one vault, called {OLDER_AGENTS_VAULT:?}; nothing was sent",
+            capability::VAULT_NAMES
+        ),
+    )))
+}
+
 /// What `chaveiro ssh new` and `ssh import` say while the agent's dialog is open.
 #[must_use]
 pub fn new_key_notice() -> &'static str {
@@ -2710,6 +2750,79 @@ mod tests {
         }
     }
 
+    /// #208: `--vault` asks the agent whether it reads names, then sends the name with the
+    /// command's request; without `--vault` nothing extra is sent.
+    #[test]
+    fn a_named_vault_is_sent_with_the_request_to_an_agent_that_reads_names() {
+        let status = Response::Status(Box::new(DaemonStatus {
+            capabilities: Some(chaveiro_proto::capabilities()),
+            ..sample_status()
+        }));
+        let locked = Response::Vault(sample_vault(VaultState::Locked));
+        let mut client = ScriptedDaemon::answering_each(&[status, locked.clone()]);
+        name_the_vault(&mut client, Some("work")).unwrap();
+        execute(&Command::VaultLock, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        assert_eq!(
+            String::from_utf8(client.into_inner().received).unwrap(),
+            "{\"version\":1,\"request\":\"status\"}\n\
+             {\"version\":1,\"vault\":\"work\",\"request\":\"vault-lock\"}\n"
+        );
+
+        let mut client = ScriptedDaemon::answering_each(&[locked]);
+        name_the_vault(&mut client, None).unwrap();
+        execute(&Command::VaultLock, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        assert_eq!(
+            String::from_utf8(client.into_inner().received).unwrap(),
+            "{\"version\":1,\"request\":\"vault-lock\"}\n",
+            "(no --vault): expected the request alone, for every vault"
+        );
+    }
+
+    /// #208: an agent without `vault-names` answers for its one vault whatever the name,
+    /// so `--vault` naming another is refused before the command's request; naming
+    /// `default`, that one vault's, it goes ahead without the name.
+    #[test]
+    fn an_agent_that_does_not_read_names_is_refused_another_vault_before_anything_is_sent() {
+        let older: Vec<String> = chaveiro_proto::capabilities()
+            .into_iter()
+            .filter(|name| name != capability::VAULT_NAMES)
+            .collect();
+        for capabilities in [Some(older), None] {
+            let status = Response::Status(Box::new(DaemonStatus {
+                capabilities: capabilities.clone(),
+                ..sample_status()
+            }));
+            let mut client = ScriptedDaemon::answering_each(std::slice::from_ref(&status));
+            let refused = name_the_vault(&mut client, Some("work")).unwrap_err();
+            let message = refused.to_string();
+            assert!(
+                matches!(refused, Failure::OlderAgent(_))
+                    && message.starts_with(
+                        "(--vault \"work\"): expected an agent that lists vault-names | \
+                         received: one that does not, which serves one vault, called \
+                         \"default\"; nothing was sent"
+                    ),
+                "(agent listing {capabilities:?}): received {message}"
+            );
+            assert_eq!(
+                String::from_utf8(client.into_inner().received).unwrap(),
+                "{\"version\":1,\"request\":\"status\"}\n",
+                "(agent listing {capabilities:?}): expected only the status asked"
+            );
+
+            let locked = Response::Vault(sample_vault(VaultState::Locked));
+            let mut client = ScriptedDaemon::answering_each(&[status, locked]);
+            name_the_vault(&mut client, Some("default")).unwrap();
+            execute(&Command::VaultLock, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+            assert!(
+                String::from_utf8(client.into_inner().received)
+                    .unwrap()
+                    .ends_with("{\"version\":1,\"request\":\"vault-lock\"}\n"),
+                "(--vault default, agent listing {capabilities:?}): expected no name sent"
+            );
+        }
+    }
+
     fn sample_status() -> DaemonStatus {
         DaemonStatus {
             version: "0.1.0".into(),
@@ -2729,6 +2842,7 @@ mod tests {
             helpers_readable: None,
             update_installed: false,
             vault: None,
+            vaults: Vec::new(),
             credential_store: None,
             configuration: None,
             machine: Vec::new(),

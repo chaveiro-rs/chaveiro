@@ -170,6 +170,12 @@ pub fn usage() -> String {
     out.push('\n');
     let options = [
         (
+            "      --vault <name>",
+            tr!("The vault a vault command, ssh new or ssh import acts on, by its\n\
+                 name in the configuration; without it, the vault called default,\n\
+                 or the only one. vault lock without it locks every vault"),
+        ),
+        (
             "      --json",
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
                  vault, vault quick-unlock, vault list, vault get, vault add,\n\
@@ -1917,12 +1923,68 @@ fn ssh_key_command(
     }
 }
 
+/// What the user typed: the command, and the vault `--vault` names for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    /// What to do.
+    pub command: Command,
+    /// The vault the command acts on, by its name in the configuration. `None` for the
+    /// default vault: the one called `default`, or the only one.
+    pub vault: Option<String>,
+}
+
+/// Whether `command` acts on one vault, so `--vault` may name it. A new database and a
+/// generated password are about no vault the agent opened; `ssh new` and `ssh import`
+/// write to one.
+#[must_use]
+pub const fn acts_on_a_vault(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SshNew { .. }
+            | Command::SshImport { .. }
+            | Command::VaultStatus { .. }
+            | Command::VaultUnlock
+            | Command::VaultLock
+            | Command::VaultLogin { .. }
+            | Command::VaultLoginApiKey { .. }
+            | Command::VaultLogout
+            | Command::VaultSync
+            | Command::VaultQuickUnlock(_)
+            | Command::VaultList { .. }
+            | Command::VaultGet { .. }
+            | Command::VaultAdd { .. }
+            | Command::VaultEdit { .. }
+            | Command::VaultAddItem { .. }
+            | Command::VaultEditItem { .. }
+            | Command::VaultRm { .. }
+            | Command::VaultRestore { .. }
+            | Command::VaultKeepassChangeKey { .. }
+    )
+}
+
+/// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
+const VAULT_COMMANDS: &str = "vault, vault status, unlock, lock, login, logout, sync, \
+     quick-unlock, list, get, add, edit, rm, restore, keepass change-key, ssh new or ssh import";
+
+/// Parses the arguments after the program name into the command alone; see
+/// [`parse_invocation`] for the vault it names.
+///
+/// # Errors
+///
+/// As [`parse_invocation`].
+pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    parse_invocation(arguments).map(|invocation| invocation.command)
+}
+
 /// Parses the arguments after the program name.
 ///
 /// # Errors
 ///
 /// A message naming the argument that was not understood and what was expected.
-pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+pub fn parse_invocation(
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<Invocation, String> {
+    let mut vault: Option<String> = None;
     let mut parser = lexopt::Parser::from_args(arguments);
     let mut words: Vec<String> = Vec::new();
     let (mut json, mut public, mut accept_kdf_change, mut api_key) = (false, false, false, false);
@@ -1967,8 +2029,12 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             continue;
         }
         match argument {
-            Short('h') | Long("help") => return Ok(Command::Help),
-            Short('V') | Long("version") => return Ok(Command::Version),
+            Short('h') | Long("help") => {
+                return Ok(Invocation { command: Command::Help, vault: None });
+            }
+            Short('V') | Long("version") => {
+                return Ok(Invocation { command: Command::Version, vault: None });
+            }
             Long("json") => json = true,
             Long("public") => public = true,
             Long("accept-kdf-change") => accept_kdf_change = true,
@@ -1981,6 +2047,15 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             Long("key-file") => key_file = Some(option_value(&mut parser, "--key-file", "a file")?),
             Long("no-key-file") => no_key_file = true,
             Long("keep-password") => keep_password = true,
+            Long("vault") => {
+                let name = option_value(&mut parser, "--vault", "a vault's name")?;
+                if name.is_empty() {
+                    return Err("(--vault): expected the name of a vault, such as work | \
+                                received: an empty name"
+                        .to_owned());
+                }
+                vault = Some(name);
+            }
             Short('n') | Long("lines") => {
                 let value = parser.value().map_err(|_| {
                     "(--lines): expected a number after it | received: nothing".to_owned()
@@ -1999,7 +2074,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -2207,7 +2282,10 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             return Err(option_misplaced(option, "vault get", &words));
         }
     }
-    Ok(command)
+    if vault.is_some() && !acts_on_a_vault(&command) {
+        return Err(option_misplaced("--vault", VAULT_COMMANDS, &words));
+    }
+    Ok(Invocation { command, vault })
 }
 
 /// `vault get <item> <field>` with its options. `--copy` puts the value on the clipboard, so
@@ -2266,6 +2344,81 @@ mod tests {
 
     fn parse_all(arguments: &[&str]) -> Result<Command, String> {
         parse(arguments.iter().map(OsString::from))
+    }
+
+    /// #208: `--vault <name>` goes anywhere on the line of a command that acts on a vault,
+    /// and is a usage error on one that does not.
+    #[test]
+    fn vault_names_the_vault_of_a_vault_command_and_nothing_else() {
+        let invocation = |arguments: &[&str]| {
+            parse_invocation(arguments.iter().map(OsString::from))
+                .map(|invocation| (invocation.command, invocation.vault))
+        };
+        let work = Some("work".to_owned());
+        assert_eq!(invocation(&["vault", "unlock"]), Ok((Command::VaultUnlock, None)));
+        assert_eq!(
+            invocation(&["--vault", "work", "vault", "lock"]),
+            Ok((Command::VaultLock, work.clone()))
+        );
+        assert_eq!(
+            invocation(&["vault", "lock", "--vault=work"]),
+            Ok((Command::VaultLock, work.clone()))
+        );
+        for arguments in [
+            &["vault", "--vault", "work"][..],
+            &["vault", "status", "--vault", "work"],
+            &["vault", "login", "--vault", "work"],
+            &["vault", "login", "--api-key", "--vault", "work"],
+            &["vault", "logout", "--vault", "work"],
+            &["vault", "sync", "--vault", "work"],
+            &["vault", "list", "--vault", "work"],
+            &["vault", "get", "GitHub", "--vault", "work"],
+            &["vault", "add", "GitHub", "--vault", "work"],
+            &["vault", "edit", "GitHub", "--vault", "work", "--username", "ana"],
+            &["vault", "edit", "deploy", "--type", "ssh-key", "--gate", "none", "--vault", "work"],
+            &["vault", "rm", "GitHub", "--vault", "work"],
+            &["vault", "restore", "GitHub", "--vault", "work"],
+            &["vault", "quick-unlock", "--vault", "work"],
+            &["vault", "quick-unlock", "enable", "--vault", "work"],
+            &["vault", "quick-unlock", "disable", "--vault", "work"],
+            &["vault", "keepass", "change-key", "--vault", "work"],
+            &["ssh", "new", "laptop", "--vault", "work"],
+            &["ssh", "import", "id_ed25519", "--vault", "work"],
+        ] {
+            let parsed = invocation(arguments);
+            assert!(
+                matches!(&parsed, Ok((_, vault)) if *vault == work),
+                "({arguments:?}): expected the vault work | received: {parsed:?}"
+            );
+        }
+        for (arguments, command) in [
+            (&["status", "--vault", "work"][..], "status"),
+            (&["ssh", "keys", "--vault", "work"], "ssh keys"),
+            (&["ssh", "lock", "--vault", "work"], "ssh lock"),
+            (&["vault", "generate", "--vault", "work"], "vault generate"),
+            (
+                &["vault", "keepass", "create", "new.kdbx", "--vault", "work"],
+                "vault keepass create",
+            ),
+            (&["log", "--vault", "work"], "log"),
+        ] {
+            assert_eq!(
+                invocation(arguments),
+                Err(format!(
+                    "(--vault): expected it with {VAULT_COMMANDS} | received: it with {command}"
+                )),
+                "({arguments:?})"
+            );
+        }
+        assert_eq!(
+            invocation(&["vault", "unlock", "--vault"]),
+            Err("(--vault): expected a vault's name after it | received: nothing".to_owned())
+        );
+        assert_eq!(
+            invocation(&["vault", "unlock", "--vault="]),
+            Err("(--vault): expected the name of a vault, such as work | received: an empty name"
+                .to_owned())
+        );
     }
 
     #[test]
