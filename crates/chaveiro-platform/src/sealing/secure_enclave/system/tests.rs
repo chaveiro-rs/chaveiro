@@ -244,49 +244,86 @@ const CHILD_MASK_VARIABLE: &str = "CHAVEIRO_TEST_SEALING_CHILD_MASK";
 const CHILD_MASKED_KEY_VARIABLE: &str = "CHAVEIRO_TEST_SEALING_CHILD_MASKED_KEY";
 const CHILD_MODE_VARIABLE: &str = "CHAVEIRO_TEST_SEALING_CHILD_MODE";
 const CHILD_FOUND: &str = "chaveiro sealing child found the key:";
+/// Separates the found flag from the search's cost in the child's report line.
+const SCAN_COST: &str = "; scanned";
 const CHILD_TEST: &str = "sealing::secure_enclave::system::tests::memory_image_child";
 
 #[link(name = "System")]
 unsafe extern "C" {
     static mach_task_self_: u32;
-    fn mach_vm_region(
+    fn mach_vm_region_recurse(
         task: u32,
         address: *mut u64,
         size: *mut u64,
-        flavor: i32,
+        depth: *mut u32,
         info: *mut i32,
         count: *mut u32,
-        object_name: *mut u32,
     ) -> i32;
     fn mach_vm_read_overwrite(task: u32, address: u64, size: u64, data: u64, read: *mut u64)
     -> i32;
 }
 
-/// `VM_REGION_BASIC_INFO_64` and its `VM_REGION_BASIC_INFO_COUNT_64`, in 32-bit words; the
-/// info's first word is the region's current protection, its fourth whether it is shared.
-const VM_REGION_BASIC_INFO_64: i32 = 9;
-const VM_REGION_BASIC_INFO_COUNT_64: u32 = 9;
+/// `VM_REGION_SUBMAP_INFO_COUNT_64`: `vm_region_submap_info_64`, packed to 4 bytes, in
+/// 32-bit words. The word indexes below follow its fields: protection, max_protection,
+/// inheritance, offset (two words), user_tag, pages_resident, pages_shared_now_private,
+/// pages_swapped_out, pages_dirtied, ref_count, then shadow_depth (u16), external_pager
+/// (u8) and share_mode (u8) in one word, then is_submap.
+const VM_REGION_SUBMAP_INFO_COUNT_64: u32 = 19;
+const SUBMAP_PROTECTION: usize = 0;
+const SUBMAP_PAGES_RESIDENT: usize = 6;
+const SUBMAP_PAGES_SWAPPED_OUT: usize = 8;
+const SUBMAP_SHARE_MODE_WORD: usize = 11;
+const SUBMAP_IS_SUBMAP: usize = 12;
 const VM_PROT_READ: i32 = 1;
 const VM_PROT_WRITE: i32 = 2;
-const INFO_SHARED: usize = 3;
+/// `SM_SHARED`, `SM_TRUESHARED` and `SM_SHARED_ALIASED`: memory shared with another
+/// process or a file, such as the dyld shared cache's writable pages.
+const SHARED_MODES: [u8; 3] = [4, 5, 7];
 
-/// Whether the search reads a region with this basic info: readable, and not a read-only
-/// shared mapping (the dyld shared cache, mapped files), which the process cannot have
-/// written a key into and which take most of the search's time.
+/// The share mode, the top byte of its word on a little-endian Mac.
+fn share_mode(info: &[i32]) -> u8 {
+    info[SUBMAP_SHARE_MODE_WORD].to_le_bytes()[3]
+}
+
+/// Whether the search reads a leaf region with this submap info: readable and writable,
+/// private to the process (copy-on-write data and anonymous memory: the heap, the malloc
+/// zones, the stacks), and with a page in memory or swapped out. Code, `__TEXT`, read-only
+/// file mappings, the dyld shared cache and untouched reservations cannot hold a key the
+/// process wrote, and reading them made the search's time depend on the runner (#306).
 fn region_may_hold_a_copy(info: &[i32]) -> bool {
-    let readable = info[0] & VM_PROT_READ != 0;
-    let read_only_shared = info[0] & VM_PROT_WRITE == 0 && info[INFO_SHARED] != 0;
-    readable && !read_only_shared
+    let protection = info[SUBMAP_PROTECTION];
+    let writable = protection & VM_PROT_READ != 0 && protection & VM_PROT_WRITE != 0;
+    let private = !SHARED_MODES.contains(&share_mode(info));
+    let populated = info[SUBMAP_PAGES_RESIDENT] != 0 || info[SUBMAP_PAGES_SWAPPED_OUT] != 0;
+    writable && private && populated
+}
+
+/// Submap info for the filter's test: a leaf region with the given protection, share mode
+/// and resident pages.
+fn submap_info(protection: i32, share_mode: u8, resident: i32) -> [i32; 19] {
+    let mut info = [0; VM_REGION_SUBMAP_INFO_COUNT_64 as usize];
+    info[SUBMAP_PROTECTION] = protection;
+    info[SUBMAP_PAGES_RESIDENT] = resident;
+    info[SUBMAP_SHARE_MODE_WORD] = i32::from_le_bytes([0, 0, 0, share_mode]);
+    info
 }
 
 #[test]
-fn the_search_skips_read_only_shared_regions_only() {
-    let info = |protection: i32, shared: i32| [protection, 7, 0, shared, 0, 0, 0, 0, 0];
-    assert!(region_may_hold_a_copy(&info(VM_PROT_READ | VM_PROT_WRITE, 0)), "(private rw)");
-    assert!(region_may_hold_a_copy(&info(VM_PROT_READ | VM_PROT_WRITE, 1)), "(shared rw)");
-    assert!(region_may_hold_a_copy(&info(VM_PROT_READ, 0)), "(private read-only)");
-    assert!(!region_may_hold_a_copy(&info(VM_PROT_READ, 1)), "(shared read-only)");
-    assert!(!region_may_hold_a_copy(&info(0, 0)), "(unreadable)");
+fn the_search_reads_populated_writable_private_regions_only() {
+    let read_write = VM_PROT_READ | VM_PROT_WRITE;
+    let (cow, private, empty, shared, true_shared, private_aliased) = (1, 2, 3, 4, 5, 6);
+    assert!(region_may_hold_a_copy(&submap_info(read_write, private, 4)), "(private rw)");
+    assert!(region_may_hold_a_copy(&submap_info(read_write, cow, 4)), "(copy-on-write rw)");
+    assert!(region_may_hold_a_copy(&submap_info(read_write, private_aliased, 4)), "(aliased)");
+    assert!(!region_may_hold_a_copy(&submap_info(read_write, shared, 4)), "(shared rw)");
+    assert!(!region_may_hold_a_copy(&submap_info(read_write, true_shared, 4)), "(true shared)");
+    assert!(!region_may_hold_a_copy(&submap_info(VM_PROT_READ, private, 4)), "(read-only)");
+    assert!(!region_may_hold_a_copy(&submap_info(VM_PROT_READ, cow, 4)), "(read-only cow)");
+    assert!(!region_may_hold_a_copy(&submap_info(0, private, 4)), "(unreadable)");
+    assert!(!region_may_hold_a_copy(&submap_info(read_write, empty, 0)), "(untouched)");
+    let mut swapped = submap_info(read_write, private, 0);
+    swapped[SUBMAP_PAGES_SWAPPED_OUT] = 2;
+    assert!(region_may_hold_a_copy(&swapped), "(swapped out)");
 }
 
 fn decode_hex(hex: &str) -> Vec<u8> {
@@ -325,39 +362,72 @@ fn find_masked(haystack: &[u8], mask: &[u8], masked: &[u8]) -> Option<usize> {
     None
 }
 
-/// Where this process's readable memory holds `mask XOR masked`, if it does: the address,
-/// and the region's bounds and protection. Read region by region with `mach_vm_region` and
-/// `mach_vm_read_overwrite` on its own task. The window the regions are copied into is
-/// skipped: it only ever holds what was read before.
-fn find_masked_in_own_memory(mask: &[u8], masked: &[u8]) -> Option<String> {
+/// What a search of the process's own memory found and what it cost.
+struct OwnMemoryScan {
+    /// The address, and the region's bounds and protection, of the first copy found.
+    found: Option<String>,
+    bytes_scanned: u64,
+    elapsed: Duration,
+}
+
+impl OwnMemoryScan {
+    /// The child's report line after [`CHILD_FOUND`]: `true, <place>` or `false`, then
+    /// what the search read and how long it took.
+    fn report(&self) -> String {
+        let cost = format!("{SCAN_COST} {} bytes in {:?}", self.bytes_scanned, self.elapsed);
+        match &self.found {
+            Some(place) => format!("true, {place}{cost}"),
+            None => format!("false{cost}"),
+        }
+    }
+}
+
+/// Where this process's writable private memory holds `mask XOR masked`, if it does.
+/// Walks the regions with `mach_vm_region_recurse`, descending into submaps, reads the
+/// ones [`region_may_hold_a_copy`] keeps with `mach_vm_read_overwrite`, and stops at the
+/// first copy. The window the regions are copied into is skipped: it only ever holds
+/// what was read before.
+fn find_masked_in_own_memory(mask: &[u8], masked: &[u8]) -> OwnMemoryScan {
     const WINDOW: u64 = 1 << 20;
+    let started = Instant::now();
+    let mut bytes_scanned: u64 = 0;
     let overlap = mask.len() as u64 - 1;
     let mut window = vec![0u8; (WINDOW + overlap) as usize];
     let window_start = window.as_ptr() as u64;
     let window_end = window_start + window.len() as u64;
+    let finish = |found: Option<String>, bytes_scanned: u64| OwnMemoryScan {
+        found,
+        bytes_scanned,
+        elapsed: started.elapsed(),
+    };
     // SAFETY: a static the system library defines, read once.
     let task = unsafe { mach_task_self_ };
     let mut address: u64 = 0;
+    let mut depth: u32 = 0;
     loop {
         let mut size: u64 = 0;
-        let mut info = [0i32; VM_REGION_BASIC_INFO_COUNT_64 as usize];
-        let mut count = VM_REGION_BASIC_INFO_COUNT_64;
-        let mut object_name: u32 = 0;
+        let mut info = [0i32; VM_REGION_SUBMAP_INFO_COUNT_64 as usize];
+        let mut count = VM_REGION_SUBMAP_INFO_COUNT_64;
         // SAFETY: every out pointer is writable and `info` holds `count` words.
         let result = unsafe {
-            mach_vm_region(
+            mach_vm_region_recurse(
                 task,
                 &raw mut address,
                 &raw mut size,
-                VM_REGION_BASIC_INFO_64,
+                &raw mut depth,
                 info.as_mut_ptr(),
                 &raw mut count,
-                &raw mut object_name,
             )
         };
         if result != 0 {
             // KERN_INVALID_ADDRESS: no region at or after `address`.
-            return None;
+            return finish(None, bytes_scanned);
+        }
+        if info[SUBMAP_IS_SUBMAP] != 0 {
+            // A submap (the shared region holds the dyld cache): ask again one level down
+            // for the leaf regions at the same address.
+            depth += 1;
+            continue;
         }
         let end = address + size;
         if region_may_hold_a_copy(&info) {
@@ -378,15 +448,21 @@ fn find_masked_in_own_memory(mask: &[u8], masked: &[u8]) -> Option<String> {
                             &raw mut read,
                         )
                     };
+                    if result == 0 {
+                        bytes_scanned += read;
+                    }
                     let found = (result == 0)
                         .then(|| find_masked(&window[..read as usize], mask, masked))
                         .flatten();
                     if let Some(at) = found {
-                        return Some(format!(
-                            "at {:#x}, in the region {address:#x}..{end:#x} (protection {})",
+                        let place = format!(
+                            "at {:#x}, in the region {address:#x}..{end:#x} (protection {}, \
+                             share mode {})",
                             offset + at as u64,
-                            info[0]
-                        ));
+                            info[SUBMAP_PROTECTION],
+                            share_mode(&info)
+                        );
+                        return finish(Some(place), bytes_scanned);
                     }
                 }
                 if chunk_end >= end {
@@ -434,8 +510,9 @@ fn memory_image_child() {
                 super::super::WrappedSessionKey::wrap(Box::new(enclave_key), key.expose()).unwrap();
             drop(key);
             // Where a copy is found says which step left it: the wrap or a seal and open.
-            if let Some(place) = find_masked_in_own_memory(&mask, &masked) {
-                println!("{CHILD_FOUND} true, after the wrap, {place}");
+            let after_wrap = find_masked_in_own_memory(&mask, &masked);
+            if after_wrap.found.is_some() {
+                println!("{CHILD_FOUND} {} (after the wrap)", after_wrap.report());
                 return;
             }
             let nonce = [1; chaveiro_core::seal::SEAL_NONCE_LEN];
@@ -445,16 +522,50 @@ fn memory_image_child() {
         }
         _ => (None, Some(key)),
     };
-    match find_masked_in_own_memory(&mask, &masked) {
-        Some(place) => println!("{CHILD_FOUND} true, {place}"),
-        None => println!("{CHILD_FOUND} false"),
-    }
+    // The control's key sits in `key`'s heap buffer, a writable private malloc region the
+    // search reads.
+    println!("{CHILD_FOUND} {}", find_masked_in_own_memory(&mask, &masked).report());
     drop(held);
 }
 
-/// Where a child that holds a random key as `mode` says it found the key's bytes in its own
-/// readable memory, if it did.
-fn key_in_child_memory(mode: &str) -> Option<String> {
+/// A child's answer: where it found the key's bytes, if it did, and what its search read
+/// and how long it took.
+struct ChildSearch {
+    found: Option<String>,
+    cost: String,
+}
+
+/// Parses the child's report line after [`CHILD_FOUND`].
+fn parse_child_report(line: &str) -> Option<ChildSearch> {
+    let (flag, cost) = line.trim().rsplit_once(SCAN_COST)?;
+    let cost = format!("scanned{cost}");
+    match flag {
+        "false" => Some(ChildSearch { found: None, cost }),
+        found if found.starts_with("true") => {
+            Some(ChildSearch { found: Some(found.to_owned()), cost })
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn parse_child_report_reads_the_flag_and_the_cost() {
+    let scan = |found: Option<&str>| OwnMemoryScan {
+        found: found.map(str::to_owned),
+        bytes_scanned: 4096,
+        elapsed: Duration::from_millis(3),
+    };
+    let missed = parse_child_report(&scan(None).report()).unwrap();
+    assert_eq!(missed.found, None, "(a search that found nothing)");
+    assert_eq!(missed.cost, "scanned 4096 bytes in 3ms");
+    let hit = parse_child_report(&scan(Some("at 0x10")).report()).unwrap();
+    assert_eq!(hit.found.as_deref(), Some("true, at 0x10"), "(a search that found the key)");
+    assert_eq!(hit.cost, "scanned 4096 bytes in 3ms");
+    assert!(parse_child_report("maybe").is_none(), "(a line without the cost)");
+}
+
+/// What a child that holds a random key as `mode` says its search of its own memory found.
+fn key_in_child_memory(mode: &str) -> ChildSearch {
     let mut mask = [0u8; SESSION_KEY_LEN];
     let mut masked = [0u8; SESSION_KEY_LEN];
     chaveiro_core::seal::random_bytes("test", &mut mask).unwrap();
@@ -475,14 +586,12 @@ fn key_in_child_memory(mode: &str) -> Option<String> {
         String::from_utf8_lossy(&output.stderr)
     );
     let report = stdout.split(CHILD_FOUND).nth(1).and_then(|rest| rest.lines().next());
-    match report.map(str::trim) {
-        Some(found) if found.starts_with("true") => Some(found.to_owned()),
-        Some("false") => None,
-        other => panic!(
-            "(child {mode}): expected \"{CHILD_FOUND} true|false\" | received: {other:?} in \
-             {stdout}"
-        ),
-    }
+    report.and_then(parse_child_report).unwrap_or_else(|| {
+        panic!(
+            "(child {mode}): expected \"{CHILD_FOUND} true, <place>|false{SCAN_COST} <n> bytes \
+             in <time>\" | received: {report:?} in {stdout}"
+        )
+    })
 }
 
 /// A child holding an enclave session must have no copy of the session key in its memory;
@@ -497,13 +606,22 @@ fn a_child_holding_an_enclave_session_has_no_copy_of_its_key_in_memory() {
         );
         return;
     }
-    assert!(
-        key_in_child_memory("in-process").is_some(),
-        "(control, a key held in the child's memory): expected the search to find it"
+    let control = key_in_child_memory("in-process");
+    let enclave = key_in_child_memory("enclave");
+    println!(
+        "::notice title=Secure Enclave memory image::the control's search {} and found the \
+         key: {:?}; the enclave session's search {}",
+        control.cost, control.found, enclave.cost
     );
-    let found = key_in_child_memory("enclave");
+    assert!(
+        control.found.is_some(),
+        "(control, a key held in the child's memory): expected the search to find it | \
+         received: none, {}",
+        control.cost
+    );
     assert_eq!(
-        found, None,
-        "(a key held in an enclave session): expected no copy in the child's memory"
+        enclave.found, None,
+        "(a key held in an enclave session): expected no copy in the child's memory | {}",
+        enclave.cost
     );
 }
