@@ -344,7 +344,8 @@ impl WindowSlot {
     /// subscribes (see [`EventHub::publish_to_window`]), but the answer waits for that
     /// subscription, which a hidden window makes once its tray icon shows. A new window
     /// that ends first or does not subscribe in time is ended, and the old one is the
-    /// window again: an error answers, and the old process stays.
+    /// window again: an error answers, and the old process stays. A new window still
+    /// starting when the old one has ended stays the window instead.
     pub(crate) fn replace(
         &self,
         requester: &Requester,
@@ -398,7 +399,8 @@ impl WindowSlot {
     }
 
     /// Makes `old` the window again after the window `new` started in its place did not
-    /// come up, and ends `new`. The refusal says so.
+    /// come up, and ends `new`; but when `old` has ended and `new` still runs, `new` stays
+    /// the window. The refusal says so.
     fn take_back(
         &self,
         mut old: Box<dyn LaunchedWindow>,
@@ -408,6 +410,24 @@ impl WindowSlot {
         let mut current = self.open_window();
         let new_runs = current.as_ref().is_some_and(|window| window.identity() == new);
         let received = if new_runs { "no subscription in time" } else { "it ended" };
+        if new_runs && old.has_ended() {
+            // The old window heard it was no longer the window and ended meanwhile: ending
+            // the new one too would leave none. It stays, late, and keeps what was sent
+            // for it.
+            diagnostics::warning(format_args!(
+                "(window replacement): expected process {} to come up in the tray | received: \
+                 {received}; process {} ended, so it stays the window",
+                new.pid,
+                old.identity().pid
+            ));
+            return ControlError::new(
+                ErrorCode::Failed,
+                format!(
+                    "(replace-window): expected the new window to come up in the tray | \
+                     received: {received}"
+                ),
+            );
+        }
         diagnostics::warning(format_args!(
             "(window replacement): expected process {} to come up in the tray | received: \
              {received}; process {} stays the window",
@@ -761,6 +781,78 @@ pub(crate) mod tests {
         assert!(slot.is_window(&requester_as(WINDOW)), "(old process): expected the window");
         assert_eq!(slot.open(&events, true), Ok(true));
         assert_eq!(old_subscription.queued(), [Event::Raise], "(old window): expected it raised");
+    }
+
+    /// A slot with the window `WINDOW` open, subscribed through the returned subscription,
+    /// whose next window `FRESH` subscribes only when the test does it, and which waits
+    /// `wait` for it.
+    fn slot_replacing_into_a_silent_window(
+        wait: Duration,
+    ) -> (FakeWindowLauncher, WindowSlot, EventHub, crate::events::Subscription) {
+        let launcher = FakeWindowLauncher::as_process(WINDOW);
+        let events = EventHub::default();
+        let slot = WindowSlot::new(Box::new(launcher.clone())).waiting_for_replacements(wait);
+        slot.open(&events, true).unwrap();
+        let old_subscription = events.subscribe(Some(WINDOW)).unwrap();
+        launcher.next_as(FRESH);
+        (launcher, slot, events, old_subscription)
+    }
+
+    /// Waits until the slot took `FRESH` for its window, as `replace` does at once.
+    fn until_fresh_is_the_window(slot: &WindowSlot) {
+        while !slot.is_window(&requester_as(FRESH)) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_raise_during_a_failed_replacement_goes_back_to_the_old_window() {
+        let (launcher, slot, events, old_subscription) =
+            slot_replacing_into_a_silent_window(Duration::from_millis(500));
+
+        let refused = thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            until_fresh_is_the_window(&slot);
+            // `chaveiro gui` while the new window starts, which never comes up.
+            assert_eq!(slot.open(&events, true), Ok(true));
+            replacing.join().unwrap()
+        });
+
+        assert!(
+            refused.is_err(),
+            "(new window silent): expected a refusal | received: {refused:?}"
+        );
+        assert!(launcher.window_ended(1), "(new window): expected it ended");
+        assert_eq!(
+            old_subscription.queued(),
+            [Event::Raise],
+            "(old window, the window again): expected the raise handed back"
+        );
+    }
+
+    #[test]
+    fn a_new_window_outliving_the_old_one_stays_the_window() {
+        let (launcher, slot, events, _old_subscription) =
+            slot_replacing_into_a_silent_window(Duration::from_millis(300));
+
+        let refused = thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            until_fresh_is_the_window(&slot);
+            // The old window heard it was no longer the window and ended.
+            launcher.end_window_number(0);
+            assert_eq!(slot.open(&events, true), Ok(true), "(chaveiro gui): expected a raise");
+            replacing.join().unwrap()
+        });
+
+        assert!(refused.is_err(), "(new window late): expected a refusal | received: {refused:?}");
+        assert!(!launcher.window_ended(1), "(new window, old one gone): expected it kept running");
+        assert!(slot.is_window(&requester_as(FRESH)), "(new process): expected it the window");
+        let fresh_subscription = events.subscribe(Some(FRESH)).unwrap();
+        assert_eq!(
+            fresh_subscription.queued(),
+            [Event::Raise],
+            "(new window, subscribing late): expected the raise sent while it started"
+        );
     }
 
     #[test]
