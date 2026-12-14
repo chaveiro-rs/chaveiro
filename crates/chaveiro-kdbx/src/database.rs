@@ -323,10 +323,13 @@ fn read_inner_header<'a>(
 fn assemble(header: &Header, parsed: Document) -> Database {
     let Document { name, recycle_bin_enabled, recycle_bin_uuid, mut groups, mut entries, .. } =
         parsed;
-    // A bin named as the root group is no bin: everything would be in it.
+    // A bin named as the root group is no bin: everything would be in it. Nor is one that
+    // names no group. Either way the public UUID reads as `None` too, so a caller deciding
+    // "in the bin" from it agrees with the flags set here and with the editor.
     let bin = recycle_bin_uuid.and_then(|uuid| {
         groups.iter().position(|group| group.uuid == uuid && group.parent.is_some())
     });
+    let recycle_bin_uuid = bin.and_then(|index| groups.get(index)).map(|group| group.uuid);
     // Parents come before their children, so one forward pass sees each parent decided.
     let mut under_bin = vec![false; groups.len()];
     for index in 0..groups.len() {
@@ -876,5 +879,31 @@ mod tests {
             listed,
             "(entries taken out): expected the listed ones"
         );
+    }
+
+    #[test]
+    fn a_recycle_bin_naming_the_root_or_no_group_reads_as_no_bin() {
+        let writer = Kdbx4Writer::new();
+        // [1; 16] is the root group of the sample tree; [0x55; 16] names no group.
+        for bin in [[1; 16], [0x55; 16]] {
+            let xml = database_xml("x", Some(bin), &sample_tree(), &mut writer.protector());
+            let database = open(&writer.write(&key(), &xml), &key()).unwrap();
+            assert_eq!(
+                database.recycle_bin_uuid(),
+                None,
+                "(recycle bin uuid for a file naming {bin:02x?}): expected None | received: {:?}",
+                database.recycle_bin_uuid()
+            );
+            let binned: Vec<_> = database
+                .entries()
+                .iter()
+                .filter(|entry| entry.in_recycle_bin)
+                .map(|entry| entry.title().unwrap_or_default().to_owned())
+                .collect();
+            assert!(
+                binned.is_empty(),
+                "(entries in a bin naming {bin:02x?}): expected none | received: {binned:?}"
+            );
+        }
     }
 }
