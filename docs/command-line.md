@@ -616,16 +616,23 @@ the dialog every write asks. What they do there:
   out of the clients' own "add at open" and "remove at close" handling, which the
   agent's policy replaces. The key is stored in OpenSSH format without a passphrase, since
   the database is what encrypts it: an imported key file is decrypted with its passphrase
-  first, and the passphrase is not kept. It goes in the database's root group.
-  `vault edit <entry> --type ssh-key` changes its title, notes, group and the policy it
+  first, and the passphrase is not kept. It goes in the database's root group, since
+  `ssh new` and `ssh import` take no `--folder`. `vault edit <entry> --type ssh-key`
+  changes its title, notes, group (`--folder Work/Servers` moves it) and the policy it
   carries (see [Editing an SSH key item](#editing-an-ssh-key-item)); the key and
   `KeeAgent.settings` attachments stay byte for byte as they were.
 - Refused, naming the reason, with the file untouched: a favorite, a
   checkbox or linked custom field, a field name that is empty, repeated or one of the
   entry's own (`Title`, `UserName`, `Password`, `URL`, `Notes`, `otp`, `chaveiro.type`),
-  and a file you made read-only (no write permission, or the read-only
-  attribute on Windows): make it writable and run the command again. A KDBX 3.1 file is
-  written as KDBX 3.1.
+  an edit of an entry in the recycle bin (restore it first), a file that reads but cannot
+  be written back as it was (an attachment reference to no attachment, say), and a file
+  you made read-only (no write permission, or the read-only attribute on Windows): make it
+  writable and run the command again. A KDBX 3.1 file is written as KDBX 3.1, with the
+  attachments it keeps in its XML, and never turned into KDBX 4.
+- Not done here: renaming, moving or removing a group (a group is made only when a
+  folder path needs it), emptying the recycle bin, restoring an entry from its history,
+  and changing the key derivation, cipher, compression or recycle bin setting. Do those
+  in KeePassXC or KeePass 2; the agent reads the file again after they save.
 
 Each save is atomic and checked, and meets another program's save the way
 [the security notes](security.md#saving-a-keepass-database) describe: it keeps both changes, or it
