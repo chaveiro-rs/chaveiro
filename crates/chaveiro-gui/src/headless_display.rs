@@ -48,6 +48,11 @@ impl DisplayClock {
         self.held_at.get().unwrap_or_else(|| self.started.elapsed() + self.ahead_by.get())
     }
 
+    /// The time on the clock as an instant, for code that reads `Instant`s.
+    fn instant(&self) -> Instant {
+        self.started + self.now()
+    }
+
     fn hold(&self) {
         self.held_at.set(Some(self.now()));
     }
@@ -179,6 +184,18 @@ impl HeadlessDisplay {
         HeldClock { clock: Rc::clone(&self.clock) }
     }
 
+    /// Reads the display's clock as an `Instant`: it follows the wall clock, and stands
+    /// still while a test holds it. Code that times itself with `Instant`s and runs on
+    /// Slint's timers reads the same time as the timers then.
+    #[allow(
+        dead_code,
+        reason = "chaveiro-prompt compiles this file too, and its tests never read the clock"
+    )]
+    pub(crate) fn instant_source(&self) -> impl Fn() -> Instant + 'static {
+        let clock = Rc::clone(&self.clock);
+        move || clock.instant()
+    }
+
     /// Takes what Slint logged since the last call.
     pub(crate) fn take_log(&self) -> Vec<String> {
         std::mem::take(&mut self.state.borrow_mut().log)
@@ -239,4 +256,33 @@ fn a_held_display_clock_moves_only_when_told_and_never_runs_back() {
     );
     std::thread::sleep(Duration::from_millis(20));
     assert!(clock.now() > released, "(released clock after 20 ms): expected it running again");
+}
+
+#[test]
+fn the_instant_source_reads_the_display_clock_held_or_running() {
+    let display = HeadlessDisplay {
+        state: Rc::new(RefCell::new(DisplayState::default())),
+        clock: Rc::new(DisplayClock::new()),
+    };
+    let source = display.instant_source();
+    let held = display.hold_clock();
+    let at_hold = source();
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(source(), at_hold, "(instant on a held clock after 20 ms): expected it still");
+    held.advance(Duration::from_secs(3));
+    let advanced = source();
+    assert_eq!(
+        advanced,
+        at_hold + Duration::from_secs(3),
+        "(instant after the held clock moved 3 s): expected {:?} | received: {advanced:?}",
+        at_hold + Duration::from_secs(3)
+    );
+    drop(held);
+    std::thread::sleep(Duration::from_millis(20));
+    let running = source();
+    assert!(
+        running > advanced,
+        "(instant on the released clock after 20 ms): expected later than {advanced:?} \
+         | received: {running:?}"
+    );
 }

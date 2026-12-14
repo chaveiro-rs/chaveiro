@@ -135,6 +135,9 @@ pub struct Scenario {
     /// it the fixture is older than the request, so its window keeps its process when it
     /// hides after showing a secret: nothing would start the next one.
     pub replaces_window: bool,
+    /// The Unix time one-time codes are made for, in place of the system clock's: every
+    /// code is the same, with the same seconds left. A multiple of 30 leaves 30 of them.
+    pub totp_unix_seconds: Option<u64>,
 }
 
 /// The requests of quick unlock, which an agent older than them does not know.
@@ -1114,7 +1117,8 @@ impl FixtureDaemon {
             }
             (FieldSource::Daemon, "totp") => match stored {
                 Some(seed) => {
-                    let (code, remaining) = made_up_totp(&seed, unix_seconds());
+                    let unix = self.scenario.totp_unix_seconds.unwrap_or_else(unix_seconds);
+                    let (code, remaining) = made_up_totp(&seed, unix);
                     (Some(code), Some(remaining))
                 }
                 None => (None, None),
@@ -3257,6 +3261,35 @@ mod tests {
             panic!("expected a refusal");
         };
         assert!(unknown.message.contains("expected one of its fields"), "{unknown}");
+    }
+
+    #[test]
+    fn a_scenario_time_for_codes_gives_the_same_code_with_the_seconds_of_that_time() {
+        let code_at = |unix: u64| {
+            let daemon = quick(Scenario {
+                gate: Some("none".into()),
+                totp_unix_seconds: Some(unix),
+                ..Scenario::default()
+            });
+            let request =
+                Request::VaultGet { item: "GitHub".into(), field: "totp".into(), prompt: false };
+            match daemon.call(&request) {
+                Ok(Response::VaultField(code)) => {
+                    (code.value.expose().to_owned(), code.seconds_remaining)
+                }
+                other => panic!("(totp at {unix}): expected a code | received: {other:?}"),
+            }
+        };
+        let (first, seconds) = code_at(1_800_000_000);
+        assert_eq!(seconds, Some(30), "(code at a multiple of 30): expected 30 s left");
+        let (again, _) = code_at(1_800_000_000);
+        assert_eq!(again, first, "(same scenario time): expected the same code");
+        let (later, seconds) = code_at(1_800_000_029);
+        assert_eq!(
+            (later.as_str(), seconds),
+            (first.as_str(), Some(1)),
+            "(29 s into the period): expected the same code with 1 s left"
+        );
     }
 
     #[test]
