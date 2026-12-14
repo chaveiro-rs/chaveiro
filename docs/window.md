@@ -447,6 +447,11 @@ copies the same way and clears after the same time, and the notes below hold for
   says so if it is not. The Windows copy outlives the window's process, so a process that
   is killed before the 30 seconds are up leaves the secret on the Windows clipboard. With
   the agent on Windows and the [WSL relay](wsl.md), use the Windows build of the window.
+- **macOS.** A secret carries `org.nspasteboard.ConcealedType`, which clipboard history
+  managers that follow [nspasteboard.org](http://nspasteboard.org) skip; others may keep
+  it. It is copied for this Mac only, so Universal Clipboard does not hand it to your
+  other devices. Whether the clipboard still holds the copy is told by comparing a keyed
+  hash of its text.
 
 ## Keyboard
 

@@ -76,6 +76,10 @@ miniz_oxide = { version = "0.9.1", default-features = false }
 # Verifies the ML-DSA-44 signatures of new-format accounts. Already in the lockfile as an
 # optional dependency of ssh-key.
 ml-dsa = { version = "0.1.2", default-features = false }
+# The macOS pasteboard, written directly for a secret copied to this Mac only. Already in
+# the lockfile as arboard's macOS backend (0.3.2).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
 pbkdf2 = { version = "0.13.0", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
 rsa = { version = "0.10.0", default-features = false }

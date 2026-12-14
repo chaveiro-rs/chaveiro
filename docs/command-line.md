@@ -794,8 +794,10 @@ differs is what the system does with the copy:
 - **WSL.** As for the window: WSLg mirrors the copy to the Windows clipboard without the
   hints, so it can land in `Win+V` history, and it clears there too. See
   [the window's notes](window.md#the-clipboard).
-- **macOS.** The clipboard has no such hints here; the secret is copied as plain text and
-  cleared the same way.
+- **macOS.** The copy carries `org.nspasteboard.ConcealedType`, which clipboard history
+  managers that follow [nspasteboard.org](http://nspasteboard.org) skip, and is kept to
+  this Mac: Universal Clipboard does not hand it to your other devices. Whether the
+  clipboard still holds the secret is told by comparing a keyed hash of its text.
 
 A command that is killed without a chance to clean up (`kill -9`, `taskkill /f`, a power
 cut) clears nothing: on Windows and WSL the secret stays on the clipboard until something

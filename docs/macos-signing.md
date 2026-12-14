@@ -60,7 +60,8 @@ The `macos-bundle` job runs steps 1 to 3 with a self-signed certificate named li
 Developer ID one and a stand-in profile: the import, the signing, the entitlements, the
 image. The decisions in the code (which keychain, which autostart mechanism, how a status
 reads) are unit tests against fakes. These things cannot run without the account or a
-person at the screen and keyboard, so check them once on a Mac with the first signed build:
+person at the screen and keyboard or a second device, so check them once on a Mac with
+the first signed build:
 
 - **Launch.** Every program starts from the signed bundle. Reports on Developer ID builds
   say macOS honours an embedded profile for the bundle's main executable only, and kills a
@@ -96,3 +97,8 @@ person at the screen and keyboard, so check them once on a Mac with the first si
   second). Quitting the window from the tray with a password field focused leaves none
   behind. A dialog that opens without taking the keyboard, for a request nobody is waiting
   for, names none until you click it.
+- **Concealed clipboard.** Copy a password from the window, or with
+  `chaveiro vault get --copy`. With an iPhone or another Mac on the same Apple Account and
+  Handoff on, paste there: nothing of the secret arrives, while a user name copied the same
+  way does. A clipboard manager that follows nspasteboard.org, such as Maccy, lists the
+  user name and not the password.
