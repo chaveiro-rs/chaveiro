@@ -21,11 +21,12 @@ use chaveiro_platform::safe_replace::ReplaceSteps;
 use sha2::{Digest, Sha256};
 
 use super::write::{
-    Landed, OnDisk, SavePlace, fill_random, newer_file_failure, read_on_disk, unix_seconds,
+    Landed, OnDisk, SavePlace, fill_random, newer_file_failure, nothing_written, read_on_disk,
+    unix_seconds,
 };
 use super::{
-    FileRead, KeePassAccount, KeePassLocation, candidate_keys, check_key_file_for, in_database,
-    read_key_file, read_only_reason, transform_limits,
+    FileRead, KeePassAccount, KeePassLocation, ReadForWrite, candidate_keys, check_key_file_for,
+    in_database, read_key_file, read_only_reason, transform_limits,
 };
 use crate::vault::{
     KeyChangeError, KeyChanged, KeyFileChange, MasterKeyChange, SentWrite, VaultError,
@@ -80,8 +81,8 @@ impl VaultKeyChanging for KeePassAccount {
         let new_key =
             CompositeKey::new(password, key_file_bytes.as_ref().map(|bytes| bytes.as_slice()))
                 .map_err(|error| WriteError::Refused(error.to_string()))?;
-        // Opened for this change only, as a write opens it.
-        let base = unlocked.editor().map_err(WriteError::Unavailable)?;
+        // The key only: the file is opened in the job, as a write opens it.
+        let source = unlocked.for_write().map_err(WriteError::Unavailable)?;
         let job = KeyChangeJob {
             generation: self.generation,
             location: self.location.clone(),
@@ -89,7 +90,7 @@ impl VaultKeyChanging for KeePassAccount {
             old_key,
             new_key,
             password_in_new_key: password.is_some_and(|password| !password.is_empty()),
-            base,
+            source,
             read: unlocked.file,
             steps: Arc::clone(&self.replace_steps),
         };
@@ -199,8 +200,8 @@ struct KeyChangeJob {
     old_key: CompositeKey,
     new_key: CompositeKey,
     password_in_new_key: bool,
-    /// The database as the account read it.
-    base: Editor,
+    /// The database as the account read it, still to open.
+    source: ReadForWrite,
     read: FileRead,
     steps: Arc<dyn ReplaceSteps + Send + Sync>,
 }
@@ -241,7 +242,7 @@ impl KeyChangeJob {
         let database = &self.location.database;
         let OnDisk { path, bytes, stamp } = read_on_disk(database)?;
         let mut editor = if <[u8; 32]>::from(Sha256::digest(&bytes)) == self.read.digest {
-            self.base.clone()
+            self.source.open().map_err(nothing_written)?
         } else {
             // Another program saved since the unlock: its file is the one that gets the new
             // key, so what it did stays.

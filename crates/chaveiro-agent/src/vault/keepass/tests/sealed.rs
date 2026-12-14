@@ -131,6 +131,39 @@ fn a_write_opens_an_editor_from_the_file_as_read_and_its_sealed_key() {
 }
 
 #[test]
+fn a_write_and_a_key_change_open_the_file_in_their_job_and_not_under_the_account() {
+    use crate::vault::{KeyFileChange, MasterKeyChange, VaultKeyChanging, VaultWrite};
+
+    let (_scratch, mut account) = unlocked_fixture("sealed-open-in-job");
+    // Bytes that do not decrypt: a start that opened them would refuse there, holding the
+    // account while it decrypts and parses.
+    account.unlocked.as_mut().unwrap().copy.bytes = b"not a database".to_vec().into();
+    let not_opened = |what: &str, error: String| {
+        assert!(
+            error.starts_with("(database as read): ") && error.ends_with("; nothing was written"),
+            "({what}): expected the job to say the file as read did not open | received: {error}"
+        );
+    };
+
+    let login = write::a_login("opened in the job");
+    let send = account
+        .start_write(VaultWrite::CreateLogin(&login))
+        .unwrap_or_else(|error| panic!("(start of a write): expected no decryption | {error}"));
+    not_opened("write", account.finish_write(send()).unwrap_err().to_string());
+
+    let change = MasterKeyChange {
+        current_password: FIXTURE_PASSWORD,
+        new_password: Some("another password"),
+        key_file: KeyFileChange::Keep,
+    };
+    let send = account.start_key_change(&change).unwrap_or_else(|error| {
+        panic!("(start of a key change): expected no decryption | {error}")
+    });
+    not_opened("key change", account.finish_key_change(send()).unwrap_err().error.to_string());
+    assert!(account.state().is_unlocked(), "(after both failed): expected the vault as it was");
+}
+
+#[test]
 fn a_sealed_database_key_of_another_length_is_refused() {
     let session = SealingSession::start().unwrap();
     let short = session.seal(&[7; 16]).unwrap();

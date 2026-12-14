@@ -5,8 +5,9 @@
 //! A write is one [`Change`] of the editor, made field by field (see `mapping`). It is
 //! planned under the account, which checks it applies to the entries held in memory, and
 //! sent without the account, because saving derives the key again and that takes as long as
-//! an unlock. The account keeps no editor: the write opens one from the file as it was read
-//! and the sealed key of that read, and drops it once the file is saved.
+//! an unlock. The account keeps no editor: the write takes the file as it was read and the
+//! key of that read, unsealed, and the send half opens an editor from them and drops it once
+//! the file is saved. Decrypting and parsing the file is no work done under the account.
 //!
 //! What the send half does, in order, and what each step protects:
 //!
@@ -50,8 +51,9 @@ use super::mapping::{
 };
 use super::typed::{card_edit, card_of, identity_edit, identity_of, new_card, new_identity};
 use super::{
-    FileRead, KeePassAccount, KeePassLocation, OpenedFile, accepted_cost, in_database,
-    open_transformed, read_database_file, read_only_reason, stamp_of, transform_limits, unix_now,
+    FileRead, KeePassAccount, KeePassLocation, OpenedFile, ReadForWrite, accepted_cost,
+    in_database, open_transformed, read_database_file, read_only_reason, stamp_of,
+    transform_limits, unix_now,
 };
 use crate::vault::{
     ChosenFolder, EditableItem, SentWrite, SyncError, VaultError, VaultWrite, VaultWriting,
@@ -113,25 +115,24 @@ impl VaultWriting for KeePassAccount {
         if let Some(reason) = read_only_reason(&self.location.database) {
             return Err(WriteError::Refused(reason));
         }
-        if let Err(reason) = &unlocked.editable {
-            return Err(WriteError::Refused(reason.clone()));
-        }
+        let editable = match &unlocked.editable {
+            Ok(editable) => editable,
+            Err(reason) => return Err(WriteError::Refused(reason.clone())),
+        };
         let (planned, item_id) = plan(&unlocked.entries, write)?;
         let context = Context { now: unix_seconds(), spare_uuid: random_uuid()? };
-        // Opened for this write only: the send half takes it, and drops it once saved.
-        let base = unlocked.editor().map_err(WriteError::Unavailable)?;
+        // Worked out here against the groups as read, so a folder the write cannot use is
+        // refused now, before anything is derived. The entry was checked by `plan`.
+        planned.changes_on(&editable.groups).map_err(edit_failure)?;
+        // The keys only: the file is decrypted and parsed in the send half, which runs
+        // without the account, and dropped once saved.
+        let source = unlocked.for_write().map_err(WriteError::Unavailable)?;
         let key = unlocked.composite_key().map_err(WriteError::Unavailable)?;
-        // Applied here as well as in the send half, so a change the entries do not take is
-        // refused now, before anything is derived.
-        let mut updated = base.clone();
-        let changes = planned.changes_on(&base).map_err(edit_failure)?;
-        let applied = apply_all(&mut updated, &changes, &context).map_err(edit_failure)?;
         let job = SaveJob {
             generation: self.generation,
             location: self.location.clone(),
             key,
-            base,
-            updated: (applied == Applied::Changed).then_some(updated),
+            source,
             planned,
             context,
             read: unlocked.file,
@@ -175,10 +176,8 @@ struct SaveJob {
     generation: u64,
     location: KeePassLocation,
     key: CompositeKey,
-    /// The database as the account read it: what the change was made against.
-    base: Editor,
-    /// `base` with the change applied, when it changed anything.
-    updated: Option<Editor>,
+    /// The database as the account read it, still to open: what the change is made against.
+    source: ReadForWrite,
     planned: Planned,
     context: Context,
     /// What the file was when the account read it.
@@ -213,15 +212,17 @@ impl SaveJob {
         let database = &self.location.database;
         let OnDisk { path, bytes, stamp } = read_on_disk(database)?;
         let unchanged = <[u8; 32]>::from(Sha256::digest(&bytes)) == self.read.digest;
+        let mut base = self.source.open().map_err(nothing_written)?;
 
         let to_save = if unchanged {
-            match &self.updated {
-                Some(updated) => updated.clone(),
+            let changes = self.planned.changes_on(&base.groups()).map_err(edit_failure)?;
+            match apply_all(&mut base, &changes, &self.context).map_err(edit_failure)? {
+                Applied::Changed => base,
                 // The change set what the entries already hold.
-                None => return Ok(Landed { opened: None, notice: None }),
+                Applied::Unchanged => return Ok(Landed { opened: None, notice: None }),
             }
         } else {
-            match self.replay_on(&bytes, stamp)? {
+            match self.replay_on(&base, &bytes, stamp)? {
                 Replayed::Merged(editor) => editor,
                 Replayed::NothingToAdd(opened) => {
                     return Ok(Landed { opened: Some(*opened), notice: None });
@@ -241,8 +242,13 @@ impl SaveJob {
     }
 
     /// The change replayed on the file `bytes`, which another program saved after the
-    /// account read it.
-    fn replay_on(&self, bytes: &[u8], stamp: FileStamp) -> Result<Replayed, WriteError> {
+    /// account read `base`.
+    fn replay_on(
+        &self,
+        base: &Editor,
+        bytes: &[u8],
+        stamp: FileStamp,
+    ) -> Result<Replayed, WriteError> {
         let database = &self.location.database;
         let unreadable = |error: KdbxError| newer_file_failure(database, &error);
         let header = Header::parse(bytes).map_err(unreadable)?;
@@ -255,8 +261,8 @@ impl SaveJob {
         // meanwhile is used rather than made twice.
         let replayed = self
             .planned
-            .changes_on(&theirs)
-            .and_then(|changes| apply_all_over(&mut theirs, &self.base, &changes, &self.context));
+            .changes_on(&theirs.groups())
+            .and_then(|changes| apply_all_over(&mut theirs, base, &changes, &self.context));
         match replayed {
             Ok(Applied::Changed) => Ok(Replayed::Merged(theirs)),
             Ok(Applied::Unchanged) => {
@@ -405,6 +411,12 @@ impl SavePlace<'_> {
     }
 }
 
+/// Why the file as the account read it did not open for a save, in words that say nothing
+/// was written.
+pub(super) fn nothing_written(reason: String) -> WriteError {
+    WriteError::Unavailable(format!("{reason}; nothing was written"))
+}
+
 /// Why a file another program saved cannot be written over, in words that say nothing was.
 pub(super) fn newer_file_failure(database: &Path, error: &KdbxError) -> WriteError {
     if error.is_wrong_key() {
@@ -488,11 +500,12 @@ impl Placement {
 }
 
 impl Planned {
-    /// The changes the write is on `editor`: the groups its folder needs, then the change,
-    /// then, for an entry that changes folder, its move.
-    fn changes_on(&self, editor: &Editor) -> Result<Vec<Change>, EditError> {
+    /// The changes the write is on a file of `groups` (as [`Editor::groups`] lists them):
+    /// the groups its folder needs, then the change, then, for an entry that changes folder,
+    /// its move.
+    fn changes_on(&self, groups: &[GroupSummary]) -> Result<Vec<Change>, EditError> {
         let Some(place) = &self.place else { return Ok(vec![self.change.clone()]) };
-        let (group, mut changes) = place.resolve(&editor.groups())?;
+        let (group, mut changes) = place.resolve(groups)?;
         match &self.change {
             Change::Add(entry) => {
                 changes.push(Change::Add(NewEntry { group: Some(group), ..entry.clone() }));

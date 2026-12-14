@@ -111,9 +111,38 @@ struct Unlocked {
 /// them, sealed. A write opens an editor from the two at the moment it needs one, so no
 /// decrypted document waits in memory between requests.
 struct ReadCopy {
-    /// Ciphertext, as on disk: no wiping needed.
-    bytes: Vec<u8>,
+    /// Ciphertext, as on disk: no wiping needed. Shared with the write that opens it.
+    bytes: Arc<[u8]>,
     transformed: SealedValue,
+}
+
+/// What a write takes from the account to open the file as it was read: the bytes and the
+/// transformed key, opened. Taking it is cheap; the decryption and the parse happen in the
+/// write's job ([`ReadForWrite::open`]), which runs without the account.
+pub(super) struct ReadForWrite {
+    bytes: Arc<[u8]>,
+    transformed: TransformedKey,
+}
+
+impl ReadForWrite {
+    /// The file as read, opened as an editor. Its cost is logged at debug level.
+    ///
+    /// # Errors
+    /// Why the bytes do not open, in `expected | received` words.
+    pub(super) fn open(&self) -> Result<Editor, String> {
+        let started = std::time::Instant::now();
+        let editor = Header::parse(&self.bytes)
+            .and_then(|header| {
+                Editor::open(&self.bytes, &header, &self.transformed, &ParseLimits::default())
+            })
+            .map_err(|error| format!("(database as read): {error}"))?;
+        diagnostics::debug(format_args!(
+            "timing: database of {} bytes opened for a write in {} µs",
+            self.bytes.len(),
+            started.elapsed().as_micros()
+        ));
+        Ok(editor)
+    }
 }
 
 /// What a write asks of the file without opening it, worked out when it was read.
@@ -141,29 +170,24 @@ impl Unlocked {
         Ok(CompositeKey::from_digest(*open_key(&self.key)?))
     }
 
-    /// The file as read, opened as an editor for one write: the transformed key unsealed,
-    /// the bytes decrypted again. Its cost is logged at debug level.
+    /// What one write needs to open the file as read: the transformed key unsealed, and the
+    /// bytes. The write opens them in its job ([`ReadForWrite::open`]).
     ///
     /// # Errors
     /// Why the file cannot be changed, as found when it was read; why the key does not open
     /// now, in `expected | received` words.
-    fn editor(&self) -> Result<Editor, String> {
+    fn for_write(&self) -> Result<ReadForWrite, String> {
         if let Err(reason) = &self.editable {
             return Err(reason.clone());
         }
-        let started = std::time::Instant::now();
         let transformed = TransformedKey::from_bytes(*open_key(&self.copy.transformed)?);
-        let editor = Header::parse(&self.copy.bytes)
-            .and_then(|header| {
-                Editor::open(&self.copy.bytes, &header, &transformed, &ParseLimits::default())
-            })
-            .map_err(|error| format!("(database as read): {error}"))?;
-        diagnostics::debug(format_args!(
-            "timing: database of {} bytes opened for a write in {} µs",
-            self.copy.bytes.len(),
-            started.elapsed().as_micros()
-        ));
-        Ok(editor)
+        Ok(ReadForWrite { bytes: Arc::clone(&self.copy.bytes), transformed })
+    }
+
+    /// The file as read, opened as an editor, for a test to look at.
+    #[cfg(test)]
+    fn editor(&self) -> Result<Editor, String> {
+        self.for_write()?.open()
     }
 }
 
@@ -806,7 +830,7 @@ struct OpenedFile {
     /// The SHA-256 of the bytes read.
     digest: [u8; 32],
     /// The bytes read: ciphertext.
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     /// The key the derivation gave for exactly these bytes.
     transformed: TransformedKey,
 }
@@ -867,7 +891,7 @@ fn open_transformed(
         cost,
         stamp,
         digest: Sha256::digest(bytes).into(),
-        bytes: bytes.to_vec(),
+        bytes: Arc::from(bytes),
         transformed,
     })
 }
