@@ -318,7 +318,10 @@ pub(crate) fn change_key(
         ..database_event(AuditOutcome::Allowed, &path, CHANGE_MASTER_KEY, caller)
     });
     if changed.locked {
+        // The next unlock offers the new key, and the baseline is sealed with it then.
         state.rebuild_keys();
+    } else {
+        state.reseal_baseline_after_key_change();
     }
     Ok(KeepassKeyChanged {
         path,
@@ -403,6 +406,34 @@ mod tests {
                 account.unlock(OLD_PASSWORD).unwrap();
             }
             let dialog = ScriptedDialog::answering(answers);
+            let replacements = Replacements {
+                approver: Some(Box::new(dialog.clone())),
+                vault_account: Some(Box::new(account)),
+                window_launcher: None,
+                quick_unlock_system: None,
+                system_log: None,
+                display_finder: None,
+                executable: None,
+            };
+            let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+            Self { daemon, dialog, database, sandbox }
+        }
+
+        /// Stops the daemon and starts it again over the same files, with the vault
+        /// unlocked by `password`, as a restart and the first unlock after it do.
+        fn restarted_unlocked_with(self, password: &str) -> Self {
+            let Self { daemon, dialog, database, sandbox } = self;
+            daemon.stopper().stop(crate::daemon::StopReason::Requested);
+            drop(daemon.wait());
+            let mut account = KeePassAccount::open(
+                KeePassLocation {
+                    database: database.clone(),
+                    key_file: None,
+                    accept_weak_kdf: true,
+                },
+                &sandbox.options.paths.cache_dir,
+            );
+            account.unlock(password).unwrap();
             let replacements = Replacements {
                 approver: Some(Box::new(dialog.clone())),
                 vault_account: Some(Box::new(account)),
@@ -682,6 +713,53 @@ mod tests {
             error.message.contains("made for the new key is kept"),
             "(error): expected the kept key file named | received: {}",
             error.message
+        );
+    }
+
+    #[test]
+    fn after_a_key_change_the_baseline_is_trusted_at_the_next_start() {
+        let daemon = DatabaseDaemon::start(
+            "keepass-change-key-baseline",
+            &[DialogAnswer::Secret(OLD_PASSWORD), DialogAnswer::Secret("brand new")],
+            false,
+        );
+        let baseline = daemon.sandbox.options.paths.config_baseline();
+        // The first unlock's key reaches the baseline on a thread of its own.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !baseline.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "(before the change): expected a baseline sealed by the vault | received: none \
+                 after 10 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let answer = daemon.respond(&Request::VaultKeepassChangeKey {
+            key_file: None,
+            remove_key_file: false,
+            keep_password: false,
+        });
+        assert!(
+            matches!(answer, Response::KeepassKeyChanged(_)),
+            "(change): expected keepass-key-changed | received: {answer:?}"
+        );
+
+        let restarted = daemon.restarted_unlocked_with("brand new");
+
+        let Response::Status(status) = restarted.respond(&Request::Status) else {
+            panic!("(status): expected a status");
+        };
+        let standing = status.configuration.expect("(status): expected the baseline standing");
+        assert!(
+            standing.verified,
+            "(baseline after the key change and a restart): expected it trusted | received: {}",
+            standing.detail
+        );
+        let audit = fs::read_to_string(restarted.sandbox.options.paths.audit_log()).unwrap();
+        assert!(
+            !audit.contains("baseline-mac"),
+            "(audit log): expected no refusal of the baseline's authentication code | received: \
+             {audit}"
         );
     }
 }

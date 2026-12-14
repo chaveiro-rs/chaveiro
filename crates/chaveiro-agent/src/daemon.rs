@@ -393,6 +393,11 @@ impl DaemonState {
     /// Takes a key an unlock produced, which authenticates the baseline or signs what the
     /// user approved. Called from the thread that follows the unlocks.
     fn offer_baseline_key(&self, key: MacKey) {
+        // A vault key sent before a master key change and read after it: the baseline is
+        // sealed with the new key already, and must not go back to one that opens nothing.
+        if self.vault_key_for_baseline().is_some_and(|current| key.is_replaced_by(&current)) {
+            return;
+        }
         if self.baseline.offer(key) == Offer::Verified {
             self.check_file_against_baseline();
         }
@@ -484,15 +489,28 @@ impl DaemonState {
     /// Hands the baseline the key the unlocked vault derives for it. Every key list built
     /// while the vault is unlocked comes by here, whichever way the vault was unlocked.
     fn offer_vault_key_to_baseline(&self) {
-        let Some(vault) = &self.vault else { return };
-        if !vault.service.state().is_unlocked() {
-            return;
-        }
-        if let Some(derived) = vault.service.derived_key(VAULT_LABEL) {
-            let offered = MacKey::of_vault(&vault.source, derived);
+        if let Some(offered) = self.vault_key_for_baseline() {
             // Nobody is listening once the daemon stops, and nothing is lost then.
             let _ = self.baseline_keys.lock().unwrap_or_else(PoisonError::into_inner).send(offered);
         }
+    }
+
+    /// Hands the baseline the key of the vault's new master key, and waits until it is
+    /// sealed again with it: a restart right after must find it trusted.
+    pub(crate) fn reseal_baseline_after_key_change(&self) {
+        if let Some(offered) = self.vault_key_for_baseline() {
+            self.baseline.offer(offered);
+        }
+    }
+
+    /// The key the unlocked vault derives for the baseline.
+    fn vault_key_for_baseline(&self) -> Option<MacKey> {
+        let vault = self.vault.as_ref()?;
+        if !vault.service.state().is_unlocked() {
+            return None;
+        }
+        let derived = vault.service.derived_key(VAULT_LABEL)?;
+        Some(MacKey::of_vault(&vault.source, derived))
     }
 
     /// The keys `config` names and the ones the vault holds, as they stand now, without
