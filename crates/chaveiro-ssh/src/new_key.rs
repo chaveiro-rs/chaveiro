@@ -404,7 +404,31 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    #[cfg(not(unix))]
+    /// Win32-OpenSSH refuses a key another account can read, and a file in the temp
+    /// directory inherits whatever that directory grants. Gives the file a list of its own:
+    /// no inherited entries, full control for the current user.
+    #[cfg(windows)]
+    fn restrict(path: &Path) {
+        let user = format!(
+            "{}\\{}:F",
+            std::env::var("USERDOMAIN").unwrap(),
+            std::env::var("USERNAME").unwrap()
+        );
+        let output = Command::new("icacls")
+            .arg(path)
+            .args(["/inheritance:r", "/grant:r", &user])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "(icacls {}): expected success | received: {} {}",
+            path.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn restrict(_path: &Path) {}
 
     #[test]
