@@ -432,6 +432,19 @@ impl ItemEdit {
     pub fn cleared(kind: ItemKind, key: &str) -> Option<Self> {
         Some(Self::Clear(field_index(kind, key)?))
     }
+
+    /// Whether the edit, in a form of `kind`, types a secret: a field typed blind, such as
+    /// a card's number or the notes, or the value of a custom field.
+    #[must_use]
+    pub fn types_a_secret(&self, kind: ItemKind) -> bool {
+        match self {
+            Self::Text(index, text) => {
+                !text.is_empty() && kind.fields().get(*index).is_some_and(|spec| spec.secret)
+            }
+            Self::Custom(edit) => edit.types_a_secret(),
+            _ => false,
+        }
+    }
 }
 
 /// The index of the field `key` among the fields of `kind`.

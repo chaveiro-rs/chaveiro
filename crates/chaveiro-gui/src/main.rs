@@ -37,7 +37,7 @@ use chaveiro_gui::tray::{self, TrayPresence};
 use chaveiro_gui::view::{
     self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, Tone, VaultScreen, View,
 };
-use chaveiro_gui::worker::{self, Event, EventSink, FieldPurpose, Poller, Watcher};
+use chaveiro_gui::worker::{self, Event, EventSink, FieldPurpose, Job, Poller, Watcher};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::paths::Paths;
 use chaveiro_platform::secure_input::SecureInput;
@@ -157,7 +157,7 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
         model.hide_to_tray();
     }
     let (window, shell) = assemble(daemon, sink, model)?;
-    let layout = layout_file.map(|file| layout::Layout::restore(file, &window));
+    shell.layout.replace(layout_file.map(|file| layout::Layout::restore(file, &window)));
     if let Some(scheme) = scheme {
         window.invoke_use_scheme(scheme == Scheme::Dark);
     }
@@ -214,13 +214,11 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
     }
     // Not `window.run()`: a window closed while a copied secret waits to be cleared hides,
     // and the process stays until the clipboard is clean; one in the tray stays until it
-    // is quit from there or the agent goes.
+    // is quit from there, the agent goes, or the agent replaces it after it held a secret.
     slint::run_event_loop_until_quit()
         .map_err(|error| format!("(window): expected it to run | received: {error}"))?;
     secure_input.borrow_mut().release();
-    if let Some(layout) = layout {
-        layout.save(&window);
-    }
+    shell.save_layout();
     // The tray icon goes with the shell, before the process ends.
     SHELL.with(|cell| cell.replace(None));
     Ok(())
@@ -673,6 +671,12 @@ struct Shell {
     tray: RefCell<Option<ui::TrayIcon>>,
     /// Started hidden in the tray and not shown since.
     never_shown: Cell<bool>,
+    /// The sizes and panes the window restored, saved before a new process is asked for
+    /// and as this one ends. `None` for a fixture.
+    layout: RefCell<Option<layout::Layout>>,
+    /// The jobs started and not finished: the window asks for a new process only when no
+    /// request of its own is in flight, so that ending does not withdraw one.
+    jobs_in_flight: Cell<usize>,
 }
 
 impl Shell {
@@ -711,6 +715,17 @@ impl Shell {
             presence: Cell::new(TrayPresence::Off),
             tray: RefCell::new(None),
             never_shown: Cell::new(false),
+            layout: RefCell::new(None),
+            jobs_in_flight: Cell::new(0),
+        }
+    }
+
+    /// Writes the window's sizes and panes, if it restored them and they changed.
+    fn save_layout(&self) {
+        if let (Some(layout), Some(window)) =
+            (self.layout.borrow_mut().as_mut(), self.window.upgrade())
+        {
+            layout.save(&window);
         }
     }
 
@@ -726,14 +741,16 @@ impl Shell {
 
     /// Hides the window in the tray. The model forgets every revealed value first, and the
     /// window's properties are rewritten from it before the window goes, so a hidden
-    /// window holds no revealed secret. It then stops redrawing and polling.
+    /// window holds no revealed secret. It then stops redrawing and polling. A window
+    /// that held a secret then asks for a new process in its place, since the toolkit's
+    /// copies of the old text are freed but not wiped (see `AppModel::replacement_if_due`).
     fn hide_to_tray(&self) {
         self.model.borrow_mut().hide_to_tray();
         if let Some(window) = self.window.upgrade() {
             self.show(&window, &self.model.borrow().view(Instant::now()));
             let _ = window.hide();
         }
-        self.refresh();
+        self.update(|_, _| Vec::new());
     }
 
     /// The tray's "Quit window": the window's process ends, with any copied secret taken
@@ -794,15 +811,20 @@ impl Shell {
     fn update(&self, change: impl FnOnce(&mut AppModel, Instant) -> Vec<Effect>) {
         let effects = change(&mut self.model.borrow_mut(), Instant::now());
         self.perform(effects);
+        if self.jobs_in_flight.get() == 0 {
+            let replacement = self.model.borrow_mut().replacement_if_due();
+            self.perform(replacement);
+        }
         self.refresh();
     }
 
     fn apply(&self, event: Event) {
-        // A write that ended has nothing left to withdraw.
-        if let Event::Finished { job, .. } = &event
-            && let Some(write) = job.write_number()
-        {
-            self.withdrawals.borrow_mut().remove(&write);
+        if let Event::Finished { job, .. } = &event {
+            self.jobs_in_flight.set(self.jobs_in_flight.get().saturating_sub(1));
+            // A write that ended has nothing left to withdraw.
+            if let Some(write) = job.write_number() {
+                self.withdrawals.borrow_mut().remove(&write);
+            }
         }
         self.update(|model, now| model.apply(event, now));
     }
@@ -841,14 +863,23 @@ impl Shell {
     fn perform(&self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Run(job) => match job.write_number() {
-                    Some(write) => {
-                        let withdrawal = Withdrawal::default();
-                        self.withdrawals.borrow_mut().insert(write, withdrawal.clone());
-                        worker::start_withdrawable_job(&self.daemon, job, withdrawal, &self.sink);
+                Effect::Run(job) => self.start_job(job),
+                Effect::ReplaceProcess => {
+                    // The new process reads them as it starts.
+                    self.save_layout();
+                    self.start_job(Job::ReplaceWindow);
+                }
+                Effect::EndReplaced { raise_new } => {
+                    // Only a window brought back while the daemon was asked gets here with
+                    // something copied since; nothing it copied outlives it.
+                    self.model.borrow_mut().clear_clipboard_now();
+                    if raise_new {
+                        // The daemon sends the new window `raise`. Best effort: this
+                        // process ends either way, and the tray icon still opens it.
+                        let _ = self.daemon.call(&chaveiro_proto::Request::OpenWindow);
                     }
-                    None => worker::start_job(&self.daemon, job, &self.sink),
-                },
+                    let _ = slint::quit_event_loop();
+                }
                 Effect::Withdraw(write) => {
                     if let Some(withdrawal) = self.withdrawals.borrow_mut().remove(&write) {
                         withdrawal.withdraw();
@@ -870,6 +901,20 @@ impl Shell {
             }
         }
         self.settle_polling();
+    }
+
+    /// Starts `job` on a thread of its own; its answer comes back to [`Shell::apply`]. A
+    /// write can be withdrawn while it waits for the daemon's dialog.
+    fn start_job(&self, job: Job) {
+        self.jobs_in_flight.set(self.jobs_in_flight.get() + 1);
+        match job.write_number() {
+            Some(write) => {
+                let withdrawal = Withdrawal::default();
+                self.withdrawals.borrow_mut().insert(write, withdrawal.clone());
+                worker::start_withdrawable_job(&self.daemon, job, withdrawal, &self.sink);
+            }
+            None => worker::start_job(&self.daemon, job, &self.sink),
+        }
     }
 
     /// Tells the poller what the model now wants: a new cadence, and a poll at once if an

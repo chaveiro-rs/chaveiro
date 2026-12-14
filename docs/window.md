@@ -39,7 +39,12 @@ Closing the window hides it in the tray. Every value it showed is hidden first, 
 vault locks, and a value on its way does not show. A copied secret still leaves the
 clipboard on time. Hidden, the window neither redraws nor reads the agent on a timer: it
 hears the agent's events and reads only what they say changed, to keep the icon current.
-The tray's Open and `chaveiro gui` bring it back at once, where it was.
+The tray's Open and `chaveiro gui` bring it back at once, where it was. A window that
+showed, copied or took a secret is the exception: once hidden, and once a copied secret
+has left the clipboard, the agent starts a new window in the tray in its place, and the
+old process ends, so nothing of the secret stays in its memory. That window comes back
+with the same size and panes, on the section and item it starts on. See
+[The agent's window](security.md#the-agents-window).
 
 Without a tray (GNOME without the *AppIndicator and KStatusNotifierItem Support*
 extension, WSLg, a desktop with only an X11 tray), there is no icon and closing the window

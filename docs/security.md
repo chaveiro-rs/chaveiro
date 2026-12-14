@@ -783,6 +783,23 @@ stays: names, user names and websites, which the window holds whenever the vault
 unlocked. Hidden, the window holds the vault no longer than any client does: it forgets the
 items when the vault locks.
 
+What the window wipes is its own state. The toolkit that draws it keeps copies of the text
+it showed, which it frees without wiping, so a revealed value can stay in the heap of the
+process after the window forgot it. A window that held a secret therefore does not stay in
+the tray: once hidden, it asks the agent (`replace-window`) to start a new window, hidden in
+the tray, and ends. Holding a secret means a field revealed or copied, a secret typed or
+generated in a form (a password, a TOTP secret, notes, a card's number or code, an
+identity's numbers, the value of a custom field, a key file's passphrase), or a key file
+imported, which the window reads and decrypts itself. The new process never held any of
+it; the agent takes it for its window from then on, by its own process id and start time,
+and the old one is a client like any other until it ends. A window that held no secret
+keeps its process. The replacement waits for two things: a secret on the clipboard is
+cleared first, when `clipboard_clear` says, so the copy keeps its time; and a request of
+the window still waiting for a dialog is answered first, since ending the process would
+withdraw it. The window saves its size and panes before it asks, and the new one restores
+them. An agent older than the request, or a window it does not take for its own, leaves the
+process as it was.
+
 ### Replacing a program after the start
 
 When the agent starts it records `chaveiro-prompt`, `chaveiro-gui` and the `prompter` the

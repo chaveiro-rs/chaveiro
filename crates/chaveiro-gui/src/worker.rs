@@ -118,6 +118,9 @@ pub enum Job {
         /// The key, boxed to keep every job small.
         key: Box<NewKeyJob>,
     },
+    /// A new window in place of this one, which then ends: see
+    /// [`crate::model::AppModel::replacement_if_due`].
+    ReplaceWindow,
 }
 
 /// What a [`Job::CreateSshKey`] makes.
@@ -315,6 +318,7 @@ impl Job {
             }
             Self::WriteItem { what, .. } => what.request(),
             Self::FetchTrash => Request::VaultTrashed { search: None, prompt: false },
+            Self::ReplaceWindow => Request::ReplaceWindow,
             // Not reached: `request` reads an import first.
             Self::CreateSshKey { key, .. } => generated_key_request(key),
         }
@@ -1265,6 +1269,7 @@ mod tests {
             ),
             (Job::LockKeys { key: None }, "ssh-lock"),
             (Job::UnlockKey { key: "deploy".into() }, "ssh-unlock"),
+            (Job::ReplaceWindow, "replace-window"),
             (
                 Job::SetPolicy {
                     key: "deploy".into(),

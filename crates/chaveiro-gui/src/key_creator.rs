@@ -74,6 +74,12 @@ impl NewKeyEdit {
             _ => return None,
         })
     }
+
+    /// Whether the edit types a secret: the key file's passphrase.
+    #[must_use]
+    pub fn types_a_secret(&self) -> bool {
+        matches!(self, Self::Passphrase(text) if !text.is_empty())
+    }
 }
 
 /// Where the form stands.

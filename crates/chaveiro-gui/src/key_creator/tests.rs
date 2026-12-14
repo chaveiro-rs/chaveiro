@@ -343,3 +343,17 @@ fn a_key_file_that_cannot_be_read_is_named_in_portuguese() {
         assert!(binary.contains("bytes que não são texto"), "{binary}");
     });
 }
+
+#[test]
+fn only_a_typed_passphrase_counts_as_a_secret_typed() {
+    let typing = [
+        (NewKeyEdit::Passphrase("correct horse".into()), true),
+        (NewKeyEdit::Passphrase(String::new()), false),
+        (NewKeyEdit::Name("deploy".into()), false),
+        (NewKeyEdit::Path("/home/ana/.ssh/id_ed25519".into()), false),
+        (NewKeyEdit::Source(1), false),
+    ];
+    for (edit, secret) in typing {
+        assert_eq!(edit.types_a_secret(), secret, "({edit:?}): expected types_a_secret {secret}");
+    }
+}

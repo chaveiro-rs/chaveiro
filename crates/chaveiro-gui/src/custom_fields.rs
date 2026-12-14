@@ -110,6 +110,13 @@ impl CustomEdit {
         let index = usize::try_from(index).ok().filter(|_| what == "custom")?;
         Some(if down { Self::Down(index) } else { Self::Up(index) })
     }
+
+    /// Whether the edit types a value, which may be a hidden field's: the window counts
+    /// every typed value as a secret, since the field's kind can change after it is typed.
+    #[must_use]
+    pub fn types_a_secret(&self) -> bool {
+        matches!(self, Self::Value(_, value) if !value.is_empty())
+    }
 }
 
 /// The kind of a custom field, as the form knows it.

@@ -37,7 +37,7 @@ use crate::view::{
     KeysView, QuickUnlockView, Tone, TrayView, VaultScreen, VaultView, View, WritesView,
 };
 use crate::words::{self, WriteKind};
-use crate::worker::{Event, FieldPurpose, ItemWrite, Job};
+use crate::worker::{Event, FieldPurpose, ItemWrite, Job, NewKeySource};
 use chaveiro_clipboard::{CLEAR_AFTER, ClearOutcome, ClipboardWatch, SecretClipboard};
 
 /// How long a revealed secret stays visible.
@@ -149,6 +149,32 @@ pub enum Effect {
     Close,
     /// Withdraw the write of this number: hang up, so the daemon closes its dialog.
     Withdraw(u64),
+    /// Save what the next window restores, the size and the panes, then ask the daemon for
+    /// a new window in place of this one ([`Job::ReplaceWindow`]).
+    ReplaceProcess,
+    /// The daemon started the new window: end this process. `raise_new` when the user
+    /// brought this window back while the daemon was asked, so the new one comes up in
+    /// its place.
+    EndReplaced {
+        /// Ask the daemon to raise the new window before this one ends.
+        raise_new: bool,
+    },
+}
+
+/// Where the window stands on being replaced by a new process: see
+/// [`AppModel::replacement_if_due`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Replacement {
+    /// Not asked for since the last hide.
+    Idle,
+    /// The daemon was asked; its answer has not come.
+    Asked,
+    /// The daemon could not start the new window: asked again at the next hide.
+    Failed,
+    /// The daemon is older than the request: never asked again.
+    Unsupported,
+    /// The new window runs: this process is ending.
+    Done,
 }
 
 /// One line the window shows for a while, or until the next action.
@@ -377,6 +403,12 @@ pub struct AppModel {
     clipboard: Box<dyn SecretClipboard>,
     clipboard_watch: ClipboardWatch,
     toast: Option<Notice>,
+
+    /// A secret passed through this process: a field revealed or copied, or a secret typed
+    /// or generated in a form. The model wipes its own copies, but the toolkit frees the
+    /// copies of the text it drew without wiping them; only a new process is rid of them.
+    held_secret: bool,
+    replacement: Replacement,
 }
 
 impl AppModel {
@@ -428,6 +460,8 @@ impl AppModel {
             clipboard,
             clipboard_watch: ClipboardWatch::new(),
             toast: None,
+            held_secret: false,
+            replacement: Replacement::Idle,
         }
     }
 
@@ -752,6 +786,7 @@ impl AppModel {
             Job::GetField { item_id, field, purpose, .. } => {
                 self.field_finished(&item_id, &field, purpose, outcome, now)
             }
+            Job::ReplaceWindow => self.replacement_answered(outcome),
             Job::LockKeys { key } => {
                 self.keys_notice = Some(match outcome {
                     Ok(Response::SshLocked { locked }) => Notice::passing(
@@ -1229,6 +1264,7 @@ impl AppModel {
     /// Takes in a change the user made in the form of a new key.
     pub fn edit_new_key(&mut self, edit: NewKeyEdit) {
         if let Some(creator) = &mut self.key_creator {
+            self.held_secret |= edit.types_a_secret();
             creator.apply(edit);
         }
     }
@@ -1240,6 +1276,8 @@ impl AppModel {
         let Some(key) = self.key_creator.as_mut().and_then(|creator| creator.save(write)) else {
             return Vec::new();
         };
+        // An import reads and decrypts the private key in this process.
+        self.held_secret |= matches!(key.source, NewKeySource::Import { .. });
         self.requests_made = write;
         self.keys_notice = None;
         vec![Effect::Run(Job::CreateSshKey { write, key: Box::new(key) })]
@@ -1347,7 +1385,10 @@ impl AppModel {
         }
         let Some(editor) = &mut self.login_editor else { return };
         match outcome {
-            Ok(Response::GeneratedPassword { password }) => editor.generated(asked, &password),
+            Ok(Response::GeneratedPassword { password }) => {
+                self.held_secret = true;
+                editor.generated(asked, &password);
+            }
             Ok(_) => {
                 editor.generation_failed(asked, answered_otherwise_words().into());
             }
@@ -1538,6 +1579,7 @@ impl AppModel {
     /// Takes in a change the user made in the item form.
     pub fn edit_item(&mut self, edit: ItemEdit) {
         if let Some(editor) = &mut self.item_editor {
+            self.held_secret |= edit.types_a_secret(editor.kind());
             editor.apply(edit);
         }
     }
@@ -1621,6 +1663,9 @@ impl AppModel {
     /// Takes in a change the user made in the form; one that asks for a generated
     /// password sends the request.
     pub fn edit_login(&mut self, edit: LoginEdit) -> Vec<Effect> {
+        if self.login_editor.is_some() {
+            self.held_secret |= edit.types_a_secret();
+        }
         let Some(rules) = self.login_editor.as_mut().and_then(|editor| editor.apply(edit)) else {
             return Vec::new();
         };
@@ -2222,6 +2267,8 @@ impl AppModel {
             Ok(Response::VaultField(value)) => {
                 let label = spec.map_or(tr!("value"), |spec| spec.label());
                 let sensitive = spec.is_none_or(|spec| spec.secret);
+                // Whether it shows or not, it went through this process.
+                self.held_secret |= sensitive;
                 if purpose == FieldPurpose::Copy {
                     self.copy_text(value.value.expose(), &label.to_lowercase(), sensitive, now);
                 }
@@ -2322,6 +2369,7 @@ impl AppModel {
         let clear_after = self.clipboard_clear_after();
         match self.clipboard.put(text, sensitive) {
             Ok(mark) if sensitive => {
+                self.held_secret = true;
                 self.clipboard_watch.copied(mark, label, now, clear_after);
                 self.toast = None;
             }
@@ -2394,6 +2442,56 @@ impl AppModel {
         for state in &mut self.fields {
             if matches!(state, FieldState::Waiting { purpose: FieldPurpose::Reveal, .. }) {
                 *state = FieldState::Idle;
+            }
+        }
+        if self.replacement == Replacement::Failed {
+            self.replacement = Replacement::Idle;
+        }
+    }
+
+    /// Whether a secret passed through this process; see [`Self::replacement_if_due`].
+    #[must_use]
+    pub const fn held_secret(&self) -> bool {
+        self.held_secret
+    }
+
+    /// Asks for a new process in place of this one when it is time: the window is hidden
+    /// in the tray, a secret passed through it, and the daemon took it for its own window.
+    /// A secret still on the clipboard waits for its clear, which keeps its time; the
+    /// window's shell calls this only when no request of the window is in flight, so a
+    /// dialog is never withdrawn by the process ending. Asked once per hide.
+    pub fn replacement_if_due(&mut self) -> Vec<Effect> {
+        let due = self.replacement == Replacement::Idle
+            && self.hidden
+            && self.held_secret
+            && !self.clipboard_pending()
+            && self.watch == (Watch::Open { window: true })
+            // An agent that lists what it supports and not this would refuse it.
+            && self.capable(chaveiro_proto::Request::ReplaceWindow.name()) != Some(false);
+        if !due {
+            return Vec::new();
+        }
+        self.replacement = Replacement::Asked;
+        vec![Effect::ReplaceProcess]
+    }
+
+    /// The daemon's answer to [`Job::ReplaceWindow`].
+    fn replacement_answered(&mut self, outcome: Result<Response, DaemonError>) -> Vec<Effect> {
+        match outcome {
+            Ok(Response::WindowReplaced) => {
+                self.replacement = Replacement::Done;
+                vec![Effect::EndReplaced { raise_new: !self.hidden }]
+            }
+            Err(DaemonError::Refused(refusal)) if refusal.code == ErrorCode::UnknownRequest => {
+                self.replacement = Replacement::Unsupported;
+                Vec::new()
+            }
+            // A window that could not start, a refusal (a program attached to this one), or
+            // an agent that did not answer: this process stays, as it would have without
+            // the request, and asks again at the next hide.
+            Ok(_) | Err(_) => {
+                self.replacement = Replacement::Failed;
+                Vec::new()
             }
         }
     }

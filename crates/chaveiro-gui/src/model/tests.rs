@@ -19,6 +19,7 @@ use chaveiro_clipboard::{ClipboardMark, FakeClipboard, Holding};
 mod portuguese;
 mod quick_unlock;
 mod read_only;
+mod replacement;
 
 /// A fake clipboard the test keeps a handle on while the model owns it.
 #[derive(Clone, Default)]
@@ -2000,7 +2001,12 @@ fn settle(
             }
             Effect::PollNow => pending.extend(model.apply(poll_once(daemon), now)),
             Effect::Withdraw(write) => withdrawn.push(write),
-            Effect::Raise | Effect::Close => {}
+            Effect::Raise | Effect::Close | Effect::EndReplaced { .. } => {}
+            Effect::ReplaceProcess => {
+                let job = Job::ReplaceWindow;
+                let outcome = job.request().and_then(|request| daemon.call(&request));
+                pending.extend(model.apply(Event::Finished { job, outcome }, now));
+            }
         }
     }
     panic!("(settle): expected the jobs to end within 50 steps");

@@ -410,3 +410,18 @@ fn the_problems_of_the_fields_are_in_portuguese() {
         );
     });
 }
+
+#[test]
+fn only_a_typed_value_counts_as_a_secret_typed() {
+    let typing = [
+        (CustomEdit::Value(0, "token".into()), true),
+        (CustomEdit::Value(0, String::new()), false),
+        (CustomEdit::Name(0, "token".into()), false),
+        (CustomEdit::Kind(0, 1), false),
+        (CustomEdit::Check(0, 1), false),
+        (CustomEdit::Add, false),
+    ];
+    for (edit, secret) in typing {
+        assert_eq!(edit.types_a_secret(), secret, "({edit:?}): expected types_a_secret {secret}");
+    }
+}

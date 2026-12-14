@@ -2284,3 +2284,108 @@ fn a_press_on_the_list_side_of_a_seam_leaves_the_divider_alone() {
         before + 40
     );
 }
+
+/// The daemon's own window over the vault fixture, whose daemon replaces windows and takes
+/// `latency` to answer each request, with Fastmail selected. The daemon's window reads a
+/// field without a dialog, so the latency is what keeps a read in flight.
+fn replaceable_window(
+    display: &HeadlessDisplay,
+    latency: Duration,
+) -> (FixtureWindow<'_>, Arc<RecordingDaemon>) {
+    let daemon = RecordingDaemon::over_fixture(
+        "vault",
+        |scenario| {
+            scenario.as_window = true;
+            scenario.replaces_window = true;
+        },
+        latency,
+    );
+    let window = FixtureWindow::open_over(
+        display,
+        "vault, the daemon's window".to_owned(),
+        Arc::clone(&daemon) as Arc<dyn Daemon>,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    window
+        .settle("vault list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    // The subscription says this process is the daemon's window.
+    window.pump(Duration::from_millis(100));
+    window.shell.search("fastmail");
+    (window, daemon)
+}
+
+/// Asks for Fastmail's password to be revealed.
+fn reveal_the_password(window: &FixtureWindow<'_>) {
+    let password = window
+        .shell
+        .model
+        .borrow()
+        .view(Instant::now())
+        .vault
+        .detail
+        .and_then(|detail| detail.fields.iter().position(|field| field.name == "password"))
+        .unwrap_or_else(|| panic!("(Fastmail): expected a password field"));
+    window.shell.update(|model, now| model.field_action(password, FieldPurpose::Reveal, now));
+}
+
+/// When each request named `wanted` was made, counted from the daemon's creation.
+fn requests_named(daemon: &RecordingDaemon, wanted: &str) -> Vec<Duration> {
+    daemon.requests().into_iter().filter(|(_, name)| *name == wanted).map(|(at, _)| at).collect()
+}
+
+/// Shown a secret, the window hidden in the tray asks the daemon once for a new process;
+/// one that showed none keeps its own.
+#[test]
+fn a_window_hidden_after_a_reveal_asks_for_a_new_process_and_one_without_keeps_its_own() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let (window, daemon) = replaceable_window(&display, Duration::ZERO);
+    reveal_the_password(&window);
+    window
+        .settle("the password shown", |app| app.get_fields().iter().any(|field| field.shown))
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    window.shell.hide_to_tray();
+    window.pump(Duration::from_millis(200));
+
+    let asked = requests_named(&daemon, "replace-window");
+    assert_eq!(asked.len(), 1, "(hidden after a reveal): expected one replace-window | {asked:?}");
+    drop(window);
+
+    let (quiet, quiet_daemon) = replaceable_window(&display, Duration::ZERO);
+    quiet.shell.hide_to_tray();
+    quiet.pump(Duration::from_millis(200));
+    let asked = requests_named(&quiet_daemon, "replace-window");
+    assert!(asked.is_empty(), "(hidden, nothing revealed): expected no request | {asked:?}");
+}
+
+/// A reveal still waiting for the daemon's dialog when the window hides is answered first:
+/// a process that ended would withdraw it.
+#[test]
+fn a_window_asks_for_a_new_process_only_after_its_requests_are_answered() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let dialog = Duration::from_millis(400);
+    let (window, daemon) = replaceable_window(&display, dialog);
+    reveal_the_password(&window);
+    window.shell.hide_to_tray();
+    window.pump(dialog * 4);
+
+    let fields = requests_named(&daemon, "vault-get");
+    let asked = requests_named(&daemon, "replace-window");
+    assert_eq!(
+        (fields.len(), asked.len()),
+        (1, 1),
+        "(reveal in flight, then hidden): expected one read and one replace-window | received: \
+         {:?}",
+        daemon.requests()
+    );
+    assert!(
+        asked[0] >= fields[0] + dialog,
+        "(reveal in flight): expected replace-window after the read, {dialog:?} later | received: \
+         read at {:?}, replace-window at {:?}",
+        fields[0],
+        asked[0]
+    );
+}

@@ -50,7 +50,10 @@ impl Layout {
         Self { file, original }
     }
 
-    pub(super) fn save(self, view: &AppWindow) {
+    /// Writes the sizes `view` has now, when they differ from the last ones read or
+    /// written. Called as the window ends, and before it asks for a new process, which
+    /// reads them as it starts.
+    pub(super) fn save(&mut self, view: &AppWindow) {
         let app = view.global::<App>();
         let window = view.window();
         let size = window.size().to_logical(window.scale_factor());
@@ -69,6 +72,7 @@ impl Layout {
         {
             // A read-only state directory must never prevent the window from quitting.
             let _ = self.file.replace(&text);
+            self.original = current;
         }
     }
 }
@@ -87,7 +91,7 @@ mod tests {
         use std::io::Write;
         std::fs::File::create_new(&path).unwrap().write_all(b"invalid").unwrap();
         let first = AppWindow::new().unwrap();
-        let layout = Layout::restore(ConfigFile::new(&path), &first);
+        let mut layout = Layout::restore(ConfigFile::new(&path), &first);
         let app = first.global::<App>();
         assert_eq!(app.get_sidebar_size().to_bits(), 0, "invalid layout should use auto");
         first.show().unwrap();
@@ -96,10 +100,17 @@ mod tests {
         app.set_vault_list_size(580.0);
         app.set_activity_detail_size(420.0);
         layout.save(&first);
+        // Saved before a new process is asked for, then again as the old one ends: the
+        // second save has nothing new to write.
+        let written = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        layout.save(&first);
+        assert!(!path.exists(), "(second save, nothing changed): expected no write");
+        std::fs::write(&path, written).unwrap();
         first.hide().unwrap();
         display.forget_windows();
         let next = AppWindow::new().unwrap();
-        let layout = Layout::restore(ConfigFile::new(&path), &next);
+        let mut layout = Layout::restore(ConfigFile::new(&path), &next);
         let restored = next.global::<App>();
         assert_eq!(restored.get_sidebar_size().to_bits(), 270_f32.to_bits());
         assert_eq!(restored.get_vault_list_size().to_bits(), 580_f32.to_bits());
