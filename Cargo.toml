@@ -34,6 +34,7 @@ multiple_unsafe_ops_per_block = "warn"
 
 [workspace.dependencies]
 # Workspace crates.
+chaveiro-agent = { path = "crates/chaveiro-agent", version = "0.1.0" }
 chaveiro-clipboard = { path = "crates/chaveiro-clipboard", version = "0.1.0" }
 chaveiro-core = { path = "crates/chaveiro-core", version = "0.1.0" }
 chaveiro-i18n = { path = "crates/chaveiro-i18n", version = "0.1.0" }

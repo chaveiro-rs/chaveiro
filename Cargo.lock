@@ -827,16 +827,23 @@ dependencies = [
 name = "chaveiro"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "chaveiro-agent",
  "chaveiro-clipboard",
  "chaveiro-core",
  "chaveiro-i18n",
+ "chaveiro-kdbx",
  "chaveiro-passgen",
  "chaveiro-platform",
+ "chaveiro-prompt-proto",
  "chaveiro-proto",
  "chaveiro-ssh",
+ "chaveiro-ssh-parse",
+ "chaveiro-vault",
  "getrandom 0.4.4",
  "lexopt",
  "rand_core",
+ "rsa",
  "serde",
  "serde_json",
  "toml",
