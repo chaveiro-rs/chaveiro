@@ -590,12 +590,17 @@ fn password_from(
 /// Reads one secret without echo: given the prompt, and what it is for error messages.
 pub type ReadHiddenValue<'a> = &'a mut dyn FnMut(&str, &str) -> Result<SecretText, String>;
 
-/// The secrets of `asked` for the item `item`, typed with `read_hidden` and handed to
+/// Reads a secret a write asks for: given the secret, the prompt to type it after, and what
+/// it is for error messages. Typed without echo, or taken from `--secrets-stdin`.
+pub type ReadAskedSecret<'a> =
+    &'a mut dyn FnMut(&AskedSecret, &str, &str) -> Result<SecretText, String>;
+
+/// The secrets of `asked` for the item `item`, read with `read_hidden` and handed to
 /// `set`, each with the secret it answers.
 fn read_asked(
     asked: &[AskedSecret],
     item: &str,
-    read_hidden: ReadHiddenValue<'_>,
+    read_hidden: ReadAskedSecret<'_>,
     set: &mut dyn FnMut(&AskedSecret, SecretText),
 ) -> Result<(), Failure> {
     for secret in asked {
@@ -618,9 +623,12 @@ fn read_asked(
             AskedSecret::IdentityField(field) => (field.prompt(item), field.label().to_lowercase()),
             AskedSecret::Notes => (tr!("Notes for {item}: ", item = item), "notes".to_owned()),
         };
-        // Without a terminal to type in, say how to give this secret instead.
-        let typed = read_hidden(&prompt, &what).map_err(|error| {
-            Failure::PasswordInput(format!("{error}; give it as {}", secret.given_form()))
+        // Without a terminal to type in, say how a script gives this secret instead.
+        let typed = read_hidden(secret, &prompt, &what).map_err(|error| {
+            Failure::PasswordInput(format!(
+                "{error}; a script gives it with {}",
+                secret.stdin_form()
+            ))
         })?;
         set(secret, typed);
     }
@@ -655,7 +663,7 @@ fn set_login_secret<'a>(
 fn new_item_request(
     item: &NewItem,
     asked: &[AskedSecret],
-    read_hidden: ReadHiddenValue<'_>,
+    read_hidden: ReadAskedSecret<'_>,
 ) -> Result<Request, Failure> {
     let name = item.name().to_owned();
     Ok(match item.clone() {
@@ -700,7 +708,7 @@ fn edit_item_request(
     item: &str,
     changes: &ItemChanges,
     asked: &[AskedSecret],
-    read_hidden: ReadHiddenValue<'_>,
+    read_hidden: ReadAskedSecret<'_>,
 ) -> Result<Request, Failure> {
     let item_name = item.to_owned();
     Ok(match changes.clone() {
@@ -898,7 +906,7 @@ pub fn write_to_vault<S: Read + Write + Sync>(
     command: &Command,
     client: &mut Client<S>,
     read_password: &mut dyn FnMut(PasswordSource, &str) -> Result<SecretText, String>,
-    read_hidden: ReadHiddenValue<'_>,
+    read_hidden: ReadAskedSecret<'_>,
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
@@ -1235,6 +1243,7 @@ mod tests {
 
     use super::*;
     use crate::cli::{AutostartAction, IdentitySecret};
+    use crate::secrets_stdin::SecretsFromStdin;
     use chaveiro_proto::{VaultNote, VaultNoteChanges};
 
     /// A daemon that answers each request with the next prepared response and keeps what
@@ -2829,7 +2838,7 @@ mod tests {
             command,
             &mut client,
             &mut |source, item| user.read(source, item),
-            &mut |prompt, _| {
+            &mut |_, prompt, _| {
                 Err(format!("(test): expected no hidden value read | received: {prompt}"))
             },
             &mut |text| notices.push(text.to_owned()),
@@ -2869,6 +2878,7 @@ mod tests {
                 AskedSecret::Totp,
             ],
             json: false,
+            secrets_stdin: false,
         };
         let mut prompts = Vec::new();
         let mut typed = ["4321", "JBSWY3DPEHPK3PXP"].into_iter();
@@ -2877,7 +2887,7 @@ mod tests {
             &command,
             &mut client,
             &mut |_, _| Err("(test): expected no password read".to_owned()),
-            &mut |prompt, what| {
+            &mut |_, prompt, what| {
                 prompts.push((prompt.to_owned(), what.to_owned()));
                 Ok(SecretText::new(typed.next().unwrap_or_default().to_owned()))
             },
@@ -2902,6 +2912,51 @@ mod tests {
         );
     }
 
+    /// What a script does: `vault add` with a password, a TOTP secret and a hidden field in
+    /// one call, all from standard input, none among the arguments. The readers are the
+    /// ones `main` hands to [`write_to_vault`] under `--secrets-stdin`.
+    #[test]
+    fn a_script_sets_a_password_a_totp_secret_and_a_hidden_field_from_stdin() {
+        const SECRETS: [&str; 3] = ["correct horse", "JBSWY3DPEHPK3PXP", "4321"];
+        let arguments =
+            ["vault", "add", "Mail", "--secrets-stdin", "--totp", "--hidden-field", "pin"];
+        let command = crate::cli::parse(arguments.map(std::ffi::OsString::from)).unwrap();
+        assert!(
+            !arguments
+                .iter()
+                .any(|argument| SECRETS.iter().any(|secret| argument.contains(secret))),
+            "(arguments): expected no secret among them | received: {arguments:?}"
+        );
+        let names = command.secrets_stdin_names().unwrap();
+        let mut stdin = Cursor::new(
+            "totp=JBSWY3DPEHPK3PXP\r\npassword=correct horse\n\nhidden-field pin=4321\n",
+        );
+        let secrets = std::cell::RefCell::new(SecretsFromStdin::read(&mut stdin, &names).unwrap());
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let mut client = ScriptedDaemon::answering_each(&[unlocked, written("Mail", None)]);
+
+        write_to_vault(
+            &command,
+            &mut client,
+            &mut |source, _| {
+                assert_eq!(source, PasswordSource::Prompt, "(password source)");
+                secrets.borrow_mut().take("password")
+            },
+            &mut |secret, _, _| secrets.borrow_mut().take(&secret.stdin_name()),
+            &mut |_| {},
+            None,
+        )
+        .unwrap();
+
+        let sent = String::from_utf8(client.into_inner().received).unwrap();
+        assert!(
+            sent.contains(r#""password":"correct horse""#)
+                && sent.contains(r#""totp":"JBSWY3DPEHPK3PXP""#)
+                && sent.contains(r#"{"name":"pin","value":"4321","hidden":true}"#),
+            "(request): expected the three secrets from standard input | received: {sent}"
+        );
+    }
+
     #[test]
     fn a_field_order_goes_only_to_an_agent_that_lists_it() {
         let command = Command::VaultEditItem {
@@ -2912,6 +2967,7 @@ mod tests {
             }),
             asked: Vec::new(),
             json: false,
+            secrets_stdin: false,
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
         let status = |capabilities: Option<Vec<String>>| {
@@ -2958,7 +3014,7 @@ mod tests {
             command,
             &mut client,
             &mut |_, _| Err("(test): expected no password read".to_owned()),
-            &mut |prompt, what| {
+            &mut |_, prompt, what| {
                 prompts.push((prompt.to_owned(), what.to_owned()));
                 Ok(SecretText::new(typed.next().copied().unwrap_or_default().to_owned()))
             },
@@ -2970,27 +3026,27 @@ mod tests {
     }
 
     #[test]
-    fn without_a_terminal_each_secret_names_its_own_given_form() {
-        for (secret, given) in [
-            (AskedSecret::CardNumber, "--number=<number>"),
-            (AskedSecret::CardCode, "--code=<code>"),
-            (AskedSecret::IdentityField(IdentitySecret::Ssn), "--identity ssn=<value>"),
-            (AskedSecret::Notes, "--notes=<text>"),
-            (
-                AskedSecret::HiddenField { name: "pin".into(), index: 0 },
-                "--hidden-field pin=<value>",
-            ),
+    fn without_a_terminal_each_secret_names_its_own_stdin_line() {
+        for (secret, line) in [
+            (AskedSecret::CardNumber, "number"),
+            (AskedSecret::CardCode, "code"),
+            (AskedSecret::IdentityField(IdentitySecret::Ssn), "identity ssn"),
+            (AskedSecret::Notes, "notes"),
+            (AskedSecret::HiddenField { name: "pin".into(), index: 0 }, "hidden-field pin"),
         ] {
             let error = read_asked(
                 std::slice::from_ref(&secret),
                 "Visa",
-                &mut |_, _| Err("(terminal): expected one | received: none".to_owned()),
+                &mut |_, _, _| Err("(terminal): expected one | received: none".to_owned()),
                 &mut |_, _| panic!("(set): expected nothing typed"),
             )
             .unwrap_err();
             assert_eq!(
                 error.to_string(),
-                format!("(terminal): expected one | received: none; give it as {given}"),
+                format!(
+                    "(terminal): expected one | received: none; a script gives it with \
+                     --secrets-stdin with a line {line}=<value>"
+                ),
                 "({secret:?})"
             );
         }
@@ -3003,6 +3059,7 @@ mod tests {
             item: NewItem::Note(VaultNote { name: "Wifi".into(), ..VaultNote::default() }),
             asked: vec![AskedSecret::Notes],
             json: false,
+            secrets_stdin: false,
         };
 
         let (sent, prompts, result) =
@@ -3028,6 +3085,7 @@ mod tests {
             }),
             asked: vec![AskedSecret::CardNumber, AskedSecret::CardCode],
             json: false,
+            secrets_stdin: false,
         };
 
         let (sent, prompts, result) = write_typing(
@@ -3060,6 +3118,7 @@ mod tests {
             changes: ItemChanges::Identity(Box::default()),
             asked: vec![AskedSecret::IdentityField(IdentitySecret::PassportNumber)],
             json: false,
+            secrets_stdin: false,
         };
 
         let (sent, prompts, result) =
@@ -3094,6 +3153,7 @@ mod tests {
             }),
             asked: vec![AskedSecret::HiddenField { name: "pin".into(), index: 0 }],
             json: false,
+            secrets_stdin: false,
         };
         let (sent, _, result) =
             write_typing(&edit, &["4321"], &[unlocked.clone(), written("Wifi", None)]);
@@ -3130,6 +3190,7 @@ mod tests {
             password,
             asked: Vec::new(),
             json: false,
+            secrets_stdin: false,
         }
     }
 
@@ -3182,6 +3243,7 @@ mod tests {
             })),
             asked: Vec::new(),
             json: false,
+            secrets_stdin: false,
         };
 
         let (result, sent, _, asked) = converse_write(&edit, &[unlocked, written("GitHub", None)]);

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
@@ -16,6 +17,7 @@ use chaveiro::copy::{self, CopyGuard, RealTime};
 use chaveiro::password_input::{read_hidden_value, read_new_password, read_password_line};
 use chaveiro::quick_unlock_input::{confirm_quick_unlock, warning_text};
 use chaveiro::render::{self, Style};
+use chaveiro::secrets_stdin::SecretsFromStdin;
 use chaveiro::terminal_prompt::TerminalPrompter;
 use chaveiro::{autostart, force_stop, hardening, run};
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
@@ -94,7 +96,7 @@ fn read_password(source: PasswordSource, item: &str) -> Result<SecretText, Strin
     let mut device = ControllingTerminal::open().map_err(|error| {
         format!(
             "(terminal): expected one to type the password in | received: {error}; give it \
-             with --password-stdin, or make one with --generate"
+             with --secrets-stdin or --password-stdin, or make one with --generate"
         )
     })?;
     read_new_password(&mut device, item)
@@ -200,6 +202,20 @@ fn main() -> ExitCode {
         eprintln!("chaveiro: {failure}");
         return ExitCode::from(EXIT_USAGE);
     }
+    // `--secrets-stdin`: every line is read now, before the agent is asked anything, so that
+    // input the command cannot use is refused as an argument would be.
+    let secrets_from_stdin = match command.secrets_stdin_names() {
+        Some(names) => match SecretsFromStdin::read(&mut io::stdin().lock(), &names) {
+            Ok(secrets) => Some(secrets),
+            Err(message) => {
+                eprintln!("chaveiro: {message}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        },
+        None => None,
+    };
+    // Both readers of a write take from it.
+    let secrets_from_stdin = RefCell::new(secrets_from_stdin);
 
     let paths = match Paths::from_process_environment() {
         Ok(paths) => paths,
@@ -405,8 +421,15 @@ fn main() -> ExitCode {
         | Command::VaultRestore { .. } => run::write_to_vault(
             &command,
             &mut client,
-            &mut read_password,
-            &mut read_hidden,
+            &mut |source, item| match secrets_from_stdin.borrow_mut().as_mut() {
+                // The password that would be typed is the line `password=`.
+                Some(secrets) if source == PasswordSource::Prompt => secrets.take("password"),
+                _ => read_password(source, item),
+            },
+            &mut |secret, prompt, what| match secrets_from_stdin.borrow_mut().as_mut() {
+                Some(secrets) => secrets.take(&secret.stdin_name()),
+                None => read_hidden(prompt, what),
+            },
             &mut notice,
             terminal,
         ),
