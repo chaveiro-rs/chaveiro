@@ -688,7 +688,14 @@ struct Shell {
     /// The jobs started and not finished: the window asks for a new process only when no
     /// request of its own is in flight, so that ending does not withdraw one.
     jobs_in_flight: Cell<usize>,
+    /// Where the shell reads the time the model runs on. The window reads the system's
+    /// clock; a test puts it on the display's clock, so that a countdown moves only when
+    /// the test moves that clock.
+    clock: RefCell<ShellClock>,
 }
+
+/// A source of the time, from [`Shell::now`].
+type ShellClock = Rc<dyn Fn() -> Instant>;
 
 impl Shell {
     fn new(
@@ -728,7 +735,20 @@ impl Shell {
             never_shown: Cell::new(false),
             layout: RefCell::new(None),
             jobs_in_flight: Cell::new(0),
+            clock: RefCell::new(Rc::new(Instant::now)),
         }
+    }
+
+    /// The time the model runs on: the system's clock, or the one a test set.
+    fn now(&self) -> Instant {
+        let clock = Rc::clone(&self.clock.borrow());
+        clock()
+    }
+
+    /// Reads the time from `clock` from now on.
+    #[cfg(test)]
+    fn set_clock(&self, clock: ShellClock) {
+        self.clock.replace(clock);
     }
 
     /// Writes the window's sizes and panes, if it restored them and they changed.
@@ -758,7 +778,7 @@ impl Shell {
     fn hide_to_tray(&self) {
         self.model.borrow_mut().hide_to_tray();
         if let Some(window) = self.window.upgrade() {
-            self.show(&window, &self.model.borrow().view(Instant::now()));
+            self.show(&window, &self.model.borrow().view(self.now()));
             let _ = window.hide();
         }
         self.update(|_, _| Vec::new());
@@ -832,7 +852,7 @@ impl Shell {
 
     /// Runs `change` on the model, carries out what it asks for, and shows the result.
     fn update(&self, change: impl FnOnce(&mut AppModel, Instant) -> Vec<Effect>) {
-        let effects = change(&mut self.model.borrow_mut(), Instant::now());
+        let effects = change(&mut self.model.borrow_mut(), self.now());
         self.perform(effects);
         if self.jobs_in_flight.get() == 0 {
             let replacement = self.model.borrow_mut().replacement_if_due();
@@ -1005,7 +1025,7 @@ impl Shell {
 
     /// Copies the model's view into the window and sets the timer for what is due next.
     fn refresh(&self) {
-        let now = Instant::now();
+        let now = self.now();
         let model = self.model.borrow();
         if self.closing.get() && !model.clipboard_pending() {
             let _ = slint::quit_event_loop();

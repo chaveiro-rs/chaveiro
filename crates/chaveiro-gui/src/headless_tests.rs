@@ -1025,12 +1025,20 @@ fn the_login_password_reports_the_keyboard_and_the_other_fields_do_not() {
 fn a_code_counting_down_is_still_between_its_seconds() {
     let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
-    // Gate off, so the code comes without the fixture's dialog.
-    let daemon =
-        FixtureDaemon::with_scenario(&directory, |scenario| scenario.gate = Some("none".into()))
-            .unwrap_or_else(|error| panic!("{error}"));
+    let daemon = FixtureDaemon::with_scenario(&directory, |scenario| {
+        // Gate off, so the code comes without the fixture's dialog.
+        scenario.gate = Some("none".into());
+        // A code with all 30 of its seconds left, whatever the system's time: the two ticks
+        // never reach its last second, where the countdown stays at 0 until the next code
+        // comes, and that code would come from a worker thread.
+        scenario.totp_unix_seconds = Some(1_800_000_000);
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
     let window = FixtureWindow::open_over(&display, "vault".to_owned(), Arc::new(daemon))
         .unwrap_or_else(|error| panic!("{error}"));
+    // The model's time is the display's from here on, so the seconds of the code move only
+    // when the test moves the display's clock.
+    window.shell.set_clock(Rc::new(display.instant_source()));
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
@@ -1058,33 +1066,33 @@ fn a_code_counting_down_is_still_between_its_seconds() {
     // the ticks, so nothing may be moving once `SETTLED_AFTER` has passed since the seconds
     // changed.
     //
-    // The animations run on the display's clock, held here and moved a frame at a time, so
-    // each frame is drawn at a known time after the change however slowly the machine
-    // draws. The seconds come from the wall clock: the test waits for them to move on, then
-    // refreshes the window itself. The shell's own timer is stopped after each refresh, or
-    // the held clock moving on would fire it and could start a second change mid-check.
+    // The animations, the shell's timer and the model's time all run on the display's
+    // clock, held here and moved a frame at a time, so each frame is drawn at a known time
+    // after the change however slowly the machine draws. The shell's timer fires a second
+    // after its last refresh, as the held clock passes that time; the tick it runs shows the
+    // new seconds. The watch after a change ends before the next tick is due.
     const FRAME: Duration = Duration::from_millis(40);
     const SETTLED_AFTER: Duration = Duration::from_millis(300);
     const WATCHED_FOR: Duration = Duration::from_millis(600);
+    const TICK_WITHIN: Duration = Duration::from_secs(2);
     let countdown =
         || window.window.global::<App>().get_fields().iter().map(|field| field.countdown).max();
     let clock = display.hold_clock();
-    window.shell.timer.stop();
     display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
     let mut seconds_seen = std::collections::BTreeSet::new();
     seconds_seen.extend(countdown());
     for tick in 1..=2 {
         let before = countdown();
-        let waiting_since = Instant::now();
+        let waiting_since = clock.now();
         while countdown() == before {
+            let waited = clock.now() - waiting_since;
             assert!(
-                waiting_since.elapsed() < Duration::from_secs(5),
-                "(code at {before:?} s, tick {tick}): expected its seconds to change within 5 s \
-                 | received: no change"
+                waited < TICK_WITHIN,
+                "(code at {before:?} s, tick {tick}): expected its seconds to change within \
+                 {TICK_WITHIN:?} on the display's clock | received: no change after {waited:?}"
             );
-            std::thread::sleep(Duration::from_millis(10));
-            window.shell.refresh();
-            window.shell.timer.stop();
+            clock.advance(FRAME);
+            display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
         }
         let seconds = countdown();
         seconds_seen.extend(seconds);
