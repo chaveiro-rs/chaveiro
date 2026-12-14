@@ -1053,44 +1053,77 @@ fn a_code_counting_down_is_still_between_its_seconds() {
         })
         .unwrap_or_else(|error| panic!("{error}"));
 
-    // Two ticks of the countdown, drawn as they come. The bar eases for 150 ms and a row's
-    // background for 100 ms after a refresh; what the bar's old 900 ms easing did was to
-    // still be moving between the ticks, so nothing may be moving once `SETTLED_AFTER` has
-    // passed since the seconds changed (counted from the frame that showed them, which is
-    // after the animation started).
+    // Two ticks of the countdown. The bar eases for 150 ms and a row's background for 100 ms
+    // after a refresh; what the bar's old 900 ms easing did was to still be moving between
+    // the ticks, so nothing may be moving once `SETTLED_AFTER` has passed since the seconds
+    // changed.
+    //
+    // The animations run on the display's clock, held here and moved a frame at a time, so
+    // each frame is drawn at a known time after the change however slowly the machine
+    // draws. The seconds come from the wall clock: the test waits for them to move on, then
+    // refreshes the window itself. The shell's own timer is stopped after each refresh, or
+    // the held clock moving on would fire it and could start a second change mid-check.
+    const FRAME: Duration = Duration::from_millis(40);
     const SETTLED_AFTER: Duration = Duration::from_millis(300);
-    let started = Instant::now();
+    const WATCHED_FOR: Duration = Duration::from_millis(600);
+    let countdown =
+        || window.window.global::<App>().get_fields().iter().map(|field| field.countdown).max();
+    let clock = display.hold_clock();
+    window.shell.timer.stop();
+    display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
     let mut seconds_seen = std::collections::BTreeSet::new();
-    let (mut last_seconds, mut changed_at) = (None, started);
-    let mut frames_checked = 0;
-    while started.elapsed() < Duration::from_millis(2_300) {
-        window.pump(Duration::from_millis(40));
-        display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
-        let countdown =
-            window.window.global::<App>().get_fields().iter().map(|field| field.countdown).max();
-        seconds_seen.extend(countdown);
-        if countdown != last_seconds {
-            (last_seconds, changed_at) = (countdown, Instant::now());
-        }
-        if changed_at.elapsed() >= SETTLED_AFTER {
-            frames_checked += 1;
+    seconds_seen.extend(countdown());
+    for tick in 1..=2 {
+        let before = countdown();
+        let waiting_since = Instant::now();
+        while countdown() == before {
             assert!(
-                !window.window.window().has_active_animations(),
-                "(code at {countdown:?} s, {:?} after its seconds changed, {:?} after it was \
-                 shown): expected no animation running | received: one, which keeps the window \
-                 drawing every frame",
-                changed_at.elapsed(),
-                started.elapsed()
+                waiting_since.elapsed() < Duration::from_secs(5),
+                "(code at {before:?} s, tick {tick}): expected its seconds to change within 5 s \
+                 | received: no change"
             );
+            std::thread::sleep(Duration::from_millis(10));
+            window.shell.refresh();
+            window.shell.timer.stop();
         }
+        let seconds = countdown();
+        seconds_seen.extend(seconds);
+        let changed_at = clock.now();
+        let mut eased_at_first = None;
+        let mut frames_checked = 0;
+        while clock.now() - changed_at < WATCHED_FOR {
+            clock.advance(FRAME);
+            display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+            let animating = window.window.window().has_active_animations();
+            eased_at_first.get_or_insert(animating);
+            let since_change = clock.now() - changed_at;
+            if since_change >= SETTLED_AFTER {
+                frames_checked += 1;
+                assert!(
+                    !animating,
+                    "(code at {seconds:?} s, {since_change:?} after its seconds changed): \
+                     expected no animation running | received: one, which keeps the window \
+                     drawing every frame"
+                );
+            }
+        }
+        // Without it the check above would pass on a window that never drew the change.
+        assert_eq!(
+            eased_at_first,
+            Some(true),
+            "(code at {seconds:?} s, first frame after its seconds changed): expected the bar \
+             easing to its new width"
+        );
+        assert!(
+            frames_checked >= 5,
+            "(code at {seconds:?} s): expected 5 frames or more checked | received: \
+             {frames_checked}"
+        );
     }
     assert!(
-        frames_checked >= 5,
-        "(countdown over 2.3 s): expected 5 frames or more checked | received: {frames_checked}"
-    );
-    assert!(
-        seconds_seen.len() >= 2,
-        "(countdown over 2.3 s): expected the seconds to move on | received: {seconds_seen:?}"
+        seconds_seen.len() >= 3,
+        "(countdown over two ticks): expected three different seconds | received: \
+         {seconds_seen:?}"
     );
 }
 
@@ -2232,6 +2265,10 @@ fn resizing_the_vault_list_keeps_the_toolbar_still() {
     app.set_writes_offered(true);
     app.set_sync_offered(true);
     view.show().unwrap();
+    // Both frames are drawn at the same moment of the display's clock: an animation still
+    // running from the window's first frame would otherwise have moved on between them, by
+    // as much as a slow machine took to draw the first.
+    let _clock = display.hold_clock();
     let snapshot = |width| {
         app.set_vault_list_size(width);
         display.render(1040, 680).unwrap();

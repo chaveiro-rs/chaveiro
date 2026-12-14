@@ -6,7 +6,7 @@
 //! Both window executables test with this file: `chaveiro-prompt` includes it by path,
 //! because a test helper is not worth a crate of its own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -21,10 +21,85 @@ struct DisplayState {
     log: Vec<String>,
 }
 
+/// The clock Slint's timers and animations run on: the time since the display was
+/// installed, or a time a test holds and moves itself.
+///
+/// A test that holds it draws each frame at a moment of its choosing, so what it sees of an
+/// animation does not depend on how fast the machine drew the frames before.
+struct DisplayClock {
+    started: Instant,
+    /// Where a test holds the clock; `None` while it follows the wall clock.
+    held_at: Cell<Option<Duration>>,
+    /// Added to the wall clock's time, so that after a release the clock goes on from where
+    /// the test left it and never runs back.
+    ahead_by: Cell<Duration>,
+}
+
+impl DisplayClock {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            held_at: Cell::new(None),
+            ahead_by: Cell::new(Duration::ZERO),
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.held_at.get().unwrap_or_else(|| self.started.elapsed() + self.ahead_by.get())
+    }
+
+    fn hold(&self) {
+        self.held_at.set(Some(self.now()));
+    }
+
+    fn advance(&self, by: Duration) {
+        self.held_at.set(Some(self.now() + by));
+    }
+
+    fn release(&self) {
+        if let Some(held_at) = self.held_at.take() {
+            self.ahead_by.set(held_at.saturating_sub(self.started.elapsed()));
+        }
+    }
+}
+
+/// The display's clock while a test holds it, from [`HeadlessDisplay::hold_clock`]. The
+/// clock follows the wall clock again when this is dropped, so the next test on the thread
+/// finds it running.
+#[allow(
+    dead_code,
+    reason = "chaveiro-prompt compiles this file too, and its tests never hold the clock"
+)]
+pub(crate) struct HeldClock {
+    clock: Rc<DisplayClock>,
+}
+
+#[allow(
+    dead_code,
+    reason = "chaveiro-prompt compiles this file too, and its tests never hold the clock"
+)]
+impl HeldClock {
+    /// Moves the clock on by `by`, as if that much time had passed.
+    pub(crate) fn advance(&self, by: Duration) {
+        self.clock.advance(by);
+    }
+
+    /// The time on the clock, counted from when the display was installed.
+    pub(crate) fn now(&self) -> Duration {
+        self.clock.now()
+    }
+}
+
+impl Drop for HeldClock {
+    fn drop(&mut self) {
+        self.clock.release();
+    }
+}
+
 /// The Slint platform of a test thread.
 struct HeadlessPlatform {
     state: Rc<RefCell<DisplayState>>,
-    started: Instant,
+    clock: Rc<DisplayClock>,
 }
 
 impl Platform for HeadlessPlatform {
@@ -35,7 +110,7 @@ impl Platform for HeadlessPlatform {
     }
 
     fn duration_since_start(&self) -> Duration {
-        self.started.elapsed()
+        self.clock.now()
     }
 
     // Slint reports what is not a panic, such as a binding loop it resolved, through here
@@ -45,11 +120,14 @@ impl Platform for HeadlessPlatform {
     }
 }
 
+/// What a thread keeps of the display it installed.
+type InstalledDisplay = (Rc<RefCell<DisplayState>>, Rc<DisplayClock>);
+
 thread_local! {
     /// Slint's platform belongs to a thread and is set once: `cargo test` runs several
     /// tests on one thread pool, nextest one per process. Each thread installs it at most
     /// once and keeps it here.
-    static DISPLAY: RefCell<Option<Rc<RefCell<DisplayState>>>> = const { RefCell::new(None) };
+    static DISPLAY: RefCell<Option<InstalledDisplay>> = const { RefCell::new(None) };
 }
 
 /// One frame, as the software renderer drew it.
@@ -67,25 +145,38 @@ pub(crate) struct RenderedFrame {
 /// The in-memory display of this thread.
 pub(crate) struct HeadlessDisplay {
     state: Rc<RefCell<DisplayState>>,
+    clock: Rc<DisplayClock>,
 }
 
 impl HeadlessDisplay {
     /// Installs the display as this thread's Slint platform, or returns the one already
     /// installed.
     pub(crate) fn install() -> Result<Self, String> {
-        let state = DISPLAY.with(|cell| -> Result<_, String> {
-            if let Some(state) = cell.borrow().as_ref() {
-                return Ok(Rc::clone(state));
+        let (state, clock) = DISPLAY.with(|cell| -> Result<_, String> {
+            if let Some((state, clock)) = cell.borrow().as_ref() {
+                return Ok((Rc::clone(state), Rc::clone(clock)));
             }
             let state = Rc::new(RefCell::new(DisplayState::default()));
-            let platform = HeadlessPlatform { state: Rc::clone(&state), started: Instant::now() };
+            let clock = Rc::new(DisplayClock::new());
+            let platform = HeadlessPlatform { state: Rc::clone(&state), clock: Rc::clone(&clock) };
             slint::platform::set_platform(Box::new(platform)).map_err(|error| {
                 format!("(headless platform): expected it installed | received: {error}")
             })?;
-            cell.replace(Some(Rc::clone(&state)));
-            Ok(state)
+            cell.replace(Some((Rc::clone(&state), Rc::clone(&clock))));
+            Ok((state, clock))
         })?;
-        Ok(Self { state })
+        Ok(Self { state, clock })
+    }
+
+    /// Stops the clock Slint's timers and animations run on where it is, until the
+    /// returned guard is dropped; the guard moves it on.
+    #[allow(
+        dead_code,
+        reason = "chaveiro-prompt compiles this file too, and its tests never hold the clock"
+    )]
+    pub(crate) fn hold_clock(&self) -> HeldClock {
+        self.clock.hold();
+        HeldClock { clock: Rc::clone(&self.clock) }
     }
 
     /// Takes what Slint logged since the last call.
@@ -122,4 +213,30 @@ impl HeadlessDisplay {
         }
         Ok(RenderedFrame { foreground_pixels, fingerprint: std::hash::Hasher::finish(&hasher) })
     }
+}
+
+#[test]
+fn a_held_display_clock_moves_only_when_told_and_never_runs_back() {
+    let clock = Rc::new(DisplayClock::new());
+    let held = HeldClock { clock: Rc::clone(&clock) };
+    clock.hold();
+    let at_hold = held.now();
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(held.now(), at_hold, "(held clock after 20 ms of wall time): expected it still");
+    held.advance(Duration::from_secs(10));
+    let advanced = held.now();
+    assert_eq!(
+        advanced,
+        at_hold + Duration::from_secs(10),
+        "(held clock moved on by 10 s): expected {:?} | received: {advanced:?}",
+        at_hold + Duration::from_secs(10)
+    );
+    drop(held);
+    let released = clock.now();
+    assert!(
+        released >= advanced,
+        "(clock released): expected it on from {advanced:?} | received: {released:?}"
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(clock.now() > released, "(released clock after 20 ms): expected it running again");
 }

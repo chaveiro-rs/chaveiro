@@ -805,6 +805,15 @@ fn hold_over() -> Instant {
     Instant::now().checked_sub(grace::HOLD).unwrap_or_else(Instant::now)
 }
 
+/// A moment at which the hold of a window shown then lasts the rest of the test.
+///
+/// A test that presses a held button opens the window and draws it first, which on a busy
+/// machine can take longer than the hold itself: a window shown now would no longer hold
+/// by the time of the press.
+fn hold_for_the_test() -> Instant {
+    Instant::now() + Duration::from_secs(3600)
+}
+
 /// The window's event loop for the tests, which run none: a job handed to it from another
 /// thread, such as a Windows Hello result, waits in a queue until the test runs it on its
 /// own thread, where the window lives.
@@ -965,7 +974,7 @@ fn an_unlock_opened_inactive_starts_windows_hello_only_from_its_button() {
 
     // Pressed during the hold: the window disables the button, and a press that gets past
     // it is dropped.
-    let held = open_dialog(&display, name, false, &hello, Instant::now());
+    let held = open_dialog(&display, name, false, &hello, hold_for_the_test());
     let (window, prompt_view) = (held.window, held.prompt_view);
     window.set_armed(false);
     assert!(!window.get_hello_offer_enabled(), "{place} during the hold: expected the button off");
@@ -1077,7 +1086,7 @@ fn a_signature_starts_windows_hello_only_from_its_button_even_opened_active() {
     let hello = FakeHello::with_key(&credential_of(name));
     hello.hold_signatures();
 
-    let held = open_dialog(&display, name, true, &hello, Instant::now());
+    let held = open_dialog(&display, name, true, &hello, hold_for_the_test());
     let (window, prompt_view) = (held.window, held.prompt_view);
     window.set_armed(false);
     window.invoke_use_hello();
