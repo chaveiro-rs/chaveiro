@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The editor under changes a caller could ask for: a small KDBX 3.1 or KDBX 4 database
-//! (attachments, history, a recycle bin) takes a run of changes the input chooses, is saved,
-//! and is opened again. The saved file must open with the reader and the editor, hold the
-//! entries and histories the editor had, and save again to the same bytes: a save of a
-//! saved file changes nothing.
+//! (attachments, history, a recycle bin) takes a run of changes the input chooses (entries,
+//! groups, moves, history, the bin), is saved, and is opened again. The saved file must open
+//! with the reader and the editor, hold the entries, groups and histories the editor had,
+//! and save again to the same bytes: a save of a saved file changes nothing.
 
 #![no_main]
 
@@ -14,8 +14,8 @@ use chaveiro_kdbx::test_support::{
     Kdbx3Writer, Kdbx4Writer, TestEntry, TestGroup, database_xml, with_header_hash,
 };
 use chaveiro_kdbx::{
-    Change, CompositeKey, Context, Database, Editor, EntryEdit, Header, NewAttachment, NewEntry,
-    NewField, ParseLimits, TransformLimits, Uuid,
+    Change, CompositeKey, Context, Database, Editor, EntryEdit, GroupEdit, Header, NewAttachment,
+    NewEntry, NewField, NewGroup, ParseLimits, TransformLimits, Uuid,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -104,8 +104,23 @@ impl Choices<'_> {
         Some(taken.to_vec())
     }
 
+    /// Any text, characters XML cannot hold included: the editor drops those when it saves.
     fn text(&mut self) -> Option<String> {
         Some(String::from_utf8_lossy(&self.bytes()?).into_owned())
+    }
+
+    /// Text XML can hold, for what the comparison after a save reads (titles, group names):
+    /// other characters are dropped by the save, as KeePass does, and would not read back.
+    fn xml_text(&mut self) -> Option<String> {
+        let text = self.text()?;
+        Some(
+            text.chars()
+                .filter(|c| {
+                    matches!(c, '\t' | '\n' | '\r')
+                        || (*c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+                })
+                .collect(),
+        )
     }
 
     fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
@@ -115,7 +130,8 @@ impl Choices<'_> {
     fn field(&mut self) -> Option<NewField> {
         let key = self.pick(&FIELD_KEYS)?;
         let protected = self.byte()?;
-        let field = NewField::new(key, self.text()?);
+        let value = if key == "Title" { self.xml_text()? } else { self.text()? };
+        let field = NewField::new(key, value);
         Some(if protected % 3 == 2 { field } else { field.protected(protected % 3 == 1) })
     }
 
@@ -129,7 +145,36 @@ impl Choices<'_> {
         // An identifier no entry has, so the refusals run too.
         entries.push(Uuid::from_bytes([0x42; 16]));
         let uuid = self.pick(&entries)?;
-        Some(match self.byte()? % 4 {
+        let mut groups: Vec<Uuid> = editor.groups().iter().map(|group| group.uuid).collect();
+        groups.push(Uuid::from_bytes([0x43; 16]));
+        let group = self.pick(&groups)?;
+        let other_group = self.pick(&groups)?;
+        Some(match self.byte()? % 13 {
+            4 => Change::MoveEntry { uuid, group },
+            5 => Change::RestoreHistory { uuid, index: usize::from(self.byte()? % 4) },
+            6 => Change::RemoveHistory {
+                uuid,
+                index: self.pick(&[None, Some(0), Some(1), Some(5)])?,
+            },
+            7 => Change::AddGroup(NewGroup {
+                uuid: Uuid::from_bytes([self.byte()?; 16]),
+                parent: self.pick(&[None, Some(group)])?,
+                name: self.xml_text()?,
+                notes: self.text()?,
+                icon: self.pick(&[None, Some(1), Some(48)])?,
+            }),
+            8 => Change::EditGroup {
+                uuid: group,
+                edit: GroupEdit {
+                    name: Some(self.xml_text()?),
+                    notes: self.pick(&[None, Some("")])?.map(str::to_owned),
+                    icon: None,
+                },
+            },
+            9 => Change::MoveGroup { uuid: group, parent: other_group },
+            10 => Change::RemoveGroup { uuid: group },
+            11 => Change::RestoreGroup { uuid: group },
+            12 => Change::EmptyRecycleBin,
             0 => Change::Add(NewEntry {
                 uuid: Uuid::from_bytes([self.byte()?; 16]),
                 group: self.pick(&[None, Some(Uuid::from_bytes([2; 16])), Some(uuid)])?,
@@ -192,6 +237,7 @@ fuzz_target!(|input: &[u8]| {
         Editor::open(&saved.bytes, &saved_header, &saved.transformed, &ParseLimits::default())
             .unwrap_or_else(|error| panic!("(saved file, editor): expected it to open | {error}"));
     assert_eq!(reopened.entry_uuids(), editor.entry_uuids(), "(entries after a save)");
+    assert_eq!(reopened.groups(), editor.groups(), "(groups after a save)");
     for uuid in editor.entry_uuids() {
         assert_eq!(reopened.history_of(uuid), editor.history_of(uuid), "(history of {uuid})");
     }
