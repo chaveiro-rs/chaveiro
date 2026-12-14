@@ -469,7 +469,20 @@ impl KdfEngine for RustCryptoEngine {
                     Argon2::new_with_secret(secret, algorithm, version, params).map_err(invalid)?
                 };
                 let mut out = Zeroizing::new([0u8; 32]);
-                context.hash_password_into(composite, salt, out.as_mut_slice()).map_err(invalid)?;
+                let lanes = usize::try_from(*parallelism).unwrap_or(usize::MAX);
+                // The lanes run on threads that wipe their stacks afterwards, not on rayon's
+                // global ones, which would keep what the derivation left there.
+                chaveiro_core::secret::on_scrubbing_pool("argon2", lanes, || {
+                    context.hash_password_into(composite, salt, out.as_mut_slice())
+                })
+                .map_err(|error| {
+                    KdbxError::unsupported(
+                        "Argon2 worker threads",
+                        "threads the system can start",
+                        error.to_string(),
+                    )
+                })?
+                .map_err(invalid)?;
                 Ok(out)
             }
         }
@@ -648,6 +661,42 @@ mod tests {
             let derived = engine.derive(&parameters, &[1u8; 32]).unwrap();
             assert_eq!(hex(derived.as_slice()), expected, "{variant:?} {version:#x}");
         }
+    }
+
+    /// Set for the child process of [`argon2_lanes_do_not_run_on_rayons_global_threads`].
+    const FRESH_PROCESS_CHILD_VARIABLE: &str = "CHAVEIRO_TEST_KDBX_ARGON2_FRESH_PROCESS";
+
+    #[test]
+    fn argon2_lanes_do_not_run_on_rayons_global_threads() {
+        if std::env::var_os(FRESH_PROCESS_CHILD_VARIABLE).is_none() {
+            // In a fresh process, where no other test has started rayon's global pool.
+            let name = "argon2_lanes_do_not_run_on_rayons_global_threads";
+            let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&format!("{module}::{name}"), "--exact", "--nocapture", "--test-threads=1"])
+                .env(FRESH_PROCESS_CHILD_VARIABLE, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "(derivation in a fresh process): expected its one test to pass | \
+                 received: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        RustCryptoEngine.derive(&argon2_parameters(64 * 1024, 1, 4), &[1; 32]).unwrap();
+        // The global pool can still be set up only if nothing started it: its threads
+        // never wipe their stacks, so the lanes must have run elsewhere.
+        let global = rayon::ThreadPoolBuilder::new().build_global();
+        assert!(
+            global.is_ok(),
+            "(rayon's global pool after an Argon2 derivation): expected never started | \
+             received: {global:?}"
+        );
     }
 
     #[test]

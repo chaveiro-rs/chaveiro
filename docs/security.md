@@ -438,6 +438,9 @@ Some copies remain out of reach:
     a memory dump taken after a vault read found the user key in that dead stack, and
     after a lock too, until this wipe. The thread that reads the dialog's answers, master
     passwords and passphrases included, wipes its stack the same way after each answer.
+  - Argon2's lanes, for a Bitwarden-compatible account or a KeePass database, run on
+    threads started for that one derivation, which wipe their stacks the same way before
+    they go.
 - On Linux the agent cannot be dumped or traced by your other programs
   (`PR_SET_DUMPABLE`), and its core size is zero. On Windows its process and threads carry
   an access list that keeps your other programs from reading its memory, and it is left out

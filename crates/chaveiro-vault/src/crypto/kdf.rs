@@ -182,13 +182,26 @@ impl MasterKey {
                         expected: "parameters the Argon2 implementation accepts".to_owned(),
                         received: error.to_string(),
                     })?;
-                Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-                    .hash_password_into(password.as_bytes(), &salt_digest, bytes.as_mut_slice())
-                    .map_err(|error| CryptoError::InvalidKdf {
-                        what: "Argon2id input",
-                        expected: "a password and salt Argon2 accepts".to_owned(),
-                        received: error.to_string(),
-                    })?;
+                let lanes = usize::try_from(parallelism).unwrap_or(usize::MAX);
+                // The lanes run on threads that wipe their stacks afterwards, not on rayon's
+                // global ones, which would keep what the derivation left there.
+                let derived = chaveiro_core::secret::on_scrubbing_pool("argon2", lanes, || {
+                    Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(
+                        password.as_bytes(),
+                        &salt_digest,
+                        bytes.as_mut_slice(),
+                    )
+                })
+                .map_err(|error| CryptoError::InvalidKdf {
+                    what: "Argon2id worker threads",
+                    expected: "threads the system can start".to_owned(),
+                    received: error.to_string(),
+                })?;
+                derived.map_err(|error| CryptoError::InvalidKdf {
+                    what: "Argon2id input",
+                    expected: "a password and salt Argon2 accepts".to_owned(),
+                    received: error.to_string(),
+                })?;
             }
         }
         Ok(Self { bytes })
@@ -278,6 +291,44 @@ mod tests {
                 207, 240, 225, 177, 162, 19, 163, 76, 98, 106, 179, 175, 224, 9, 17, 240, 20, 147,
                 237, 47, 246, 150, 141, 184, 62, 225, 131, 242, 51, 53, 225, 242
             ]
+        );
+    }
+
+    /// Set for the child process of
+    /// [`argon2id_lanes_do_not_run_on_rayons_global_threads`].
+    const FRESH_PROCESS_CHILD_VARIABLE: &str = "CHAVEIRO_TEST_VAULT_ARGON2_FRESH_PROCESS";
+
+    #[test]
+    fn argon2id_lanes_do_not_run_on_rayons_global_threads() {
+        if std::env::var_os(FRESH_PROCESS_CHILD_VARIABLE).is_none() {
+            // In a fresh process, where no other test has started rayon's global pool.
+            let name = "argon2id_lanes_do_not_run_on_rayons_global_threads";
+            let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&format!("{module}::{name}"), "--exact", "--nocapture", "--test-threads=1"])
+                .env(FRESH_PROCESS_CHILD_VARIABLE, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "(derivation in a fresh process): expected its one test to pass | \
+                 received: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let kdf = Kdf::Argon2id { iterations: 2, memory_mib: 16, parallelism: 4 };
+        MasterKey::derive(PASSWORD, "test_key", &kdf).unwrap();
+        // The global pool can still be set up only if nothing started it: its threads
+        // never wipe their stacks, so the lanes must have run elsewhere.
+        let global = rayon::ThreadPoolBuilder::new().build_global();
+        assert!(
+            global.is_ok(),
+            "(rayon's global pool after an Argon2id derivation): expected never started | \
+             received: {global:?}"
         );
     }
 
