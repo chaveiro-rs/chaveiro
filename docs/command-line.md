@@ -839,7 +839,7 @@ password history, as in the official clients.
 | `--username <name>`, `--notes <text>` | The field. In an edit, an empty value clears it. |
 | `--totp` | The TOTP secret, base32 or an `otpauth://` URI, typed without echo. |
 | `--uri <uri>` | A URI; repeats. In an edit the URIs given replace the list, and a URI the item had keeps how it is matched. |
-| `--field <name=value>`, `--hidden-field <name>` | A custom field, shown or hidden; repeats. The value of a hidden field is typed without echo. In an edit a field of that name takes the value in its place and keeps its kind: a hidden field stays hidden, and a checkbox takes `true` or `false`. |
+| `--field <name=value>`, `--hidden-field <name>` | A custom field, shown or hidden; repeats. The value of a hidden field is typed without echo. Each `--hidden-field` names a different field, with no blank at either end of its name, so that its prompt and its line under `--secrets-stdin` name it alone. In an edit a field of that name takes the value in its place and keeps its kind: a hidden field stays hidden, and a checkbox takes `true` or `false`. |
 | `--remove-field <name>` | Remove a custom field (edit). |
 | `--field-order <name>` | The custom fields in their new order, one option per field (edit). |
 | `--name <name>` | Rename the item (edit). |

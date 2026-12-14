@@ -1215,6 +1215,23 @@ impl WriteOptions {
                     return Err(
                         "(--hidden-field): expected a name | received: an empty name".to_owned()
                     );
+                } else if text.trim() != text.as_str() || text.contains(['\n', '\r']) {
+                    // Its line under --secrets-stdin is matched by its trimmed name, and a
+                    // line cannot hold a line break: such a name could never be read there.
+                    return Err(format!(
+                        "(--hidden-field): expected a name without blanks around it or line \
+                         breaks | received: {:?}",
+                        text.as_str()
+                    ));
+                } else if self.asked.iter().any(|asked| {
+                    matches!(asked, AskedSecret::HiddenField { name, .. } if *name == *text)
+                }) {
+                    // Two values of one name could not be told apart: the prompts would read
+                    // the same, and so would the lines under --secrets-stdin.
+                    return Err(format!(
+                        "(--hidden-field): expected each name once | received: {:?} again",
+                        text.as_str()
+                    ));
                 } else {
                     self.ask(AskedSecret::HiddenField {
                         name: text.to_string(),
@@ -2751,6 +2768,66 @@ mod tests {
         assert_eq!(
             parse_all(&["vault", "add", "Mail", "--field", "team"]).unwrap_err(),
             "(--field): expected name=value, with a name | received: no ="
+        );
+    }
+
+    /// A hidden field's value is typed after a prompt that names the field, or read from a
+    /// line `hidden-field <name>=` whose name is trimmed. A name that two prompts or two
+    /// lines would share, or that no line can carry, is refused before anything is asked.
+    #[test]
+    fn a_hidden_field_name_is_refused_when_no_prompt_or_line_could_name_it_alone() {
+        let cases: [(&[&str], &str); 4] = [
+            (
+                &["--hidden-field", "pin", "--hidden-field", "pin"],
+                "(--hidden-field): expected each name once | received: \"pin\" again",
+            ),
+            (
+                &["--hidden-field", " pin"],
+                "(--hidden-field): expected a name without blanks around it or line breaks | \
+                 received: \" pin\"",
+            ),
+            (
+                &["--hidden-field", "pin\t"],
+                "(--hidden-field): expected a name without blanks around it or line breaks | \
+                 received: \"pin\\t\"",
+            ),
+            (
+                &["--hidden-field", "p\nin"],
+                "(--hidden-field): expected a name without blanks around it or line breaks | \
+                 received: \"p\\nin\"",
+            ),
+        ];
+        for (options, expected) in cases {
+            for (command, item) in [("add", "Mail"), ("edit", "GitHub")] {
+                let mut words = vec!["vault", command, item];
+                words.extend_from_slice(options);
+                assert_eq!(
+                    parse_all(&words).unwrap_err(),
+                    expected,
+                    "(vault {command} {options:?})"
+                );
+            }
+        }
+        // A name with a blank inside, and two different names, are fine.
+        let added = parse_all(&[
+            "vault",
+            "add",
+            "Mail",
+            "--hidden-field",
+            "card pin",
+            "--hidden-field",
+            "pin",
+        ])
+        .unwrap();
+        let Command::VaultAdd { asked, .. } = added else {
+            panic!("(vault add): expected the add command | received: {added:?}");
+        };
+        assert_eq!(
+            asked,
+            [
+                AskedSecret::HiddenField { name: "card pin".into(), index: 0 },
+                AskedSecret::HiddenField { name: "pin".into(), index: 1 },
+            ]
         );
     }
 
