@@ -49,17 +49,9 @@ impl CompositeKey {
     }
 
     /// Rebuilds a composite key from the digest [`CompositeKey::expose_digest`] returned,
-    /// for a caller that sealed it and unseals it to reopen the database.
-    ///
-    /// The array passed by value is a copy this cannot wipe; prefer
-    /// [`CompositeKey::copied_from_digest`], which reads the caller's bytes in place.
-    #[must_use]
-    pub fn from_digest(digest: [u8; 32]) -> Self {
-        Self::copied_from_digest(&Zeroizing::new(digest))
-    }
-
-    /// Rebuilds a composite key from a digest the caller holds, copied straight into the
-    /// key's own wiped allocation: no copy of it is left on the stack.
+    /// for a caller that sealed it and unseals it to reopen the database. The digest is
+    /// copied straight from the caller's buffer into the key's own wiped allocation: no copy
+    /// of it is left on the stack.
     #[must_use]
     pub fn copied_from_digest(digest: &[u8; 32]) -> Self {
         Self { digest: boxed_copy(digest) }
@@ -94,17 +86,9 @@ pub struct TransformedKey {
 }
 
 impl TransformedKey {
-    /// Wraps 32 bytes returned earlier by [`TransformedKey::as_bytes`].
-    ///
-    /// The array passed by value is a copy this cannot wipe; prefer
-    /// [`TransformedKey::copied_from`], which reads the caller's bytes in place.
-    #[must_use]
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self::copied_from(&Zeroizing::new(bytes))
-    }
-
-    /// Wraps 32 bytes the caller holds, copied straight into the key's own wiped
-    /// allocation: no copy of them is left on the stack.
+    /// Wraps 32 bytes returned earlier by [`TransformedKey::as_bytes`], copied straight from
+    /// the caller's buffer into the key's own wiped allocation: no copy of them is left on
+    /// the stack.
     #[must_use]
     pub fn copied_from(bytes: &[u8; 32]) -> Self {
         Self { bytes: boxed_copy(bytes) }
@@ -198,16 +182,16 @@ mod tests {
     }
 
     #[test]
-    fn the_digest_round_trips_through_from_digest() {
+    fn the_digest_round_trips_through_copied_from_digest() {
         let original = CompositeKey::new(Some("pw"), None).unwrap();
-        let rebuilt = CompositeKey::from_digest(*original.expose_digest());
+        let rebuilt = CompositeKey::copied_from_digest(original.expose_digest());
         assert_eq!(rebuilt.expose_digest(), original.expose_digest());
     }
 
     #[test]
     fn transformed_key_round_trips_through_bytes() {
-        let key = TransformedKey::from_bytes([7u8; 32]);
-        assert_eq!(TransformedKey::from_bytes(*key.as_bytes()).as_bytes(), &[7u8; 32]);
+        let key = TransformedKey::copied_from(&[7u8; 32]);
+        assert_eq!(TransformedKey::copied_from(key.as_bytes()).as_bytes(), &[7u8; 32]);
     }
 
     #[test]
@@ -233,7 +217,7 @@ mod tests {
     #[test]
     fn moving_a_key_leaves_its_bytes_where_they_were() {
         let composite = CompositeKey::new(Some("pw"), None).unwrap();
-        let transformed = TransformedKey::from_bytes([7u8; 32]);
+        let transformed = TransformedKey::copied_from(&[7u8; 32]);
         let (digest_at, bytes_at) =
             (composite.expose_digest().as_ptr(), transformed.as_bytes().as_ptr());
         // Into the heap and out again, as a job sent to another thread does.
@@ -247,8 +231,8 @@ mod tests {
 
     #[test]
     fn debug_output_holds_no_key_material() {
-        let composite = CompositeKey::from_digest([0xAB; 32]);
-        let transformed = TransformedKey::from_bytes([0xCD; 32]);
+        let composite = CompositeKey::copied_from_digest(&[0xAB; 32]);
+        let transformed = TransformedKey::copied_from(&[0xCD; 32]);
         let shown = format!("{composite:?} {transformed:?}");
         assert_eq!(shown, "CompositeKey(<redacted>) TransformedKey(<redacted>)");
     }

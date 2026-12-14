@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn the_key_schedule_hashes_seed_and_transformed_key_in_that_order() {
-        let transformed = TransformedKey::from_bytes([2; 32]);
+        let transformed = TransformedKey::copied_from(&[2; 32]);
         let keys = DerivedKeys::new(&[1; 32], &transformed);
         let expected_cipher: [u8; 32] =
             Sha256::new().chain_update([1u8; 32]).chain_update([2u8; 32]).finalize().into();

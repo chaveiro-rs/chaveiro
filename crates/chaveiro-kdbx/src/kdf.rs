@@ -896,7 +896,7 @@ mod tests {
         let header =
             crate::header::Header::for_tests(KdfParameters::aes([0; 32], u64::MAX).unwrap());
         let engine = CountingEngine { calls: Cell::new(0) };
-        let key = CompositeKey::from_digest([1; 32]);
+        let key = CompositeKey::copied_from_digest(&[1; 32]);
         let error =
             header.transform_with(&key, &TransformLimits::default(), &engine).err().unwrap();
         assert!(
@@ -915,7 +915,7 @@ mod tests {
     #[test]
     fn the_public_transform_is_the_real_derivation() {
         let header = crate::header::Header::for_tests(KdfParameters::aes([7; 32], 50).unwrap());
-        let key = CompositeKey::from_digest([2; 32]);
+        let key = CompositeKey::copied_from_digest(&[2; 32]);
         let transformed = header.transform(&key, &TransformLimits::default()).unwrap();
         assert_eq!(transformed.as_bytes(), &*aes_kdf(&[7; 32], 50, &[2; 32]).unwrap());
     }
