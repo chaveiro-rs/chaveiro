@@ -167,9 +167,21 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
         probe_tray_host()?;
     }
 
-    window.window().on_winit_window_event(|window, event| {
+    // macOS secure event input while a password or a passphrase field has the keyboard and
+    // the window is the active one.
+    let secure_input = Rc::new(RefCell::new(SecureInput::default()));
+    window
+        .global::<Actions>()
+        .on_secret_typing(secret_typing::secret_typing_handler(&secure_input));
+    let _gone_field_watch = secret_typing::watch_for_gone_fields(&secure_input);
+    let window_activity = secret_typing::window_activity_handler(&secure_input);
+
+    window.window().on_winit_window_event(move |window, event| {
         let signal = match event {
-            WindowEvent::Focused(focused) => WindowSignal::Focused(*focused),
+            WindowEvent::Focused(focused) => {
+                window_activity(*focused);
+                WindowSignal::Focused(*focused)
+            }
             WindowEvent::Resized(size) => {
                 WindowSignal::Resized { width: size.width, height: size.height }
             }
@@ -193,13 +205,6 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
         with_shell(Shell::close_requested);
         CloseRequestResponse::HideWindow
     });
-
-    // macOS secure event input while a password or a passphrase field has the keyboard.
-    let secure_input = Rc::new(RefCell::new(SecureInput::default()));
-    window
-        .global::<Actions>()
-        .on_secret_typing(secret_typing::secret_typing_handler(&secure_input));
-    let _gone_field_watch = secret_typing::watch_for_gone_fields(&secure_input);
 
     shell.refresh();
     if !start_hidden {

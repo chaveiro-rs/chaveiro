@@ -3,18 +3,23 @@
 //! macOS secure event input while a secret is typed.
 //!
 //! `EnableSecureEventInput` keeps keystrokes from reaching other processes' event taps, the
-//! way a key logger running as the user reads them, for as long as it is on. Apple asks that it be on only while a password field has the keyboard: it also
-//! stops legitimate tools (text expanders, global shortcuts) for the whole session. The
-//! calls are counted per process, so every enable needs exactly one disable.
+//! way a key logger running as the user reads them, for as long as it is on. Apple asks that
+//! it be on only while a password field has the keyboard: it also stops legitimate tools
+//! (text expanders, global shortcuts) for the whole session. The calls are counted per
+//! process, so every enable needs exactly one disable.
 //!
 //! [`SecureInput`] keeps that balance. A secret field reports when it gains and loses the
 //! keyboard, and while it has it, beats every [`HEARTBEAT`]. Slint reports nothing when a
 //! focused field is destroyed (a form closing, the dialog turning to Windows Hello), so
 //! beats that stop for [`STALE_AFTER`] count as the field losing the keyboard; the program
-//! calls [`SecureInput::check`] on a timer to notice. Slint takes the keyboard from a field
-//! when its window stops being the active one, so a window in the background never holds
-//! it. A [`SecureInput`] that is released or dropped disables what it enabled, and macOS
-//! turns it off for a process that ends.
+//! calls [`SecureInput::check`] on a timer to notice.
+//!
+//! A field that has the keyboard is not enough: a window that opens in the background
+//! focuses its field all the same, and the user is typing into another program. The program
+//! also reports whether the window is the active one ([`SecureInput::window_active`]), and
+//! secure input is on only while both hold. A window starts out inactive until the system
+//! says otherwise. A [`SecureInput`] that is released or dropped disables what it enabled,
+//! and macOS turns it off for a process that ends.
 //!
 //! Elsewhere [`SystemSecureEventInput`] does nothing: Windows and Linux have no such switch.
 
@@ -54,9 +59,13 @@ impl SecureEventInput for SystemSecureEventInput {
 #[derive(Debug)]
 pub struct SecureInput<S: SecureEventInput = SystemSecureEventInput> {
     system: S,
-    /// When a secret field last said it has the keyboard; `None` while none has. Secure
-    /// event input is on exactly while this is `Some`.
+    /// When a secret field last said it has the keyboard; `None` while none has.
     last_beat: Option<Instant>,
+    /// Whether the window is the active one, as the system last said.
+    window_active: bool,
+    /// Whether this asked the system for secure event input and has not turned it off
+    /// since: exactly while a field has the keyboard and the window is active.
+    enabled: bool,
 }
 
 impl Default for SecureInput {
@@ -66,42 +75,56 @@ impl Default for SecureInput {
 }
 
 impl<S: SecureEventInput> SecureInput<S> {
-    /// Off, until a secret field takes the keyboard.
+    /// Off, in a window that is not active yet, until a secret field takes the keyboard
+    /// and the window becomes the active one.
     pub const fn new(system: S) -> Self {
-        Self { system, last_beat: None }
+        Self { system, last_beat: None, window_active: false, enabled: false }
     }
 
     /// Whether secure event input is on for this window.
     #[must_use]
     pub const fn is_on(&self) -> bool {
-        self.last_beat.is_some()
+        self.enabled
     }
 
     /// A secret field gained (`true`) or lost (`false`) the keyboard at `now`, or, with
     /// `true`, still has it. A field that loses the keyboard just after another one gained
     /// it turns secure input off until the next beat of the one that has it.
     pub fn field_focus(&mut self, focused: bool, now: Instant) {
-        if focused {
-            if self.last_beat.is_none() {
-                self.system.enable();
-            }
-            self.last_beat = Some(now);
-        } else {
-            self.release();
-        }
+        self.last_beat = focused.then_some(now);
+        self.follow();
+    }
+
+    /// The window became (`true`) or stopped being (`false`) the active one.
+    pub fn window_active(&mut self, active: bool) {
+        self.window_active = active;
+        self.follow();
     }
 
     /// Turns secure input off when no field has beaten for [`STALE_AFTER`] before `now`.
     pub fn check(&mut self, now: Instant) {
         if self.last_beat.is_some_and(|beat| now.saturating_duration_since(beat) >= STALE_AFTER) {
-            self.release();
+            self.last_beat = None;
+            self.follow();
         }
     }
 
     /// Turns secure input off, if it is on: the window closed or the answer was given.
     pub fn release(&mut self) {
-        if self.last_beat.take().is_some() {
-            self.system.disable();
+        self.last_beat = None;
+        self.follow();
+    }
+
+    /// Enables or disables secure event input once, when what it should be changed.
+    fn follow(&mut self) {
+        let wanted = self.window_active && self.last_beat.is_some();
+        if wanted != self.enabled {
+            if wanted {
+                self.system.enable();
+            } else {
+                self.system.disable();
+            }
+            self.enabled = wanted;
         }
     }
 }
@@ -202,9 +225,51 @@ mod tests {
         }
     }
 
+    /// A follower of a window that is the active one.
     fn follower() -> (SecureInput<RecordingSecureEventInput>, RecordingSecureEventInput, Instant) {
         let system = RecordingSecureEventInput::default();
-        (SecureInput::new(system.clone()), system, Instant::now())
+        let mut input = SecureInput::new(system.clone());
+        input.window_active(true);
+        (input, system, Instant::now())
+    }
+
+    #[test]
+    fn a_focused_field_in_a_window_never_active_leaves_secure_input_off() {
+        let system = RecordingSecureEventInput::default();
+        let mut input = SecureInput::new(system.clone());
+        let start = Instant::now();
+        // A dialog opened in the background: its field takes the keyboard at init and beats.
+        input.field_focus(true, start);
+        input.field_focus(true, start + HEARTBEAT);
+        assert!(!input.is_on(), "(field focused, window never active): expected off");
+        input.window_active(true);
+        assert!(input.is_on(), "(window activated with the field focused): expected on");
+        input.release();
+        let (calls, balanced) = system.balanced();
+        assert_eq!(
+            calls,
+            [true, false],
+            "(beats while inactive, activation, release): expected one enable, at activation, \
+             and one disable | received: {calls:?}"
+        );
+        assert!(balanced, "(calls {calls:?}): expected one disable per enable");
+    }
+
+    #[test]
+    fn the_window_going_to_the_background_turns_secure_input_off_until_it_returns() {
+        let (mut input, system, start) = follower();
+        input.field_focus(true, start);
+        input.window_active(false);
+        assert!(!input.is_on(), "(window deactivated): expected off");
+        // Beats that come before Slint takes the keyboard from the field change nothing.
+        input.field_focus(true, start + HEARTBEAT);
+        assert!(!input.is_on(), "(beat while inactive): expected still off");
+        input.window_active(true);
+        assert!(input.is_on(), "(window active again, field focused): expected on");
+        drop(input);
+        let (calls, balanced) = system.balanced();
+        assert_eq!(calls, [true, false, true, false], "(off and on again): received {calls:?}");
+        assert!(balanced, "(calls {calls:?}): expected one disable per enable");
     }
 
     #[test]

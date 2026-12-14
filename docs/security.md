@@ -282,9 +282,11 @@ clicks nothing, and asks for the foreground. It never changes the system's foreg
 lock time-out.
 
 On macOS, while the password field of the dialog, or a password, passphrase or hidden
-field of the window, has the keyboard, the program turns on secure event input
-(`EnableSecureEventInput`): other programs' event taps, the way a key logger running as you
-reads the keyboard, get nothing of what is typed. It goes off when the field loses the
+field of the window, has the keyboard and its window is the active one, the program turns
+on secure event input (`EnableSecureEventInput`): other programs' event taps, the way a key
+logger running as you reads the keyboard, get nothing of what is typed. A dialog that opens
+in the background has its field focused but leaves secure input off until you click it, so
+the program you are typing into keeps working. It goes off when the field loses the
 keyboard, when the window stops being the active one, and when the dialog closes, whether
 it was answered, refused or timed out. A field that goes away while it has the keyboard (a
 form that closes, the dialog switching to Windows Hello) is noticed within a second. macOS

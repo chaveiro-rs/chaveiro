@@ -93,5 +93,6 @@ person at the screen and keyboard, so check them once on a Mac with the first si
   app, then Deny, and it names none. The same goes for the window's password field in a
   login form and the passphrase of a key file, and for a login form saved with `Enter` in
   its password field, which closes the form under the focused field (gone within a
-  second). Quitting the window from the
-  tray with a password field focused leaves none behind.
+  second). Quitting the window from the tray with a password field focused leaves none
+  behind. A dialog that opens without taking the keyboard, for a request nobody is waiting
+  for, names none until you click it.
