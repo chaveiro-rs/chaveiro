@@ -416,6 +416,7 @@ mod tests {
                 system_log: None,
                 display_finder: None,
                 executable: None,
+                idle_clock: None,
             };
             let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
             Self { daemon, dialog, database, sandbox }
@@ -446,6 +447,7 @@ mod tests {
                 system_log: None,
                 display_finder: None,
                 executable: None,
+                idle_clock: None,
             };
             let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
             Self { daemon, dialog, database, sandbox }

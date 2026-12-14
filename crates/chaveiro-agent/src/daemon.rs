@@ -28,7 +28,7 @@ use chaveiro_platform::termination::Termination;
 use chaveiro_proto::{Event, ProblemKind};
 use chaveiro_session::{SessionEvent, SessionMonitor, SuspendWait, SuspendWaitReader};
 use chaveiro_ssh::agent::{
-    Agent, AgentSettings, Approver, LOCKED_BY_STOP, SignTiming, SystemClock, lock_event,
+    Agent, AgentSettings, Approver, Clock, LOCKED_BY_STOP, SignTiming, SystemClock, lock_event,
 };
 use chaveiro_ssh::hosts::KnownHostsFiles;
 use chaveiro_ssh::origin::Transport;
@@ -885,12 +885,16 @@ pub struct Replacements {
     /// The program the daemon takes for its own when it tells whether an update replaced
     /// it, instead of the executable of this process.
     pub executable: Option<ExecutableWatch>,
+    /// The clock the idle lock reads, instead of the system's: a test holds it still until
+    /// it has seen the vault unlocked.
+    pub idle_clock: Option<Arc<dyn Clock>>,
 }
 
 impl fmt::Debug for Replacements {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Replacements")
             .field("executable", &self.executable.is_some())
+            .field("idle_clock", &self.idle_clock.is_some())
             .field("display_finder", &self.display_finder.is_some())
             .field("approver", &self.approver.is_some())
             .field("vault_account", &self.vault_account.is_some())
@@ -1138,13 +1142,18 @@ fn idle_step(unlocked: bool, idle: Duration, lock_after: Option<Duration>) -> Id
     }
 }
 
-/// Locks `vault` once nobody used it for the configured `lock_after`. Returns when the
-/// vault can no longer change.
-fn lock_vault_when_idle(state: &DaemonState, vault: &OpenVault, changed: &mpsc::Receiver<()>) {
+/// Locks `vault` once nobody used it for the configured `lock_after`, as `clock` tells the
+/// time. Returns when the vault can no longer change.
+fn lock_vault_when_idle(
+    state: &DaemonState,
+    vault: &OpenVault,
+    changed: &mpsc::Receiver<()>,
+    clock: &dyn Clock,
+) {
     loop {
         let step = idle_step(
             vault.service.state().is_unlocked(),
-            vault.service.last_used().elapsed(),
+            clock.now().saturating_duration_since(vault.service.last_used()),
             state.vault_lock_after(&vault.name),
         );
         match step {
@@ -1381,6 +1390,7 @@ impl Daemon {
             system_log,
             display_finder,
             executable,
+            idle_clock,
         } = replacements;
         let (config, config_text) = read_configuration(&options.config_file)?;
 
@@ -1598,8 +1608,9 @@ impl Daemon {
         state.apply_at_start(config, config_text);
         start_window_in_tray(&state);
 
+        let idle_clock: Arc<dyn Clock> = idle_clock.unwrap_or_else(|| Arc::new(SystemClock));
         for (index, changes) in vault_changes {
-            follow_vault(&state, index, changes)?;
+            follow_vault(&state, index, changes, Arc::clone(&idle_clock))?;
         }
 
         let mut listeners =
@@ -1743,11 +1754,12 @@ fn on_session_event(state: &DaemonState, event: SessionEvent) {
 /// Starts the threads that follow the vault at `index` of the state's vaults: one that
 /// rebuilds the key list when `changes` tells of a change, one that locks the vault when
 /// it goes unused, one that syncs it. Each vault has its own, so one vault's lock or sync
-/// waits for nothing of another's.
+/// waits for nothing of another's. The idle lock reads the time from `idle_clock`.
 fn follow_vault(
     state: &Arc<DaemonState>,
     index: usize,
     changes: mpsc::Receiver<VaultChange>,
+    idle_clock: Arc<dyn Clock>,
 ) -> Result<(), StartError> {
     let (sync_wanted, sync_wake) = mpsc::channel();
     let (idle_changed, idle_wake) = mpsc::channel();
@@ -1780,7 +1792,7 @@ fn follow_vault(
         .name("vault-idle".to_owned())
         .spawn(move || {
             if let Some(vault) = idle_watcher.vaults.get(index) {
-                lock_vault_when_idle(&idle_watcher, vault, &idle_wake);
+                lock_vault_when_idle(&idle_watcher, vault, &idle_wake, &*idle_clock);
             }
         })
         .map_err(StartError::Thread)?;
@@ -1978,6 +1990,7 @@ pub(crate) mod tests {
             system_log: None,
             display_finder: None,
             executable: None,
+            idle_clock: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2187,6 +2200,45 @@ pub(crate) mod tests {
             system_log: None,
             display_finder: None,
             executable: None,
+            idle_clock: None,
+        };
+        Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+    }
+
+    /// The clock of the idle lock in a test: it stays at the moment it was made until the
+    /// test moves it, so the vault cannot lock before the test has looked at it unlocked.
+    struct HeldIdleClock {
+        now: Mutex<Instant>,
+    }
+
+    impl HeldIdleClock {
+        fn new() -> Arc<Self> {
+            Arc::new(Self { now: Mutex::new(Instant::now()) })
+        }
+
+        fn advance(&self, by: Duration) {
+            *self.now.lock().unwrap() += by;
+        }
+    }
+
+    impl Clock for HeldIdleClock {
+        fn now(&self) -> Instant {
+            *self.now.lock().unwrap()
+        }
+    }
+
+    /// Like [`start_with_vault`], with the idle lock reading `clock`.
+    fn start_with_vault_and_idle_clock(
+        sandbox: &Sandbox,
+        script: &str,
+        account: impl VaultAccount + 'static,
+        clock: Arc<HeldIdleClock>,
+    ) -> Daemon {
+        let replacements = Replacements {
+            approver: scripted(script),
+            vault_account: Some(Box::new(account)),
+            idle_clock: Some(clock),
+            ..Replacements::default()
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2316,13 +2368,15 @@ pub(crate) mod tests {
         let sandbox = Sandbox::new("vault-idle-lock", &config);
         let account =
             FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
-        let daemon = start_with_vault(&sandbox, "deny", account);
+        let clock = HeldIdleClock::new();
+        let daemon = start_with_vault_and_idle_clock(&sandbox, "deny", account, Arc::clone(&clock));
         let vault = daemon.state.default_vault().unwrap();
         assert_eq!(daemon.state.vault_lock_after("default"), Some(Duration::from_secs(1)));
 
         vault.service.prove_password(MASTER_PASSWORD).unwrap();
         assert!(vault.service.state().is_unlocked());
 
+        clock.advance(Duration::from_secs(3600));
         eventually("the idle vault locked", || !vault.service.state().is_unlocked());
         // The record is written right after the lock it describes.
         let audit = || fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
@@ -2361,11 +2415,14 @@ pub(crate) mod tests {
         let mut account = KeePassAccount::open(location, &sandbox.options.paths.cache_dir);
         account.unlock("fixture-password").unwrap();
         let probe = account.sealing_probe().expect("(unlocked database): expected a probe");
-        let daemon = start_with_vault(&sandbox, "deny", account);
+        // Held still: under load, starting the daemon can take longer than the timeout.
+        let clock = HeldIdleClock::new();
+        let daemon = start_with_vault_and_idle_clock(&sandbox, "deny", account, Arc::clone(&clock));
         let vault = daemon.state.default_vault().unwrap();
         assert!(vault.service.state().is_unlocked());
         assert!(probe.unseal().is_ok(), "(before the timeout): expected the value to open");
 
+        clock.advance(Duration::from_secs(3600));
         eventually("the idle database locked", || !vault.service.state().is_unlocked());
         let error = probe.unseal().unwrap_err();
         assert!(
@@ -2530,6 +2587,7 @@ pub(crate) mod tests {
             system_log: None,
             display_finder: None,
             executable: None,
+            idle_clock: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let vault = daemon.state.default_vault().unwrap();
@@ -2613,6 +2671,7 @@ pub(crate) mod tests {
             system_log: None,
             display_finder: None,
             executable: None,
+            idle_clock: None,
         };
         let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let mut control = sandbox.control();

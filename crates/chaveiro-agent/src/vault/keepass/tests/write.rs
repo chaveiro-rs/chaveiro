@@ -390,6 +390,7 @@ mod through_the_daemon {
             system_log: None,
             display_finder: None,
             executable: None,
+            idle_clock: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let requester = Requester::default();

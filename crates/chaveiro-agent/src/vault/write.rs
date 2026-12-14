@@ -4020,6 +4020,7 @@ mod tests {
                     system_log: None,
                     display_finder: None,
                     executable: None,
+                    idle_clock: None,
                 };
                 let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
                 Self { sandbox, daemon, dialog, server }
