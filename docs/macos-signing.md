@@ -59,8 +59,8 @@ branch builds ad hoc and never reads the secrets, and neither does a pull reques
 The `macos-bundle` job runs steps 1 to 3 with a self-signed certificate named like a
 Developer ID one and a stand-in profile: the import, the signing, the entitlements, the
 image. The decisions in the code (which keychain, which autostart mechanism, how a status
-reads) are unit tests against fakes. Four things cannot run without the account, so check
-them once on a Mac with the first signed build:
+reads) are unit tests against fakes. Five things cannot run without the account or a Mac
+in hand, so check them once on a Mac with the first signed build:
 
 - **Launch.** Every program starts from the signed bundle. Reports on Developer ID builds
   say macOS honours an embedded profile for the bundle's main executable only, and kills a
@@ -81,3 +81,22 @@ them once on a Mac with the first signed build:
   `chaveiro autostart disable` leaves a running agent running: `SMAppService` may stop it.
 - **Gatekeeper.** `spctl --assess --type execute --verbose /Applications/Chaveiro.app` and
   opening the downloaded `.dmg` in a browser-quarantined state.
+- **Sealed memory.** On Apple silicon or a Mac with a T2 chip, `chaveiro status` shows
+  `sealed    yes, under Secure Enclave` and `chaveiro-agent --check` ends with `Memory:
+  unlocked secrets would be sealed under Secure Enclave.`; on an Intel Mac without T2 both
+  give the system's error and the agent runs with the key pinned. Then look for the
+  secrets in a memory image of the agent, with a throwaway vault and key file whose bytes
+  you know (the vault's user key, the key file's private seed):
+  1. Turn SIP off from Recovery (`csrutil disable`).
+  2. The agent calls `ptrace(PT_DENY_ATTACH)` at start, so lldb cannot attach to a
+     running one. From a root shell, start it under lldb and skip that call:
+     `lldb -- /Applications/Chaveiro.app/Contents/MacOS/chaveiro-agent`, then
+     `breakpoint set -n ptrace -C "thread return 0" -G true` and `run`.
+  3. Unlock the vault, run a `chaveiro vault get`, and sign once with the key file set to
+     `retain`. Interrupt lldb, `process save-core /tmp/chaveiro-agent.core`, `continue`.
+  4. Count each known value in the core, as hex:
+     `python3 -c 'import sys; print(open(sys.argv[1], "rb").read().count(bytes.fromhex(sys.argv[2])))' /tmp/chaveiro-agent.core <hex>`.
+     Expect 0 for each.
+  5. `chaveiro vault lock` and `chaveiro ssh lock`, save a second core and count again:
+     0. A `chaveiro vault get` after the lock asks for the master password.
+  6. Delete the cores, and turn SIP back on.

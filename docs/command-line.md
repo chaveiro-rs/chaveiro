@@ -209,8 +209,9 @@ Secret Service was not used. An agent older than the field leaves it out.
 
 The `sealed` row (`sealing` in `status --json`) says how the agent
 [seals](security.md#the-agent-process) the secrets it holds between requests: `yes, under
-CryptProtectMemory` on Windows, or `no, only pinned` when the key that seals them stays in
-the agent's memory (`in-process` in JSON), as on Linux and macOS. In that case `problems`
+CryptProtectMemory` on Windows, `yes, under Secure Enclave` on a Mac that has one, or `no,
+only pinned` when the key that seals them stays in the agent's memory (`in-process` in
+JSON), as on Linux and on a Mac without one. In that case `problems`
 also has a `hardening` entry whose message starts with `(secret memory)`, and so does a
 session that could not use the backend the agent started with. An agent older than the
 field leaves it out.
