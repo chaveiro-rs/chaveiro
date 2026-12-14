@@ -6,7 +6,9 @@
 //!
 //! Hibernation is noted only while something does not lock on `suspend`: what locks then is
 //! out of memory before the hibernation file is written. The credential store is noted when
-//! it is the files of the state directory, whose entries are not encrypted.
+//! it is the files of the state directory, whose entries are not encrypted. On Linux,
+//! whether a suspend waits for that lock (logind's delay inhibitor) is noted while
+//! something locks on `suspend`.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -15,6 +17,7 @@ use chaveiro_core::policy::RelockEvent;
 use chaveiro_platform::machine_settings::{MachineSetting, SettingReading, SettingState};
 use chaveiro_prompt_proto::KeySource;
 use chaveiro_proto::MachineNote;
+use chaveiro_session::SuspendWait;
 
 /// What the notes take besides the settings read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -24,10 +27,51 @@ pub struct NoteContext {
     /// Where the credential store keeps its entries when it is the files of the state
     /// directory, as the status describes it; `None` for a system store or no vault.
     pub credential_files: Option<String>,
+    /// Whether a suspend waits for the lock, given only while something locks on
+    /// `suspend`; `None` leaves the note out. [`SuspendWait::Notification`] is not noted:
+    /// macOS and Windows wait by their own means.
+    pub suspend_wait: Option<SuspendWait>,
 }
 
 /// The note `setting` of `chaveiro status` gives the credential store kept in files.
 pub const CREDENTIAL_STORE_SETTING: &str = "credential-store";
+
+/// The note `setting` of `chaveiro status` that says whether a suspend waits for the lock.
+pub const SUSPEND_WAIT_SETTING: &str = "suspend-wait";
+
+/// Whether a suspend locks anything: the vault (`vault_locks_on_suspend`), or a key of
+/// `keys` that is not the vault's and whose own `relock_on` names it.
+#[must_use]
+pub fn something_locks_on_suspend<'a>(
+    vault_locks_on_suspend: Option<bool>,
+    keys: impl IntoIterator<Item = (KeySource, &'a BTreeSet<RelockEvent>)>,
+) -> bool {
+    vault_locks_on_suspend == Some(true)
+        || keys.into_iter().any(|(source, relock_on)| {
+            source != KeySource::Vault && relock_on.contains(&RelockEvent::Suspend)
+        })
+}
+
+/// The note for `wait`, when it is one to note.
+fn suspend_wait_note(wait: &SuspendWait) -> Option<MachineNote> {
+    let (state, exposes, detail) = match wait {
+        SuspendWait::Notification => return None,
+        SuspendWait::Inhibitor => (
+            SettingState::On,
+            false,
+            "logind waits for the lock before it sleeps, up to its InhibitDelayMaxSec".to_owned(),
+        ),
+        SuspendWait::Racing(reason) => {
+            (SettingState::Off, true, format!("{reason}: the lock may race the suspend"))
+        }
+    };
+    Some(MachineNote {
+        setting: SUSPEND_WAIT_SETTING.to_owned(),
+        state: state.as_str().to_owned(),
+        exposes,
+        detail,
+    })
+}
 
 /// Whether a suspend locks everything that holds a secret: the vault, when there is one
 /// (`vault_locks_on_suspend`), and each key of `keys` that is not the vault's, whose own
@@ -66,6 +110,7 @@ pub fn machine_notes(readings: &[SettingReading], context: &NoteContext) -> Vec<
             detail: format!("{files}: its entries are not encrypted"),
         });
     }
+    notes.extend(context.suspend_wait.as_ref().and_then(suspend_wait_note));
     notes
 }
 
@@ -100,13 +145,68 @@ mod tests {
             machine_notes(&readings, context).into_iter().map(|note| note.setting).collect()
         };
         assert_eq!(
-            settings(&NoteContext { everything_locks_on_suspend: false, credential_files: None }),
+            settings(&NoteContext { everything_locks_on_suspend: false, ..NoteContext::default() }),
             ["disk-encryption", "hibernation"]
         );
         assert_eq!(
-            settings(&NoteContext { everything_locks_on_suspend: true, credential_files: None }),
+            settings(&NoteContext { everything_locks_on_suspend: true, ..NoteContext::default() }),
             ["disk-encryption"]
         );
+    }
+
+    /// #222: the status says whether a suspend waits for the lock on Linux, and why the
+    /// lock may race the suspend when it does not.
+    #[test]
+    fn whether_a_suspend_waits_for_the_lock_is_noted_from_logind_only() {
+        let notes_for = |wait: Option<SuspendWait>| -> Vec<(String, String, bool, String)> {
+            machine_notes(&[], &NoteContext { suspend_wait: wait, ..NoteContext::default() })
+                .into_iter()
+                .map(|note| (note.setting, note.state, note.exposes, note.detail))
+                .collect()
+        };
+        assert_eq!(
+            notes_for(Some(SuspendWait::Racing("logind is not running".to_owned()))),
+            [(
+                SUSPEND_WAIT_SETTING.to_owned(),
+                "off".to_owned(),
+                true,
+                "logind is not running: the lock may race the suspend".to_owned()
+            )]
+        );
+        assert_eq!(
+            notes_for(Some(SuspendWait::Inhibitor)),
+            [(
+                SUSPEND_WAIT_SETTING.to_owned(),
+                "on".to_owned(),
+                false,
+                "logind waits for the lock before it sleeps, up to its InhibitDelayMaxSec"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(notes_for(Some(SuspendWait::Notification)), [], "(macOS, Windows)");
+        assert_eq!(notes_for(None), [], "(nothing locks on suspend)");
+    }
+
+    #[test]
+    fn a_suspend_locks_something_when_the_vault_or_a_file_key_says_so() {
+        let suspend = BTreeSet::from([RelockEvent::Suspend]);
+        let screen_lock = BTreeSet::from([RelockEvent::ScreenLock]);
+        let cases = [
+            ("no vault, no key", None, vec![], false),
+            ("a vault that locks", Some(true), vec![], true),
+            ("a vault that stays open", Some(false), vec![], false),
+            ("a file key that locks", None, vec![(KeySource::File, &suspend)], true),
+            ("a file key that stays", Some(false), vec![(KeySource::File, &screen_lock)], false),
+            // The vault's keys go with the vault, which says for them.
+            ("a vault key", Some(false), vec![(KeySource::Vault, &suspend)], false),
+        ];
+        for (case, vault, keys, expected) in cases {
+            assert_eq!(
+                something_locks_on_suspend(vault, keys),
+                expected,
+                "({case}): expected {expected}"
+            );
+        }
     }
 
     #[test]
@@ -165,6 +265,7 @@ mod tests {
         let files = NoteContext {
             everything_locks_on_suspend: true,
             credential_files: Some("files in /home/ana/.local/state/chaveiro/credentials".into()),
+            suspend_wait: None,
         };
         let notes = machine_notes(&[], &files);
         assert_eq!(notes.len(), 1, "(file store): expected one note | received: {notes:?}");

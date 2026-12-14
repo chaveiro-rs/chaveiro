@@ -167,7 +167,9 @@ fn sealing_line(detected: Result<&str, String>) -> String {
 /// the vault and the key files of `config_file`; a key of the vault is not known before an
 /// unlock, so the vault's own `relock_on` decides for it. The credential store is not
 /// chosen here: choosing it may move entries into the keyring, and a check changes nothing.
-/// The disk is read under `stored_dirs`, the state and cache directories.
+/// Nor is whether a suspend waits for the lock: that is the running agent's inhibitor, which
+/// `chaveiro status` reports. The disk is read under `stored_dirs`, the state and cache
+/// directories.
 #[must_use]
 pub fn machine_report(config_file: &Path, home: &Path, stored_dirs: &[&Path]) -> String {
     let config =
@@ -181,6 +183,7 @@ pub fn machine_report(config_file: &Path, home: &Path, stored_dirs: &[&Path]) ->
             loaded.entries.iter().map(|entry| (entry.kind, &entry.policy.relock_on)),
         ),
         credential_files: None,
+        suspend_wait: None,
     };
     machine_lines(&machine_notes(&read_machine_settings(stored_dirs), &context))
 }

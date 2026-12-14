@@ -28,6 +28,7 @@ use chaveiro_proto::{
     SshKeyPolicyEdit, SshKeySource, SshKeyState, VaultQuickUnlock, VaultStatus, WipingBufReader,
     read_request, write_response,
 };
+use chaveiro_session::SuspendWait;
 use chaveiro_ssh::agent::{
     Approver, CertificateStatus, KeyState, KeyStatus, KeyUnlockRefusal, KeyUnlocked,
     LOCKED_BY_USER, Requester,
@@ -460,26 +461,45 @@ fn helpers_readable_by_the_user(guards: &[Arc<HelperGuard>]) -> Option<bool> {
 }
 
 /// The machine notes of the status: the settings read now, hibernation only while a suspend
-/// leaves something unlocked, and the credential store when it is the files.
+/// leaves something unlocked, the credential store when it is the files, and whether a
+/// suspend waits for the lock while something locks on it.
 fn machine_notes_of(state: &DaemonState, keys: &[KeyStatus]) -> Vec<chaveiro_proto::MachineNote> {
     let vault_locks_on_suspend = state
         .vault
         .as_ref()
         .map(|_| state.vault_relocks_on(chaveiro_core::policy::RelockEvent::Suspend));
+    let relock_on = || keys.iter().map(|key| (key.kind, &key.policy.relock_on));
     let context = machine_notes::NoteContext {
         everything_locks_on_suspend: machine_notes::everything_locks_on_suspend(
             vault_locks_on_suspend,
-            keys.iter().map(|key| (key.kind, &key.policy.relock_on)),
+            relock_on(),
         ),
         credential_files: state
             .vault
             .as_ref()
             .filter(|vault| vault.credential_store_in_files)
             .and_then(|vault| vault.credential_store.clone()),
+        suspend_wait: machine_notes::something_locks_on_suspend(
+            vault_locks_on_suspend,
+            relock_on(),
+        )
+        .then(|| suspend_wait_of(state)),
     };
     let paths = &state.options.paths;
     let readings = read_machine_settings(&[paths.state_dir.as_path(), paths.cache_dir.as_path()]);
     machine_notes::machine_notes(&readings, &context)
+}
+
+/// Whether a suspend waits for the lock now, from the session monitor. Without one, Linux
+/// has nothing that waits; macOS and Windows are left to their own notification.
+fn suspend_wait_of(state: &DaemonState) -> SuspendWait {
+    match state.suspend_wait.get() {
+        Some(reader) => reader.get(),
+        None if cfg!(target_os = "linux") => {
+            SuspendWait::Racing("the session monitor did not start".to_owned())
+        }
+        None => SuspendWait::Notification,
+    }
 }
 
 fn status(state: &DaemonState) -> DaemonStatus {
@@ -987,6 +1007,49 @@ mod tests {
                 note.exposes && note.detail.starts_with(&expected),
                 "(credential-store note): expected the files named and exposed | received: {note:?}"
             );
+        }
+    }
+
+    /// #222: on Linux the status says whether a suspend waits for the lock, from the
+    /// session monitor's inhibitor, while something locks on suspend. Whether logind gives
+    /// one depends on the machine; the note has to agree with the monitor either way.
+    #[test]
+    fn status_notes_whether_a_suspend_waits_for_the_lock_while_a_key_locks_on_it() {
+        let suspend_note = |sandbox: &Sandbox| {
+            let Response::Status(status) = sandbox.control().call(&Request::Status).unwrap() else {
+                panic!("expected a status");
+            };
+            status
+                .machine
+                .into_iter()
+                .find(|note| note.setting == machine_notes::SUSPEND_WAIT_SETTING)
+        };
+
+        let nothing_locks = Sandbox::new("control-suspend-wait-none", "");
+        let _idle = Daemon::start_with(&nothing_locks.options, scripted("deny")).unwrap();
+        assert_eq!(suspend_note(&nothing_locks), None, "(nothing locks on suspend)");
+
+        let sandbox = Sandbox::new("control-suspend-wait-key", &config_with_key("work"));
+        let daemon = Daemon::start_with(&sandbox.options, scripted(PASSPHRASE_SCRIPT)).unwrap();
+        let note = suspend_note(&sandbox);
+        let monitor_says = suspend_wait_of(daemon.state());
+        match (&monitor_says, note) {
+            // macOS and Windows wait by their own means, and are not noted.
+            (SuspendWait::Notification, None) if !cfg!(target_os = "linux") => {}
+            (SuspendWait::Inhibitor, Some(note)) => {
+                assert_eq!((note.state.as_str(), note.exposes), ("on", false), "{note:?}");
+            }
+            (SuspendWait::Racing(reason), Some(note)) => {
+                assert_eq!((note.state.as_str(), note.exposes), ("off", true), "{note:?}");
+                assert!(
+                    note.detail.starts_with(reason.as_str())
+                        && note.detail.ends_with("the lock may race the suspend"),
+                    "(racing note): expected the reason and the race named | received: {note:?}"
+                );
+            }
+            (monitor, note) => {
+                panic!("(suspend-wait note): expected it to match {monitor:?} | received: {note:?}")
+            }
         }
     }
 

@@ -828,7 +828,8 @@ pub struct DaemonStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration: Option<ConfigurationStatus>,
     /// The machine settings the daemon's protections depend on: disk and swap encryption,
-    /// hibernation, Yama, System Integrity Protection, a credential store kept in files.
+    /// hibernation, Yama, System Integrity Protection, a credential store kept in files,
+    /// whether a suspend waits for the lock.
     /// Notes, not problems: the daemon runs the same either way. Empty from a daemon older
     /// than the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -849,7 +850,7 @@ pub struct DaemonStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineNote {
     /// Which setting: `disk-encryption`, `swap-encryption`, `hibernation`,
-    /// `ptrace-restriction`, `integrity-protection` or `credential-store`.
+    /// `ptrace-restriction`, `integrity-protection`, `credential-store` or `suspend-wait`.
     pub setting: String,
     /// `on`, `off` or `unknown`: whether the setting is on, or could not be read.
     pub state: String,
