@@ -233,15 +233,26 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
     baseline.adopt(&approved, &[]);
     let source_of = |text: &str, name: &str| config_of(text).vault(name).unwrap().source.clone();
 
-    assert_eq!(baseline.unapproved_source("default", &source_of(approved_text, "default")), None);
-    assert_eq!(baseline.unapproved_source("work", &source_of(approved_text, "work")), None);
+    assert_eq!(
+        baseline.unapproved_source(
+            "default",
+            &source_of(approved_text, "default"),
+            VaultHistory::Used
+        ),
+        None
+    );
+    assert_eq!(
+        baseline.unapproved_source("work", &source_of(approved_text, "work"), VaultHistory::Used),
+        None
+    );
     assert_eq!(
         baseline.unapproved_source(
             "default",
             &source_of(
                 "[vault]\nserver = \"https://evil\"\nemail = \"ana@example.com\"\n",
                 "default"
-            )
+            ),
+            VaultHistory::Used
         ),
         Some(proto::UnapprovedVaultSource {
             source: "https://evil (ana@example.com)".into(),
@@ -252,7 +263,8 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
     assert_eq!(
         baseline.unapproved_source(
             "work",
-            &source_of("[vaults.work]\nkind = \"keepass\"\npath = \"~/other.kdbx\"\n", "work")
+            &source_of("[vaults.work]\nkind = \"keepass\"\npath = \"~/other.kdbx\"\n", "work"),
+            VaultHistory::Used
         ),
         Some(proto::UnapprovedVaultSource {
             source: "~/other.kdbx".into(),
@@ -263,7 +275,8 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
     assert_eq!(
         baseline.unapproved_source(
             "extra",
-            &source_of("[vaults.extra]\nserver = \"https://v\"\n", "extra")
+            &source_of("[vaults.extra]\nserver = \"https://v\"\n", "extra"),
+            VaultHistory::Used
         ),
         Some(proto::UnapprovedVaultSource { source: "https://v".into(), approved: None }),
         "(a vault the baseline does not name): expected it new"
@@ -283,17 +296,76 @@ fn a_source_counts_as_approved_only_once_someone_approved_it() {
     let file = Arc::new(MemoryBaselineFile::default());
     let audit = Arc::new(CollectedAudit::default());
     let first_run = baseline_over(&file, &audit, &config, true);
-    assert_eq!(first_run.unapproved_source("default", &source), new, "(no baseline)");
+    assert_eq!(
+        first_run.unapproved_source("default", &source, VaultHistory::Used),
+        new,
+        "(no baseline)"
+    );
     first_run.begin_unrecorded(&config, &[]);
     assert_eq!(first_run.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
-    assert_eq!(first_run.unapproved_source("default", &source), new, "(recorded in this run)");
+    assert_eq!(
+        first_run.unapproved_source("default", &source, VaultHistory::Used),
+        new,
+        "(recorded in this run)"
+    );
     first_run.adopt(&config, &[]);
-    assert_eq!(first_run.unapproved_source("default", &source), None, "(after a reload)");
+    assert_eq!(
+        first_run.unapproved_source("default", &source, VaultHistory::Used),
+        None,
+        "(after a reload)"
+    );
 
     let next = baseline_over(&file, &audit, &config, true);
-    assert_eq!(next.unapproved_source("default", &source), None, "(the next start)");
+    assert_eq!(
+        next.unapproved_source("default", &source, VaultHistory::Used),
+        None,
+        "(the next start)"
+    );
     assert_eq!(next.offer(mac_key("vault:https://v", 9)), Offer::Tampered);
-    assert_eq!(next.unapproved_source("default", &source), new, "(failed MAC): expected unvouched");
+    assert_eq!(
+        next.unapproved_source("default", &source, VaultHistory::Used),
+        new,
+        "(failed MAC): expected unvouched"
+    );
+}
+
+/// #301: with no baseline, a vault with no trace of an earlier run is a first run and does
+/// not warn; one with a trace does, as the baseline went missing. A baseline that failed
+/// its MAC, or one that is there, gets no such excuse.
+#[test]
+fn only_a_vault_used_before_warns_when_the_baseline_is_missing() {
+    let config = config_of("[vault]\nserver = \"https://v\"\n");
+    let source = config.vault("default").unwrap().source.clone();
+    let new = Some(proto::UnapprovedVaultSource { source: "https://v".into(), approved: None });
+
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first_run = baseline_over(&file, &audit, &config, true);
+    first_run.begin_unrecorded(&config, &[]);
+    assert!(first_run.takes_as_first_run(VaultHistory::Unused));
+    assert!(!first_run.takes_as_first_run(VaultHistory::Used));
+    assert_eq!(
+        first_run.unapproved_source("default", &source, VaultHistory::Unused),
+        None,
+        "(no baseline, no trace): expected a first run"
+    );
+    assert_eq!(
+        first_run.unapproved_source("default", &source, VaultHistory::Used),
+        new,
+        "(no baseline, a trace): expected the missing baseline to warn"
+    );
+    assert_eq!(first_run.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
+
+    // The next start has a baseline; a tampered one vouches for nothing, trace or not.
+    let other = config_of("[vault]\nserver = \"https://evil\"\n");
+    let next = baseline_over(&file, &audit, &other, true);
+    next.begin_unrecorded(&other, &[]);
+    assert!(!next.takes_as_first_run(VaultHistory::Unused), "(a baseline): expected no first run");
+    let evil = other.vault("default").unwrap().source.clone();
+    assert!(
+        next.unapproved_source("default", &evil, VaultHistory::Unused).is_some(),
+        "(a baseline naming another server): expected a warning without a trace too"
+    );
 }
 
 #[test]

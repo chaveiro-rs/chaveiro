@@ -1800,13 +1800,9 @@ mod tests {
         }
     }
 
-    /// The records of the audit log, but for the first unlock of an unapproved source: these
-    /// sandboxes start without a baseline, so their first unlock writes one, on a thread of
-    /// its own (#301), and the tests here are about the other records.
     fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
         let audit = fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
-        let unapproved = format!(r#""reason":"{}""#, crate::daemon::UNAPPROVED_SOURCE_REASON);
-        audit.lines().filter(|line| !line.contains(&unapproved)).map(str::to_owned).collect()
+        audit.lines().map(str::to_owned).collect()
     }
 
     #[test]
@@ -3107,30 +3103,21 @@ mod tests {
         let mut control = sandbox.control();
 
         vault_of(control.call(&Request::VaultUnlock));
-        // The unlock writes its record and, on another thread, the record of the first
-        // unlock of a source no baseline approved yet (#301), in either order. Each event
-        // follows its write: after the n-th one, n records are in the log.
-        for heard in 1..=2 {
-            listener.until(&Event::Audit);
-            let Response::AuditTail { records } =
-                control.call(&Request::AuditTail { limit: 10 }).unwrap()
-            else {
-                panic!("(audit-tail): expected the records");
-            };
-            assert!(
-                records.len() >= heard,
-                "(records in the log after audit event {heard}): expected at least {heard} | \
-                 received: {records:?}"
-            );
-            let unlocks = records
-                .iter()
-                .filter(|record| {
-                    record.event.action == chaveiro_proto::AuditAction::Unlock
-                        && record.event.outcome == chaveiro_proto::AuditOutcome::Allowed
-                })
-                .count();
-            assert_eq!(unlocks, records.len(), "(records): expected unlocks | {records:?}");
-        }
+        listener.until(&Event::Audit);
+        // The event follows the write: what it announces is already in the log.
+        let Response::AuditTail { records } =
+            control.call(&Request::AuditTail { limit: 10 }).unwrap()
+        else {
+            panic!("(audit-tail): expected the records");
+        };
+        let unlocks = records
+            .iter()
+            .filter(|record| {
+                record.event.action == chaveiro_proto::AuditAction::Unlock
+                    && record.event.outcome == chaveiro_proto::AuditOutcome::Allowed
+            })
+            .count();
+        assert_eq!(unlocks, 1, "(unlocks in the log after the audit event): received: {records:?}");
     }
 
     #[test]

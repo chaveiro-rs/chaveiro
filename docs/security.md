@@ -1288,9 +1288,18 @@ What a start does:
   Hello on its own. A prompter too old to show this refuses the request. The audit log
   gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
   a source in a run. The warning goes once a reload, or the reload dialog the verifying
-  unlock opens, loads a file that names the source. With no baseline, nothing names any
-  source, so the first run warns too; recording its baseline at the first unlock does not
-  count as approving until the next start, while a reload does.
+  unlock opens, loads a file that names the source.
+- With no baseline, the agent looks for a trace of an earlier run of each vault: its
+  cache directory, as it was before the start opened the vault. Without one, the start is
+  taken as a first run: that vault's dialogs do not warn, and the debug log says so. A
+  first install would otherwise warn on every new user's first login and teach them to
+  click through it. With one, the vault was used before and its first unlock would have
+  written a baseline, so the missing baseline is suspicious and the dialogs warn as
+  above, until a reload approves the file. A path that cannot be checked counts as a
+  trace. To fake a first run, a program running as you has to delete the vault's cache
+  directory as well as the baseline, which is no cheaper than deleting the baseline
+  alone (already the limit below). Deleting the directory also ends the vault's session,
+  so the next login asks for the password again.
 - A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
   until the baseline is verified and names it. Before that the baseline cannot be checked,
   so what it says about the prompter is not believed. A file that names another prompter
@@ -1320,7 +1329,8 @@ What this still does not stop:
 - A program running as you that deletes or garbles the baseline, and loosens the file, then
   restarts the agent, gets the file loaded: with no usable baseline there is nothing to hold
   it to. It shows in `chaveiro status` (not verified, and why), and a garbled baseline is
-  also a problem there, but nothing asks.
+  also a problem there, but nothing asks. When it also deletes a vault's cache directory,
+  that vault's next login takes the password without the warning about its source.
 - An older baseline put back replays. The HMAC covers the content and the name of the key
   and no generation, so a program that kept a copy from when your settings were looser can
   restore it together with the old file and restart the agent: the baseline verifies,

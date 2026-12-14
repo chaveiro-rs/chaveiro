@@ -736,6 +736,26 @@ struct Inner {
     /// without a baseline, which nobody approved, or a baseline whose MAC did not match.
     /// Recording it at an unlock does not change that before the next start.
     sources_unvouched: bool,
+    /// True when this start found no baseline at all: a first run, unless a vault shows it
+    /// was used before (see [`VaultHistory`]). False once a baseline fails its MAC.
+    started_without_baseline: bool,
+}
+
+/// Whether a vault left a trace of an earlier run on this device: its cache directory,
+/// as it was before this start opened the vault.
+///
+/// With no baseline, a vault with no trace is taken as a first run and its dialogs do not
+/// warn: every new user would otherwise see the warning on their first login, and learn
+/// to click through it. A vault with a trace had a baseline written at its first unlock,
+/// so a missing one is suspicious. Faking a first run takes deleting the vault's cache
+/// directory as well as the baseline, and that also ends its session, so the next login
+/// asks for the password anew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VaultHistory {
+    /// Nothing of the vault was on disk at start.
+    Unused,
+    /// The vault's cache directory was there at start.
+    Used,
 }
 
 /// The baseline of the configuration and what a restart does with it. See the module docs.
@@ -772,6 +792,7 @@ impl ConfigBaseline {
             held_back: false,
             unwritten: false,
             sources_unvouched: false,
+            started_without_baseline: false,
         };
         let read = file
             .read()
@@ -873,7 +894,14 @@ impl ConfigBaseline {
             inner.floor = Some(Approved::of(config, entries));
             inner.unwritten = true;
             inner.sources_unvouched = true;
+            inner.started_without_baseline = true;
         }
+    }
+
+    /// Whether a vault with `history` is on its first run: this start found no baseline,
+    /// none has been approved since, and the vault left no trace of an earlier run.
+    pub(crate) fn takes_as_first_run(&self, history: VaultHistory) -> bool {
+        self.inner().started_without_baseline && history == VaultHistory::Unused
     }
 
     /// What the dialogs of the vault called `name`, which reads `source`, say about it
@@ -883,13 +911,18 @@ impl ConfigBaseline {
     ///
     /// A baseline read at start counts before its MAC is checked: it can be checked only
     /// by an unlock, and a forged one is caught by the first one (see `docs/security.md`).
-    /// Nothing counts as approved without a baseline, with one that cannot be read, or
-    /// once one failed its MAC.
+    /// Nothing counts as approved with a baseline that cannot be read, once one failed its
+    /// MAC, or without one when `history` says the vault was used before. Without one and
+    /// with no trace of the vault, this is a first run and nothing warns.
     pub(crate) fn unapproved_source(
         &self,
         name: &str,
         source: &VaultSource,
+        history: VaultHistory,
     ) -> Option<proto::UnapprovedVaultSource> {
+        if self.takes_as_first_run(history) {
+            return None;
+        }
         let inner = self.inner();
         let unapproved = |approved: Option<String>| {
             Some(proto::UnapprovedVaultSource {
@@ -926,6 +959,8 @@ impl ConfigBaseline {
         let mut inner = self.inner();
         inner.approved_prompter.clone_from(&config.agent.prompter);
         inner.sources_unvouched = false;
+        // From now on the approved file names the sources: no first run excuses any.
+        inner.started_without_baseline = false;
         self.take_as_approved(inner, Approved::of(config, entries));
     }
 
@@ -1036,6 +1071,7 @@ impl ConfigBaseline {
             });
             inner.stored = None;
             inner.sources_unvouched = true;
+            inner.started_without_baseline = false;
             inner.standing = Standing::Tampered { key_id: id };
             Offer::Tampered
         }

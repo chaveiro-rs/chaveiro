@@ -933,6 +933,7 @@ mod tests {
                 server: "https://vault.example.com".into(),
                 email: None,
             },
+            history: crate::baseline::VaultHistory::Used,
             kind: chaveiro_proto::VaultKind::Bitwarden,
             service,
             quick_unlock: Arc::new(FakeQuickUnlockSystem::default()),
@@ -1202,15 +1203,10 @@ mod tests {
             }
         }
 
-        /// The records of the audit log, but for the first unlock of an unapproved source,
-        /// which a sandbox without a baseline writes at its first unlock (#301): the tests
-        /// here are about the other records.
         fn audit(&self) -> Vec<String> {
-            let unapproved = format!(r#""reason":"{}""#, crate::daemon::UNAPPROVED_SOURCE_REASON);
             std::fs::read_to_string(self.sandbox.options.paths.audit_log())
                 .unwrap_or_default()
                 .lines()
-                .filter(|line| !line.contains(&unapproved))
                 .map(str::to_owned)
                 .collect()
         }

@@ -114,8 +114,8 @@ fn baseline_written(sandbox: &Sandbox) -> bool {
     sandbox.options.paths.config_baseline().is_file()
 }
 
-/// A first session of `config`: the first unlock of the default vault records the
-/// baseline, its dialog warning that no approved configuration names the vault yet.
+/// A first session of `config` on a fresh device: the first unlock of the default vault
+/// records the baseline, and its dialog does not warn, since nothing shows an earlier run.
 fn after_a_first_session(label: &str, config: &str, two: bool) -> Sandbox {
     let sandbox = Sandbox::new(label, config);
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
@@ -124,11 +124,10 @@ fn after_a_first_session(label: &str, config: &str, two: bool) -> Sandbox {
     wait_until("the baseline to be written", || baseline_written(&sandbox));
     let shown = dialog.shown();
     assert_eq!(
-        shown[0].unapproved_source.as_ref().map(|source| source.approved.clone()),
-        Some(None),
-        "(first run, no baseline): expected the vault called new | received: {:?}",
-        shown[0].unapproved_source
+        shown[0].unapproved_source, None,
+        "(first run, no baseline, no trace of the vault): expected no warning"
     );
+    assert_eq!(unapproved_unlock_records(&sandbox), Vec::<String>::new(), "(first run): audit");
     stop(first);
     sandbox
 }
@@ -140,7 +139,6 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
         &server_vault("https://vault.example.com"),
         false,
     );
-    assert_eq!(unapproved_unlock_records(&sandbox).len(), 1, "(first run): expected one record");
 
     // While the agent was down, the file pointed the vault at another server.
     sandbox.write_config(&server_vault("https://vault.attacker.example"));
@@ -176,7 +174,7 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
         "(login dialog): expected the old and the new server"
     );
 
-    wait_until("the record of the first unlock", || unapproved_unlock_records(&sandbox).len() == 2);
+    wait_until("the record of the first unlock", || unapproved_unlock_records(&sandbox).len() == 1);
     let record = unapproved_unlock_records(&sandbox).pop().unwrap();
     assert!(
         record.contains(r#""action":"unlock""#)
@@ -211,7 +209,7 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
     let last = shown.last().unwrap();
     assert_eq!(last.action, proto::Action::Unlock, "(last dialog): expected the unlock");
     assert_eq!(last.unapproved_source, None, "(unlock after the reload): expected no warning");
-    assert_eq!(unapproved_unlock_records(&sandbox).len(), 2, "(audit): expected no new record");
+    assert_eq!(unapproved_unlock_records(&sandbox).len(), 1, "(audit): expected no new record");
 }
 
 #[test]
@@ -222,11 +220,7 @@ fn an_approved_source_unlocks_without_a_warning_or_a_record() {
     let second = start_one(&sandbox, &dialog);
     unlock(&second, None);
     assert_eq!(dialog.shown()[0].unapproved_source, None, "(approved source): expected no warning");
-    assert_eq!(
-        unapproved_unlock_records(&sandbox).len(),
-        1,
-        "(audit): expected the first run's only"
-    );
+    assert_eq!(unapproved_unlock_records(&sandbox).len(), 0, "(audit): expected no record");
 }
 
 #[test]
@@ -264,7 +258,6 @@ fn a_changed_keepass_path_names_both_in_the_unlock_dialog_and_is_recorded_once()
         .into_iter()
         .filter(|line| line.contains(r#""vault":"work""#))
         .collect();
-    // The first run recorded work as new only had it been unlocked; it was not.
     assert_eq!(of_work.len(), 1, "(audit of work): expected its first unlock alone | {of_work:?}");
 
     // `vault keepass create` of the file work reads now warns as work's unlock does; of
@@ -315,4 +308,51 @@ fn a_vault_added_to_an_approved_file_is_called_new() {
         Some(UnapprovedVaultSource { source: "~/extra.kdbx".into(), approved: None }),
         "(extra's unlock): expected it called new"
     );
+}
+
+/// #301: with no baseline but the vault's cache directory there, the vault was used
+/// before and its baseline went missing: the first unlock warns and is recorded.
+#[test]
+fn a_missing_baseline_warns_for_a_vault_used_before() {
+    let sandbox =
+        Sandbox::new("source-missing-baseline", &server_vault("https://vault.example.com"));
+    fs::create_dir_all(vault_cache_dir(&sandbox.options.paths.cache_dir, "default")).unwrap();
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_one(&sandbox, &dialog);
+    unlock(&daemon, None);
+    assert_eq!(
+        dialog.shown()[0].unapproved_source,
+        Some(UnapprovedVaultSource {
+            source: "https://vault.example.com (ana@example.com)".into(),
+            approved: None,
+        }),
+        "(no baseline, a cache directory): expected the vault called new"
+    );
+    wait_until("the record of the first unlock", || unapproved_unlock_records(&sandbox).len() == 1);
+}
+
+/// #301: a fresh device, with no baseline and nothing of the vault on disk, is a first run:
+/// no warning and no record, which `after_a_first_session` checks; the next start, with
+/// the baseline it recorded, does not warn either.
+#[test]
+fn a_first_run_does_not_warn_and_neither_does_the_next_start() {
+    let config = server_vault("https://vault.example.com");
+    let sandbox = after_a_first_session("source-first-run", &config, false);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let second = start_one(&sandbox, &dialog);
+    unlock(&second, None);
+    assert_eq!(dialog.shown()[0].unapproved_source, None, "(next start): expected no warning");
+}
+
+#[test]
+fn a_vault_counts_as_used_before_when_anything_is_at_its_cache_directory() {
+    let sandbox = Sandbox::new("source-vault-history", "");
+    let cache = vault_cache_dir(&sandbox.options.paths.cache_dir, "work");
+    assert_eq!(vault_history(&cache), VaultHistory::Unused, "(nothing there)");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"not a directory").unwrap();
+    assert_eq!(vault_history(&cache), VaultHistory::Used, "(a file in its place)");
+    fs::remove_file(&cache).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+    assert_eq!(vault_history(&cache), VaultHistory::Used, "(its directory)");
 }

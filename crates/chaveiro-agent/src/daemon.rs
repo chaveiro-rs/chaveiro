@@ -36,6 +36,7 @@ use chaveiro_ssh::origin::Transport;
 use crate::audit_log::{AuditLimits, AuditLog};
 use crate::baseline::{
     ApprovedPrompter, ConfigBaseline, KeyFileWatch, MacKey, Offer, SystemBaselineFile, VAULT_LABEL,
+    VaultHistory,
 };
 use crate::control::{Caller, serve_control};
 use crate::diagnostics;
@@ -203,6 +204,9 @@ pub(crate) struct OpenVault {
     /// Where it reads from, as the configuration said at start: what the baseline of the
     /// configuration has to name before its dialogs stop warning about it.
     pub(crate) configured_source: VaultSource,
+    /// Whether the vault had been used on this device before this start: without a
+    /// baseline, its dialogs warn only then.
+    pub(crate) history: VaultHistory,
     /// What kind of source it comes from.
     pub(crate) kind: chaveiro_proto::VaultKind,
     pub(crate) service: Arc<VaultService>,
@@ -621,9 +625,19 @@ impl DaemonState {
     /// Called after each change of the baseline and each change of a vault.
     fn follow_source_approvals(&self) {
         for vault in &self.vaults {
-            vault.service.set_unapproved_source(
-                self.baseline.unapproved_source(&vault.name, &vault.configured_source),
+            let unapproved = self.baseline.unapproved_source(
+                &vault.name,
+                &vault.configured_source,
+                vault.history,
             );
+            if self.baseline.takes_as_first_run(vault.history) {
+                diagnostics::debug(format_args!(
+                    "vault {}: no baseline and no trace of an earlier run, taken as a first \
+                     run: its dialogs do not warn about its source",
+                    vault.source
+                ));
+            }
+            vault.service.set_unapproved_source(unapproved);
             let Some(unapproved) = vault.service.first_unapproved_unlock() else { continue };
             let purpose = match &unapproved.approved {
                 Some(approved) => format!(
@@ -988,6 +1002,15 @@ pub(crate) fn vault_cache_dir(cache_dir: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// Whether the vault whose cache directory is `cache` was used before: the directory is
+/// there. One that cannot be checked counts as used, so a doubt warns.
+fn vault_history(cache: &Path) -> VaultHistory {
+    match fs::symlink_metadata(cache) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => VaultHistory::Unused,
+        Ok(_) | Err(_) => VaultHistory::Used,
+    }
+}
+
 /// Opens the vault `configured` names. A vault that cannot be opened is a problem to
 /// report, never a reason not to serve the key files or the other vaults.
 fn open_vault(
@@ -998,6 +1021,8 @@ fn open_vault(
 ) -> VaultAtStart {
     let source = configured.source.label().to_owned();
     let cache = vault_cache_dir(&options.paths.cache_dir, &configured.name);
+    // Before the account opens it, which creates it.
+    let history = vault_history(&cache);
     let kind = match configured.source {
         VaultSource::Bitwarden { .. } => chaveiro_proto::VaultKind::Bitwarden,
         VaultSource::KeePass { .. } => chaveiro_proto::VaultKind::Keepass,
@@ -1090,6 +1115,7 @@ fn open_vault(
                     named_table: configured.table != "vault",
                     source,
                     configured_source: configured.source.clone(),
+                    history,
                     kind,
                     service,
                     quick_unlock,
