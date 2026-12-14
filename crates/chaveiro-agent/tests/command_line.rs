@@ -231,7 +231,8 @@ fn check_prints_a_verdict_on_standard_output_and_exits_0_for_a_valid_file() {
         "(stdout): expected the writable build directory to be warned about | received: {rest}"
     );
     // Last, what would seal the secrets of an unlocked vault. On Linux the kernel may lack
-    // AF_ALG; CI's has it and says so with CHAVEIRO_TEST_AF_ALG.
+    // AF_ALG; CI's has it and says so with CHAVEIRO_TEST_AF_ALG. A Mac without a Secure
+    // Enclave the process can use only pins them.
     let memory = if cfg!(windows) {
         "Memory: unlocked secrets would be sealed under CryptProtectMemory.\n"
     } else if cfg!(target_os = "linux")
@@ -239,6 +240,10 @@ fn check_prints_a_verdict_on_standard_output_and_exits_0_for_a_valid_file() {
             || !rest.contains("Memory: unlocked secrets would only be pinned"))
     {
         "Memory: unlocked secrets would be sealed under AF_ALG.\n"
+    } else if cfg!(target_os = "macos")
+        && !rest.contains("Memory: unlocked secrets would only be pinned")
+    {
+        "Memory: unlocked secrets would be sealed under Secure Enclave.\n"
     } else {
         "Memory: unlocked secrets would only be pinned, not sealed: "
     };
