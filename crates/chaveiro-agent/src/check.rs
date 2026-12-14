@@ -103,7 +103,7 @@ pub fn check_configuration(config_file: &Path, home: &Path, explicit: bool) -> R
         }
     }
     let mut vault_passed = true;
-    if let Some(vault) = &config.vault {
+    for vault in &config.vaults {
         // A check reaches no server and asks for no password.
         let untouched = match &vault.source {
             VaultSource::Bitwarden { .. } => "contacted",
@@ -175,8 +175,9 @@ pub fn machine_report(config_file: &Path, home: &Path, stored_dirs: &[&Path]) ->
     let config =
         read_configuration_silently(config_file).map(|(config, _)| config).unwrap_or_default();
     let loaded = load_file_keys(&config, home);
-    let vault_locks_on_suspend =
-        config.vault.as_ref().map(|vault| vault.relock_on.contains(&RelockEvent::Suspend));
+    // Every vault has to lock on a suspend for everything to.
+    let vault_locks_on_suspend = (!config.vaults.is_empty())
+        .then(|| config.vaults.iter().all(|vault| vault.relock_on.contains(&RelockEvent::Suspend)));
     let context = NoteContext {
         everything_locks_on_suspend: everything_locks_on_suspend(
             vault_locks_on_suspend,

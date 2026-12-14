@@ -1,33 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a reload of the configuration loosens outside the policies of the keys it already
-//! serves: the settings of the agent and the vault, and a key that was not served before.
+//! serves: the settings of the agent and of each vault, a vault that was not there before,
+//! and a key that was not served before.
 //!
 //! A served key is compared with [`crate::policy_change::policy_changes`]. A key that was
 //! not served is compared with [`default_file_key_policy`], the policy of an entry that
 //! sets nothing but its path: adding a key with the defaults or stricter asks nothing.
 //!
-//! Settings compared, and when each one loosens:
+//! Settings compared, and when each one loosens. A vault's settings are named after the
+//! table that holds them, `vault.cli_gate` or `vaults.work.cli_gate`:
 //!
 //! | setting                | looser when                                                |
 //! |------------------------|------------------------------------------------------------|
 //! | `agent.burst`          | "allow this process" lasts longer                          |
 //! | `agent.allow_screen_capture` | it goes from `false` to `true`                     |
-//! | `vault.cli_gate`       | it asks for less, as a key's `gate` does                   |
-//! | `vault.lock_after`     | it is longer, or `never`                                   |
-//! | `vault.relock_on`      | an event is removed                                        |
-//! | `vault.clipboard_clear`| a copied secret stays longer                               |
-//! | `vault.quick_unlock_max_age` | quick unlock goes on longer without the password     |
-//! | `vault.quick_unlock_after_restart` | it goes from `false` to `true`                 |
+//! | `vault`, `vaults.<name>` | the vault was not in the file before, or reads another source |
+//! | `….cli_gate`           | it asks for less, as a key's `gate` does                   |
+//! | `….lock_after`         | it is longer, or `never`                                   |
+//! | `….relock_on`          | an event is removed                                        |
+//! | `….clipboard_clear`    | a copied secret stays longer                               |
+//! | `….quick_unlock_max_age` | quick unlock goes on longer without the password         |
+//! | `….quick_unlock_after_restart` | it goes from `false` to `true`                     |
 //!
-//! A setting the file leaves out counts at its default, so removing `[vault]` from the
-//! file is read as each of its settings going back to its default.
+//! A setting the file leaves out counts at its default, so removing a vault's table from
+//! the file is read as each of its settings going back to its default, and a vault added
+//! has its settings compared with the defaults besides being a loosening of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
-use crate::config::{Config, VaultConfig, default_file_key_policy};
+use crate::config::{Config, VaultConfig, VaultSource, default_file_key_policy};
 use crate::duration::format_duration;
 use crate::policy::{Gate, KeyPolicy, RelockEvent};
 use crate::policy_change::{PolicyChange, policy_changes};
@@ -39,8 +43,9 @@ pub const RELOAD_PURPOSE_PREFIX: &str = "reload: ";
 /// One setting outside the keys that differs between two configurations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingChange {
-    /// The setting as the file names it, table first: `vault.cli_gate`.
-    pub setting: &'static str,
+    /// The setting as the file names it, table first: `vault.cli_gate`,
+    /// `vaults.work.lock_after`. A vault added or removed is its table alone.
+    pub setting: String,
     /// Its value before, as the configuration writes it.
     pub from: String,
     /// Its value after.
@@ -56,69 +61,74 @@ impl fmt::Display for SettingChange {
 }
 
 /// The settings outside the keys that differ from `old` to `new`, in the order of the
-/// table in the module docs.
+/// table in the module docs, vault by vault: those of `old` in its order, then the ones
+/// only `new` has.
 #[must_use]
 pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
-    let (old_vault, new_vault) = (VaultSettings::of(old), VaultSettings::of(new));
     let mut changes = Vec::new();
-    let mut compare = |setting, from: String, to: String, loosens: bool| {
-        if from != to {
-            changes.push(SettingChange { setting, from, to, loosens });
-        }
-    };
-    compare(
-        "agent.burst",
+    push_change(
+        &mut changes,
+        "agent.burst".to_owned(),
         format_duration(old.agent.burst),
         format_duration(new.agent.burst),
         new.agent.burst > old.agent.burst,
     );
     // Screenshots and screen sharing that capture the dialog and the window record what
     // they show: a revealed field, what is being approved.
-    compare(
-        "agent.allow_screen_capture",
+    push_change(
+        &mut changes,
+        "agent.allow_screen_capture".to_owned(),
         old.agent.allow_screen_capture.to_string(),
         new.agent.allow_screen_capture.to_string(),
         new.agent.allow_screen_capture && !old.agent.allow_screen_capture,
     );
-    compare(
-        "vault.cli_gate",
-        old_vault.cli_gate.to_string(),
-        new_vault.cli_gate.to_string(),
-        new_vault.cli_gate.strictness() <= old_vault.cli_gate.strictness(),
-    );
-    compare(
-        "vault.lock_after",
-        lock_after_text(old_vault.lock_after),
-        lock_after_text(new_vault.lock_after),
-        // `None` never locks: it is longer than any duration.
-        new_vault.lock_after.unwrap_or(Duration::MAX)
-            > old_vault.lock_after.unwrap_or(Duration::MAX),
-    );
-    compare(
-        "vault.relock_on",
-        events_text(&old_vault.relock_on),
-        events_text(&new_vault.relock_on),
-        !old_vault.relock_on.is_subset(&new_vault.relock_on),
-    );
-    compare(
-        "vault.clipboard_clear",
-        format_duration(old_vault.clipboard_clear),
-        format_duration(new_vault.clipboard_clear),
-        new_vault.clipboard_clear > old_vault.clipboard_clear,
-    );
-    compare(
-        "vault.quick_unlock_max_age",
-        format_duration(old_vault.quick_unlock_max_age),
-        format_duration(new_vault.quick_unlock_max_age),
-        new_vault.quick_unlock_max_age > old_vault.quick_unlock_max_age,
-    );
-    compare(
-        "vault.quick_unlock_after_restart",
-        old_vault.quick_unlock_after_restart.to_string(),
-        new_vault.quick_unlock_after_restart.to_string(),
-        new_vault.quick_unlock_after_restart && !old_vault.quick_unlock_after_restart,
-    );
+    let names = old.vaults.iter().chain(&new.vaults).map(|vault| vault.name.as_str());
+    let mut seen = BTreeSet::new();
+    for name in names.filter(|name| seen.insert(*name)) {
+        let (before, after) = (old.vault(name), new.vault(name));
+        // The table the file writes now, or the one it wrote for a vault it dropped.
+        let Some(table) = after.or(before).map(|vault| vault.table.as_str()) else { continue };
+        // A vault serves its SSH keys and takes a master password in the agent's dialogs:
+        // one the user did not approve is not taken in unasked, and neither is a name the
+        // user approved pointed at another database or account.
+        match (before, after) {
+            (None, Some(added)) => {
+                let to = source_text(&added.source);
+                push_change(&mut changes, table.to_owned(), "none".to_owned(), to, true);
+            }
+            (Some(before), Some(after)) if before.source.identity() != after.source.identity() => {
+                let (from, to) = (source_text(&before.source), source_text(&after.source));
+                push_change(&mut changes, table.to_owned(), from, to, true);
+            }
+            _ => {}
+        }
+        let before = before.map_or_else(VaultSettings::defaults, VaultSettings::of);
+        let after = after.map_or_else(VaultSettings::defaults, VaultSettings::of);
+        before.push_changes_to(&after, table, &mut changes);
+    }
     changes
+}
+
+/// The source of a vault in a dialog row: the database path, or the server with the
+/// account the file names.
+fn source_text(source: &VaultSource) -> String {
+    match source.email() {
+        Some(email) => format!("{} ({email})", source.label()),
+        None => source.label().to_owned(),
+    }
+}
+
+/// Adds the change of `setting` to `changes`, when there is one.
+fn push_change(
+    changes: &mut Vec<SettingChange>,
+    setting: String,
+    from: String,
+    to: String,
+    loosens: bool,
+) {
+    if from != to {
+        changes.push(SettingChange { setting, from, to, loosens });
+    }
 }
 
 /// How the policy of a key that was not served before differs from the policy of an entry
@@ -128,20 +138,20 @@ pub fn new_key_changes(policy: &KeyPolicy) -> Vec<PolicyChange> {
     policy_changes(&default_file_key_policy(), policy)
 }
 
-/// The vault settings of a configuration, each at its default when the file leaves it out.
+/// The settings of one vault, each at its default when the file leaves it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultSettings {
-    /// `vault.cli_gate`.
+    /// `cli_gate`.
     pub cli_gate: Gate,
-    /// `vault.lock_after`; `None` is `never`.
+    /// `lock_after`; `None` is `never`.
     pub lock_after: Option<Duration>,
-    /// `vault.relock_on`.
+    /// `relock_on`.
     pub relock_on: BTreeSet<RelockEvent>,
-    /// `vault.clipboard_clear`.
+    /// `clipboard_clear`.
     pub clipboard_clear: Duration,
-    /// `vault.quick_unlock_max_age`.
+    /// `quick_unlock_max_age`.
     pub quick_unlock_max_age: Duration,
-    /// `vault.quick_unlock_after_restart`.
+    /// `quick_unlock_after_restart`.
     pub quick_unlock_after_restart: bool,
 }
 
@@ -170,27 +180,84 @@ impl VaultSettings {
         }
     }
 
-    /// The vault settings `config` has, or the defaults when it has no `[vault]` section.
+    /// The settings of a vault whose table sets none of them.
     #[must_use]
-    pub fn of(config: &Config) -> Self {
-        config.vault.as_ref().map_or_else(
-            || Self {
-                cli_gate: Gate::Confirm,
-                lock_after: Some(VaultConfig::DEFAULT_LOCK_AFTER),
-                relock_on: RelockEvent::defaults(),
-                clipboard_clear: VaultConfig::DEFAULT_CLIPBOARD_CLEAR,
-                quick_unlock_max_age: VaultConfig::DEFAULT_QUICK_UNLOCK_MAX_AGE,
-                quick_unlock_after_restart: VaultConfig::DEFAULT_QUICK_UNLOCK_AFTER_RESTART,
-            },
-            |vault| Self {
-                cli_gate: vault.cli_gate,
-                lock_after: vault.lock_after,
-                relock_on: vault.relock_on.clone(),
-                clipboard_clear: vault.clipboard_clear,
-                quick_unlock_max_age: vault.quick_unlock_max_age,
-                quick_unlock_after_restart: vault.quick_unlock_after_restart,
-            },
-        )
+    pub fn defaults() -> Self {
+        Self {
+            cli_gate: Gate::Confirm,
+            lock_after: Some(VaultConfig::DEFAULT_LOCK_AFTER),
+            relock_on: RelockEvent::defaults(),
+            clipboard_clear: VaultConfig::DEFAULT_CLIPBOARD_CLEAR,
+            quick_unlock_max_age: VaultConfig::DEFAULT_QUICK_UNLOCK_MAX_AGE,
+            quick_unlock_after_restart: VaultConfig::DEFAULT_QUICK_UNLOCK_AFTER_RESTART,
+        }
+    }
+
+    /// The settings `vault` has.
+    #[must_use]
+    pub fn of(vault: &VaultConfig) -> Self {
+        Self {
+            cli_gate: vault.cli_gate,
+            lock_after: vault.lock_after,
+            relock_on: vault.relock_on.clone(),
+            clipboard_clear: vault.clipboard_clear,
+            quick_unlock_max_age: vault.quick_unlock_max_age,
+            quick_unlock_after_restart: vault.quick_unlock_after_restart,
+        }
+    }
+
+    /// Sets these settings on `vault`.
+    fn apply_to(&self, vault: &mut VaultConfig) {
+        vault.cli_gate = self.cli_gate;
+        vault.lock_after = self.lock_after;
+        vault.relock_on.clone_from(&self.relock_on);
+        vault.clipboard_clear = self.clipboard_clear;
+        vault.quick_unlock_max_age = self.quick_unlock_max_age;
+        vault.quick_unlock_after_restart = self.quick_unlock_after_restart;
+    }
+
+    /// Adds to `changes` the settings that differ from these to `new`, named under `table`.
+    fn push_changes_to(&self, new: &Self, table: &str, changes: &mut Vec<SettingChange>) {
+        let mut compare = |setting: &str, from: String, to: String, loosens: bool| {
+            push_change(changes, format!("{table}.{setting}"), from, to, loosens);
+        };
+        compare(
+            "cli_gate",
+            self.cli_gate.to_string(),
+            new.cli_gate.to_string(),
+            new.cli_gate.strictness() <= self.cli_gate.strictness(),
+        );
+        compare(
+            "lock_after",
+            lock_after_text(self.lock_after),
+            lock_after_text(new.lock_after),
+            // `None` never locks: it is longer than any duration.
+            new.lock_after.unwrap_or(Duration::MAX) > self.lock_after.unwrap_or(Duration::MAX),
+        );
+        compare(
+            "relock_on",
+            events_text(&self.relock_on),
+            events_text(&new.relock_on),
+            !self.relock_on.is_subset(&new.relock_on),
+        );
+        compare(
+            "clipboard_clear",
+            format_duration(self.clipboard_clear),
+            format_duration(new.clipboard_clear),
+            new.clipboard_clear > self.clipboard_clear,
+        );
+        compare(
+            "quick_unlock_max_age",
+            format_duration(self.quick_unlock_max_age),
+            format_duration(new.quick_unlock_max_age),
+            new.quick_unlock_max_age > self.quick_unlock_max_age,
+        );
+        compare(
+            "quick_unlock_after_restart",
+            self.quick_unlock_after_restart.to_string(),
+            new.quick_unlock_after_restart.to_string(),
+            new.quick_unlock_after_restart && !self.quick_unlock_after_restart,
+        );
     }
 }
 
@@ -202,8 +269,15 @@ pub struct SecuritySettings {
     pub burst: Duration,
     /// `agent.allow_screen_capture`.
     pub allow_screen_capture: bool,
-    /// The `[vault]` settings, at their defaults when there is no section.
-    pub vault: VaultSettings,
+    /// The settings of each vault, by its name.
+    pub vaults: BTreeMap<String, VaultSettings>,
+    /// What each vault reads, by its name, as [`VaultSource::identity`] writes it.
+    pub sources: BTreeMap<String, String>,
+    /// What names each vault, by its name, as [`VaultSource::label`] writes it. For a vault
+    /// of `vaults` with no source, a baseline written before the sources were recorded, it
+    /// is the label of the vault whose key sealed that baseline: all the record vouches
+    /// for. A vault with neither is one these settings do not know.
+    pub labels: BTreeMap<String, String>,
 }
 
 impl SecuritySettings {
@@ -213,33 +287,84 @@ impl SecuritySettings {
         Self {
             burst: config.agent.burst,
             allow_screen_capture: config.agent.allow_screen_capture,
-            vault: VaultSettings::of(config),
+            vaults: config
+                .vaults
+                .iter()
+                .map(|vault| (vault.name.clone(), VaultSettings::of(vault)))
+                .collect(),
+            sources: config
+                .vaults
+                .iter()
+                .map(|vault| (vault.name.clone(), vault.source.identity()))
+                .collect(),
+            labels: config
+                .vaults
+                .iter()
+                .map(|vault| (vault.name.clone(), vault.source.label().to_owned()))
+                .collect(),
         }
     }
 
-    /// The settings no looser than `approved` or `wanted`.
+    /// Whether these settings have the vault called `name` as `wanted` has it: by its
+    /// source, or, for a record without one, by the label of the vault that sealed it.
+    #[must_use]
+    pub fn knows_vault(&self, name: &str, wanted: &Self) -> bool {
+        if !self.vaults.contains_key(name) {
+            return false;
+        }
+        match (self.sources.get(name), self.labels.get(name)) {
+            (Some(known), _) => wanted.sources.get(name) == Some(known),
+            (None, Some(label)) => wanted.labels.get(name) == Some(label),
+            (None, None) => false,
+        }
+    }
+
+    /// The settings no looser than `approved` or `wanted`, for the vaults of `wanted`. A
+    /// vault `approved` does not know, by name and source, is held to the defaults, as a
+    /// key the baseline does not know is: [`SecuritySettings::adds_vaults`] tells whether
+    /// there is one.
     #[must_use]
     pub fn stricter(approved: &Self, wanted: &Self) -> Self {
         Self {
             burst: approved.burst.min(wanted.burst),
             allow_screen_capture: approved.allow_screen_capture && wanted.allow_screen_capture,
-            vault: VaultSettings::stricter(&approved.vault, &wanted.vault),
+            vaults: wanted
+                .vaults
+                .iter()
+                .map(|(name, settings)| {
+                    let known = approved
+                        .knows_vault(name, wanted)
+                        .then(|| approved.vaults.get(name))
+                        .flatten();
+                    let held = known.map_or_else(
+                        || VaultSettings::stricter(&VaultSettings::defaults(), settings),
+                        |approved| VaultSettings::stricter(approved, settings),
+                    );
+                    (name.clone(), held)
+                })
+                .collect(),
+            sources: wanted.sources.clone(),
+            labels: wanted.labels.clone(),
         }
     }
 
-    /// `config` with these settings in place of its own. A configuration with no `[vault]`
-    /// section keeps none: the settings of a vault that is not there change nothing.
+    /// Whether `wanted` has a vault that `approved` does not know, by name and source.
+    #[must_use]
+    pub fn adds_vaults(approved: &Self, wanted: &Self) -> bool {
+        wanted.vaults.keys().any(|name| !approved.knows_vault(name, wanted))
+    }
+
+    /// `config` with these settings in place of its own. A vault these hold no settings
+    /// for keeps its own, and no vault is added: the settings of a vault that is not
+    /// there change nothing.
     #[must_use]
     pub fn applied_to(&self, mut config: Config) -> Config {
         config.agent.burst = self.burst;
         config.agent.allow_screen_capture = self.allow_screen_capture;
-        if let Some(vault) = config.vault.as_mut() {
-            vault.cli_gate = self.vault.cli_gate;
-            vault.lock_after = self.vault.lock_after;
-            vault.relock_on.clone_from(&self.vault.relock_on);
-            vault.clipboard_clear = self.vault.clipboard_clear;
-            vault.quick_unlock_max_age = self.vault.quick_unlock_max_age;
-            vault.quick_unlock_after_restart = self.vault.quick_unlock_after_restart;
+        for vault in &mut config.vaults {
+            if let Some(settings) = self.vaults.get(&vault.name) {
+                settings.apply_to(vault);
+            }
         }
         config
     }
@@ -265,11 +390,15 @@ mod tests {
         text.parse().unwrap_or_else(|errors| panic!("(config {text:?}): {errors}"))
     }
 
-    fn changes(old: &str, new: &str) -> Vec<(&'static str, String, String, bool)> {
+    fn changes(old: &str, new: &str) -> Vec<(String, String, String, bool)> {
         setting_changes(&config(old), &config(new))
             .into_iter()
             .map(|change| (change.setting, change.from, change.to, change.loosens))
             .collect()
+    }
+
+    fn row(setting: &str, from: &str, to: &str, loosens: bool) -> (String, String, String, bool) {
+        (setting.to_owned(), from.to_owned(), to.to_owned(), loosens)
     }
 
     #[test]
@@ -338,7 +467,7 @@ mod tests {
             };
             let received = changes(&whole(old), &whole(new));
             assert_eq!(
-                received.iter().map(|change| (change.0, change.3)).collect::<Vec<_>>(),
+                received.iter().map(|change| (change.0.as_str(), change.3)).collect::<Vec<_>>(),
                 [(setting, loosens)],
                 "({setting} {old:?} → {new:?}): expected loosens = {loosens} | received: {received:?}"
             );
@@ -351,8 +480,8 @@ mod tests {
         assert_eq!(
             changes(&old, ""),
             [
-                ("vault.cli_gate", "master".to_owned(), "confirm".to_owned(), true),
-                ("vault.lock_after", "5m".to_owned(), "15m".to_owned(), true),
+                row("vault.cli_gate", "master", "confirm", true),
+                row("vault.lock_after", "5m", "15m", true)
             ]
         );
         assert_eq!(changes(VAULT, ""), []);
@@ -360,7 +489,40 @@ mod tests {
         let off = format!("{VAULT}quick_unlock_after_restart = false\n");
         assert_eq!(
             changes(&off, VAULT),
-            [("vault.quick_unlock_after_restart", "false".to_owned(), "true".to_owned(), true)]
+            [row("vault.quick_unlock_after_restart", "false", "true", true)]
+        );
+    }
+
+    /// #208: a vault the file did not have is asked about, and its settings are compared
+    /// with the defaults as a vault taken out is.
+    #[test]
+    fn a_vault_added_loosens_and_is_compared_with_the_defaults() {
+        let work = "[vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n";
+        assert_eq!(changes("", work), [row("vaults.work", "none", "~/work.kdbx", true)]);
+        let open = format!("{work}relock_on = []\n");
+        assert_eq!(
+            changes("", &open),
+            [
+                row("vaults.work", "none", "~/work.kdbx", true),
+                row("vaults.work.relock_on", &events_text(&RelockEvent::defaults()), "[]", true),
+            ]
+        );
+        assert_eq!(changes(VAULT, VAULT), []);
+    }
+
+    /// #208: each vault is compared with the one of its name, under its own table.
+    #[test]
+    fn each_vault_is_compared_with_the_one_of_the_same_name() {
+        let both = |work_gate: &str| {
+            format!(
+                "[vaults.default]\nserver = \"https://vault.example.com\"\n\
+                 [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n\
+                 cli_gate = \"{work_gate}\"\n"
+            )
+        };
+        assert_eq!(
+            changes(&both("master"), &both("none")),
+            [row("vaults.work.cli_gate", "master", "none", true)]
         );
     }
 
@@ -413,26 +575,105 @@ mod tests {
             &SecuritySettings::of(&wanted),
         );
         assert_eq!(merged.burst, config("").agent.burst, "(burst): the shorter one");
-        assert_eq!(merged.vault.cli_gate, Gate::Master);
-        assert_eq!(merged.vault.lock_after, Some(Duration::from_secs(300)));
+        let vault = &merged.vaults[VaultConfig::DEFAULT_NAME];
+        assert_eq!(vault.cli_gate, Gate::Master);
+        assert_eq!(vault.lock_after, Some(Duration::from_secs(300)));
         assert_eq!(
-            merged.vault.relock_on,
+            vault.relock_on,
             BTreeSet::from([RelockEvent::ScreenLock, RelockEvent::Suspend])
+        );
+    }
+
+    /// #208: a vault the approved settings do not have is held to the defaults, as a key the
+    /// baseline does not know is, and is what `adds_vaults` reports. Keeping its own
+    /// settings let a file rename `[vault]` to `[vaults.x]` with `cli_gate = "none"` and
+    /// have that served before anyone approved it.
+    #[test]
+    fn a_vault_the_approved_settings_lack_is_reported_and_held_to_the_defaults() {
+        let approved = SecuritySettings::of(&config(VAULT));
+        let wanted = SecuritySettings::of(&config(
+            "[vaults.default]\nserver = \"https://vault.example.com\"\n\
+             [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\ncli_gate = \"none\"\n\
+             lock_after = \"never\"\nrelock_on = []\n",
+        ));
+        assert!(SecuritySettings::adds_vaults(&approved, &wanted));
+        assert!(!SecuritySettings::adds_vaults(&wanted, &approved));
+        let merged = SecuritySettings::stricter(&approved, &wanted);
+        assert_eq!(
+            merged.vaults["work"],
+            VaultSettings::defaults(),
+            "(work): expected the defaults"
+        );
+    }
+
+    /// #208: a name the approved settings know, reading another source, is a vault they do
+    /// not know; a record without sources matches any.
+    #[test]
+    fn a_known_vault_name_on_another_source_is_an_added_vault() {
+        let work = |path: &str| {
+            format!("[vaults.work]\nkind = \"keepass\"\npath = \"{path}\"\ncli_gate = \"none\"\n")
+        };
+        let approved = SecuritySettings::of(&config(&work("~/work.kdbx")));
+        let wanted = SecuritySettings::of(&config(&work("~/other.kdbx")));
+        assert!(SecuritySettings::adds_vaults(&approved, &wanted));
+        assert_eq!(
+            SecuritySettings::stricter(&approved, &wanted).vaults["work"].cli_gate,
+            Gate::Confirm
+        );
+
+        // A record from before the sources were recorded vouches for the label of the
+        // vault whose key sealed it, and for nothing when a key file sealed it.
+        let sealed_by_its_vault = SecuritySettings { sources: BTreeMap::new(), ..approved.clone() };
+        assert!(
+            SecuritySettings::adds_vaults(&sealed_by_its_vault, &wanted),
+            "(no source, sealed by ~/work.kdbx, wanted ~/other.kdbx): expected an added vault"
+        );
+        let same_label = SecuritySettings {
+            sources: BTreeMap::new(),
+            labels: wanted.labels.clone(),
+            ..approved.clone()
+        };
+        assert!(
+            !SecuritySettings::adds_vaults(&same_label, &wanted),
+            "(no source, sealed by the vault wanted): expected the vault known"
+        );
+        let sealed_by_a_key_file =
+            SecuritySettings { sources: BTreeMap::new(), labels: BTreeMap::new(), ..approved };
+        assert!(
+            SecuritySettings::adds_vaults(&sealed_by_a_key_file, &wanted),
+            "(no source, sealed by a key file): expected an added vault"
+        );
+
+        assert_eq!(
+            changes(&work("~/work.kdbx"), &work("~/other.kdbx")),
+            [row("vaults.work", "~/work.kdbx", "~/other.kdbx", true)]
+        );
+        let account = |email: &str| {
+            format!("[vault]\nserver = \"https://vault.example.com\"\nemail = \"{email}\"\n")
+        };
+        assert_eq!(
+            changes(&account("me@example.com"), &account("them@example.com")),
+            [row(
+                "vault",
+                "https://vault.example.com (me@example.com)",
+                "https://vault.example.com (them@example.com)",
+                true
+            )]
         );
     }
 
     #[test]
     fn settings_applied_to_a_file_without_a_vault_section_add_none() {
         let settings = SecuritySettings::of(&config(&format!("{VAULT}cli_gate = \"master\"\n")));
-        assert_eq!(settings.applied_to(config("")).vault, None);
+        assert_eq!(settings.applied_to(config("")).vaults, []);
         let applied = settings.applied_to(config(VAULT));
-        assert_eq!(applied.vault.map(|vault| vault.cli_gate), Some(Gate::Master));
+        assert_eq!(applied.vaults.first().map(|vault| vault.cli_gate), Some(Gate::Master));
     }
 
     #[test]
     fn a_setting_change_reads_as_one_line() {
         let change = SettingChange {
-            setting: "vault.cli_gate",
+            setting: "vault.cli_gate".to_owned(),
             from: "confirm".into(),
             to: "none".into(),
             loosens: true,

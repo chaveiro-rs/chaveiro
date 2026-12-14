@@ -99,10 +99,10 @@ pub(crate) struct QuickUnlockSettings {
 }
 
 impl QuickUnlockSettings {
-    /// The settings of `config`; the defaults when it has no `[vault]`, as after a reload
-    /// that dropped the section.
-    pub(crate) fn of(config: &Config) -> Self {
-        let (max_age, after_restart) = config.vault.as_ref().map_or(
+    /// The settings `config` gives the vault called `vault`; the defaults when it has no
+    /// table for it, as after a reload that dropped the table.
+    pub(crate) fn of(config: &Config, vault: &str) -> Self {
+        let (max_age, after_restart) = config.vault(vault).map_or(
             (
                 chaveiro_core::config::VaultConfig::DEFAULT_QUICK_UNLOCK_MAX_AGE,
                 chaveiro_core::config::VaultConfig::DEFAULT_QUICK_UNLOCK_AFTER_RESTART,
@@ -127,6 +127,8 @@ pub struct VaultKeyQuickUnlock {
     pub(crate) audit: Arc<dyn AuditSink>,
     /// The vault's server, for the daemon's log.
     pub(crate) server: String,
+    /// The vault's name in the unlock record, as [`crate::daemon::OpenVault::audit_name`].
+    pub(crate) vault: Option<String>,
 }
 
 impl fmt::Debug for VaultKeyQuickUnlock {
@@ -491,14 +493,14 @@ mod tests {
 
     #[test]
     fn the_settings_follow_the_configuration_and_default_without_a_vault() {
-        let none = QuickUnlockSettings::of(&Config::default());
+        let none = QuickUnlockSettings::of(&Config::default(), "default");
         assert_eq!(none.limits.max_age_seconds, 14 * 24 * 3600);
         assert!(none.after_restart);
         let set: Config = "[vault]\nserver = \"https://v\"\nquick_unlock_max_age = \"2d\"\n\
                            quick_unlock_after_restart = false\n"
             .parse()
             .unwrap();
-        let set = QuickUnlockSettings::of(&set);
+        let set = QuickUnlockSettings::of(&set, "default");
         assert_eq!(
             set.limits,
             QuickUnlockLimits { max_age_seconds: 2 * 24 * 3600, max_unlocks: None }
@@ -573,7 +575,7 @@ mod tests {
     #[test]
     fn an_offer_follows_the_envelope_the_system_and_the_restart_rule() {
         use crate::vault::tests::{FAKE_CHALLENGE, FAKE_CREDENTIAL_ID, FakeVaultAccount, service};
-        let settings = QuickUnlockSettings::of(&Config::default());
+        let settings = QuickUnlockSettings::of(&Config::default(), "default");
         let system = FakeQuickUnlockSystem::default();
 
         let (off, _changes) = service(FakeVaultAccount::locked());
@@ -619,7 +621,7 @@ mod tests {
     #[test]
     fn an_offer_past_the_age_limit_carries_the_notice_once() {
         use crate::vault::tests::{FakeVaultAccount, service};
-        let settings = QuickUnlockSettings::of(&Config::default());
+        let settings = QuickUnlockSettings::of(&Config::default(), "default");
         let system = FakeQuickUnlockSystem::default();
         let (expired, _changes) =
             service(FakeVaultAccount::locked().with_expired_quick_unlock(14 * 24 * 3600));

@@ -195,8 +195,9 @@ A command the running agent does not know yet says so: the agent is older than `
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
 `vault-field-kind` (custom field kinds in `vault list --json` and on new fields),
-`vault-field-order` (`--field-order`) and `vault-folder` (`--folder`). An agent older than
-that list leaves it out.
+`vault-field-order` (`--field-order`), `vault-folder` (`--folder`) and `vault-names` (a
+request may name one of [several vaults](configuration.md#several-vaults)). An agent older
+than that list leaves it out.
 Each entry of `problems` has a `kind`: `key` (a configured key or vault key that is not
 served), `vault` (the vault did not open), `agent` (a setting a reload could not apply),
 `certificate` (a key's [SSH certificate](configuration.md#certificates) that the agent does
@@ -499,7 +500,10 @@ the agent's own log say so and point to `chaveiro ssh unlock`.
 ### The vault
 
 These commands need a [`[vault]` section](configuration.md#vault) that names the server
-(or, [for a database file](#a-keepass-database), the file).
+(or, [for a database file](#a-keepass-database), the file). With
+[several vaults](configuration.md#several-vaults) they act on the one called `default`, or
+on the only one, except `chaveiro vault lock`, which locks them all. When that vault did not
+open at start, they fail with the reason rather than act on another vault.
 The master password goes to the agent, never through the command's arguments: the agent
 opens its dialog, or asks in the terminal when no dialog can open, and the command waits
 for the outcome. Ctrl+C closes the dialog.
@@ -1273,6 +1277,7 @@ programs you run cannot change it, and carries the hash of the line before it: s
 | `reason` | Why, for anything but a plain success: `origin-not-allowed`, `user-denied`, `recently-denied` (refused without a dialog because you said no to the same request from the same process a few seconds before; a loop of retries leaves one such record per refusal), `timeout`, `wrong-secret`, `sha1-refused`, `agent-is-read-only`, `ssh-private-key`, `unknown-item`, `ambiguous-item`, `unknown-field`, `field-absent`, `gate-tightened` (a sync made the key's gate ask for the master password after Windows Hello unlocked the vault for the signature), `not-asked` (a client read a field on its own, such as the window's next TOTP code, and the gate or a locked vault would have opened a dialog), `config-changed` (a policy edit found the configuration file edited since the agent loaded it), `beyond-item` (a policy edit would loosen what the vault item allows), `invalid-policy`, ... A `lock` always says why: `user` (`chaveiro ssh lock`, `vault lock`, the window's Lock), `expired` (the time to stay unlocked ran out), `idle` (the vault went unused), `screen-lock`, `suspend`, `logout`, `agent-stopped`. One lock is one record: it names the key when it locked one, and no key when it locked several. A lock that found nothing unlocked is not recorded. |
 | `approval` | `none`, `confirm`, `passphrase`, `master-password`, `master-password+code` (a login with a second step), `api-key+master-password` (a login with a personal API key), `quick-unlock` (an unlock approved by Windows Hello), `burst`, `window` (a field read in the agent's own window, where the click was the confirmation) |
 | `origin` | `local`, `wsl:<distribution>` (`wsl` from a relay that names none), `container:<runtime>-<id>` (the first 12 characters of the container id, as `container:docker-3f2a9c1d4e5b`; `container:user:[4026532456]` when the control group names no container, `container:unreadable` when the namespaces could not be read), `unknown`, `forwarded:<host>` |
+| `vault` | The vault an entry is about, by the name of its `[vaults.<name>]` table, when the file has [several vaults](configuration.md#several-vaults): entries of `chaveiro vault` commands and the window's vault actions, a vault locked on request, by a timer or by a session event, and a vault key's Windows Hello unlock. Entries about one SSH key, such as a signature or `chaveiro ssh unlock`, name the key and not its vault. Absent for the vault of a `[vault]` table, as in a log written before a file could name several. |
 
 A `sign` entry for a login made with an SSH certificate has `certificate`: its `key_id`
 and `serial`, the `authority` fingerprint, and `configured`, which is false when the client

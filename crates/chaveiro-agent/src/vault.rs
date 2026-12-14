@@ -9,7 +9,7 @@
 //! unlocked, and the master password unlocks the whole vault otherwise.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, mpsc};
@@ -1443,7 +1443,7 @@ pub struct VaultService {
     /// Items the server moved to the trash whose sync did not come back, by id. The copy on
     /// the device still holds them; their keys are not served until a sync applies and
     /// says what the server holds.
-    trashed: Mutex<std::collections::BTreeSet<String>>,
+    trashed: Mutex<BTreeSet<String>>,
     /// The certificate line of each SSH key item, by id, as the vault showed it when it was
     /// last unlocked. A locked vault lists its keys from a cleartext index that has no
     /// custom fields, and a key that was offered with its certificate keeps being offered
@@ -1501,7 +1501,7 @@ impl VaultService {
             keyring_problem: Mutex::new(None),
             warnings: Mutex::new(KeptWarnings::default()),
             last_used: Mutex::new(Instant::now()),
-            trashed: Mutex::new(std::collections::BTreeSet::new()),
+            trashed: Mutex::new(BTreeSet::new()),
             certificates: Mutex::new(BTreeMap::new()),
             password_since_start: std::sync::atomic::AtomicBool::new(false),
             capabilities,
@@ -1523,7 +1523,7 @@ impl VaultService {
         self.capabilities
     }
 
-    fn trashed(&self) -> MutexGuard<'_, std::collections::BTreeSet<String>> {
+    fn trashed(&self) -> MutexGuard<'_, BTreeSet<String>> {
         self.trashed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -1834,6 +1834,18 @@ impl VaultService {
         let trashed = self.trashed();
         keys.retain(|key| !trashed.contains(&key.id));
         keys
+    }
+
+    /// Whether one of its SSH key items has the public key with `fingerprint`
+    /// (`SHA256:...`): what tells which vault a served vault key comes from.
+    #[must_use]
+    pub fn holds_public_key(&self, fingerprint: &str) -> bool {
+        self.ssh_keys().iter().any(|item| {
+            item.public_key
+                .as_deref()
+                .and_then(|line| PublicKeyInfo::from_openssh_line(line).ok())
+                .is_some_and(|public| public.fingerprint == fingerprint)
+        })
     }
 
     /// Why each SSH key item listed without a public key has none, when the source says;
@@ -2357,12 +2369,17 @@ fn not_unlocked_for_write(state: &VaultState) -> String {
 /// tightened by every entry of `config` that names it, as [`load_vault_keys`] tightens a
 /// key an entry claims or names among others.
 #[must_use]
-pub(crate) fn served_policy(item: &VaultSshKey, config: &Config) -> KeyPolicy {
+pub(crate) fn served_policy(
+    item: &VaultSshKey,
+    config: &Config,
+    scope: VaultScope<'_>,
+) -> KeyPolicy {
     let tighten: Vec<PolicyOverride> = config
         .keys
         .iter()
+        .filter(|key| scope.holds(&key.source))
         .filter_map(|key| match &key.source {
-            ConfiguredSource::Vault { selector, tighten } if selects(selector, item) => {
+            ConfiguredSource::Vault { selector, tighten, .. } if selects(selector, item) => {
                 Some(tighten.clone())
             }
             _ => None,
@@ -2487,7 +2504,7 @@ impl StartedQuickUnlock for VaultKeyStartedUnlock<'_> {
         record: AuditEvent,
     ) -> Result<SecretBytes, QuickUnlockRefusal> {
         let Self { source, support, account, pending } = *self;
-        let record = AuditEvent { subject: Some(account), ..record };
+        let record = AuditEvent { subject: Some(account), vault: support.vault.clone(), ..record };
         let provider = quick_unlock::CheckAnswer::new(answer);
         match commands::finish_quick_unlock(&*support.audit, record, pending, &provider) {
             Ok(_) => source
@@ -2521,6 +2538,86 @@ pub fn load_vault_keys(
     served: &[KeyEntry],
     quick_unlock: Option<&Arc<VaultKeyQuickUnlock>>,
 ) -> LoadedKeys {
+    let none_left = BTreeSet::new();
+    load_scoped_vault_keys(
+        service,
+        config,
+        VaultScope::EVERY_ENTRY,
+        &none_left,
+        served,
+        quick_unlock,
+    )
+}
+
+/// Which `[keys.<name>]` entries with `source = "vault"` a vault serves, when the file
+/// names several vaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VaultScope<'a> {
+    /// The vault's name: an entry that names another vault is not its own. `None` takes
+    /// the entries of every vault.
+    pub name: Option<&'a str>,
+    /// Whether an entry that names no vault is its own: the default vault's.
+    pub takes_unnamed: bool,
+}
+
+impl VaultScope<'_> {
+    /// Every vault entry of the file, for a daemon with one vault.
+    pub const EVERY_ENTRY: Self = VaultScope { name: None, takes_unnamed: true };
+
+    /// Whether the entry with `source` is one of this vault's.
+    #[must_use]
+    pub fn holds(&self, source: &ConfiguredSource) -> bool {
+        match source {
+            ConfiguredSource::Vault { vault: None, .. } => self.takes_unnamed,
+            ConfiguredSource::Vault { vault: Some(named), .. } => {
+                self.name.is_none_or(|name| name == named)
+            }
+            ConfiguredSource::File { .. } => false,
+        }
+    }
+}
+
+/// The fingerprints of the SSH key items of `service` that an entry of `scope` selects.
+/// Of several vaults that hold one key, the one whose entry selects it serves it.
+#[must_use]
+pub fn claimed_fingerprints(
+    service: &VaultService,
+    config: &Config,
+    scope: VaultScope<'_>,
+) -> BTreeSet<String> {
+    let selectors: Vec<&VaultKeySelector> = config
+        .keys
+        .iter()
+        .filter(|key| scope.holds(&key.source))
+        .filter_map(|key| match &key.source {
+            ConfiguredSource::Vault { selector, .. } => Some(selector),
+            ConfiguredSource::File { .. } => None,
+        })
+        .collect();
+    service
+        .ssh_keys()
+        .iter()
+        .filter(|item| selectors.iter().any(|selector| selects(selector, item)))
+        .filter_map(|item| {
+            let line = item.public_key.as_deref()?;
+            PublicKeyInfo::from_openssh_line(line).ok().map(|public| public.fingerprint)
+        })
+        .collect()
+}
+
+/// As [`load_vault_keys`], for the vault `scope` names among several: the entries of
+/// another vault are left for it, and so are the keys with a fingerprint in
+/// `left_to_others` that no entry of `scope` selects: another vault holds them too, and
+/// its entry selects them.
+#[must_use]
+pub fn load_scoped_vault_keys(
+    service: &Arc<VaultService>,
+    config: &Config,
+    scope: VaultScope<'_>,
+    left_to_others: &BTreeSet<String>,
+    served: &[KeyEntry],
+    quick_unlock: Option<&Arc<VaultKeyQuickUnlock>>,
+) -> LoadedKeys {
     let mut items = service.ssh_keys();
     // The server lists items in an order of its own, which changes from one sync to the
     // next. `ssh` offers keys in the order it gets them and servers count each offer, so
@@ -2538,8 +2635,8 @@ pub fn load_vault_keys(
     // say through `ssh new deploy`, must not free the key the entry meant from them.
     let mut named_among_others: BTreeMap<String, Vec<PolicyOverride>> = BTreeMap::new();
 
-    for key in &config.keys {
-        let ConfiguredSource::Vault { selector, tighten } = &key.source else { continue };
+    for key in config.keys.iter().filter(|key| scope.holds(&key.source)) {
+        let ConfiguredSource::Vault { selector, tighten, .. } = &key.source else { continue };
         let problem = |message: String| KeyProblem::key(key.name.clone(), message);
         let matches: Vec<&VaultSshKey> =
             items.iter().filter(|item| selects(selector, item)).collect();
@@ -2594,6 +2691,12 @@ pub fn load_vault_keys(
                 continue;
             }
         };
+        if entry.is_none()
+            && !named_among_others.contains_key(&item.id)
+            && left_to_others.contains(&public.fingerprint)
+        {
+            continue;
+        }
         let earlier = served
             .iter()
             .chain(&loaded.entries)
@@ -5712,6 +5815,41 @@ pub(crate) mod tests {
         assert_eq!(loaded.entries[0].policy.origins, vec![OriginRule::Local]);
     }
 
+    /// #208: an entry that names another vault is left to it, and one that names none is
+    /// the default vault's.
+    #[test]
+    fn a_vault_serves_only_the_entries_of_its_scope() {
+        let (service, _changes) = service(FakeVaultAccount::locked().with_key(
+            "item-1",
+            "deploy",
+            KeyPolicy::vault_default(),
+        ));
+        let config = config(
+            "[vaults.home]\nserver = \"https://vault.example.com\"\n\
+             [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n\
+             [keys.infra]\nsource = \"vault\"\nvault = \"work\"\nitem = \"deploy\"\n",
+        );
+        service.prove_password(MASTER_PASSWORD).unwrap();
+
+        let home = VaultScope { name: Some("home"), takes_unnamed: false };
+        let at_home = load_scoped_vault_keys(&service, &config, home, &BTreeSet::new(), &[], None);
+        assert!(at_home.problems.is_empty(), "(home): received: {:?}", at_home.problems);
+        assert_eq!(at_home.entries[0].name, "deploy", "(home): expected work's entry left out");
+
+        let work = VaultScope { name: Some("work"), takes_unnamed: false };
+        let at_work = load_scoped_vault_keys(&service, &config, work, &BTreeSet::new(), &[], None);
+        assert_eq!(at_work.entries[0].name, "infra", "(work): expected its entry's name");
+
+        let unnamed = ConfiguredSource::Vault {
+            vault: None,
+            selector: VaultKeySelector::ItemName("deploy".into()),
+            tighten: PolicyOverride::default(),
+        };
+        assert!(VaultScope::EVERY_ENTRY.holds(&unnamed));
+        assert!(!home.holds(&unnamed), "(unnamed entry, not the default vault): expected not held");
+        assert!(VaultScope { takes_unnamed: true, ..home }.holds(&unnamed));
+    }
+
     #[test]
     fn an_entry_that_names_no_item_or_several_is_a_problem() {
         let (service, _changes) = service(
@@ -5965,9 +6103,10 @@ pub(crate) mod tests {
         let records = Arc::new(KeptUnlockRecords::default());
         let support = Arc::new(VaultKeyQuickUnlock {
             system: Arc::new(FakeQuickUnlockSystem::default()),
-            settings: QuickUnlockSettings::of(&config),
+            settings: QuickUnlockSettings::of(&config, "default"),
             audit: Arc::clone(&records) as Arc<dyn chaveiro_core::audit::AuditSink>,
             server: "https://vault.example.com".into(),
+            vault: None,
         });
         let with = load_vault_keys(&service, &config, &[], Some(&support));
         let source = &with.entries[0].source;

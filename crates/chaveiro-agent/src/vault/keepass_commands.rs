@@ -165,7 +165,7 @@ pub(crate) fn change_key(
     request: KeyChangeRequest<'_>,
 ) -> Result<KeepassKeyChanged, ControlError> {
     const OPERATION: &str = "vault keepass change-key";
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     if !vault.service.capabilities().key_change {
         return Err(not_for_this_vault(vault, SourceOperation::ChangeKey));
     }
@@ -262,7 +262,7 @@ pub(crate) fn change_key(
 
     // An envelope no unlock would accept, or no place for one, was not on to begin with.
     let quick_unlock_was_on = matches!(
-        vault.service.quick_unlock_status(&state.quick_unlock_settings().limits),
+        vault.service.quick_unlock_status(&state.quick_unlock_settings(&vault.name).limits),
         Ok(QuickUnlockStatus::Enrolled { .. })
     );
     let key_file = request.key_file.map(Path::new);
@@ -409,6 +409,8 @@ mod tests {
             let replacements = Replacements {
                 approver: Some(Box::new(dialog.clone())),
                 vault_account: Some(Box::new(account)),
+                named_vault_accounts: Default::default(),
+                unopenable_vaults: Default::default(),
                 window_launcher: None,
                 quick_unlock_system: None,
                 system_log: None,
@@ -437,6 +439,8 @@ mod tests {
             let replacements = Replacements {
                 approver: Some(Box::new(dialog.clone())),
                 vault_account: Some(Box::new(account)),
+                named_vault_accounts: Default::default(),
+                unopenable_vaults: Default::default(),
                 window_launcher: None,
                 quick_unlock_system: None,
                 system_log: None,
@@ -449,8 +453,14 @@ mod tests {
 
         fn respond(&self, request: &Request) -> Response {
             let requester = Requester::default();
-            let caller =
-                Caller { requester: &requester, hung_up: &|| false, terminal: None, window: false };
+            let caller = Caller {
+                requester: &requester,
+                hung_up: &|| false,
+                terminal: None,
+                window: false,
+                vault: None,
+                audit_vault: None,
+            };
             respond(self.daemon.state(), request, &caller)
         }
 

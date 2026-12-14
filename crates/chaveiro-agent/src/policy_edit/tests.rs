@@ -30,6 +30,8 @@ fn start_with_account(
     let replacements = Replacements {
         approver: Some(Box::new(dialog.clone())),
         vault_account: account.map(|account| Box::new(account) as _),
+        named_vault_accounts: Default::default(),
+        unopenable_vaults: Default::default(),
         window_launcher: None,
         quick_unlock_system: None,
         system_log: None,
@@ -49,15 +51,28 @@ fn set(
     terminal: Option<&dyn Approver>,
 ) -> Response {
     let requester = Requester::default();
-    let caller = Caller { requester: &requester, hung_up: &|| false, terminal, window };
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal,
+        window,
+        vault: None,
+        audit_vault: None,
+    };
     respond(daemon.state(), &Request::SshSetPolicy { key: name.into(), policy }, &caller)
 }
 
 /// Sends `reload` to `daemon`, as a client that is not the window.
 fn reload(daemon: &Daemon) -> Response {
     let requester = Requester::default();
-    let caller =
-        Caller { requester: &requester, hung_up: &|| false, terminal: None, window: false };
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: false,
+        vault: None,
+        audit_vault: None,
+    };
     respond(daemon.state(), &Request::Reload, &caller)
 }
 
@@ -310,7 +325,7 @@ fn unlocked_vault(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
         .already_unlocked();
     let daemon = start_with_account(sandbox, dialog, Some(account));
     // The item's policy is known once the key list is built from the open vault.
-    let vault = daemon.state().vault.as_ref().unwrap();
+    let vault = daemon.state().default_vault().unwrap();
     vault.service.prove_password(MASTER_PASSWORD).unwrap();
     daemon.state().rebuild_keys();
     daemon

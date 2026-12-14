@@ -1171,7 +1171,7 @@ pub(crate) fn create_ssh_key(
         SshKeyMaterial::Generate { .. } => "ssh new",
         SshKeyMaterial::Import { .. } | SshKeyMaterial::ImportFile { .. } => "ssh import",
     };
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     let refuse = |target: &Target, refusal: Refusal| {
         state.audit.record(AuditEvent {
             reason: Some(refusal.reason.to_owned()),
@@ -1623,11 +1623,12 @@ fn restore_ssh_key_action(
     key: &VaultSshKey,
     public: &PublicKeyInfo,
     config: &Config,
+    scope: super::VaultScope<'_>,
 ) -> prompt::Action {
     prompt::Action::RestoreSshKey {
         algorithm: public.algorithm.clone(),
         fingerprint: public.fingerprint.clone(),
-        policy: dialog_policy(&super::served_policy(key, config)),
+        policy: dialog_policy(&super::served_policy(key, config, scope)),
     }
 }
 
@@ -1673,7 +1674,7 @@ fn carry_out(
     caller: &Caller<'_>,
     wanted: &Wanted<'_>,
 ) -> Result<VaultWritten, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     // Asked once, before the dialog and the audit record: the dialog, the log and the answer
     // all say the same thing. `false` while the vault is locked, when no dialog follows.
     let deletes_for_good = wanted.deletes_for_good(vault);
@@ -1753,7 +1754,9 @@ fn carry_out(
                     .map_err(|refusal| refuse(&target, refusal))?;
                 check_restored_key_free(operation, state, vault, &key)
                     .map_err(|refusal| refuse(&target, refusal))?;
-                action = restore_ssh_key_action(&key, &public, &state.config_in_effect());
+                let config = state.config_in_effect();
+                let scope = state.vault_scope(&config, vault);
+                action = restore_ssh_key_action(&key, &public, &config, scope);
             }
             (target, action, found.folder.clone())
         }
@@ -2225,7 +2228,7 @@ fn approve(
     action: prompt::Action,
     target: &Target,
 ) -> Result<&'static str, ControlError> {
-    let (mut ask, mut approval) = write_question_for(state.vault_cli_gate(), &action);
+    let (mut ask, mut approval) = write_question_for(state.vault_cli_gate(&vault.name), &action);
     // A terminal never answers yes or no: the master password stands in for the click.
     if ask == prompt::Ask::Confirm
         && state.agent.prompter_with(caller.terminal) == Prompter::Terminal
@@ -4010,6 +4013,8 @@ mod tests {
                 let replacements = Replacements {
                     approver: Some(Box::new(dialog.clone())),
                     vault_account: Some(Box::new(account)),
+                    named_vault_accounts: Default::default(),
+                    unopenable_vaults: Default::default(),
                     window_launcher: None,
                     quick_unlock_system: None,
                     system_log: None,
@@ -4027,8 +4032,14 @@ mod tests {
             /// `request` from a client, or from the daemon's own window when `window`.
             fn call_as(&self, request: &Request, window: bool) -> Response {
                 let requester = Requester::default();
-                let caller =
-                    Caller { requester: &requester, hung_up: &|| false, terminal: None, window };
+                let caller = Caller {
+                    requester: &requester,
+                    hung_up: &|| false,
+                    terminal: None,
+                    window,
+                    vault: None,
+                    audit_vault: None,
+                };
                 respond(self.daemon.state(), request, &caller)
             }
 
@@ -5249,7 +5260,7 @@ mod tests {
                 &[DialogAnswer::Approve],
             );
             let server = Arc::clone(&running.server);
-            let service = Arc::clone(&running.daemon.state().vault.as_ref().unwrap().service);
+            let service = Arc::clone(&running.daemon.state().default_vault().unwrap().service);
             // A sync while the dialog is open brings an item of the same name.
             running.dialog.while_open(move || {
                 server.hold_only_the_rsa_key("item-9", "laptop", KeyPolicy::vault_default());
@@ -5344,7 +5355,7 @@ mod tests {
             // A sync that applies says what the server holds: here, the item restored.
             running.server.fail_syncs_with(None);
             running.server.hold_only_the_rsa_key("item-1", "deploy", KeyPolicy::vault_default());
-            running.daemon.state().vault.as_ref().unwrap().service.sync().unwrap();
+            running.daemon.state().default_vault().unwrap().service.sync().unwrap();
             running.daemon.state().rebuild_keys();
             assert!(running.served_keys().contains(&"deploy".to_owned()));
         }

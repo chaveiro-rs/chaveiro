@@ -66,6 +66,7 @@ pub(crate) fn serve_control(listener: &Listener, state: &Arc<DaemonState>) -> io
 }
 
 /// The client of one control connection.
+#[derive(Clone, Copy)]
 pub(crate) struct Caller<'a> {
     /// Its process, for the dialog and the audit log.
     pub(crate) requester: &'a Requester,
@@ -76,6 +77,11 @@ pub(crate) struct Caller<'a> {
     /// It is the daemon's own window: the process the daemon started, by id and start
     /// time. See [`crate::window`].
     pub(crate) window: bool,
+    /// The vault a vault request names; `None` for the default one.
+    pub(crate) vault: Option<&'a str>,
+    /// The name the audit records of the request give its vault: see
+    /// [`crate::daemon::OpenVault::audit_name`]. Set by [`respond`].
+    pub(crate) audit_vault: Option<&'a str>,
 }
 
 impl Caller<'_> {
@@ -159,6 +165,8 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
                     terminal: incoming.terminal.then_some(&terminal as &dyn Approver),
                     // Asked at each request: the window may have ended since the last.
                     window: state.window.is_window(&requester),
+                    vault: incoming.vault.as_deref(),
+                    audit_vault: None,
                 };
                 respond(state, &incoming.request, &caller)
             }
@@ -180,6 +188,20 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
 
 /// Carries out one request.
 pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_>) -> Response {
+    // A vault request's records name the vault it is about. A request about no vault,
+    // or about one that is not there, names none; the latter's error says which.
+    // A new database and a generated password are about no open vault.
+    let about_a_vault = request.name().starts_with("vault-")
+        && !matches!(
+            request,
+            Request::VaultGeneratePassword { .. } | Request::VaultKeepassCreate { .. }
+        );
+    let audit_vault = if about_a_vault {
+        state.vault_for(caller.vault).ok().filter(|vault| vault.named_table)
+    } else {
+        None
+    };
+    let caller = &Caller { audit_vault: audit_vault.map(|vault| vault.name.as_str()), ..*caller };
     let vault = |result: Result<VaultStatus, ControlError>| match result {
         Ok(status) => Response::Vault(status),
         Err(error) => Response::Error(error),
@@ -202,7 +224,7 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         Request::SshSetPolicy { key, policy } => {
             policy_edit::set_policy(state, caller, key, policy)
         }
-        Request::VaultStatus => vault(commands::status(state)),
+        Request::VaultStatus => vault(commands::status(state, caller)),
         Request::VaultUnlock => vault(commands::unlock(state, caller)),
         Request::VaultLock => vault(commands::lock(state, caller)),
         Request::VaultLogin { email, accept_kdf_change } => {
@@ -218,8 +240,10 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             ))
         }
         Request::VaultLogout => vault(commands::logout(state, caller)),
-        Request::VaultSync => vault(commands::sync(state)),
-        Request::VaultQuickUnlockStatus => quick_unlock(commands::quick_unlock_status(state)),
+        Request::VaultSync => vault(commands::sync(state, caller)),
+        Request::VaultQuickUnlockStatus => {
+            quick_unlock(commands::quick_unlock_status(state, caller))
+        }
         Request::VaultQuickUnlockEnable => {
             quick_unlock(commands::enable_quick_unlock(state, caller))
         }
@@ -464,30 +488,36 @@ fn helpers_readable_by_the_user(guards: &[Arc<HelperGuard>]) -> Option<bool> {
 /// leaves something unlocked, the credential store when it is the files, and whether a
 /// suspend waits for the lock while something locks on it.
 fn machine_notes_of(state: &DaemonState, keys: &[KeyStatus]) -> Vec<chaveiro_proto::MachineNote> {
-    let vault_locks_on_suspend = state
-        .vault
-        .as_ref()
-        .map(|_| state.vault_relocks_on(chaveiro_core::policy::RelockEvent::Suspend));
-    let relock_on = || keys.iter().map(|key| (key.kind, &key.policy.relock_on));
-    let context = machine_notes::NoteContext {
-        everything_locks_on_suspend: machine_notes::everything_locks_on_suspend(
-            vault_locks_on_suspend,
-            relock_on(),
-        ),
-        credential_files: state
-            .vault
-            .as_ref()
-            .filter(|vault| vault.credential_store_in_files)
-            .and_then(|vault| vault.credential_store.clone()),
-        suspend_wait: machine_notes::something_locks_on_suspend(
-            vault_locks_on_suspend,
-            relock_on(),
-        )
-        .then(|| suspend_wait_of(state)),
-    };
+    let context = note_context_of(state, keys);
     let paths = &state.options.paths;
     let readings = read_machine_settings(&[paths.state_dir.as_path(), paths.cache_dir.as_path()]);
     machine_notes::machine_notes(&readings, &context)
+}
+
+/// What the machine notes take from the daemon. Everything locks on a suspend only when
+/// every vault does; a suspend waits for the lock as soon as one vault locks on it.
+pub(crate) fn note_context_of(
+    state: &DaemonState,
+    keys: &[KeyStatus],
+) -> machine_notes::NoteContext {
+    use chaveiro_core::policy::RelockEvent;
+    let relock_on = || keys.iter().map(|key| (key.kind, &key.policy.relock_on));
+    machine_notes::NoteContext {
+        everything_locks_on_suspend: machine_notes::everything_locks_on_suspend(
+            state.every_vault_relocks_on(RelockEvent::Suspend),
+            relock_on(),
+        ),
+        credential_files: state
+            .vaults
+            .iter()
+            .find(|vault| vault.credential_store_in_files)
+            .and_then(|vault| vault.credential_store.clone()),
+        suspend_wait: machine_notes::something_locks_on_suspend(
+            state.some_vault_relocks_on(RelockEvent::Suspend),
+            relock_on(),
+        )
+        .then(|| suspend_wait_of(state)),
+    }
 }
 
 /// Whether a suspend waits for the lock now, from the session monitor. Without one, Linux
@@ -527,8 +557,11 @@ fn status(state: &DaemonState) -> DaemonStatus {
         sealing: Some(hardening::sealing_backend()),
         helpers_readable: helpers_readable_by_the_user(&state.helper_guards),
         update_installed: state.executable.replaced(),
-        vault: state.vault.as_ref().map(|vault| commands::status_of(state, vault)),
-        credential_store: state.vault.as_ref().and_then(|vault| vault.credential_store.clone()),
+        // One vault until the status lists them all: the default one, or the first.
+        vault: state.default_or_first_vault().map(|vault| commands::status_of(state, vault)),
+        credential_store: state
+            .default_or_first_vault()
+            .and_then(|vault| vault.credential_store.clone()),
         configuration: Some(chaveiro_proto::ConfigurationStatus {
             verified: baseline.verified,
             detail: baseline.detail,
@@ -572,20 +605,23 @@ fn lock(state: &DaemonState, key: Option<&str>, caller: &Caller<'_>) -> Response
         key,
         commands::caller_event(chaveiro_ssh::agent::lock_event(LOCKED_BY_USER), caller),
     );
-    // A vault key is at hand exactly while the vault is unlocked, so locking one means
-    // locking the vault, and with it the vault's other keys.
-    let from_vault = |served: &&KeyStatus| served.kind == KeySource::Vault;
-    let asked_for_a_vault_key =
-        served.iter().filter(from_vault).any(|served| key.is_none_or(|name| served.name == name));
-    if asked_for_a_vault_key
-        && let Some(vault) = &state.vault
-        && commands::lock_on_request(state, vault, caller)
-    {
-        locked += served
+    // A vault key is at hand exactly while its vault is unlocked, so locking one means
+    // locking that vault, and with it the vault's other keys.
+    for vault in &state.vaults {
+        let from_vault = |served: &&KeyStatus| {
+            served.kind == KeySource::Vault && state.serves_key(vault, &served.public.fingerprint)
+        };
+        let asked_for_a_vault_key = served
             .iter()
             .filter(from_vault)
-            .filter(|served| matches!(served.state, KeyState::Unlocked { .. }))
-            .count();
+            .any(|served| key.is_none_or(|name| served.name == name));
+        if asked_for_a_vault_key && commands::lock_on_request(state, vault, caller) {
+            locked += served
+                .iter()
+                .filter(from_vault)
+                .filter(|served| matches!(served.state, KeyState::Unlocked { .. }))
+                .count();
+        }
     }
     Response::SshLocked { locked: count(locked) }
 }
@@ -2146,7 +2182,7 @@ mod tests {
         server.fail_syncs_with(Some(SyncError::LoginRequired("no stored session".into())));
         let script = format!("secret:{MASTER_PASSWORD},secret:{MASTER_PASSWORD}");
         let daemon = start_with_vault(&sandbox, &script, account);
-        daemon.state().vault.as_ref().unwrap().service.note_keyring_problem(Some(PROBLEM.into()));
+        daemon.state().default_vault().unwrap().service.note_keyring_problem(Some(PROBLEM.into()));
         let mut control = sandbox.control();
 
         let status = vault_of(control.call(&Request::VaultStatus));
@@ -3108,8 +3144,14 @@ mod tests {
             }),
             ..Requester::default()
         };
-        let caller =
-            |window| Caller { requester: &requester, hung_up: &|| false, terminal: None, window };
+        let caller = |window| Caller {
+            requester: &requester,
+            hung_up: &|| false,
+            terminal: None,
+            window,
+            vault: None,
+            audit_vault: None,
+        };
         assert_eq!(caller(false).asker(), Some(process), "(client): expected its process");
         assert_eq!(caller(true).asker(), None, "(window): expected no process to pause");
     }

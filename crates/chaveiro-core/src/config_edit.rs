@@ -42,6 +42,10 @@ pub enum EditedKey<'a> {
         carried: &'a KeyPolicy,
         /// The name the key is served under: a new entry is named after it.
         served_name: &'a str,
+        /// The vault that holds the item, by its `[vaults.<name>]` table: a new entry
+        /// names it, and an entry of another vault is not the key's. `None` for the vault
+        /// of a `[vault]` table, whose entries name none.
+        vault: Option<&'a str>,
     },
 }
 
@@ -211,19 +215,23 @@ fn entry_document(
             }
             Ok((parse(text)?, (*name).to_owned()))
         }
-        EditedKey::Vault { item_id, fingerprint, item_name, served_name, .. } => {
-            let existing = before.keys.iter().find(|entry| match &entry.source {
-                KeySource::Vault { selector: VaultKeySelector::ItemId(id), .. } => {
-                    id.eq_ignore_ascii_case(item_id)
-                }
-                KeySource::Vault { selector: VaultKeySelector::Fingerprint(selected), .. } => {
-                    selected == fingerprint
-                }
-                KeySource::Vault { selector: VaultKeySelector::ItemName(name), .. } => {
-                    name == item_name
-                }
-                KeySource::File { .. } => false,
-            });
+        EditedKey::Vault { item_id, fingerprint, item_name, served_name, vault, .. } => {
+            let of_the_vault = |entry: &&crate::config::KeyConfig| {
+                vault.is_none_or(|vault| entry.source.is_held_by_vault(vault))
+            };
+            let existing =
+                before.keys.iter().filter(of_the_vault).find(|entry| match &entry.source {
+                    KeySource::Vault { selector: VaultKeySelector::ItemId(id), .. } => {
+                        id.eq_ignore_ascii_case(item_id)
+                    }
+                    KeySource::Vault {
+                        selector: VaultKeySelector::Fingerprint(selected), ..
+                    } => selected == fingerprint,
+                    KeySource::Vault { selector: VaultKeySelector::ItemName(name), .. } => {
+                        name == item_name
+                    }
+                    KeySource::File { .. } => false,
+                });
             if let Some(existing) = existing {
                 let mut document = parse(text)?;
                 // A name can be given to another item later; the id cannot. The entry is
@@ -250,10 +258,11 @@ fn entry_document(
             if !appended.is_empty() {
                 appended.push_str(newline);
             }
-            appended.push_str(&format!(
-                "[keys.{name}]{newline}source = \"vault\"{newline}item_id = {}{newline}",
-                Value::from(*item_id)
-            ));
+            appended.push_str(&format!("[keys.{name}]{newline}source = \"vault\"{newline}"));
+            if let Some(vault) = vault {
+                appended.push_str(&format!("vault = {}{newline}", Value::from(*vault)));
+            }
+            appended.push_str(&format!("item_id = {}{newline}", Value::from(*item_id)));
             Ok((parse(&appended)?, name))
         }
     }
@@ -552,7 +561,37 @@ gate = "passphrase"
             item_name: "GitHub deploy",
             carried,
             served_name,
+            vault: None,
         }
+    }
+
+    /// #208: a key of a vault among several gets an entry that names its vault, and an
+    /// entry of another vault that selects the same item name is left alone.
+    #[test]
+    fn a_vault_key_of_a_named_vault_gets_an_entry_naming_it() {
+        let carried = vault_item_policy();
+        let requested = KeyPolicy { origins: vec![OriginRule::Local], ..carried.clone() };
+        let text = "[vaults.home]\nserver = \"https://v.example.com\"\n\
+                    [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n\
+                    [keys.deploy]\nsource = \"vault\"\nvault = \"home\"\nitem = \"GitHub deploy\"\n";
+        let key = EditedKey::Vault {
+            item_id: "0f1e2d3c-aaaa-bbbb-cccc-000000000001",
+            fingerprint: "SHA256:vaultkey",
+            item_name: "GitHub deploy",
+            carried: &carried,
+            served_name: "GitHub deploy",
+            vault: Some("work"),
+        };
+        let rewrite = rewrite_policy(text, &key, &carried, &requested).unwrap();
+        assert_eq!(rewrite.entry, "GitHub-deploy", "(entry): expected a new one beside home's");
+        assert!(
+            rewrite.text.ends_with(
+                "[keys.GitHub-deploy]\nsource = \"vault\"\nvault = \"work\"\nitem_id = \"0f1e2d3c-aaaa-bbbb-cccc-000000000001\"\norigins = [\"local\"]\n"
+            ),
+            "(new entry of vault work): expected it to name the vault | received: {}",
+            rewrite.text
+        );
+        assert_eq!(rewrite.policy, requested);
     }
 
     #[test]

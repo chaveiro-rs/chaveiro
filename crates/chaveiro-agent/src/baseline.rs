@@ -10,7 +10,8 @@
 //! # What it holds
 //!
 //! The name, fingerprint and policy of each key file served, the settings a reload
-//! compares (`agent.burst` and the `[vault]` settings) and `agent.prompter`. A vault key is
+//! compares (`agent.burst` and the settings of each vault, by its name) and
+//! `agent.prompter`. A vault key is
 //! not in it: its policy comes from its item, which the file can only tighten, and the
 //! vault is what the user's account protects.
 //!
@@ -67,7 +68,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::config::{Config, default_file_key_policy};
+use chaveiro_core::config::{Config, VaultConfig, default_file_key_policy};
 use chaveiro_core::config_loosening::{SecuritySettings, VaultSettings};
 use chaveiro_core::duration::{format_duration, parse_duration};
 use chaveiro_core::engine::{Prompter, Protection};
@@ -309,7 +310,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// `[vault]`, each setting at its default when the file had no section.
+/// The settings of one vault, each at its default when the file had no table for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovedVault {
@@ -319,11 +320,24 @@ struct ApprovedVault {
     clipboard_clear: String,
     quick_unlock_max_age: String,
     quick_unlock_after_restart: bool,
+    /// What the vault reads, as [`chaveiro_core::config::VaultSource::identity`] writes it,
+    /// so a name the user approved pointed at another database or account is a vault the
+    /// baseline does not know. Left out of a record written before it was recorded, which
+    /// serializes as it did, so its MAC holds; see [`ApprovedVault::sealed_label`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    /// For a record without `source`, the label of the vault whose key sealed it, noted
+    /// when it is read: all such a record vouches for. Never written, so it leaves the MAC
+    /// alone. A record a key file sealed vouches for no vault without a source.
+    #[serde(skip)]
+    sealed_label: Option<String>,
 }
 
 impl ApprovedVault {
-    fn of(settings: &VaultSettings) -> Self {
+    fn of(settings: &VaultSettings, source: Option<String>) -> Self {
         Self {
+            source,
+            sealed_label: None,
             cli_gate: settings.cli_gate.to_string(),
             lock_after: settings.lock_after.map_or_else(|| "never".to_owned(), format_duration),
             relock_on: settings.relock_on.iter().map(ToString::to_string).collect(),
@@ -333,23 +347,24 @@ impl ApprovedVault {
         }
     }
 
-    fn to_settings(&self) -> Result<VaultSettings, String> {
+    /// The settings, read back. `table` names the vault's table in an error.
+    fn to_settings(&self, table: &str) -> Result<VaultSettings, String> {
         let duration = |setting: &str, text: &str| {
-            parse_duration(text).map_err(|message| format!("(vault.{setting}): {message}"))
+            parse_duration(text).map_err(|message| format!("({table}.{setting}): {message}"))
         };
         let mut relock_on = BTreeSet::new();
         for event in &self.relock_on {
             relock_on.insert(
                 event
                     .parse::<RelockEvent>()
-                    .map_err(|message| format!("(vault.relock_on): {message}"))?,
+                    .map_err(|message| format!("({table}.relock_on): {message}"))?,
             );
         }
         Ok(VaultSettings {
             cli_gate: self
                 .cli_gate
                 .parse::<Gate>()
-                .map_err(|message| format!("(vault.cli_gate): {message}"))?,
+                .map_err(|message| format!("({table}.cli_gate): {message}"))?,
             lock_after: match self.lock_after.as_str() {
                 "never" => None,
                 text => Some(duration("lock_after", text)?),
@@ -368,7 +383,16 @@ impl ApprovedVault {
 pub(crate) struct Approved {
     keys: Vec<ApprovedKey>,
     agent: ApprovedAgent,
-    vault: ApprovedVault,
+    /// The vault called `default`: the one of a `[vault]` table, or `[vaults.default]`.
+    /// Left out for a file without it, so a vault added later counts as added. A record
+    /// written before a file could name several vaults always has it, at the defaults for
+    /// a file without a vault, and reads as one that approved such a vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vault: Option<ApprovedVault>,
+    /// The other vaults, by name. Left out while there is none, so a record of one vault
+    /// serializes as it did and its MAC, computed over the serialization, holds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    vaults: BTreeMap<String, ApprovedVault>,
 }
 
 impl Approved {
@@ -391,7 +415,17 @@ impl Approved {
                 prompter: config.agent.prompter.clone(),
                 allow_screen_capture: settings.allow_screen_capture,
             },
-            vault: ApprovedVault::of(&settings.vault),
+            vault: settings.vaults.get(VaultConfig::DEFAULT_NAME).map(|vault| {
+                ApprovedVault::of(vault, settings.sources.get(VaultConfig::DEFAULT_NAME).cloned())
+            }),
+            vaults: settings
+                .vaults
+                .iter()
+                .filter(|(name, _)| *name != VaultConfig::DEFAULT_NAME)
+                .map(|(name, vault)| {
+                    (name.clone(), ApprovedVault::of(vault, settings.sources.get(name).cloned()))
+                })
+                .collect(),
         }
     }
 
@@ -399,11 +433,51 @@ impl Approved {
     fn settings(&self) -> Result<SecuritySettings, String> {
         let burst = parse_duration(&self.agent.burst)
             .map_err(|message| format!("(agent.burst): {message}"))?;
+        let mut vaults = BTreeMap::new();
+        let mut sources = BTreeMap::new();
+        let mut labels = BTreeMap::new();
+        let named = self.vaults.iter().map(|(name, vault)| (name.as_str(), vault));
+        let default = self.vault.iter().map(|vault| (VaultConfig::DEFAULT_NAME, vault));
+        for (name, vault) in default.chain(named) {
+            let table = if name == VaultConfig::DEFAULT_NAME {
+                "vault".to_owned()
+            } else {
+                format!("vaults.{name}")
+            };
+            vaults.insert(name.to_owned(), vault.to_settings(&table)?);
+            if let Some(source) = &vault.source {
+                sources.insert(name.to_owned(), source.clone());
+            }
+            if let Some(label) = &vault.sealed_label {
+                labels.insert(name.to_owned(), label.clone());
+            }
+        }
         Ok(SecuritySettings {
             burst,
             allow_screen_capture: self.agent.allow_screen_capture,
-            vault: self.vault.to_settings()?,
+            vaults,
+            sources,
+            labels,
         })
+    }
+
+    /// This record as read from a file whose MAC key is `mac_key`. A default vault without
+    /// a source, from a version that recorded none, is noted as the vault that sealed it
+    /// when a vault's key did: the MAC vouches for that vault's label and nothing more.
+    fn sealed_by(&self, mac_key: &str) -> Self {
+        let mut approved = self.clone();
+        if let (Some(vault), Some(label)) = (&mut approved.vault, mac_key.strip_prefix("vault:"))
+            && vault.source.is_none()
+        {
+            vault.sealed_label = Some(label.to_owned());
+        }
+        approved
+    }
+
+    /// Whether it records what each of its vaults reads. A record from a version that
+    /// recorded no sources is sealed again with them once verified.
+    fn records_every_source(&self) -> bool {
+        self.vault.iter().chain(self.vaults.values()).all(|vault| vault.source.is_some())
     }
 
     /// Whether every policy in it parses.
@@ -431,7 +505,11 @@ impl Approved {
         }
         let Ok(approved) = self.settings() else { return false };
         let wanted = SecuritySettings::of(config);
-        if SecuritySettings::stricter(&approved, &wanted) != wanted {
+        // A vault the user did not approve serves its keys and takes a master password in
+        // the agent's dialogs, whatever its settings.
+        if SecuritySettings::stricter(&approved, &wanted) != wanted
+            || SecuritySettings::adds_vaults(&approved, &wanted)
+        {
             return true;
         }
         entries.iter().filter(|entry| entry.kind == proto::KeySource::File).any(|entry| {
@@ -682,7 +760,7 @@ impl ConfigBaseline {
                 // goes for a baseline nothing could ever check too: whether one can be is
                 // worked out from the file, so a file that drops the vault and the
                 // passphrases must not be what makes the baseline go away.
-                inner.floor = Some(stored.approved.clone());
+                inner.floor = Some(stored.approved.sealed_by(&stored.mac_key));
                 inner.approved_prompter = None;
                 if can_authenticate {
                     let what = match stored.mac_key.strip_prefix("key-file:") {
@@ -723,6 +801,22 @@ impl ConfigBaseline {
             return config;
         };
         SecuritySettings::stricter(&approved, &SecuritySettings::of(&config)).applied_to(config)
+    }
+
+    /// The settings outside the keys the configuration in force is held to. `None` without
+    /// a baseline, or with one whose settings do not parse.
+    pub(crate) fn approved_settings(&self) -> Option<SecuritySettings> {
+        self.inner().floor.as_ref().and_then(|floor| floor.settings().ok())
+    }
+
+    /// Whether the record in force is verified, the file loosens nothing, and the record
+    /// lacks the source of a vault: one from a version that recorded none, to be sealed
+    /// again with the sources in force, which the daemon does at the unlock that verifies it.
+    pub(crate) fn needs_sources(&self) -> bool {
+        let inner = self.inner();
+        inner.standing == Standing::Verified
+            && !inner.held_back
+            && inner.floor.as_ref().is_some_and(|floor| !floor.records_every_source())
     }
 
     /// Holds each key file of `entries` to the policy the baseline records for it, or, for

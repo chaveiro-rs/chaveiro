@@ -234,7 +234,8 @@ name matches no host pattern, only a fingerprint rule.
 
 ## `[vault]`
 
-With this section the agent serves the SSH keys of one vault, beside the key files. The
+With this section the agent serves the SSH keys of one vault, beside the key files
+([several vaults](#several-vaults) take a table each). The
 vault is an account on a server that speaks the Bitwarden client API, or a
 [KeePass database file](#a-keepass-database). [`chaveiro vault login`](command-line.md#the-vault)
 puts an account on the device; a database needs no login.
@@ -335,10 +336,74 @@ What the entries are to the agent:
   and so on, as [for an item of an account](#vault-keys). Add them under the entry's
   additional attributes.
 
+### Several vaults
+
+To open more than one vault, give each a table of its own named after it, with the fields
+of `[vault]`:
+
+```toml
+[vaults.default]
+server = "https://vault.example.com"
+email = "ana@example.com"
+
+[vaults.work]
+kind = "keepass"
+path = "~/work.kdbx"
+lock_after = "5m"
+```
+
+A name is made of letters, digits, `_`, `-` and `.`, and names a directory of the vault's
+own, so it neither starts nor ends with `.`, is not a Windows device name (`CON`, `PRN`,
+`AUX`, `NUL`, `COM0` to `COM9`, `LPT0` to `LPT9`, with or without an extension), and is
+not another vault's name in other letter case. `[vault]` is the vault called
+`default`, and nothing changes for a file that keeps it. A file has either one `[vault]`
+table or `[vaults.<name>]` tables, never both: move the settings of `[vault]` under
+`[vaults.default]` to add a second vault.
+
+Each vault has its own state: its copy, its session or database, its lock, its timers and
+its quick unlock. Unlocking, locking, a wrong password, `lock_after` and the events of
+`relock_on` concern one vault and leave the others as they are. `chaveiro vault` and the
+window act on the vault called `default`, or on the only one, and refuse to guess when
+there are several and none is called `default`. Which one that is follows the file, so
+when it does not open they say so and never act on another one. The other vaults serve
+their keys, whose dialogs unlock them, and lock on their own. `chaveiro vault lock` locks
+them all, and `chaveiro ssh lock` locks each vault that serves a key. Two vaults cannot
+open the same database, or the same account (`email`) on one server: each would lock and
+unlock apart from the other. A database written two ways, say `~/work.kdbx` and its full
+path, is refused when the agent starts, and logging a vault in to an account another
+vault holds is refused, since both would share the account's session and Windows Hello
+key.
+
+The vault called `default` keeps the cache directory and the Credential Manager, Keychain
+or Secret Service entries a `[vault]` table used, so renaming `[vault]` to
+`[vaults.default]` keeps its session and copy. Any other vault has its own under the cache
+directory's `vaults/<name>`, and a vault renamed in the file is a new vault: log in again,
+or turn quick unlock on again. The vaults are opened when the agent starts; one added,
+removed or pointed elsewhere takes a restart, and until then `chaveiro status` says so.
+
+A reload that adds a vault, or points a name at another database or account, is a
+loosening, asked first like any other: a vault serves its SSH keys and takes a master
+password in the agent's dialogs. The record of what you approved keeps each vault's
+settings and source by name, and only the default vault, or the first one
+without it, authenticates that record.
+
+A `[keys.<name>]` entry with `source = "vault"` names its vault with `vault = "<name>"`.
+Beside one vault it may leave it out; beside several it must name one.
+
+```toml
+[keys.build]
+source = "vault"
+vault = "work"
+item = "build server"
+```
+
 ### Vault keys
 
 Every SSH key item of the vault is served, under the item's name. `ssh` is offered the keys
-in the order of `[keys.*]` in this file, then the vault's other keys by name.
+in the order of `[keys.*]` in this file, then each vault's other keys by name, the vaults in
+the order of the file. A key that two vaults hold is served from the one whose entry
+selects it, else from the first one, with that vault's lock, events and count in
+`chaveiro vault status`.
 
 The policy of a vault key travels with the item, as custom fields named after the fields
 above: `chaveiro.gate`, `chaveiro.retain`, `chaveiro.max_retain`, `chaveiro.relock_on`,
@@ -409,9 +474,10 @@ entry did not have is added at the end of the entry. When a new gate would move 
 entry relies on (`passphrase` needs `retain = "never"`), that setting is written out too.
 
 A vault key without an entry gets one at the end of the file, `source = "vault"` with the
-item's `item_id`. An entry that names its item by `item` is switched to `item_id`, keeping
-the comment beside it: a name can later be given to another item, an id cannot. One that
-names it by `fingerprint` stays as it is.
+item's `item_id`, and the vault's name when it comes from a `[vaults.<name>]` table. An
+entry that names its item by `item` is switched to `item_id`, keeping the comment beside
+it: a name can later be given to another item, an id cannot. One that names it by
+`fingerprint` stays as it is.
 
 The agent writes only a file that still holds what it loaded. After an edit by hand, run
 `chaveiro reload` before you edit from the window again; until then the window's edit is

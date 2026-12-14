@@ -383,6 +383,8 @@ mod through_the_daemon {
         let replacements = Replacements {
             approver: Some(Box::new(dialog.clone())),
             vault_account: Some(Box::new(account)),
+            named_vault_accounts: Default::default(),
+            unopenable_vaults: Default::default(),
             window_launcher: None,
             quick_unlock_system: None,
             system_log: None,
@@ -391,8 +393,14 @@ mod through_the_daemon {
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let requester = Requester::default();
-        let caller =
-            Caller { requester: &requester, hung_up: &|| false, terminal: None, window: false };
+        let caller = Caller {
+            requester: &requester,
+            hung_up: &|| false,
+            terminal: None,
+            window: false,
+            vault: None,
+            audit_vault: None,
+        };
         let status_before = respond(daemon.state(), &Request::VaultStatus, &caller);
         let answer = respond(daemon.state(), &Request::VaultTrash { item: "beta".into() }, &caller);
         let audit = fs::read_to_string(sandbox.options.paths.audit_log())

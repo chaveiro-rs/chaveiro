@@ -20,7 +20,7 @@ use std::sync::PoisonError;
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditSink};
 use chaveiro_core::config::Config;
 use chaveiro_core::config_loosening::{
-    RELOAD_PURPOSE_PREFIX, SettingChange, new_key_changes, setting_changes,
+    RELOAD_PURPOSE_PREFIX, SecuritySettings, SettingChange, new_key_changes, setting_changes,
 };
 use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy_change::{PolicyChange, changes_line, policy_changes};
@@ -85,10 +85,15 @@ impl Loosening {
                 })
             })
             .collect();
-        let mut settings: Vec<SettingChange> = setting_changes(&state.config_in_effect(), new)
-            .into_iter()
-            .filter(|change| change.loosens)
-            .collect();
+        // A vault served before anyone approved it, held to the defaults at a start, is
+        // not one the user approved: compared without it, it is asked about as added.
+        let mut in_effect = state.config_in_effect();
+        if let Some(approved) = state.baseline.approved_settings() {
+            let served = SecuritySettings::of(&in_effect);
+            in_effect.vaults.retain(|vault| approved.knows_vault(&vault.name, &served));
+        }
+        let mut settings: Vec<SettingChange> =
+            setting_changes(&in_effect, new).into_iter().filter(|change| change.loosens).collect();
         settings.extend(prompter_change(state, new));
         Self { keys, settings }
     }
@@ -97,10 +102,15 @@ impl Loosening {
         self.keys.is_empty() && self.settings.is_empty()
     }
 
-    /// True when a vault key or a vault setting loosens.
+    /// True when a vault key or a vault setting loosens, or a vault is added: settings
+    /// under `[vault]` or a `[vaults.<name>]` table.
     fn touches_the_vault(&self) -> bool {
         self.keys.iter().any(|key| key.entry.kind == prompt::KeySource::Vault)
-            || self.settings.iter().any(|change| change.setting.starts_with("vault."))
+            || self.settings.iter().any(|change| {
+                change.setting == "vault"
+                    || change.setting.starts_with("vault.")
+                    || change.setting.starts_with("vaults.")
+            })
     }
 
     /// The names of the loosened keys, and `settings` when settings loosen, for the log.
@@ -134,7 +144,7 @@ fn prompter_change(state: &DaemonState, new: &Config) -> Option<SettingChange> {
     let named = new.agent.prompter.as_ref()?;
     let approved = state.baseline.approved_prompter();
     (approved.as_ref() != Some(named)).then(|| SettingChange {
-        setting: "agent.prompter",
+        setting: "agent.prompter".to_owned(),
         from: approved.unwrap_or_else(|| "the bundled dialog".to_owned()),
         to: named.clone(),
         loosens: true,
@@ -144,8 +154,9 @@ fn prompter_change(state: &DaemonState, new: &Config) -> Option<SettingChange> {
 /// What the dialog of a loosening reload asks for. One secret, whatever the number of keys:
 ///
 /// - the master password, when this device holds a vault account and the reload loosens a
-///   vault key, a `[vault]` setting, or a key file with a passphrase. It is the one secret
-///   that stands for the user rather than for one key;
+///   vault key, a vault's setting, or a key file with a passphrase. It is the one secret
+///   that stands for the user rather than for one key. With several vaults, that of the
+///   default vault, or of the first one logged in;
 /// - otherwise the passphrase of the first loosened key file that is served now with
 ///   one, named in the dialog. It is checked against the key as served, by fingerprint,
 ///   never against a file the new configuration points to;
@@ -162,10 +173,10 @@ enum Proof<'a> {
 impl<'a> Proof<'a> {
     fn for_reload(state: &'a DaemonState, loosening: &'a Loosening) -> Self {
         let passphrase_key = loosening.keys.iter().find(|key| key.proves_by_passphrase);
-        let vault = state
-            .vault
-            .as_ref()
-            .filter(|vault| !matches!(vault.service.state(), VaultState::LoggedOut { .. }));
+        let logged_in =
+            |vault: &&OpenVault| !matches!(vault.service.state(), VaultState::LoggedOut { .. });
+        let vault =
+            state.default_vault().filter(logged_in).or_else(|| state.vaults.iter().find(logged_in));
         match (vault, passphrase_key) {
             (Some(vault), _) if loosening.touches_the_vault() || passphrase_key.is_some() => {
                 Self::MasterPassword(vault)

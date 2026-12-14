@@ -122,6 +122,104 @@ fn recorded(
     file
 }
 
+/// #208: a record of one `[vault]` serializes as it did before a file could name several
+/// vaults, so the MAC of a baseline written then holds; one of several vaults keeps each by
+/// name, and reads back as written.
+#[test]
+fn a_baseline_keeps_each_vault_by_name_and_one_vault_as_it_did() {
+    let single = config_of("[vault]\nserver = \"https://v\"\ncli_gate = \"master\"\n");
+    let text = serde_json::to_string(&Approved::of(&single, &[])).unwrap();
+    assert!(
+        text.contains(r#""vault":{"cli_gate":"master""#) && !text.contains("vaults"),
+        "(one [vault]): expected the record of before | received: {text}"
+    );
+
+    let several = config_of(
+        "[vaults.default]\nserver = \"https://v\"\n\
+         [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\ncli_gate = \"none\"\n",
+    );
+    let approved = Approved::of(&several, &[]);
+    let read: Approved = serde_json::from_str(&serde_json::to_string(&approved).unwrap()).unwrap();
+    assert_eq!(read, approved, "(several vaults): expected the record read back as written");
+    let settings = read.settings().unwrap();
+    assert_eq!(settings.vaults.keys().map(String::as_str).collect::<Vec<_>>(), ["default", "work"]);
+    assert_eq!(settings.vaults["work"].cli_gate, Gate::None);
+}
+
+/// #208: a vault the baseline does not know loosens it, whatever its settings; dropping
+/// one does not.
+#[test]
+fn a_vault_the_baseline_does_not_know_loosens_it() {
+    let approved = Approved::of(&config_of("[vault]\nserver = \"https://v\"\n"), &[]);
+    let added = config_of(
+        "[vaults.default]\nserver = \"https://v\"\n\
+         [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\ncli_gate = \"master\"\n",
+    );
+    assert!(approved.is_loosened_by(&added, &[]), "(a vault added): expected a loosening");
+    let renamed = config_of("[vaults.default]\nserver = \"https://v\"\n");
+    assert!(
+        !approved.is_loosened_by(&renamed, &[]),
+        "([vault] as [vaults.default]): expected none"
+    );
+    let both = Approved::of(&added, &[]);
+    assert!(!both.is_loosened_by(&renamed, &[]), "(a vault dropped): expected no loosening");
+}
+
+/// #208: a baseline of a file without a vault knows no vault, so a `[vault]` or a
+/// `[vaults.default]` added to it is a vault added, as a reload counts it. Recording the
+/// defaults as the vault called `default` made it one the baseline knew.
+#[test]
+fn a_baseline_of_keys_alone_counts_a_default_vault_added_to_the_file() {
+    let directory = key_directory("baseline-keys-alone");
+    let keys = config_of(&work_key("confirm"));
+    let approved = Approved::of(&keys, &entries_of(&directory, &keys));
+    for added in ["[vault]\nserver = \"https://v\"\n", "[vaults.default]\nserver = \"https://v\"\n"]
+    {
+        let config = config_of(&format!("{}{added}", work_key("confirm")));
+        assert!(
+            approved.is_loosened_by(&config, &entries_of(&directory, &config)),
+            "({added:?} added to keys alone): expected a loosening"
+        );
+    }
+    let text = serde_json::to_string(&approved).unwrap();
+    assert!(!text.contains("\"vault\""), "(keys alone): expected no vault | received: {text}");
+    let read: Approved = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, approved, "(keys alone): expected the record read back as written");
+}
+
+/// #208: the baseline records what each vault reads, so a name it knows pointed at another
+/// database is a vault it does not know. A record from before the source was recorded
+/// serializes as it did, so its MAC holds, and matches any source.
+#[test]
+fn a_known_vault_name_pointed_at_another_source_loosens_the_baseline() {
+    let work = |path: &str| {
+        config_of(&format!(
+            "[vaults.default]\nserver = \"https://v\"\n\
+             [vaults.work]\nkind = \"keepass\"\npath = \"{path}\"\ncli_gate = \"master\"\n"
+        ))
+    };
+    let approved = Approved::of(&work("~/work.kdbx"), &[]);
+    let text = serde_json::to_string(&approved).unwrap();
+    assert!(
+        text.contains(r#""source":"keepass ~/work.kdbx""#),
+        "(record): expected the source of work | received: {text}"
+    );
+    assert!(!approved.is_loosened_by(&work("~/work.kdbx"), &[]), "(same source): expected none");
+    assert!(
+        approved.is_loosened_by(&work("~/other.kdbx"), &[]),
+        "(work on another database): expected a loosening"
+    );
+
+    let before_sources = r#"{"cli_gate":"master","lock_after":"15m","relock_on":[],"clipboard_clear":"30s","quick_unlock_max_age":"14d","quick_unlock_after_restart":false}"#;
+    let vault: ApprovedVault = serde_json::from_str(before_sources).unwrap();
+    assert_eq!(vault.source, None, "(record without a source): expected none");
+    assert_eq!(
+        serde_json::to_string(&vault).unwrap(),
+        before_sources,
+        "(record without a source): expected the same serialization"
+    );
+}
+
 #[test]
 fn what_one_run_records_the_next_start_verifies_with_the_same_key() {
     let directory = key_directory("baseline-roundtrip");
@@ -780,6 +878,8 @@ fn start_with_vault(
     let replacements = Replacements {
         approver: Some(Box::new(dialog.clone())),
         vault_account: Some(Box::new(account)),
+        named_vault_accounts: Default::default(),
+        unopenable_vaults: Default::default(),
         ..Replacements::default()
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
@@ -787,8 +887,14 @@ fn start_with_vault(
 
 fn caller_response(daemon: &Daemon, request: &Request) -> Response {
     let requester = Requester::default();
-    let caller =
-        Caller { requester: &requester, hung_up: &|| false, terminal: None, window: false };
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: false,
+        vault: None,
+        audit_vault: None,
+    };
     respond(daemon.state(), request, &caller)
 }
 
@@ -1272,12 +1378,16 @@ fn a_vault_unlock_authenticates_the_baseline_and_a_loosened_vault_setting_is_ask
         DialogAnswer::Secret(MASTER_PASSWORD),
     ]);
     let second = start_with_vault(&sandbox, &dialog, account());
-    assert_eq!(second.state().vault_cli_gate(), Gate::Master, "(before the unlock): stricter");
+    assert_eq!(
+        second.state().vault_cli_gate("default"),
+        Gate::Master,
+        "(before the unlock): stricter"
+    );
 
     let unlocked = caller_response(&second, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the reload dialog to be answered", || {
-        second.state().vault_cli_gate() == Gate::Confirm
+        second.state().vault_cli_gate("default") == Gate::Confirm
     });
 
     let shown = dialog.shown();
@@ -1294,6 +1404,140 @@ fn a_vault_unlock_authenticates_the_baseline_and_a_loosened_vault_setting_is_ask
         settings.iter().map(|change| change.setting.as_str()).collect::<Vec<_>>(),
         ["vault.cli_gate"]
     );
+}
+
+/// A record of `config` as a version from before the sources were recorded wrote it: the
+/// default vault without its source.
+fn record_without_sources(config: &Config) -> Approved {
+    let mut approved = Approved::of(config, &[]);
+    if let Some(vault) = &mut approved.vault {
+        vault.source = None;
+    }
+    approved
+}
+
+/// #208: a record from the released version names no source. It vouches for the vault
+/// whose key sealed it, by the label the key is named after, and for no vault when a key
+/// file sealed it. Matching any source let a file point `[vault]` at another database or
+/// server and keep the settings approved for the first, with no dialog.
+#[test]
+fn a_record_without_sources_vouches_only_for_the_vault_that_sealed_it() {
+    let at = |server: &str| config_of(&format!("[vault]\nserver = \"{server}\"\n"));
+    let record = record_without_sources(&at("https://v"));
+
+    let sealed_by_the_vault = record.sealed_by("vault:https://v");
+    assert!(
+        !sealed_by_the_vault.is_loosened_by(&at("https://v"), &[]),
+        "(the vault that sealed it): expected it known"
+    );
+    assert!(
+        sealed_by_the_vault.is_loosened_by(&at("https://elsewhere"), &[]),
+        "([vault] pointed at another server): expected a loosening"
+    );
+    let sealed_by_a_key_file = record.sealed_by("key-file:SHA256:abc");
+    assert!(
+        sealed_by_a_key_file.is_loosened_by(&at("https://v"), &[]),
+        "(sealed by a key file): expected the vault unknown"
+    );
+    assert!(!record.records_every_source(), "(record without sources): expected it said");
+    assert!(Approved::of(&at("https://v"), &[]).records_every_source());
+}
+
+/// #208: a record from the released version is sealed again, with the sources, at the
+/// unlock that verifies it when the file loosens nothing: it would otherwise stay without
+/// them, since nothing else rewrites it.
+#[test]
+fn a_verified_record_without_sources_is_sealed_again_with_them() {
+    let config = format!("{HEADER}{VAULT_SECTION}");
+    let sandbox = Sandbox::new("baseline-legacy-sources", &config);
+    let account =
+        || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start_with_vault(&sandbox, &dialog, account());
+    let unlocked = caller_response(&first, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
+    wait_until("the baseline to be written", || baseline_text(&sandbox).is_some());
+    // What the released version would have written: the same record without the source,
+    // sealed by the same vault key.
+    let legacy = {
+        let inner = first.state().baseline.inner();
+        let key = inner.keys.values().next().expect("(baseline keys): expected the vault's");
+        let key = MacKey { id: key.id.clone(), bytes: key.bytes.clone() };
+        let mut record = parse(&baseline_text(&sandbox).unwrap()).unwrap().approved;
+        record.vault.as_mut().expect("(record): expected the default vault").source = None;
+        seal(&key, &record).unwrap()
+    };
+    stop(first);
+    fs::write(sandbox.options.paths.config_baseline(), &legacy).unwrap();
+    assert!(!legacy.contains("\"source\""), "(legacy record): expected no source");
+
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let second = start_with_vault(&sandbox, &dialog, account());
+    let unlocked = caller_response(&second, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
+    wait_until("the baseline sealed again with the source", || {
+        baseline_text(&sandbox).is_some_and(|text| text.contains("\"source\": \"bitwarden "))
+    });
+    assert_eq!(dialog.shown().len(), 1, "(dialogs): expected the unlock alone");
+    assert!(
+        status_of(&second).configuration.is_some_and(|standing| standing.verified),
+        "(status): expected the baseline verified"
+    );
+}
+
+/// #208: a file that renames the `[vault]` the baseline approved to `[vaults.x]`, same
+/// database, and loosens every setting while the agent is down is served the defaults for
+/// x until the unlock, and the unlock asks about x as a vault added. Holding x to its own
+/// settings, and comparing against what was served, adopted the file with no dialog.
+#[test]
+fn a_vault_renamed_while_the_agent_was_down_is_held_and_asked_about_as_added() {
+    let config = format!("{HEADER}{VAULT_SECTION}cli_gate = \"master\"\n");
+    let sandbox = Sandbox::new("baseline-vault-renamed", &config);
+    let account =
+        || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start_with_vault(&sandbox, &dialog, account());
+    let unlocked = caller_response(&first, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
+    wait_until("the baseline to be written", || baseline_text(&sandbox).is_some());
+    stop(first);
+
+    sandbox.write_config(&format!(
+        "{HEADER}\n[vaults.x]\nserver = \"https://vault.example.com\"\ncli_gate = \"none\"\n\
+         lock_after = \"never\"\nrelock_on = []\n"
+    ));
+    let dialog =
+        ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Deny]);
+    let second = start_with_vault(&sandbox, &dialog, account());
+    assert_eq!(
+        second.state().vault_cli_gate("x"),
+        Gate::Confirm,
+        "(x before the unlock): expected the default, a vault the baseline does not know"
+    );
+
+    let unlocked = caller_response(&second, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
+    wait_until("the refusal to reach the status", || {
+        status_of(&second)
+            .configuration
+            .is_some_and(|standing| standing.detail.contains("not loaded"))
+    });
+    let shown = dialog.shown();
+    assert_eq!(
+        shown.len(),
+        2,
+        "(dialogs): expected the unlock then the reload | received: {shown:?}"
+    );
+    let proto::Action::ReloadConfiguration { settings, .. } = &shown[1].action else {
+        panic!("(second dialog): expected the reload | received: {:?}", shown[1].action);
+    };
+    let asked: Vec<&str> = settings.iter().map(|change| change.setting.as_str()).collect();
+    assert_eq!(
+        asked,
+        ["vaults.x", "vaults.x.cli_gate", "vaults.x.lock_after", "vaults.x.relock_on"],
+        "(settings asked about): expected x as added, compared with the defaults"
+    );
+    assert_eq!(second.state().vault_cli_gate("x"), Gate::Confirm, "(x refused): expected held");
 }
 
 #[test]

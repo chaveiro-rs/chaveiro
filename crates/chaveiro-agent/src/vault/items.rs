@@ -356,7 +356,7 @@ pub(crate) fn get(
     asked_field: &str,
     prompt: bool,
 ) -> Result<VaultFieldValue, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     let refuse = |item: &str, item_id: Option<&str>, field: &str, refusal: Refusal| {
         state.audit.record(AuditEvent {
             reason: Some(refusal.reason.to_owned()),
@@ -444,7 +444,7 @@ pub(crate) fn get(
         Some(approval) => approval,
         None if !field.field.is_secret() => "none",
         None => {
-            let (mut ask, mut approval) = gate_question(state.vault_cli_gate());
+            let (mut ask, mut approval) = gate_question(state.vault_cli_gate(&vault.name));
             // In the daemon's own window the click on Show or Copy is the confirmation:
             // a dialog would ask the same person the same question again. A gate that
             // wants the master password still asks for it. See docs/security.md.
@@ -468,7 +468,7 @@ pub(crate) fn get(
                     format!(
                         "(vault get): expected a field `cli_gate = \"{}\"` releases without a \
                          dialog | received: a request that may not open one",
-                        state.vault_cli_gate()
+                        state.vault_cli_gate(&vault.name)
                     ),
                 )
                 .with_reason(NOT_ASKED));
@@ -579,7 +579,7 @@ fn list_from(
     prompt: bool,
     listing: Listing,
 ) -> Result<Vec<chaveiro_proto::VaultItem>, ControlError> {
-    let vault = open_vault(state)?;
+    let vault = open_vault(state, caller)?;
     match vault.service.state() {
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list its items")),
         VaultState::Locked { .. } if !prompt => {
