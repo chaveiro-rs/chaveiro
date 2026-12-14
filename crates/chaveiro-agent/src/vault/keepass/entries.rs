@@ -549,6 +549,14 @@ fn policy_strings(entry: &Entry) -> impl Iterator<Item = &Field> {
     })
 }
 
+/// Whether `entry` holds a TOTP, as [`totp_of`] would find it, without parsing its seed: the
+/// listing needs only that, and a parse at every read costs and copies the seed.
+fn has_totp(entry: &Entry) -> bool {
+    filled(entry, OTP_FIELD).is_some()
+        || entry.fields.iter().any(|field| field.key.starts_with("TimeOtp-Secret"))
+        || filled(entry, LEGACY_TOTP_SEED).is_some()
+}
+
 /// The TOTP generator of an entry, from the strings of whichever client set it up. `None`
 /// when the entry has none; the error is in `expected | received` words and never holds
 /// the seed.
@@ -730,7 +738,7 @@ fn uris_of(entry: &Entry) -> Vec<String> {
 /// The type of item `entry` is: an SSH key when its KeeAgent settings say so, a card or an
 /// identity when its marker says so, a secure note when it has nothing to log in with, a
 /// login otherwise.
-fn item_type_of(entry: &Entry, key: Option<&EntryKey>) -> ItemType {
+fn item_type_of(entry: &Entry, key: Option<&EntryKey>, has_totp: bool) -> ItemType {
     if key.is_some() {
         ItemType::SshKey
     } else if let Some(kind) = typed_kind(entry) {
@@ -740,7 +748,7 @@ fn item_type_of(entry: &Entry, key: Option<&EntryKey>) -> ItemType {
         }
     } else if filled(entry, "UserName").is_none()
         && filled(entry, "Password").is_none()
-        && totp_of(entry).is_none()
+        && !has_totp
         && uris_of(entry).is_empty()
     {
         // Nothing to log in with: what a secure note is.
@@ -770,9 +778,9 @@ fn refusals_of(
 fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> VaultItem {
     let username = filled(entry, "UserName").map(str::to_owned);
     let has_password = filled(entry, "Password").is_some();
-    let has_totp = totp_of(entry).is_some();
+    let has_totp = has_totp(entry);
     let uris = uris_of(entry);
-    let item_type = item_type_of(entry, key);
+    let item_type = item_type_of(entry, key, has_totp);
     let (edit_refusal, trash_refusal, restore_refusal) = refusals_of(entry, file_refusal);
     let mut stored_secrets = Vec::new();
     if has_password {
@@ -971,6 +979,31 @@ mod tests {
             ("License number", LICENCE),
         ]);
         [(card, &[CARD_NUMBER]), (identity, &[SSN, PASSPORT, LICENCE])]
+    }
+
+    #[test]
+    fn an_entry_has_a_totp_exactly_when_one_is_read_from_it() {
+        let seed = "JBSWY3DPEHPK3PXP";
+        let uri = format!("otpauth://totp/x?secret={seed}");
+        let layouts: [&[(&str, &str)]; 9] = [
+            &[("otp", &uri)],
+            &[("otp", "")],
+            &[("TimeOtp-Secret-Base32", seed)],
+            &[("TimeOtp-Secret-Base32", seed), ("TimeOtp-Algorithm", "MD5")],
+            &[("TimeOtp-Secret-Hex", "48656c6c6f")],
+            &[("TimeOtp-Secret-Base32", "")],
+            &[("TOTP Seed", seed), ("TOTP Settings", "30;S")],
+            &[("TOTP Seed", "")],
+            &[("TOTP Settings", "30;6"), ("TimeOtp-Length", "8")],
+        ];
+        for strings in layouts {
+            let entry = entry_of(strings);
+            assert_eq!(
+                has_totp(&entry),
+                totp_of(&entry).is_some(),
+                "(strings {strings:?}): expected has_totp to match whether a TOTP is read"
+            );
+        }
     }
 
     #[test]
