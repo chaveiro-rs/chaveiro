@@ -24,7 +24,9 @@
 //!   until it ends, and exits with its status. The launcher sees the status it saw
 //!   before, and only one agent is left running.
 //! - The second process has no console (`DETACHED_PROCESS`): a console host would hold a
-//!   full handle to it too.
+//!   full handle to it too. So Ctrl+C in the terminal that started it does not reach it.
+//!   A debug build started from a terminal does not restart, to keep Ctrl+C for
+//!   development, and reports the measure as not applied.
 //!
 //! On other systems nothing is restarted: the agent carries on as it was started.
 
@@ -49,8 +51,8 @@ pub enum Restart {
         started: StartedSignal,
         /// Whether the agent runs out of its launcher's reach: applied in a second process
         /// that heard from its first one that the first restricted itself, unsupported on
-        /// other systems, failed otherwise (the restart could not be made, or the signal was
-        /// not received).
+        /// other systems, failed otherwise (the restart could not be made, the signal was
+        /// not received, or it was skipped in a debug build run from a terminal).
         outcome: MeasureOutcome,
     },
     /// This process started the agent, which serves or ended: exit with `code`.
@@ -74,7 +76,39 @@ pub fn restart_detached(started_signal: Option<&str>) -> Restart {
         let (started, outcome) = connect_started_signal(value);
         return Restart::CarryOn { started, outcome };
     }
+    if stays_in_terminal(cfg!(debug_assertions), stdin_is_terminal()) {
+        return Restart::CarryOn {
+            started: StartedSignal::none(),
+            outcome: MeasureOutcome::Failed(kept_in_terminal()),
+        };
+    }
     restart_detached_with(std::env::args_os().skip(1).collect())
+}
+
+/// Whether to skip the restart so Ctrl+C keeps working: only a debug build, and only with
+/// a terminal on standard input, where a developer runs it. The restarted process would
+/// have no console, so Ctrl+C would end the first process and leave the agent running.
+const fn stays_in_terminal(debug_build: bool, stdin_is_terminal: bool) -> bool {
+    debug_build && stdin_is_terminal
+}
+
+/// Why the restart was skipped, as the measure's failure.
+fn kept_in_terminal() -> io::Error {
+    io::Error::other(
+        "skipped: a debug build started from a terminal stays in it, so Ctrl+C ends it",
+    )
+}
+
+#[cfg(windows)]
+fn stdin_is_terminal() -> bool {
+    use std::io::IsTerminal as _;
+    io::stdin().is_terminal()
+}
+
+// Nothing restarts elsewhere, so there is nothing to keep.
+#[cfg(not(windows))]
+const fn stdin_is_terminal() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -253,6 +287,18 @@ mod tests {
         assert_eq!(SignalName::parse(&first.to_string()).unwrap(), first);
         assert_ne!(first, second, "(two random names): expected different names");
         assert_eq!(first.pipe_path(), format!(r"\\.\pipe\{first}"));
+    }
+
+    #[test]
+    fn only_a_debug_build_with_a_terminal_on_stdin_skips_the_restart() {
+        assert!(stays_in_terminal(true, true));
+        assert!(!stays_in_terminal(true, false), "(debug build, stdin not a terminal)");
+        assert!(!stays_in_terminal(false, true), "(release build, stdin a terminal)");
+        assert!(!stays_in_terminal(false, false));
+        assert_eq!(
+            kept_in_terminal().to_string(),
+            "skipped: a debug build started from a terminal stays in it, so Ctrl+C ends it"
+        );
     }
 
     #[cfg(not(windows))]

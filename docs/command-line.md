@@ -20,6 +20,15 @@ It stays in the foreground and logs to standard error. A second copy exits with 
 and leaves the first one alone. `chaveiro stop`, `SIGTERM` and Ctrl+C all end it the same
 way: keys wiped, sockets removed, exit status 0.
 
+On Windows the agent starts its own program again, with no console, and serves from that
+second process, out of reach of the program that launched it
+([why](security.md#the-agent-process)). The process you started exits once the second one
+serves, with status 0, or with the second one's status if that one ends first. So a
+terminal gets its prompt back, and neither Ctrl+C nor closing the terminal ends the agent:
+`chaveiro stop` does. A debug build started from a terminal does not restart, so Ctrl+C
+still ends it while you develop; `chaveiro status` then reports `launcher_handle_dropped`
+as a hardening problem.
+
 `--config <file>` reads that file instead of the default one, and the file must exist: a
 typo in the path is an error (exit status 1), not a start with no keys. Without
 `--config`, a missing default file is an empty configuration, as on a first run.

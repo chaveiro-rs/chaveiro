@@ -147,7 +147,8 @@ fn main() -> ExitCode {
 
     // On Windows the process the launcher started only starts the agent again, out of the
     // launcher's reach, and exits with the status the agent gives it. Before anything else:
-    // the log, the lock and the endpoints are the second process's.
+    // the log, the lock and the endpoints are the second process's. A debug build started
+    // from a terminal stays in it, so Ctrl+C still ends it.
     let (started, restarted) = match restart::restart_detached(started_signal.as_deref()) {
         Restart::Exit { code } => std::process::exit(code),
         Restart::CarryOn { started, outcome } => (started, outcome),
