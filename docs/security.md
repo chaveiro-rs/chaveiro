@@ -127,6 +127,28 @@ works and where it stops.
 | Secrets held between requests sealed, their key pinned in the agent's memory | nothing beyond pinning yet | |
 | Stack wiped after each request | a dump of the agent's process | |
 
+## The settings of the machine
+
+Some of these protections hold only if the machine is set a certain way. `chaveiro status`
+lists the settings under `machine`, and `chaveiro-agent --check` under `Machine`, each as
+`on`, `off` or `unknown`. They are notes: the agent runs the same either way, and none of
+them fails `--check`. Each is read without elevation and without starting a program; one
+that cannot be read that way is `unknown`.
+
+| Row | Read from | The protection that depends on it |
+| --- | --- | --- |
+| `disk-encryption` | Windows: the shell's `System.Volume.BitLockerProtection` of the volume holding the state directory. Linux: whether that volume stands on dm-crypt (`/sys/dev/block`, a `CRYPT-` device mapper uuid). macOS: not read, so `unknown` | What the agent keeps on disk (the vault's cache, the quick unlock envelope, the audit log, the files of the credential store) against someone who takes the disk, and the hibernation file and swap with it ([A full memory image](#a-full-memory-image)) |
+| `swap-encryption` | Linux: each area of `/proc/swaps` on dm-crypt or in memory (zram) | A secret swapped out before it was pinned, or by a process that could not pin it, and a hibernation image written to swap |
+| `hibernation` | Windows: the power capabilities (`GetPwrCapabilities`): the machine can hibernate and `hiberfil.sys` is there. Listed only while the vault or a key does not lock on `suspend` | A vault or key that stays unlocked through a suspend is written to `hiberfil.sys` ([A full memory image](#a-full-memory-image)) |
+| `ptrace-restriction` | Linux: Yama's `/proc/sys/kernel/yama/ptrace_scope`, on above 0; a kernel without Yama is off | Keeping your other programs from attaching to the window or the dialog before they harden themselves ([Get in before the hardening](#the-agents-window)) |
+| `integrity-protection` | macOS: System Integrity Protection, from `csr_get_active_config`, the call `csrutil status` makes. Off when it allows debugging (`task_for_pid`, the kernel debugger, DTrace) or writing the system's files | The task port the hardened runtime closes, which root can open while SIP is off |
+| `credential-store` | The store the agent chose at start. Listed when it is the files under the state directory: `chaveiro status` only, since choosing a store may move entries | The vault's tokens, API key and quick unlock envelope, which those files keep unencrypted, readable by anything running as you and by anyone with the disk unless `disk-encryption` is on |
+
+FileVault is not read: the one reader that needs no administrator is the `fdesetup`
+program, and the agent does not start a program to fill in its status. For the same reason
+macOS hibernation (`hibernatemode`, which `pmset` reads) is not listed. Hibernation on
+Linux writes to swap, which `swap-encryption` covers.
+
 ## How requests are judged
 
 1. `ssh` asks for the identities and gets every public key, locked or not.

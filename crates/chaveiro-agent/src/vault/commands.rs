@@ -888,6 +888,7 @@ mod tests {
             service,
             quick_unlock: Arc::new(FakeQuickUnlockSystem::default()),
             credential_store: None,
+            credential_store_in_files: false,
         }
     }
 

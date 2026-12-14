@@ -424,6 +424,29 @@ msgid "{days}d {hours}h"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgctxt "machine setting state"
+msgid "on"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "machine setting state"
+msgid "off"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "machine setting state"
+msgid "unknown"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "machine"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "(notes: the agent runs the same either way)"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "problems"
 msgstr ""
 

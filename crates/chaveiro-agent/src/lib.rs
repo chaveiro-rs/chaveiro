@@ -22,6 +22,8 @@
 //! - [`helpers`]: refusing to start a dialog or a window program that changed since the
 //!   daemon started.
 //! - [`arguments`]: the command line.
+//! - [`machine_notes`]: the machine settings the protections depend on, as notes of the
+//!   status and of `--check`.
 
 #![forbid(unsafe_code)]
 
@@ -39,6 +41,7 @@ mod events;
 pub mod hardening;
 pub mod helpers;
 pub mod keys;
+pub mod machine_notes;
 mod policy_edit;
 pub mod prompter;
 mod reload_approval;

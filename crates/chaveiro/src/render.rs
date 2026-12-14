@@ -16,9 +16,9 @@ use chaveiro_platform::local_time::UtcOffsets;
 use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
-    Problem, SHORT_ITEM_ID_LENGTH, SshKey, SshKeyCertificate, SshKeyCertificateState, SshKeyState,
-    VaultItem, VaultItemType, VaultLoginMethod, VaultQuickUnlock, VaultSshKeyCreated, VaultState,
-    VaultStatus, VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
+    MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey, SshKeyCertificate, SshKeyCertificateState,
+    SshKeyState, VaultItem, VaultItemType, VaultLoginMethod, VaultQuickUnlock, VaultSshKeyCreated,
+    VaultState, VaultStatus, VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -114,6 +114,39 @@ fn table(style: Style, rows: &[Vec<(String, Option<Tone>)>]) -> String {
     out
 }
 
+/// The `machine` section of `chaveiro status`: one row per setting a protection depends on,
+/// its state painted as a warning when it leaves that protection without it. Empty for no
+/// notes, which is what an older agent sends.
+fn machine_section(style: Style, notes: &[MachineNote]) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let rows: Vec<Vec<(String, Option<Tone>)>> = notes
+        .iter()
+        .map(|note| {
+            let state = match note.state.as_str() {
+                "on" => tr!("machine setting state" => "on"),
+                "off" => tr!("machine setting state" => "off"),
+                _ => tr!("machine setting state" => "unknown"),
+            };
+            let tone = if note.exposes { Tone::Warning } else { Tone::Dim };
+            vec![
+                (format!("  {}", note.setting), Some(Tone::Strong)),
+                (state.to_owned(), Some(tone)),
+                (note.detail.clone(), None),
+            ]
+        })
+        .collect();
+    format!(
+        "
+{}  {}
+{}",
+        style.paint(Tone::Strong, tr!("machine")),
+        style.paint(Tone::Dim, tr!("(notes: the agent runs the same either way)")),
+        table(style, &rows)
+    )
+}
+
 fn problems_section(style: Style, problems: &[Problem]) -> String {
     if problems.is_empty() {
         return String::new();
@@ -205,6 +238,7 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
         rows.push((tr!("row label" => "helpers"), helpers_readable_words(style, readable)));
     }
     write_rows(&mut out, style, &rows);
+    out.push_str(&machine_section(style, &status.machine));
     out.push_str(&problems_section(style, &status.problems));
     out
 }
@@ -1331,6 +1365,7 @@ mod tests {
             vault: None,
             credential_store: None,
             configuration: None,
+            machine: Vec::new(),
             problems: Vec::new(),
             capabilities: None,
         }
@@ -2053,6 +2088,40 @@ mod tests {
         // Programs read the kind, which stays the same word.
         let json = serde_json::to_string(&status_with.problems[0]).unwrap();
         assert!(json.starts_with(r#"{"kind":"certificate","subject":"work""#), "received: {json}");
+    }
+
+    #[test]
+    fn machine_notes_get_a_section_of_their_own_before_the_problems() {
+        let note = |setting: &str, state: &str, exposes: bool, detail: &str| MachineNote {
+            setting: setting.into(),
+            state: state.into(),
+            exposes,
+            detail: detail.into(),
+        };
+        let with_notes = DaemonStatus {
+            machine: vec![
+                note("disk-encryption", "off", true, "BitLocker is off on C:\\"),
+                note("hibernation", "unknown", false, "no answer"),
+            ],
+            problems: vec![Problem { kind: None, subject: "old".into(), message: "gone".into() }],
+            ..sample_status()
+        };
+        let text = status(Style::PLAIN, &with_notes);
+        assert!(
+            text.ends_with(
+                "\nmachine  (notes: the agent runs the same either way)\n  \
+                 disk-encryption  off      BitLocker is off on C:\\\n  \
+                 hibernation      unknown  no answer\n\nproblems\n  old  gone\n"
+            ),
+            "(status with machine notes): expected the section before the problems | received: {text}"
+        );
+        assert!(!status(Style::PLAIN, &sample_status()).contains("machine"), "(no notes)");
+        let portuguese =
+            rendered_in(Language::BrazilianPortuguese, || status(Style::PLAIN, &with_notes));
+        assert!(
+            portuguese.contains("  disk-encryption  desligado"),
+            "(pt-BR): expected the state translated and the setting kept | received: {portuguese}"
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy::{KeyPolicy, PromptMode, Retention};
 use chaveiro_core::timestamp::{rfc3339_utc, utc_time_words};
 use chaveiro_platform::ipc::{Listener, Stream};
+use chaveiro_platform::machine_settings::read_machine_settings;
 use chaveiro_prompt_proto::KeySource;
 use chaveiro_proto::{
     ControlError, DaemonStatus, ErrorCode, Problem, ProblemKind, Request, Response, SshKey,
@@ -40,6 +41,7 @@ use crate::events::forward_events;
 use crate::hardening;
 use crate::helpers::{HelperGuard, SystemInstallAccess, helpers_readable, install_warnings};
 use crate::keys::KeyProblem;
+use crate::machine_notes;
 use crate::policy_edit::{self, EditLimits};
 use crate::reload_approval;
 use crate::requester::requester_of;
@@ -419,6 +421,28 @@ fn helpers_readable_by_the_user(guards: &[Arc<HelperGuard>]) -> Option<bool> {
     helpers_readable(&SystemInstallAccess, &programs)
 }
 
+/// The machine notes of the status: the settings read now, hibernation only while a suspend
+/// leaves something unlocked, and the credential store when it is the files.
+fn machine_notes_of(state: &DaemonState, keys: &[KeyStatus]) -> Vec<chaveiro_proto::MachineNote> {
+    let vault_locks_on_suspend = state
+        .vault
+        .as_ref()
+        .map(|_| state.vault_relocks_on(chaveiro_core::policy::RelockEvent::Suspend));
+    let context = machine_notes::NoteContext {
+        everything_locks_on_suspend: machine_notes::everything_locks_on_suspend(
+            vault_locks_on_suspend,
+            keys.iter().map(|key| (key.kind, &key.policy.relock_on)),
+        ),
+        credential_files: state
+            .vault
+            .as_ref()
+            .filter(|vault| vault.credential_store_in_files)
+            .and_then(|vault| vault.credential_store.clone()),
+    };
+    let readings = read_machine_settings(&state.options.paths.state_dir);
+    machine_notes::machine_notes(&readings, &context)
+}
+
 fn status(state: &DaemonState) -> DaemonStatus {
     let keys = state.agent.statuses();
     let paths = &state.options.paths;
@@ -450,6 +474,7 @@ fn status(state: &DaemonState) -> DaemonStatus {
             verified: baseline.verified,
             detail: baseline.detail,
         }),
+        machine: machine_notes_of(state, &keys),
         problems: problems(&key_problems, hardening::problems())
             .into_iter()
             .chain(certificate_problems(&keys))
@@ -910,6 +935,20 @@ mod tests {
             Some(expected.as_str()),
             "(credential store of a vault on the real client)"
         );
+        // The files keep the entries unencrypted: a machine note says so, and only for them.
+        let store_note = status
+            .machine
+            .iter()
+            .find(|note| note.setting == machine_notes::CREDENTIAL_STORE_SETTING);
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(store_note, None, "(system store): expected no note");
+        } else {
+            let note = store_note.expect("(files): expected a credential-store note");
+            assert!(
+                note.exposes && note.detail.starts_with(&expected),
+                "(credential-store note): expected the files named and exposed | received: {note:?}"
+            );
+        }
     }
 
     #[test]

@@ -760,6 +760,12 @@ pub struct DaemonStatus {
     /// approved. Absent from a daemon older than the field, which keeps no baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration: Option<ConfigurationStatus>,
+    /// The machine settings the daemon's protections depend on: disk and swap encryption,
+    /// hibernation, Yama, System Integrity Protection, a credential store kept in files.
+    /// Notes, not problems: the daemon runs the same either way. Empty from a daemon older
+    /// than the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machine: Vec<MachineNote>,
     /// What does not work: keys of the configuration that are not served, hardening
     /// measures that did not apply, secrets that could not be kept out of swap.
     pub problems: Vec<Problem>,
@@ -769,6 +775,21 @@ pub struct DaemonStatus {
     /// [`ErrorCode::UnknownRequest`] as "not supported".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
+}
+
+/// One machine setting a protection of the daemon depends on, as [`DaemonStatus::machine`]
+/// lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineNote {
+    /// Which setting: `disk-encryption`, `swap-encryption`, `hibernation`,
+    /// `ptrace-restriction`, `integrity-protection` or `credential-store`.
+    pub setting: String,
+    /// `on`, `off` or `unknown`: whether the setting is on, or could not be read.
+    pub state: String,
+    /// Whether this state leaves the protection that depends on the setting without it.
+    pub exposes: bool,
+    /// What was read, or why nothing could be.
+    pub detail: String,
 }
 
 /// Where the configuration in force stands against the baseline of what the user last
@@ -4577,6 +4598,12 @@ mod tests {
                 verified: true,
                 detail: "verified against the baseline at the first unlock".into(),
             }),
+            machine: vec![MachineNote {
+                setting: "ptrace-restriction".into(),
+                state: "off".into(),
+                exposes: true,
+                detail: "ptrace_scope 0".into(),
+            }],
             problems: vec![Problem {
                 kind: Some(ProblemKind::Key),
                 subject: "old".into(),
@@ -4601,6 +4628,23 @@ mod tests {
         );
         let read: DaemonStatus = serde_json::from_str(&without).unwrap();
         assert_eq!(read.sealing, None);
+    }
+
+    #[test]
+    fn machine_notes_are_read_back_and_an_old_daemon_sends_none() {
+        let line = serde_json::to_string(&sample_status()).unwrap();
+        assert!(
+            line.contains(
+                r#""machine":[{"setting":"ptrace-restriction","state":"off","exposes":true,"detail":"ptrace_scope 0"}]"#
+            ),
+            "(status json): expected the machine notes | received: {line}"
+        );
+        let mut older = serde_json::to_value(sample_status()).unwrap();
+        older.as_object_mut().unwrap().remove("machine");
+        let read: DaemonStatus = serde_json::from_value(older).unwrap();
+        assert!(read.machine.is_empty(), "(older daemon): expected no notes | received: {read:?}");
+        let none = DaemonStatus { machine: Vec::new(), ..sample_status() };
+        assert!(!serde_json::to_string(&none).unwrap().contains("machine"));
     }
 
     #[test]
