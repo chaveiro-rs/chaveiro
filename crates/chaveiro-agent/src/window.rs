@@ -374,9 +374,13 @@ impl WindowSlot {
                 old_identity.pid, new_identity.pid
             ));
             self.replaced.lock().unwrap_or_else(PoisonError::into_inner).push(old);
-            // A raise sent to the old window before the new one took over reached it: the
-            // old process passes it on as it ends (see the window's `EndReplaced`).
-            let _ = events.drop_window(old_identity);
+            // A raise queued on the old window's subscription before the new one took over
+            // still reaches it, and the old process passes it on as it ends (see the
+            // window's `EndReplaced`). One held because the old window had no subscription
+            // then would be lost with it: the new window takes it.
+            if let Some(event) = events.drop_window(old_identity) {
+                events.publish_to_window(&event, new_identity);
+            }
             return Ok(());
         }
         Err(self.take_back(old, new_identity, events))
@@ -885,6 +889,32 @@ pub(crate) mod tests {
             old_subscription.try_next(),
             Err(mpsc::TryRecvError::Disconnected),
             "(old window, not taken back): expected its subscription ended"
+        );
+    }
+
+    #[test]
+    fn a_raise_held_for_the_old_window_passes_to_the_new_one() {
+        let launcher = FakeWindowLauncher::as_process(WINDOW);
+        let events = EventHub::default();
+        let slot = WindowSlot::new(Box::new(launcher.clone()))
+            .waiting_for_replacements(Duration::from_secs(30));
+        slot.open(&events, true).unwrap();
+        launcher.next_as(FRESH);
+        // `chaveiro gui` while the old window is between subscriptions: held for it.
+        events.publish_to_window(&Event::Raise, WINDOW);
+
+        let fresh_subscription = thread::scope(|scope| {
+            let replacing = scope.spawn(|| slot.replace(&requester_as(WINDOW), &events));
+            until_fresh_is_the_window(&slot);
+            let fresh_subscription = events.subscribe(Some(FRESH)).unwrap();
+            assert_eq!(replacing.join().unwrap(), Ok(()));
+            fresh_subscription
+        });
+
+        assert_eq!(
+            fresh_subscription.queued(),
+            [Event::Raise],
+            "(new window): expected the raise held for the old one"
         );
     }
 
