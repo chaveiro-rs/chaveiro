@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Linux: dm-crypt under the state directory and under the swap areas, from `/sys` and
+//! Linux: dm-crypt under a directory and under the swap areas, from `/sys` and
 //! `/proc/swaps`, and Yama from `/proc/sys/kernel/yama/ptrace_scope`. All of them are
 //! readable by any user.
 

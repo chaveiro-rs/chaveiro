@@ -58,7 +58,8 @@ fn check(config_file: Option<PathBuf>) -> ExitCode {
             report.text.push_str(&check::install_report(&config_file, &home));
             report.text.push_str(&check::sealing_report());
             // Notes, never a failure: see `machine_report`.
-            report.text.push_str(&check::machine_report(&config_file, &home, &paths.state_dir));
+            let stored_dirs = [paths.state_dir.as_path(), paths.cache_dir.as_path()];
+            report.text.push_str(&check::machine_report(&config_file, &home, &stored_dirs));
             report
         }
         (Err(error), _) => check::Report { text: format!("{error}\n"), passed: false },

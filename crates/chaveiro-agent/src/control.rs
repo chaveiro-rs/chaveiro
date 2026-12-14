@@ -439,7 +439,8 @@ fn machine_notes_of(state: &DaemonState, keys: &[KeyStatus]) -> Vec<chaveiro_pro
             .filter(|vault| vault.credential_store_in_files)
             .and_then(|vault| vault.credential_store.clone()),
     };
-    let readings = read_machine_settings(&state.options.paths.state_dir);
+    let paths = &state.options.paths;
+    let readings = read_machine_settings(&[paths.state_dir.as_path(), paths.cache_dir.as_path()]);
     machine_notes::machine_notes(&readings, &context)
 }
 

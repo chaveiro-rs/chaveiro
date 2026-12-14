@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Windows: BitLocker on the volume of the state directory, from the shell's
+//! Windows: BitLocker on the volume of a directory, from the shell's
 //! `System.Volume.BitLockerProtection` property, and hibernation, from the power
 //! capabilities. Both read without elevation: the BitLocker WMI class
 //! (`Win32_EncryptableVolume`) needs an administrator, the shell property does not.
@@ -37,18 +37,24 @@ pub trait PowerCapabilities {
     fn hibernation(&self) -> Result<HibernationCapability, String>;
 }
 
-/// The root of the volume `directory` is on, as `C:\`; `None` for a share or a path
-/// without a drive letter. Read from the text, so it works the same on every system.
+/// Finds the volume a directory is on.
+pub trait VolumeOfPath {
+    /// The root of the volume that holds `directory`, as `C:\`, the folder a volume is
+    /// mounted on (`C:\data\`), or a share (`\\server\share\`).
+    ///
+    /// # Errors
+    /// The system could not tell.
+    fn volume_root(&self, directory: &Path) -> Result<String, String>;
+}
+
+/// `path` without the `\\?\` prefix `std::fs::canonicalize` gives it: `\\?\C:\x` is
+/// `C:\x`, `\\?\UNC\server\share` is `\\server\share`.
 #[must_use]
-pub fn volume_root(directory: &Path) -> Option<String> {
-    let text = directory.to_string_lossy();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
-    let mut characters = text.chars();
-    match (characters.next(), characters.next()) {
-        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => {
-            Some(format!("{}:\\", letter.to_ascii_uppercase()))
-        }
-        _ => None,
+pub fn without_verbatim_prefix(path: &str) -> String {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{share}")
+    } else {
+        path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
     }
 }
 
@@ -57,15 +63,24 @@ pub fn volume_root(directory: &Path) -> Option<String> {
 /// locked, 8 waiting for activation (encrypted with a key kept in the clear), 0 a volume
 /// BitLocker cannot encrypt.
 #[must_use]
-pub fn disk_encryption(property: &dyn BitLockerProperty, directory: &Path) -> SettingReading {
+pub fn disk_encryption(
+    volumes: &dyn VolumeOfPath,
+    property: &dyn BitLockerProperty,
+    directory: &Path,
+) -> SettingReading {
     let setting = MachineSetting::DiskEncryption;
-    let Some(root) = volume_root(directory) else {
+    let root = match volumes.volume_root(directory) {
+        Ok(root) => root,
+        Err(error) => return SettingReading::new(setting, SettingState::Unknown, error),
+    };
+    // BitLocker is a property of a local volume; a share's encryption is the server's.
+    if root.starts_with(r"\\") {
         return SettingReading::new(
             setting,
             SettingState::Unknown,
-            format!("{} is not on a drive letter", directory.display()),
+            format!("{} is on the share {root}", directory.display()),
         );
-    };
+    }
     let (state, detail) = match property.protection(&root) {
         Ok(Some(1 | 6)) => (SettingState::On, format!("BitLocker on {root}")),
         Ok(Some(3)) => (SettingState::Off, format!("BitLocker is still encrypting {root}")),
@@ -126,6 +141,29 @@ impl BitLockerProperty for ShellBitLockerProperty {
     }
 }
 
+/// The system's volumes: the directory's real path, through junctions and links, then the
+/// volume that path is on, so a folder a volume is mounted on gives that volume. A
+/// directory not made yet is on the volume of its nearest parent that is.
+#[cfg(windows)]
+pub struct SystemVolumes;
+
+#[cfg(windows)]
+impl VolumeOfPath for SystemVolumes {
+    fn volume_root(&self, directory: &Path) -> Result<String, String> {
+        let existing = super::nearest_existing_directory(directory);
+        let canonical = std::fs::canonicalize(existing).map_err(|error| {
+            format!(
+                "(volume of {}): expected its real path | received: {error}",
+                existing.display()
+            )
+        })?;
+        let path = without_verbatim_prefix(&canonical.to_string_lossy());
+        system::volume_path_name(&path).map_err(|error| {
+            format!("(volume of {path}): expected the volume it is on | received: {error}")
+        })
+    }
+}
+
 /// The system's power capabilities.
 #[cfg(windows)]
 pub struct SystemPowerCapabilities;
@@ -150,6 +188,7 @@ mod system {
         GPS_DEFAULT, IPropertyStore, PSGetPropertyKeyFromName, SHGetPropertyStoreFromParsingName,
     };
     use windows::core::{HSTRING, w};
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
     use windows_sys::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
 
     use super::HibernationCapability;
@@ -192,6 +231,21 @@ mod system {
         // `value` and any error were dropped.
         unsafe { CoUninitialize() };
         read
+    }
+
+    /// `GetVolumePathNameW` of `path`: the root of the volume it is on, ending in `\`.
+    pub(super) fn volume_path_name(path: &str) -> std::io::Result<String> {
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        // The volume's root is never longer than the path it holds; MAX_PATH at least, as
+        // the documentation suggests.
+        let mut root = vec![0_u16; wide.len().max(261)];
+        let capacity = u32::try_from(root.len()).map_err(std::io::Error::other)?;
+        // SAFETY: `wide` ends in a NUL, and `root` holds `capacity` characters.
+        if unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), capacity) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let root = root.split(|&unit| unit == 0).next().unwrap_or_default();
+        Ok(String::from_utf16_lossy(root))
     }
 
     /// What `GetPwrCapabilities` says of hibernation.
@@ -247,6 +301,19 @@ mod tests {
         }
     }
 
+    /// A system that puts every directory on one volume, or cannot tell.
+    struct FakeVolumeOfPath(Result<String, String>);
+
+    impl VolumeOfPath for FakeVolumeOfPath {
+        fn volume_root(&self, _directory: &Path) -> Result<String, String> {
+            self.0.clone()
+        }
+    }
+
+    fn on_c() -> FakeVolumeOfPath {
+        FakeVolumeOfPath(Ok("C:\\".to_owned()))
+    }
+
     fn state_dir() -> PathBuf {
         PathBuf::from(r"c:\Users\ana\AppData\Local\chaveiro\state")
     }
@@ -266,7 +333,7 @@ mod tests {
         ];
         for (answer, expected) in cases {
             let shell = FakeBitLockerProperty::answering(answer.clone());
-            let reading = disk_encryption(&shell, &state_dir());
+            let reading = disk_encryption(&on_c(), &shell, &state_dir());
             assert_eq!(
                 reading.state, expected,
                 "(BitLocker answer {answer:?}): expected {expected:?} | received: {reading:?}"
@@ -275,13 +342,102 @@ mod tests {
         }
     }
 
+    /// The shell is asked about the volume the system names, which a junction or a mounted
+    /// folder can put anywhere, not about the drive letter in the directory's text.
     #[test]
-    fn a_directory_without_a_drive_letter_is_unknown_without_asking() {
-        let shell = FakeBitLockerProperty::answering(Ok(Some(1)));
-        let reading = disk_encryption(&shell, Path::new(r"\\server\share\chaveiro"));
-        assert_eq!(reading.state, SettingState::Unknown);
-        assert!(shell.asked.borrow().is_empty(), "(share): expected the shell not asked");
-        assert_eq!(volume_root(Path::new(r"\\?\D:\state")).as_deref(), Some("D:\\"));
+    fn the_shell_is_asked_about_the_volume_the_system_names() {
+        let shell = FakeBitLockerProperty::answering(Ok(Some(2)));
+        let mounted = FakeVolumeOfPath(Ok(r"C:\data\".to_owned()));
+        let reading = disk_encryption(&mounted, &shell, &state_dir());
+        assert_eq!(shell.asked.borrow().as_slice(), [r"C:\data\"], "(volume asked about)");
+        assert_eq!(
+            (reading.state, reading.detail.as_str()),
+            (SettingState::Off, r"BitLocker is off on C:\data\")
+        );
+    }
+
+    #[test]
+    fn a_share_or_a_volume_that_cannot_be_found_is_unknown_without_asking() {
+        let cases = [
+            (
+                FakeVolumeOfPath(Ok(r"\\server\share\".to_owned())),
+                r"c:\Users\ana\AppData\Local\chaveiro\state is on the share \\server\share\",
+            ),
+            (FakeVolumeOfPath(Err("(volume of x): denied".to_owned())), "(volume of x): denied"),
+        ];
+        for (volumes, detail) in cases {
+            let shell = FakeBitLockerProperty::answering(Ok(Some(1)));
+            let reading = disk_encryption(&volumes, &shell, &state_dir());
+            assert_eq!(
+                (reading.state, reading.detail.as_str()),
+                (SettingState::Unknown, detail),
+                "(volume {:?}): expected unknown | received: {reading:?}",
+                volumes.0
+            );
+            assert!(
+                shell.asked.borrow().is_empty(),
+                "(volume {:?}): expected the shell not asked",
+                volumes.0
+            );
+        }
+    }
+
+    #[test]
+    fn a_canonical_path_loses_its_verbatim_prefix() {
+        assert_eq!(without_verbatim_prefix(r"\\?\D:\state"), r"D:\state");
+        assert_eq!(without_verbatim_prefix(r"\\?\UNC\server\share\x"), r"\\server\share\x");
+        assert_eq!(without_verbatim_prefix(r"C:\state"), r"C:\state");
+    }
+
+    /// The real volume of a directory comes from its real path: a relative path, whose
+    /// text names no drive, a directory not made yet, and one behind a junction are all on
+    /// the volume of the directory they stand for.
+    #[cfg(windows)]
+    #[test]
+    fn the_system_names_the_volume_of_a_real_path() {
+        let scratch =
+            std::env::temp_dir().join(format!("chaveiro-volume-of-path-{}", std::process::id()));
+        let target = scratch.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let expected = SystemVolumes.volume_root(&target).unwrap();
+        assert!(
+            expected.ends_with('\\') && !expected.starts_with(r"\\?\"),
+            "(volume of {}): expected a root such as C:\\ | received: {expected:?}",
+            target.display()
+        );
+        let current = SystemVolumes.volume_root(Path::new(".")).unwrap();
+        let current_dir = std::env::current_dir().unwrap();
+        assert!(
+            without_verbatim_prefix(
+                &std::fs::canonicalize(&current_dir).unwrap().to_string_lossy()
+            )
+            .to_lowercase()
+            .starts_with(&current.to_lowercase()),
+            "(volume of .): expected the root of {} | received: {current:?}",
+            current_dir.display()
+        );
+        let not_made = target.join("not").join("made");
+        assert_eq!(
+            SystemVolumes.volume_root(&not_made).unwrap(),
+            expected,
+            "(volume of a directory not made yet)"
+        );
+        // A junction is followed to its target, whatever its own text says.
+        let junction = scratch.join("junction");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
+        assert_eq!(
+            SystemVolumes.volume_root(&junction).unwrap(),
+            expected,
+            "(volume behind a junction)"
+        );
+        std::fs::remove_dir(&junction).unwrap();
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
@@ -308,7 +464,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_system_readers_answer_without_elevation() {
-        let reading = disk_encryption(&ShellBitLockerProperty, &std::env::temp_dir());
+        let reading =
+            disk_encryption(&SystemVolumes, &ShellBitLockerProperty, &std::env::temp_dir());
         assert!(
             reading.state != SettingState::Unknown || !reading.detail.contains("expected"),
             "(BitLocker of the temporary directory): expected an answer | received: {reading:?}"
