@@ -173,6 +173,11 @@ pub struct AuditEvent {
     /// serial and the authority that signed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<AuditCertificate>,
+    /// The vault the record is about, by the name of its `[vaults.<name>]` table. None for
+    /// a record about no vault, and for the vault of a `[vault]` table, whose records read
+    /// as they did before a file could name several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
 }
 
 impl AuditEvent {
@@ -191,6 +196,7 @@ impl AuditEvent {
             approval: None,
             process: None,
             certificate: None,
+            vault: None,
         }
     }
 }
