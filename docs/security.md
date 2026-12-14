@@ -589,13 +589,21 @@ Some copies remain out of reach:
   pipe with a random name that only you can open; the first process answers only a client
   whose process id is the second process's, and tells it whether restricting its own access
   list worked. The second reports `launcher_handle_dropped` as applied only after it heard
-  that it did: the option on its command line alone proves nothing. The first process lived 80
-  to 350 ms in these runs, elevated or not; in that window the launcher still holds full access to it, and
-  through it could change what the second process becomes. A launcher that is already
-  hostile gains nothing new from this: it chose which program to start. `chaveiro status
-  --json` lists `launcher_handle_dropped` among the measures once the agent runs that way;
-  if the restart fails, the agent serves from the first process and reports the measure as
-  failed. A test enumerates every handle in the system
+  that it did: the option on its command line alone proves nothing.
+
+  The first process is not protected while it runs, which took 80 to 350 ms in these runs,
+  elevated or not. Until it restricts its access list, any program of yours can open it with
+  full access, and a launcher that keeps its handle keeps full access to it for that whole
+  time. A program of yours that is already running and watching for the agent to start can
+  use either way in: write into the first process or start a thread in it, and make the
+  second process whatever it wants, before any key is loaded. The restart closes the gap
+  for good only once the second process exists. It protects against a program that shows
+  up later and finds a launcher's handle lying around, not against one that was waiting
+  for the start.
+
+  `chaveiro status --json` lists `launcher_handle_dropped` among the measures once the
+  agent runs that way; if the restart fails, the agent serves from the first process and
+  reports the measure as failed. A test enumerates every handle in the system
   (`NtQuerySystemInformation`) and checks that no program of yours holds more than query,
   wait and end on the restarted process, and that the same check catches a launcher that
   keeps its handle. Not checked: Explorer at a real login, since the check needs a
