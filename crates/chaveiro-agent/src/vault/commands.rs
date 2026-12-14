@@ -92,6 +92,26 @@ pub(crate) fn status_of(daemon: &DaemonState, vault: &OpenVault) -> VaultStatus 
     }
 }
 
+/// `vault` as a row of `chaveiro status`: its status with its name, lock timer, the
+/// events that lock it, and whether quick unlock is on.
+pub(crate) fn row_of(daemon: &DaemonState, vault: &OpenVault) -> chaveiro_proto::VaultRow {
+    let quick_unlock = vault
+        .service
+        .capabilities()
+        .quick_unlock
+        .then(|| quick_unlock_status_of(daemon, vault).ok().map(|held| held.enabled))
+        .flatten();
+    chaveiro_proto::VaultRow {
+        name: vault.name.clone(),
+        status: status_of(daemon, vault),
+        lock_after: daemon
+            .vault_lock_after(&vault.name)
+            .map_or_else(|| "never".to_owned(), chaveiro_core::duration::format_duration),
+        relock_on: daemon.vault_relock_events(vault).iter().map(ToString::to_string).collect(),
+        quick_unlock,
+    }
+}
+
 /// Answers `vault-status`.
 pub(crate) fn status(
     state: &DaemonState,

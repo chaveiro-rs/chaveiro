@@ -175,8 +175,8 @@ fn main() -> ExitCode {
     chaveiro_platform::panic_report::install();
     // First, so that `--help`, `--version` and a usage error come out in the language too.
     chaveiro::language::select_process_language();
-    let command = match cli::parse(std::env::args_os().skip(1)) {
-        Ok(command) => command,
+    let (command, vault) = match cli::parse_invocation(std::env::args_os().skip(1)) {
+        Ok(invocation) => (invocation.command, invocation.vault),
         Err(message) => {
             // `message` names the invalid value and the expected shape, in English.
             eprintln!("chaveiro: {message}\n\n{}", tr!("Run `chaveiro --help` for the commands."));
@@ -356,6 +356,12 @@ fn main() -> ExitCode {
     };
     let deadline = AnswerDeadline::new(paths.control.to_string(), move || interrupter.interrupt());
     let mut client = Client::with_answer_deadline(stream, deadline);
+    // Before the command's first request: an agent that cannot tell vaults apart would
+    // answer for the wrong one.
+    if let Err(failure) = run::name_the_vault(&mut client, vault.as_deref()) {
+        eprintln!("chaveiro: {failure}");
+        return ExitCode::FAILURE;
+    }
     if command == Command::Reload {
         // Only for a file that reads: otherwise no dialog opens and the notice misleads.
         // The file is the one the agent says it reads, which `--config` may have moved.

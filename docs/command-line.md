@@ -184,6 +184,9 @@ chaveiro autostart enable    Start the agent at login, and now
 chaveiro autostart disable   Stop starting it at login (a running agent keeps running)
 ```
 
+`--vault <name>` picks one of [several vaults](#the-vault) for the `vault` commands and for
+`ssh new` and `ssh import`.
+
 A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout` and
 `sync` do not apply to it. `add`, `edit`, `rm`, `restore`, `ssh new` and `ssh import`
 write to the file.
@@ -223,6 +226,16 @@ stop](security.md#restarting)), or not and why (no record yet, waiting for the
 first unlock of a named key or the vault, nothing to check one with, a record that cannot be
 read or that fails its check, or a file you refused to load). A record that fails or is
 refused is also a `configuration` problem. An agent older than the field leaves it out.
+Each vault has a `vault` row: its name, whether it is locked, its account and server or its
+database file, how long it stays unlocked unused (`lock_after`), the session events that
+lock it (`relock_on` of its table and of the keys it serves) and, where the source has it,
+whether quick unlock is on. In `status --json` these are the `vaults` array, in the order
+of the configuration: each entry has the fields of `vault status --json` plus `name`,
+`lock_after` (`15m`, or `never`), `relock_on` (`screen-lock`, `suspend`, `logout`) and
+`quick_unlock` (`true` or `false`, left out where the source has none). The `vault` object
+stays as it was, for the vault called `default` or else the first one, so scripts that
+read it keep working. An agent older than the array leaves it out, and `chaveiro status`
+then shows its one vault's row as before.
 With a vault, the `secrets` row (`credential_store` in `status --json`) says where its
 tokens and API key are kept: Windows Credential Manager, the macOS login Keychain or, in
 a Developer ID build, the macOS data protection Keychain, a Secret
@@ -501,9 +514,29 @@ the agent's own log say so and point to `chaveiro ssh unlock`.
 
 These commands need a [`[vault]` section](configuration.md#vault) that names the server
 (or, [for a database file](#a-keepass-database), the file). With
-[several vaults](configuration.md#several-vaults) they act on the one called `default`, or
-on the only one, except `chaveiro vault lock`, which locks them all. When that vault did not
-open at start, they fail with the reason rather than act on another vault.
+[several vaults](configuration.md#several-vaults), `--vault <name>` picks the one a command
+acts on, by the name of its `[vaults.<name>]` table (`default` for a `[vault]` table).
+Without it they act on the one called `default`, or on the only one, except
+`chaveiro vault lock`, which locks them all. When that vault did not open at start, they
+fail with the reason rather than act on another vault. `--vault` goes with every `vault`
+command that acts on a vault, `vault keepass change-key` and `vault quick-unlock`
+included, and with `ssh new` and `ssh import`, which write to the vault it names. It does
+not go with `vault generate` and `vault keepass create`, which need no open vault, nor
+with `status`, which lists every vault. `vault list` lists the items of one vault: the one
+`--vault` names, or the default one; run it once per vault to see them all.
+
+```console
+$ chaveiro vault unlock --vault work
+Type the master password in the chaveiro dialog.
+Vault unlocked: ~/work.kdbx, 1 SSH key at hand.
+
+$ chaveiro vault list --vault work
+```
+
+An agent older than names (one whose `status --json` does not list `vault-names` under
+`capabilities`) serves one vault, called `default`. `--vault default` works with it;
+another name is refused before the command's request is sent, since that agent would act
+on its one vault instead.
 The master password goes to the agent, never through the command's arguments: the agent
 opens its dialog, or asks in the terminal when no dialog can open, and the command waits
 for the outcome. Ctrl+C closes the dialog.

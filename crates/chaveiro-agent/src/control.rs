@@ -557,8 +557,9 @@ fn status(state: &DaemonState) -> DaemonStatus {
         sealing: Some(hardening::sealing_backend()),
         helpers_readable: helpers_readable_by_the_user(&state.helper_guards),
         update_installed: state.executable.replaced(),
-        // One vault until the status lists them all: the default one, or the first.
+        // The default vault, or the first, for the clients that read one; then all of them.
         vault: state.default_or_first_vault().map(|vault| commands::status_of(state, vault)),
+        vaults: state.vaults.iter().map(|vault| commands::row_of(state, vault)).collect(),
         credential_store: state
             .default_or_first_vault()
             .and_then(|vault| vault.credential_store.clone()),

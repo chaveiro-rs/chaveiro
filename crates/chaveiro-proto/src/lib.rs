@@ -817,9 +817,15 @@ pub struct DaemonStatus {
     /// field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub update_installed: bool,
-    /// The vault, when the daemon has one.
+    /// The default vault, else the first the configuration names, when the daemon has
+    /// one. Kept beside [`vaults`](Self::vaults) for the clients that read only this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<VaultStatus>,
+    /// Every vault the daemon opened, in the order of the configuration. Empty without a
+    /// vault, and from a daemon older than the field, which has only
+    /// [`vault`](Self::vault).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vaults: Vec<VaultRow>,
     /// Where the vault's tokens, API key and quick unlock key are kept, in words: Credential
     /// Manager, the Keychain, the Secret Service collection, or the files under the state
     /// directory with the reason the Secret Service was not used. Absent when the daemon
@@ -846,6 +852,28 @@ pub struct DaemonStatus {
     /// [`ErrorCode::UnknownRequest`] as "not supported".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
+}
+
+/// One vault of [`DaemonStatus::vaults`]: its status with its name and how it locks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultRow {
+    /// The vault's name in the configuration: `default` for a `[vault]` table, `<name>`
+    /// for `[vaults.<name>]`. The name a request's `vault` takes.
+    pub name: String,
+    /// The vault, as [`Request::VaultStatus`] for that name answers.
+    #[serde(flatten)]
+    pub status: VaultStatus,
+    /// `lock_after` of the vault's table as the configuration writes it: `15m`, or
+    /// `never`.
+    pub lock_after: String,
+    /// The session events that lock the vault, as the configuration writes them
+    /// (`screen-lock`, `suspend`, `logout`): those of its table and of the keys it
+    /// serves.
+    pub relock_on: Vec<String>,
+    /// Whether quick unlock is turned on. Absent where the source has none, or its record
+    /// could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_unlock: Option<bool>,
 }
 
 /// One machine setting a protection of the daemon depends on, as [`DaemonStatus::machine`]
@@ -2822,6 +2850,8 @@ struct OutgoingRequest<'a> {
     version: u32,
     #[serde(skip_serializing_if = "is_false")]
     terminal: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vault: Option<&'a str>,
     #[serde(flatten)]
     request: &'a Request,
 }
@@ -2839,7 +2869,10 @@ struct RequestHead {
 
 /// Writes `request` as one line.
 pub fn write_request(sink: &mut impl Write, request: &Request) -> io::Result<()> {
-    write_line(sink, &OutgoingRequest { version: PROTOCOL_VERSION, terminal: false, request })
+    write_line(
+        sink,
+        &OutgoingRequest { version: PROTOCOL_VERSION, terminal: false, vault: None, request },
+    )
 }
 
 /// Reads the next request.
@@ -3148,18 +3181,28 @@ pub type DaemonGaveUp<'a> = &'a (dyn Fn() -> bool + Sync);
 pub struct Client<S: Read + Write> {
     stream: WipingBufReader<S>,
     deadline: Option<AnswerDeadline>,
+    /// The vault each request names, see [`Client::name_vault`].
+    vault: Option<String>,
 }
 
 impl<S: Read + Write> Client<S> {
     /// Speaks the protocol over `stream`, waiting for each answer as long as it takes.
     pub fn new(stream: S) -> Self {
-        Self { stream: WipingBufReader::new(stream), deadline: None }
+        Self { stream: WipingBufReader::new(stream), deadline: None, vault: None }
     }
 
     /// Speaks the protocol over `stream`, giving up on an answer that takes longer than
     /// its request's [`AnswerWait`]: see [`AnswerDeadline`].
     pub fn with_answer_deadline(stream: S, deadline: AnswerDeadline) -> Self {
-        Self { stream: WipingBufReader::new(stream), deadline: Some(deadline) }
+        Self { stream: WipingBufReader::new(stream), deadline: Some(deadline), vault: None }
+    }
+
+    /// Names `vault` in every request sent from now on, or none with `None`. A daemon
+    /// reads the name only when it lists [`capability::VAULT_NAMES`], and only for vault
+    /// requests; one older than that answers for its one vault, so the caller checks
+    /// first.
+    pub fn name_vault(&mut self, vault: Option<String>) {
+        self.vault = vault;
     }
 
     /// Ends the conversation and gives the stream back.
@@ -3200,7 +3243,11 @@ impl<S: Read + Write> Client<S> {
     /// has an [`AnswerDeadline`] and the answer is late.
     pub fn call(&mut self, request: &Request) -> Result<Response, CallError> {
         self.within_deadline(request, |client| {
-            write_request(client.stream.get_mut(), request)?;
+            let vault = client.vault.as_deref();
+            write_line(
+                client.stream.get_mut(),
+                &OutgoingRequest { version: PROTOCOL_VERSION, terminal: false, vault, request },
+            )?;
             refused_as_error(read_response(&mut client.stream)?)
         })
     }
@@ -3226,9 +3273,10 @@ impl<S: Read + Write> Client<S> {
         S: Sync,
     {
         self.within_deadline(request, |client| {
+            let vault = client.vault.as_deref();
             write_line(
                 client.stream.get_mut(),
-                &OutgoingRequest { version: PROTOCOL_VERSION, terminal: true, request },
+                &OutgoingRequest { version: PROTOCOL_VERSION, terminal: true, vault, request },
             )?;
             loop {
                 let Some(line) =
@@ -5007,6 +5055,7 @@ mod tests {
             helpers_readable: Some(true),
             update_installed: false,
             vault: Some(sample_vault()),
+            vaults: Vec::new(),
             credential_store: Some("Secret Service, collection \"Login\"".into()),
             configuration: Some(ConfigurationStatus {
                 verified: true,
@@ -5956,6 +6005,68 @@ mod tests {
             "(capabilities): expected {} listed",
             capability::VAULT_NAMES
         );
+    }
+
+    /// #208: a client told a vault's name sends it with every request, plain and
+    /// answering, and the daemon reads it back; told none, it sends none.
+    #[test]
+    fn a_client_names_its_vault_in_every_request_once_told() {
+        let mut client =
+            Client::new(ScriptedDaemon::answering(&[Response::Stopping, Response::Stopping]));
+        client.name_vault(Some("work".to_owned()));
+        client.call(&Request::VaultLock).unwrap();
+        client
+            .call_answering(&Request::VaultUnlock, &ScriptedDaemon::input_pending, &mut |_, _| {
+                TerminalAnswer::Refused
+            })
+            .unwrap();
+        let sent = String::from_utf8(client.into_inner().received).unwrap();
+        assert_eq!(
+            sent,
+            "{\"version\":1,\"vault\":\"work\",\"request\":\"vault-lock\"}\n\
+             {\"version\":1,\"terminal\":true,\"vault\":\"work\",\"request\":\"vault-unlock\"}\n"
+        );
+        let read = read_request(&mut Cursor::new(sent.lines().next().unwrap().to_owned() + "\n"))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.vault.as_deref(), Some("work"), "(read back): {read:?}");
+
+        let mut unnamed = Client::new(ScriptedDaemon::answering(&[Response::Stopping]));
+        unnamed.name_vault(None);
+        unnamed.call(&Request::VaultLock).unwrap();
+        assert_eq!(
+            String::from_utf8(unnamed.into_inner().received).unwrap(),
+            "{\"version\":1,\"request\":\"vault-lock\"}\n"
+        );
+    }
+
+    /// #208: the status lists every vault with its name beside the vault it always had,
+    /// and a status without the list, from an older daemon, still reads.
+    #[test]
+    fn the_status_lists_every_vault_and_one_without_the_list_still_reads() {
+        let row = |name: &str| VaultRow {
+            name: name.to_owned(),
+            status: sample_vault(),
+            lock_after: "15m".to_owned(),
+            relock_on: vec!["screen-lock".to_owned(), "suspend".to_owned()],
+            quick_unlock: Some(false),
+        };
+        let status = DaemonStatus { vaults: vec![row("default"), row("work")], ..sample_status() };
+        let line = serde_json::to_string(&status).unwrap();
+        for wanted in [
+            r#""vault":{"server""#,
+            r#""vaults":[{"name":"default","server""#,
+            r#""lock_after":"15m","relock_on":["screen-lock","suspend"],"quick_unlock":false"#,
+            r#"{"name":"work""#,
+        ] {
+            assert!(line.contains(wanted), "(status json): expected {wanted} | received: {line}");
+        }
+        assert_eq!(serde_json::from_str::<DaemonStatus>(&line).unwrap(), status);
+
+        let older = serde_json::to_string(&sample_status()).unwrap();
+        assert!(!older.contains("\"vaults\""), "(no rows): expected no vaults | received: {older}");
+        assert_eq!(serde_json::from_str::<DaemonStatus>(&older).unwrap().vaults, Vec::new());
     }
 
     #[test]

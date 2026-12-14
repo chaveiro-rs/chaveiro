@@ -362,9 +362,11 @@ table or `[vaults.<name>]` tables, never both: move the settings of `[vault]` un
 
 Each vault has its own state: its copy, its session or database, its lock, its timers and
 its quick unlock. Unlocking, locking, a wrong password, `lock_after` and the events of
-`relock_on` concern one vault and leave the others as they are. `chaveiro vault` and the
-window act on the vault called `default`, or on the only one, and refuse to guess when
-there are several and none is called `default`. Which one that is follows the file, so
+`relock_on` concern one vault and leave the others as they are. `chaveiro vault` commands
+act on the vault [`--vault <name>`](command-line.md#the-vault) names, and `chaveiro status`
+has a row for each vault. Without `--vault`, the commands and the window act on the vault
+called `default`, or on the only one, and refuse to guess when there are several and none
+is called `default`. Which one that is follows the file, so
 when it does not open they say so and never act on another one. The other vaults serve
 their keys, whose dialogs unlock them, and lock on their own. `chaveiro vault lock` locks
 them all, and `chaveiro ssh lock` locks each vault that serves a key. Two vaults cannot
