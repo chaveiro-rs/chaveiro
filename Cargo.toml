@@ -58,6 +58,9 @@ aes-gcm = { version = "0.11.1", default-features = false }
 # not public.
 arboard = { version = "3.7.0", default-features = false }
 argon2 = { version = "0.6.0", default-features = false }
+# The thread pool Argon2's lanes run on (`secret::on_scrubbing_pool`). Already in the
+# lockfile through argon2's `parallel` feature.
+rayon = { version = "1.12.0", default-features = false }
 base64 = { version = "0.23.1", default-features = false }
 cbc = { version = "0.2.1", default-features = false }
 # ChaCha20 of the KDBX outer cipher and inner stream. Already in the lockfile through Slint's

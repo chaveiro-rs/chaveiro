@@ -161,6 +161,47 @@ fn scrub_stack_then(inspect: impl FnOnce(&[u8])) {
     inspect(std::hint::black_box(&area));
 }
 
+/// Runs `work` on a rayon pool of its own, of up to `threads` threads named `name-N`, and
+/// wipes every thread's stack with [`scrub_stack`] before it returns.
+///
+/// Parallel iterators inside `work`, such as Argon2's lanes, run on this pool instead of
+/// rayon's global one, whose threads live as long as the process and never wipe what the
+/// work left on their stacks. The pool goes away when this returns. `threads` is held to
+/// the processors there are, so a parameter a file chose cannot start thousands of threads.
+///
+/// # Errors
+///
+/// The pool's threads could not start. `work` did not run.
+pub fn on_scrubbing_pool<R: Send>(
+    name: &str,
+    threads: usize,
+    work: impl FnOnce() -> R + Send,
+) -> std::io::Result<R> {
+    let processors = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    on_pool_then_scrub(name, threads.clamp(1, processors), work, scrub_stack)
+}
+
+/// [`on_scrubbing_pool`] with exactly `threads` threads, and `scrub` run on each of them
+/// after `work`, so a test can look at what the scrub wiped.
+fn on_pool_then_scrub<R: Send>(
+    name: &str,
+    threads: usize,
+    work: impl FnOnce() -> R + Send,
+    scrub: impl Fn() + Sync,
+) -> std::io::Result<R> {
+    let name = name.to_owned();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(SCRUBBING_THREAD_STACK_BYTES)
+        .thread_name(move |index| format!("{name}-{index}"))
+        .build()
+        .map_err(std::io::Error::other)?;
+    let result = pool.install(work);
+    // Every thread runs the broadcast from its idle loop, the frame the work ran below.
+    pool.broadcast(|_| scrub());
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -220,6 +261,78 @@ mod tests {
             .expect("(scrubbing thread): expected it to start")
             .join()
             .expect("(scrub on a scrubbing thread): expected it to return | received: a panic");
+    }
+
+    #[test]
+    fn a_scrubbing_pool_wipes_what_the_work_left_on_every_thread() {
+        const THREADS: usize = 3;
+        let markers = Mutex::new(std::collections::HashMap::new());
+        let wiped_on = Mutex::new(Vec::new());
+        let answer = on_pool_then_scrub(
+            "scrub-pool-test",
+            THREADS,
+            || {
+                // As Argon2's lanes do, the work leaves something on each thread's stack.
+                rayon::broadcast(|context| {
+                    let marker = leave_a_marker_below(16);
+                    markers.lock().unwrap().insert(context.index(), marker);
+                });
+                42
+            },
+            || {
+                let index = rayon::current_thread_index()
+                    .expect("(scrub): expected it to run on a thread of the pool");
+                let marker = markers.lock().unwrap()[&index].clone();
+                scrub_stack_then(|area| {
+                    let start = area.as_ptr().addr();
+                    let wiped = start..start + area.len();
+                    assert!(
+                        wiped.start <= marker.start && marker.end <= wiped.end,
+                        "(wiped area of thread {index}): expected to cover the marker at {marker:#x?} | received: {wiped:#x?}"
+                    );
+                    let offset = marker.start - wiped.start;
+                    let kept = area[offset..offset + marker.len()]
+                        .iter()
+                        .filter(|byte| **byte != 0)
+                        .count();
+                    assert_eq!(
+                        kept, 0,
+                        "(marker bytes of thread {index} after the scrub): expected 0 not zero | received: {kept}"
+                    );
+                });
+                wiped_on.lock().unwrap().push(index);
+            },
+        )
+        .expect("(scrubbing pool): expected its threads to start");
+
+        assert_eq!(answer, 42, "(work's result): expected it returned as it was");
+        let mut wiped_on = wiped_on.into_inner().unwrap();
+        wiped_on.sort_unstable();
+        assert_eq!(
+            wiped_on,
+            (0..THREADS).collect::<Vec<_>>(),
+            "(threads scrubbed): expected every thread of the pool once | received: {wiped_on:?}"
+        );
+    }
+
+    #[test]
+    fn a_scrubbing_pool_runs_on_named_threads_and_never_more_than_the_processors() {
+        let processors = std::thread::available_parallelism().unwrap().get();
+        let (threads, name) = on_scrubbing_pool("argon2-test", usize::MAX, || {
+            (rayon::current_num_threads(), std::thread::current().name().map(str::to_owned))
+        })
+        .unwrap();
+        assert_eq!(
+            threads, processors,
+            "(pool asked for usize::MAX threads): expected the {processors} processors | received: {threads}"
+        );
+        assert!(
+            name.as_deref().is_some_and(|name| name.starts_with("argon2-test-")),
+            "(thread the work ran on): expected a name starting with argon2-test- | received: {name:?}"
+        );
+        let (threads, _) =
+            on_scrubbing_pool("argon2-test", 0, || (rayon::current_num_threads(), ())).unwrap();
+        assert_eq!(threads, 1, "(pool asked for 0 threads): expected 1 | received: {threads}");
     }
 
     /// Set for the child process of

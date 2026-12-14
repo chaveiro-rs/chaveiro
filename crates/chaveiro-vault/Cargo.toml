@@ -32,5 +32,9 @@ sha2 = { workspace = true }
 ureq = { workspace = true, features = ["rustls-no-provider", "platform-verifier"] }
 zeroize = { workspace = true, features = ["alloc", "serde"] }
 
+[dev-dependencies]
+# Tells whether anything started rayon's global pool.
+rayon = { workspace = true }
+
 [lints]
 workspace = true
