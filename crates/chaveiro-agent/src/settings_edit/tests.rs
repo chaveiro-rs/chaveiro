@@ -223,3 +223,73 @@ fn an_invalid_value_is_refused_with_the_configuration_s_message() {
     assert_eq!(error.reason.as_deref(), Some("invalid-setting"), "received: {error:?}");
     assert!(error.message.contains("prompt_timeout"), "received: {}", error.message);
 }
+
+fn only_record(sandbox: &Sandbox) -> String {
+    let records = policy_audit_lines(sandbox);
+    assert_eq!(records.len(), 1, "(audit): expected one policy record | received: {records:?}");
+    records.into_iter().next().unwrap_or_default()
+}
+
+#[test]
+fn a_file_changed_while_the_dialog_is_open_is_not_written_nor_recorded_as_allowed() {
+    let sandbox = Sandbox::new("settings-changed-during", &config_with(""));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start(&sandbox, &dialog);
+    let during = format!("{}# edited while the dialog was open\n", file_of(&sandbox));
+    let path = sandbox.options.config_file.clone();
+    let written = during.clone();
+    dialog.while_open(move || fs::write(path, written).unwrap());
+
+    let error = refusal(set(&daemon, vec![text("vault.lock_after", "1h")]));
+
+    assert_eq!(error.reason.as_deref(), Some("config-changed"), "received: {error:?}");
+    assert_eq!(file_of(&sandbox), during, "(file): expected the hand edit kept");
+    let record = only_record(&sandbox);
+    assert!(
+        record.contains(r#""outcome":"refused""#)
+            && record.contains(r#""reason":"config-changed""#),
+        "(audit): expected the change recorded as refused, config-changed | received: {record}"
+    );
+}
+
+fn failing_rename(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("(rename): expected success | received: injected failure"))
+}
+
+#[test]
+fn a_write_that_fails_is_recorded_as_failed() {
+    let sandbox = Sandbox::new("settings-unwritable", &config_with(""));
+    let daemon = start(&sandbox, &ScriptedDialog::default());
+    let before = file_of(&sandbox);
+
+    super::TEST_RENAME.set(Some(failing_rename));
+    let response = set(&daemon, vec![text("vault.lock_after", "5m")]);
+    super::TEST_RENAME.set(None);
+
+    let error = refusal(response);
+    assert_eq!(error.reason.as_deref(), Some("config-unwritable"), "received: {error:?}");
+    assert_eq!(file_of(&sandbox), before);
+    let record = only_record(&sandbox);
+    assert!(
+        record.contains(r#""outcome":"failed""#)
+            && record.contains(r#""reason":"config-unwritable""#),
+        "(audit): expected the change recorded as failed | received: {record}"
+    );
+}
+
+#[test]
+fn an_approved_mixed_save_records_every_change_with_the_approval() {
+    let sandbox = Sandbox::new("settings-mixed", &config_with(""));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start(&sandbox, &dialog);
+
+    applied(set(&daemon, vec![text("vault.lock_after", "1h"), text("vault.cli_gate", "master")]));
+
+    let record = only_record(&sandbox);
+    assert!(
+        record.contains("vault.lock_after 15m → 1h")
+            && record.contains("vault.cli_gate confirm → master")
+            && record.contains(r#""approval":"master-password""#),
+        "(audit): expected both changes and the approval in one record | received: {record}"
+    );
+}

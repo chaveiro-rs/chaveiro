@@ -29,7 +29,7 @@ use chaveiro_proto::{
 use crate::control::Caller;
 use crate::daemon::DaemonState;
 use crate::reload_approval::{LooseningVerdict, approve_loosening};
-use crate::vault::commands::{not_answered, vault_event};
+use crate::vault::commands::{audit_outcome_of, not_answered, vault_event};
 
 /// Answers `settings`: the configuration in force.
 pub(crate) fn settings(state: &DaemonState) -> Response {
@@ -88,7 +88,7 @@ pub(crate) fn set_settings(
     wanted: &[chaveiro_proto::SettingEdit],
 ) -> Response {
     let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
-    let file = ConfigFile::new(&state.options.config_file);
+    let file = config_file(state);
     let path = file.path().display().to_string();
     let before = match file.read() {
         Ok(text) => text,
@@ -147,14 +147,24 @@ pub(crate) fn set_settings(
         return Response::SettingsSet { settings: Box::new(settings_of(state)), changes };
     }
 
-    match approve_loosening(state, caller, &rewrite.config, SETTINGS_PURPOSE_PREFIX) {
-        LooseningVerdict::Nothing => record_tightening(state, caller, &changes),
-        LooseningVerdict::Approved => {}
-        LooseningVerdict::Refused(outcome) => {
+    let approval = match approve_loosening(state, caller, &rewrite.config) {
+        LooseningVerdict::Nothing => None,
+        LooseningVerdict::Asked(asked) if asked.accepted() => Some(asked.approval),
+        LooseningVerdict::Asked(asked) => {
+            if asked.outcome.is_worth_recording() {
+                record_settings(
+                    state,
+                    caller,
+                    &changes,
+                    audit_outcome_of(&asked.outcome),
+                    None,
+                    asked.outcome.audit_reason(),
+                );
+            }
             let refused = not_answered(
                 "settings",
                 "an approval of what it loosens",
-                outcome,
+                asked.outcome,
                 Prompter::Graphical,
             );
             return Response::Error(ControlError {
@@ -162,11 +172,19 @@ pub(crate) fn set_settings(
                 ..refused
             });
         }
-    }
+    };
 
     // The dialog may have stayed open a while: the file is checked again just before it is
-    // replaced.
+    // replaced. Each way out is recorded once, with what became of the change.
     if file.read().ok() != Some(before) {
+        record_settings(
+            state,
+            caller,
+            &changes,
+            AuditOutcome::Refused,
+            approval,
+            Some("config-changed"),
+        );
         return refused(
             ErrorCode::Failed,
             "config-changed",
@@ -177,23 +195,63 @@ pub(crate) fn set_settings(
         );
     }
     if let Err(error) = file.replace(&rewrite.text) {
+        record_settings(
+            state,
+            caller,
+            &changes,
+            AuditOutcome::Failed,
+            approval,
+            Some("config-unwritable"),
+        );
         return refused(
             ErrorCode::Failed,
             "config-unwritable",
             format!("({path}): expected the configuration written | received: {error}"),
         );
     }
+    record_settings(state, caller, &changes, AuditOutcome::Allowed, approval, None);
     // The text approved and written is what is loaded, not the file read again.
     state.load_edited(rewrite.config, Some(rewrite.text));
     Response::SettingsSet { settings: Box::new(settings_of(state)), changes }
 }
 
-/// Records an edit that loosened nothing, so the log holds every change of the file the
-/// agent made, as it does for a policy edit.
-fn record_tightening(state: &DaemonState, caller: &Caller<'_>, changes: &[String]) {
+/// How a test puts the configuration file in place.
+#[cfg(test)]
+type Rename = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+
+#[cfg(test)]
+thread_local! {
+    /// What puts the file in place in this thread's tests, when one makes the write fail.
+    pub(crate) static TEST_RENAME: std::cell::Cell<Option<Rename>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The configuration file the agent loaded.
+fn config_file(state: &DaemonState) -> ConfigFile {
+    let file = ConfigFile::new(&state.options.config_file);
+    #[cfg(test)]
+    if let Some(rename) = TEST_RENAME.get() {
+        return file.with_rename(rename);
+    }
+    file
+}
+
+/// Records a settings change once, with every setting it changed (what loosened and what
+/// did not), how it was approved, and why it was not written when it was not. The log then
+/// holds every change of the file the agent made, as it does for a policy edit.
+fn record_settings(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    changes: &[String],
+    outcome: AuditOutcome,
+    approval: Option<&str>,
+    reason: Option<&str>,
+) {
     state.audit.record(AuditEvent {
         purpose: Some(format!("{SETTINGS_PURPOSE_PREFIX}{}", changes.join("; "))),
-        ..vault_event(AuditAction::Policy, AuditOutcome::Allowed, "settings", caller)
+        approval: approval.map(str::to_owned),
+        reason: reason.map(str::to_owned),
+        ..vault_event(AuditAction::Policy, outcome, "settings", caller)
     });
 }
 

@@ -243,13 +243,17 @@ pub(crate) fn reload(state: &DaemonState, caller: &Caller<'_>) -> Response {
             ));
         }
     };
-    let outcome = match approve_loosening(state, caller, &config, RELOAD_PURPOSE_PREFIX) {
-        // The text read and shown, not the file read again: it may have changed while the
-        // dialog was open.
-        LooseningVerdict::Nothing | LooseningVerdict::Approved => {
-            return reloaded(state, config, text);
+    let outcome = match approve_loosening(state, caller, &config) {
+        LooseningVerdict::Nothing => return reloaded(state, config, text),
+        LooseningVerdict::Asked(asked) => {
+            asked.record(state, caller, RELOAD_PURPOSE_PREFIX);
+            // The text read and shown, not the file read again: it may have changed while
+            // the dialog was open.
+            if asked.accepted() {
+                return reloaded(state, config, text);
+            }
+            asked.outcome
         }
-        LooseningVerdict::Refused(outcome) => outcome,
     };
     let refused =
         not_answered("reload", "an approval of what it loosens", outcome, Prompter::Graphical);
@@ -266,22 +270,56 @@ pub(crate) fn reload(state: &DaemonState, caller: &Caller<'_>) -> Response {
 
 /// What [`approve_loosening`] came to.
 pub(crate) enum LooseningVerdict {
-    /// The configuration loosens nothing: no dialog, no record.
+    /// The configuration loosens nothing: no dialog.
     Nothing,
-    /// It loosens, and the user approved it in the dialog.
-    Approved,
-    /// It loosens, and the dialog ended otherwise.
-    Refused(QuestionOutcome),
+    /// It loosens, and the dialog was asked.
+    Asked(LooseningAsked),
+}
+
+/// A dialog about what loosens, and how it ended. Nothing is recorded yet: a reload records
+/// it at once, a settings change once it knows whether the file was written.
+pub(crate) struct LooseningAsked {
+    /// How the dialog ended.
+    pub(crate) outcome: QuestionOutcome,
+    /// How the user proved it was them, for the record when the dialog was accepted.
+    pub(crate) approval: &'static str,
+    /// The keys and `settings` that loosen, for the record's subject.
+    pub(crate) subject: String,
+    loosening: Loosening,
+}
+
+impl LooseningAsked {
+    pub(crate) const fn accepted(&self) -> bool {
+        matches!(self.outcome, QuestionOutcome::Accepted)
+    }
+
+    /// Records the dialog as a reload does: the loosened changes after `purpose_prefix`,
+    /// the approval when accepted, and why not otherwise.
+    fn record(&self, state: &DaemonState, caller: &Caller<'_>, purpose_prefix: &str) {
+        if !self.outcome.is_worth_recording() {
+            return;
+        }
+        state.audit.record(AuditEvent {
+            purpose: Some(self.loosening.purpose(purpose_prefix)),
+            approval: self.accepted().then(|| self.approval.to_owned()),
+            reason: self.outcome.audit_reason().map(str::to_owned),
+            ..vault_event(
+                AuditAction::Policy,
+                audit_outcome_of(&self.outcome),
+                &self.subject,
+                caller,
+            )
+        });
+    }
 }
 
 /// Asks about what `config` loosens against what is in force, as a reload does: one dialog,
-/// one proof, recorded as `policy` with a purpose that starts with `purpose_prefix`. A
-/// configuration that loosens nothing asks nothing. The caller holds `state.policy_edit`.
+/// one proof. A configuration that loosens nothing asks nothing. The caller holds
+/// `state.policy_edit`, and records the outcome.
 pub(crate) fn approve_loosening(
     state: &DaemonState,
     caller: &Caller<'_>,
     config: &Config,
-    purpose_prefix: &str,
 ) -> LooseningVerdict {
     let loosening = Loosening::of(state, config);
     if loosening.is_empty() {
@@ -289,21 +327,12 @@ pub(crate) fn approve_loosening(
     }
     let proof = Proof::for_reload(state, &loosening);
     let outcome = ask_about_reload(state, caller, &loosening, &proof);
-    let accepted = matches!(outcome, QuestionOutcome::Accepted);
-    if outcome.is_worth_recording() {
-        state.audit.record(AuditEvent {
-            purpose: Some(loosening.purpose(purpose_prefix)),
-            approval: accepted.then(|| proof.approval().to_owned()),
-            reason: outcome.audit_reason().map(str::to_owned),
-            ..vault_event(
-                AuditAction::Policy,
-                audit_outcome_of(&outcome),
-                &loosening.subject(),
-                caller,
-            )
-        });
-    }
-    if accepted { LooseningVerdict::Approved } else { LooseningVerdict::Refused(outcome) }
+    LooseningVerdict::Asked(LooseningAsked {
+        outcome,
+        approval: proof.approval(),
+        subject: loosening.subject(),
+        loosening,
+    })
 }
 
 fn reloaded(state: &DaemonState, config: Config, text: Option<String>) -> Response {
