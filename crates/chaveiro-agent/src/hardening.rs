@@ -12,6 +12,7 @@ use chaveiro_core::seal::{
 use chaveiro_platform::memory::{
     HardeningScope, LockedMemory, MeasureOutcome, harden_process as harden_this_process,
 };
+use chaveiro_platform::mitigation::{self, Policies};
 use chaveiro_platform::sealing::detect_memory_sealer;
 
 use crate::diagnostics;
@@ -30,17 +31,26 @@ static SEALING: OnceLock<SealingReport> = OnceLock::new();
 const RESTART_MEASURE: &str = "launcher_handle_dropped";
 
 /// Hardens this process, registers the sealer of this system, and logs how each went, with
-/// `restarted`, how the restart out of the launcher's reach went
-/// ([`chaveiro_platform::restart::restart_detached`]).
+/// the measures taken before: `restarted`, how the restart out of the launcher's reach went
+/// ([`chaveiro_platform::restart::restart_detached`]), `library_search`, how
+/// [`mitigation::restrict_library_search`] went, and the mitigation policies the restart
+/// gave the process, read back from the system.
 ///
 /// Call it once, first thing, before any key is loaded: the measures cannot be undone and
 /// only protect what is created after them. A measure that fails is logged and the daemon
 /// goes on; running with most of the protection beats not running.
-pub fn harden_process(restarted: MeasureOutcome) {
+pub fn harden_process(restarted: MeasureOutcome, library_search: MeasureOutcome) {
     let hardening = harden_this_process(HardeningScope::Daemon);
     chaveiro_core::secret::set_memory_guard(&LOCKED_MEMORY);
-    let report =
-        REPORT.get_or_init(|| HardeningReport::with_restart(&hardening.measures(), &restarted));
+    let policies = mitigation::read_back(Policies::ALL);
+    let report = REPORT.get_or_init(|| {
+        let mut startup = vec![
+            (RESTART_MEASURE, &restarted),
+            (mitigation::LIBRARY_SEARCH_MEASURE, &library_search),
+        ];
+        startup.extend(policies.iter().map(|(name, outcome)| (*name, outcome)));
+        HardeningReport::with_startup(&hardening.measures(), &startup)
+    });
     diagnostics::info(format_args!("hardening: {}", report.summary()));
     for failure in &report.failures {
         diagnostics::warning(format_args!("hardening: {failure}"));
@@ -173,14 +183,13 @@ impl HardeningReport {
         Self { applied, failures }
     }
 
-    /// [`HardeningReport::of`] the process's `measures` and the restart's outcome.
-    fn with_restart(
+    /// [`HardeningReport::of`] the process's `measures`, then the ones taken at `startup`
+    /// before them.
+    fn with_startup(
         measures: &[(&'static str, &MeasureOutcome)],
-        restarted: &MeasureOutcome,
+        startup: &[(&'static str, &MeasureOutcome)],
     ) -> Self {
-        let mut all = measures.to_vec();
-        all.push((RESTART_MEASURE, restarted));
-        Self::of(&all)
+        Self::of(&[measures, startup].concat())
     }
 
     /// One line naming the measures in effect.
@@ -221,23 +230,44 @@ mod tests {
     }
 
     #[test]
-    fn the_restart_is_a_measure_like_the_others() {
+    fn the_measures_taken_at_startup_are_reported_like_the_others() {
         let measures = [("process_access_restricted", &MeasureOutcome::Applied)];
+        let applied = MeasureOutcome::Applied;
+        let policy_off = MeasureOutcome::Failed(io::Error::other("the policy is off (flags 0x0)"));
 
-        let restarted = HardeningReport::with_restart(&measures, &MeasureOutcome::Applied);
-        assert_eq!(restarted.applied, ["process_access_restricted", "launcher_handle_dropped"]);
+        let windows = HardeningReport::with_startup(
+            &measures,
+            &[
+                (RESTART_MEASURE, &applied),
+                (mitigation::LIBRARY_SEARCH_MEASURE, &applied),
+                ("extension_points_disabled", &applied),
+                ("microsoft_signed_only", &policy_off),
+            ],
+        );
+        assert_eq!(
+            windows.applied,
+            [
+                "process_access_restricted",
+                "launcher_handle_dropped",
+                "library_search_system32",
+                "extension_points_disabled"
+            ]
+        );
+        assert_eq!(
+            windows.failures,
+            [
+                "(microsoft_signed_only): expected it to apply | received: the policy is off (flags 0x0)"
+            ]
+        );
 
-        // Other systems do not restart, which is not news.
-        let elsewhere = HardeningReport::with_restart(&measures, &MeasureOutcome::Unsupported);
+        // Other systems neither restart nor have the policies, which is not news.
+        let unsupported = MeasureOutcome::Unsupported;
+        let elsewhere = HardeningReport::with_startup(
+            &measures,
+            &[(RESTART_MEASURE, &unsupported), ("extension_points_disabled", &unsupported)],
+        );
         assert_eq!(elsewhere.applied, ["process_access_restricted"]);
         assert_eq!(elsewhere.failures, [] as [String; 0]);
-
-        let refused = MeasureOutcome::Failed(io::Error::from(io::ErrorKind::PermissionDenied));
-        let failed = HardeningReport::with_restart(&measures, &refused);
-        assert_eq!(
-            failed.failures,
-            ["(launcher_handle_dropped): expected it to apply | received: permission denied"]
-        );
     }
 
     #[test]

@@ -4,7 +4,6 @@
 //! restarted role through [`launch`], the way `chaveiro-agent` restarts itself, and the
 //! test then looks at every handle in the system that names the restarted process.
 
-use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
@@ -19,6 +18,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::*;
+use crate::handle_table::{HandleEntry, system_handles};
 use crate::win32::CurrentUser;
 
 /// Which part of a restart a re-executed test binary plays.
@@ -34,66 +34,6 @@ const HELD_PREFIX: &str = "chaveiro-full-access-held-ns=";
 /// What every program of the user may hold on the agent: the restricted list's grant.
 const ALLOWED_ACCESS: u32 =
     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
-
-/// `SystemExtendedHandleInformation`, and the status that asks for a larger buffer.
-const SYSTEM_EXTENDED_HANDLE_INFORMATION: u32 = 64;
-const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
-
-#[link(name = "ntdll", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn NtQuerySystemInformation(
-        class: u32,
-        information: *mut c_void,
-        length: u32,
-        returned: *mut u32,
-    ) -> i32;
-}
-
-/// One entry of `SYSTEM_HANDLE_INFORMATION_EX`, as `ntdll` lays it out.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct HandleEntry {
-    object: *mut c_void,
-    process_id: usize,
-    value: usize,
-    granted_access: u32,
-    _creator_back_trace_index: u16,
-    object_type_index: u16,
-    _attributes: u32,
-    _reserved: u32,
-}
-
-/// Every open handle of the system.
-fn system_handles() -> Vec<HandleEntry> {
-    let mut buffer = vec![0_u64; 1 << 20];
-    loop {
-        let length = u32::try_from(buffer.len() * 8).unwrap();
-        let mut returned = 0_u32;
-        // SAFETY: `buffer` is writable for `length` bytes and aligned for the structure.
-        let status = unsafe {
-            NtQuerySystemInformation(
-                SYSTEM_EXTENDED_HANDLE_INFORMATION,
-                buffer.as_mut_ptr().cast(),
-                length,
-                &raw mut returned,
-            )
-        };
-        if status == STATUS_INFO_LENGTH_MISMATCH {
-            buffer = vec![0_u64; buffer.len() * 2];
-            continue;
-        }
-        assert!(
-            status >= 0,
-            "(NtQuerySystemInformation): expected success | received: {status:#x}"
-        );
-        // The count, a reserved word, then the entries.
-        let count = usize::try_from(buffer[0]).unwrap();
-        let first = buffer[2..].as_ptr().cast::<HandleEntry>();
-        // SAFETY: the system wrote `count` entries after the two header words.
-        let entries = unsafe { std::slice::from_raw_parts(first, count) };
-        return entries.to_vec();
-    }
-}
 
 /// Opens process `id` for `access`.
 fn open(id: u32, access: u32) -> Option<OwnedHandle> {
@@ -220,10 +160,11 @@ fn role_command(name: &str, role: &str) -> Command {
 /// Plays the launcher: starts `restarted_role` the way the agent restarts itself, says how
 /// long it held the full handle, and exits with the status the agent's would.
 fn play_launcher(name: &str, restarted_role: &str) -> ! {
-    let launched = launch(restarted_request(name, restarted_role), |request, signal| {
-        request.envs([(SIGNAL_VARIABLE, signal)])
-    })
-    .unwrap();
+    let launched =
+        launch(restarted_request(name, restarted_role), Policies::ALL, |request, signal| {
+            request.envs([(SIGNAL_VARIABLE, signal)])
+        })
+        .unwrap();
     println!("\n{HELD_PREFIX}{}", launched.full_access_held.as_nanos());
     std::process::exit(launched.code);
 }
@@ -239,9 +180,12 @@ fn restarted_request(name: &str, restarted_role: &str) -> ChildRequest {
         .stderr(ChildStdio::inherit())
 }
 
-/// Plays the restarted agent: hears from its first process, says its pid, says it serves,
-/// and waits for its standard input to close.
+/// Plays the restarted agent: checks it was born with the agent's policies, hears from its
+/// first process, says its pid, says it serves, and waits for its standard input to close.
 fn play_restarted() {
+    for (name, outcome) in crate::mitigation::read_back(Policies::ALL) {
+        assert!(outcome.is_applied(), "({name} in the restarted process): received {outcome}");
+    }
     let value = std::env::var(SIGNAL_VARIABLE).unwrap();
     let (pipe, outcome) = connect(&SignalName::parse(&value).unwrap()).unwrap();
     assert!(
@@ -409,13 +353,14 @@ fn a_stranger_on_the_pipe_gets_nothing_and_the_restarted_process_gets_through() 
     match std::env::var(ROLE_VARIABLE).as_deref() {
         Ok("stranger-launcher") => {
             let mut stranger = None;
-            let launched = launch(restarted_request(NAME, "restarted"), |request, signal| {
-                // The launcher's own process plays the stranger: its pid is not the child's.
-                let name = SignalName::parse(signal).unwrap();
-                stranger = Some(open_signal_pipe(&name, Duration::from_secs(5)).unwrap());
-                request.envs([(SIGNAL_VARIABLE, signal)])
-            })
-            .unwrap();
+            let launched =
+                launch(restarted_request(NAME, "restarted"), Policies::ALL, |request, signal| {
+                    // The launcher's own process plays the stranger: its pid is not the child's.
+                    let name = SignalName::parse(signal).unwrap();
+                    stranger = Some(open_signal_pipe(&name, Duration::from_secs(5)).unwrap());
+                    request.envs([(SIGNAL_VARIABLE, signal)])
+                })
+                .unwrap();
             let mut stranger = stranger.unwrap();
             let mut heard = [0_u8; 4];
             let read = stranger.read(&mut heard);

@@ -14,6 +14,8 @@
 //!   it, and the variables its dialog and window keep.
 //! - [`restart`]: the agent starting itself again, out of reach of whoever launched it, on
 //!   Windows.
+//! - [`mitigation`]: the Windows mitigation policies the agent and its helpers are born
+//!   with, and the library search path every program limits to System32.
 //! - [`autostart`]: starting the agent at login, with a systemd user unit on Linux, a
 //!   LaunchAgent on macOS and the per-user `Run` key on Windows; [`autostart::systemd`] installs other user
 //!   services the same way.
@@ -62,6 +64,8 @@ pub mod credentials;
 pub mod display;
 pub mod environment;
 pub mod file_identity;
+#[cfg(all(windows, test))]
+mod handle_table;
 pub mod hello;
 pub mod helper_file;
 pub mod install_access;
@@ -69,6 +73,7 @@ pub mod ipc;
 pub mod local_time;
 pub mod machine_settings;
 pub mod memory;
+pub mod mitigation;
 pub mod own_executable;
 pub mod panic_report;
 pub mod paths;
