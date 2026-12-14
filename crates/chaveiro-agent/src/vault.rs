@@ -3324,6 +3324,11 @@ pub(crate) mod tests {
         /// The server stores each new item under another name than it was sent with, as a
         /// broken server or a bug in the write would: what a move's read-back has to catch.
         renames_new_items: AtomicBool,
+        /// How many times an item was read for an edit.
+        edit_reads: AtomicU32,
+        /// From the read of this number on, an item read for an edit reads as this content:
+        /// the item changed elsewhere meanwhile.
+        content_from_read: Mutex<Option<(u32, EditableItem)>>,
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
         writes: Mutex<Vec<String>>,
         /// The contents of the items the server took, by id, secrets included, so a test
@@ -3409,6 +3414,12 @@ pub(crate) mod tests {
                  (security version below 2) | received: security version 2"
                     .into(),
             ));
+        }
+
+        /// Makes every read for an edit from the `read`-th on (counting from 1) give
+        /// `content`, as if the item changed elsewhere after the reads before it.
+        pub(crate) fn change_content_from_read(&self, read: u32, content: EditableItem) {
+            *self.content_from_read.lock().unwrap() = Some((read, content));
         }
 
         /// Makes the server store each new item under another name than it was sent with.
@@ -4192,6 +4203,12 @@ pub(crate) mod tests {
         fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError> {
             if !self.unlocked {
                 return Err(Self::locked_error());
+            }
+            let read = self.server.edit_reads.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some((from, content)) = &*self.server.content_from_read.lock().unwrap()
+                && read >= *from
+            {
+                return Ok(content.clone());
             }
             let kept =
                 self.other_items.iter().find(|kept| kept.item.id == item_id && !kept.trashed);

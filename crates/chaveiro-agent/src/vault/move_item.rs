@@ -244,10 +244,29 @@ pub(crate) fn move_item(
             ControlError::new(ErrorCode::Failed, message),
         ));
     }
+    // 3. The original, read once more: a change made elsewhere since it was read would be
+    // lost with it. Only the original as it was copied goes to the trash.
+    let unchanged = find(source, target, &id)
+        .and_then(|route| prepare(&route))
+        .is_ok_and(|again| again.content == prepared.content);
     // The secrets are written and checked: wiped now, before the source's write.
     drop(prepared);
+    if !unchanged {
+        let message = format!(
+            "({OPERATION} {name:?}): expected the original in vault {from:?} as it was copied \
+             | received: it changed, or no longer reads, while the copy was written; it stays \
+             there, so the item is in both vaults now, as item {id} in {from:?} and item \
+             {to_id} in {to:?}; keep the one you want and remove the other",
+            from = source.name,
+        );
+        return Err(failed(
+            "source-changed",
+            moved_words(&to_id),
+            ControlError::new(ErrorCode::Failed, message),
+        ));
+    }
 
-    // 3. The original, to the source's trash.
+    // 4. The original, to the source's trash.
     let trashed = source.service.write(&PlannedWrite::Trash { id: &id });
     state.rebuild_keys();
     let trashed = match trashed {

@@ -609,3 +609,42 @@ fn what_the_read_for_an_edit_leaves_out_is_named_or_refused() {
     assert_eq!(unread_part(&listed_login, &EditableItem::Login(login)), Unread::Part("the TOTP"));
     assert_eq!(unread_part(&listed_login, &EditableItem::Login(github())), Unread::Nothing);
 }
+
+#[test]
+fn a_source_that_changes_while_the_copy_is_written_is_kept_and_both_are_named() {
+    let moving = Moving::two(
+        "move-source-changed",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    // Reads 1 and 2 are before and after the dialog; read 3 is the last look before the
+    // trash, after the copy was written.
+    let edited =
+        LoginItem { password: Some(Zeroizing::new("changed elsewhere".into())), ..github() };
+    moving.server("home").change_content_from_read(3, EditableItem::Login(edited));
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("source-changed"), "{}", error.message);
+    assert!(
+        error.message.contains("the item is in both vaults now, as item login-1 in \"home\""),
+        "(source changed): received: {}",
+        error.message
+    );
+    assert!(moving.server("home").writes().is_empty(), "(home): expected nothing trashed");
+    assert_eq!(moving.server("work").writes().len(), 1, "(work): expected the copy");
+}
+
+#[test]
+fn an_item_that_changes_while_the_dialog_is_open_is_not_moved() {
+    let moving = Moving::two(
+        "move-changed-while-asked",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    let edited = LoginItem { username: Some("someone else".into()), ..github() };
+    moving.server("home").change_content_from_read(2, EditableItem::Login(edited));
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("changed-while-asked"), "{}", error.message);
+    assert!(moving.server("work").writes().is_empty() && moving.server("home").writes().is_empty());
+}
