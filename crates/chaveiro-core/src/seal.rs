@@ -14,6 +14,8 @@
 //! [`MemoryGuard`](crate::secret::MemoryGuard). The sealer hands out a [`SessionKey`] that
 //! seals and opens, and never the key: a backend may keep it under `CryptProtectMemory`, in
 //! a kernel crypto transform or wrapped by a hardware key, and run each operation there.
+//! A read that seals many values at once calls [`SealingSession::seal_all`], with which
+//! such a backend takes the key out once per bounded batch rather than once per value.
 //!
 //! Without a registered sealer, or when the registered one fails to start a session, the
 //! session key is a pinned [`SecretBytes`] in the process ([`IN_PROCESS_BACKEND`]): the
@@ -34,7 +36,7 @@ use aes_gcm::aead::array::Array;
 use aes_gcm::{Aes256Gcm, KeyInit};
 use zeroize::Zeroizing;
 
-use crate::secret::SecretBytes;
+use crate::secret::{SecretBytes, scrub_call_stack};
 
 /// Size of a session key: AES-256.
 pub const SESSION_KEY_LEN: usize = 32;
@@ -44,6 +46,22 @@ pub const SEAL_NONCE_LEN: usize = 12;
 pub const SEAL_TAG_LEN: usize = 16;
 /// The name of the fallback backend: the session key in the process's own pinned memory.
 pub const IN_PROCESS_BACKEND: &str = "in-process";
+/// The most values one use of a session key seals in [`SealingSession::seal_all`].
+pub const SEAL_BATCH_VALUES: usize = 256;
+/// The most plaintext bytes one use of a session key seals in [`SealingSession::seal_all`]:
+/// AES-GCM goes through them in tens of microseconds, so a backend that takes its key out
+/// for a batch does not leave it out for long. A longer value is a batch of its own.
+pub const SEAL_BATCH_BYTES: usize = 64 * 1024;
+
+/// One value of a batch that [`SessionKey::seal_batch`] seals: the nonce it is sealed with,
+/// and the secret. No `Debug`: it holds the secret.
+#[derive(Clone, Copy)]
+pub struct BatchValue<'a> {
+    /// The value's own nonce.
+    pub nonce: [u8; SEAL_NONCE_LEN],
+    /// What is sealed.
+    pub plaintext: &'a [u8],
+}
 
 /// Why a secret could not be sealed or opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +155,16 @@ pub trait SessionKey: Send + Sync {
         aad: &[u8],
         sealed: &[u8],
     ) -> Result<SecretBytes, SealError>;
+
+    /// Seals each of `values` with `aad`, as [`SessionKey::seal`] seals one, and returns
+    /// what each sealed to, in order. A backend that keeps the key protected between
+    /// operations takes it out once for the batch, and wipes what the cipher left on the
+    /// stack after. [`SealingSession::seal_all`] keeps a batch within [`SEAL_BATCH_VALUES`]
+    /// and [`SEAL_BATCH_BYTES`].
+    ///
+    /// # Errors
+    /// [`SealError::Backend`] when the backend fails; nothing of the batch is returned then.
+    fn seal_batch(&self, aad: &[u8], values: &[BatchValue<'_>]) -> Result<Vec<Vec<u8>>, SealError>;
 }
 
 /// Where session keys live: the platform's way of keeping a key out of the process's plain
@@ -217,7 +245,35 @@ pub fn aes256_gcm_seal(
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, SealError> {
+    seal_with(backend, &cipher(backend, key)?, nonce, aad, plaintext)
+}
+
+/// [`aes256_gcm_seal`] of each of `values`, with one cipher for all of them: the key
+/// schedule is worked out once for the batch. For a backend's
+/// [`SessionKey::seal_batch`].
+///
+/// # Errors
+/// As [`aes256_gcm_seal`].
+pub fn aes256_gcm_seal_batch(
+    backend: &'static str,
+    key: &[u8],
+    aad: &[u8],
+    values: &[BatchValue<'_>],
+) -> Result<Vec<Vec<u8>>, SealError> {
     let cipher = cipher(backend, key)?;
+    values
+        .iter()
+        .map(|value| seal_with(backend, &cipher, &value.nonce, aad, value.plaintext))
+        .collect()
+}
+
+fn seal_with(
+    backend: &'static str,
+    cipher: &Aes256Gcm,
+    nonce: &[u8; SEAL_NONCE_LEN],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, SealError> {
     let mut buffer = Zeroizing::new(Vec::with_capacity(plaintext.len() + SEAL_TAG_LEN));
     buffer.extend_from_slice(plaintext);
     cipher.encrypt_in_place(&Array::from(*nonce), aad, &mut *buffer).map_err(|_| {
@@ -301,6 +357,15 @@ impl SessionKey for InProcessKey {
         // The session id is the associated data, so the error can name it.
         let session = aad.try_into().map_or(0, u64::from_le_bytes);
         aes256_gcm_open(IN_PROCESS_BACKEND, session, self.key.expose(), nonce, aad, sealed)
+    }
+
+    #[inline(never)]
+    fn seal_batch(&self, aad: &[u8], values: &[BatchValue<'_>]) -> Result<Vec<Vec<u8>>, SealError> {
+        let sealed = aes256_gcm_seal_batch(IN_PROCESS_BACKEND, self.key.expose(), aad, values);
+        // The key is in the process all along, but the key schedule the cipher built
+        // need not stay on the stack as a second copy.
+        scrub_call_stack();
+        sealed
     }
 }
 
@@ -392,6 +457,48 @@ impl SealingSession {
         })
     }
 
+    /// Seals each of `plaintexts` under this session, as [`SealingSession::seal`] seals
+    /// one, and returns the sealed values in order. The backend takes the session key out
+    /// once per batch of at most [`SEAL_BATCH_VALUES`] values and [`SEAL_BATCH_BYTES`]
+    /// bytes, rather than once per value: for a read that seals thousands of values.
+    ///
+    /// # Errors
+    /// [`SealError::Backend`] when the random source or the backend fails.
+    pub fn seal_all(&self, plaintexts: &[&[u8]]) -> Result<Vec<SealedValue>, SealError> {
+        let aad = self.inner.id.to_le_bytes();
+        let mut sealed = Vec::with_capacity(plaintexts.len());
+        for batch in seal_batches(plaintexts) {
+            let values = batch
+                .iter()
+                .map(|plaintext| {
+                    let mut nonce = [0u8; SEAL_NONCE_LEN];
+                    random_bytes(self.inner.backend, &mut nonce)?;
+                    Ok(BatchValue { nonce, plaintext })
+                })
+                .collect::<Result<Vec<_>, SealError>>()?;
+            let ciphertexts = self.inner.key.seal_batch(&aad, &values)?;
+            if ciphertexts.len() != values.len() {
+                return Err(SealError::Backend {
+                    backend: self.inner.backend,
+                    step: "seal a batch",
+                    detail: format!(
+                        "{} sealed values, expected one for each of {}",
+                        ciphertexts.len(),
+                        values.len()
+                    ),
+                });
+            }
+            sealed.extend(values.iter().zip(ciphertexts).map(|(value, ciphertext)| SealedValue {
+                session: Arc::downgrade(&self.inner),
+                session_id: self.inner.id,
+                secret_len: value.plaintext.len(),
+                nonce: value.nonce,
+                ciphertext: ciphertext.into_boxed_slice(),
+            }));
+        }
+        Ok(sealed)
+    }
+
     /// Opens `value` with this session's key.
     ///
     /// # Errors
@@ -401,6 +508,28 @@ impl SealingSession {
     pub fn unseal(&self, value: &SealedValue) -> Result<SecretBytes, SealError> {
         self.inner.unseal(value)
     }
+}
+
+/// Splits `plaintexts` into the batches [`SealingSession::seal_all`] hands the backend:
+/// consecutive values, at most [`SEAL_BATCH_VALUES`] of them and [`SEAL_BATCH_BYTES`] bytes
+/// in all, except a single value longer than that, which is a batch of its own.
+fn seal_batches<'p, 'a>(plaintexts: &'p [&'a [u8]]) -> impl Iterator<Item = &'p [&'a [u8]]> {
+    let mut rest = plaintexts;
+    std::iter::from_fn(move || {
+        let first = rest.first()?;
+        let mut bytes = first.len();
+        let mut end = 1;
+        while let Some(next) = rest.get(end) {
+            if end == SEAL_BATCH_VALUES || bytes + next.len() > SEAL_BATCH_BYTES {
+                break;
+            }
+            bytes += next.len();
+            end += 1;
+        }
+        let (batch, after) = rest.split_at(end);
+        rest = after;
+        Some(batch)
+    })
 }
 
 impl SessionInner {
@@ -479,9 +608,11 @@ mod tests {
 
     /// A sealer whose session keys can be told to fail, standing in for a platform backend
     /// whose system call is refused. Its keys run the in-process cipher.
+    /// It records the size of each batch its keys seal.
     struct ScriptedSealer {
         refuse_sessions: AtomicBool,
         refuse_operations: Arc<AtomicBool>,
+        batch_sizes: Arc<Mutex<Vec<usize>>>,
     }
 
     impl ScriptedSealer {
@@ -489,13 +620,19 @@ mod tests {
             Self {
                 refuse_sessions: AtomicBool::new(false),
                 refuse_operations: Arc::new(AtomicBool::new(false)),
+                batch_sizes: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        fn batch_sizes(&self) -> Vec<usize> {
+            self.batch_sizes.lock().unwrap().clone()
         }
     }
 
     struct ScriptedKey {
         inner: Box<dyn SessionKey>,
         refuse: Arc<AtomicBool>,
+        batch_sizes: Arc<Mutex<Vec<usize>>>,
     }
 
     const SCRIPTED: &str = "scripted";
@@ -528,6 +665,18 @@ mod tests {
             }
             self.inner.open(nonce, aad, sealed)
         }
+
+        fn seal_batch(
+            &self,
+            aad: &[u8],
+            values: &[BatchValue<'_>],
+        ) -> Result<Vec<Vec<u8>>, SealError> {
+            if self.refuse.load(Ordering::Relaxed) {
+                return Err(refused("seal a batch"));
+            }
+            self.batch_sizes.lock().unwrap().push(values.len());
+            self.inner.seal_batch(aad, values)
+        }
     }
 
     impl MemorySealer for ScriptedSealer {
@@ -542,6 +691,7 @@ mod tests {
             Ok(Box::new(ScriptedKey {
                 inner: InProcessSealer.session_key()?,
                 refuse: Arc::clone(&self.refuse_operations),
+                batch_sizes: Arc::clone(&self.batch_sizes),
             }))
         }
     }
@@ -691,6 +841,14 @@ mod tests {
             let first_part = sealed.get(..sealed.len().saturating_sub(SEAL_TAG_LEN));
             self.inner.open(nonce, aad, first_part.unwrap_or_default())
         }
+
+        fn seal_batch(
+            &self,
+            aad: &[u8],
+            values: &[BatchValue<'_>],
+        ) -> Result<Vec<Vec<u8>>, SealError> {
+            values.iter().map(|value| self.seal(&value.nonce, aad, value.plaintext)).collect()
+        }
     }
 
     impl MemorySealer for TwoPartSealer {
@@ -713,6 +871,134 @@ mod tests {
             "(length of a value sealed with two tags): expected the secret's 12 bytes"
         );
         assert_eq!(sealed.unseal().unwrap().expose(), b"twelve bytes");
+    }
+
+    #[test]
+    fn seal_all_seals_each_value_as_seal_does_in_order() {
+        let session = SealingSession::with_sealer(&InProcessSealer).unwrap();
+        let plaintexts: [&[u8]; 4] = [b"first", b"", b"third secret", b"first"];
+        let sealed = session.seal_all(&plaintexts).unwrap();
+
+        assert_eq!(sealed.len(), plaintexts.len());
+        for (value, plaintext) in sealed.iter().zip(plaintexts) {
+            assert_eq!(value.unseal().unwrap().expose(), plaintext);
+            assert_eq!(value.len(), plaintext.len());
+            assert_eq!(value.session_id(), session.id());
+        }
+        assert_ne!(sealed[0].nonce, sealed[3].nonce, "(equal values): expected a nonce each");
+        assert_ne!(sealed[0].ciphertext, sealed[3].ciphertext);
+        assert!(session.seal_all(&[]).unwrap().is_empty());
+        drop(session);
+        assert!(!sealed[2].is_open(), "(after the session): expected the batch's values closed");
+    }
+
+    #[test]
+    fn seal_all_takes_the_key_out_once_per_bounded_batch() {
+        let sealer = ScriptedSealer::new();
+        let session = SealingSession::with_sealer(&sealer).unwrap();
+        let small = [7u8; 16];
+        let plaintexts = vec![&small[..]; SEAL_BATCH_VALUES + 10];
+        session.seal_all(&plaintexts).unwrap();
+        assert_eq!(
+            sealer.batch_sizes(),
+            [SEAL_BATCH_VALUES, 10],
+            "(batches of {} small values): expected {SEAL_BATCH_VALUES} values at most each",
+            plaintexts.len()
+        );
+    }
+
+    #[test]
+    fn a_batch_ends_before_its_bytes_pass_the_bound_and_a_long_value_goes_alone() {
+        let half = vec![1u8; SEAL_BATCH_BYTES / 2];
+        let long = vec![2u8; SEAL_BATCH_BYTES + 1];
+        let plaintexts: [&[u8]; 5] = [&half, &half, &half, &long, b"x"];
+        let sizes: Vec<usize> = seal_batches(&plaintexts).map(<[_]>::len).collect();
+        assert_eq!(
+            sizes,
+            [2, 1, 1, 1],
+            "(batches of two halves, a half, a long value and a byte): expected [2, 1, 1, 1]"
+        );
+        assert_eq!(seal_batches(&[]).count(), 0);
+    }
+
+    #[test]
+    fn a_batch_the_backend_refuses_is_an_error_and_seals_nothing() {
+        let sealer = ScriptedSealer::new();
+        let session = SealingSession::with_sealer(&sealer).unwrap();
+        sealer.refuse_operations.store(true, Ordering::Relaxed);
+        let error = session.seal_all(&[b"a", b"b"]).unwrap_err();
+        assert_eq!(error, refused("seal a batch"));
+    }
+
+    /// A key whose batches come back one value short, as a broken backend's would.
+    struct ShortBatchKey;
+
+    impl SessionKey for ShortBatchKey {
+        fn seal(
+            &self,
+            _nonce: &[u8; SEAL_NONCE_LEN],
+            _aad: &[u8],
+            _plaintext: &[u8],
+        ) -> Result<Vec<u8>, SealError> {
+            Err(refused("seal"))
+        }
+
+        fn open(
+            &self,
+            _nonce: &[u8; SEAL_NONCE_LEN],
+            _aad: &[u8],
+            _sealed: &[u8],
+        ) -> Result<SecretBytes, SealError> {
+            Err(refused("open"))
+        }
+
+        fn seal_batch(
+            &self,
+            _aad: &[u8],
+            values: &[BatchValue<'_>],
+        ) -> Result<Vec<Vec<u8>>, SealError> {
+            Ok(vec![vec![0; SEAL_TAG_LEN]; values.len().saturating_sub(1)])
+        }
+    }
+
+    struct ShortBatchSealer;
+
+    impl MemorySealer for ShortBatchSealer {
+        fn backend(&self) -> &'static str {
+            "short-batch"
+        }
+
+        fn session_key(&self) -> Result<Box<dyn SessionKey>, SealError> {
+            Ok(Box::new(ShortBatchKey))
+        }
+    }
+
+    #[test]
+    fn a_batch_that_comes_back_short_is_an_error() {
+        let session = SealingSession::with_sealer(&ShortBatchSealer).unwrap();
+        let error = session.seal_all(&[b"a", b"b"]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(memory sealing, short-batch): expected to seal a batch | received: 1 sealed \
+             values, expected one for each of 2"
+        );
+    }
+
+    #[test]
+    fn the_batch_cipher_seals_as_the_single_one_does() {
+        let key = [3u8; SESSION_KEY_LEN];
+        let values = [
+            BatchValue { nonce: [1; SEAL_NONCE_LEN], plaintext: b"one" },
+            BatchValue { nonce: [2; SEAL_NONCE_LEN], plaintext: b"two" },
+        ];
+        let batch = aes256_gcm_seal_batch("test", &key, b"aad", &values).unwrap();
+        for (sealed, value) in batch.iter().zip(&values) {
+            assert_eq!(
+                sealed,
+                &aes256_gcm_seal("test", &key, &value.nonce, b"aad", value.plaintext).unwrap()
+            );
+        }
+        assert!(aes256_gcm_seal_batch("test", &[0; 16], b"", &values).is_err());
     }
 
     #[test]

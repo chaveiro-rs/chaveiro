@@ -27,7 +27,7 @@ use std::ptr;
 use std::sync::{Mutex, PoisonError};
 
 use chaveiro_core::seal::{
-    MemorySealer, SEAL_NONCE_LEN, SEAL_TAG_LEN, SESSION_KEY_LEN, SealError, SessionKey,
+    BatchValue, MemorySealer, SEAL_NONCE_LEN, SEAL_TAG_LEN, SESSION_KEY_LEN, SealError, SessionKey,
     random_bytes,
 };
 use chaveiro_core::secret::SecretBytes;
@@ -190,6 +190,12 @@ impl SessionKey for AfAlgSessionKey {
                 .map_err(|failure| request_error(failure, aad))?;
         }
         Ok(opened)
+    }
+
+    /// The requests of the values one after another: the key never leaves the kernel, so
+    /// there is nothing to take out once, and the kernel takes one request at a time.
+    fn seal_batch(&self, aad: &[u8], values: &[BatchValue<'_>]) -> Result<Vec<Vec<u8>>, SealError> {
+        values.iter().map(|value| self.seal(&value.nonce, aad, value.plaintext)).collect()
     }
 }
 

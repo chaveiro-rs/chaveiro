@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chaveiro_core::policy::{Gate, KeyPolicy};
-use chaveiro_core::seal::{InProcessSealer, SEAL_NONCE_LEN, SessionKey};
+use chaveiro_core::seal::{BatchValue, InProcessSealer, SEAL_NONCE_LEN, SessionKey};
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::test_support::{
     Kdbx4Writer, TestEntry, TestField, TestGroup, WriterKdf, database_xml,
@@ -161,6 +161,13 @@ impl SessionKey for FailingSessionKey {
             return Err(refused_by_the_test("open"));
         }
         self.inner.open(nonce, aad, sealed)
+    }
+
+    fn seal_batch(&self, aad: &[u8], values: &[BatchValue<'_>]) -> Result<Vec<Vec<u8>>, SealError> {
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(refused_by_the_test("seal"));
+        }
+        self.inner.seal_batch(aad, values)
     }
 }
 
