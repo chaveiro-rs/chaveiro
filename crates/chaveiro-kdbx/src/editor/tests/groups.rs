@@ -673,3 +673,59 @@ fn a_new_bin_whose_spare_identifier_is_taken_is_refused_and_nothing_changes() {
     assert_eq!(parent_of_group(&editor, WORK), Some(uuid(ROOT)), "(refused group removal)");
     assert_eq!(editor.recycle_bin_group(), None);
 }
+
+// ----- what a history restore compares -----
+
+fn set_entry_icon(editor: &mut Editor, id: u8, icon: &str) {
+    let path = editor.entry_path(uuid(id)).unwrap();
+    editor.element_at_mut(&path).unwrap().set_child_text("IconID", icon);
+}
+
+#[test]
+fn a_history_item_that_differs_only_beyond_strings_is_restored() {
+    let mut editor = fixture().editor();
+    let path = editor.entry_path(uuid(MAIL)).unwrap();
+    let entry = editor.element_at_mut(&path).unwrap();
+    let mut item = entry.clone();
+    item.remove_children("History");
+    item.set_child_text("IconID", "9");
+    entry.child_mut("History").unwrap().push(item);
+    let restore = Change::RestoreHistory { uuid: uuid(MAIL), index: 2 };
+    assert_eq!(editor.apply(&restore, &context()).unwrap(), Applied::Changed);
+    let icon = editor.entry(uuid(MAIL)).and_then(|entry| entry.child_text("IconID"));
+    assert_eq!(icon.as_deref(), Some("9"), "(icon after the restore)");
+}
+
+#[test]
+fn a_restore_over_their_change_beyond_strings_is_a_conflict() {
+    let base = fixture().editor();
+    let mut theirs = base.clone();
+    set_entry_icon(&mut theirs, MAIL, "9");
+    let restore = Change::RestoreHistory { uuid: uuid(MAIL), index: 0 };
+    let reason = conflict_text(theirs.apply_over(&base, &restore, &context()), "their icon");
+    assert!(reason.contains("repeat the restore"), "{reason}");
+    // Their visit, which only changes times, does not stand in the way.
+    let mut theirs = base.clone();
+    let path = theirs.entry_path(uuid(MAIL)).unwrap();
+    touch_modified(theirs.element_at_mut(&path).unwrap(), &stamp(NOW - 5));
+    assert_eq!(theirs.apply_over(&base, &restore, &context()).unwrap(), Applied::Changed);
+}
+
+#[test]
+fn a_comparable_element_names_attachments_by_content_and_drops_what_is_skipped() {
+    let mut editor = fixture().editor();
+    let before = editor.comparable(editor.entry(uuid(MAIL)).unwrap(), &["Times", "History"]);
+    // "b.txt" refers to binary 2, the same bytes as binary 0.
+    let path = editor.entry_path(uuid(MAIL)).unwrap();
+    let entry = editor.element_at_mut(&path).unwrap();
+    for binary in entry.elements_mut().filter(|child| child.name == "Binary") {
+        binary.child_mut("Value").unwrap().set_attribute("Ref", "0");
+    }
+    entry.set_child_text("Times", "changed");
+    let after = editor.comparable(editor.entry(uuid(MAIL)).unwrap(), &["Times", "History"]);
+    assert!(before == after, "(renumbered attachment, other times): expected equal copies");
+    assert!(after.child("Times").is_none() && after.child("History").is_none());
+    set_entry_icon(&mut editor, MAIL, "9");
+    let iconed = editor.comparable(editor.entry(uuid(MAIL)).unwrap(), &["Times", "History"]);
+    assert!(iconed != after, "(other icon): expected different copies");
+}

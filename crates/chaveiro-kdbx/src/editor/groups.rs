@@ -18,6 +18,10 @@ use crate::tree::{Element, Node};
 /// KeePass's standard folder icon.
 const FOLDER_ICON: u32 = 48;
 
+/// What restoring a history item keeps of the entry as it is: everything else comes from
+/// the item, so everything else decides whether a restore changes anything.
+const RESTORE_KEEPS: &[&str] = &["UUID", "Times", "PreviousParentGroup", "History"];
+
 /// The XML depth of the root group: `KeePassFile`, `Root`, `Group`.
 const ROOT_GROUP_DEPTH: usize = 3;
 
@@ -255,7 +259,7 @@ impl Editor {
             .get(index)
             .ok_or_else(|| Self::history_item_missing(uuid, index, items.len()))?)
         .clone();
-        if self.content_of(&item) == self.content_of(&current) {
+        if self.comparable(&item, RESTORE_KEEPS) == self.comparable(&current, RESTORE_KEEPS) {
             return Ok(Applied::Unchanged);
         }
         // The current state, without its own history, joins the history first.
@@ -605,7 +609,7 @@ impl Editor {
             return Err(trashed);
         }
         // Restoring replaces every field: the entry must be as it was read.
-        if base.content_of(read) != self.content_of(now) {
+        if base.comparable(read, RESTORE_KEEPS) != self.comparable(now, RESTORE_KEEPS) {
             return Err(EditError::Conflict(format!(
                 "(entry {}): expected it as it was when the file was read | received: an entry \
                  another program edited since; read it again and repeat the restore",
@@ -664,7 +668,7 @@ impl Editor {
     /// `element` as a comparison of two copies sees it: without its children named in
     /// `skip`, and with each attachment reference replaced by the SHA-256 of what it names,
     /// since two files number their attachments each their own way.
-    fn comparable(&self, element: &Element, skip: &[&str]) -> Element {
+    pub(super) fn comparable(&self, element: &Element, skip: &[&str]) -> Element {
         fn walk(editor: &Editor, element: &mut Element) {
             if element.name == "Binary"
                 && let Some(value) = element.child_mut("Value")
