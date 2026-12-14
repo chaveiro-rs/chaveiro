@@ -1542,7 +1542,9 @@ When the vault is a KeePass database file, the above holds with these difference
   The earlier versions of an entry, its history, are not held at all. A `vault get` opens
   the one value it asks for, a TOTP code the strings of its seed, a signature the key's
   attachment and the password that may be its passphrase, and an edit every string of the
-  entry it changes; each copy is wiped once the request is answered.
+  entry it changes. Each copy is wiped once the request is answered, except the value of a
+  custom field shown as text that an edit opens: the item an edit starts from holds it as
+  plain text, so it stays in freed memory until that memory is used again.
 - When the system sealer stops working while the database is unlocked, nothing sealed
   opens any more. The agent logs why and locks the vault, which a new unlock seals again.
 - A locked database lists its SSH keys from a record in the cache directory

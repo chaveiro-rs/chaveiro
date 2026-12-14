@@ -478,3 +478,42 @@ fn what_a_read_works_out_and_keeps_in_plain_holds_no_secret_of_any_kind_of_entry
     // The card's last four digits are listed by design, and only those.
     assert_eq!(item_named(&items, "visa").subtitle.as_deref(), Some("Visa, *1111"));
 }
+
+#[test]
+fn opening_an_entry_for_an_edit_leaves_no_unwiped_copy_of_its_secrets() {
+    use crate::test_support::freed_memory::unwiped_copies_freed;
+    use crate::vault::VaultWriting;
+
+    let (_scratch, account) = every_kind_of_entry("sealed-edit-wiped");
+    let items = account.items().unwrap();
+    let cases: [(&str, &[&str]); 4] = [
+        ("site", &LOGIN_SECRETS),
+        ("visa", &CARD_SECRETS),
+        ("papers", &IDENTITY_SECRETS),
+        ("deploy key", &[KEY_ENTRY_SECRET, KEY_PASSPHRASE]),
+    ];
+    for (name, secrets) in cases {
+        let id = &item_named(&items, name).id;
+        for secret in secrets {
+            let freed = unwiped_copies_freed(secret.as_bytes(), || {
+                drop(account.editable_item(id).unwrap());
+            });
+            assert_eq!(
+                freed, 0,
+                "(edit of {name:?}): expected no freed copy of {secret} that was not wiped | \
+                 received: {freed}"
+            );
+        }
+    }
+    // A custom field shown as text is the exception: the item model holds its value as a
+    // plain string, so the copy an edit makes of it is not wiped, as security.md says.
+    let site = &item_named(&items, "site").id;
+    let text_field = unwiped_copies_freed(TEXT_FIELD_SECRET.as_bytes(), || {
+        drop(account.editable_item(site).unwrap());
+    });
+    assert!(
+        text_field > 0,
+        "(edit of a text custom field): expected its unwiped copy, which security.md \
+         describes | received: none; the copy is wiped now, so say so there"
+    );
+}
