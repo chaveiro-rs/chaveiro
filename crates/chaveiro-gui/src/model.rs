@@ -2450,6 +2450,9 @@ impl AppModel {
         // A hidden window holds no typed secret either.
         self.close_idle_login_editor();
         self.close_idle_key_creator();
+        // A policy holds no secret, but an editor left open would keep a window that
+        // held one from being replaced. One whose save waits for its dialog stays.
+        self.close_policy_editor();
         self.totp_refreshing_since = None;
         for state in &mut self.fields {
             if matches!(state, FieldState::Waiting { purpose: FieldPurpose::Reveal, .. }) {

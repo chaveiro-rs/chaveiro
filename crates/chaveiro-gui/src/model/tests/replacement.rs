@@ -66,6 +66,23 @@ fn a_window_that_revealed_a_secret_asks_for_a_new_process_once_hidden() {
 }
 
 #[test]
+fn an_idle_policy_editor_closes_on_hide_and_lets_the_process_go() {
+    let (mut model, _, _, now) = the_daemons_window(true);
+    reveal_a_password(&mut model, now);
+    model.open_policy_editor(key_index(&model, "infra"));
+    assert!(model.view(now).keys.editor.is_some(), "(infra): expected the policy editor open");
+
+    model.hide_to_tray();
+
+    assert_eq!(model.view(now).keys.editor, None, "(hidden): expected the idle editor closed");
+    assert_eq!(
+        model.replacement_if_due(),
+        [Effect::ReplaceProcess],
+        "(hidden after a reveal, policy editor was open): expected the ask"
+    );
+}
+
+#[test]
 fn a_window_that_held_no_secret_keeps_its_process_when_it_hides() {
     let (mut model, clipboard, _, now) = the_daemons_window(true);
     select_named(&mut model, "fastmail");
