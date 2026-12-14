@@ -42,9 +42,11 @@ impl VaultKeyChanging for KeePassAccount {
         if let Some(reason) = read_only_reason(&self.location.database) {
             return Err(WriteError::Refused(reason));
         }
-        let base =
-            unlocked.editor.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
-        let kept_password = current_password(&self.location, &unlocked.key, change)?;
+        if let Err(reason) = &unlocked.editable {
+            return Err(WriteError::Refused(reason.clone()));
+        }
+        let old_key = unlocked.composite_key().map_err(WriteError::Unavailable)?;
+        let kept_password = current_password(&self.location, &old_key, change)?;
         let password = match change.new_password {
             Some("") => {
                 return Err(WriteError::Refused(
@@ -78,14 +80,16 @@ impl VaultKeyChanging for KeePassAccount {
         let new_key =
             CompositeKey::new(password, key_file_bytes.as_ref().map(|bytes| bytes.as_slice()))
                 .map_err(|error| WriteError::Refused(error.to_string()))?;
+        // Opened for this change only, as a write opens it.
+        let base = unlocked.editor().map_err(WriteError::Unavailable)?;
         let job = KeyChangeJob {
             generation: self.generation,
             location: self.location.clone(),
             new_location: KeePassLocation { key_file, ..self.location.clone() },
-            old_key: CompositeKey::from_digest(*unlocked.key.expose_digest()),
+            old_key,
             new_key,
             password_in_new_key: password.is_some_and(|password| !password.is_empty()),
-            base: base.clone(),
+            base,
             read: unlocked.file,
             steps: Arc::clone(&self.replace_steps),
         };
@@ -122,18 +126,20 @@ impl VaultKeyChanging for KeePassAccount {
         let current = generation == self.generation && self.unlocked.is_some();
         // Whatever unlock or quick unlock was on its way started from the old key.
         self.generation += 1;
-        let locked = match opened {
-            Some(opened) if current => {
-                self.password_in_key = password_in_new_key;
-                let _ = self.take(opened, new_key);
-                false
-            }
+        // A key that did not seal leaves the account with the old one, which opens the file
+        // no more: locked, as below.
+        let taken = match opened {
+            Some(opened) if current => self.take(opened, new_key).is_ok(),
+            _ => false,
+        };
+        let locked = if taken {
+            self.password_in_key = password_in_new_key;
+            false
+        } else {
             // Another program saved right after, or the vault locked or unlocked again: what
             // the account holds is not the file, and the old key opens it no more.
-            _ => {
-                self.unlocked = None;
-                true
-            }
+            self.unlocked = None;
+            true
         };
         Ok(KeyChanged {
             key_file: self.location.key_file.clone(),

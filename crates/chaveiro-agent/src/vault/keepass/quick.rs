@@ -240,7 +240,7 @@ impl VaultQuickUnlocking for KeePassAccount {
         // key: one that is what an empty password gives, with or without the key file,
         // holds no secret.
         self.password_in_key = password_is_in_key(&self.location, &key);
-        Ok(self.take(file, key))
+        self.take(file, key).map_err(unavailable)
     }
 
     fn start_enable_quick_unlock(&mut self) -> Result<QuickUnlockEnrolment, QuickUnlockFailure> {

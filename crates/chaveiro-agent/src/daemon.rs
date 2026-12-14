@@ -1993,6 +1993,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_idle_lock_of_a_keepass_database_ends_the_session_its_secrets_are_sealed_in() {
+        let config =
+            format!("{}{KEEPASS_VAULT_SECTION}lock_after = \"1s\"\n", config_with_key("work"));
+        let sandbox = Sandbox::new("keepass-idle-sealed", &config);
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-kdbx/tests/fixtures");
+        let database = sandbox.options.home.join("work.kdbx");
+        fs::copy(fixtures.join("kdbx4-aes-kdf-aes.kdbx"), &database).unwrap();
+        let location = KeePassLocation { database, key_file: None, accept_weak_kdf: false };
+        let mut account = KeePassAccount::open(location, &sandbox.options.paths.cache_dir);
+        account.unlock("fixture-password").unwrap();
+        let probe = account.sealing_probe().expect("(unlocked database): expected a probe");
+        let daemon = start_with_vault(&sandbox, "deny", account);
+        let vault = daemon.state.vault.as_ref().unwrap();
+        assert!(vault.service.state().is_unlocked());
+        assert!(probe.unseal().is_ok(), "(before the timeout): expected the value to open");
+
+        eventually("the idle database locked", || !vault.service.state().is_unlocked());
+        let error = probe.unseal().unwrap_err();
+        assert!(
+            matches!(error, chaveiro_core::seal::SealError::SessionEnded { .. }),
+            "(sealed value after the vault's timeout): expected SessionEnded | received: {error}"
+        );
+    }
+
+    #[test]
     fn a_session_event_locks_the_vault_when_its_section_or_one_of_its_keys_says_so() {
         let config = format!(
             "{}{VAULT_SECTION}lock_after = \"never\"\nrelock_on = [\"screen-lock\"]\n",

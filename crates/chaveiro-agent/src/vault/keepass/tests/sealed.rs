@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Tests of what an unlocked database keeps sealed between requests, and of when it stops
+//! opening: a lock, a new read of the file.
+
+use chaveiro_core::seal::SealError;
+
+use super::*;
+
+/// The fixture every test here unlocks: a recycle bin, a group path, logins and keys.
+const FIXTURE: &str = "kdbx4-argon2d-aes.kdbx";
+
+fn unlocked_fixture(label: &str) -> (Scratch, KeePassAccount) {
+    let scratch = Scratch::new(label);
+    scratch.hold_fixture(FIXTURE);
+    let mut account = scratch.account();
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+    (scratch, account)
+}
+
+fn assert_session_ended(what: &str, error: &SealError) {
+    assert!(
+        matches!(error, SealError::SessionEnded { .. }),
+        "({what}): expected SessionEnded | received: {error}"
+    );
+}
+
+#[test]
+fn the_keys_of_a_read_are_sealed_in_its_session_and_a_lock_ends_it() {
+    let (_scratch, mut account) = unlocked_fixture("sealed-lock");
+    let unlocked = account.unlocked.as_ref().unwrap();
+    let session = unlocked._session.id();
+    for (what, sealed) in
+        [("composite key", &unlocked.key), ("transformed key", &unlocked.copy.transformed)]
+    {
+        assert_eq!(
+            sealed.session_id(),
+            session,
+            "({what}): expected it sealed in the session of the read"
+        );
+        assert_eq!(sealed.len(), 32, "({what}): expected 32 bytes sealed");
+    }
+    let expected = CompositeKey::new(Some(FIXTURE_PASSWORD), None).unwrap();
+    assert_eq!(
+        unlocked.composite_key().unwrap().expose_digest(),
+        expected.expose_digest(),
+        "(composite key opened): expected the digest of the password"
+    );
+
+    let probe = account.sealing_probe().expect("(unlocked database): expected a probe");
+    assert_eq!(probe.session_id(), session);
+    account.lock();
+    assert_session_ended("value of the read after a lock", &probe.unseal().unwrap_err());
+    assert!(account.sealing_probe().is_none(), "(locked database): expected no session");
+}
+
+#[test]
+fn every_key_of_a_read_stops_opening_once_its_session_ends() {
+    let (_scratch, mut account) = unlocked_fixture("sealed-ended");
+    let Unlocked { _session, key, copy, entries, editable, file, read_at } =
+        account.unlocked.take().unwrap();
+    drop(_session);
+    assert_session_ended("composite key", &key.unseal().unwrap_err());
+    assert_session_ended("transformed key", &copy.transformed.unseal().unwrap_err());
+
+    // What uses them says why, in the session's words.
+    let orphaned = Unlocked {
+        _session: SealingSession::start().unwrap(),
+        key,
+        copy,
+        entries,
+        editable,
+        file,
+        read_at,
+    };
+    for (what, error) in [
+        ("composite key", orphaned.composite_key().map(|_| ()).unwrap_err()),
+        ("editor", orphaned.editor().map(|_| ()).unwrap_err()),
+    ] {
+        assert!(
+            error.contains("expected its sealing session"),
+            "({what} of an ended session): expected the session named | received: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_new_read_of_the_file_seals_in_a_new_session_and_ends_the_old_one() {
+    let scratch = Scratch::new("sealed-reread");
+    scratch.hold_fixture("kdbx4-aes-kdf-aes.kdbx");
+    let mut account = scratch.account();
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+    let before = account.sealing_probe().unwrap();
+
+    scratch.hold_fixture("kdbx4-aes-kdf-aes-resaved.kdbx");
+    let reread = account.start_sync().unwrap()();
+    account.finish_sync(reread).unwrap();
+
+    assert_session_ended("value of the read before", &before.unseal().unwrap_err());
+    let after = account.sealing_probe().unwrap();
+    assert_ne!(after.session_id(), before.session_id(), "(reread): expected a new session");
+    assert_eq!(after.unseal().unwrap().expose(), b"probe");
+    // The composite key was sealed again in it, and still makes the same key.
+    account.verify_password(FIXTURE_PASSWORD).unwrap();
+}
+
+#[test]
+fn a_write_opens_an_editor_from_the_file_as_read_and_its_sealed_key() {
+    let (_scratch, account) = unlocked_fixture("sealed-editor");
+    let unlocked = account.unlocked.as_ref().unwrap();
+    let editor = unlocked.editor().unwrap();
+    let held = account.items().unwrap().len() + account.trashed_items().unwrap().len();
+    assert_eq!(
+        editor.entry_uuids().len(),
+        held,
+        "(editor opened at use): expected the entries that were read"
+    );
+
+    // What a write asks before it opens one was kept when the file was read.
+    let editable = unlocked.editable.as_ref().unwrap();
+    assert!(
+        !editable.remove_deletes_for_good,
+        "(file with a recycle bin): expected a removal to go to the bin"
+    );
+    let paths: Vec<String> = editable.groups.iter().map(|group| group.path.join("/")).collect();
+    assert!(
+        paths.contains(&"Work/Servers".to_owned()),
+        "(groups kept): expected Work/Servers | received: {paths:?}"
+    );
+    assert_eq!(editable.groups, editor.groups(), "(groups kept): expected the editor's");
+}
+
+#[test]
+fn a_sealed_database_key_of_another_length_is_refused() {
+    let session = SealingSession::start().unwrap();
+    let short = session.seal(&[7; 16]).unwrap();
+    assert_eq!(
+        open_key(&short).map(|_| ()).unwrap_err(),
+        "(sealed database key): expected 32 bytes | received: 16"
+    );
+    let right = session.seal(&[7; 32]).unwrap();
+    assert_eq!(*open_key(&right).unwrap(), [7; 32]);
+}

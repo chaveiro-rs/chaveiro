@@ -962,6 +962,13 @@ pub trait VaultAccount: Send {
     /// Drops the keys. Locking a vault that is not unlocked does nothing.
     fn lock(&mut self);
 
+    /// A value sealed in the session the unlocked vault's secrets are sealed in, for a test
+    /// to see that session end. `None` while locked, and for an account that seals nothing.
+    #[cfg(test)]
+    fn sealing_probe(&self) -> Option<chaveiro_core::seal::SealedValue> {
+        None
+    }
+
     /// A 32-byte key for authenticating a record of the agent's own, which only whoever
     /// can unlock this vault can derive: a one-way function of the account's secret key
     /// with `label` as its context. `None` while locked, and for a source whose secrets a

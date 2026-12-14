@@ -15,6 +15,13 @@
 //! which is what lets the daemon follow the file ([`VaultSync`]) without asking again.
 //! Locking drops both.
 //!
+//! The keys are sealed ([`chaveiro_core::seal`]) in a session of the read, which a lock,
+//! the vault's timeout or the next read of the file ends: the composite key, and the key
+//! the derivation gave for the file as read. A write keeps no editor between two requests:
+//! it opens the transformed key and decrypts the bytes that were read, which are kept as
+//! they came, encrypted. A password check, a reread and a derived key open the composite
+//! key, and each wipes it after.
+//!
 //! What only a server has is absent: there is no login, and nothing is uploaded. See
 //! `entries` for what an entry is here, `mapping` for how an item becomes the strings of
 //! one, and `write` for how a change reaches the file: it is replayed on the file as it is
@@ -27,11 +34,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::kdf::{Argon2Variant, KdfComparison, KdfCost, KdfLimits};
+use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::vault_item::SecretField;
 use chaveiro_kdbx::{
-    CompositeKey, Database, Editor, Header, KdbxError, Kdf, ParseLimits, TransformLimits,
-    TransformedKey,
+    CompositeKey, Database, Editor, GroupSummary, Header, KdbxError, Kdf, ParseLimits,
+    TransformLimits, TransformedKey,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{ReplaceSteps, SystemSteps};
@@ -78,17 +86,98 @@ pub struct KeePassLocation {
     pub accept_weak_kdf: bool,
 }
 
-/// What an unlocked database holds in memory. Everything in it is wiped when dropped.
+/// What an unlocked database holds in memory between two requests. Everything in it is
+/// wiped when dropped, and the keys are sealed in `_session`: dropping it, as a lock does,
+/// leaves them unopenable.
 struct Unlocked {
-    key: CompositeKey,
+    /// The session the keys are sealed in: one per read of the file.
+    _session: SealingSession,
+    /// The composite key's digest.
+    key: SealedValue,
+    /// The file as it was read, still encrypted, and the key its derivation gave.
+    copy: ReadCopy,
     entries: ReadEntries,
-    /// The same file as an editor can change it, or why it cannot be changed.
-    editor: Result<Editor, String>,
+    /// What a write needs to know of the file before it opens it, or why the file cannot be
+    /// changed.
+    editable: Result<Editable, String>,
     /// What the file was when it was read: a write checks the file still is that before it
     /// replaces it.
     file: FileRead,
     /// When the file was read, in Unix seconds.
     read_at: u64,
+}
+
+/// The bytes of the database file as read, and the transformed key that opens exactly
+/// them, sealed. A write opens an editor from the two at the moment it needs one, so no
+/// decrypted document waits in memory between requests.
+struct ReadCopy {
+    /// Ciphertext, as on disk: no wiping needed.
+    bytes: Vec<u8>,
+    transformed: SealedValue,
+}
+
+/// What a write asks of the file without opening it, worked out when it was read.
+#[derive(Debug, Clone)]
+struct Editable {
+    /// Whether removing an entry deletes it for good: the file has no recycle bin.
+    remove_deletes_for_good: bool,
+    /// The groups, for a write that puts an item in a folder. Their names are not secret:
+    /// KeePass never protects them.
+    groups: Vec<GroupSummary>,
+}
+
+impl Editable {
+    fn of(editor: &Editor) -> Self {
+        Self { remove_deletes_for_good: editor.remove_deletes_for_good(), groups: editor.groups() }
+    }
+}
+
+impl Unlocked {
+    /// The composite key, opened for one use.
+    ///
+    /// # Errors
+    /// Why it does not open, in `expected | received` words.
+    fn composite_key(&self) -> Result<CompositeKey, String> {
+        Ok(CompositeKey::from_digest(*open_key(&self.key)?))
+    }
+
+    /// The file as read, opened as an editor for one write: the transformed key unsealed,
+    /// the bytes decrypted again. Its cost is logged at debug level.
+    ///
+    /// # Errors
+    /// Why the file cannot be changed, as found when it was read; why the key does not open
+    /// now, in `expected | received` words.
+    fn editor(&self) -> Result<Editor, String> {
+        if let Err(reason) = &self.editable {
+            return Err(reason.clone());
+        }
+        let started = std::time::Instant::now();
+        let transformed = TransformedKey::from_bytes(*open_key(&self.copy.transformed)?);
+        let editor = Header::parse(&self.copy.bytes)
+            .and_then(|header| {
+                Editor::open(&self.copy.bytes, &header, &transformed, &ParseLimits::default())
+            })
+            .map_err(|error| format!("(database as read): {error}"))?;
+        diagnostics::debug(format_args!(
+            "timing: database of {} bytes opened for a write in {} µs",
+            self.copy.bytes.len(),
+            started.elapsed().as_micros()
+        ));
+        Ok(editor)
+    }
+}
+
+/// A 32-byte key sealed here, opened for one use and wiped when dropped.
+///
+/// # Errors
+/// Why it does not open (the session ended, the backend failed), or a value of another
+/// length, in `expected | received` words.
+fn open_key(sealed: &SealedValue) -> Result<Zeroizing<[u8; 32]>, String> {
+    let opened = sealed.unseal().map_err(|error| error.to_string())?;
+    let bytes = <[u8; 32]>::try_from(opened.expose()).map_err(|_| {
+        format!("(sealed database key): expected 32 bytes | received: {}", opened.len())
+    })?;
+    Ok(Zeroizing::new(bytes))
 }
 
 /// What identifies the bytes of a database file that were read.
@@ -202,10 +291,29 @@ impl KeePassAccount {
         Ok(format!("KDBX {}.{} with {cost}{weak}", version.major, version.minor))
     }
 
-    /// Takes a database that was read and opened: its entries, and what there is to
-    /// remember and to warn about.
-    fn take(&mut self, opened: OpenedFile, key: CompositeKey) -> Vec<VaultWarning> {
-        let OpenedFile { entries, editor, cost, stamp, digest } = opened;
+    /// Takes a database that was read and opened: its entries, its keys sealed in a new
+    /// session, and what there is to remember and to warn about. The session of the read
+    /// before, if any, ends here.
+    ///
+    /// # Errors
+    /// Why the keys did not seal, in `expected | received` words; the account is then as it
+    /// was.
+    fn take(&mut self, opened: OpenedFile, key: CompositeKey) -> Result<Vec<VaultWarning>, String> {
+        let started = std::time::Instant::now();
+        let OpenedFile { entries, editor, cost, stamp, digest, bytes, transformed } = opened;
+        let editable = editor.map(|editor| Editable::of(&editor));
+        let seal = |session: &SealingSession| {
+            Ok::<_, SealError>((
+                session.seal(key.expose_digest())?,
+                session.seal(transformed.as_bytes())?,
+            ))
+        };
+        let (session, sealed_key, sealed_transformed) = SealingSession::start()
+            .and_then(|session| {
+                seal(&session).map(|(key, transformed)| (session, key, transformed))
+            })
+            .map_err(|error| error.to_string())?;
+        drop((key, transformed));
         for note in entries.notes() {
             diagnostics::warning(format_args!("vault {}: {note}", self.name));
         }
@@ -226,21 +334,33 @@ impl KeePassAccount {
         }
         self.watch.read(stamp);
         self.unlocked = Some(Unlocked {
-            key,
+            _session: session,
+            key: sealed_key,
+            copy: ReadCopy { bytes, transformed: sealed_transformed },
             entries,
-            editor,
+            editable,
             file: FileRead { digest, stamp },
             read_at: unix_now(),
         });
-        warnings
+        diagnostics::debug(format_args!(
+            "timing: vault {}: sealed what the read holds in {} µs",
+            self.name,
+            started.elapsed().as_micros()
+        ));
+        Ok(warnings)
     }
 
-    fn entries(&self, what: &str) -> Result<&ReadEntries, VaultError> {
-        self.unlocked.as_ref().map(|unlocked| &unlocked.entries).ok_or_else(|| {
+    /// The unlocked database, or `what` refused because the vault is locked.
+    fn unlocked(&self, what: &str) -> Result<&Unlocked, VaultError> {
+        self.unlocked.as_ref().ok_or_else(|| {
             VaultError::Unavailable(format!(
                 "({what}): expected an unlocked vault | received: locked"
             ))
         })
+    }
+
+    fn entries(&self, what: &str) -> Result<&ReadEntries, VaultError> {
+        self.unlocked(what).map(|unlocked| &unlocked.entries)
     }
 }
 
@@ -337,7 +457,7 @@ impl VaultAccount for KeePassAccount {
                     // An empty password is no secret: it may have been tried as "none".
                     self.password_in_key = !password.is_empty();
                     self.password_proved(&key, true);
-                    return Ok(self.take(opened, key));
+                    return self.take(opened, key).map_err(VaultError::Unavailable);
                 }
                 // The other meaning of an empty password is still to try.
                 Err(OpenFailure::WrongKey) if keys.peek().is_some() => {}
@@ -351,40 +471,43 @@ impl VaultAccount for KeePassAccount {
     }
 
     fn verify_password(&self, password: &str) -> Result<(), VaultError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(VaultError::Unavailable(
-                "(master password): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked("master password")?;
         // The key in memory opened the file, so a password that makes the same key is the
         // right one, and nothing has to be derived to know.
-        let held = unlocked.key.expose_digest();
+        let held = unlocked.composite_key().map_err(VaultError::Unavailable)?;
         let same = candidate_keys(&self.location, password)?.iter().any(|candidate| {
             let differing = candidate
                 .expose_digest()
                 .iter()
-                .zip(held)
+                .zip(held.expose_digest())
                 .fold(0u8, |differing, (ours, theirs)| differing | (ours ^ theirs));
             differing == 0
         });
         if !same {
             return Err(VaultError::WrongPassword);
         }
-        self.password_proved(&unlocked.key, false);
+        self.password_proved(&held, false);
         Ok(())
     }
 
     fn lock(&mut self) {
+        // Dropping what was unlocked ends its sealing session.
         if self.unlocked.take().is_some() {
             self.generation += 1;
         }
     }
 
+    #[cfg(test)]
+    fn sealing_probe(&self) -> Option<SealedValue> {
+        self.unlocked.as_ref().and_then(|unlocked| unlocked._session.seal(b"probe").ok())
+    }
+
     fn derived_key(&self, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
         let unlocked = self.unlocked.as_ref().filter(|_| self.password_in_key)?;
+        let held = unlocked.composite_key().ok()?;
         let mut key = Zeroizing::new([0u8; 32]);
         // A 32-byte output is far below the HKDF limit, so this cannot fail.
-        hkdf::Hkdf::<Sha256>::new(None, unlocked.key.expose_digest())
+        hkdf::Hkdf::<Sha256>::new(None, held.expose_digest())
             .expand(label, key.as_mut_slice())
             .ok()?;
         Some(key)
@@ -478,7 +601,7 @@ impl VaultSync for KeePassAccount {
             ));
         };
         let generation = self.generation;
-        let key = CompositeKey::from_digest(*unlocked.key.expose_digest());
+        let key = unlocked.composite_key().map_err(SyncError::Unavailable)?;
         let location = self.location.clone();
         // Reading and deriving run without the account: a second for a large Argon2.
         Ok(Box::new(move || {
@@ -505,7 +628,7 @@ impl VaultSync for KeePassAccount {
             ));
         }
         match outcome {
-            Ok(opened) => Ok(self.take(opened, key)),
+            Ok(opened) => self.take(opened, key).map_err(SyncError::Unavailable),
             Err(OpenFailure::WrongKey) => Err(SyncError::Unavailable(format!(
                 "(database {}): expected the file to open with the password that unlocked it | \
                  received: a file saved under another password or key file; the entries read \
@@ -671,15 +794,21 @@ fn transform_limits() -> TransformLimits {
     }
 }
 
-/// A database file opened with a key.
+/// A database file opened with a key, on its way to the account, which seals what it keeps
+/// of it ([`KeePassAccount::take`]).
 struct OpenedFile {
     entries: ReadEntries,
-    /// The file as a write changes it, or why it cannot be written.
+    /// The file as a write changes it, or why it cannot be written. The account keeps
+    /// what a write asks of it, not the editor.
     editor: Result<Editor, String>,
     cost: KdfCost,
     stamp: FileStamp,
     /// The SHA-256 of the bytes read.
     digest: [u8; 32],
+    /// The bytes read: ciphertext.
+    bytes: Vec<u8>,
+    /// The key the derivation gave for exactly these bytes.
+    transformed: TransformedKey,
 }
 
 /// Why a database did not open.
@@ -714,7 +843,7 @@ fn open_database(
         ))
     })?;
     let transformed = header.transform(key, &transform_limits()).map_err(failure)?;
-    open_transformed(bytes, &header, &transformed, cost, stamp).map_err(failure)
+    open_transformed(bytes, &header, transformed, cost, stamp).map_err(failure)
 }
 
 /// Opens the database in `bytes` with the key `header` and the composite key made, for a
@@ -722,14 +851,14 @@ fn open_database(
 fn open_transformed(
     bytes: &[u8],
     header: &Header,
-    transformed: &TransformedKey,
+    transformed: TransformedKey,
     cost: KdfCost,
     stamp: FileStamp,
 ) -> Result<OpenedFile, KdbxError> {
-    let database = Database::open(bytes, header, transformed)?;
+    let database = Database::open(bytes, header, &transformed)?;
     // A file that reads and cannot be rewritten (an attachment reference to no binary, say)
     // stays readable, and says why it is not written.
-    let editor = Editor::open(bytes, header, transformed, &ParseLimits::default())
+    let editor = Editor::open(bytes, header, &transformed, &ParseLimits::default())
         .map_err(|error| error.to_string());
     let write_refusal = editor.as_ref().err().cloned();
     Ok(OpenedFile {
@@ -738,6 +867,8 @@ fn open_transformed(
         cost,
         stamp,
         digest: Sha256::digest(bytes).into(),
+        bytes: bytes.to_vec(),
+        transformed,
     })
 }
 

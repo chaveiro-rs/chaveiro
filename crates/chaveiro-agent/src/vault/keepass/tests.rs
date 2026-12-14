@@ -832,6 +832,10 @@ mod write;
 
 pub(crate) mod rekey;
 
+mod sealed;
+
+mod measure;
+
 mod quick_unlock {
     use std::sync::{Arc, Mutex};
 

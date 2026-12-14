@@ -5,7 +5,8 @@
 //! A write is one [`Change`] of the editor, made field by field (see `mapping`). It is
 //! planned under the account, which checks it applies to the entries held in memory, and
 //! sent without the account, because saving derives the key again and that takes as long as
-//! an unlock.
+//! an unlock. The account keeps no editor: the write opens one from the file as it was read
+//! and the sealed key of that read, and drops it once the file is saved.
 //!
 //! What the send half does, in order, and what each step protects:
 //!
@@ -33,8 +34,8 @@ use std::sync::Arc;
 
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
-    Applied, Change, CompositeKey, Context, EditError, Editor, EntryEdit, Header, KdbxError,
-    NewEntry, NewGroup, ParseLimits, Saved, Uuid,
+    Applied, Change, CompositeKey, Context, EditError, Editor, EntryEdit, GroupSummary, Header,
+    KdbxError, NewEntry, NewGroup, ParseLimits, Saved, TransformedKey, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
@@ -84,8 +85,8 @@ impl VaultWriting for KeePassAccount {
         // be edited refuses the write, so nothing is deleted whatever this says.
         self.unlocked
             .as_ref()
-            .and_then(|unlocked| unlocked.editor.as_ref().ok())
-            .is_some_and(Editor::remove_deletes_for_good)
+            .and_then(|unlocked| unlocked.editable.as_ref().ok())
+            .is_some_and(|editable| editable.remove_deletes_for_good)
     }
 
     /// A folder is a group path. Groups the path does not have yet are made by the write,
@@ -93,11 +94,11 @@ impl VaultWriting for KeePassAccount {
     fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
         let path = folder_path(name)?;
         let joined = path.join("/");
-        let editor = self.unlocked.as_ref().and_then(|unlocked| unlocked.editor.as_ref().ok());
-        if let Some(editor) = editor {
+        let editable = self.unlocked.as_ref().and_then(|unlocked| unlocked.editable.as_ref().ok());
+        if let Some(editable) = editable {
             // The spare identifiers are never used: nothing is applied here.
             let placement = Placement { spare: vec![Uuid::from_bytes([0; 16]); path.len()], path };
-            placement.resolve(editor).map_err(edit_failure)?;
+            placement.resolve(&editable.groups).map_err(edit_failure)?;
         }
         Ok(ChosenFolder { id: joined.clone(), name: joined })
     }
@@ -112,20 +113,24 @@ impl VaultWriting for KeePassAccount {
         if let Some(reason) = read_only_reason(&self.location.database) {
             return Err(WriteError::Refused(reason));
         }
-        let base =
-            unlocked.editor.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
+        if let Err(reason) = &unlocked.editable {
+            return Err(WriteError::Refused(reason.clone()));
+        }
         let (planned, item_id) = plan(&unlocked.entries, write)?;
         let context = Context { now: unix_seconds(), spare_uuid: random_uuid()? };
+        // Opened for this write only: the send half takes it, and drops it once saved.
+        let base = unlocked.editor().map_err(WriteError::Unavailable)?;
+        let key = unlocked.composite_key().map_err(WriteError::Unavailable)?;
         // Applied here as well as in the send half, so a change the entries do not take is
         // refused now, before anything is derived.
         let mut updated = base.clone();
-        let changes = planned.changes_on(base).map_err(edit_failure)?;
+        let changes = planned.changes_on(&base).map_err(edit_failure)?;
         let applied = apply_all(&mut updated, &changes, &context).map_err(edit_failure)?;
         let job = SaveJob {
             generation: self.generation,
             location: self.location.clone(),
-            key: CompositeKey::from_digest(*unlocked.key.expose_digest()),
-            base: base.clone(),
+            key,
+            base,
             updated: (applied == Applied::Changed).then_some(updated),
             planned,
             context,
@@ -150,10 +155,10 @@ impl VaultWriting for KeePassAccount {
             // Nothing was written, and the file is what the account holds.
             (None, None) => Ok(Vec::new()),
             (Some(opened), None) => match &self.unlocked {
-                Some(unlocked) if generation == self.generation => {
-                    let key = CompositeKey::from_digest(*unlocked.key.expose_digest());
-                    Ok(self.take(opened, key))
-                }
+                Some(unlocked) if generation == self.generation => unlocked
+                    .composite_key()
+                    .and_then(|key| self.take(opened, key))
+                    .map_err(SyncError::Unavailable),
                 _ => Err(SyncError::Superseded(
                     "(database write): expected the vault as it was when the write started | \
                      received: locked or unlocked again since; the file holds the write"
@@ -255,7 +260,7 @@ impl SaveJob {
         match replayed {
             Ok(Applied::Changed) => Ok(Replayed::Merged(theirs)),
             Ok(Applied::Unchanged) => {
-                let opened = open_transformed(bytes, &header, &transformed, cost, stamp)
+                let opened = open_transformed(bytes, &header, transformed, cost, stamp)
                     .map_err(unreadable)?;
                 Ok(Replayed::NothingToAdd(Box::new(opened)))
             }
@@ -333,9 +338,9 @@ impl SavePlace<'_> {
             let header = Header::parse(&read_back).map_err(io::Error::other)?;
             let cost =
                 accepted_cost(&header, self.location.accept_weak_kdf).map_err(io::Error::other)?;
-            let opened =
-                open_transformed(&read_back, &header, &saved.transformed, cost, copy_stamp)
-                    .map_err(|error| io::Error::other(format!("(saved copy): {error}")))?;
+            let transformed = TransformedKey::from_bytes(*saved.transformed.as_bytes());
+            let opened = open_transformed(&read_back, &header, transformed, cost, copy_stamp)
+                .map_err(|error| io::Error::other(format!("(saved copy): {error}")))?;
             let reread = opened.editor.as_ref().map_err(|reason| {
                 io::Error::other(format!(
                     "(saved copy): expected a database to edit | received: {reason}"
@@ -445,14 +450,13 @@ impl Placement {
         Ok(Self { path, spare })
     }
 
-    /// The group of `editor` the path names, and the groups to add first for the parts it
-    /// does not have yet. At each level the first group of that name is taken, as
-    /// KeePassXC's command line takes it.
+    /// The group of `groups`, a file's as [`Editor::groups`] lists them, that the path
+    /// names, and the groups to add first for the parts it does not have yet. At each level
+    /// the first group of that name is taken, as KeePassXC's command line takes it.
     ///
     /// # Errors
     /// [`EditError::Invalid`] for a path that leads into the recycle bin.
-    fn resolve(&self, editor: &Editor) -> Result<(Uuid, Vec<Change>), EditError> {
-        let groups = editor.groups();
+    fn resolve(&self, groups: &[GroupSummary]) -> Result<(Uuid, Vec<Change>), EditError> {
         let root = groups.iter().find(|group| group.parent.is_none()).ok_or_else(|| {
             EditError::NotFound("(root group): expected one | received: none".to_owned())
         })?;
@@ -488,7 +492,7 @@ impl Planned {
     /// then, for an entry that changes folder, its move.
     fn changes_on(&self, editor: &Editor) -> Result<Vec<Change>, EditError> {
         let Some(place) = &self.place else { return Ok(vec![self.change.clone()]) };
-        let (group, mut changes) = place.resolve(editor)?;
+        let (group, mut changes) = place.resolve(&editor.groups())?;
         match &self.change {
             Change::Add(entry) => {
                 changes.push(Change::Add(NewEntry { group: Some(group), ..entry.clone() }));
