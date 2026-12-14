@@ -655,7 +655,10 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
         Ok(line) => line,
         Err(error) => return unusable(format!("(attachment \"{attachment}\"): {error}")),
     };
+    // Only the `chaveiro.*` strings, which are all the policy reads: a copy of any other
+    // custom string, a hidden one included, would stay in memory nobody wipes.
     let strings: Vec<(String, String)> = policy_strings(entry)
+        .filter(|field| policy_setting(&field.key).is_some())
         .map(|field| (field.key.clone(), field.value.expose().to_owned()))
         .collect();
     let (policy, warnings) = ssh_key_policy(&strings);
@@ -984,5 +987,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An SSH key entry whose KeeAgent settings name its key, the fixture `id_ed25519`, and
+    /// which holds `strings` beside it.
+    fn key_entry_of(strings: &[(&str, &str)]) -> Entry {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures");
+        let key = std::fs::read(fixtures.join("id_ed25519")).unwrap();
+        let settings = "<?xml version=\"1.0\" encoding=\"utf-8\"?><EntrySettings>\
+             <AllowUseOfSshKey>true</AllowUseOfSshKey><Location>\
+             <SelectedType>attachment</SelectedType><AttachmentName>id_key</AttachmentName>\
+             </Location></EntrySettings>";
+        let mut entry = entry_of(strings);
+        entry.attachments = vec![
+            Attachment {
+                name: "id_key".to_owned(),
+                data: KdbxSecretBytes::new(Zeroizing::new(key)),
+            },
+            Attachment {
+                name: "KeeAgent.settings".to_owned(),
+                data: KdbxSecretBytes::new(Zeroizing::new(settings.as_bytes().to_vec())),
+            },
+        ];
+        entry
+    }
+
+    #[test]
+    fn reading_a_key_entry_policy_leaves_no_unwiped_copy_of_its_other_strings() {
+        let token = "a-hidden-api-token-0123456789";
+        let entry = key_entry_of(&[
+            ("Title", "deploy key"),
+            ("API token", token),
+            ("chaveiro.gate", "none"),
+        ]);
+        let (key, warnings) = key_of(&entry).unwrap();
+        assert!(
+            matches!(&key, EntryKey::Usable { policy, .. } if policy.gate == chaveiro_core::policy::Gate::None),
+            "(key entry with chaveiro.gate none): expected a usable key with gate none | \
+             received: {key:?}, warnings {warnings:?}"
+        );
+        let freed = unwiped_copies_freed(token.as_bytes(), || drop(key_of(&entry)));
+        assert_eq!(
+            freed, 0,
+            "(policy read of a key entry): expected no freed copy of its custom string that \
+             was not wiped | received: {freed}"
+        );
     }
 }
