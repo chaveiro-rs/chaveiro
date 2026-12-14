@@ -230,7 +230,7 @@ pub struct Kdbx4Writer {
     pub compression: Compression,
     pub kdf: WriterKdf,
     pub master_seed: [u8; 32],
-    pub kdf_seed: [u8; 32],
+    pub kdf_seed: Vec<u8>,
     pub encryption_iv: Vec<u8>,
     pub inner_stream: InnerStreamChoice,
     pub inner_stream_key: Vec<u8>,
@@ -259,7 +259,7 @@ impl Kdbx4Writer {
             compression: Compression::Gzip,
             kdf: WriterKdf::Aes { rounds: 2 },
             master_seed: [0x11; 32],
-            kdf_seed: [0x22; 32],
+            kdf_seed: vec![0x22; 32],
             encryption_iv: vec![0x33; 16],
             inner_stream: InnerStreamChoice::ChaCha20,
             inner_stream_key: (0..64u8).map(|n| n ^ 0x5c).collect(),
@@ -292,7 +292,7 @@ impl Kdbx4Writer {
             WriterKdf::Aes { rounds } => encode(&[
                 ("$UUID", Variant::Bytes(KDF_AES_KDBX3.to_vec())),
                 ("R", Variant::U64(rounds)),
-                ("S", Variant::Bytes(self.kdf_seed.to_vec())),
+                ("S", Variant::Bytes(self.kdf_seed.clone())),
             ]),
             WriterKdf::Argon2 { variant, version, memory_bytes, iterations, parallelism } => {
                 encode(&[
@@ -307,7 +307,7 @@ impl Kdbx4Writer {
                         ),
                     ),
                     ("V", Variant::U32(version)),
-                    ("S", Variant::Bytes(self.kdf_seed.to_vec())),
+                    ("S", Variant::Bytes(self.kdf_seed.clone())),
                     ("P", Variant::U32(parallelism)),
                     ("I", Variant::U64(iterations)),
                     ("M", Variant::U64(memory_bytes)),

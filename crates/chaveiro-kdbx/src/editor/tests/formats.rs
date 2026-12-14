@@ -380,7 +380,7 @@ fn the_test_writers_frame_a_document_byte_for_byte_as_the_editor_does() {
     let [master, iv, kdf_seed, inner_key] = <[Vec<u8>; 4]>::try_from(fill.drawn).unwrap();
     let writer = Kdbx4Writer {
         master_seed: master.try_into().unwrap(),
-        kdf_seed: kdf_seed.try_into().unwrap(),
+        kdf_seed,
         encryption_iv: iv,
         inner_stream_key: inner_key,
         binaries: decrypted.binaries.iter().map(|binary| binary.expose().to_vec()).collect(),
@@ -452,6 +452,33 @@ fn a_save_draws_a_full_length_inner_stream_key_whatever_the_file_had() {
         );
         open_saved(&saved);
     }
+}
+
+#[test]
+fn a_save_draws_a_full_length_argon2_salt_whatever_the_file_had() {
+    let key = composite();
+    // Argon2 allows a salt of 8 bytes; KeePass draws 32 and so does a save.
+    let writer = Kdbx4Writer {
+        kdf: WriterKdf::Argon2 {
+            variant: Argon2Variant::Id,
+            version: 0x13,
+            memory_bytes: 64 * 1024,
+            iterations: 1,
+            parallelism: 1,
+        },
+        kdf_seed: vec![0x22; 8],
+        ..rich_writer()
+    };
+    let mut protector = writer.protector();
+    let bytes = writer.write(&key, &rich_xml(&mut protector, &bin_enabled()));
+    let mut fill = SequentialFill::new(0);
+    let saved = open_editor(&bytes, &key)
+        .save(&key, &TransformLimits::HARD, &mut |buffer| fill.fill(buffer))
+        .unwrap();
+    let header = Header::parse(&saved.bytes).unwrap();
+    let salt = header.kdf_dictionary.as_ref().unwrap().require_bytes("S").unwrap().len();
+    assert_eq!(salt, 32, "(saved Argon2 salt): expected 32 bytes | received: {salt}");
+    open_saved(&saved);
 }
 
 #[test]

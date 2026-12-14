@@ -74,6 +74,9 @@ impl std::fmt::Debug for Saved {
     }
 }
 
+/// Length of the KDF seed or salt a save draws.
+const KDF_SEED_LENGTH: usize = 32;
+
 /// The fresh random values of one save.
 struct Seeds {
     master_seed: [u8; 32],
@@ -129,7 +132,9 @@ impl Editor {
         let mut seeds = Seeds {
             master_seed: [0u8; 32],
             encryption_iv: vec![0u8; self.cipher.iv_length()],
-            kdf_seed: vec![0u8; self.kdf_dictionary.require_bytes("S")?.len()],
+            // 32 bytes whatever the file had, as KeePass draws for the AES-KDF seed and the
+            // Argon2 salt: a short salt in the file must not stay short.
+            kdf_seed: vec![0u8; KDF_SEED_LENGTH],
             inner_key: Zeroizing::new(vec![0u8; self.inner_stream.key_length()]),
         };
         draw(&mut seeds.master_seed)?;
