@@ -124,3 +124,22 @@ Mac with the first signed build, and the first two with an ad-hoc bundle too:
   Handoff on, paste there: nothing of the secret arrives, while a user name copied the same
   way does. A clipboard manager that follows nspasteboard.org, such as Maccy, lists the
   user name and not the password.
+- **Sealed memory.** On Apple silicon or a Mac with a T2 chip, `chaveiro status` shows
+  `sealed    yes, under Secure Enclave` and `chaveiro-agent --check` ends with `Memory:
+  unlocked secrets would be sealed under Secure Enclave.`; on an Intel Mac without T2 both
+  give the system's error and the agent runs with the key pinned. Then look for the
+  secrets in a memory image of the agent, with a throwaway vault and key file whose bytes
+  you know (the vault's user key, the key file's private seed):
+  1. Turn SIP off from Recovery (`csrutil disable`).
+  2. The agent calls `ptrace(PT_DENY_ATTACH)` at start, so lldb cannot attach to a
+     running one. From a root shell, start it under lldb and skip that call:
+     `lldb -- /Applications/Chaveiro.app/Contents/MacOS/chaveiro-agent`, then
+     `breakpoint set -n ptrace -C "thread return 0" -G true` and `run`.
+  3. Unlock the vault, run a `chaveiro vault get`, and sign once with the key file set to
+     `retain`. Interrupt lldb, `process save-core /tmp/chaveiro-agent.core`, `continue`.
+  4. Count each known value in the core, as hex:
+     `python3 -c 'import sys; print(open(sys.argv[1], "rb").read().count(bytes.fromhex(sys.argv[2])))' /tmp/chaveiro-agent.core <hex>`.
+     Expect 0 for each.
+  5. `chaveiro vault lock` and `chaveiro ssh lock`, save a second core and count again:
+     0. A `chaveiro vault get` after the lock asks for the master password.
+  6. Delete the cores, and turn SIP back on.
