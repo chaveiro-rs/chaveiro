@@ -24,8 +24,8 @@ use super::write::{
     Landed, OnDisk, SavePlace, fill_random, newer_file_failure, read_on_disk, unix_seconds,
 };
 use super::{
-    FileRead, KeePassAccount, KeePassLocation, candidate_keys, in_database, read_key_file,
-    read_only_reason, transform_limits,
+    FileRead, KeePassAccount, KeePassLocation, candidate_keys, check_key_file_for, in_database,
+    read_key_file, read_only_reason, transform_limits,
 };
 use crate::vault::{
     KeyChanged, KeyFileChange, MasterKeyChange, SentWrite, VaultError, VaultKeyChanging,
@@ -59,7 +59,12 @@ impl VaultKeyChanging for KeePassAccount {
         let key_file: Option<PathBuf> = match change.key_file {
             KeyFileChange::Keep => self.location.key_file.clone(),
             KeyFileChange::Remove => None,
-            KeyFileChange::Use(path) => Some(path.to_path_buf()),
+            KeyFileChange::Use(path) => {
+                check_key_file_for(path, &self.location.database).map_err(|reason| {
+                    WriteError::Refused(format!("{reason}; nothing was written"))
+                })?;
+                Some(path.to_path_buf())
+            }
         };
         let key_file_bytes =
             key_file.as_deref().map(read_key_file).transpose().map_err(key_file_failure)?;

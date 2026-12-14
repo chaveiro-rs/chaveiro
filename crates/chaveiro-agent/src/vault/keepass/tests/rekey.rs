@@ -131,7 +131,7 @@ fn a_new_database_never_replaces_a_file_and_needs_an_absolute_path_and_a_folder(
         ),
         (
             NewDatabaseFile { path: &free, key_file: Some(&free) },
-            "expected a file other than the database",
+            "expected a file other than a KeePass database",
         ),
     ];
     for (new, expected) in cases {
@@ -498,4 +498,82 @@ fn a_program_that_saves_while_the_copy_is_written_leaves_the_vault_locked_and_it
     );
     assert_eq!(file_bytes(&scratch), rival, "(rival save): expected the rival's file kept");
     assert!(account.verify_password(WRITTEN_PASSWORD).is_ok(), "(account): expected the old key");
+}
+
+// ----- a key file that is the database -----
+
+/// The paths that reach the database at `database` other than its own: a symbolic link
+/// where the system lets this process make one, and a hard link.
+fn other_names_of(scratch: &Scratch, database: &Path) -> Vec<(PathBuf, &'static str)> {
+    let mut names = Vec::new();
+    let symbolic = scratch.directory.join("symbolic.key");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(database, &symbolic);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(database, &symbolic);
+    if made.is_ok() {
+        names.push((symbolic, "a symbolic link"));
+    }
+    let hard = scratch.directory.join("hard.key");
+    fs::hard_link(database, &hard).unwrap();
+    names.push((hard, "a hard link"));
+    names
+}
+
+#[test]
+fn a_key_file_that_is_the_database_or_any_database_is_refused_before_anything_changes() {
+    let scratch = Scratch::new("rekey-key-file-is-database");
+    let mut account = unlocked_two_logins(&scratch);
+    let before = file_bytes(&scratch);
+    let copy = scratch.directory.join("copy.kdbx");
+    fs::write(&copy, &before).unwrap();
+    let mut cases = vec![(scratch.database(), "the database's own path")];
+    cases.extend(other_names_of(&scratch, &scratch.database()));
+    cases.push((copy, "another KeePass database"));
+    for (key_file, what) in cases {
+        let refused = change_key(
+            &mut account,
+            &MasterKeyChange {
+                current_password: WRITTEN_PASSWORD,
+                new_password: None,
+                key_file: KeyFileChange::Use(&key_file),
+            },
+        );
+        match refused {
+            Err(WriteError::Refused(reason)) => assert!(
+                reason.contains("expected a file other than a KeePass database"),
+                "({what} as the key file): expected the refusal | received: {reason}"
+            ),
+            other => panic!("({what} as the key file): expected a refusal | received: {other:?}"),
+        }
+        assert_eq!(
+            check_key_file_for(&key_file, &scratch.database())
+                .map_err(|reason| reason.contains("expected a file other than a KeePass database")),
+            Err(true),
+            "({what}): expected the check before the dialog to refuse it"
+        );
+        assert_eq!(file_bytes(&scratch), before, "({what}): expected the database untouched");
+    }
+    assert!(account.verify_password(WRITTEN_PASSWORD).is_ok(), "(account): expected the old key");
+}
+
+#[test]
+fn a_new_database_whose_key_file_is_a_database_or_its_own_path_is_refused() {
+    let scratch = Scratch::new("create-key-file-is-database");
+    scratch.hold_bytes(&database_of_two_logins(&mut Kdbx4Writer::new()));
+    let new = scratch.directory.join("new.kdbx");
+    // The same path spelled through `..`, which a plain comparison misses.
+    let spelled = scratch.directory.join("sub").join("..").join("new.kdbx");
+    fs::create_dir(scratch.directory.join("sub")).unwrap();
+    for (key_file, what) in
+        [(spelled, "its own path spelled another way"), (scratch.database(), "a database")]
+    {
+        let refused =
+            check_new_database(&NewDatabaseFile { path: &new, key_file: Some(&key_file) })
+                .unwrap_err();
+        assert!(
+            refused.contains("expected a file other than a KeePass database"),
+            "(key file {what}): expected the refusal | received: {refused}"
+        );
+    }
 }

@@ -14,10 +14,11 @@
 //! is, as KeePassXC does.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::Path;
 
 use chaveiro_kdbx::{CompositeKey, Database, Editor, Header, Kdf, NewDatabase, new_key_file};
+use chaveiro_platform::file_identity::identity_of;
 use chaveiro_platform::safe_replace::{ReplaceSteps, replace_file};
 use zeroize::Zeroizing;
 
@@ -88,13 +89,7 @@ pub fn check_new_database(new: &NewDatabaseFile<'_>) -> Result<(), String> {
         ));
     }
     if let Some(key_file) = new.key_file {
-        if key_file == path {
-            return Err(format!(
-                "(key file {}): expected a file other than the database | received: the \
-                 database's own path",
-                key_file.display()
-            ));
-        }
+        check_key_file_for(key_file, path)?;
         check_key_file(key_file)?;
     }
     Ok(())
@@ -130,6 +125,52 @@ pub fn check_key_file(key_file: &Path) -> Result<(), String> {
             key_file.display()
         )),
     }
+}
+
+/// The first eight bytes of every KDBX file, 3.1 and 4 alike.
+const KDBX_SIGNATURE: [u8; 8] = [0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5];
+
+/// Why `key_file` cannot be the key file of the database at `database`: it is that
+/// database under any name (the same path however spelled, a symbolic or a hard link), or
+/// any KeePass database. A database's bytes change with every save, so a key made of them
+/// is gone after the first one, and the database with it.
+///
+/// # Errors
+/// The reason, in `expected | received` words.
+pub fn check_key_file_for(key_file: &Path, database: &Path) -> Result<(), String> {
+    let refuse = |what: &str| {
+        Err(format!(
+            "(key file {}): expected a file other than a KeePass database | received: {what}; \
+             a database's bytes change with every save, and a key made of them would be lost \
+             with the next one",
+            key_file.display()
+        ))
+    };
+    if key_file == database || where_it_is(key_file) == where_it_is(database) {
+        return refuse("the database itself");
+    }
+    if let (Ok(key), Ok(base)) = (fs::File::open(key_file), fs::File::open(database))
+        && let (Ok(key), Ok(base)) = (identity_of(&key), identity_of(&base))
+        && key == base
+    {
+        return refuse("the database under another name");
+    }
+    let mut head = [0u8; 8];
+    let read = fs::File::open(key_file).and_then(|mut file| file.read_exact(&mut head));
+    if read.is_ok() && head == KDBX_SIGNATURE {
+        return refuse("a KeePass database");
+    }
+    Ok(())
+}
+
+/// `path` with its folder resolved (`..`, links), for comparing two paths of which either
+/// may not exist yet. `None` when the folder does not resolve.
+fn where_it_is(path: &Path) -> Option<std::path::PathBuf> {
+    if let Ok(resolved) = fs::canonicalize(path) {
+        return Some(resolved);
+    }
+    let folder = path.parent().filter(|parent| !parent.as_os_str().is_empty())?;
+    Some(fs::canonicalize(folder).ok()?.join(path.file_name()?))
 }
 
 /// Makes a key file at `key_file` when there is none: a random key in KeePassXC's format.

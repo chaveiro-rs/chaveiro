@@ -50,8 +50,8 @@ use chaveiro_vault::account::{QuickUnlockForget, TokenStore};
 use std::collections::BTreeMap;
 
 pub use self::create::{
-    CreatedDatabase, NewDatabaseFile, check_key_file, check_new_database, create_database,
-    make_key_file, new_database_key_derivation,
+    CreatedDatabase, NewDatabaseFile, check_key_file, check_key_file_for, check_new_database,
+    create_database, make_key_file, new_database_key_derivation,
 };
 
 mod create;

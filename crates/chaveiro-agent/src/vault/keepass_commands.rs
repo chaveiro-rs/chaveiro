@@ -23,8 +23,8 @@ use super::commands::{
     not_for_this_vault, open_vault,
 };
 use super::keepass::{
-    NewDatabaseFile, check_key_file, check_new_database, create_database, make_key_file,
-    new_database_key_derivation,
+    NewDatabaseFile, check_key_file, check_key_file_for, check_new_database, create_database,
+    make_key_file, new_database_key_derivation,
 };
 use super::write::write_failure;
 use super::{KeyFileChange, MasterKeyChange, QuickUnlockStatus, VaultState};
@@ -173,7 +173,10 @@ pub(crate) fn change_key(
         return Err(ControlError::new(ErrorCode::Malformed, format!("({OPERATION}): {problem}")));
     }
     if let Some(key_file) = request.key_file {
-        check_key_file(Path::new(key_file)).map_err(|reason| refused(OPERATION, &reason))?;
+        // Before anything is asked: a key file that is the database locks the user out.
+        check_key_file_for(Path::new(key_file), Path::new(&vault.source))
+            .and_then(|()| check_key_file(Path::new(key_file)))
+            .map_err(|reason| refused(OPERATION, &reason))?;
     }
     match vault.service.state() {
         VaultState::Unlocked { .. } => {}
