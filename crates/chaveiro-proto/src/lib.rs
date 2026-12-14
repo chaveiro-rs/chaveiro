@@ -81,6 +81,9 @@ pub use chaveiro_core::audit::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditEvent, AuditOutcome, AuditProcess,
     AuditRecord,
 };
+// Every line is decoded through it: `serde_json::from_slice` would leave the text of a
+// secret with an escape in a buffer it frees unwiped.
+use chaveiro_prompt_proto::wiped_json;
 // A client that shows records reads their `time` back with the function the daemon writes
 // it with.
 pub use chaveiro_core::timestamp::{
@@ -2207,11 +2210,10 @@ pub struct KeepassKeyChanged {
 ///
 /// The buffer is wiped when the value is dropped, and `Debug` never prints it. The JSON
 /// line it travels in is wiped by the framing of this crate, and so is the read buffer of
-/// [`Client`] and [`WipingBufReader`]. When the JSON string has an escape (`\"`, `\\`,
-/// `\uXXXX`), copies stay out of reach: the parser unescapes it into a scratch buffer of
-/// its own, and the messages, being tagged enums, keep that text in an owned `String`
-/// until the variant is known; both are freed unwiped. A secret without escapes is copied
-/// straight from the wiped line into this value.
+/// [`Client`] and [`WipingBufReader`]. A secret without escapes is copied straight from the
+/// wiped line into this value. One with an escape (`\"`, `\\`, `\uXXXX`) is decoded into a
+/// buffer wiped once this value has its copy; a message that is a tagged enum holds the text
+/// in a `String` until its variant is known, and that `String` moves into this value.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SecretText(String);
@@ -2865,7 +2867,7 @@ pub fn read_terminal_answer(source: &mut impl BufRead) -> io::Result<Option<Term
     let Some(line) = read_line(source, MAX_REQUEST_LENGTH, "terminal answer")? else {
         return Ok(None);
     };
-    serde_json::from_slice(&line).map(Some).map_err(|error| {
+    wiped_json::from_slice(&line).map(Some).map_err(|error| {
         // serde_json names a line and a column and never echoes the input.
         invalid(format!(
             "(terminal answer): expected {{\"answer\":\"secret\",\"secret\":...}} | {{\"answer\":\"refused\"}} | received: {error}"
@@ -2883,7 +2885,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
             ),
         )
     };
-    let head: RequestHead = serde_json::from_slice(line).map_err(malformed)?;
+    let head: RequestHead = wiped_json::from_slice(line).map_err(malformed)?;
     if head.version != Some(u64::from(PROTOCOL_VERSION)) {
         let received =
             head.version.map_or_else(|| "none".to_owned(), |version| version.to_string());
@@ -2894,7 +2896,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
             ),
         ));
     }
-    let request = serde_json::from_slice(line).map_err(|error| match head.request {
+    let request = wiped_json::from_slice(line).map_err(|error| match head.request {
         Some(name) if !KNOWN_REQUESTS.contains(&name.as_str()) => ControlError::new(
             ErrorCode::UnknownRequest,
             format!(
@@ -2981,7 +2983,7 @@ fn read_response<T: DeserializeOwned>(source: &mut impl BufRead) -> io::Result<O
     let Some(line) = read_line(source, MAX_RESPONSE_LENGTH, "control response")? else {
         return Ok(None);
     };
-    serde_json::from_slice(&line).map(Some).map_err(|error| {
+    wiped_json::from_slice(&line).map(Some).map_err(|error| {
         invalid(format!(
             "(control response): expected a response this version knows | received: {error}"
         ))
@@ -3282,7 +3284,7 @@ impl<S: Read + Write> Watch<S> {
         let Some(line) = read_line(&mut self.stream, MAX_RESPONSE_LENGTH, "control event")? else {
             return Ok(None);
         };
-        serde_json::from_slice(&line).map(Some).map_err(|error| {
+        wiped_json::from_slice(&line).map(Some).map_err(|error| {
             invalid(format!("(control event): expected {{\"event\":...}} | received: {error}"))
         })
     }
@@ -3314,11 +3316,11 @@ fn decode_daemon_line(line: &[u8]) -> io::Result<DaemonLine> {
             "(control response): expected a response or an ask this version knows | received: {error}"
         ))
     };
-    let head: DaemonLineHead = serde_json::from_slice(line).map_err(unreadable)?;
+    let head: DaemonLineHead = wiped_json::from_slice(line).map_err(unreadable)?;
     if head.ask.is_some() {
-        serde_json::from_slice(line).map(DaemonLine::Ask).map_err(unreadable)
+        wiped_json::from_slice(line).map(DaemonLine::Ask).map_err(unreadable)
     } else {
-        serde_json::from_slice(line).map(DaemonLine::Response).map_err(unreadable)
+        wiped_json::from_slice(line).map(DaemonLine::Response).map_err(unreadable)
     }
 }
 
