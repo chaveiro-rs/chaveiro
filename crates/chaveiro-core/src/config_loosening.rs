@@ -12,6 +12,7 @@
 //! | setting                | looser when                                                |
 //! |------------------------|------------------------------------------------------------|
 //! | `agent.burst`          | "allow this process" lasts longer                          |
+//! | `agent.allow_screen_capture` | it goes from `false` to `true`                     |
 //! | `vault.cli_gate`       | it asks for less, as a key's `gate` does                   |
 //! | `vault.lock_after`     | it is longer, or `never`                                   |
 //! | `vault.relock_on`      | an event is removed                                        |
@@ -70,6 +71,14 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         format_duration(old.agent.burst),
         format_duration(new.agent.burst),
         new.agent.burst > old.agent.burst,
+    );
+    // Screenshots and screen sharing that capture the dialog and the window record what
+    // they show: a revealed field, what is being approved.
+    compare(
+        "agent.allow_screen_capture",
+        old.agent.allow_screen_capture.to_string(),
+        new.agent.allow_screen_capture.to_string(),
+        new.agent.allow_screen_capture && !old.agent.allow_screen_capture,
     );
     compare(
         "vault.cli_gate",
@@ -191,6 +200,8 @@ impl VaultSettings {
 pub struct SecuritySettings {
     /// `agent.burst`.
     pub burst: Duration,
+    /// `agent.allow_screen_capture`.
+    pub allow_screen_capture: bool,
     /// The `[vault]` settings, at their defaults when there is no section.
     pub vault: VaultSettings,
 }
@@ -199,7 +210,11 @@ impl SecuritySettings {
     /// What `config` sets.
     #[must_use]
     pub fn of(config: &Config) -> Self {
-        Self { burst: config.agent.burst, vault: VaultSettings::of(config) }
+        Self {
+            burst: config.agent.burst,
+            allow_screen_capture: config.agent.allow_screen_capture,
+            vault: VaultSettings::of(config),
+        }
     }
 
     /// The settings no looser than `approved` or `wanted`.
@@ -207,6 +222,7 @@ impl SecuritySettings {
     pub fn stricter(approved: &Self, wanted: &Self) -> Self {
         Self {
             burst: approved.burst.min(wanted.burst),
+            allow_screen_capture: approved.allow_screen_capture && wanted.allow_screen_capture,
             vault: VaultSettings::stricter(&approved.vault, &wanted.vault),
         }
     }
@@ -216,6 +232,7 @@ impl SecuritySettings {
     #[must_use]
     pub fn applied_to(&self, mut config: Config) -> Config {
         config.agent.burst = self.burst;
+        config.agent.allow_screen_capture = self.allow_screen_capture;
         if let Some(vault) = config.vault.as_mut() {
             vault.cli_gate = self.vault.cli_gate;
             vault.lock_after = self.vault.lock_after;
@@ -260,6 +277,18 @@ mod tests {
         let rows: Vec<(&str, &str, &str, bool)> = vec![
             ("agent.burst", "[agent]\nburst = \"30s\"\n", "[agent]\nburst = \"2m\"\n", true),
             ("agent.burst", "[agent]\nburst = \"2m\"\n", "[agent]\nburst = \"30s\"\n", false),
+            (
+                "agent.allow_screen_capture",
+                "[agent]\nallow_screen_capture = false\n",
+                "[agent]\nallow_screen_capture = true\n",
+                true,
+            ),
+            (
+                "agent.allow_screen_capture",
+                "[agent]\nallow_screen_capture = true\n",
+                "[agent]\n",
+                false,
+            ),
             ("vault.cli_gate", "cli_gate = \"confirm\"\n", "cli_gate = \"none\"\n", true),
             ("vault.cli_gate", "cli_gate = \"confirm\"\n", "cli_gate = \"master\"\n", false),
             ("vault.lock_after", "lock_after = \"15m\"\n", "lock_after = \"1h\"\n", true),
@@ -340,12 +369,12 @@ mod tests {
     #[test]
     fn the_stricter_settings_loosen_nothing_against_either_side() {
         let strict = format!(
-            "[agent]\nburst = \"30s\"\n{VAULT}cli_gate = \"master\"\nlock_after = \"5m\"\n\
+            "[agent]\nburst = \"30s\"\nallow_screen_capture = false\n{VAULT}cli_gate = \"master\"\nlock_after = \"5m\"\n\
              relock_on = [\"screen-lock\"]\nclipboard_clear = \"10s\"\n\
              quick_unlock_max_age = \"1d\"\nquick_unlock_after_restart = false\n"
         );
         let loose = format!(
-            "[agent]\nburst = \"5m\"\n{VAULT}cli_gate = \"none\"\nlock_after = \"never\"\n\
+            "[agent]\nburst = \"5m\"\nallow_screen_capture = true\n{VAULT}cli_gate = \"none\"\nlock_after = \"never\"\n\
              relock_on = [\"suspend\"]\nclipboard_clear = \"5m\"\n\
              quick_unlock_max_age = \"30d\"\nquick_unlock_after_restart = true\n"
         );

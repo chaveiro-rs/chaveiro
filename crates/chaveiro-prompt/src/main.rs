@@ -147,8 +147,15 @@ fn ask(request_file: Option<&Path>) -> Result<(), String> {
     // a window inactive (X11, Wayland) this changes nothing.
     let takes_keyboard = attention::requester_to_follow(&request).is_some_and(user_is_waiting_for);
     mark("focus decision");
+    // What is being approved stays out of screenshots and screen sharing, for this window
+    // and the Windows Hello banner alike, unless the agent says `[agent]
+    // allow_screen_capture` lets them show it. Windows and macOS honour this; X11 and
+    // Wayland have no such call.
+    let protected = !chaveiro_platform::capture::screen_capture_allowed();
     slint::BackendSelector::new()
-        .with_winit_window_attributes_hook(move |attributes| attributes.with_active(takes_keyboard))
+        .with_winit_window_attributes_hook(move |attributes| {
+            attributes.with_active(takes_keyboard).with_content_protected(protected)
+        })
         .select()
         .map_err(|error| format!("(window backend): expected winit | received: {error}"))?;
     mark("backend");

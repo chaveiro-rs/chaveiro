@@ -87,6 +87,7 @@ offered against their attempt limit, so put the ones you use most first.
 | `burst` | `30s` | How long "allow this process" lasts. At most `5m`. |
 | `prompter` | the bundled `chaveiro-prompt` | A program to run instead. It has to speak the [prompter contract](../crates/chaveiro-prompt-proto/README.md). Read at start only. Once the agent keeps a [record of what you approved](security.md#restarting), a program is used only after an unlock has checked that the record names it; until then the bundled dialog asks. A reload that names a program you did not approve asks first. |
 | `language` | the system's | The language of the approval dialog, the window and the command line: `en` or `pt-BR`. Applies to the next dialog or window the agent starts; see [Language](#language). |
+| `allow_screen_capture` | `false` | Whether screenshots, screen recording and screen sharing may show the approval dialog and the window. Off, Windows and macOS leave both out of every capture: Windows 10 version 2004 and later show what is behind them, older versions show black, and macOS shows nothing. Linux has no way to ask for this and captures them either way. Turn it on to share your screen while you use them, or to report a bug with a screenshot. Turning it on [asks you first](security.md#restarting). Applies to the next dialog or window the agent starts. |
 
 ### Language
 

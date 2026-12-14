@@ -48,6 +48,9 @@ pub struct AgentConfig {
     pub prompter: Option<String>,
     /// The language of the dialog and the window. `None` follows the system's.
     pub language: Option<Language>,
+    /// Lets screenshots and screen sharing capture the dialog and the window. Off, they
+    /// are left out of every capture where the system allows it (Windows and macOS).
+    pub allow_screen_capture: bool,
 }
 
 impl AgentConfig {
@@ -65,6 +68,7 @@ impl Default for AgentConfig {
             burst: Self::DEFAULT_BURST,
             prompter: None,
             language: None,
+            allow_screen_capture: false,
         }
     }
 }
@@ -329,6 +333,7 @@ struct RawAgent {
     burst: Option<String>,
     prompter: Option<String>,
     language: Option<String>,
+    allow_screen_capture: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -461,6 +466,7 @@ fn validate_agent(raw: RawAgent, problems: &mut Problems) -> AgentConfig {
             ),
         }
     }
+    agent.allow_screen_capture = raw.allow_screen_capture.unwrap_or(false);
     agent
 }
 
@@ -1544,6 +1550,27 @@ prompt = "tty"
             let config: Config = format!("[agent]\nlanguage = \"{written}\"\n").parse().unwrap();
             assert_eq!(config.agent.language, Some(expected), "(language = {written:?})");
         }
+    }
+
+    #[test]
+    fn screen_capture_is_refused_unless_the_agent_table_allows_it() {
+        let default = Config::default();
+        assert!(
+            !default.agent.allow_screen_capture,
+            "(no allow_screen_capture): expected capture refused"
+        );
+        for (written, expected) in [("true", true), ("false", false)] {
+            let config: Config =
+                format!("[agent]\nallow_screen_capture = {written}\n").parse().unwrap();
+            assert_eq!(
+                config.agent.allow_screen_capture, expected,
+                "(allow_screen_capture = {written}): expected {expected}"
+            );
+        }
+        assert!(
+            "[agent]\nallow_screen_capture = \"yes\"\n".parse::<Config>().is_err(),
+            "(allow_screen_capture = \"yes\"): expected a boolean to be required"
+        );
     }
 
     #[test]

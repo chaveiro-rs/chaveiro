@@ -36,6 +36,8 @@
 //! - [`display`]: finding the user's display from a daemon that started before the
 //!   graphical session.
 //! - [`screen`]: where a dialog belongs on the monitor the user is working on.
+//! - [`capture`]: whether screenshots and screen sharing may capture the dialog and the
+//!   window.
 //! - [`system_log`]: the journal and the Application event log, where the agent mirrors its
 //!   audit entries out of reach of the user's programs.
 //! - [`hello`]: Windows Hello, whose signature of a challenge is the key of quick unlock.
@@ -50,6 +52,7 @@
 
 pub mod agent_process;
 pub mod autostart;
+pub mod capture;
 pub mod config_file;
 pub mod console;
 pub mod credentials;

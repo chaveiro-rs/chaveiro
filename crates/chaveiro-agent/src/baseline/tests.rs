@@ -1263,3 +1263,23 @@ fn a_vault_unlock_authenticates_the_baseline_and_a_loosened_vault_setting_is_ask
         ["vault.cli_gate"]
     );
 }
+
+#[test]
+fn a_record_from_before_allow_screen_capture_serializes_as_it_did() {
+    // The MAC covers the record as it serializes now: a record written before the setting
+    // existed has to come out byte for byte the same, or every such baseline fails.
+    let before = r#"{"burst":"30s","prompter":null}"#;
+    let agent: ApprovedAgent = serde_json::from_str(before).unwrap();
+    assert!(!agent.allow_screen_capture, "(record without the setting): expected false");
+    assert_eq!(
+        serde_json::to_string(&agent).unwrap(),
+        before,
+        "(record without the setting): expected the same serialization"
+    );
+    let allowed = ApprovedAgent { allow_screen_capture: true, ..agent };
+    assert_eq!(
+        serde_json::to_string(&allowed).unwrap(),
+        r#"{"burst":"30s","prompter":null,"allow_screen_capture":true}"#,
+        "(capture allowed): expected the setting in the record"
+    );
+}

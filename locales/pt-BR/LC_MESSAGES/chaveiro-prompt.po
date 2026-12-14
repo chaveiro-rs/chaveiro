@@ -502,6 +502,9 @@ msgstr "Cofre bloqueia em"
 msgid "Clipboard"
 msgstr "Área de transferência"
 
+msgid "Screen capture"
+msgstr "Captura de tela"
+
 msgid "screen lock"
 msgstr "bloqueio de tela"
 
@@ -555,6 +558,12 @@ msgstr "oferecida"
 
 msgid "not offered"
 msgstr "não oferecida"
+
+msgid "allowed"
+msgstr "permitida"
+
+msgid "blocked"
+msgstr "bloqueada"
 
 msgid "{name} · {algorithm} · key file"
 msgstr "{name} · {algorithm} · arquivo de chave"

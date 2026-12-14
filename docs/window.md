@@ -407,6 +407,12 @@ needed after all, for a vault locked meanwhile, the code just goes. A code that 
 is asked for again only when you ask. Listing the items is a background fetch of the same
 kind.
 
+On Windows and macOS the window stays out of screenshots, screen recording and screen
+sharing, so a shown password does not end up in a shared screen: a capture shows what is
+behind the window, or black before Windows 10 version 2004. Set
+`allow_screen_capture = true` under [`[agent]`](configuration.md#agent) to capture it; a
+window that is already open keeps what it started with. Linux has no way to ask for this.
+
 ## The clipboard
 
 A copied password, code or other secret is taken off the clipboard after `clipboard_clear`
