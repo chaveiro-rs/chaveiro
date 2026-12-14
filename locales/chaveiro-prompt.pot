@@ -464,6 +464,14 @@ msgid "Save the changes to identity?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Save the changes to SSH key “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Save the changes to SSH key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "user name"
 msgstr ""
 

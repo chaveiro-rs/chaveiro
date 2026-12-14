@@ -616,8 +616,10 @@ the dialog every write asks. What they do there:
   out of the clients' own "add at open" and "remove at close" handling, which the
   agent's policy replaces. The key is stored in OpenSSH format without a passphrase, since
   the database is what encrypts it: an imported key file is decrypted with its passphrase
-  first, and the passphrase is not kept. It goes in the database's root group. An entry
-  like that cannot be edited here: edit it in the KeePass client.
+  first, and the passphrase is not kept. It goes in the database's root group.
+  `vault edit <entry> --type ssh-key` changes its title, notes, group and the policy it
+  carries (see [Editing an SSH key item](#editing-an-ssh-key-item)); the key and
+  `KeeAgent.settings` attachments stay byte for byte as they were.
 - Refused, naming the reason, with the file untouched: a favorite, a
   checkbox or linked custom field, a field name that is empty, repeated or one of the
   entry's own (`Title`, `UserName`, `Password`, `URL`, `Notes`, `otp`, `chaveiro.type`),
@@ -1128,6 +1130,40 @@ Refused before the dialog, and checked again once you approve:
 A policy is checked by the agent with the same reader a sync uses, and one that would not
 read back as given, such as `--gate mastr`, is refused before the dialog. Policy options
 left out are not saved, so the item gets the defaults of a vault key.
+
+#### Editing an SSH key item
+
+`chaveiro vault edit <item> --type ssh-key` changes the name, notes, folder and policy of
+an SSH key item of a [KeePass database](#a-keepass-database). It takes `--name`, `--notes`
+(alone, to type them without echo), `--folder`, `--no-folder`, the policy options of
+`ssh new`, and `--reset-policy <setting>`, which takes the `chaveiro.<setting>` field off
+the item so the key gets the default for that setting. `--reset-policy` repeats or takes
+a comma-separated list, with the settings named as the options name them:
+`--reset-policy max-retain,relock-on`. The key itself is never changed.
+
+```console
+$ chaveiro vault edit deploy --type ssh-key --gate confirm --reset-policy retain --folder Work/Servers
+Approve the change in the chaveiro dialog.
+Saved the changes to deploy (6e1a0c04).
+```
+
+A policy option sets the field that carries the setting, keeping its name and kind when
+the item has one, and adds a `chaveiro.<setting>` field otherwise; a second field of the
+same setting is removed, so the item carries the value given and no other. Every other
+string of the entry stays as it was. The dialog lists each setting that changes, worded as
+for an [edit of a key's policy](window.md#editing-a-keys-policy) in the window, marks a
+change that asks for less or answers more places, and then starts on Deny. Once saved, the agent reads the database again and serves
+the key under its new policy, from its new group too.
+
+Refused before the dialog: a policy value the reader would not read back as given, an
+unknown setting, a setting both set and reset, and a reset of a setting the item does not
+carry. An agent that does not list `vault-edit-ssh-key` in its capabilities does not know
+the edit, and the command refuses to send it there, before anything is typed.
+
+An account's SSH key item is not edited: the agent refuses it with `(vault write): expected
+a login, secure note, card or identity item (type 1, 2, 3 or 4) | received: a type 5
+item`. Change it in the web vault, or make its policy stricter on this device with the
+window's [policy editor](window.md#editing-a-keys-policy).
 
 `chaveiro vault generate` prints a new password and needs no agent: 20 characters of
 lower and upper case, digits and symbols, unless told otherwise with `--length <n>`,

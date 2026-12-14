@@ -222,6 +222,18 @@ says which is off. An agent older than that list says nothing up front: the wind
 from the first refusal instead. Logins, secure notes, cards and identities can be changed
 here; other kinds say so.
 
+An SSH key entry of a KeePass database opens a form of its own: its name, its folder, its
+notes, and its policy (Approval, Kept for, At most, Answers, Locks on, Dialog, Burst), one
+setting per line. The list does not carry the settings, so each reads "Unchanged" until
+you type or choose one; the **×** beside a setting the entry carries takes its
+`chaveiro.*` field off, so the key gets the default for it. The form has no favorite and
+no custom fields, and never changes the key or its `KeeAgent.settings` attachment. The
+dialog lists each setting that changes as an [edit of a key's
+policy](#editing-a-keys-policy) does, and marks one that loosens the key. Once saved, the
+agent serves the key under the new policy. An account's SSH key item is not edited here:
+the agent's reason says the account edits logins, secure notes, cards and identities. An
+agent older than `vault-edit-ssh-key` offers no form for an SSH key.
+
 The agent's status lists the requests it understands. An agent that does not list the
 writes leaves New login, Edit and the trash button off with "This agent is older than the
 window and cannot change the vault. Restart it with the new version to create and edit
@@ -577,7 +589,7 @@ state:
 | `write-denied` | The `vault` fixture whose first write dialog is denied |
 | `quick-unlock` | A locked vault with quick unlock on |
 | `quick-unlock-unavailable` | Quick unlock where Windows Hello cannot run |
-| `keepass`, `keepass-locked` | A KeePass database, unlocked and locked: two logins (one with a one-time code), a note and two SSH keys. The window offers writes and no login or sync, and the fixture refuses a login as the agent does |
+| `keepass`, `keepass-locked` | A KeePass database, unlocked and locked: two logins (one with a one-time code), a note and two SSH keys. The window offers writes and no login or sync, edits an SSH key's name, notes, folder and policy, and the fixture refuses a login as the agent does |
 | `keepass-read-only` | The same database as an agent that does not write to databases reports it: no login, sync or write, and the fixture refuses them |
 | `keepass-missing` | A database file that does not exist: the unavailable screen with the agent's reason |
 
