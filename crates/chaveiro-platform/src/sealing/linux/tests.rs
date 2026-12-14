@@ -134,17 +134,20 @@ fn parts_cannot_be_swapped_or_dropped() {
 
 #[test]
 fn sealed_and_opened_lengths_are_inverse() {
-    for secret_len in [0, 1, PART_LEN, PART_LEN + 1, 2 * PART_LEN, 5 * PART_LEN + 3] {
-        assert_eq!(
-            opened_len(sealed_len(secret_len)),
-            Some(secret_len),
-            "({secret_len} bytes): expected the sealed length to give it back"
-        );
+    for part_len in [PART_LEN, 4016] {
+        for secret_len in [0, 1, part_len, part_len + 1, 2 * part_len, 5 * part_len + 3] {
+            assert_eq!(
+                opened_len(sealed_len(secret_len, part_len), part_len),
+                Some(secret_len),
+                "({secret_len} bytes in parts of {part_len}): expected the sealed length to \
+                 give it back"
+            );
+        }
+        assert_eq!(sealed_len(part_len + 1, part_len), part_len + 1 + 2 * SEAL_TAG_LEN);
+        // Shorter than a tag, or a last part that is a tag alone: never sealed.
+        assert_eq!(opened_len(SEAL_TAG_LEN - 1, part_len), None);
+        assert_eq!(opened_len(part_len + SEAL_TAG_LEN + SEAL_TAG_LEN, part_len), None);
     }
-    assert_eq!(sealed_len(PART_LEN + 1), PART_LEN + 1 + 2 * SEAL_TAG_LEN);
-    // Shorter than a tag, or a last part that is a tag alone: never sealed.
-    assert_eq!(opened_len(SEAL_TAG_LEN - 1), None);
-    assert_eq!(opened_len(PART_LEN + SEAL_TAG_LEN + SEAL_TAG_LEN), None);
 }
 
 #[test]
@@ -175,6 +178,87 @@ fn a_seccomp_filter_that_refuses_af_alg_makes_detection_fall_back_and_say_why() 
         "(memory sealing, AF_ALG): expected to open an AF_ALG socket | received: Address \
          family not supported by protocol (os error 97): the kernel has no AF_ALG, or a \
          seccomp filter refuses it"
+    );
+}
+
+std::thread_local! {
+    /// The `SO_SNDBUF` that operation sockets made on this thread get, standing in for a
+    /// small `net.core.wmem_default`.
+    pub(super) static OPERATION_SEND_BUFFER: std::cell::Cell<Option<libc::c_int>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Detection, and a seal and open of `value_len` bytes, on a thread whose operation
+/// sockets have a `send_buffer` byte send buffer. Fails the test instead of hanging.
+fn detect_with_send_buffer(
+    send_buffer: libc::c_int,
+    value_len: usize,
+) -> Result<&'static str, String> {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        OPERATION_SEND_BUFFER.set(Some(send_buffer));
+        let detected = super::super::detect_memory_sealer().and_then(|sealer| {
+            let session = SealingSession::with_sealer(sealer).map_err(|error| error.to_string())?;
+            let value = vec![0x3c; value_len];
+            let opened = session.seal(&value).and_then(|sealed| sealed.unseal());
+            match opened {
+                Ok(opened) if opened.expose() == value.as_slice() => Ok(sealer.backend()),
+                Ok(_) => Err(format!("({value_len} bytes): expected them back | received: others")),
+                Err(error) => Err(error.to_string()),
+            }
+        });
+        let _ = done.send(detected);
+    });
+    finished.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or_else(|_| {
+        panic!(
+            "(detection with a {send_buffer} byte send buffer): expected an answer | received: \
+             none in 30 s, a request waits for room only its own read would free"
+        )
+    })
+}
+
+#[test]
+fn a_small_send_buffer_takes_smaller_parts_instead_of_hanging() {
+    if !af_alg_available("small send buffer") {
+        return;
+    }
+    // The kernel doubles the value: a 32 KiB buffer, too small for a 32 KiB part with its
+    // associated data and tag.
+    assert_eq!(detect_with_send_buffer(16 * 1024, 3 * PART_LEN + 7), Ok(BACKEND));
+}
+
+#[test]
+fn the_smallest_send_buffer_still_seals_in_page_sized_parts() {
+    if !af_alg_available("smallest send buffer") {
+        return;
+    }
+    // The kernel raises 1 to its minimum, a few KiB: one page of room.
+    assert_eq!(detect_with_send_buffer(1, 3 * PART_LEN + 7), Ok(BACKEND));
+}
+
+#[test]
+fn a_request_larger_than_the_send_buffer_fails_instead_of_waiting() {
+    if !af_alg_available("oversized request") {
+        return;
+    }
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        OPERATION_SEND_BUFFER.set(Some(1));
+        let key = AfAlgSessionKey::generate().unwrap();
+        // One request, past the part length the session chose for this buffer.
+        let input = vec![0x11; PART_LEN];
+        let mut output = vec![0; PART_LEN + SEAL_TAG_LEN];
+        let failure =
+            key.request(Direction::Encrypt, &[2; SEAL_NONCE_LEN], b"id", &input, &mut output);
+        let _ = done.send(format!("{failure:?}"));
+    });
+    let failure = finished.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or_else(|_| {
+        panic!("(a request past the send buffer): expected a failure | received: none in 30 s")
+    });
+    assert!(
+        failure.contains("System") && failure.contains("send a request"),
+        "(a request past the send buffer): expected a System failure to send it | received: \
+         {failure}"
     );
 }
 

@@ -10,11 +10,14 @@
 //! frees the transform, whose memory the kernel wipes.
 //!
 //! The kernel bounds one request by the socket's send buffer (`wmem_default`, 208 KiB on
-//! most systems; 64 KiB on kernels older than 4.14). A value longer than [`PART_LEN`] is
-//! sealed in parts of that size: part `i` takes the value's nonce with `i` mixed into its
-//! last four bytes, and the associated data with `i` and whether it is the last part
-//! appended, so parts cannot be reordered, dropped or cut short without failing to open.
-//! A value that fits in one part is sealed as the other backends seal it.
+//! most systems, less in some containers; 64 KiB on kernels older than 4.14). A request
+//! that does not fit would wait for room that only its own read frees, so each session
+//! sizes its parts to its send buffer, at most [`PART_LEN`], and sends without waiting:
+//! a request that still does not fit fails instead of hanging. A longer value is sealed
+//! in parts: part `i` takes the value's nonce with `i` mixed into its last four bytes, and
+//! the associated data with `i` and whether it is the last part appended, so parts cannot
+//! be reordered, dropped or cut short without failing to open. A value that fits in one
+//! part is sealed as the other backends seal it.
 
 #![allow(unsafe_code)]
 
@@ -40,6 +43,9 @@ const ALGORITHM_NAME: &[u8] = b"gcm(aes)";
 /// on a request, the 64 KiB of `ALG_MAX_PAGES` before 4.14.
 pub(super) const PART_LEN: usize = 32 * 1024;
 
+/// Room kept in a request for its associated data: a session id and a part's index.
+const AAD_ROOM: usize = 64;
+
 /// The sealer that keeps session keys in an AF_ALG transform.
 pub(super) struct AfAlgSealer;
 
@@ -61,6 +67,9 @@ struct AfAlgSessionKey {
     /// The socket requests go through. The lock keeps one request's `sendmsg` and
     /// `readv` together.
     operation: Mutex<OwnedFd>,
+    /// The most plaintext one request of this session carries: [`PART_LEN`], or less
+    /// when the send buffer is smaller.
+    part_len: usize,
 }
 
 /// Which way a request runs.
@@ -106,7 +115,8 @@ impl AfAlgSessionKey {
             .map_err(|error| backend_error("set the tag size", &error))?;
         let operation = operation_socket(&transform)
             .map_err(|error| backend_error("start an operation socket", &error))?;
-        Ok(Self { transform, operation: Mutex::new(operation) })
+        let part_len = part_len_for(&operation)?;
+        Ok(Self { transform, operation: Mutex::new(operation), part_len })
     }
 
     /// Runs one request on the operation socket. After a failure other than a tag that
@@ -138,14 +148,15 @@ impl SessionKey for AfAlgSessionKey {
         aad: &[u8],
         plaintext: &[u8],
     ) -> Result<Vec<u8>, SealError> {
-        let mut sealed = vec![0; sealed_len(plaintext.len())];
-        if plaintext.len() <= PART_LEN {
+        let part_len = self.part_len;
+        let mut sealed = vec![0; sealed_len(plaintext.len(), part_len)];
+        if plaintext.len() <= part_len {
             self.request(Direction::Encrypt, nonce, aad, plaintext, &mut sealed)
                 .map_err(|failure| request_error(failure, aad))?;
             return Ok(sealed);
         }
-        let parts = plaintext.len().div_ceil(PART_LEN);
-        let pairs = plaintext.chunks(PART_LEN).zip(sealed.chunks_mut(PART_LEN + SEAL_TAG_LEN));
+        let parts = plaintext.len().div_ceil(part_len);
+        let pairs = plaintext.chunks(part_len).zip(sealed.chunks_mut(part_len + SEAL_TAG_LEN));
         for (index, (part, sealed_part)) in pairs.enumerate() {
             let (part_nonce, part_aad) = part_nonce_and_aad(nonce, aad, index, parts);
             self.request(Direction::Encrypt, &part_nonce, &part_aad, part, sealed_part)
@@ -160,18 +171,19 @@ impl SessionKey for AfAlgSessionKey {
         aad: &[u8],
         sealed: &[u8],
     ) -> Result<SecretBytes, SealError> {
-        let Some(secret_len) = opened_len(sealed.len()) else {
+        let part_len = self.part_len;
+        let Some(secret_len) = opened_len(sealed.len(), part_len) else {
             return Err(request_error(RequestFailure::Unauthentic, aad));
         };
         let mut opened = SecretBytes::new(vec![0; secret_len]);
-        if sealed.len() <= PART_LEN + SEAL_TAG_LEN {
+        if sealed.len() <= part_len + SEAL_TAG_LEN {
             self.request(Direction::Decrypt, nonce, aad, sealed, opened.expose_mut())
                 .map_err(|failure| request_error(failure, aad))?;
             return Ok(opened);
         }
-        let parts = sealed.len().div_ceil(PART_LEN + SEAL_TAG_LEN);
+        let parts = sealed.len().div_ceil(part_len + SEAL_TAG_LEN);
         let pairs =
-            sealed.chunks(PART_LEN + SEAL_TAG_LEN).zip(opened.expose_mut().chunks_mut(PART_LEN));
+            sealed.chunks(part_len + SEAL_TAG_LEN).zip(opened.expose_mut().chunks_mut(part_len));
         for (index, (sealed_part, part)) in pairs.enumerate() {
             let (part_nonce, part_aad) = part_nonce_and_aad(nonce, aad, index, parts);
             self.request(Direction::Decrypt, &part_nonce, &part_aad, sealed_part, part)
@@ -181,24 +193,65 @@ impl SessionKey for AfAlgSessionKey {
     }
 }
 
-/// How long the sealed form of `secret_len` bytes is: a tag per part.
-fn sealed_len(secret_len: usize) -> usize {
-    let parts = secret_len.div_ceil(PART_LEN).max(1);
+/// How long the sealed form of `secret_len` bytes is, in parts of `part_len`: a tag per
+/// part.
+fn sealed_len(secret_len: usize, part_len: usize) -> usize {
+    let parts = secret_len.div_ceil(part_len).max(1);
     secret_len + parts * SEAL_TAG_LEN
 }
 
-/// How long the secret in `sealed_len` sealed bytes is, `None` for a length
-/// [`sealed_len`] never gives: less than a tag, or a last part with a tag and nothing
-/// else.
-fn opened_len(sealed_len: usize) -> Option<usize> {
-    if sealed_len <= PART_LEN + SEAL_TAG_LEN {
+/// How long the secret in `sealed_len` sealed bytes is, in parts of `part_len`; `None`
+/// for a length [`sealed_len`] never gives: less than a tag, or a last part with a tag
+/// and nothing else.
+fn opened_len(sealed_len: usize, part_len: usize) -> Option<usize> {
+    if sealed_len <= part_len + SEAL_TAG_LEN {
         return sealed_len.checked_sub(SEAL_TAG_LEN);
     }
-    let last_part = sealed_len % (PART_LEN + SEAL_TAG_LEN);
+    let last_part = sealed_len % (part_len + SEAL_TAG_LEN);
     if last_part != 0 && last_part <= SEAL_TAG_LEN {
         return None;
     }
-    Some(sealed_len - sealed_len.div_ceil(PART_LEN + SEAL_TAG_LEN) * SEAL_TAG_LEN)
+    Some(sealed_len - sealed_len.div_ceil(part_len + SEAL_TAG_LEN) * SEAL_TAG_LEN)
+}
+
+/// The longest part a request on `operation` carries without waiting for room in its
+/// send buffer: the buffer in whole pages, which is what the kernel lets one `sendmsg`
+/// queue, less the associated data and the tag, and at most [`PART_LEN`].
+fn part_len_for(operation: &OwnedFd) -> Result<usize, SealError> {
+    let step = "fit a request in the socket's send buffer";
+    let send_buffer = socket_option(operation, libc::SO_SNDBUF)
+        .map_err(|error| backend_error("read the socket's send buffer size", &error))?;
+    // SAFETY: `sysconf` reads a system constant.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
+    let queued = usize::try_from(send_buffer).unwrap_or(0) / page * page;
+    match queued.checked_sub(AAD_ROOM + SEAL_TAG_LEN) {
+        Some(room) if room > 0 => Ok(room.min(PART_LEN)),
+        _ => Err(SealError::Backend {
+            backend: BACKEND,
+            step,
+            detail: format!(
+                "a {send_buffer} byte send buffer, which holds no part next to {AAD_ROOM} bytes \
+                 of associated data and a tag"
+            ),
+        }),
+    }
+}
+
+/// `getsockopt(SOL_SOCKET, option)` of an integer option.
+fn socket_option(socket: &OwnedFd, option: libc::c_int) -> io::Result<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `value` and `length` are live and writable, and `length` is `value`'s size.
+    let done = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            option,
+            (&raw mut value).cast(),
+            &raw mut length,
+        )
+    };
+    if done == 0 { Ok(value) } else { Err(io::Error::last_os_error()) }
 }
 
 /// The nonce and associated data of part `index` of `parts`: the value's nonce with the
@@ -328,7 +381,28 @@ fn operation_socket(transform: &OwnedFd) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `accept4` just returned this descriptor, which nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+    let operation = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    #[cfg(test)]
+    if let Some(size) = tests::OPERATION_SEND_BUFFER.get() {
+        set_socket_option(&operation, libc::SO_SNDBUF, size)?;
+    }
+    Ok(operation)
+}
+
+/// `setsockopt(SOL_SOCKET, option)` with an integer value.
+#[cfg(test)]
+fn set_socket_option(socket: &OwnedFd, option: libc::c_int, value: libc::c_int) -> io::Result<()> {
+    // SAFETY: `value` is a live integer of the length given, which the kernel copies.
+    let done = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            option,
+            (&raw const value).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// The bytes of the `af_alg_iv` control message: the nonce's length, then the nonce.
@@ -423,10 +497,22 @@ fn send_request(
     unsafe { put_control(&message, header, libc::ALG_SET_AEAD_ASSOCLEN, &aad_len.to_ne_bytes()) };
 
     let expected = aad.len() + input.len();
+    // Without waiting: room in the send buffer only comes back when this thread reads the
+    // result, so a request that does not fit would block for good.
     let sent = retry_interrupted(|| {
         // SAFETY: `message` points at the live vectors and control buffer above, which
         // `sendmsg` reads and does not keep.
-        unsafe { libc::sendmsg(operation.as_raw_fd(), &raw const message, 0) }
+        unsafe { libc::sendmsg(operation.as_raw_fd(), &raw const message, libc::MSG_DONTWAIT) }
+    })
+    .map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            io::Error::new(
+                error.kind(),
+                format!("{error}: {expected} bytes do not fit in the socket's send buffer"),
+            )
+        } else {
+            error
+        }
     })?;
     if sent == expected {
         Ok(())
