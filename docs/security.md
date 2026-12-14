@@ -131,7 +131,7 @@ works and where it stops.
 | --- | --- | --- |
 | Pipes for your account only, no remote clients | malware as you, other users | |
 | Access list on the agent, the window and the dialog: query, wait and end only | malware as you | |
-| Left out of crash reports, no crash dialogs | malware as you | |
+| Heap left out of crash reports (`WER_FAULT_REPORTING_FLAG_NOHEAP`), no crash dialogs | malware as you | |
 | Secrets pinned out of swap (`VirtualLock`) and wiped when released | the disk | |
 | Secrets held between requests sealed, their key under `CryptProtectMemory` | a dump of the agent's process, by anyone | |
 | Stack wiped after each request | a dump of the agent's process | |
@@ -149,7 +149,7 @@ works and where it stops.
 | --- | --- | --- |
 | Socket in a directory only you can enter, peer read from the audit token | malware as you, other users | |
 | No debugger (`PT_DENY_ATTACH`), no core | malware as you | |
-| Task port closed by the hardened runtime | malware as you; root too while SIP is on | a Developer ID build |
+| Task port closed by the hardened runtime | malware as you; root too while SIP is on | a release bundle (Developer ID or ad hoc), or a build from source signed with it |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | |
 | Secrets held between requests sealed, their key wrapped by an ephemeral Secure Enclave key | a dump of the agent's process, by anyone; a full memory image | Apple silicon or a T2 chip |
 | Stack wiped after each request | a dump of the agent's process | |
@@ -428,9 +428,10 @@ Some copies remain out of reach:
   - On Linux each session key goes into the kernel: the agent opens an AF_ALG socket bound
     to `gcm(aes)`, sets the key on it with `ALG_SET_KEY` and wipes its own copy. Each seal
     and open is a request on that socket, and closing it ends the session and frees the
-    key. The agent's memory holds two file descriptors and no key; a test reads a child's
-    `/proc/<pid>/mem`, as root too, and finds no trace of a known key handed to AF_ALG,
-    where it finds the same key held in the child's own memory. The kernel bounds one
+    key. The agent's memory holds two file descriptors and no key; a test reads every
+    readable mapping of a child through `/proc/<pid>/mem`, as root could, and finds no
+    trace of a known key handed to AF_ALG, where it finds the same key held in the child's
+    own memory. The kernel bounds one
     request by the socket's send buffer, so a value longer than 32 KiB, or than the send
     buffer holds where `net.core.wmem_default` is small, is sealed in parts, each with its
     own nonce and its place bound in. A request that still does not fit fails rather than
@@ -475,8 +476,11 @@ Some copies remain out of reach:
     they go.
 - On Linux the agent cannot be dumped or traced by your other programs
   (`PR_SET_DUMPABLE`), and its core size is zero. On Windows its process and threads carry
-  an access list that keeps your other programs from reading its memory, and it is left out
-  of crash reports. These slow a same-user attacker down; they do not stop one with
+  an access list that keeps your other programs from reading its memory. A crash shows no
+  dialog (`SetErrorMode`), and the report Windows Error Reporting makes leaves out the heap,
+  where the secrets live (`WerSetFlags` with `WER_FAULT_REPORTING_FLAG_NOHEAP`). The crash
+  itself is still reported, and full dumps an administrator configures under `LocalDumps`
+  are not affected. These slow a same-user attacker down; they do not stop one with
   administrator rights.
 - A crash writes one line to standard error: the thread, the source file and line, and a
   fixed text saying the message was left out. The message of a panic can hold what the
@@ -512,9 +516,10 @@ Some copies remain out of reach:
   typed, and they do not reach it; neither does `PATH`. macOS uses the same list, so the
   helpers get no `DYLD_*` variable. The agent itself does not start again on macOS: it
   relies on the hardened runtime, under which the loader ignores `DYLD_INSERT_LIBRARIES`,
-  `DYLD_LIBRARY_PATH` and the rest. Developer ID builds have it. Ad-hoc builds are signed
-  without it for now, so an ad-hoc agent loads the library `DYLD_INSERT_LIBRARIES` names.
-  A prompter you name in `agent.prompter` keeps the whole environment. Windows has no
+  `DYLD_LIBRARY_PATH` and the rest. Every bundle a release makes has it, the ad-hoc one
+  included. A build from source does not unless it is signed as
+  [Installing](install.md#macos-gatekeeper) shows, and such an agent loads the library
+  `DYLD_INSERT_LIBRARIES` names. A prompter you name in `agent.prompter` keeps the whole environment. Windows has no
   loader variables and passes the environment as it is.
 - What that leaves open: a program that can set the agent's environment
   (`environment.d`, a shell profile, `systemctl --user set-environment`) can usually
@@ -708,7 +713,8 @@ window do, once it has understood the command line: the master password or a pas
 typed in the terminal, the key `ssh import` decrypts here, the password `vault generate`
 makes and the fields `vault get` releases pass through it. These are `ssh unlock`,
 `ssh new`, `ssh import`, and `vault` with `unlock`, `login`, `list`, `get`, `add`, `edit`,
-`rm`, `restore` or `generate`. No core dump is written, and on Linux your other programs can
+`rm`, `restore` or `generate`. No core dump is written (on Windows, a crash report leaves
+out the heap), and on Linux your other programs can
 neither trace the process nor read `/proc/<pid>/mem`; on Windows an access list on the
 process and its threads lets them only query, wait for and end it. The buffers that
 hold typed secrets are pinned out of swap and wiped when released, on a best effort basis:
