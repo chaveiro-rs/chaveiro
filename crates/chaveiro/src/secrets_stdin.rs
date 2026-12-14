@@ -8,13 +8,17 @@
 //! the option that asks for the secret, without its dashes: `password`, `totp`, `number`,
 //! `code`, `notes`, `hidden-field <name>`, `identity <field>`. Blank lines are skipped.
 //!
-//! Each line is read into a buffer that is wiped. No error repeats a value, nor the name of
-//! a line the command did not ask for: without its `name=` such a line could be a secret.
+//! Each line is read from standard input without the process's buffer (see
+//! [`crate::standard_input`]), into a buffer that is wiped. No error repeats a value, nor
+//! the name of a line the command did not ask for: without its `name=` such a line could
+//! be a secret.
 
-use std::io::{self, BufRead};
+use std::io::{self, Read};
 
 use chaveiro_proto::SecretText;
 use zeroize::Zeroizing;
+
+use crate::standard_input::unbuffered_standard_input;
 
 /// The longest line taken: room for notes on one line, far more than any other secret.
 const MAX_SECRET_LINE: usize = 16 * 1024;
@@ -34,7 +38,7 @@ impl SecretsFromStdin {
     /// A line that is not `name=value`, names no secret of `expected` or names one again, a
     /// secret of `expected` with no line, or input that cannot be read. The message names the
     /// line by its number, never by its content.
-    pub fn read(source: &mut impl BufRead, expected: &[String]) -> Result<Self, String> {
+    pub fn read(source: &mut impl Read, expected: &[String]) -> Result<Self, String> {
         let mut secrets: Vec<(String, SecretText)> = Vec::with_capacity(expected.len());
         let mut number = 0_usize;
         while let Some(line) = next_line(source, number + 1)? {
@@ -69,6 +73,14 @@ impl SecretsFromStdin {
         Ok(Self { secrets })
     }
 
+    /// [`Self::read`] from the process's standard input.
+    ///
+    /// # Errors
+    /// Standard input cannot be opened, or as for [`Self::read`].
+    pub fn read_standard_input(expected: &[String]) -> Result<Self, String> {
+        Self::read(&mut unbuffered_standard_input()?, expected)
+    }
+
     /// The secret named `name`, which is then no longer held.
     ///
     /// # Errors
@@ -84,10 +96,7 @@ impl SecretsFromStdin {
 /// The next line of `source` without its line end, in a buffer that never grows past
 /// [`MAX_SECRET_LINE`] and is wiped; `None` at the end of input. `number` names the line in
 /// an error.
-fn next_line(
-    source: &mut impl BufRead,
-    number: usize,
-) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+fn next_line(source: &mut impl Read, number: usize) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     let failed = |received: &str| {
         format!("(--secrets-stdin line {number}): expected a line | received: {received}")
     };

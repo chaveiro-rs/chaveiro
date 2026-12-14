@@ -16,6 +16,7 @@
 //! - [`run`]: carrying out a command against the daemon.
 //! - [`render`]: the daemon's answers as text.
 //! - [`secrets_stdin`]: `--secrets-stdin`, the secrets of a vault write from standard input.
+//! - [`standard_input`]: standard input read without a buffer that would keep a secret.
 //! - [`terminal_prompt`]: answering the agent's questions in the terminal.
 
 #![forbid(unsafe_code)]
@@ -37,4 +38,5 @@ pub mod quick_unlock_input;
 pub mod render;
 pub mod run;
 pub mod secrets_stdin;
+pub mod standard_input;
 pub mod terminal_prompt;

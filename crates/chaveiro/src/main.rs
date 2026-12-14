@@ -11,10 +11,14 @@ use std::process::ExitCode;
 // The catalog `tr!` reads: it names `crate::CATALOG`, which in this executable is the
 // library's.
 use chaveiro::CATALOG;
-use chaveiro::api_key_input::{ApiKeyInput, read_api_key_from_terminal, read_api_key_lines};
+use chaveiro::api_key_input::{
+    ApiKeyInput, read_api_key_from_standard_input, read_api_key_from_terminal,
+};
 use chaveiro::cli::{self, Command, PasswordSource, QuickUnlockAction};
 use chaveiro::copy::{self, CopyGuard, RealTime};
-use chaveiro::password_input::{read_hidden_value, read_new_password, read_password_line};
+use chaveiro::password_input::{
+    read_hidden_value, read_new_password, read_password_from_standard_input,
+};
 use chaveiro::quick_unlock_input::{confirm_quick_unlock, warning_text};
 use chaveiro::render::{self, Style};
 use chaveiro::secrets_stdin::SecretsFromStdin;
@@ -79,7 +83,7 @@ fn terminal_for(command: &Command) -> Option<TerminalPrompter<ControllingTermina
 /// two lines of standard input, so that a script can pipe it from a file.
 fn read_api_key() -> Result<ApiKeyInput, String> {
     if !io::stdin().is_terminal() {
-        return read_api_key_lines(&mut io::stdin().lock());
+        return read_api_key_from_standard_input();
     }
     let mut device = ControllingTerminal::open().map_err(|error| {
         format!("(terminal): expected one to type the API key in | received: {error}")
@@ -91,7 +95,7 @@ fn read_api_key() -> Result<ApiKeyInput, String> {
 /// typed twice without echo at the controlling terminal.
 fn read_password(source: PasswordSource, item: &str) -> Result<SecretText, String> {
     if source == PasswordSource::Stdin {
-        return read_password_line(&mut io::stdin().lock());
+        return read_password_from_standard_input();
     }
     let mut device = ControllingTerminal::open().map_err(|error| {
         format!(
@@ -205,7 +209,7 @@ fn main() -> ExitCode {
     // `--secrets-stdin`: every line is read now, before the agent is asked anything, so that
     // input the command cannot use is refused as an argument would be.
     let secrets_from_stdin = match command.secrets_stdin_names() {
-        Some(names) => match SecretsFromStdin::read(&mut io::stdin().lock(), &names) {
+        Some(names) => match SecretsFromStdin::read_standard_input(&names) {
             Ok(secrets) => Some(secrets),
             Err(message) => {
                 eprintln!("chaveiro: {message}");

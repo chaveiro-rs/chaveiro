@@ -7,13 +7,14 @@
 //! is typed twice without echo, so that a typo does not become the stored password; with
 //! `--password-stdin` it is the first line of standard input.
 
-use std::io::BufRead;
+use std::io::Read;
 
 use chaveiro_i18n::tr;
 use chaveiro_platform::terminal::{Echo, TerminalDevice, read_line};
 use chaveiro_proto::SecretText;
 
 use crate::api_key_input::read_secret_line;
+use crate::standard_input::unbuffered_standard_input;
 
 /// Reads the password of `item` at `device`, twice, without echo. An empty one is allowed:
 /// a new login then has no password, and an edit clears it.
@@ -64,8 +65,17 @@ pub fn read_hidden_value(
 ///
 /// # Errors
 /// A message for a missing or overlong line, never its content.
-pub fn read_password_line(source: &mut impl BufRead) -> Result<SecretText, String> {
+pub fn read_password_line(source: &mut impl Read) -> Result<SecretText, String> {
     read_secret_line(source, "password", "the first line")
+}
+
+/// `--password-stdin`: the password from the first line of the process's standard input,
+/// read without a buffer that would keep it (see [`crate::standard_input`]).
+///
+/// # Errors
+/// Standard input cannot be opened, or as for [`read_password_line`].
+pub fn read_password_from_standard_input() -> Result<SecretText, String> {
+    read_password_line(&mut unbuffered_standard_input()?)
 }
 
 #[cfg(test)]

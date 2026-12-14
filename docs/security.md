@@ -527,6 +527,9 @@ shell's history, so no option takes a secret as its value. `--totp=<secret>`, `-
 `--code=`, `--hidden-field name=value` and `--identity ssn=` are refused without repeating
 the value; the bare option types the secret without echo, and `--secrets-stdin` reads it
 from standard input for a script ([how](command-line.md#secrets-from-standard-input)).
+A secret from standard input, with `--secrets-stdin`, `--password-stdin` or a piped API
+key, is read a byte at a time into a buffer that is wiped, not through the buffer the
+Rust standard library keeps for standard input, which nothing wipes.
 `--field name=value` and the other fields that are not secrets still take their value.
 
 One thing stays open. On Linux a process that is not dumpable hides its `/proc/<pid>/exe`

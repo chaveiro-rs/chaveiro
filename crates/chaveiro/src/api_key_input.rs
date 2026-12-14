@@ -8,12 +8,14 @@
 //! then `client_secret`, as a provisioning script pipes them from a file only its user
 //! can read. The agent checks the shape; this module only reads.
 
-use std::io::{self, BufRead};
+use std::io::{self, Read};
 
 use chaveiro_i18n::tr;
 use chaveiro_platform::terminal::{Echo, TerminalDevice, read_line};
 use chaveiro_proto::SecretText;
 use zeroize::Zeroizing;
+
+use crate::standard_input::unbuffered_standard_input;
 
 /// The longest line accepted on standard input: far more than a key takes.
 const MAX_LINE_LENGTH: usize = 4096;
@@ -49,17 +51,26 @@ pub fn read_api_key_from_terminal(device: &mut impl TerminalDevice) -> Result<Ap
 ///
 /// # Errors
 /// A message naming the missing or overlong line, never its content.
-pub fn read_api_key_lines(source: &mut impl BufRead) -> Result<ApiKeyInput, String> {
+pub fn read_api_key_lines(source: &mut impl Read) -> Result<ApiKeyInput, String> {
     let client_id = read_secret_line(source, "client_id", "the first line")?;
     let client_secret = read_secret_line(source, "client_secret", "the second line")?;
     Ok(ApiKeyInput { client_id, client_secret })
+}
+
+/// The key from the first two lines of the process's standard input, read without a
+/// buffer that would keep it (see [`crate::standard_input`]).
+///
+/// # Errors
+/// Standard input cannot be opened, or as for [`read_api_key_lines`].
+pub fn read_api_key_from_standard_input() -> Result<ApiKeyInput, String> {
+    read_api_key_lines(&mut unbuffered_standard_input()?)
 }
 
 /// One line of `source`, read a byte at a time into a buffer that never grows past
 /// [`MAX_LINE_LENGTH`] and is wiped: a buffer that grew would leave copies behind. Errors
 /// name `field` and `which` line it was expected on.
 pub(crate) fn read_secret_line(
-    source: &mut impl BufRead,
+    source: &mut impl Read,
     field: &str,
     which: &str,
 ) -> Result<SecretText, String> {
