@@ -404,6 +404,10 @@ Some copies remain out of reach:
   every panic. A debug build writes the message too, and a backtrace when `RUST_BACKTRACE`
   asks for one. This holds for every program: the agent, `chaveiro`, the window, the dialog
   and the WSL relay.
+- On Linux the agent, the dialog and the window set `PR_SET_NO_NEW_PRIVS`: a program they
+  start gains no privileges from a set-user-ID bit or file capabilities. `chaveiro status`
+  counts it with the other measures (`no_new_privileges` in `--json`), and lists a failure
+  as a problem.
 - macOS (built and tested in CI, packaged as an app bundle signed ad hoc, or with a
   Developer ID when the release has the Apple secrets): the agent
   identifies its peer with
