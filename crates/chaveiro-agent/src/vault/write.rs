@@ -2029,7 +2029,7 @@ fn approve(
 /// `vault sync`, the agent follows the file by itself. `keyring_problem` is
 /// [`VaultService::keyring_problem`]: a login that is wanted while it is set is not the
 /// server's doing.
-fn write_failure(
+pub(super) fn write_failure(
     operation: &str,
     server: &str,
     kind: chaveiro_proto::VaultKind,

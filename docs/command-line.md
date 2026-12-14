@@ -170,6 +170,10 @@ chaveiro vault quick-unlock enable [--yes]
                              Unlock it with Windows Hello from now on (Windows only)
 chaveiro vault quick-unlock disable
                              Stop that and delete the Windows Hello key
+chaveiro vault keepass create <file> [--key-file <file>]
+                             Make a new KeePass database; the agent asks for its password
+chaveiro vault keepass change-key [--key-file <file> | --no-key-file] [--keep-password]
+                             Change the master key of the KeePass database of the vault
 chaveiro gui                 Open the agent's password manager window, or bring it forward
 chaveiro log                 The latest entries of the audit log, and a check of its hash chain
 chaveiro reload              Read the configuration and the keys again
@@ -185,8 +189,8 @@ A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout
 write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
-`vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault restore`
-and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
+`vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault restore`,
+`vault keepass create`, `vault keepass change-key` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
@@ -461,9 +465,11 @@ Every unlock and refusal is an entry of the audit log, with `unlock` as the acti
 On a server over SSH, in a container or on a console, no dialog can open. Then the agent
 asks in the terminal of the `chaveiro` command instead, for what has to be typed: the
 passphrase for `ssh unlock`, the master password for `vault unlock`, `vault login`,
-`vault list` and `vault get`, and a login code. A question with a yes or no answer is
-never asked there: a `vault get` under `cli_gate = "confirm"` asks for the master password
-instead.
+`vault list` and `vault get`, a login code, and the passwords of
+[`vault keepass create` and `change-key`](#a-new-database-or-a-new-master-key). A new
+password is typed twice; when the two differ, both are asked again. A question with a
+yes or no answer is never asked there: a `vault get` under `cli_gate = "confirm"` asks
+for the master password instead.
 
 ```console
 $ chaveiro vault unlock
@@ -623,6 +629,53 @@ Each save is atomic and checked, and meets another program's save the way
 [the security notes](security.md#saving-a-keepass-database) describe: it keeps both changes, or it
 stops, writes nothing and names the fields both touched. The agent reads the file again
 by itself, so look at the entry and run the command again.
+
+#### A new database or a new master key
+
+`vault keepass create <file>` makes a new, empty database. It needs no `[vault]` section
+and no unlocked vault. The agent's dialog asks for the new master password twice and
+sends it only once both match; the file is KDBX 4 with KeePassXC's settings (AES-256,
+Argon2id with 64 MiB, 10 passes and 2 lanes), opens in KeePassXC and KeePassXC opens it.
+With `--key-file <file>` the database also needs that key file: a file that exists is
+used as it is, and a missing one is made, a random key in KeePassXC's XML format. Keep a
+copy of a key file made this way: the database does not open without it.
+
+```console
+$ chaveiro vault keepass create ~/work.kdbx --key-file ~/work.keyx
+Type the new database's master password twice in the chaveiro dialog.
+Created the KeePass database /home/ana/work.kdbx (Argon2id with 10 iterations, 64 MiB and parallelism 2).
+Made the key file /home/ana/work.keyx. Keep a copy somewhere safe: without it the database does not open.
+For the agent to serve it, put these lines in the configuration and restart the agent:
+[vault]
+kind = "keepass"
+path = "/home/ana/work.kdbx"
+key_file = "/home/ana/work.keyx"
+```
+
+A file that is already there is never replaced, and the folder has to exist. Relative
+names are taken from the directory the command runs in.
+
+`vault keepass change-key` changes the master key of the database the vault is. The
+vault has to be unlocked. The dialog asks for the current master password, then for the
+new one twice. `--keep-password` keeps the password, and with it `--key-file <file>` or
+`--no-key-file` has to say what changes: `--key-file` names the key file the database
+needs from now on (made when missing, as above), `--no-key-file` drops the one it has.
+The file is saved under the new key the way every save is, and is opened again with the
+new key before it replaces the old one. A database another program saved since the
+unlock is the one that gets the new key, with what that program wrote.
+
+Afterwards the agent holds the new key: the vault stays unlocked, and the next unlock asks
+for the new password. [Quick unlock](#quick-unlock) turns off, since it sealed the old
+key; turn it on again. When the key file is another than the configuration's `key_file`,
+the command says how to change `key_file` under `[vault]`: until you do, a restarted
+agent opens the database with the old key file, which no longer opens it.
+
+```console
+$ chaveiro vault keepass change-key
+Type the current master password in the chaveiro dialog, then the new one twice.
+Changed the master password of ~/work.kdbx.
+Quick unlock is off: it held the old key. `chaveiro vault quick-unlock enable` turns it on again.
+```
 
 ### Quick unlock
 
@@ -1188,6 +1241,9 @@ A `write` entry names the item in `subject` and its id in `subject_id`, when kno
 `trash`, `delete` (a remove from a KeePass database with no recycle bin), `restore`, or
 `edit` and the names of the fields it changes:
 `edit username, password`, with `field_order` for a new order of the custom fields.
+A new KeePass database has the purpose `create database` and a new master key
+`change master key`, with the database file as `subject`; their `approval` is
+`new-password` and `master-password`.
 Reasons of its own are `vault-locked`, `logged-out`,
 `not-a-login`, `wrong-type` (an edit for another kind than the item's),
 `nothing-to-change`, `invalid-item`, `conflict`, `item-missing`, `refused`

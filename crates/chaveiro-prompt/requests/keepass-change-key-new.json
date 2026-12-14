@@ -1,0 +1,1 @@
+{"version":1,"id":"42","ask":"new-password","subject":{"type":"database","path":"C:\\Users\\ana\\Documents\\vault.kdbx"},"action":{"type":"change-master-key","new-password":true,"key-file":"C:\\Users\\ana\\Documents\\vault.keyx","key-file-new":true},"origin":{"type":"local"},"process":{"pid":3020,"name":"chaveiro","ancestors":["pwsh"]},"timeout-ms":100000}

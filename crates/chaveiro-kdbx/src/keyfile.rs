@@ -32,6 +32,8 @@ const KEY_BYTES: usize = 32;
 /// The XML of a key file is small and flat.
 const KEY_FILE_XML_DEPTH: usize = 8;
 const KEY_FILE_XML_ELEMENTS: usize = 64;
+/// Upper-case hex, as KeePassXC writes the data of a key file.
+const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 /// The 32-byte key `data` stands for.
 ///
@@ -54,6 +56,41 @@ pub(crate) fn key_file_key(data: &[u8]) -> Result<Zeroizing<[u8; KEY_BYTES]>, Kd
         key.copy_from_slice(&Sha256::digest(data));
     }
     Ok(key)
+}
+
+/// A version 2.0 XML key file holding `key`, laid out as KeePassXC writes one: the hex in
+/// two lines of four groups and the `Hash` attribute it checks. Every reader of key files
+/// (KeePass, KeePassXC, this crate) takes it.
+#[must_use]
+pub fn new_key_file(key: &[u8; KEY_BYTES]) -> Zeroizing<String> {
+    let digest = Sha256::digest(key);
+    let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02X}")).collect();
+    let mut text = Zeroizing::new(String::with_capacity(320));
+    text.push_str(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<KeyFile>\n    <Meta>\n        \
+         <Version>2.0</Version>\n    </Meta>\n    <Key>\n        <Data Hash=\"",
+    );
+    text.push_str(&hash);
+    text.push_str("\">\n");
+    for line in key.chunks(16) {
+        text.push_str("            ");
+        for (index, group) in line.chunks(4).enumerate() {
+            if index > 0 {
+                text.push(' ');
+            }
+            // Digit by digit into the wiped buffer, so no other copy of the key is left.
+            for byte in group {
+                for nibble in [byte >> 4, byte & 0x0F] {
+                    // A nibble is below 16: the digit is always there.
+                    let digit = HEX_DIGITS.get(usize::from(nibble)).copied().unwrap_or(b'0');
+                    text.push(char::from(digit));
+                }
+            }
+        }
+        text.push('\n');
+    }
+    text.push_str("        </Data>\n    </Key>\n</KeyFile>\n");
+    text
 }
 
 /// A 64-byte all-hex file as the 32 bytes it spells.
@@ -261,6 +298,21 @@ mod tests {
         );
         let not_base64 = xml_v1("***");
         assert!(matches!(key_file_key(not_base64.as_bytes()), Err(KdbxError::InvalidKey { .. })));
+    }
+
+    #[test]
+    fn a_new_key_file_is_version_2_xml_that_reads_back_as_its_key() {
+        let text = new_key_file(&SEQUENTIAL_KEY);
+        assert!(
+            text.contains("<Version>2.0</Version>")
+                && text.contains(&format!("Hash=\"{SEQUENTIAL_KEY_HASH}\""))
+                && text.contains("00010203 04050607 08090A0B 0C0D0E0F\n"),
+            "(new key file): expected version 2.0 with the hash and grouped hex | received: {}",
+            *text
+        );
+        assert_eq!(*key_file_key(text.as_bytes()).unwrap(), SEQUENTIAL_KEY);
+        let other = [0xF0u8; 32];
+        assert_eq!(*key_file_key(new_key_file(&other).as_bytes()).unwrap(), other);
     }
 
     #[test]

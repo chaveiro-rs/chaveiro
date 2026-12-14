@@ -132,6 +132,14 @@ msgid "Stop it and delete the Windows Hello key"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Make a new KeePass database (KDBX 4, Argon2id). The agent asks\nfor its master password, twice; --key-file adds a key file,\nmade now if it does not exist"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Change the master key of the KeePass database the agent serves.\nThe agent asks for the current password, then the new one\ntwice unless --keep-password; quick unlock turns off"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Open the agent's password manager window, or bring it forward"
 msgstr ""
 
@@ -176,7 +184,7 @@ msgid "Options:"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, vault keepass, log)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -269,6 +277,18 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "The new key's policy, saved in its item as chaveiro.* fields and\nread as the configuration reads them (ssh new, ssh import); a\nlist is comma-separated"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "The key file the database opens with, besides the password;\nmade now when it does not exist (vault keepass create,\nchange-key)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Open the database with the password alone from now on\n(vault keepass change-key)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Keep the master password and change the key file only\n(vault keepass change-key)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -395,7 +415,7 @@ msgstr ""
 msgid "Password for {item}: "
 msgstr ""
 
-#: crates/chaveiro/src/password_input.rs
+#: crates/chaveiro/src/password_input.rs crates/chaveiro/src/terminal_prompt.rs
 msgid "The same password again: "
 msgstr ""
 
@@ -738,6 +758,50 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid "Quick unlock is off and its Windows Hello key is deleted.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Created the KeePass database {path} ({key_derivation}).\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Changed the master password of {path}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Changed the key file of {path}; the master password stays.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "It opens without a key file now.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Set key_file = {key_file} under [vault] in the configuration before the agent next starts: it opens the database with the old key file until then.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Remove key_file from [vault] in the configuration before the agent next starts.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Quick unlock is off: it held the old key. `chaveiro vault quick-unlock enable` turns it on again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Made the key file {key_file}. Keep a copy somewhere safe: without it the database does not open.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "It also opens with the key file {key_file}.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1282,6 +1346,18 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: crates/chaveiro/src/run.rs
+msgid "Type the new database's master password twice in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Type the current master password in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Type the current master password in the chaveiro dialog, then the new one twice."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
 msgid "Type the passphrase of {key} in the chaveiro dialog."
 msgstr ""
 
@@ -1354,6 +1430,10 @@ msgid "The agent asks for something this chaveiro does not know how to ask. Upda
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "The two passwords differ. Try again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "\nThe agent stopped waiting for this answer. Nothing typed was sent.\n"
 msgstr ""
 
@@ -1406,7 +1486,19 @@ msgid "Master password, for {item}: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "Current master password of {path}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "New master password for {path}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "New master password: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs

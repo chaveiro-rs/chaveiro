@@ -340,6 +340,38 @@ pub enum Request {
         #[serde(default)]
         rules: PasswordRules,
     },
+    /// Creates an empty KeePass database (KDBX 4) at `path`, which must not exist yet.
+    /// Needs no vault. The daemon asks for the new master password twice in its dialog, or
+    /// in the client's terminal when no dialog can open, and never takes it on this line.
+    /// Answered with [`Response::KeepassCreated`].
+    ///
+    /// A daemon older than this request answers [`ErrorCode::UnknownRequest`], as for
+    /// [`Request::VaultKeepassChangeKey`].
+    VaultKeepassCreate {
+        /// Where the database goes, as an absolute path.
+        path: String,
+        /// A key file the database also needs, as an absolute path. One that does not exist
+        /// is made, with a random key; one that does is used as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_file: Option<String>,
+    },
+    /// Changes the master key of the KeePass database the daemon holds as its vault, which
+    /// has to be unlocked. The daemon asks for the current master password, then for the
+    /// new one twice unless `keep_password`. The file is saved under the new key as any
+    /// write saves it, and the old key opens it no more. Answered with
+    /// [`Response::KeepassKeyChanged`].
+    VaultKeepassChangeKey {
+        /// The key file the database needs from now on, as an absolute path: made when it
+        /// does not exist, as for [`Request::VaultKeepassCreate`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_file: Option<String>,
+        /// The database needs no key file any more.
+        #[serde(default, skip_serializing_if = "is_false")]
+        remove_key_file: bool,
+        /// The master password stays; only the key file changes.
+        #[serde(default, skip_serializing_if = "is_false")]
+        keep_password: bool,
+    },
     /// Locks every key and ends the daemon.
     Stop,
     /// Turns the connection into a subscription: after [`Response::Watching`] the daemon
@@ -394,6 +426,8 @@ impl Request {
             Self::VaultRestore { .. } => "vault-restore",
             Self::VaultTrashed { .. } => "vault-trashed",
             Self::VaultGeneratePassword { .. } => "vault-generate-password",
+            Self::VaultKeepassCreate { .. } => "vault-keepass-create",
+            Self::VaultKeepassChangeKey { .. } => "vault-keepass-change-key",
             Self::Stop => "stop",
             Self::Watch => "watch",
             Self::OpenWindow => "open-window",
@@ -450,7 +484,10 @@ impl Request {
             | Self::VaultEditCard { .. }
             | Self::VaultCreateIdentity { .. }
             | Self::VaultEditIdentity { .. }
-            | Self::VaultRestore { .. } => AnswerWait::OnPerson,
+            | Self::VaultRestore { .. }
+            // A dialog, then a key derivation and a write to disk.
+            | Self::VaultKeepassCreate { .. }
+            | Self::VaultKeepassChangeKey { .. } => AnswerWait::OnPerson,
         }
     }
 }
@@ -551,6 +588,11 @@ pub enum Response {
         /// The password.
         password: SecretText,
     },
+    /// Answer to [`Request::VaultKeepassCreate`]: the database is on disk.
+    KeepassCreated(KeepassCreated),
+    /// Answer to [`Request::VaultKeepassChangeKey`]: the database is saved under the new
+    /// key, and the vault holds it.
+    KeepassKeyChanged(KeepassKeyChanged),
     /// Answer to [`Request::Stop`]. The daemon ends after sending it.
     Stopping,
     /// Answer to [`Request::Watch`]: [`Event`] lines follow.
@@ -963,6 +1005,8 @@ pub enum SourceOperation {
     Write,
     /// `vault-quick-unlock-enable`.
     TurnQuickUnlockOn,
+    /// `vault-keepass-change-key`.
+    ChangeKey,
 }
 
 impl SourceOperation {
@@ -977,6 +1021,7 @@ impl SourceOperation {
             Self::TurnQuickUnlockOn => {
                 ("a vault that seals its key under a system credential", "turn quick unlock on")
             }
+            Self::ChangeKey => ("a KeePass database", "change its master key"),
         }
     }
 
@@ -985,7 +1030,7 @@ impl SourceOperation {
     pub const fn refusal_reason(self) -> &'static str {
         match self {
             Self::Write => "read-only-vault",
-            Self::LogIn | Self::LogOut | Self::Sync | Self::TurnQuickUnlockOn => {
+            Self::LogIn | Self::LogOut | Self::Sync | Self::TurnQuickUnlockOn | Self::ChangeKey => {
                 "unsupported-by-vault"
             }
         }
@@ -2046,6 +2091,48 @@ pub struct VaultSshKeyCreated {
     pub not_served: Option<String>,
 }
 
+/// Answer to [`Request::VaultKeepassCreate`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeepassCreated {
+    /// The new database file.
+    pub path: String,
+    /// The key file it also needs, when it takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
+    /// The key file was made for it. Without a copy of it the database does not open.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub key_file_created: bool,
+    /// The key derivation it is saved with, in words.
+    pub key_derivation: String,
+}
+
+/// Answer to [`Request::VaultKeepassChangeKey`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeepassKeyChanged {
+    /// The database file.
+    pub path: String,
+    /// The master password changed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub password_changed: bool,
+    /// The key file it needs now, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
+    /// The key file is another than before, or the database needs none any more: the
+    /// configuration's `key_file` has to say so before the daemon next starts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub key_file_changed: bool,
+    /// The key file was made for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub key_file_created: bool,
+    /// Quick unlock was on and is now off: what it kept opened the old key only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quick_unlock_turned_off: bool,
+    /// The vault is locked now: it was locked or unlocked again while the file was saved,
+    /// or another program saved right after. The file holds the new key all the same.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vault_locked: bool,
+}
+
 /// A secret value on its way between the daemon and a client: a password, a code, a card
 /// number, a passphrase typed in the client's terminal.
 ///
@@ -2331,6 +2418,10 @@ pub enum TerminalSecret {
     /// A one-time code for the second step of a login. It is short-lived, so the client
     /// may show it as it is typed.
     Code,
+    /// A new password for a KeePass database. The client asks for it twice and sends it
+    /// once both match, hidden like the others. A client older than it reads
+    /// [`TerminalSecret::Other`] and refuses.
+    NewPassword,
     /// A kind from a newer daemon.
     #[serde(other)]
     Other,
@@ -2365,6 +2456,12 @@ pub enum TerminalAction {
     /// Delete an item of the vault for good, which a vault with no trash to move it to does
     /// for a remove. A client older than it reads [`TerminalAction::Other`].
     Delete,
+    /// Create the KeePass database in the subject. A client older than it reads
+    /// [`TerminalAction::Other`].
+    CreateDatabase,
+    /// Change the master key of the KeePass database in the subject. A client older than
+    /// it reads [`TerminalAction::Other`].
+    ChangeKey,
     /// An action from a newer daemon.
     #[serde(other)]
     Other,
@@ -2401,6 +2498,11 @@ pub enum TerminalSubject {
     VaultItem {
         /// The item's name.
         item: String,
+    },
+    /// A KeePass database file. A client older than it reads [`TerminalSubject::Other`].
+    Database {
+        /// The file.
+        path: String,
     },
     /// A subject from a newer daemon.
     #[serde(other)]
@@ -2737,7 +2839,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 37] = [
+const KNOWN_REQUESTS: [&str; 39] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -2771,6 +2873,8 @@ const KNOWN_REQUESTS: [&str; 37] = [
     "vault-restore",
     "vault-trashed",
     "vault-generate-password",
+    "vault-keepass-create",
+    "vault-keepass-change-key",
     "stop",
     "watch",
     "open-window",
@@ -3207,6 +3311,26 @@ mod tests {
             Request::VaultTrashed { search: None, prompt: true },
             Request::VaultTrashed { search: Some("git".into()), prompt: false },
             Request::VaultGeneratePassword { rules: PasswordRules::default() },
+            Request::VaultKeepassCreate { path: "/home/ana/vault.kdbx".into(), key_file: None },
+            Request::VaultKeepassCreate {
+                path: "/home/ana/vault.kdbx".into(),
+                key_file: Some("/home/ana/vault.keyx".into()),
+            },
+            Request::VaultKeepassChangeKey {
+                key_file: None,
+                remove_key_file: false,
+                keep_password: false,
+            },
+            Request::VaultKeepassChangeKey {
+                key_file: Some("/home/ana/vault.keyx".into()),
+                remove_key_file: false,
+                keep_password: true,
+            },
+            Request::VaultKeepassChangeKey {
+                key_file: None,
+                remove_key_file: true,
+                keep_password: false,
+            },
             Request::Stop,
             Request::Watch,
             Request::OpenWindow,
@@ -4198,6 +4322,58 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_ask_for_a_new_database_password_has_a_stable_wire_form() {
+        let ask = TerminalAsk {
+            ask: TerminalSecret::NewPassword,
+            action: TerminalAction::CreateDatabase,
+            subject: TerminalSubject::Database { path: "/home/ana/vault.kdbx".into() },
+            code_source: None,
+            rejected: None,
+            details: Vec::new(),
+        };
+        let json = serde_json::to_string(&ask).unwrap();
+        assert_eq!(
+            json,
+            "{\"ask\":\"new-password\",\"action\":\"create-database\",\"subject\":{\"type\":\"database\",\"path\":\"/home/ana/vault.kdbx\"}}"
+        );
+        assert_eq!(serde_json::from_str::<TerminalAsk>(&json).unwrap(), ask);
+        assert_eq!(serde_json::to_string(&TerminalAction::ChangeKey).unwrap(), "\"change-key\"");
+    }
+
+    #[test]
+    fn a_new_database_and_a_changed_key_have_a_stable_wire_form() {
+        let created = Response::KeepassCreated(KeepassCreated {
+            path: "/home/ana/vault.kdbx".into(),
+            key_file: None,
+            key_file_created: false,
+            key_derivation: "Argon2id".into(),
+        });
+        let mut line = Vec::new();
+        write_response(&mut line, &created).unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "{\"response\":\"keepass-created\",\"path\":\"/home/ana/vault.kdbx\",\
+             \"key_derivation\":\"Argon2id\"}\n"
+        );
+        let changed = Response::KeepassKeyChanged(KeepassKeyChanged {
+            path: "/home/ana/vault.kdbx".into(),
+            password_changed: true,
+            key_file: None,
+            key_file_changed: false,
+            key_file_created: false,
+            quick_unlock_turned_off: true,
+            vault_locked: false,
+        });
+        let mut line = Vec::new();
+        write_response(&mut line, &changed).unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "{\"response\":\"keepass-key-changed\",\"path\":\"/home/ana/vault.kdbx\",\
+             \"password_changed\":true,\"quick_unlock_turned_off\":true}\n"
+        );
+    }
+
+    #[test]
     fn the_login_method_is_optional_and_a_newer_one_reads_as_other() {
         let mut status = serde_json::json!({
             "server": "https://vault.example.com", "state": "locked", "ssh_keys": 0,
@@ -4500,6 +4676,16 @@ mod tests {
                 format!(
                     "(vault ~/work.kdbx): expected a vault that seals its key under a system \
                      credential to turn quick unlock on | {kind}"
+                )
+            )
+        );
+        assert_eq!(
+            refusal(SourceOperation::ChangeKey),
+            (
+                "unsupported-by-vault".to_owned(),
+                format!(
+                    "(vault ~/work.kdbx): expected a KeePass database to change its master key \
+                     | {kind}"
                 )
             )
         );
@@ -4958,6 +5144,21 @@ mod tests {
             }),
             Response::VaultItems { items: vec![sample_item()] },
             Response::VaultItems { items: Vec::new() },
+            Response::KeepassCreated(KeepassCreated {
+                path: "/home/ana/vault.kdbx".into(),
+                key_file: Some("/home/ana/vault.keyx".into()),
+                key_file_created: true,
+                key_derivation: "Argon2id".into(),
+            }),
+            Response::KeepassKeyChanged(KeepassKeyChanged {
+                path: "/home/ana/vault.kdbx".into(),
+                password_changed: false,
+                key_file: Some("/home/ana/new.keyx".into()),
+                key_file_changed: true,
+                key_file_created: true,
+                quick_unlock_turned_off: false,
+                vault_locked: true,
+            }),
             Response::VaultField(sample_field()),
             Response::VaultQuickUnlock(sample_quick_unlock()),
             Response::VaultQuickUnlock(VaultQuickUnlock {
@@ -5303,7 +5504,9 @@ mod tests {
                 | "vault-edit-card"
                 | "vault-create-identity"
                 | "vault-edit-identity"
-                | "vault-restore" => AnswerWait::OnPerson,
+                | "vault-restore"
+                | "vault-keepass-create"
+                | "vault-keepass-change-key" => AnswerWait::OnPerson,
                 "vault-items" | "vault-trashed" | "vault-get" => {
                     let asks = matches!(
                         request,

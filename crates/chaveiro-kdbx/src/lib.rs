@@ -38,7 +38,8 @@
 //! attribute that is checked); otherwise exactly 32 bytes are the key, exactly 64 hex
 //! characters are the key in hex, and anything else is hashed with SHA-256. An XML key
 //! must be 32 bytes; this crate refuses other sizes where KeePassXC pads or truncates.
-//! Challenge-response keys are not supported.
+//! [`new_key_file`] writes a version 2 key file for a new random key. Challenge-response
+//! keys are not supported.
 //!
 //! KeePass clients draw a new master seed on every save, and KeePassXC a new KDF seed too,
 //! so a [`TransformedKey`] only opens the exact file it was derived for. A caller that must
@@ -123,6 +124,7 @@ pub use header::{Cipher, Compression, Header, Version};
 pub use kdf::{Argon2Variant, Kdf, TransformLimits};
 pub use keeagent::{KeeAgentLocation, KeeAgentSettings};
 pub use key::{CompositeKey, TransformedKey};
+pub use keyfile::new_key_file;
 pub use limits::ParseLimits;
 pub use model::{
     Attachment, Database, Entry, Field, Group, KEEAGENT_SETTINGS_ATTACHMENT, SecretBytes,

@@ -57,27 +57,54 @@ impl<D: TerminalDevice> TerminalPrompter<D> {
             return TerminalAnswer::Refused;
         };
         let echo = if ask.ask == TerminalSecret::Code { Echo::Shown } else { Echo::Hidden };
-        match self.read_unless_given_up(&prompt, echo, gave_up) {
+        let mut line = loop {
+            let Some(typed) = self.read_or_refuse(&prompt, echo, gave_up) else {
+                return TerminalAnswer::Refused;
+            };
+            // A new password is typed twice, as the dialog asks for it: a typo in a
+            // password nobody has yet would lock the user out.
+            if ask.ask != TerminalSecret::NewPassword {
+                break typed;
+            }
+            let Some(again) = self.read_or_refuse(tr!("The same password again: "), echo, gave_up)
+            else {
+                return TerminalAnswer::Refused;
+            };
+            if *typed == *again {
+                break typed;
+            }
+            let _ = self.device.write_text(tr!("The two passwords differ. Try again.\n"));
+        };
+        // Moved, not copied: the line's buffer becomes the answer's, which is wiped when it
+        // is dropped.
+        TerminalAnswer::Secret { secret: SecretText::new(std::mem::take(&mut *line)) }
+    }
+
+    /// One line read after `prompt`, or `None` once the user ended input, the agent gave
+    /// up, or the terminal failed; the user is told which.
+    fn read_or_refuse(
+        &mut self,
+        prompt: &str,
+        echo: Echo,
+        gave_up: DaemonGaveUp<'_>,
+    ) -> Option<Zeroizing<String>> {
+        match self.read_unless_given_up(prompt, echo, gave_up) {
             Err(error) if is_read_cancelled(&error) => {
                 let _ = self.device.write_text(tr!(
                     "\nThe agent stopped waiting for this answer. Nothing typed was sent.\n"
                 ));
-                TerminalAnswer::Refused
+                None
             }
-            Ok(Some(mut line)) => {
-                // Moved, not copied: the line's buffer becomes the answer's, which is
-                // wiped when it is dropped.
-                TerminalAnswer::Secret { secret: SecretText::new(std::mem::take(&mut *line)) }
-            }
+            Ok(Some(line)) => Some(line),
             Ok(None) => {
                 let _ = self.device.write_text("\n");
-                TerminalAnswer::Refused
+                None
             }
             Err(error) => {
                 let _ = self.device.write_text(&format!(
                     "(terminal): expected a line of text | received: {error}\n"
                 ));
-                TerminalAnswer::Refused
+                None
             }
         }
     }
@@ -155,7 +182,14 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             ),
             _ => tr!("Master password, for {item}: ", item = item),
         },
+        (TerminalSecret::MasterPassword, TerminalSubject::Database { path }) => {
+            tr!("Current master password of {path}: ", path = path)
+        }
         (TerminalSecret::MasterPassword, _) => tr!("Master password: ").to_owned(),
+        (TerminalSecret::NewPassword, TerminalSubject::Database { path }) => {
+            tr!("New master password for {path}: ", path = path)
+        }
+        (TerminalSecret::NewPassword, _) => tr!("New master password: ").to_owned(),
         (TerminalSecret::Code, _) => match &ask.code_source {
             Some(TerminalCodeSource::Authenticator) => {
                 tr!("Code from your authenticator app: ").to_owned()
@@ -588,5 +622,79 @@ mod tests {
                 prompter.device.shown
             );
         });
+    }
+
+    fn new_database_password() -> TerminalAsk {
+        TerminalAsk {
+            action: TerminalAction::CreateDatabase,
+            details: vec!["Key derivation: Argon2id".into()],
+            ..ask(
+                TerminalSecret::NewPassword,
+                TerminalSubject::Database { path: "/home/ana/vault.kdbx".into() },
+            )
+        }
+    }
+
+    #[test]
+    fn a_new_password_is_read_twice_and_again_until_both_match() {
+        let mut prompter =
+            TerminalPrompter::new(ScriptedTerminal::typing("horse\nhose\nhorse\nhorse\n"));
+
+        let answer = prompter.answer(&new_database_password(), &still_waiting);
+
+        assert_eq!(typed_secret(&answer), Some("horse"), "(new password): the answer sent");
+        let device = &prompter.device;
+        assert_eq!(
+            device.shown,
+            "Key derivation: Argon2id\nNew master password for /home/ana/vault.kdbx: \nThe same \
+             password again: \nThe two passwords differ. Try again.\nNew master password for \
+             /home/ana/vault.kdbx: \nThe same password again: \n"
+        );
+        assert!(
+            device.read_while_hidden.iter().all(|hidden| *hidden),
+            "(new password): expected every read with echo off"
+        );
+    }
+
+    #[test]
+    fn a_new_password_left_at_the_second_prompt_is_a_refusal() {
+        let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("horse\n"));
+
+        let answer = prompter.answer(&new_database_password(), &still_waiting);
+
+        assert_eq!(answer, TerminalAnswer::Refused, "(input ended at the second prompt)");
+    }
+
+    #[test]
+    fn a_database_key_change_names_the_database_in_both_prompts_and_languages() {
+        let database = || TerminalSubject::Database { path: "C:\\cofre.kdbx".into() };
+        let current = TerminalAsk {
+            action: TerminalAction::ChangeKey,
+            ..ask(TerminalSecret::MasterPassword, database())
+        };
+        let new = TerminalAsk {
+            action: TerminalAction::ChangeKey,
+            ..ask(TerminalSecret::NewPassword, database())
+        };
+        let english = (prompt_for(&current), prompt_for(&new));
+        assert_eq!(
+            english,
+            (
+                Some("Current master password of C:\\cofre.kdbx: ".to_owned()),
+                Some("New master password for C:\\cofre.kdbx: ".to_owned())
+            ),
+            "(key change prompts): (current, new)"
+        );
+        let portuguese = with_language(Language::BrazilianPortuguese, || {
+            (prompt_for(&current), prompt_for(&new))
+        });
+        assert_eq!(
+            portuguese,
+            (
+                Some("Senha mestra atual de C:\\cofre.kdbx: ".to_owned()),
+                Some("Nova senha mestra para C:\\cofre.kdbx: ".to_owned())
+            ),
+            "(key change prompts, pt-BR): (current, new)"
+        );
     }
 }

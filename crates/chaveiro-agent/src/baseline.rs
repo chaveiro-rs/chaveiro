@@ -123,6 +123,12 @@ impl MacKey {
         Self { id: format!("vault:{source}"), bytes: derived }
     }
 
+    /// Whether `current`, the key its source gives now, has taken this one's place: the
+    /// same id with other bytes, as after a master key change.
+    pub(crate) fn is_replaced_by(&self, current: &Self) -> bool {
+        self.id == current.id && self.bytes != current.bytes
+    }
+
     /// The key of the key file with `fingerprint`, from its decrypted private key.
     pub(crate) fn of_key_file(fingerprint: &str, private_key: &[u8]) -> Option<Self> {
         let mut bytes = Zeroizing::new([0u8; 32]);
@@ -807,10 +813,23 @@ impl ConfigBaseline {
 
     /// Takes a key an unlock produced. It authenticates the baseline when it is the one
     /// the baseline names; it signs what the user approved while no key was held.
+    ///
+    /// A key that replaces a different one under the same id, while the baseline is
+    /// trusted, is the vault's new master key: the baseline is sealed again with it at
+    /// once, or the next start would find it sealed by a key that opens nothing.
     pub(crate) fn offer(&self, key: MacKey) -> Offer {
         let mut inner = self.inner();
         let id = key.id.clone();
+        let rekeyed = inner.keys.get(&id).is_some_and(|held| held.bytes != key.bytes);
         inner.keys.insert(id.clone(), key);
+        if rekeyed
+            && !inner.unwritten
+            && matches!(inner.standing, Standing::Verified | Standing::Recorded)
+        {
+            let written = self.write(&inner);
+            inner.unwritten = !written;
+            return if written { Offer::Recorded } else { Offer::Nothing };
+        }
         if inner.unwritten {
             let written = self.write(&inner);
             inner.unwritten = !written;

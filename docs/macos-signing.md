@@ -111,7 +111,9 @@ Mac with the first signed build, and the first two with an ad-hoc bundle too:
   dialog and a window opened after it show up in all of them.
 - **Secure input.** With a dialog's password field focused,
   `ioreg -l -w 0 | grep kCGSSessionSecureInputPID` names the dialog's PID; click another
-  app, then Deny, and it names none. The same goes for the window's password field in a
+  app, then Deny, and it names none. The same goes for the second field of a new
+  database password (`chaveiro vault keepass create`), reached with `Enter` in the first
+  and focused on its own, for the window's password field in a
   login form and the passphrase of a key file, and for a login form saved with `Enter` in
   its password field, which closes the form under the focused field (gone within a
   second). Quitting the window from the tray with a password field focused leaves none

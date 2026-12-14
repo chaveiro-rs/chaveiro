@@ -114,7 +114,7 @@ fn two_logins(writer: &mut Kdbx4Writer) -> Vec<TestEntry> {
     vec![first, second]
 }
 
-fn database_of_two_logins(writer: &mut Kdbx4Writer) -> Vec<u8> {
+pub(super) fn database_of_two_logins(writer: &mut Kdbx4Writer) -> Vec<u8> {
     let entries = two_logins(writer);
     written_database(writer, entries)
 }
@@ -124,11 +124,11 @@ fn database_of_two_logins_with_bin(writer: &mut Kdbx4Writer) -> Vec<u8> {
     written_database_with_bin(writer, entries)
 }
 
-fn file_bytes(scratch: &Scratch) -> Vec<u8> {
+pub(super) fn file_bytes(scratch: &Scratch) -> Vec<u8> {
     fs::read(scratch.database()).unwrap()
 }
 
-fn names_beside_database(scratch: &Scratch) -> Vec<String> {
+pub(super) fn names_beside_database(scratch: &Scratch) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(&scratch.directory)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -1259,7 +1259,7 @@ fn a_file_saved_under_another_password_is_not_written_over() {
 
 /// Which step of the replacement a [`FailingSteps`] fails.
 #[derive(Clone, Copy, Debug)]
-enum FailAt {
+pub(super) enum FailAt {
     /// Writing the new file: a full disk.
     Write,
     /// The rename that puts it in place: a file another program holds open.
@@ -1267,14 +1267,14 @@ enum FailAt {
 }
 
 /// The real file system with one step failing. Counts the calls it let through.
-struct FailingSteps {
+pub(super) struct FailingSteps {
     fail_at: FailAt,
     real: SystemSteps,
     renames: Mutex<usize>,
 }
 
 impl FailingSteps {
-    fn at(fail_at: FailAt) -> Arc<Self> {
+    pub(super) fn at(fail_at: FailAt) -> Arc<Self> {
         Arc::new(Self { fail_at, real: SystemSteps::new(), renames: Mutex::new(0) })
     }
 }
@@ -1393,10 +1393,10 @@ fn a_copy_that_does_not_read_back_as_written_is_never_put_in_place() {
 
 /// The real file system, but another program saves the database just as the copy is
 /// written: after the account looked at the file and before the copy replaces it.
-struct RivalSavesDuringWrite {
-    real: SystemSteps,
-    database: PathBuf,
-    rival: Vec<u8>,
+pub(super) struct RivalSavesDuringWrite {
+    pub(super) real: SystemSteps,
+    pub(super) database: PathBuf,
+    pub(super) rival: Vec<u8>,
 }
 
 impl ReplaceSteps for RivalSavesDuringWrite {

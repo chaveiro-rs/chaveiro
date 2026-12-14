@@ -1573,6 +1573,18 @@ unencrypted OpenSSH attachment in the encrypted database, as for an account. The
 file, the password and [quick unlock](#quick-unlock) work after a save as before it:
 the key they derive is the composite key, not the file's seeds.
 
+A change of master key ([`vault keepass change-key`](command-line.md#a-new-database-or-a-new-master-key))
+is a save with three differences. The current password has to make the key the vault is
+unlocked with, so a program that reaches the agent cannot change the key without it. A
+file another program saved since the unlock is re-keyed as it is, opened with the old key,
+rather than merged into. And the copy is opened again with the new key before it takes
+the database's place. Quick unlock is turned off and its Windows Hello key deleted, since
+the envelope holds the old key. A new database
+([`vault keepass create`](command-line.md#a-new-database-or-a-new-master-key)) goes through the
+same copy and check, never replaces a file that is there, and gets the key derivation
+KeePassXC gives a new database; a key file made for it is 32 bytes from the system's
+random source.
+
 ## Quick unlock
 
 On Windows, quick unlock opens the vault with Windows Hello (face, fingerprint or the

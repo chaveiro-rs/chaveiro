@@ -148,6 +148,10 @@ msgid "Server key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The new master password again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Log in"
 msgstr ""
 
@@ -185,6 +189,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Turn on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Change key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -325,6 +337,66 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Turn on quick unlock with Windows Hello?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create the KeePass database {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create a KeePass database?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Change the master key of {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Change the master key of the database?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The two passwords differ. Type the same password in both fields."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{path} (made now)"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Key file"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Key derivation"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "changes"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "stays"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "none from now on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "unchanged"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Keep a copy of the key file somewhere safe: without it the database does not open."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Afterwards only the new key opens the database, and quick unlock turns off."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -878,7 +950,15 @@ msgid "Passphrase"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "New master password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Master password for {account}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Current master password"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

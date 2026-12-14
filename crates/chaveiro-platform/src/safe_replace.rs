@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(windows)]
-pub(crate) use windows::{move_replacing, rename_into_place};
+pub(crate) use windows::{move_no_replace, move_replacing, rename_into_place};
 
 /// The operations a replacement is made of, which tests swap for ones that fail.
 pub trait ReplaceSteps {
@@ -57,6 +57,18 @@ pub trait ReplaceSteps {
     /// exists. [`replace_file`] looks at the files and settles it.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
+    /// Puts `from` at `to`, where nothing was when the replacement started, and fails with
+    /// [`io::ErrorKind::AlreadyExists`] when something is there now: a file another program
+    /// made meanwhile is never replaced. A fake that injects failures in
+    /// [`rename`](Self::rename) gets them here too unless it says otherwise.
+    ///
+    /// # Errors
+    ///
+    /// What the system says; both files are as they were.
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename(from, to)
+    }
+
     /// Moves `from` to `to`, replacing what is there, to finish or undo a replacement that
     /// [`rename`](Self::rename) left half done.
     ///
@@ -80,19 +92,21 @@ pub trait ReplaceSteps {
 pub struct SystemSteps {
     /// Puts the temporary file in place; the configuration's tests swap in a failing one.
     rename: fn(&Path, &Path) -> io::Result<()>,
+    /// Puts a new file in place where nothing may be replaced.
+    rename_new: fn(&Path, &Path) -> io::Result<()>,
 }
 
 impl SystemSteps {
     /// The real operations.
     #[must_use]
     pub const fn new() -> Self {
-        Self { rename: rename_into_place }
+        Self { rename: rename_into_place, rename_new: move_no_replace }
     }
 
     /// The real operations, but for the rename.
     #[must_use]
     pub(crate) const fn with_rename(rename: fn(&Path, &Path) -> io::Result<()>) -> Self {
-        Self { rename }
+        Self { rename, rename_new: rename }
     }
 }
 
@@ -128,6 +142,10 @@ impl ReplaceSteps for SystemSteps {
         (self.rename)(from, to)
     }
 
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        (self.rename_new)(from, to)
+    }
+
     fn sync_directory(&self, directory: &Path) -> io::Result<()> {
         // Windows has no directory handle to flush.
         if cfg!(unix) { File::open(directory)?.sync_all() } else { Ok(()) }
@@ -137,6 +155,33 @@ impl ReplaceSteps for SystemSteps {
 #[cfg(not(windows))]
 pub(crate) fn rename_into_place(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
+}
+
+/// Moves `from` to `to` unless something is at `to`: a link at the new name, which fails
+/// when the name is taken, then the old name removed.
+#[cfg(not(windows))]
+pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    move_no_replace_linking(from, to, |from, to| fs::hard_link(from, to))
+}
+
+/// [`move_no_replace`], linking with `link`. A file system without links (FAT, some
+/// network shares) gets a look at `to` and a rename: the window between them is the one
+/// this closes elsewhere, and no worse than before.
+#[cfg(not(windows))]
+fn move_no_replace_linking(
+    from: &Path,
+    to: &Path,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match link(from, to) {
+        Ok(()) => fs::remove_file(from),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) if fs::symlink_metadata(to).is_ok() => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("(move to {}): expected no file there | received: one", to.display()),
+        )),
+        Err(_) => fs::rename(from, to),
+    }
 }
 
 #[cfg(not(windows))]
@@ -240,7 +285,13 @@ pub fn replace_file(
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    if let Err(error) = steps.rename(&temporary, target) {
+    // A new file must not replace one another program made after the look above.
+    let renamed = if existed {
+        steps.rename(&temporary, target)
+    } else {
+        steps.rename_new(&temporary, target)
+    };
+    if let Err(error) = renamed {
         settle_failed_rename(steps, &temporary, target, existed, &error)?;
     }
     // The rename is visible to every reader already; the flush only makes it durable, so
@@ -329,6 +380,31 @@ mod tests {
     use super::*;
     use crate::credentials::file::tests::ScratchDirectory;
 
+    #[cfg(not(windows))]
+    #[test]
+    fn without_links_a_new_file_still_moves_in_and_never_over_another() {
+        let scratch = ScratchDirectory::new("replace-no-links");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let (from, to) = (scratch.path().join("new.tmp"), scratch.path().join("new"));
+        let no_links = |_: &Path, _: &Path| -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        fs::write(&from, b"new").unwrap();
+
+        move_no_replace_linking(&from, &to, no_links).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new", "(moved without a link)");
+        assert!(!from.exists(), "(temporary name): expected it gone");
+
+        fs::write(&from, b"newer").unwrap();
+        let refused = move_no_replace_linking(&from, &to, no_links).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::AlreadyExists,
+            "(move over a file without links): expected already-exists | received: {refused}"
+        );
+        assert_eq!(fs::read(&to).unwrap(), b"new", "(the file there): expected it untouched");
+    }
+
     fn names_in(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(directory)
             .unwrap()
@@ -413,6 +489,32 @@ mod tests {
 
         assert_eq!(fs::read(&target).unwrap(), b"new contents");
         assert_eq!(names_in(scratch.path()), ["vault.kdbx"]);
+    }
+
+    /// A file another program makes at the target after the last look and before the
+    /// rename is never replaced by a new file.
+    #[test]
+    fn a_new_file_never_replaces_one_that_appeared_before_the_rename() {
+        let scratch = ScratchDirectory::new("replace-new-raced");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let target = scratch.path().join("new.kdbx");
+
+        let error = replace_file(&target, b"ours", &SystemSteps::new(), &mut |_| {
+            fs::write(&target, b"theirs, made meanwhile")
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::AlreadyExists,
+            "(new file over one made meanwhile): expected already-exists | received: {error}"
+        );
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"theirs, made meanwhile",
+            "(file made meanwhile): expected it untouched"
+        );
+        assert_eq!(names_in(scratch.path()), ["new.kdbx"], "(temporary file): expected it gone");
     }
 
     #[test]

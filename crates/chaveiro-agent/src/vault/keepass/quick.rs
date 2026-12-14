@@ -101,7 +101,7 @@ fn provider_failure(error: &ProviderError) -> QuickUnlockFailure {
 impl KeePassAccount {
     /// Deletes the envelope and its system credential, as every path that gives up on
     /// them does, and says why as the failure the caller returns.
-    fn drop_quick_unlock(&self, reason: &str) -> QuickUnlockFailure {
+    pub(super) fn drop_quick_unlock(&self, reason: &str) -> QuickUnlockFailure {
         if let Some(store) = &self.quick_unlock {
             let _ = QuickUnlockEntries::new(store.tokens.as_ref()).delete_entries();
             (store.forget)(&credential_id_of(&self.location));

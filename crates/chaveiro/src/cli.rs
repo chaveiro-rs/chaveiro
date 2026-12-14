@@ -125,6 +125,18 @@ pub fn usage() -> String {
                  the agent then asks for the master password. Windows only"),
         ),
         ("  vault quick-unlock disable", tr!("Stop it and delete the Windows Hello key")),
+        (
+            "  vault keepass create <file>",
+            tr!("Make a new KeePass database (KDBX 4, Argon2id). The agent asks\n\
+                 for its master password, twice; --key-file adds a key file,\n\
+                 made now if it does not exist"),
+        ),
+        (
+            "  vault keepass change-key",
+            tr!("Change the master key of the KeePass database the agent serves.\n\
+                 The agent asks for the current password, then the new one\n\
+                 twice unless --keep-password; quick unlock turns off"),
+        ),
         ("  gui", tr!("Open the agent's password manager window, or bring it forward")),
         ("  log", tr!("The latest entries of the audit log")),
         ("  reload", tr!("Read the configuration and the keys again")),
@@ -161,7 +173,7 @@ pub fn usage() -> String {
             "      --json",
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
                  vault, vault quick-unlock, vault list, vault get, vault add,\n\
-                 vault edit, vault rm, vault restore, log)"),
+                 vault edit, vault rm, vault restore, vault keepass, log)"),
         ),
         (
             "      --yes",
@@ -282,6 +294,22 @@ pub fn usage() -> String {
             tr!("The new key's policy, saved in its item as chaveiro.* fields and\n\
                  read as the configuration reads them (ssh new, ssh import); a\n\
                  list is comma-separated"),
+        ),
+        (
+            "      --key-file <file>",
+            tr!("The key file the database opens with, besides the password;\n\
+                 made now when it does not exist (vault keepass create,\n\
+                 change-key)"),
+        ),
+        (
+            "      --no-key-file",
+            tr!("Open the database with the password alone from now on\n\
+                 (vault keepass change-key)"),
+        ),
+        (
+            "      --keep-password",
+            tr!("Keep the master password and change the key file only\n\
+                 (vault keepass change-key)"),
         ),
         ("  -n, --lines <n>", tr!("How many log entries to show (log; default 20)")),
         (
@@ -488,6 +516,27 @@ pub enum Command {
     VaultRestore {
         /// The id or name of an item in the trash.
         item: String,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault keepass create <file> [--key-file <file>]`.
+    VaultKeepassCreate {
+        /// The new database's file, as given.
+        path: String,
+        /// The key file, as given: used when it exists, made when it does not.
+        key_file: Option<String>,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault keepass change-key [--key-file <file> | --no-key-file]
+    /// [--keep-password]`.
+    VaultKeepassChangeKey {
+        /// The key file from now on, as given: used when it exists, made when it does not.
+        key_file: Option<String>,
+        /// Open with the password alone from now on: `--no-key-file`.
+        remove_key_file: bool,
+        /// Keep the master password: `--keep-password`.
+        keep_password: bool,
         /// Print JSON.
         json: bool,
     },
@@ -924,7 +973,8 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         ssh new <name> | ssh import <file> | ssh setup | \
                         vault [status | unlock | lock | sync | list [<search>] | get <item> [<field>] | \
                         add <name> | edit <item> | rm <item> | restore <item> | generate | \
-                        login [<email>] | logout | quick-unlock [status | enable | disable]] | \
+                        login [<email>] | logout | quick-unlock [status | enable | disable] | \
+                        keepass [create <file> | change-key]] | \
                         gui | log | reload | stop | \
                         autostart [enable | disable]";
 
@@ -955,13 +1005,22 @@ fn command_words(words: &[String]) -> (String, usize) {
             "login",
             "logout",
             "quick-unlock",
+            "keepass",
         ],
         Some("autostart") => &["enable", "disable"],
         Some("status" | "gui" | "log" | "reload" | "stop" | "help") => &[],
         _ => return (String::new(), words.len()),
     };
-    let named =
-        if words.get(1).is_some_and(|word| subcommands.contains(&word.as_str())) { 2 } else { 1 };
+    let named = match (words.get(1).map(String::as_str), words.get(2).map(String::as_str)) {
+        // The one group of three words.
+        (Some("keepass"), Some("create" | "change-key"))
+            if words.first().is_some_and(|word| word == "vault") =>
+        {
+            3
+        }
+        (Some(word), _) if subcommands.contains(&word) => 2,
+        _ => 1,
+    };
     (words.get(..named).unwrap_or_default().join(" "), words.len().saturating_sub(named))
 }
 
@@ -978,6 +1037,8 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "vault add" => Some("one name"),
         "vault edit" | "vault rm" | "vault restore" => Some("one item"),
         "vault login" => Some("at most one email"),
+        "vault keepass" => Some("create <file> or change-key"),
+        "vault keepass create" => Some("one database file"),
         _ => None,
     }
 }
@@ -1815,6 +1876,8 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
     let mut trash = false;
     let mut yes = false;
     let (mut copy, mut show) = (false, false);
+    let mut key_file: Option<String> = None;
+    let (mut no_key_file, mut keep_password) = (false, false);
     while let Some(argument) = parser.next().map_err(|error| error.to_string())? {
         if let Some(secret) = &after_bare_secret
             && matches!(argument, Value(_))
@@ -1851,6 +1914,9 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             Long("yes") => yes = true,
             Long("copy") => copy = true,
             Long("show") => show = true,
+            Long("key-file") => key_file = Some(option_value(&mut parser, "--key-file", "a file")?),
+            Long("no-key-file") => no_key_file = true,
+            Long("keep-password") => keep_password = true,
             Short('n') | Long("lines") => {
                 let value = parser.value().map_err(|_| {
                     "(--lines): expected a number after it | received: nothing".to_owned()
@@ -1869,7 +1935,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --trash | --yes | --copy | --show | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -1955,6 +2021,14 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
         ["vault", "generate"] => {
             write_command(std::mem::take(&mut write), None, &words_borrowed, json, &words)?
         }
+        ["vault", "keepass", "create", path] => Command::VaultKeepassCreate {
+            path: (*path).to_owned(),
+            key_file: key_file.take(),
+            json,
+        },
+        ["vault", "keepass", "change-key"] => {
+            keepass_change_key(key_file.take(), no_key_file, keep_password, json)?
+        }
         ["vault", "rm", item] => Command::VaultRm { item: (*item).to_owned(), json },
         ["vault", "restore", item] => Command::VaultRestore { item: (*item).to_owned(), json },
         ["gui"] => Command::Gui,
@@ -1987,15 +2061,31 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             | Command::VaultEditItem { .. }
             | Command::VaultRm { .. }
             | Command::VaultRestore { .. }
+            | Command::VaultKeepassCreate { .. }
+            | Command::VaultKeepassChangeKey { .. }
             | Command::Log { .. }
     );
     if json && !takes_json {
         return Err(option_misplaced(
             "--json",
             "status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, \
-             vault get, vault add, vault edit, vault rm, vault restore or log",
+             vault get, vault add, vault edit, vault rm, vault restore, vault keepass or log",
             &words,
         ));
+    }
+    // Taken by the KeePass commands above; left here, they were given to another one.
+    if key_file.is_some() {
+        return Err(option_misplaced(
+            "--key-file",
+            "vault keepass create or vault keepass change-key",
+            &words,
+        ));
+    }
+    let changes_key = matches!(command, Command::VaultKeepassChangeKey { .. });
+    for (given, option) in [(no_key_file, "--no-key-file"), (keep_password, "--keep-password")] {
+        if given && !changes_key {
+            return Err(option_misplaced(option, "vault keepass change-key", &words));
+        }
     }
     // Taken by the write commands above; left here, they were given to another one.
     write.refuse_others(&[], &words)?;
@@ -2057,6 +2147,25 @@ fn vault_get(
         ));
     }
     Ok(Command::VaultGet { item: item.to_owned(), field: field.to_owned(), json, copy, show })
+}
+
+/// `vault keepass change-key` with its options: a key file or none, and whether the
+/// password stays. Keeping the password and the key file both would change nothing.
+fn keepass_change_key(
+    key_file: Option<String>,
+    remove_key_file: bool,
+    keep_password: bool,
+    json: bool,
+) -> Result<Command, String> {
+    if key_file.is_some() && remove_key_file {
+        return Err("(--key-file, --no-key-file): expected one of them | received: both".to_owned());
+    }
+    if keep_password && key_file.is_none() && !remove_key_file {
+        return Err("(--keep-password): expected --key-file <file> or --no-key-file with it, a \
+                    key that changes | received: neither"
+            .to_owned());
+    }
+    Ok(Command::VaultKeepassChangeKey { key_file, remove_key_file, keep_password, json })
 }
 
 /// The `--for` of `ssh unlock`, checked here so a typo is a usage error: a retention of
@@ -2379,11 +2488,11 @@ mod tests {
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_all(&["stop", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault restore or log | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault restore, vault keepass or log | received: it with stop"
         );
         assert_eq!(
             parse_all(&["vault", "unlock", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault restore or log | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault restore, vault keepass or log | received: it with vault unlock"
         );
         assert_eq!(
             parse_all(&["status", "--public"]).unwrap_err(),
@@ -2466,6 +2575,11 @@ mod tests {
             "autostart",
             "autostart enable",
             "autostart disable",
+            "vault keepass create <file>",
+            "vault keepass change-key",
+            "--key-file <file>",
+            "--no-key-file",
+            "--keep-password",
             "--json",
             "--public",
             "--lines",
@@ -3600,6 +3714,88 @@ mod tests {
             ..VaultIdentity::default()
         }));
         assert_eq!([note.name(), card.name(), identity.name()], ["Wifi", "Visa", "Ana"]);
+    }
+
+    #[test]
+    fn the_keepass_commands_take_their_options() {
+        let change = |key_file: Option<&str>, remove_key_file, keep_password| {
+            Command::VaultKeepassChangeKey {
+                key_file: key_file.map(str::to_owned),
+                remove_key_file,
+                keep_password,
+                json: false,
+            }
+        };
+        let cases: [(&[&str], Command); 6] = [
+            (
+                &["vault", "keepass", "create", "vault.kdbx"],
+                Command::VaultKeepassCreate {
+                    path: "vault.kdbx".into(),
+                    key_file: None,
+                    json: false,
+                },
+            ),
+            (
+                &["--json", "vault", "keepass", "create", "vault.kdbx", "--key-file", "v.keyx"],
+                Command::VaultKeepassCreate {
+                    path: "vault.kdbx".into(),
+                    key_file: Some("v.keyx".into()),
+                    json: true,
+                },
+            ),
+            (&["vault", "keepass", "change-key"], change(None, false, false)),
+            (
+                &["vault", "keepass", "change-key", "--key-file=v.keyx"],
+                change(Some("v.keyx"), false, false),
+            ),
+            (
+                &["vault", "keepass", "change-key", "--no-key-file", "--keep-password"],
+                change(None, true, true),
+            ),
+            (
+                &["vault", "keepass", "change-key", "--keep-password", "--key-file", "v.keyx"],
+                change(Some("v.keyx"), false, true),
+            ),
+        ];
+        for (words, expected) in cases {
+            assert_eq!(parse_all(words), Ok(expected), "(arguments {words:?})");
+        }
+    }
+
+    #[test]
+    fn the_keepass_commands_refuse_options_that_change_nothing_or_belong_elsewhere() {
+        let cases: [(&[&str], &str); 6] = [
+            (
+                &["vault", "keepass", "change-key", "--key-file", "v.keyx", "--no-key-file"],
+                "(--key-file, --no-key-file): expected one of them | received: both",
+            ),
+            (
+                &["vault", "keepass", "change-key", "--keep-password"],
+                "(--keep-password): expected --key-file <file> or --no-key-file with it, a key \
+                 that changes | received: neither",
+            ),
+            (
+                &["vault", "unlock", "--key-file", "v.keyx"],
+                "(--key-file): expected it with vault keepass create or vault keepass change-key \
+                 | received: it with vault unlock",
+            ),
+            (
+                &["vault", "keepass", "create", "vault.kdbx", "--no-key-file"],
+                "(--no-key-file): expected it with vault keepass change-key | received: it with \
+                 vault keepass create",
+            ),
+            (
+                &["vault", "keepass", "create"],
+                "(vault keepass create): expected one database file | received: none",
+            ),
+            (
+                &["vault", "keepass"],
+                "(vault keepass): expected create <file> or change-key | received: none",
+            ),
+        ];
+        for (words, expected) in cases {
+            assert_eq!(parse_all(words).unwrap_err(), expected, "(arguments {words:?})");
+        }
     }
 
     #[test]

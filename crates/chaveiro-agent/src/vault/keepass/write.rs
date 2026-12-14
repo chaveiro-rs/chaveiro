@@ -28,13 +28,13 @@
 //! wrote.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
     Applied, Change, CompositeKey, Context, EditError, Editor, EntryEdit, Header, KdbxError,
-    NewEntry, NewGroup, ParseLimits, Uuid,
+    NewEntry, NewGroup, ParseLimits, Saved, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
@@ -188,12 +188,12 @@ struct SentSave {
 }
 
 /// How a write that did not fail ended.
-struct Landed {
+pub(super) struct Landed {
     /// The file as it is now, when it is not what the account holds: the one written, or a
     /// newer one the change had nothing to add to.
-    opened: Option<OpenedFile>,
+    pub(super) opened: Option<OpenedFile>,
     /// What the account says the write did not settle, when it did not.
-    notice: Option<String>,
+    pub(super) notice: Option<String>,
 }
 
 impl SaveJob {
@@ -204,24 +204,7 @@ impl SaveJob {
 
     fn save(&self) -> Result<Landed, WriteError> {
         let database = &self.location.database;
-        let unavailable = |reason: String| WriteError::Unavailable(reason);
-        let path = resolve_link(database)
-            .map_err(|error| {
-                unavailable(format!(
-                    "(database {}): expected a file that can be written | received: {error}; \
-                     nothing was written",
-                    database.display()
-                ))
-            })?
-            .ok_or_else(|| {
-                unavailable(format!(
-                    "(database {}): expected the file that was read | received: no file; \
-                     nothing was written",
-                    database.display()
-                ))
-            })?;
-        let (bytes, stamp) = read_database_file(&path)
-            .map_err(|reason| unavailable(format!("{reason}; nothing was written")))?;
+        let OnDisk { path, bytes, stamp } = read_on_disk(database)?;
         let unchanged = <[u8; 32]>::from(Sha256::digest(&bytes)) == self.read.digest;
 
         let to_save = if unchanged {
@@ -241,86 +224,13 @@ impl SaveJob {
 
         let saved =
             to_save.save(&self.key, &transform_limits(), &mut fill_random).map_err(|error| {
-                unavailable(format!("{}; nothing was written", in_database(database, &error)))
-            })?;
-        let written = <[u8; 32]>::from(Sha256::digest(&saved.bytes));
-        let mut checked: Option<OpenedFile> = None;
-        let replaced = replace_file(&path, &saved.bytes, self.steps.as_ref(), &mut |copy| {
-            // The copy as the disk holds it, opened by the same reader that opens the
-            // database: a save that cannot be read back is never put in place.
-            let (read_back, copy_stamp) = read_database_file(copy).map_err(io::Error::other)?;
-            if <[u8; 32]>::from(Sha256::digest(&read_back)) != written {
-                return Err(io::Error::other(
-                    "(saved copy): expected the bytes that were written | received: other bytes",
-                ));
-            }
-            let header = Header::parse(&read_back).map_err(io::Error::other)?;
-            let cost =
-                accepted_cost(&header, self.location.accept_weak_kdf).map_err(io::Error::other)?;
-            let opened =
-                open_transformed(&read_back, &header, &saved.transformed, cost, copy_stamp)
-                    .map_err(|error| io::Error::other(format!("(saved copy): {error}")))?;
-            let reread = opened.editor.as_ref().map_err(|reason| {
-                io::Error::other(format!(
-                    "(saved copy): expected a database to edit | received: {reason}"
+                WriteError::Unavailable(format!(
+                    "{}; nothing was written",
+                    in_database(database, &error)
                 ))
             })?;
-            if reread.entry_uuids() != to_save.entry_uuids() {
-                return Err(io::Error::other(
-                    "(saved copy): expected the entries that were saved | received: others",
-                ));
-            }
-            // The last look at the file: nobody replaced it since it was read.
-            if stamp_of(&path) != Some(stamp) {
-                return Err(io::Error::new(
-                    io::ErrorKind::ResourceBusy,
-                    format!(
-                        "(database {}): expected the file as it was read | received: a file \
-                         another program saved meanwhile",
-                        database.display()
-                    ),
-                ));
-            }
-            checked = Some(opened);
-            Ok(())
-        });
-        if let Err(error) = replaced {
-            // A replacement that stopped half way says where the copies are; claiming the
-            // file is unchanged then would send the user to a path that holds nothing.
-            let refused = if files_left_behind(&error).is_some() {
-                error.to_string()
-            } else {
-                format!("{error}; the database file is unchanged")
-            };
-            return Err(if error.kind() == io::ErrorKind::ResourceBusy {
-                WriteError::Conflict(refused)
-            } else {
-                unavailable(refused)
-            });
-        }
-        let Some(mut opened) = checked else {
-            return Err(unavailable(
-                "(database write): expected the saved copy to be checked | received: it was not"
-                    .to_owned(),
-            ));
-        };
-        // The stamp of the file as it is now, with the bytes that are in it: the next write
-        // compares against those.
-        match read_database_file(&path) {
-            Ok((now, now_stamp)) if <[u8; 32]>::from(Sha256::digest(&now)) == written => {
-                opened.stamp = now_stamp;
-                Ok(Landed { opened: Some(opened), notice: None })
-            }
-            _ => Ok(Landed {
-                opened: None,
-                notice: Some(format!(
-                    "(database {}): expected the file chaveiro saved | received: another file; \
-                     another program saved right after, so the write may not be in it; \
-                     `chaveiro vault list` shows what is",
-                    database.display()
-                )),
-            }),
-        }
+        let place = SavePlace { location: &self.location, path: &path, stamp };
+        place.put_in_place(&to_save, &saved, self.steps.as_ref())
     }
 
     /// The change replayed on the file `bytes`, which another program saved after the
@@ -356,8 +266,140 @@ impl SaveJob {
     }
 }
 
+/// The database file as a save finds it: where it really is (a link resolved), its bytes
+/// and its stamp.
+pub(super) struct OnDisk {
+    pub(super) path: PathBuf,
+    pub(super) bytes: Vec<u8>,
+    pub(super) stamp: FileStamp,
+}
+
+/// Reads the database at `database` for a save, through a link to where it lives.
+pub(super) fn read_on_disk(database: &Path) -> Result<OnDisk, WriteError> {
+    let unavailable = |reason: String| WriteError::Unavailable(reason);
+    let path = resolve_link(database)
+        .map_err(|error| {
+            unavailable(format!(
+                "(database {}): expected a file that can be written | received: {error}; \
+                 nothing was written",
+                database.display()
+            ))
+        })?
+        .ok_or_else(|| {
+            unavailable(format!(
+                "(database {}): expected the file that was read | received: no file; \
+                 nothing was written",
+                database.display()
+            ))
+        })?;
+    let (bytes, stamp) = read_database_file(&path)
+        .map_err(|reason| unavailable(format!("{reason}; nothing was written")))?;
+    Ok(OnDisk { path, bytes, stamp })
+}
+
+/// Where a save goes: the database of `location`, really at `path`, which was `stamp` when
+/// the save read it.
+pub(super) struct SavePlace<'a> {
+    pub(super) location: &'a KeePassLocation,
+    pub(super) path: &'a Path,
+    pub(super) stamp: FileStamp,
+}
+
+impl SavePlace<'_> {
+    /// Steps 2 to 5 of the module's list: writes `saved`, the save of `to_save`, beside the
+    /// database, opens it again with the key the save made, checks it holds the entries of
+    /// `to_save` and that nobody saved the database since it was read, and puts it in place.
+    pub(super) fn put_in_place(
+        &self,
+        to_save: &Editor,
+        saved: &Saved,
+        steps: &dyn ReplaceSteps,
+    ) -> Result<Landed, WriteError> {
+        let (database, path, stamp) = (&self.location.database, self.path, self.stamp);
+        let unavailable = |reason: String| WriteError::Unavailable(reason);
+        let written = <[u8; 32]>::from(Sha256::digest(&saved.bytes));
+        let mut checked: Option<OpenedFile> = None;
+        let replaced = replace_file(path, &saved.bytes, steps, &mut |copy| {
+            // The copy as the disk holds it, opened by the same reader that opens the
+            // database: a save that cannot be read back is never put in place.
+            let (read_back, copy_stamp) = read_database_file(copy).map_err(io::Error::other)?;
+            if <[u8; 32]>::from(Sha256::digest(&read_back)) != written {
+                return Err(io::Error::other(
+                    "(saved copy): expected the bytes that were written | received: other bytes",
+                ));
+            }
+            let header = Header::parse(&read_back).map_err(io::Error::other)?;
+            let cost =
+                accepted_cost(&header, self.location.accept_weak_kdf).map_err(io::Error::other)?;
+            let opened =
+                open_transformed(&read_back, &header, &saved.transformed, cost, copy_stamp)
+                    .map_err(|error| io::Error::other(format!("(saved copy): {error}")))?;
+            let reread = opened.editor.as_ref().map_err(|reason| {
+                io::Error::other(format!(
+                    "(saved copy): expected a database to edit | received: {reason}"
+                ))
+            })?;
+            if reread.entry_uuids() != to_save.entry_uuids() {
+                return Err(io::Error::other(
+                    "(saved copy): expected the entries that were saved | received: others",
+                ));
+            }
+            // The last look at the file: nobody replaced it since it was read.
+            if stamp_of(path) != Some(stamp) {
+                return Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    format!(
+                        "(database {}): expected the file as it was read | received: a file \
+                         another program saved meanwhile",
+                        database.display()
+                    ),
+                ));
+            }
+            checked = Some(opened);
+            Ok(())
+        });
+        if let Err(error) = replaced {
+            // A replacement that stopped half way says where the copies are; claiming the
+            // file is unchanged then would send the user to a path that holds nothing.
+            let refused = if files_left_behind(&error).is_some() {
+                error.to_string()
+            } else {
+                format!("{error}; the database file is unchanged")
+            };
+            return Err(if error.kind() == io::ErrorKind::ResourceBusy {
+                WriteError::Conflict(refused)
+            } else {
+                unavailable(refused)
+            });
+        }
+        let Some(mut opened) = checked else {
+            return Err(unavailable(
+                "(database write): expected the saved copy to be checked | received: it was not"
+                    .to_owned(),
+            ));
+        };
+        // The stamp of the file as it is now, with the bytes that are in it: the next write
+        // compares against those.
+        match read_database_file(path) {
+            Ok((now, now_stamp)) if <[u8; 32]>::from(Sha256::digest(&now)) == written => {
+                opened.stamp = now_stamp;
+                Ok(Landed { opened: Some(opened), notice: None })
+            }
+            _ => Ok(Landed {
+                opened: None,
+                notice: Some(format!(
+                    "(database {}): expected the file chaveiro saved | received: another file; \
+                     another program saved right after, so the write may not be in it; \
+                     `chaveiro vault list` shows what is",
+                    database.display()
+                )),
+            }),
+        }
+    }
+}
+
 /// Why a file another program saved cannot be written over, in words that say nothing was.
-fn newer_file_failure(database: &Path, error: &KdbxError) -> WriteError {
+pub(super) fn newer_file_failure(database: &Path, error: &KdbxError) -> WriteError {
     if error.is_wrong_key() {
         return WriteError::Unavailable(format!(
             "(database {}): expected the file to open with the password that unlocked it | \
@@ -631,16 +673,16 @@ fn edit_failure(error: EditError) -> WriteError {
     }
 }
 
-fn unix_seconds() -> i64 {
+pub(super) fn unix_seconds() -> i64 {
     i64::try_from(unix_now()).unwrap_or(i64::MAX)
 }
 
 /// Fills `buffer` from the system's random source.
-fn fill_random(buffer: &mut [u8]) -> io::Result<()> {
+pub(super) fn fill_random(buffer: &mut [u8]) -> io::Result<()> {
     getrandom::fill(buffer).map_err(|error| io::Error::other(error.to_string()))
 }
 
-fn random_uuid() -> Result<Uuid, WriteError> {
+pub(super) fn random_uuid() -> Result<Uuid, WriteError> {
     let mut bytes = [0u8; 16];
     fill_random(&mut bytes).map_err(|error| {
         WriteError::Unavailable(format!(

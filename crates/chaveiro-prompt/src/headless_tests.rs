@@ -674,6 +674,120 @@ fn a_dialog_never_active_keeps_secure_input_off_while_its_field_has_the_keyboard
     assert_eq!(counts, (1, 1), "(enables, disables): expected (1, 1) | received: {counts:?}");
 }
 
+/// A new database password is typed twice. Enter in the first field moves to the second;
+/// two passwords that differ send nothing and say so until either field changes; the same
+/// password twice goes to the daemon once.
+#[test]
+fn a_new_password_goes_out_only_once_both_fields_match() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "keepass-create.json";
+    let place = format!("(request {name})");
+    let opened = open_dialog(&display, name, true, &FakeHello::new(), hold_over());
+    let window = &opened.window;
+    assert!(window.get_confirm_entry_shown(), "{place}: expected the second field shown");
+    let enter =
+        || press(window, slint::platform::Key::Return).unwrap_or_else(|error| panic!("{error}"));
+
+    type_text(window, "correct horse");
+    enter();
+    assert!(
+        opened.answers.responses().is_empty(),
+        "{place} after Enter in the first field: expected nothing sent, the keyboard moved on"
+    );
+    type_text(window, "correct hose");
+    enter();
+    let refused = (window.get_shown_error().to_string(), opened.answers.responses().len());
+    assert_eq!(
+        refused,
+        (view::new_passwords_differ().to_owned(), 0),
+        "{place} with two different passwords: (error line, answers sent)"
+    );
+    for _ in 0.."hose".len() {
+        press(window, slint::platform::Key::Backspace).unwrap_or_else(|error| panic!("{error}"));
+    }
+    assert_eq!(window.get_shown_error(), "", "{place} once the field changed: expected no error");
+    type_text(window, "horse");
+    enter();
+    let sent: Vec<Option<String>> = opened
+        .answers
+        .responses()
+        .iter()
+        .map(|response| response.secret.as_ref().map(|secret| secret.expose().to_owned()))
+        .collect();
+    assert_eq!(sent, [Some("correct horse".to_owned())], "{place}: secrets sent");
+}
+
+/// The second field of a new password takes secure input as the first does: it reports the
+/// keyboard when it gets it, beats while it has it, and gives it up with the window.
+#[test]
+fn the_confirmation_field_reports_the_keyboard_as_the_first_field_does() {
+    use chaveiro_platform::secure_input::HEARTBEAT;
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "keepass-create.json";
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    window.on_secret_typing({
+        let reports = Rc::clone(&reports);
+        move |focused| reports.borrow_mut().push(focused)
+    });
+    type_text(&window, "correct horse");
+    // Enter in the first field moves the keyboard to the second.
+    press(&window, slint::platform::Key::Return).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    reports.borrow_mut().clear();
+    thread::sleep(HEARTBEAT + Duration::from_millis(100));
+    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    let beats = reports.borrow().clone();
+    assert!(
+        !beats.is_empty() && beats.iter().all(|focused| *focused),
+        "(request {name}, second field focused): expected heartbeats reporting the keyboard | \
+         received: {beats:?}"
+    );
+    reports.borrow_mut().clear();
+    for active in [false, true] {
+        window
+            .window()
+            .dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(active))
+            .unwrap_or_else(|error| panic!("(active {active}): expected it delivered: {error}"));
+        redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    }
+    let reports = reports.borrow().clone();
+    assert_eq!(
+        reports.first().copied(),
+        Some(false),
+        "(request {name}, second field, window deactivated): expected false first | received: \
+         {reports:?}"
+    );
+    assert_eq!(
+        reports.last().copied(),
+        Some(true),
+        "(request {name}, second field, window activated again): expected true last | \
+         received: {reports:?}"
+    );
+}
+
+/// Any other secret has one field, whatever it is typed for.
+#[test]
+fn only_a_new_password_has_a_second_field() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    for (name, second_field) in [
+        ("keepass-create.json", true),
+        ("keepass-change-key-new.json", true),
+        ("keepass-change-key-current.json", false),
+        ("vault-unlock.json", false),
+    ] {
+        let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            (window.get_secret_entry_shown(), window.get_confirm_entry_shown()),
+            (true, second_field),
+            "(request {name}): (password field, second field)"
+        );
+    }
+}
+
 /// Waits up to five seconds for `condition`, which a Windows Hello thread makes true.
 fn wait_for(condition: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
