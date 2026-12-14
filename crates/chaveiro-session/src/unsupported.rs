@@ -14,6 +14,10 @@ impl Monitor {
     pub(crate) fn start(_delivery: Arc<Delivery>) -> io::Result<Monitor> {
         Err(io::Error::new(io::ErrorKind::Unsupported, unsupported_message()))
     }
+
+    pub(crate) fn suspend_wait_reader(&self) -> crate::SuspendWaitReader {
+        match *self {}
+    }
 }
 
 fn unsupported_message() -> String {

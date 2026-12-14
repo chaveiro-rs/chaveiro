@@ -12,7 +12,8 @@
 //! - Linux: logind on the system bus (`PrepareForSleep`, `PrepareForShutdown`,
 //!   `SessionRemoved`, and the caller's session `Lock`, `Unlock` and `LockedHint`), and the
 //!   freedesktop and GNOME screen savers on the session bus. The crate speaks just enough
-//!   D-Bus for this itself.
+//!   D-Bus for this itself. It holds a logind `delay` inhibitor so that a suspend or a
+//!   shutdown waits for the callback ([`SessionMonitor::suspend_wait`]).
 //! - macOS: IOKit system power messages for sleep and wake, and the console user in the
 //!   SystemConfiguration dynamic store for fast user switching, and loginwindow's
 //!   undocumented Darwin notify names for the screen locking and unlocking. There is no
@@ -45,6 +46,7 @@
 
 use std::fmt;
 use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(target_os = "linux")]
 mod dbus;
@@ -97,6 +99,55 @@ pub enum SessionEvent {
     Ending,
 }
 
+/// Whether a suspend waits for the callback to handle [`SessionEvent::Suspending`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SuspendWait {
+    /// The OS's own notification gives the callback its time: macOS acknowledges the sleep
+    /// once the callback has returned, and Windows gives `PBT_APMSUSPEND` a short while.
+    Notification,
+    /// Linux: the monitor holds a logind `delay` inhibitor for sleep and shutdown, which it
+    /// releases once the callback for `Suspending` or `Ending` has returned. logind waits
+    /// for that up to its `InhibitDelayMaxSec`, 5 seconds by default.
+    Inhibitor,
+    /// Linux: no inhibitor is held, so the system may sleep before the callback has run.
+    /// The text says why: no system bus, no logind, or logind refused.
+    Racing(String),
+}
+
+/// Reads a monitor's [`SuspendWait`] apart from the monitor, for code that does not own it,
+/// such as a status report. Clones read the same state. Once the monitor is dropped, a Linux
+/// reader says [`SuspendWait::Racing`]: nothing holds the inhibitor any more.
+#[derive(Clone)]
+pub struct SuspendWaitReader {
+    shared: Arc<Mutex<SuspendWait>>,
+}
+
+impl SuspendWaitReader {
+    // Without a backend no monitor exists to make one.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(dead_code))]
+    pub(crate) fn new(initial: SuspendWait) -> SuspendWaitReader {
+        SuspendWaitReader { shared: Arc::new(Mutex::new(initial)) }
+    }
+
+    /// The state now.
+    #[must_use]
+    pub fn get(&self) -> SuspendWait {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Only the Linux monitor changes it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set(&self, state: SuspendWait) {
+        *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = state;
+    }
+}
+
+impl fmt::Debug for SuspendWaitReader {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("SuspendWaitReader").field(&self.get()).finish()
+    }
+}
+
 /// Delivers [`SessionEvent`]s to a callback on a background thread until dropped.
 ///
 /// The callback runs one call at a time, in the order the OS reported the events. When two
@@ -108,8 +159,8 @@ pub enum SessionEvent {
 /// running at the time. A callback may drop the monitor too; the thread then exits after
 /// the callback returns.
 pub struct SessionMonitor {
-    /// Only held: its `Drop` stops and joins the monitor thread.
-    _running: sys::Monitor,
+    /// Its `Drop` stops and joins the monitor thread.
+    running: sys::Monitor,
 }
 
 impl SessionMonitor {
@@ -129,7 +180,20 @@ impl SessionMonitor {
     /// - Elsewhere: [`io::ErrorKind::Unsupported`].
     pub fn start(on_event: impl Fn(SessionEvent) + Send + 'static) -> io::Result<SessionMonitor> {
         let delivery = delivery::Delivery::new(on_event);
-        sys::Monitor::start(delivery).map(|running| SessionMonitor { _running: running })
+        sys::Monitor::start(delivery).map(|running| SessionMonitor { running })
+    }
+
+    /// Whether a suspend waits for the callback now. On Linux it changes as logind comes
+    /// and goes, and between a suspend and the resume after it.
+    #[must_use]
+    pub fn suspend_wait(&self) -> SuspendWait {
+        self.running.suspend_wait_reader().get()
+    }
+
+    /// A reader of [`SessionMonitor::suspend_wait`] that does not hold the monitor.
+    #[must_use]
+    pub fn suspend_wait_reader(&self) -> SuspendWaitReader {
+        self.running.suspend_wait_reader()
     }
 }
 
@@ -147,5 +211,23 @@ mod tests {
     fn monitor_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<SessionMonitor>();
+        assert_send_sync::<SuspendWaitReader>();
+    }
+
+    #[test]
+    fn a_suspend_wait_reader_and_its_clones_read_one_state() {
+        let reader = SuspendWaitReader::new(SuspendWait::Racing("no logind".to_owned()));
+        let clone = reader.clone();
+        assert_eq!(clone.get(), SuspendWait::Racing("no logind".to_owned()));
+        assert_eq!(format!("{reader:?}"), "SuspendWaitReader(Racing(\"no logind\"))");
+        #[cfg(target_os = "linux")]
+        {
+            reader.set(SuspendWait::Inhibitor);
+            assert_eq!(
+                clone.get(),
+                SuspendWait::Inhibitor,
+                "(set on one): expected both to read it"
+            );
+        }
     }
 }

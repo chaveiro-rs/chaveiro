@@ -76,6 +76,11 @@ thread_local! {
 }
 
 impl Monitor {
+    /// Windows gives a `PBT_APMSUSPEND` handler a short while before it sleeps.
+    pub(crate) fn suspend_wait_reader(&self) -> crate::SuspendWaitReader {
+        crate::SuspendWaitReader::new(crate::SuspendWait::Notification)
+    }
+
     pub(crate) fn start(delivery: Arc<Delivery>) -> io::Result<Monitor> {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
@@ -621,6 +626,7 @@ mod tests {
     fn public_monitor_starts_and_stops() {
         let monitor = crate::SessionMonitor::start(|_| {}).unwrap();
         assert_eq!(format!("{monitor:?}"), "SessionMonitor { .. }");
+        assert_eq!(monitor.suspend_wait(), crate::SuspendWait::Notification);
         drop(monitor);
     }
 }

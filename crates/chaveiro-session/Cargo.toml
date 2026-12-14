@@ -11,7 +11,8 @@ keywords = ["session", "screen-lock", "suspend", "logind", "dbus"]
 categories = ["os", "os::linux-apis", "os::macos-apis", "os::windows-apis"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Only for geteuid, which the D-Bus EXTERNAL handshake sends.
+# geteuid, which the D-Bus EXTERNAL handshake sends, and recvmsg, which receives the
+# descriptor of logind's inhibitor.
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
