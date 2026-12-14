@@ -274,8 +274,11 @@ path = "~/work.kdbx"
 ```
 
 The agent reads the file, and writes to it when you add, edit, trash or restore an item or
-create or import an SSH key ([command line](command-line.md#a-keepass-database)). A KDBX 3.1
-file stays KDBX 3.1. A file you made read-only is not written: the
+create or import an SSH key ([command line](command-line.md#a-keepass-database)), and
+re-keys it on `chaveiro vault keepass change-key`;
+[`vault keepass create`](command-line.md#a-new-database-or-a-new-master-key) makes a new
+database to point `path` at. A KDBX 3.1 file stays KDBX 3.1. A file you made read-only is
+not written: the
 status reports no writes, the window hides its write controls and a command that writes is
 refused until you make the file writable. Each save keeps what chaveiro does not use, and is
 checked before it replaces the file ([security](security.md#saving-a-keepass-database)).
@@ -306,8 +309,14 @@ What the entries are to the agent:
 - An entry is an item, its group path the folder. Entries in the recycle bin are the trash.
   Trashing an entry moves it to the recycle bin when the database has one turned on, and
   deletes it (recording it among the deleted objects) when not; the agent asks "Delete for
-  good?" then, and `restore` cannot bring the entry back. A new entry goes in the
-  root group.
+  good?" then, and `restore` cannot bring the entry back. A new entry goes in the group
+  its folder names, made when missing, and in the root group without one; a new SSH key
+  always goes in the root group.
+- An entry with a `chaveiro.type` string of `card` or `identity` is a card or an
+  identity, its fields in strings named as
+  [the command line lists them](command-line.md#a-keepass-database). An entry that is
+  none of these and no SSH key (below) is a login, or a secure note when it has no user
+  name, password, one-time code or URL.
 - A write keeps the key derivation (Argon2d, Argon2id or AES-KDF, at the file's own
   cost), the cipher (AES-256, ChaCha20 or Twofish) and the inner stream cipher, and
   draws new seeds and IVs every time. An edit adds the entry as it was to its history,

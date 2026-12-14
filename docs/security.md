@@ -1558,8 +1558,11 @@ than the agent understands. The rules, in the order a save follows them:
      other program did is kept. It stops, writes nothing and names the fields when the
      other program changed what this change also touches: a string, an attachment or the
      tags of the entry, or when it deleted, edited, moved to the recycle bin or restored
-     the entry itself. A
-     file saved under another password is never written over.
+     the entry itself. Groups follow the same rule: a move to another folder stops when
+     the other program deleted, binned or moved the entry, or deleted or binned the group
+     it goes to, and a group the folder path needs stops when the other program deleted
+     or binned its parent. A group of the same name the other program made is used rather
+     than made twice. A file saved under another password is never written over.
    - Just before the rename it compares the file's stamp once more, and refuses if it
      moved.
    After the rename it reads the file back: if it is not the bytes it wrote, it says so.

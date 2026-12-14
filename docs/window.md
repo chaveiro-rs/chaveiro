@@ -122,8 +122,10 @@ account, and write to the file as [`chaveiro vault add`, `edit`, `rm` and
 limits: logins, notes, cards, identities and SSH keys, no favorite. A card or an identity is
 an entry with one string per field, which KeePassXC shows as its attributes; an agent older
 than that refuses them, and the New menu then offers no card or identity. The folder of a form is
-the entry's group path, such as `Work/Servers`, and the groups it lacks are made. An entry that
-holds an SSH key shows no **Edit**, and neither does one in the recycle bin. When a save
+the entry's group path, such as `Work/Servers`, and the groups it lacks are made; **New key**
+puts the key in the root group. An entry that holds an SSH key opens
+[a form of its own](#changing-items) under **Edit**; an entry in the recycle bin shows no
+**Edit**. When a save
 meets another program's save of the same fields, the window shows the agent's reason and
 the file is as the other program left it. In a database whose recycle bin is turned off,
 the trash button deletes the entry for good, and the window says so before it asks: the
@@ -220,7 +222,7 @@ which, so Edit and the trash button are off on that login from the start, with t
 reason under its name; when only one of them is refused, the other stays on and the line
 says which is off. An agent older than that list says nothing up front: the window learns
 from the first refusal instead. Logins, secure notes, cards and identities can be changed
-here; other kinds say so.
+here, and the SSH key entries of a KeePass database; other kinds say so.
 
 An SSH key entry of a KeePass database opens a form of its own: its name, its folder, its
 notes, and its policy (Approval, Kept for, At most, Answers, Locks on, Dialog, Burst), one
