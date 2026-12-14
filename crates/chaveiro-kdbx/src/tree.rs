@@ -505,6 +505,19 @@ impl TreeWriter<'_> {
             self.meta_children(element, path, kdbx3)?;
             path.pop();
         } else {
+            if let (true, Some(kdbx3)) = (path.is_empty(), self.kdbx3)
+                && element.child("Meta").is_none()
+            {
+                // A KDBX 3 document without Meta still needs one for its header hash and
+                // pool. It goes first, as KeePass writes it, so its protected binaries take
+                // the keystream before anything in Root.
+                self.out.push_str("<Meta>");
+                self.header_hash(kdbx3);
+                if !kdbx3.binaries.is_empty() {
+                    self.meta_binaries(kdbx3)?;
+                }
+                self.out.push_str("</Meta>");
+            }
             path.push(&element.name);
             for node in &element.children {
                 match node {
@@ -994,6 +1007,28 @@ mod tests {
             "{}",
             written.as_str()
         );
+    }
+
+    #[test]
+    fn a_kdbx_3_write_adds_a_meta_before_root_when_the_document_had_none() {
+        let tree = parse("<KeePassFile><Root><Group/></Root></KeePassFile>").unwrap();
+        let protected =
+            PoolBinary { flags: 1, data: SecretBytes::new(Zeroizing::new(b"p".to_vec())) };
+        let kdbx3 =
+            Kdbx3Meta { binaries: &[&protected], compress: false, header_hash: "SA==".to_owned() };
+        let written = write_tree(&tree, &mut stream(), &HashMap::new(), Some(&kdbx3)).unwrap();
+        assert!(
+            written.contains("<KeePassFile><Meta><HeaderHash>SA==</HeaderHash><Binaries><Binary"),
+            "(KDBX 3 document without Meta): expected a Meta with the hash and pool first | \
+             received: {}",
+            written.as_str()
+        );
+        // The pool reads back: the protected binary took the first keystream bytes.
+        let mut pool = BinaryPool::from_inner_header(Vec::new());
+        parse_with_pool(&written, &mut pool).unwrap();
+        assert_eq!(pool_bytes(&pool), vec![(1, b"p".to_vec())]);
+        // KDBX 4 keeps no Meta for a document without one.
+        assert!(!write(&tree).contains("<Meta"), "(KDBX 4 without Meta): {}", write(&tree));
     }
 
     #[test]

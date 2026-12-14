@@ -453,3 +453,32 @@ fn a_save_draws_a_full_length_inner_stream_key_whatever_the_file_had() {
         open_saved(&saved);
     }
 }
+
+#[test]
+fn a_kdbx_3_document_without_meta_saves_its_inline_attachments_in_a_new_meta() {
+    let key = composite();
+    let writer = v3_writer();
+    let mut protector = writer.protector();
+    let xml = format!(
+        "<KeePassFile><Root><Group><UUID>{root}</UUID><Name>Root</Name><Entry>\
+         <UUID>{mail}</UUID><String><Key>Title</Key><Value>Mail</Value></String>\
+         <Binary><Key>p.bin</Key><Value Protected=\"True\">{protected}</Value></Binary>\
+         </Entry></Group></Root></KeePassFile>",
+        root = b64(ROOT),
+        mail = b64(MAIL),
+        protected = protector.protect(b"inline protected"),
+    );
+    let editor = open_editor(&writer.write(&key, &xml), &key);
+    let saved = save(&editor, &key, 1);
+    let database = read_database(&saved.bytes, &key);
+    assert_eq!(
+        mail_entry(&database).attachment("p.bin").map(|attachment| attachment.data.expose()),
+        Some(&b"inline protected"[..]),
+        "(attachment of a KDBX 3 document without Meta): expected it to read back"
+    );
+    let reopened = open_saved(&saved);
+    assert!(
+        reopened.meta_text("HeaderHash").is_some(),
+        "(Meta HeaderHash): expected the new Meta to carry it"
+    );
+}
