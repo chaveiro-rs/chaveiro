@@ -1152,7 +1152,8 @@ the item has one, and adds a `chaveiro.<setting>` field otherwise; a second fiel
 same setting is removed, so the item carries the value given and no other. Every other
 string of the entry stays as it was. The dialog lists each setting that changes, worded as
 for an [edit of a key's policy](window.md#editing-a-keys-policy) in the window, marks a
-change that asks for less or answers more places, and then starts on Deny. Once saved, the agent reads the database again and serves
+change that asks for less or answers more places, and then starts on Deny. A change that
+asks for less needs the master password, as `chaveiro ssh-set-policy` does. Once saved, the agent reads the database again and serves
 the key under its new policy, from its new group too.
 
 Refused before the dialog: a policy value the reader would not read back as given, an

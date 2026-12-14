@@ -2148,6 +2148,25 @@ const fn write_question(gate: Gate) -> (prompt::Ask, &'static str) {
     }
 }
 
+/// [`write_question`] for a write that does `action`, which asks for the master
+/// password when it loosens the policy of an SSH key, as `chaveiro ssh-set-policy` does: a
+/// click must not hand out what only the password should.
+fn write_question_for(gate: Gate, action: &prompt::Action) -> (prompt::Ask, &'static str) {
+    let changes = match action {
+        prompt::Action::SaveItem { changes, .. } | prompt::Action::SaveLogin { changes, .. } => {
+            changes.as_slice()
+        }
+        _ => &[],
+    };
+    if changes
+        .iter()
+        .any(|change| matches!(change, prompt::LoginChange::Policy { loosens: true, .. }))
+    {
+        return (prompt::Ask::MasterPassword, "master-password");
+    }
+    write_question(gate)
+}
+
 /// Asks the user about `operation`, on `target`, as `action` describes it. Returns the
 /// approval for the audit log, or the error the client gets, after recording a refusal
 /// worth recording.
@@ -2159,7 +2178,7 @@ fn approve(
     action: prompt::Action,
     target: &Target,
 ) -> Result<&'static str, ControlError> {
-    let (mut ask, mut approval) = write_question(state.vault_cli_gate());
+    let (mut ask, mut approval) = write_question_for(state.vault_cli_gate(), &action);
     // A terminal never answers yes or no: the master password stands in for the click.
     if ask == prompt::Ask::Confirm
         && state.agent.prompter_with(caller.terminal) == Prompter::Terminal
@@ -2993,6 +3012,35 @@ mod tests {
             assert_eq!(refusal(field), Err(expected.to_owned()));
         }
         assert_eq!(refusal(of_kind("admin", "false", VaultFieldKind::Boolean)), Ok(()));
+    }
+
+    #[test]
+    fn an_edit_that_loosens_a_key_policy_asks_for_the_master_password() {
+        let edit = |loosens: bool| prompt::Action::SaveItem {
+            kind: prompt::ItemKind::SshKey,
+            new: false,
+            changes: vec![prompt::LoginChange::Policy {
+                setting: "gate".into(),
+                from: if loosens { "master" } else { "none" }.into(),
+                to: if loosens { "none" } else { "master" }.into(),
+                loosens,
+            }],
+        };
+        assert_eq!(
+            write_question_for(Gate::Confirm, &edit(true)),
+            (prompt::Ask::MasterPassword, "master-password"),
+            "(gate master to none): expected the master password"
+        );
+        assert_eq!(
+            write_question_for(Gate::Confirm, &edit(false)),
+            (prompt::Ask::Confirm, "confirm"),
+            "(gate none to master): expected a click"
+        );
+        assert_eq!(
+            write_question_for(Gate::Master, &edit(false)),
+            (prompt::Ask::MasterPassword, "master-password"),
+            "(cli_gate master): expected what it asks"
+        );
     }
 
     #[test]

@@ -229,7 +229,8 @@ you type or choose one; the **×** beside a setting the entry carries takes its
 `chaveiro.*` field off, so the key gets the default for it. The form has no favorite and
 no custom fields, and never changes the key or its `KeeAgent.settings` attachment. The
 dialog lists each setting that changes as an [edit of a key's
-policy](#editing-a-keys-policy) does, and marks one that loosens the key. Once saved, the
+policy](#editing-a-keys-policy) does, and marks one that loosens the key; a loosening
+change needs the master password. Once saved, the
 agent serves the key under the new policy. An account's SSH key item is not edited here:
 the agent's reason says the account edits logins, secure notes, cards and identities. An
 agent older than `vault-edit-ssh-key` offers no form for an SSH key.
