@@ -48,6 +48,25 @@ fn account_to_log_in(
              [vault] | received: neither",
         ));
     };
+    // One account in two vaults would share its server session, and its Windows Hello
+    // key, which is named after the account: replacing it for one vault breaks the other's
+    // quick unlock, and a logout of one deletes the other's.
+    let holder = state.vaults.iter().find(|other| {
+        !std::ptr::eq(*other, vault)
+            && other.kind == vault.kind
+            && other.source == vault.source
+            && held_account(other).is_some_and(|email| email.eq_ignore_ascii_case(&wanted))
+    });
+    if let Some(holder) = holder {
+        return Err(ControlError::new(
+            ErrorCode::Failed,
+            format!(
+                "(vault login): expected an account no other vault holds | received: {wanted} \
+                 on {}, which the vault {:?} holds; use that vault, or log it out first",
+                vault.source, holder.name
+            ),
+        ));
+    }
     match held {
         Some(held) if !held.eq_ignore_ascii_case(&wanted) => Err(ControlError::new(
             ErrorCode::Failed,

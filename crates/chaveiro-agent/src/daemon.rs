@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chaveiro_core::audit::AuditSink;
 use chaveiro_core::config::{
-    Config, ConfigErrors, VaultConfig, VaultSource, WindowConfig, expand_home,
+    Config, ConfigErrors, VaultConfig, VaultSource, WindowConfig, database_key, expand_home,
 };
 use chaveiro_core::engine::Protection;
 use chaveiro_core::policy::{Gate, RelockEvent};
@@ -1009,6 +1009,36 @@ fn open_vault(
     }
 }
 
+/// The database file `source` opens, as [`database_key`] reads it once the home folder is
+/// expanded and links are followed: what tells two paths to one file apart from two files.
+/// `None` for a source that is no file.
+fn database_file_key(source: &VaultSource, home: &Path) -> Option<String> {
+    let VaultSource::KeePass { path, .. } = source else { return None };
+    let expanded = expand_home(path, home);
+    // A file that is not there yet is compared by its path.
+    let file = fs::canonicalize(&expanded).unwrap_or(expanded);
+    Some(database_key(&file.to_string_lossy()))
+}
+
+/// The failure of `configured`, whose database the vault of the table `other` opened
+/// first under another path. Opened twice, it would lock and unlock apart from itself.
+fn one_database_twice(configured: &VaultConfig, other: &str) -> VaultFailure {
+    let source = configured.source.label().to_owned();
+    let message = format!(
+        "(vault {source}): expected a database no other vault opens | received: the file \
+         of {other}, written another way; each vault keeps its own copy, session and lock"
+    );
+    VaultFailure {
+        name: configured.name.clone(),
+        source,
+        problem: KeyProblem {
+            kind: ProblemKind::Vault,
+            name: format!("{}.path", configured.table),
+            message,
+        },
+    }
+}
+
 /// What an account that leaves does to its Windows Hello key: have `system` delete the key
 /// named `namespace` and the account's id, the key of this instance and no other.
 fn forget_in_namespace(
@@ -1355,7 +1385,19 @@ impl Daemon {
         let mut first_account = vault_account;
         let (mut vaults, mut vault_changes, mut vault_failures) =
             (Vec::new(), Vec::new(), Vec::new());
+        // The database file of each KeePass vault opened, with its table.
+        let mut databases: Vec<(String, &str)> = Vec::new();
         for configured in &config.vaults {
+            let database = database_file_key(&configured.source, &options.home);
+            if let Some((_, other)) =
+                databases.iter().find(|(opened, _)| Some(opened) == database.as_ref())
+            {
+                vault_failures.push(one_database_twice(configured, other));
+                continue;
+            }
+            if let Some(database) = database {
+                databases.push((database, &configured.table));
+            }
             let replacement = match unopenable_vaults.remove(&configured.name) {
                 Some(error) => Some(Err(error)),
                 None => named_vault_accounts

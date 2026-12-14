@@ -615,7 +615,7 @@ fn validate_vaults(
 fn same_source(one: &VaultSource, other: &VaultSource) -> bool {
     match (one, other) {
         (VaultSource::KeePass { path: one, .. }, VaultSource::KeePass { path: other, .. }) => {
-            !one.is_empty() && one == other
+            !one.is_empty() && database_key(one) == database_key(other)
         }
         (
             VaultSource::Bitwarden { server: one_server, email: Some(one_email) },
@@ -653,6 +653,19 @@ fn vault_name_problem(name: &str) -> Option<String> {
         ));
     }
     None
+}
+
+/// `path` as the file system reads it, to tell whether two paths written apart name one
+/// file: separators collapsed, `\` read as `/` on Windows, and letter case ignored on
+/// Windows and macOS, whose file systems ignore it. The agent compares the files
+/// themselves at start, where it knows the home folder and can follow links.
+#[must_use]
+pub fn database_key(path: &str) -> String {
+    let unified = if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() };
+    let parts: Vec<&str> = unified.split('/').filter(|part| !part.is_empty()).collect();
+    let root = if unified.starts_with('/') { "/" } else { "" };
+    let key = format!("{root}{}", parts.join("/"));
+    if cfg!(any(windows, target_os = "macos")) { key.to_lowercase() } else { key }
 }
 
 /// Whether `name` is made of the characters a key or a vault name may have: ASCII letters,
@@ -1998,6 +2011,38 @@ relock_on = []
             .parse()
             .unwrap();
         assert_eq!(config.vaults.len(), 2);
+    }
+
+    /// #208: one database written two ways is one source where the file system reads
+    /// both ways as one file: names one case apart on Windows and macOS, and either
+    /// separator on Windows. A plain comparison let both open it apart.
+    #[test]
+    fn one_database_written_two_ways_is_one_source_where_the_system_reads_it_so() {
+        let two = |one: &str, other: &str| {
+            format!(
+                "[vaults.a]\nkind = \"keepass\"\npath = '{one}'\n\
+                 [vaults.b]\nkind = \"keepass\"\npath = '{other}'\n"
+            )
+        };
+        let refused = |text: &str| {
+            text.parse::<Config>().err().is_some_and(|problems| {
+                problems
+                    .to_string()
+                    .contains("(vaults.b.path): expected a database no other vault opens")
+            })
+        };
+        let ignores_case = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(
+            refused(&two("~/Work.kdbx", "~/work.kdbx")),
+            ignores_case,
+            "(names one case apart): expected refused exactly where the file system ignores case"
+        );
+        assert_eq!(
+            refused(&two("~/vaults/work.kdbx", "~\\vaults\\work.kdbx")),
+            cfg!(windows),
+            "(either separator): expected refused exactly on Windows"
+        );
+        assert!(refused(&two("~/vaults//work.kdbx", "~/vaults/work.kdbx")), "(doubled separator)");
     }
 
     /// #208: a vault key names its vault, which it must beside several.

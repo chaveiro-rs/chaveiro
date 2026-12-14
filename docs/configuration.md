@@ -366,10 +366,13 @@ its quick unlock. Unlocking, locking, a wrong password, `lock_after` and the eve
 window act on the vault called `default`, or on the only one, and refuse to guess when
 there are several and none is called `default`. Which one that is follows the file, so
 when it does not open they say so and never act on another one. The other vaults serve
-their keys, whose dialogs unlock them, and lock on their own. `chaveiro vault lock` locks them all, and
-`chaveiro ssh lock` locks each vault that serves a key. Two vaults cannot open the same
-database, or the same account (`email`) on one server: each would lock and unlock apart
-from the other.
+their keys, whose dialogs unlock them, and lock on their own. `chaveiro vault lock` locks
+them all, and `chaveiro ssh lock` locks each vault that serves a key. Two vaults cannot
+open the same database, or the same account (`email`) on one server: each would lock and
+unlock apart from the other. A database written two ways, say `~/work.kdbx` and its full
+path, is refused when the agent starts, and logging a vault in to an account another
+vault holds is refused, since both would share the account's session and Windows Hello
+key.
 
 The vault called `default` keeps the cache directory and the Credential Manager, Keychain
 or Secret Service entries a `[vault]` table used, so renaming `[vault]` to

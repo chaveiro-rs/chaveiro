@@ -457,3 +457,78 @@ fn a_key_two_vaults_hold_is_served_from_the_vault_its_entry_names() {
     assert!(home.service.state().is_unlocked(), "(home after ssh lock build): expected unlocked");
     assert!(!work.service.state().is_unlocked(), "(work after ssh lock build): expected locked");
 }
+
+/// #208: two vaults that name one database, `~/work.kdbx` and its absolute path, would
+/// each lock and unlock apart from the other. The file cannot tell them apart without the
+/// home folder; the agent opens the first and refuses the second.
+#[test]
+fn a_database_two_vaults_name_two_ways_opens_once() {
+    let label = "vaults-one-database";
+    let home = Paths::sandbox_base_directory()
+        .join(format!("chaveiro-daemon-{label}-{}", std::process::id()))
+        .join("home");
+    let config = format!(
+        "[vaults.a]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n\
+         [vaults.b]\nkind = \"keepass\"\npath = '{}'\n",
+        home.join("work.kdbx").display()
+    );
+    let sandbox = Sandbox::new(label, &config);
+    assert_eq!(sandbox.options.home, home, "(test home): expected the one the file names");
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("a".into(), Box::new(FakeVaultAccount::locked()));
+    accounts.insert("b".into(), Box::new(FakeVaultAccount::locked()));
+    let replacements = Replacements { named_vault_accounts: accounts, ..Replacements::default() };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let names: Vec<&str> = daemon.state().vaults.iter().map(|vault| vault.name.as_str()).collect();
+    assert_eq!(names, ["a"], "(vaults opened): expected the first alone");
+    let error = daemon.state().vault_for(Some("b")).err().unwrap();
+    assert!(
+        error.message.contains("expected a database no other vault opens"),
+        "(vault b): expected refused as a's database | received: {}",
+        error.message
+    );
+}
+
+/// #208: two vaults on one server, `home` holding ana's account. Logging `work` in as
+/// ana would share the account's session and its Windows Hello key, which is named
+/// after the account: replacing it breaks home's quick unlock and `forget` deletes it.
+#[test]
+fn a_login_to_an_account_another_vault_holds_is_refused() {
+    let config = "
+[vaults.home]
+server = \"https://vault.example.com\"
+
+[vaults.work]
+server = \"https://vault.example.com\"
+";
+    let sandbox = Sandbox::new("vaults-one-account", config);
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("home".into(), Box::new(FakeVaultAccount::locked()));
+    accounts.insert("work".into(), Box::new(FakeVaultAccount::logged_out()));
+    let replacements = Replacements {
+        approver: Some(Box::new(ScriptedDialog::answering(&[DialogAnswer::Secret(
+            MASTER_PASSWORD,
+        )]))),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let login =
+        Request::VaultLogin { email: Some("ANA@example.com".into()), accept_kdf_change: false };
+    let refused = call(&daemon, Some("work"), &login);
+    let Response::Error(error) = &refused else {
+        panic!("(work login as ana): expected a refusal | received: {refused:?}");
+    };
+    assert!(
+        error.message.starts_with("(vault login): expected an account no other vault holds"),
+        "(work login as ana): received: {}",
+        error.message
+    );
+    assert!(
+        matches!(
+            named(&daemon, "work").service.state(),
+            crate::vault::VaultState::LoggedOut { .. }
+        ),
+        "(work): expected still logged out"
+    );
+}
