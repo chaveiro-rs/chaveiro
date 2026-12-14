@@ -648,7 +648,7 @@ impl EditableContent for SshKeyParts {
 }
 
 /// What an item holds outside the content this client reads and writes: [`Vault::item_extras`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemExtras {
     /// How many files are attached.
     pub attachments: usize,
@@ -660,6 +660,8 @@ pub struct ItemExtras {
     pub reprompt: bool,
     /// Whether a login fills itself in when its page loads.
     pub autofill_on_page_load: bool,
+    /// When the server last saw the item change, as it dates it (`revisionDate`).
+    pub revision_date: Option<String>,
 }
 
 impl ItemExtras {
@@ -677,6 +679,7 @@ impl ItemExtras {
                 .and_then(|login| login.get("autofillOnPageLoad"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            revision_date: raw.get("revisionDate").and_then(Value::as_str).map(str::to_owned),
         }
     }
 }

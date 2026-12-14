@@ -1662,10 +1662,12 @@ What it does not cover:
   and setting by setting against what the reader takes for its type. A part outside that
   list refuses the move, so a layout the agent does not know is refused, not lost. A target write that fails or does not read back
   leaves the original as it was, and one that got no answer says the target may hold a
-  copy. The original is read again just before the trash and kept when it changed; that,
-  or a trash that fails, leaves the item in both vaults, and the answer names both vaults
-  and both ids. The original is never removed
-  before the target holds the item. One dialog asks for both writes, as strictly as the
+  copy. Just before the trash the source vault syncs and the original is read again, its
+  Bitwarden revision date included. It is kept when it changed. The vault's write turn is
+  held from that check to the end of the trash, so no write of the agent comes between
+  them. A changed original, or a trash that fails, leaves the item in both vaults, and the
+  answer names both vaults and both ids. The original is never removed before the target
+  holds the item. One dialog asks for both writes, as strictly as the
   stricter vault's `cli_gate` (the master password, when asked for, is that vault's), and
   marks a target whose `cli_gate` asks less than the source's, with a warning, starting on
   Deny. It names both vaults, the item and its fields as a save does, and what stays with

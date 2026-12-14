@@ -48,7 +48,10 @@ use super::write::{
     WRITTEN_TYPES, check_unlocked, expiry, named, number_change_of, person_name, refusal_of,
     write_failure, write_question,
 };
-use super::{EditableItem, PlannedWrite, VaultItem, VaultSshKey, VaultWrite, WriteError, selects};
+use super::{
+    CheckedTrashError, EditableItem, PlannedWrite, VaultItem, VaultSshKey, VaultWrite, WriteError,
+    selects,
+};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -97,6 +100,9 @@ struct Prepared {
     left_behind: Vec<prompt::LeftBehind>,
     /// The parts moved, by name, for the audit log.
     parts: Vec<String>,
+    /// When the source last changed the item, as it dates it, for the check before the
+    /// trash.
+    revision: Option<String>,
 }
 
 /// The two vaults of a move and the item, once found.
@@ -267,34 +273,45 @@ pub(crate) fn move_item(
             ControlError::new(ErrorCode::Failed, message),
         ));
     }
-    // 3. The original, read once more: a change made elsewhere since it was read would be
-    // lost with it. Only the original as it was copied goes to the trash.
-    let unchanged = find(source, target, &id)
-        .and_then(|route| prepare(&route))
-        .is_ok_and(|again| again.content == prepared.content);
-    // The secrets are written and checked: wiped now, before the source's write.
+    // 3. The original, read once more and trashed only as it was copied: a change made
+    // elsewhere since it was read would be lost with it. The source syncs first, and no
+    // write of this daemon to it comes between the check and the trash.
+    let unchanged = || {
+        let again = find(source, target, &id)
+            .and_then(|route| prepare(&route))
+            .map_err(|refusal| refusal.error.message)?;
+        if again.content != prepared.content {
+            return Err("its content differs from what was copied".to_owned());
+        }
+        if again.revision != prepared.revision {
+            return Err(format!(
+                "its revision is {:?}, not {:?} as copied",
+                again.revision, prepared.revision
+            ));
+        }
+        Ok(())
+    };
+    let trashed = source.service.trash_if_unchanged(&id, &unchanged);
+    // The secrets are written and checked: wiped now.
     drop(prepared);
-    if !unchanged {
-        let message = format!(
-            "({OPERATION} {name:?}): expected the original in vault {from:?} as it was copied \
-             | received: it changed, or no longer reads, while the copy was written; it stays \
-             there, so the item is in both vaults now, as item {id} in {from:?} and item \
-             {to_id} in {to:?}; keep the one you want and remove the other",
-            from = source.name,
-        );
-        return Err(failed(
-            "source-changed",
-            moved_words(&to_id),
-            ControlError::new(ErrorCode::Failed, message),
-        ));
-    }
-
-    // 4. The original, to the source's trash.
-    let trashed = source.service.write(&PlannedWrite::Trash { id: &id });
     state.rebuild_keys();
     let trashed = match trashed {
         Ok(trashed) => trashed,
-        Err(error) => {
+        Err(CheckedTrashError::Changed(problem)) => {
+            let message = format!(
+                "({OPERATION} {name:?}): expected the original in vault {from:?} as it was \
+                 copied | received: {problem}; it stays there, so the item is in both vaults \
+                 now, as item {id} in {from:?} and item {to_id} in {to:?}; keep the one you \
+                 want and remove the other",
+                from = source.name,
+            );
+            return Err(failed(
+                "source-changed",
+                moved_words(&to_id),
+                ControlError::new(ErrorCode::Failed, message),
+            ));
+        }
+        Err(CheckedTrashError::Write(error)) => {
             let message = format!(
                 "({OPERATION} {name:?}): expected the original moved to the trash of vault \
                  {from:?} once vault {to:?} held the item | received: {error}; the item is in \
@@ -528,7 +545,7 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
         MovedContent::SshKey(_) => None,
     };
     let (changes, parts) = described(&content, folder_name);
-    Ok(Prepared { content, changes, left_behind, parts })
+    Ok(Prepared { content, changes, left_behind, parts, revision: extras.revision })
 }
 
 /// What the read of an item for an edit leaves out of what its listing says it holds.

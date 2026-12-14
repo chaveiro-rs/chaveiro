@@ -274,12 +274,24 @@ pub struct ItemExtras {
     pub auto_type: bool,
     /// Whether a Bitwarden login fills itself in on page load.
     pub autofill_on_page_load: bool,
+    /// When the item last changed, as an account dates it. A move reads it again before it
+    /// trashes the original.
+    pub revision: Option<String>,
     /// Parts of a KeePass entry the read for an edit does not take, named. A move refuses
     /// while one is there.
     pub uncarried: Vec<String>,
     /// Settings of a KeePass entry a new entry goes without: an icon, colours, plugin
     /// data. A move names them as left behind.
     pub settings: Vec<proto::LeftBehind>,
+}
+
+/// Why [`VaultService::trash_if_unchanged`] trashed nothing, or failed to.
+#[derive(Debug)]
+pub(crate) enum CheckedTrashError {
+    /// The item is not as it was copied, or could not be checked; nothing was written.
+    Changed(String),
+    /// The trash itself failed.
+    Write(WriteError),
 }
 
 /// A folder a write names, as the vault knows it: [`VaultWriting::folder`].
@@ -1690,6 +1702,11 @@ impl VaultService {
     /// for it and then runs.
     pub fn sync(&self) -> Result<(), SyncError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.sync_in_turn()
+    }
+
+    /// [`VaultService::sync`], for a caller that holds the sync turn.
+    fn sync_in_turn(&self) -> Result<(), SyncError> {
         let result = self.sync_once();
         let result = self.sealer_checked(result);
         match &result {
@@ -1748,9 +1765,36 @@ impl VaultService {
         self.sealer_checked(written)
     }
 
+    /// Trashes item `id` once `unchanged` finds it as it was copied, for a move. The sync
+    /// turn is held from the check to the end of the trash, so no write or sync of this
+    /// vault comes between them; a vault that syncs is synced first, so the check reads
+    /// what the server holds now.
+    ///
+    /// # Errors
+    /// [`CheckedTrashError::Changed`] when the sync or `unchanged` fails, with nothing
+    /// written; [`CheckedTrashError::Write`] for the trash's own failure.
+    pub(crate) fn trash_if_unchanged(
+        &self,
+        id: &str,
+        unchanged: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Written, CheckedTrashError> {
+        let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.sync_in_turn().map_err(|error| {
+            CheckedTrashError::Changed(format!("the vault did not sync before the check: {error}"))
+        })?;
+        unchanged().map_err(CheckedTrashError::Changed)?;
+        let written = self.write_in_turn(&PlannedWrite::Trash { id });
+        self.sealer_checked(written).map_err(CheckedTrashError::Write)
+    }
+
     /// [`VaultService::write`], before a failure is looked into.
     fn write_once(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.write_in_turn(plan)
+    }
+
+    /// [`VaultService::write_once`], for a caller that holds the sync turn.
+    fn write_in_turn(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
         if let Some(refusal) = self.network_refusal(NetworkUse::Write) {
             return Err(WriteError::Refused(refusal));
         }
@@ -3335,6 +3379,10 @@ pub(crate) mod tests {
         /// From the read of this number on, an item read for an edit reads as this content:
         /// the item changed elsewhere meanwhile.
         content_from_read: Mutex<Option<(u32, EditableItem)>>,
+        /// From this fetch on (counting from 1), every item's revision is `r2`; before it,
+        /// `r1`. `None` dates no item: the item changed on the server without a change the
+        /// device reads.
+        revision_changes_at_fetch: Mutex<Option<u32>>,
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
         writes: Mutex<Vec<String>>,
         /// The contents of the items the server took, by id, secrets included, so a test
@@ -3426,6 +3474,12 @@ pub(crate) mod tests {
         /// `content`, as if the item changed elsewhere after the reads before it.
         pub(crate) fn change_content_from_read(&self, read: u32, content: EditableItem) {
             *self.content_from_read.lock().unwrap() = Some((read, content));
+        }
+
+        /// Dates every item `r1` until fetch number `fetch`, and `r2` from it on, as if an
+        /// item changed on the server in a way the device does not read.
+        pub(crate) fn change_revision_at_fetch(&self, fetch: u32) {
+            *self.revision_changes_at_fetch.lock().unwrap() = Some(fetch);
         }
 
         /// Makes the server store each new item under another name than it was sent with.
@@ -4255,7 +4309,12 @@ pub(crate) mod tests {
             if !self.unlocked {
                 return Err(Self::locked_error());
             }
-            Ok(self.extras.get(item_id).cloned().unwrap_or_default())
+            let mut extras = self.extras.get(item_id).cloned().unwrap_or_default();
+            if let Some(fetch) = *self.server.revision_changes_at_fetch.lock().unwrap() {
+                let revision = if self.server.fetches() >= fetch { "r2" } else { "r1" };
+                extras.revision = Some(revision.to_owned());
+            }
+            Ok(extras)
         }
 
         fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
@@ -5616,6 +5675,56 @@ pub(crate) mod tests {
             assert_eq!(service.sync_problem(), None);
             assert!(changes.try_recv().is_err(), "({kind}): expected no change announced");
         }
+    }
+
+    #[test]
+    fn a_checked_trash_syncs_first_and_keeps_other_writes_out_until_it_is_done() {
+        let (service, _changes, server) = service_with_a_login();
+        let syncs_before = server.syncs_started();
+        let (done, finished) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let unchanged = || {
+                assert_eq!(
+                    server.syncs_started(),
+                    syncs_before + 1,
+                    "(checked trash): expected a sync before the check"
+                );
+                // A write of the same vault, started during the check, waits for the turn.
+                let done = done.clone();
+                let service = &service;
+                scope.spawn(move || {
+                    let keep = |item: EditableItem| Ok(item);
+                    let edit = service.write(&PlannedWrite::Edit { id: "login-1", change: &keep });
+                    done.send(edit.map(|_| ())).unwrap();
+                });
+                assert!(
+                    finished.recv_timeout(Duration::from_millis(300)).is_err(),
+                    "(checked trash): expected the other write to wait for the trash"
+                );
+                Ok(())
+            };
+            let trashed = service.trash_if_unchanged("login-1", &unchanged);
+            assert!(trashed.is_ok(), "(checked trash): received: {trashed:?}");
+        });
+        // The edit came after: the item it edits is gone by then.
+        let edit = finished.recv().unwrap();
+        assert!(
+            matches!(&edit, Err(WriteError::ItemMissing(_))),
+            "(edit after the trash): expected ItemMissing | received: {edit:?}"
+        );
+        assert_eq!(server.writes(), ["trash login-1"]);
+    }
+
+    #[test]
+    fn a_checked_trash_that_finds_a_change_writes_nothing() {
+        let (service, _changes, server) = service_with_a_login();
+        let changed = || Err("its content differs from what was copied".to_owned());
+        let trashed = service.trash_if_unchanged("login-1", &changed);
+        assert!(
+            matches!(&trashed, Err(CheckedTrashError::Changed(reason)) if reason.contains("differs")),
+            "(changed): expected Changed with the check's words | received: {trashed:?}"
+        );
+        assert!(server.writes().is_empty(), "(changed): expected nothing written");
     }
 
     #[test]

@@ -1025,7 +1025,9 @@ agent does not know.
 When something fails half way, nothing is lost. If the new item cannot be written or
 does not read back as written, the original stays where it was; a write that got no
 answer says the other vault may hold a copy even so. Just before the trash the agent
-reads the original again, and keeps it when it changed meanwhile. When the original is
+syncs the source vault and reads the original again, and keeps it when it changed
+meanwhile: in a part the agent reads, or, in a Bitwarden vault, in its revision date. No
+other write of the agent to that vault runs between that check and the trash. When the original is
 kept that way or cannot be trashed, the answer says the item is in both vaults, with both
 ids.
 

@@ -891,6 +891,7 @@ fn item_extras_count_what_the_item_readers_leave_out() {
     login["login"]["fido2Credentials"] = json!([{"credentialId": "2.x|y|z"}]);
     login["reprompt"] = json!(1);
     login["login"]["autofillOnPageLoad"] = json!(true);
+    login["revisionDate"] = json!("2026-12-01T10:00:00.000Z");
     let plain = fixture.field_item("plain", 2, json!({"name": "Note", "secureNote": {}}), false);
     let vault = fixture.vault(vec![login, plain]);
 
@@ -901,10 +902,18 @@ fn item_extras_count_what_the_item_readers_leave_out() {
             passkeys: 1,
             password_history: 1,
             reprompt: true,
-            autofill_on_page_load: true
+            autofill_on_page_load: true,
+            revision_date: Some("2026-12-01T10:00:00.000Z".to_owned()),
         }
     );
-    assert_eq!(vault.item_extras("plain").unwrap(), ItemExtras::default());
+    assert_eq!(
+        vault.item_extras("plain").unwrap(),
+        ItemExtras {
+            revision_date: Some("2026-11-30T10:00:00Z".to_owned()),
+            ..ItemExtras::default()
+        },
+        "(a note with nothing beyond its content): expected its revision date alone"
+    );
     assert!(
         matches!(vault.item_extras("nothing"), Err(VaultError::ItemNotFound { .. })),
         "(item extras of an unknown id): expected ItemNotFound"

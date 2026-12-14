@@ -686,6 +686,30 @@ fn empty_values_count_the_same_on_both_sides() {
 }
 
 #[test]
+fn an_item_the_server_changed_since_the_copy_is_kept_and_both_are_named() {
+    let moving = Moving::two(
+        "move-revision-changed",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    // The next fetch of home is the sync before the trash: the item changed on the server
+    // in a part no read shows, so only its revision says so.
+    let server = moving.server("home");
+    server.change_revision_at_fetch(server.fetches() + 1);
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("source-changed"), "{}", error.message);
+    assert!(
+        error.message.contains("revision is Some(\"r2\")")
+            && error.message.contains("the item is in both vaults now"),
+        "(revision changed): expected the revision and both vaults named | received: {}",
+        error.message
+    );
+    assert!(moving.server("home").writes().is_empty(), "(home): expected nothing trashed");
+    assert_eq!(moving.server("work").writes().len(), 1, "(work): expected the copy");
+}
+
+#[test]
 fn what_the_read_for_an_edit_leaves_out_is_named_or_refused() {
     use chaveiro_vault::model::{ItemType, SecretField};
 
