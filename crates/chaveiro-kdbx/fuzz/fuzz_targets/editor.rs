@@ -2,9 +2,11 @@
 
 //! The editor under changes a caller could ask for: a small KDBX 3.1 or KDBX 4 database
 //! (attachments, history, a recycle bin) takes a run of changes the input chooses (entries,
-//! groups, moves, history, the bin), is saved, and is opened again. The saved file must open
-//! with the reader and the editor, hold the entries, groups and histories the editor had,
-//! and save again to the same bytes: a save of a saved file changes nothing.
+//! groups, moves, history, the bin, settings), is saved, and is opened again. A third base is
+//! a database the editor creates, and a run may change the cipher, compression and KDF. The
+//! saved file must open with the reader and the editor, hold the entries, groups and
+//! histories the editor had, and save again to the same bytes: a save of a saved file
+//! changes nothing.
 
 #![no_main]
 
@@ -14,8 +16,9 @@ use chaveiro_kdbx::test_support::{
     Kdbx3Writer, Kdbx4Writer, TestEntry, TestGroup, database_xml, with_header_hash,
 };
 use chaveiro_kdbx::{
-    Change, CompositeKey, Context, Database, Editor, EntryEdit, GroupEdit, Header, NewAttachment,
-    NewEntry, NewField, NewGroup, ParseLimits, TransformLimits, Uuid,
+    Argon2Variant, Change, Cipher, CompositeKey, Compression, Context, Database, Editor, EntryEdit,
+    GroupEdit, Header, Kdf, NewAttachment, NewDatabase, NewEntry, NewField, NewGroup, ParseLimits,
+    SettingsEdit, TransformLimits, Uuid,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -26,6 +29,25 @@ const SMALL: TransformLimits = TransformLimits {
     max_argon2_iterations: 2,
     max_argon2_parallelism: 2,
 };
+
+/// KDFs within [`SMALL`], for a run that changes the KDF.
+const SMALL_KDFS: [Kdf; 3] = [
+    Kdf::AesKdf { rounds: 3 },
+    Kdf::Argon2 {
+        variant: Argon2Variant::Id,
+        version: 0x13,
+        memory_bytes: 64 * 1024,
+        iterations: 1,
+        parallelism: 2,
+    },
+    Kdf::Argon2 {
+        variant: Argon2Variant::D,
+        version: 0x10,
+        memory_bytes: 32 * 1024,
+        iterations: 2,
+        parallelism: 1,
+    },
+];
 
 const FIELD_KEYS: [&str; 6] = ["Title", "UserName", "Password", "URL", "Notes", "Custom"];
 
@@ -149,7 +171,14 @@ impl Choices<'_> {
         groups.push(Uuid::from_bytes([0x43; 16]));
         let group = self.pick(&groups)?;
         let other_group = self.pick(&groups)?;
-        Some(match self.byte()? % 13 {
+        Some(match self.byte()? % 14 {
+            13 => Change::EditSettings(SettingsEdit {
+                name: if self.byte()? % 2 == 0 { None } else { Some(self.xml_text()?) },
+                description: self.pick(&[None, Some("about")])?.map(str::to_owned),
+                recycle_bin: self.pick(&[None, Some(false), Some(true)])?,
+                history_max_items: self.pick(&[None, Some(-1), Some(0), Some(2)])?,
+                history_max_size: self.pick(&[None, Some(-1), Some(10)])?,
+            }),
             4 => Change::MoveEntry { uuid, group },
             5 => Change::RestoreHistory { uuid, index: usize::from(self.byte()? % 4) },
             6 => Change::RemoveHistory {
@@ -216,10 +245,31 @@ fuzz_target!(|input: &[u8]| {
     let mut choices = Choices { input };
     let Some(which) = choices.byte() else { return };
     let base = &bases()[usize::from(which % 2)];
-    let header = Header::parse(&base.bytes).unwrap();
-    let transformed = header.transform(&base.key, &SMALL).unwrap();
-    let mut editor =
-        Editor::open(&base.bytes, &header, &transformed, &ParseLimits::default()).unwrap();
+    let mut editor = if which % 3 == 2 {
+        let new = NewDatabase {
+            kdf: SMALL_KDFS[1],
+            ..NewDatabase::new("new", Uuid::from_bytes([1; 16]))
+        };
+        Editor::create(&new, 1_800_000_000, &SMALL).unwrap()
+    } else {
+        let header = Header::parse(&base.bytes).unwrap();
+        let transformed = header.transform(&base.key, &SMALL).unwrap();
+        Editor::open(&base.bytes, &header, &transformed, &ParseLimits::default()).unwrap()
+    };
+    let version = editor.version();
+    if which & 0x80 != 0 {
+        let Some(settings) = choices.byte() else { return };
+        editor.set_cipher(
+            [Cipher::Aes256Cbc, Cipher::ChaCha20, Cipher::Twofish256Cbc][usize::from(settings % 3)],
+        );
+        editor.set_compression(if settings & 4 == 0 {
+            Compression::Gzip
+        } else {
+            Compression::None
+        });
+        // Argon2 for a KDBX 3.1 file is refused and leaves the KDF as it was.
+        let _ = editor.set_kdf(&SMALL_KDFS[usize::from(settings >> 3) % 3], &SMALL);
+    }
     let mut now = 1_800_000_000;
     while let Some(change) = choices.change(&editor) {
         now += 1;
@@ -230,7 +280,12 @@ fuzz_target!(|input: &[u8]| {
 
     let saved = editor.save(&base.key, &SMALL, &mut counter_fill()).unwrap();
     let saved_header = Header::parse(&saved.bytes).unwrap();
-    assert_eq!(saved_header.version(), header.version(), "(saved file): expected its version");
+    assert_eq!(saved_header.version(), version, "(saved file): expected its version");
+    assert_eq!(
+        (saved_header.cipher(), saved_header.compression(), saved_header.kdf()),
+        (editor.cipher(), editor.compression(), editor.kdf().unwrap()),
+        "(saved file): expected the editor's cipher, compression and KDF"
+    );
     Database::open(&saved.bytes, &saved_header, &saved.transformed)
         .unwrap_or_else(|error| panic!("(saved file, reader): expected it to open | {error}"));
     let reopened =

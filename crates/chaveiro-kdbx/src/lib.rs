@@ -116,7 +116,7 @@ pub mod test_support;
 
 pub use editor::{
     Applied, Change, Context, EditError, Editor, EntryEdit, GroupEdit, GroupSummary, NewAttachment,
-    NewEntry, NewField, NewGroup,
+    NewDatabase, NewEntry, NewField, NewGroup, SettingsEdit,
 };
 pub use error::KdbxError;
 pub use header::{Cipher, Compression, Header, Version};

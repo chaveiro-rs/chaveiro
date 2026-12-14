@@ -593,3 +593,51 @@ fn a_database_chaveiro_edited_keeps_what_keepassxc_wrote_and_the_history_limit()
         "(edited entry): expected a later modification time"
     );
 }
+
+#[test]
+fn a_database_chaveiro_created_opens_with_keepassxc_2_7_defaults_and_its_content() {
+    let name = "kdbx4-created-by-chaveiro.kdbx";
+    let header = Header::parse(&fixture(name)).unwrap();
+    assert_eq!(
+        (header.version().major, header.cipher(), header.compression(), header.kdf()),
+        (4, Cipher::Aes256Cbc, Compression::Gzip, Kdf::KEEPASSXC_DEFAULT)
+    );
+    let database = open(name, &PASSWORD_ONLY).unwrap();
+    assert_eq!(database.name(), "Created by chaveiro");
+    assert!(database.recycle_bin_enabled(), "{name}: expected the recycle bin on");
+    let first = entry(&database, "First entry");
+    assert_eq!(first.password().map(|password| password.expose()), Some("first-password"));
+    assert_eq!(
+        first.attachment("note.txt").map(|attachment| attachment.data.expose()),
+        Some(&b"hello\n"[..])
+    );
+    let binned = entry(&database, "Binned entry");
+    assert!(
+        binned.in_recycle_bin && binned.group_path == ["Recycle Bin"],
+        "{name}: expected \"Binned entry\" in the recycle bin | received: {:?}",
+        binned.group_path
+    );
+}
+
+#[test]
+fn a_database_chaveiro_re_keyed_opens_with_the_new_key_only() {
+    let name = "kdbx4-created-by-chaveiro-rekeyed.kdbx";
+    let new_key = Credentials { password: Some(PASSWORD), key_file: Some("fixture-other.key") };
+    let header = Header::parse(&fixture(name)).unwrap();
+    assert_eq!(header.cipher(), Cipher::ChaCha20);
+    assert!(
+        matches!(header.kdf(), Kdf::Argon2 { variant: Argon2Variant::D, .. }),
+        "{name}: expected Argon2d | received: {:?}",
+        header.kdf()
+    );
+    let database = open(name, &new_key).unwrap();
+    assert_eq!(database.name(), "Re-keyed by chaveiro");
+    assert_eq!(
+        entry(&database, "First entry").password().map(|password| password.expose()),
+        Some("first-password")
+    );
+    let error = open(name, &PASSWORD_ONLY).err().unwrap_or_else(|| {
+        panic!("{name}: expected WrongKey for the old key | received: it opened")
+    });
+    assert!(error.is_wrong_key(), "{name}: expected WrongKey | received: {error}");
+}

@@ -124,6 +124,17 @@ editor next to the KeePassXC original:
   attachment references and the export's own time stamp. Every attachment exported the
   same bytes.
 
+- `kdbx4-created-by-chaveiro.kdbx`: a new database from `Editor::create` with KeePassXC
+  2.7's settings (KDBX 4.0, AES-256, Argon2id with 64 MiB, 10 passes and 2 lanes, gzip),
+  named "Created by chaveiro", with an entry "First entry" (user `alice`, password
+  `first-password`, attachment `note.txt` holding `hello`) and an entry "Binned entry"
+  removed to the recycle bin, which that removal created. KeePassXC 2.7.10 (`db-info`,
+  `ls -R`, `show`, `attachment-export`, `export`) opened it.
+- `kdbx4-created-by-chaveiro-rekeyed.kdbx`: that database after a settings change (name
+  "Re-keyed by chaveiro", a description, history limits 5 items and 1 MiB), ChaCha20,
+  Argon2d with 32 MiB and 3 passes, and `Editor::save_with_new_key` with the password and
+  `fixture-other.key`. The password alone no longer opens it, in KeePassXC either.
+
 `source.xml` is the import source, kept so the fixtures can be rebuilt; the KDBX 4 databases
 additionally had `<CustomData><Item><Key>fixture</Key><Value>1</Value></Item></CustomData>`
 inserted before the first `<History>`.
