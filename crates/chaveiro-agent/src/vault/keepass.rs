@@ -52,6 +52,7 @@ mod entries;
 mod mapping;
 mod quick;
 mod remembered;
+mod typed;
 mod write;
 
 /// The largest key file read. KeePass takes any file as a key file and hashes it; one

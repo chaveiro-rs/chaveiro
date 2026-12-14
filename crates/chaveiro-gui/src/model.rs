@@ -1443,7 +1443,7 @@ impl AppModel {
             // The generic words send the user to the web vault, which a database file has
             // not: its own reason (an SSH key entry is changed in the KeePass client) says
             // where to go.
-            if lists_refusals && !self.offers().holds_cards_and_identities() {
+            if lists_refusals && self.offers().is_database() {
                 let listed = if trash { &item.trash_refusal } else { &item.edit_refusal };
                 if let Some(message) = listed {
                     return Some(WriteBlock::Refused(words::agent_reason(message).to_owned()));
@@ -1544,11 +1544,13 @@ impl AppModel {
     }
 
     /// Whether the vault's source has a place for items of `kind`: a database file has
-    /// notes, and no cards or identities.
+    /// notes, and cards and identities when the agent writes them as entries.
     fn holds(&self, kind: ItemKind) -> bool {
         match kind {
             ItemKind::Note => true,
-            ItemKind::Card | ItemKind::Identity => self.offers().holds_cards_and_identities(),
+            ItemKind::Card | ItemKind::Identity => self
+                .offers()
+                .holds_cards_and_identities(self.capable(capability::DATABASE_CARDS) == Some(true)),
         }
     }
 

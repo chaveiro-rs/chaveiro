@@ -8,9 +8,13 @@ use std::io;
 use std::sync::Mutex;
 
 use chaveiro_kdbx::Uuid;
+use chaveiro_kdbx::test_support::TestField;
 use chaveiro_platform::safe_replace::{ReplaceSteps, SystemSteps};
 use chaveiro_ssh::key::inspect_private_key_text;
-use chaveiro_vault::model::{CustomField, CustomValue, LoginItem, LoginUri, NoteItem, SshKeyItem};
+use chaveiro_vault::model::{
+    CardItem, CustomField, CustomValue, IdentityItem, LoginItem, LoginUri, NoteItem, SshKeyItem,
+};
+use zeroize::Zeroizing;
 
 use super::*;
 use crate::vault::{EditableItem, VaultWrite, WriteDone, WriteError};
@@ -640,11 +644,264 @@ fn what_a_keepass_entry_cannot_hold_is_refused_and_nothing_is_written() {
     }
     assert_eq!(file_bytes(&scratch), before, "(file after refusals): expected it untouched");
 
-    let card = chaveiro_vault::model::CardItem::default();
+    // A card's own string, or the marker, as a custom field would read back as that field.
+    let mut card = a_card("refused");
+    card.fields.push(CustomField::text("Brand", "Elo"));
     match run(&mut account, VaultWrite::CreateCard(&card)) {
-        Err(WriteError::Refused(reason)) => assert!(reason.contains("a card or an identity")),
-        other => panic!("(card): expected a refusal | received: {other:?}"),
+        Err(WriteError::Refused(reason)) => assert!(
+            reason.contains("a name the card does not keep its own fields under"),
+            "(card field named Brand): expected the card's refusal | received: {reason}"
+        ),
+        other => panic!("(card field named Brand): expected a refusal | received: {other:?}"),
     }
+    let mut login = a_login("marked");
+    login.fields.push(CustomField::text("chaveiro.type", "card"));
+    match run(&mut account, VaultWrite::CreateLogin(&login)) {
+        Err(WriteError::Refused(reason)) => assert!(
+            reason.contains("chaveiro.type"),
+            "(login field named chaveiro.type): expected the reserved names | received: {reason}"
+        ),
+        other => {
+            panic!("(login field named chaveiro.type): expected a refusal | received: {other:?}")
+        }
+    }
+    assert_eq!(file_bytes(&scratch), before, "(file after refusals): expected it untouched");
+}
+
+// ----- cards and identities -----
+
+fn a_card(name: &str) -> CardItem {
+    CardItem {
+        name: name.to_owned(),
+        notes: Some(Zeroizing::new("for travel".to_owned())),
+        cardholder_name: Some("Ana Souza".to_owned()),
+        brand: Some("Visa".to_owned()),
+        number: Some(Zeroizing::new("4111 1111 1111 1234".to_owned())),
+        exp_month: Some("7".to_owned()),
+        exp_year: Some("2031".to_owned()),
+        code: Some(Zeroizing::new("321".to_owned())),
+        fields: vec![CustomField::text("Bank", "Itau")],
+        favorite: false,
+        folder_id: Some("Finance".to_owned()),
+    }
+}
+
+fn an_identity(name: &str) -> IdentityItem {
+    IdentityItem {
+        name: name.to_owned(),
+        title: Some("Dr".to_owned()),
+        first_name: Some("Ana".to_owned()),
+        last_name: Some("Souza".to_owned()),
+        username: Some("asouza".to_owned()),
+        address1: Some("Rua A, 1".to_owned()),
+        city: Some("Recife".to_owned()),
+        country: Some("BR".to_owned()),
+        email: Some("ana@example.com".to_owned()),
+        ssn: Some(Zeroizing::new("123-45-6789".to_owned())),
+        passport_number: Some(Zeroizing::new("FX123456".to_owned())),
+        ..IdentityItem::default()
+    }
+}
+
+/// The item named `name` as `account` lists it.
+fn listed(account: &KeePassAccount, name: &str) -> VaultItem {
+    item_named(&account.items().unwrap(), name).clone()
+}
+
+/// The string `key` of the entry named `title` in the file as it is now: its value and
+/// whether it is protected.
+fn string_in_file(scratch: &Scratch, title: &str, key: &str) -> Option<(String, bool)> {
+    let account = reopened(scratch);
+    let entry = entry_of(&account, &listed(&account, title).id);
+    entry.field(key).map(|field| (field.value.expose().to_owned(), field.protected))
+}
+
+#[test]
+fn a_card_is_an_entry_with_named_strings_and_reads_back_as_the_same_card() {
+    let scratch = Scratch::new("write-card");
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), Vec::new()));
+    let mut account = reopened(&scratch);
+    let card = a_card("Travel card");
+    run(&mut account, VaultWrite::CreateCard(&card)).unwrap();
+
+    for (key, value, protected) in [
+        ("chaveiro.type", "card", false),
+        ("Cardholder", "Ana Souza", false),
+        ("Brand", "Visa", false),
+        ("Card number", "4111 1111 1111 1234", true),
+        ("Expiry month", "7", false),
+        ("Expiry year", "2031", false),
+        ("Security code", "321", true),
+        ("Bank", "Itau", false),
+        ("Notes", "for travel", false),
+    ] {
+        assert_eq!(
+            string_in_file(&scratch, "Travel card", key),
+            Some((value.to_owned(), protected)),
+            "(card string {key:?}): expected {value:?}, protected {protected}"
+        );
+    }
+    let account = reopened(&scratch);
+    let item = listed(&account, "Travel card");
+    assert_eq!(item.item_type, ItemType::Card, "(listed card): expected the Card type");
+    assert_eq!(item.subtitle.as_deref(), Some("Visa, *1234"), "(listed card subtitle)");
+    assert_eq!(item.folder.as_deref(), Some("Finance"), "(listed card folder)");
+    assert_eq!(
+        item.card.as_ref().and_then(|card| card.cardholder_name.as_deref()),
+        Some("Ana Souza"),
+        "(listed card): expected the cardholder"
+    );
+    // Only the custom field the user added is one; the card's own strings are not.
+    let names: Vec<&str> = item.custom_fields.iter().map(|field| field.name.as_str()).collect();
+    assert_eq!(names, ["Bank"], "(listed card custom fields)");
+    assert_eq!(
+        item.stored_secrets,
+        [
+            SecretField::Notes,
+            SecretField::CardNumber,
+            SecretField::CardCode,
+            SecretField::CustomField(0)
+        ],
+        "(listed card secrets)"
+    );
+    assert_eq!(
+        revealed(&account, &item, SecretField::CardNumber).as_deref(),
+        Some("4111 1111 1111 1234"),
+        "(card number revealed)"
+    );
+    assert_eq!(
+        account.editable_item(&item.id).unwrap(),
+        EditableItem::Card(card),
+        "(card read back for an edit): expected the card written"
+    );
+}
+
+#[test]
+fn a_card_edit_changes_only_the_strings_it_touches_and_an_emptied_one_goes() {
+    let scratch = Scratch::new("write-card-edit");
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), Vec::new()));
+    let mut account = reopened(&scratch);
+    run(&mut account, VaultWrite::CreateCard(&a_card("Card"))).unwrap();
+    let mut account = reopened(&scratch);
+    let id = listed(&account, "Card").id;
+    let EditableItem::Card(mut card) = account.editable_item(&id).unwrap() else {
+        panic!("(card read for an edit): expected a card");
+    };
+    card.code = None;
+    card.exp_year = Some("2032".to_owned());
+    run(&mut account, VaultWrite::UpdateCard { id: &id, item: &card }).unwrap();
+
+    assert_eq!(
+        string_in_file(&scratch, "Card", "Security code"),
+        None,
+        "(emptied code): expected no string"
+    );
+    assert_eq!(
+        string_in_file(&scratch, "Card", "Expiry year"),
+        Some(("2032".to_owned(), false)),
+        "(changed expiry year)"
+    );
+    assert_eq!(
+        string_in_file(&scratch, "Card", "Card number"),
+        Some(("4111 1111 1111 1234".to_owned(), true)),
+        "(untouched number): expected it kept, protected"
+    );
+    assert_eq!(string_in_file(&scratch, "Card", "chaveiro.type"), Some(("card".to_owned(), false)));
+}
+
+#[test]
+fn an_identity_is_an_entry_with_named_strings_and_reads_back_as_the_same_identity() {
+    let scratch = Scratch::new("write-identity");
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), Vec::new()));
+    let mut account = reopened(&scratch);
+    let identity = an_identity("Ana");
+    run(&mut account, VaultWrite::CreateIdentity(&identity)).unwrap();
+
+    for (key, value, protected) in [
+        ("chaveiro.type", "identity", false),
+        ("Personal title", "Dr", false),
+        ("First name", "Ana", false),
+        ("Last name", "Souza", false),
+        ("UserName", "asouza", false),
+        ("Address 1", "Rua A, 1", false),
+        ("City", "Recife", false),
+        ("Country", "BR", false),
+        ("Email", "ana@example.com", false),
+        ("Social security number", "123-45-6789", true),
+        ("Passport number", "FX123456", true),
+    ] {
+        assert_eq!(
+            string_in_file(&scratch, "Ana", key),
+            Some((value.to_owned(), protected)),
+            "(identity string {key:?}): expected {value:?}, protected {protected}"
+        );
+    }
+    assert_eq!(
+        string_in_file(&scratch, "Ana", "Middle name"),
+        None,
+        "(empty middle name): no string"
+    );
+    let mut account = reopened(&scratch);
+    let item = listed(&account, "Ana");
+    assert_eq!(item.item_type, ItemType::Identity, "(listed identity): expected the type");
+    assert_eq!(item.subtitle.as_deref(), Some("Ana Souza"), "(listed identity subtitle)");
+    assert!(item.custom_fields.is_empty(), "(listed identity): expected no custom field");
+    assert_eq!(
+        item.stored_secrets,
+        [SecretField::Ssn, SecretField::PassportNumber],
+        "(listed identity secrets)"
+    );
+    let read = account.editable_item(&item.id).unwrap();
+    assert_eq!(read, EditableItem::Identity(Box::new(identity)), "(identity read back)");
+
+    let EditableItem::Identity(mut changed) = read else { unreachable!() };
+    changed.passport_number = None;
+    changed.username = Some("ana.souza".to_owned());
+    run(&mut account, VaultWrite::UpdateIdentity { id: &item.id, item: &changed }).unwrap();
+    assert_eq!(string_in_file(&scratch, "Ana", "Passport number"), None, "(emptied passport)");
+    assert_eq!(
+        string_in_file(&scratch, "Ana", "UserName"),
+        Some(("ana.souza".to_owned(), false)),
+        "(identity user name changed)"
+    );
+}
+
+#[test]
+fn an_entry_without_the_marker_stays_a_login_and_a_marker_it_does_not_take_is_kept() {
+    let scratch = Scratch::new("write-unmarked");
+    let mut plain = TestEntry::login(1, "Shop", "ana", "pw");
+    plain.fields.push(TestField {
+        key: "Card number".into(),
+        value: "4111111111111111".into(),
+        protected: true,
+    });
+    let mut odd = TestEntry::login(2, "Odd", "bia", "pw");
+    odd.fields.push(TestField {
+        key: "chaveiro.type".into(),
+        value: "boat".into(),
+        protected: false,
+    });
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), vec![plain, odd]));
+    let mut account = reopened(&scratch);
+
+    let shop = listed(&account, "Shop");
+    assert_eq!(shop.item_type, ItemType::Login, "(entry with card strings, no marker)");
+    assert_eq!(shop.custom_fields.len(), 1, "(its card string): expected a custom field");
+    assert_eq!(revealed(&account, &shop, SecretField::CardNumber), None);
+
+    let odd = listed(&account, "Odd");
+    assert_eq!(odd.item_type, ItemType::Login, "(marker with an unknown value)");
+    assert!(odd.custom_fields.is_empty(), "(the marker): expected never a custom field");
+    let EditableItem::Login(mut login) = account.editable_item(&odd.id).unwrap() else {
+        panic!("(odd entry read for an edit): expected a login");
+    };
+    login.username = Some("bia2".to_owned());
+    run(&mut account, VaultWrite::UpdateLogin { id: &odd.id, item: &login }).unwrap();
+    assert_eq!(
+        string_in_file(&scratch, "Odd", "chaveiro.type"),
+        Some(("boat".to_owned(), false)),
+        "(marker another program wrote): expected it kept through an edit"
+    );
 }
 
 // ----- folders are groups -----

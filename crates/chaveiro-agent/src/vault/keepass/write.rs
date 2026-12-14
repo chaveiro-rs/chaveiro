@@ -47,6 +47,7 @@ use super::mapping::{
     id_of_uuid, login_edit, login_of, new_login, new_note, new_ssh_key, note_edit, note_of,
     uuid_of_id,
 };
+use super::typed::{card_edit, card_of, identity_edit, identity_of, new_card, new_identity};
 use super::{
     FileRead, KeePassAccount, KeePassLocation, OpenedFile, accepted_cost, in_database,
     open_transformed, read_database_file, read_only_reason, stamp_of, transform_limits, unix_now,
@@ -67,8 +68,11 @@ impl VaultWriting for KeePassAccount {
         match item_type {
             ItemType::Login => Ok(EditableItem::Login(login_of(entry))),
             ItemType::SecureNote => Ok(EditableItem::Note(note_of(entry))),
+            ItemType::Card => Ok(EditableItem::Card(card_of(entry))),
+            ItemType::Identity => Ok(EditableItem::Identity(Box::new(identity_of(entry)))),
             other => Err(VaultError::Unavailable(format!(
-                "(vault item {item_id}): expected a login or a secure note | received: {other:?}"
+                "(vault item {item_id}): expected a login, a secure note, a card or an identity | \
+                 received: {other:?}"
             ))),
         }
     }
@@ -566,18 +570,28 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
             let edit = note_edit(&old, item)?;
             edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
+        VaultWrite::CreateCard(item) => {
+            created(new_card(random_uuid()?, item)?, item.folder_id.as_deref())?
+        }
+        VaultWrite::CreateIdentity(item) => {
+            created(new_identity(random_uuid()?, item)?, item.folder_id.as_deref())?
+        }
+        VaultWrite::UpdateCard { id, item } => {
+            let (item_type, entry) = editable(entries, id)?;
+            expect_type(id, item_type, ItemType::Card)?;
+            let old = card_of(entry);
+            let edit = card_edit(&old, item)?;
+            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
+        }
+        VaultWrite::UpdateIdentity { id, item } => {
+            let (item_type, entry) = editable(entries, id)?;
+            expect_type(id, item_type, ItemType::Identity)?;
+            let old = identity_of(entry);
+            let edit = identity_edit(&old, item)?;
+            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
+        }
         VaultWrite::Trash { id } => only(Change::Remove { uuid: uuid_of_id(id)? }, id),
         VaultWrite::Restore { id } => only(Change::Restore { uuid: uuid_of_id(id)? }, id),
-        VaultWrite::CreateCard(_)
-        | VaultWrite::UpdateCard { .. }
-        | VaultWrite::CreateIdentity(_)
-        | VaultWrite::UpdateIdentity { .. } => {
-            return Err(WriteError::Refused(
-                "(vault write): expected a login, a secure note or an SSH key | received: a card \
-                 or an identity, which a KeePass entry has no fields for"
-                    .to_owned(),
-            ));
-        }
     })
 }
 

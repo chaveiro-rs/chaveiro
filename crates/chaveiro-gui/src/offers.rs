@@ -48,11 +48,20 @@ impl VaultOffers {
         self.supports.write
     }
 
-    /// The source has a place for payment cards and identities. A KeePass entry has none,
-    /// so a window that offers a card there would only collect the refusal.
+    /// The source has a place for payment cards and identities. A KeePass database has one
+    /// when the agent writes them as entries (`agent_writes_database_cards`, from
+    /// [`capability::DATABASE_CARDS`](chaveiro_proto::capability::DATABASE_CARDS)); an
+    /// older agent refuses them there, so a window that offered one would only collect the
+    /// refusal.
     #[must_use]
-    pub const fn holds_cards_and_identities(self) -> bool {
-        !matches!(self.kind, VaultKind::Keepass)
+    pub const fn holds_cards_and_identities(self, agent_writes_database_cards: bool) -> bool {
+        !self.is_database() || agent_writes_database_cards
+    }
+
+    /// The source is a database file, with no web vault to send the user to.
+    #[must_use]
+    pub const fn is_database(self) -> bool {
+        matches!(self.kind, VaultKind::Keepass)
     }
 
     /// Quick unlock can be turned on.
@@ -185,19 +194,30 @@ mod tests {
     }
 
     #[test]
-    fn a_database_has_no_place_for_cards_and_identities_and_an_account_has() {
+    fn a_database_holds_cards_and_identities_only_for_an_agent_that_writes_them_there() {
         let writable = VaultSupport { write: true, ..READ_ONLY };
         let database = status(VaultKind::Keepass, writable, VaultState::Unlocked);
         let account = status(VaultKind::Bitwarden, VaultSupport::default(), VaultState::Unlocked);
+        let of_database = VaultOffers::of(Some(&database));
+        assert!(of_database.is_database(), "(database): expected a database file");
         assert!(
-            !VaultOffers::of(Some(&database)).holds_cards_and_identities(),
-            "(database): expected no place for cards and identities"
+            !of_database.holds_cards_and_identities(false),
+            "(database, older agent): expected no place for cards and identities"
         );
         assert!(
-            VaultOffers::of(Some(&account)).holds_cards_and_identities()
-                && VaultOffers::of(None).holds_cards_and_identities(),
-            "(account, and no vault): expected a place for cards and identities"
+            of_database.holds_cards_and_identities(true),
+            "(database, agent listing vault-database-cards): expected a place for them"
         );
+        for agent_writes_database_cards in [false, true] {
+            assert!(
+                VaultOffers::of(Some(&account))
+                    .holds_cards_and_identities(agent_writes_database_cards)
+                    && VaultOffers::of(None)
+                        .holds_cards_and_identities(agent_writes_database_cards),
+                "(account, and no vault): expected a place for cards and identities"
+            );
+        }
+        assert!(!VaultOffers::of(Some(&account)).is_database(), "(account): not a database");
     }
 
     #[test]
