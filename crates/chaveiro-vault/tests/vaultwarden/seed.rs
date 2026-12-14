@@ -3,15 +3,15 @@
 //! Seeds a real Vaultwarden for end-to-end tests: registers a random account with
 //! client-side key generation and creates items in it, as a client that can write would.
 //!
-//! The tests of the vault client and of the daemon both include this file by path, so
-//! each uses a part of it.
+//! The tests of the vault client, of the daemon and the secret search of `chaveiro` include
+//! this file by path, so each uses a part of it.
 
 #![allow(
     dead_code,
     clippy::unwrap_used,
     clippy::panic,
     clippy::indexing_slicing,
-    reason = "test setup shared by two test crates: a failure should stop the test with its message"
+    reason = "test setup shared by three test crates: a failure should stop the test with its message"
 )]
 
 use std::sync::OnceLock;
