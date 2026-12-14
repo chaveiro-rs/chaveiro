@@ -1833,7 +1833,11 @@ fn ssh_key_edit_command(
     json: bool,
     all_words: &[String],
 ) -> Result<Command, String> {
-    write.refuse_others(&["--name", "--notes", "--folder", "--no-folder"], all_words)?;
+    write.refuse_others(
+        &["--name", "--notes", "--folder", "--no-folder", "--secrets-stdin"],
+        all_words,
+    )?;
+    let secrets_stdin = write.secrets_stdin(None)?;
     let changes = VaultSshKeyChanges {
         name: write.name,
         notes: write.notes,
@@ -1852,7 +1856,7 @@ fn ssh_key_edit_command(
         changes: ItemChanges::SshKey(changes),
         asked: write.asked,
         json,
-        secrets_stdin: false,
+        secrets_stdin,
     })
 }
 
@@ -3487,6 +3491,18 @@ mod tests {
                 json: false,
                 secrets_stdin: false,
             })
+        );
+        // A script gives the notes on standard input, as for any other kind.
+        let from_stdin =
+            parse_all(&["vault", "edit", "k", "--type", "ssh-key", "--notes", "--secrets-stdin"]);
+        assert!(
+            matches!(
+                &from_stdin,
+                Ok(Command::VaultEditItem { asked, secrets_stdin: true, .. })
+                    if asked == &[AskedSecret::Notes]
+            ),
+            "(--notes --secrets-stdin): expected the notes read from standard input | received: \
+             {from_stdin:?}"
         );
         let no_folder = parse_all(&["vault", "edit", "k", "--type", "ssh-key", "--no-folder"]);
         assert!(

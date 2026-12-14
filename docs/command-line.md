@@ -1135,7 +1135,7 @@ left out are not saved, so the item gets the defaults of a vault key.
 
 `chaveiro vault edit <item> --type ssh-key` changes the name, notes, folder and policy of
 an SSH key item of a [KeePass database](#a-keepass-database). It takes `--name`, `--notes`
-(alone, to type them without echo), `--folder`, `--no-folder`, the policy options of
+(alone, to type them without echo, or to read them with `--secrets-stdin`), `--folder`, `--no-folder`, the policy options of
 `ssh new`, and `--reset-policy <setting>`, which takes the `chaveiro.<setting>` field off
 the item so the key gets the default for that setting. `--reset-policy` repeats or takes
 a comma-separated list, with the settings named as the options name them:
