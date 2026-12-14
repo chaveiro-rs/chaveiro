@@ -158,6 +158,13 @@ fn main() -> ExitCode {
         Restart::Exit { code } => std::process::exit(code),
         Restart::CarryOn { started, outcome } => (started, outcome),
     };
+    // Without the restart this process was not born with the policies: set what can still
+    // be set. The hardening report reads each back like the others.
+    let set_late = if restarted.is_applied() {
+        Vec::new()
+    } else {
+        mitigation::apply_missing(mitigation::Policies::ALL)
+    };
 
     let paths = match Paths::from_process_environment() {
         Ok(paths) => paths,
@@ -172,6 +179,11 @@ fn main() -> ExitCode {
     }
     log_loader_start(loader_start);
     // Before any key is read: the measures protect only what comes after them.
+    for (name, outcome) in &set_late {
+        diagnostics::info(format_args!(
+            "hardening: {name} set at run time, without the restart: {outcome}"
+        ));
+    }
     hardening::harden_process(restarted, library_search);
     let Some(home) = std::env::home_dir() else {
         diagnostics::error(format_args!(

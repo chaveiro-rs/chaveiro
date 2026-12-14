@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::*;
-use crate::mitigation::{Policies, read_back};
+use crate::mitigation::{Policies, apply_missing, read_back};
 use crate::process::windows::create_process;
 use crate::process::{ChildRequest, ChildStdio};
 use crate::win32::wide;
@@ -445,4 +445,41 @@ fn hook_and_watch(
     // SAFETY: loaded above; its hook is gone.
     unsafe { FreeLibrary(module) };
     loaded
+}
+
+/// The fallback of an agent that serves without the restart: a process born without the
+/// policies turns each on at run time and reads it back as applied; one born with them
+/// has nothing left to set.
+#[test]
+fn a_process_born_without_the_policies_sets_each_at_run_time_and_one_with_them_sets_none() {
+    const NAME: &str =
+        "a_process_born_without_the_policies_sets_each_at_run_time_and_one_with_them_sets_none";
+    match std::env::var(ROLE_VARIABLE).as_deref() {
+        Ok("late") => {
+            let set = apply_missing(Policies::ALL);
+            let names: Vec<_> = set.iter().map(|(name, _)| *name).collect();
+            assert_eq!(names, Policies::ALL.names().collect::<Vec<_>>(), "(policies set late)");
+            for (name, outcome) in set {
+                assert!(
+                    outcome.is_applied(),
+                    "({name} set late): expected applied | received: {outcome}"
+                );
+            }
+            for (name, outcome) in read_back(Policies::ALL) {
+                assert!(outcome.is_applied(), "({name} read back): received {outcome}");
+            }
+            return;
+        }
+        Ok("born") => {
+            let set = apply_missing(Policies::ALL);
+            assert!(
+                set.is_empty(),
+                "(born with every policy): expected none to set | received: {set:?}"
+            );
+            return;
+        }
+        _ => {}
+    }
+    assert!(run_with(&role_request(NAME, "late"), Policies::NONE), "(child born without)");
+    assert!(run_with(&role_request(NAME, "born"), Policies::ALL), "(child born with)");
 }

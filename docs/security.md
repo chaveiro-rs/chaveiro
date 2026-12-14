@@ -639,8 +639,12 @@ Some copies remain out of reach:
   program first limits the libraries it loads after its start to System32
   (`library_search_system32`), so none comes from the working directory or `PATH`.
   The agent reads each policy back from the system (`GetProcessMitigationPolicy`):
-  `chaveiro status` counts the ones in effect and `--json` names them, and one that is off,
-  as when the restart failed, is listed under problems. A test sets a global
+  `chaveiro status` counts the ones in effect and `--json` names them, and one that is off
+  is listed under problems. When the agent serves without the restart (it failed, or a
+  debug build runs in a terminal), it turns each policy on at run time with
+  `SetProcessMitigationPolicy` and logs each one it set; Windows accepts all seven that
+  way. A policy set that late does not undo a library that loaded before it, such as an
+  AppInit DLL. A test sets a global
   `SetWindowsHookEx` hook from another process and shows its DLL loaded into a process
   without the policies and not into one with them. AppInit DLLs were not tried: they need
   an administrator to set them in `HKLM` and Secure Boot turns them off; the readback of

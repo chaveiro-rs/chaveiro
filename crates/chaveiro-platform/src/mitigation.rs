@@ -139,6 +139,35 @@ const fn read_back_one(_policy: Policy) -> MeasureOutcome {
     MeasureOutcome::Unsupported
 }
 
+/// Turns on, with `SetProcessMitigationPolicy`, each policy of `wanted` this process was
+/// not born with, and says how each of those went: for an agent that serves from the
+/// process its launcher started because the restart failed or was skipped. A policy set
+/// this late does not stop what loaded before (an AppInit DLL loads with `user32`), but
+/// holds from then on. Policies already on are left out; other systems have none, so the
+/// list is empty there.
+#[must_use]
+pub fn apply_missing(wanted: Policies) -> Vec<(&'static str, MeasureOutcome)> {
+    wanted
+        .members()
+        .filter(|policy| !read_back_one(*policy).is_applied())
+        .filter_map(|policy| Some((policy.name, apply_one(policy)?)))
+        .collect()
+}
+
+#[cfg(windows)]
+#[expect(clippy::unnecessary_wraps, reason = "elsewhere there is nothing to apply")]
+fn apply_one(policy: Policy) -> Option<MeasureOutcome> {
+    Some(match windows::turn_on(policy.query, policy.flag) {
+        Ok(()) => read_back_one(policy),
+        Err(error) => MeasureOutcome::Failed(error),
+    })
+}
+
+#[cfg(not(windows))]
+const fn apply_one(_policy: Policy) -> Option<MeasureOutcome> {
+    None
+}
+
 /// Limits the libraries this process loads after its start to System32, so none comes
 /// from the working directory, the program's directory or `PATH`. Call it first thing in
 /// `main`. Libraries the program imports are found before `main` and are not affected.
