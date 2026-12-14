@@ -539,7 +539,9 @@ another name is refused before the command's request is sent, since that agent w
 on its one vault instead.
 The master password goes to the agent, never through the command's arguments: the agent
 opens its dialog, or asks in the terminal when no dialog can open, and the command waits
-for the outcome. Ctrl+C closes the dialog.
+for the outcome. Ctrl+C closes the dialog. Beside several vaults, the terminal prompt names
+the vault on a line of its own first (`Vault: work`), as the dialog does; with one vault it
+does not.
 
 ```console
 $ chaveiro vault login ana@example.com

@@ -1117,6 +1117,9 @@ msgstr "Digite a senha mestra no diálogo do chaveiro e depois passe pelo Window
 msgid "The agent locked its keys and is stopping.\n"
 msgstr "O agente bloqueou as chaves e está parando.\n"
 
+msgid "Vault: {vault}\n"
+msgstr "Cofre: {vault}\n"
+
 msgid "The agent asks for something this chaveiro does not know how to ask. Update chaveiro, or answer in the agent's dialog.\n"
 msgstr "O agente pede algo que este chaveiro não sabe como pedir. Atualize o chaveiro ou responda no diálogo do agente.\n"
 
