@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Looks for known secret values in bytes, in the forms a leak takes: as they are, in
-//! base64 (both alphabets, inside a longer blob too), in hex and in UTF-16LE.
+//! base64 (both alphabets, inside a longer blob too), in hex, in UTF-16LE, and
+//! percent-encoded as a URL or a form body carries it, base64 included.
 //!
 //! A finding names the value's label, the place and the encoding, never the value.
 
@@ -59,6 +60,13 @@ pub(crate) enum Encoding {
     HexLower,
     HexUpper,
     Utf16Le,
+    /// The value percent-encoded, as in a URL or a form body: `+`, `/` and `=` of a
+    /// base64 value become `%2B`, `%2F` and `%3D`.
+    PercentEncoded,
+    /// [`Self::Base64`] with the standard alphabet, percent-encoded.
+    Base64PercentEncoded {
+        offset: usize,
+    },
 }
 
 impl fmt::Display for Encoding {
@@ -74,6 +82,10 @@ impl fmt::Display for Encoding {
             Self::HexLower => write!(f, "hex (lower case)"),
             Self::HexUpper => write!(f, "hex (upper case)"),
             Self::Utf16Le => write!(f, "UTF-16LE"),
+            Self::PercentEncoded => write!(f, "percent-encoded"),
+            Self::Base64PercentEncoded { offset } => {
+                write!(f, "base64 (standard, offset {offset}), percent-encoded")
+            }
         }
     }
 }
@@ -107,15 +119,37 @@ fn hex(value: &[u8], upper: bool) -> Vec<u8> {
         .collect()
 }
 
+/// `value` with every byte but the unreserved characters of RFC 3986 (`A-Z a-z 0-9 - . _
+/// ~`) written as `%XX`, in the upper case the RFC recommends.
+fn percent_encoded(value: &[u8]) -> Vec<u8> {
+    let unreserved = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte);
+    value
+        .iter()
+        .flat_map(
+            |&byte| {
+                if unreserved(byte) { vec![byte] } else { format!("%{byte:02X}").into_bytes() }
+            },
+        )
+        .collect()
+}
+
 /// Every form of `value` to look for, with its encoding.
 pub(crate) fn encoded_forms(value: &[u8]) -> Vec<(Encoding, Vec<u8>)> {
     let mut forms = vec![(Encoding::Raw, value.to_vec())];
+    // A percent-encoded form that changed nothing is the raw form again.
+    let percent = percent_encoded(value);
+    if percent != value {
+        forms.push((Encoding::PercentEncoded, percent));
+    }
     for alphabet in [Alphabet::Standard, Alphabet::UrlSafe] {
         for offset in 0..3 {
-            forms.push((
-                Encoding::Base64 { alphabet, offset },
-                base64_core(value, offset, alphabet),
-            ));
+            let core = base64_core(value, offset, alphabet);
+            // Only the standard alphabet has characters a URL escapes.
+            let percent = percent_encoded(&core);
+            if alphabet == Alphabet::Standard && percent != core {
+                forms.push((Encoding::Base64PercentEncoded { offset }, percent));
+            }
+            forms.push((Encoding::Base64 { alphabet, offset }, core));
         }
     }
     forms.push((Encoding::HexLower, hex(value, false)));
@@ -238,6 +272,46 @@ mod tests {
                 .collect();
             assert!(found.contains(&expected), "expected {expected} | received: {found:?}");
         }
+    }
+
+    /// A form body or a query string escapes `+`, `/` and `=`, which breaks every run of
+    /// the plain base64 the search looked for before.
+    #[test]
+    fn percent_encoded_base64_is_found_whether_the_value_is_bytes_or_base64_text() {
+        let escape = |text: &str| text.replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
+        let bytes_in_a_form =
+            format!("grant_type=x&key={}&scope=api", escape(&STANDARD.encode(VALUE)));
+        let found = found_encodings(bytes_in_a_form.as_bytes());
+        let expected = Encoding::Base64PercentEncoded { offset: 0 };
+        assert!(
+            found == BTreeSet::from([expected]),
+            "(percent-encoded base64 of the bytes): expected only {expected} | received: {found:?}"
+        );
+
+        // A secret that is base64 text already, such as a master password hash.
+        let hash_text = "q8+Zr/0kT1mV3xYw==";
+        let secrets = [KnownSecret::new("hash", hash_text)];
+        let query = format!("?masterPasswordHash={}&x=1", escape(hash_text));
+        let found: BTreeSet<Encoding> = findings_in("url", query.as_bytes(), &secrets, &[])
+            .into_iter()
+            .map(|finding| finding.encoding)
+            .collect();
+        assert!(
+            found.contains(&Encoding::PercentEncoded),
+            "(percent-encoded base64 text): expected {} | received: {found:?}",
+            Encoding::PercentEncoded
+        );
+    }
+
+    #[test]
+    fn a_value_with_nothing_to_escape_has_no_percent_encoded_form() {
+        let encodings: Vec<Encoding> =
+            encoded_forms(b"plain-text-value").into_iter().map(|(encoding, _)| encoding).collect();
+        assert!(
+            !encodings.contains(&Encoding::PercentEncoded),
+            "(forms of an unreserved value): expected no percent-encoded copy of the raw form | \
+             received: {encodings:?}"
+        );
     }
 
     #[test]
