@@ -119,7 +119,9 @@ nothing in the vault): they are absent, not greyed. **New login**, **Edit**, the
 button, **Restore**, **Trash** in the folder filter and **New key** (`N`) work as for an
 account, and write to the file as [`chaveiro vault add`, `edit`, `rm` and
 `restore`](command-line.md#a-keepass-database) do, with the same dialog and the same
-limits: logins, notes and SSH keys, no favorite, card or identity. The folder of a form is
+limits: logins, notes, cards, identities and SSH keys, no favorite. A card or an identity is
+an entry with one string per field, which KeePassXC shows as its attributes; an agent older
+than that refuses them, and the New menu then offers no card or identity. The folder of a form is
 the entry's group path, such as `Work/Servers`, and the groups it lacks are made. An entry that
 holds an SSH key shows no **Edit**, and neither does one in the recycle bin. When a save
 meets another program's save of the same fields, the window shows the agent's reason and

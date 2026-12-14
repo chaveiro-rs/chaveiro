@@ -833,8 +833,12 @@ pub mod capability {
     /// the item where it was, or in no folder, so a client sends one only to a daemon that
     /// lists this.
     pub const FOLDER: &str = "vault-folder";
+    /// A KeePass database holds cards and identities: the daemon writes them as entries
+    /// and lists such entries as cards and identities. A daemon older than it refuses them
+    /// there, so a client offers them on a database only to a daemon that lists this.
+    pub const DATABASE_CARDS: &str = "vault-database-cards";
     /// Every capability, in the order [`capabilities`](crate::capabilities) lists them.
-    pub const ALL: [&str; 4] = [FIELD_KIND, IMPORT_KEY_FILE, FIELD_ORDER, FOLDER];
+    pub const ALL: [&str; 5] = [FIELD_KIND, IMPORT_KEY_FILE, FIELD_ORDER, FOLDER, DATABASE_CARDS];
 }
 
 /// What this version of the daemon supports, for [`DaemonStatus::capabilities`]: every
@@ -4834,7 +4838,7 @@ mod tests {
         let json = serde_json::to_string(&sample_status()).unwrap();
         assert!(
             json.ends_with(
-                r#""vault-field-kind","vault-import-key-file","vault-field-order","vault-folder"]}"#
+                r#""vault-field-kind","vault-import-key-file","vault-field-order","vault-folder","vault-database-cards"]}"#
             ) && json.contains(r#""capabilities":["status","#),
             "received: {json}"
         );

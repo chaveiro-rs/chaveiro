@@ -570,6 +570,25 @@ the dialog every write asks. What they do there:
   (attachments, history, icons, custom data, settings of other clients) is left as it was.
   An edit adds the entry as it was to its history, within the database's
   `HistoryMaxItems` and `HistoryMaxSize`, and sets its modification time.
+- They take cards and identities too. KeePass has no such types, so the entry gets a
+  string `chaveiro.type` set to `card` or `identity`, and one string per field, named as
+  below; KeePassXC and KeePass 2 show them as the entry's attributes and keep them through
+  their own edits. The card number, the security code and the identity's social security,
+  passport and licence numbers are protected strings. An empty field has no string, and
+  an edit that empties one removes it. An entry without `chaveiro.type`, whatever strings
+  it has, stays a login or a note.
+
+  | Card field | String | Identity field | String |
+  |---|---|---|---|
+  | cardholder | `Cardholder` | title | `Personal title` |
+  | brand | `Brand` | first, middle, last name | `First name`, `Middle name`, `Last name` |
+  | number | `Card number` | user name | `UserName`, the entry's own |
+  | expiry month, year | `Expiry month`, `Expiry year` | address | `Address 1`, `Address 2`, `Address 3` |
+  | security code | `Security code` | city, state, postal code, country | `City`, `State`, `Postal code`, `Country` |
+  | | | company, email, phone | `Company`, `Email`, `Phone` |
+  | | | SSN, passport, licence | `Social security number`, `Passport number`, `License number` |
+
+  A custom field of a card or an identity cannot take one of its kind's string names.
 - A folder is the entry's group, named by its path below the root group with `/` between
   the names, as `vault list` shows it: `--folder Work/Servers`. At each level the first
   group of that name is taken, and the groups the path lacks are made, so a new folder
@@ -594,9 +613,9 @@ the dialog every write asks. What they do there:
   first, and the passphrase is not kept. It goes in the database's root group. An entry
   like that cannot be edited here: edit it in the KeePass client.
 - Refused, naming the reason, with the file untouched: a favorite, a
-  checkbox or linked custom field, a card or identity, a field name that is empty,
-  repeated or one of the entry's own (`Title`, `UserName`, `Password`, `URL`, `Notes`,
-  `otp`), and a file you made read-only (no write permission, or the read-only
+  checkbox or linked custom field, a field name that is empty, repeated or one of the
+  entry's own (`Title`, `UserName`, `Password`, `URL`, `Notes`, `otp`, `chaveiro.type`),
+  and a file you made read-only (no write permission, or the read-only
   attribute on Windows): make it writable and run the command again. A KDBX 3.1 file is
   written as KDBX 3.1.
 

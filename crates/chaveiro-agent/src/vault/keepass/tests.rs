@@ -580,6 +580,45 @@ fn a_derived_key_needs_a_password_in_the_key_and_differs_by_label_and_by_databas
 }
 
 #[test]
+fn a_type_marker_on_a_key_entry_is_an_unknown_setting_that_makes_the_policy_strict() {
+    let scratch = Scratch::new("policy-type-marker");
+    let mut writer = Kdbx4Writer::new();
+    let plain = ssh_fixture("id_ed25519_plain");
+    let entries = ["card", "boat"]
+        .into_iter()
+        .zip(1u8..)
+        .map(|(marker, uuid_byte)| {
+            ssh_entry(
+                &mut writer,
+                uuid_byte,
+                marker,
+                "",
+                &plain,
+                vec![field("chaveiro.gate", "none", false), field("chaveiro.type", marker, false)],
+            )
+        })
+        .collect();
+    scratch.hold_bytes(&written_database(&writer, entries));
+    let mut account = scratch.account_accepting_weak_kdf();
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+
+    let keys = account.ssh_keys();
+    for marker in ["card", "boat"] {
+        let gate = keys
+            .iter()
+            .find(|key| key.name == marker)
+            .and_then(|key| key.policy.as_ref())
+            .map(|policy| policy.gate);
+        assert_eq!(
+            gate,
+            Some(Gate::Master),
+            "(key entry marked chaveiro.type={marker}): expected the strict gate master | \
+             received: {gate:?}"
+        );
+    }
+}
+
+#[test]
 fn an_entry_carries_the_policy_and_the_certificate_of_its_key_in_chaveiro_strings() {
     let scratch = Scratch::new("policy");
     let mut writer = Kdbx4Writer::new();

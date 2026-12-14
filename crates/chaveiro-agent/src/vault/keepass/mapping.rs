@@ -10,11 +10,12 @@
 //! | the one-time password              | `otp`, protected                                       |
 //! | a shown or hidden custom field     | a string, unprotected or protected                     |
 //! | an SSH key                         | the private key and `KeeAgent.settings` attachments    |
+//! | a card or an identity              | named strings and a `chaveiro.type` marker (`typed`)   |
 //!
 //! The folder is the entry's group, by its path below the root group (`Work/Servers`); the
 //! write module looks it up and makes the groups it lacks. What KeePass has no place for is
-//! refused, not dropped: a favorite, a checkbox or linked custom field, a card or an
-//! identity. A write that said it stored something and did not would lose it.
+//! refused, not dropped: a favorite, a checkbox or linked custom field. A write that said it
+//! stored something and did not would lose it.
 //!
 //! An edit is the difference between the item as it was read and as the user changed it, so
 //! it names only what the user touched. That is what lets it be applied to a file another
@@ -65,7 +66,7 @@ pub(super) fn uuid_of_id(id: &str) -> Result<Uuid, WriteError> {
     )
 }
 
-fn refused(what: &str, expected: &str, received: &str) -> WriteError {
+pub(super) fn refused(what: &str, expected: &str, received: &str) -> WriteError {
     WriteError::Refused(format!("({what}): expected {expected} | received: {received}"))
 }
 
@@ -73,7 +74,7 @@ fn non_empty(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-fn secret_of(entry: &Entry, key: &str) -> Option<Zeroizing<String>> {
+pub(super) fn secret_of(entry: &Entry, key: &str) -> Option<Zeroizing<String>> {
     entry
         .field(key)
         .map(|field| field.value.expose())
@@ -94,7 +95,7 @@ fn uris_of(entry: &Entry) -> Vec<LoginUri> {
 }
 
 /// The custom fields of an entry as an item holds them.
-fn fields_of(entry: &Entry) -> Vec<CustomField> {
+pub(super) fn fields_of(entry: &Entry) -> Vec<CustomField> {
     custom_fields(entry)
         .map(|field| {
             if field.protected {
@@ -140,7 +141,7 @@ pub(super) fn note_of(entry: &Entry) -> NoteItem {
 
 /// Refuses what an entry cannot hold: a favorite. The folder is the entry's group, which
 /// the write places it in.
-fn check_favorite(favorite: bool) -> Result<(), WriteError> {
+pub(super) fn check_favorite(favorite: bool) -> Result<(), WriteError> {
     if favorite {
         return Err(refused(
             "favorite",
@@ -153,13 +154,16 @@ fn check_favorite(favorite: bool) -> Result<(), WriteError> {
 
 /// Whether KeePass uses the string `name` for something other than a custom field.
 fn is_reserved(name: &str) -> bool {
-    STANDARD_FIELDS.contains(&name) || is_totp_field(name) || is_extra_url(name)
+    STANDARD_FIELDS.contains(&name)
+        || is_totp_field(name)
+        || is_extra_url(name)
+        || name == super::typed::TYPE_FIELD
 }
 
 /// The custom fields as strings: shown text is unprotected, hidden text protected. Refuses
 /// a field without a name or with one KeePass uses for something else, a name twice, and a
 /// field that is not text.
-fn strings_of_fields(fields: &[CustomField]) -> Result<Vec<NewField>, WriteError> {
+pub(super) fn strings_of_fields(fields: &[CustomField]) -> Result<Vec<NewField>, WriteError> {
     let mut strings: Vec<NewField> = Vec::with_capacity(fields.len());
     for field in fields {
         let name = field.name.as_deref().unwrap_or_default();
@@ -170,7 +174,7 @@ fn strings_of_fields(fields: &[CustomField]) -> Result<Vec<NewField>, WriteError
             return Err(refused(
                 &format!("custom field {name:?}"),
                 "a name KeePass does not use for the entry's own strings (Title, UserName, \
-                 Password, URL, Notes, otp, KP2A_URL...)",
+                 Password, URL, Notes, otp, KP2A_URL..., chaveiro.type)",
                 "one of them",
             ));
         }
@@ -217,7 +221,11 @@ fn url_strings(uris: &[LoginUri]) -> Vec<NewField> {
     strings
 }
 
-fn entry_of(uuid: Uuid, fields: Vec<NewField>, attachments: Vec<NewAttachment>) -> NewEntry {
+pub(super) fn entry_of(
+    uuid: Uuid,
+    fields: Vec<NewField>,
+    attachments: Vec<NewAttachment>,
+) -> NewEntry {
     NewEntry { uuid, group: None, fields, tags: Vec::new(), attachments }
 }
 
@@ -331,7 +339,7 @@ pub(super) fn new_ssh_key(uuid: Uuid, item: &SshKeyItem) -> Result<NewEntry, Wri
 }
 
 /// A standard string set to `text` (empty when there is none), when it differs.
-fn set_standard(edit: &mut EntryEdit, key: &str, old: Option<&str>, new: Option<&str>) {
+pub(super) fn set_standard(edit: &mut EntryEdit, key: &str, old: Option<&str>, new: Option<&str>) {
     if old.unwrap_or_default() != new.unwrap_or_default() {
         edit.set_fields.push(NewField::new(key, new.unwrap_or_default()));
     }
@@ -342,7 +350,7 @@ fn secret_text(secret: Option<&Zeroizing<String>>) -> Option<&str> {
 }
 
 /// The edit that makes the custom fields `old` the fields `new`: only what differs.
-fn fields_edit(
+pub(super) fn fields_edit(
     edit: &mut EntryEdit,
     old: &[CustomField],
     new: &[CustomField],

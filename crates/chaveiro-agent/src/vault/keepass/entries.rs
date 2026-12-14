@@ -11,6 +11,7 @@
 //! | `Title`, `UserName`, `URL`                        | name, user name, URI                  |
 //! | `Password`, `Notes`                               | secrets                               |
 //! | `otp`, `TimeOtp-Secret-Base32`, `TOTP Seed`       | the TOTP code, never the seed         |
+//! | `chaveiro.type` set to `card` or `identity`       | a card or an identity (see `typed`)   |
 //! | any other string                                  | a custom field, hidden when protected |
 //! | a `KeeAgent.settings` attachment that allows use  | an SSH key item                       |
 //! | `chaveiro.*` strings of such an entry             | the key's policy and certificate      |
@@ -36,6 +37,10 @@ use chaveiro_totp::Totp;
 use zeroize::Zeroizing;
 
 use super::mapping::id_of_uuid;
+use super::typed::{
+    TYPE_FIELD, TypedKind, card_subtitle, identity_subtitle, is_typed_string, listed_card,
+    listed_identity, secret_key, stored_typed_secrets, typed_kind,
+};
 use crate::vault::{PRIVATE_KEY_REFUSAL, RevealedSecret, VaultError, VaultItem, VaultSshKey};
 
 /// Why an item in the recycle bin is not changed: it is brought back first.
@@ -227,14 +232,17 @@ impl ReadEntries {
             SecretField::SshPrivateKey => {
                 return Err(VaultError::Unavailable(PRIVATE_KEY_REFUSAL.to_owned()));
             }
-            // What a card, an identity and the newer kinds hold: no entry is one.
+            // What a card or an identity holds, from the strings its marker names.
             SecretField::CardNumber
             | SecretField::CardCode
             | SecretField::Ssn
             | SecretField::PassportNumber
-            | SecretField::LicenseNumber
-            | SecretField::AccountNumber
-            | SecretField::Pin => None,
+            | SecretField::LicenseNumber => typed_kind(entry)
+                .and_then(|kind| secret_key(kind, field))
+                .and_then(|key| entry.field(key))
+                .and_then(|value| plain(value.value.expose())),
+            // What the newer kinds hold: no entry is one.
+            SecretField::AccountNumber | SecretField::Pin => None,
         })
     }
 
@@ -328,6 +336,21 @@ pub(super) fn is_extra_url(key: &str) -> bool {
 
 /// The custom fields of an entry, in the order [`SecretField::CustomField`] numbers them.
 pub(super) fn custom_fields(entry: &Entry) -> impl Iterator<Item = &Field> {
+    entry.fields.iter().filter(|field| {
+        !STANDARD_FIELDS.contains(&field.key.as_str())
+            && !is_totp_field(&field.key)
+            && !is_extra_url(&field.key)
+            // The marker is never a custom field, even with a value it does not take, so an
+            // edit neither shows nor removes it.
+            && field.key != TYPE_FIELD
+            && !is_typed_string(entry, &field.key)
+    })
+}
+
+/// The strings of a key entry its policy is read from: every custom string, the type
+/// marker too. A key entry takes no marker, so one there is an unknown `chaveiro.*`
+/// setting, and the policy is the strict one.
+fn policy_strings(entry: &Entry) -> impl Iterator<Item = &Field> {
     entry.fields.iter().filter(|field| {
         !STANDARD_FIELDS.contains(&field.key.as_str())
             && !is_totp_field(&field.key)
@@ -450,7 +473,7 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
         Ok(line) => line,
         Err(error) => return unusable(format!("(attachment \"{attachment}\"): {error}")),
     };
-    let strings: Vec<(String, String)> = custom_fields(entry)
+    let strings: Vec<(String, String)> = policy_strings(entry)
         .map(|field| (field.key.clone(), field.value.expose().to_owned()))
         .collect();
     let (policy, warnings) = ssh_key_policy(&strings);
@@ -510,11 +533,17 @@ fn uris_of(entry: &Entry) -> Vec<String> {
         .collect()
 }
 
-/// The type of item `entry` is: an SSH key when its KeeAgent settings say so, a secure note
-/// when it has nothing to log in with, a login otherwise.
+/// The type of item `entry` is: an SSH key when its KeeAgent settings say so, a card or an
+/// identity when its marker says so, a secure note when it has nothing to log in with, a
+/// login otherwise.
 fn item_type_of(entry: &Entry, key: Option<&EntryKey>) -> ItemType {
     if key.is_some() {
         ItemType::SshKey
+    } else if let Some(kind) = typed_kind(entry) {
+        match kind {
+            TypedKind::Card => ItemType::Card,
+            TypedKind::Identity => ItemType::Identity,
+        }
     } else if filled(entry, "UserName").is_none()
         && filled(entry, "Password").is_none()
         && totp_of(entry).is_none()
@@ -565,6 +594,10 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
     if matches!(key, Some(EntryKey::Usable { .. })) {
         stored_secrets.push(SecretField::SshPrivateKey);
     }
+    let kind = typed_kind(entry).filter(|_| key.is_none());
+    if let Some(kind) = kind {
+        stored_secrets.extend(stored_typed_secrets(entry, kind));
+    }
     let mut custom = Vec::new();
     for (index, field) in custom_fields(entry).enumerate() {
         if !field.value.is_empty() {
@@ -585,7 +618,11 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
         id: item_id(entry),
         name: name_of(entry),
         item_type,
-        subtitle: username.clone(),
+        subtitle: match item_type {
+            ItemType::Card => card_subtitle(entry),
+            ItemType::Identity => identity_subtitle(entry),
+            _ => username.clone(),
+        },
         username: username.filter(|_| item_type == ItemType::Login),
         uris,
         public_key,
@@ -598,7 +635,7 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
         edit_refusal,
         trash_refusal,
         restore_refusal,
-        card: None,
-        identity: None,
+        card: (kind == Some(TypedKind::Card)).then(|| listed_card(entry)),
+        identity: (kind == Some(TypedKind::Identity)).then(|| listed_identity(entry)),
     }
 }

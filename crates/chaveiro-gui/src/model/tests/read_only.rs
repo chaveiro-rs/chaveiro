@@ -48,8 +48,8 @@ fn an_unlocked_database_the_agent_writes_offers_writes_and_still_no_login_or_syn
     );
     assert_eq!(
         view.vault.writes.can_create_kinds,
-        ItemKind::ALL.map(|kind| kind == ItemKind::Note),
-        "(unlocked database the agent writes): expected a note offered, and no card or identity"
+        ItemKind::ALL.map(|_| true),
+        "(unlocked database the agent writes): expected a note, a card and an identity offered"
     );
     // A login has no place on a file.
     assert!(model.login("").is_empty(), "(database): expected no login to start");
@@ -58,6 +58,26 @@ fn an_unlocked_database_the_agent_writes_offers_writes_and_still_no_login_or_syn
     assert!(
         model.view(now).vault.editor.is_some(),
         "(database the agent writes): expected the New login form to open"
+    );
+}
+
+/// An agent that writes to the database but lists no `vault-database-cards` refuses cards
+/// and identities there: the window offers a note alone.
+#[test]
+fn a_database_offers_no_card_or_identity_to_an_agent_that_does_not_write_them_there() {
+    let daemon = fixture("keepass");
+    let (mut model, _, now) = database_model("keepass");
+    let Event::Polled { mut status, keys, .. } = poll_once(&daemon) else {
+        panic!("(poll): expected the fixture to answer");
+    };
+    if let Some(listed) = &mut status.capabilities {
+        listed.retain(|name| name != capability::DATABASE_CARDS);
+    }
+    model.apply(Event::Polled { status, keys, items: None }, now);
+    assert_eq!(
+        model.view(now).vault.writes.can_create_kinds,
+        ItemKind::ALL.map(|kind| kind == ItemKind::Note),
+        "(database, older agent): expected a note offered, and no card or identity"
     );
 }
 
