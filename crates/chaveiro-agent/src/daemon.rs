@@ -239,6 +239,9 @@ pub(crate) struct DaemonState {
     /// The names of the vaults the configuration named at start, opened or not, in the
     /// order of the file: which one is the default does not change when one fails to open.
     vault_names: Vec<String>,
+    /// The setting that named each of those vaults' source at start, by the vault's name,
+    /// under the table the file wrote: `vault.server`, `vaults.work.path`.
+    source_settings_at_start: BTreeMap<String, String>,
     /// The configuration in effect. Held while the key list is rebuilt, so a reload and a
     /// change of the vault cannot interleave.
     config: Mutex<Config>,
@@ -774,25 +777,15 @@ impl DaemonState {
             if now == then {
                 continue;
             }
-            // The table that names the source the file now asks for, or named the one
-            // the daemon keeps.
-            let table = configured.map_or_else(
-                || {
-                    if config.vaults.is_empty() {
-                        "vault".to_owned()
-                    } else {
-                        format!("vaults.{name}")
-                    }
-                },
-                |vault| vault.table.clone(),
+            // The setting that names the source the file now asks for, or named the one
+            // the daemon keeps, under the table the file wrote it in then.
+            let setting = configured.map_or_else(
+                || self.source_settings_at_start.get(name).cloned().unwrap_or_default(),
+                source_setting,
             );
-            let setting = match configured.map(|vault| &vault.source) {
-                Some(VaultSource::KeePass { .. }) => "path",
-                Some(VaultSource::Bitwarden { .. }) | None => "server",
-            };
             problems.push(KeyProblem {
                 kind: ProblemKind::Agent,
-                name: format!("{table}.{setting}"),
+                name: setting,
                 message: format!(
                     "changed to {}; the daemon keeps {} until it is restarted",
                     now.unwrap_or("no vault"),
@@ -802,6 +795,16 @@ impl DaemonState {
         }
         problems
     }
+}
+
+/// The setting that names the source of `vault`, under its table: `vault.server`,
+/// `vaults.work.path`.
+fn source_setting(vault: &VaultConfig) -> String {
+    let setting = match vault.source {
+        VaultSource::KeePass { .. } => "path",
+        VaultSource::Bitwarden { .. } => "server",
+    };
+    format!("{}.{setting}", vault.table)
 }
 
 /// Which entries of `config` `vault` serves: those that name it, and those that name no
@@ -1527,6 +1530,11 @@ impl Daemon {
             hosts,
             prompter,
             vault_names: config.vaults.iter().map(|vault| vault.name.clone()).collect(),
+            source_settings_at_start: config
+                .vaults
+                .iter()
+                .map(|vault| (vault.name.clone(), source_setting(vault)))
+                .collect(),
             vaults,
             vault_failures,
             config: Mutex::new(Config::default()),

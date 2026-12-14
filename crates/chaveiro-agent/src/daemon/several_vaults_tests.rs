@@ -311,9 +311,36 @@ fn a_vault_changed_in_the_file_is_reported_under_its_table() {
     assert_eq!(
         problems_of(dropped),
         [(
-            "vaults.work.server".to_owned(),
+            "vaults.work.path".to_owned(),
             "changed to no vault; the daemon keeps ~/work.kdbx until it is restarted".to_owned()
         )]
+    );
+}
+
+/// #208: a vault the file drops is named by the table and the setting it had at start:
+/// `vault.server` for a `[vault]` table, whatever tables the file has now. Naming the
+/// table from the file as it is now said `vaults.default.server`.
+#[test]
+fn a_vault_dropped_from_the_file_is_reported_under_the_table_it_had() {
+    let sandbox =
+        Sandbox::new("vaults-dropped-table", "[vault]\nserver = \"https://vault.example.com\"\n");
+    let replacements = Replacements {
+        vault_account: Some(Box::new(FakeVaultAccount::locked())),
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let config: Config =
+        "[vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n".parse().unwrap();
+    let names: Vec<String> = daemon
+        .state()
+        .fixed_at_start_problems(&config)
+        .into_iter()
+        .map(|problem| problem.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["vaults.work.path", "vault.server"],
+        "(problems): expected work as added and the [vault] dropped under its own table"
     );
 }
 
