@@ -791,6 +791,8 @@ fn a_database_is_described_by_its_header_alone() {
 
 mod write;
 
+mod rekey;
+
 mod quick_unlock {
     use std::sync::{Arc, Mutex};
 
@@ -1148,5 +1150,42 @@ mod quick_unlock {
         ));
         assert!(matches!(account.state(), VaultState::Locked { .. }));
         assert_eq!(account.quick_unlock_status(&LIMITS), Ok(QuickUnlockStatus::NotEnrolled));
+    }
+
+    #[test]
+    fn a_new_master_key_turns_quick_unlock_off_and_deletes_its_credential() {
+        use crate::vault::{KeyFileChange, MasterKeyChange, VaultKeyChanging};
+
+        let quick = QuickScratch::new("quick-rekey");
+        let mut account = quick.account();
+        quick.enable(&mut account, FIXTURE_PASSWORD).unwrap();
+        account.unlock(FIXTURE_PASSWORD).unwrap();
+        let credential = account.quick_unlock_credential_id().unwrap();
+
+        let send = account
+            .start_key_change(&MasterKeyChange {
+                current_password: FIXTURE_PASSWORD,
+                new_password: Some("brand new"),
+                key_file: KeyFileChange::Keep,
+            })
+            .unwrap();
+        let changed = account.finish_key_change(send()).unwrap();
+
+        assert!(!changed.locked, "(change): expected the vault still unlocked");
+        assert_eq!(
+            account.quick_unlock_status(&LIMITS),
+            Ok(QuickUnlockStatus::NotEnrolled),
+            "(after the change): the envelope of the old key is gone"
+        );
+        assert_eq!(quick.tokens.names(), [] as [String; 0], "(store): expected no envelope");
+        assert_eq!(
+            *quick.forgotten.lock().unwrap(),
+            [credential],
+            "(system credential): expected the one of the old key deleted"
+        );
+        // Turned on again, it seals the new key.
+        account.lock();
+        quick.enable(&mut account, "brand new").unwrap();
+        quick.quick_unlock(&mut account, &LIMITS).unwrap();
     }
 }

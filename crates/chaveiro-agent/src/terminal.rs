@@ -192,6 +192,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Ask::Passphrase => TerminalSecret::Passphrase,
         prompt::Ask::MasterPassword => TerminalSecret::MasterPassword,
         prompt::Ask::Code => TerminalSecret::Code,
+        prompt::Ask::NewPassword => TerminalSecret::NewPassword,
         prompt::Ask::Confirm => return None,
     };
     let action = match request.action {
@@ -205,6 +206,8 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::SaveItem { .. } => TerminalAction::SaveItem,
         prompt::Action::RestoreItem => TerminalAction::Restore,
         prompt::Action::RestoreSshKey { .. } => TerminalAction::RestoreSshKey,
+        prompt::Action::CreateDatabase { .. } => TerminalAction::CreateDatabase,
+        prompt::Action::ChangeMasterKey { .. } => TerminalAction::ChangeKey,
         prompt::Action::SshLogin { .. }
         | prompt::Action::SshSignature { .. }
         | prompt::Action::SshUnrecognized => TerminalAction::Other,
@@ -232,6 +235,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
             TerminalSubject::VaultField { item: item.clone(), field: field.clone() }
         }
         prompt::Subject::VaultItem { item } => TerminalSubject::VaultItem { item: item.clone() },
+        prompt::Subject::Database { path } => TerminalSubject::Database { path: path.clone() },
     };
     let code_source = request.code_source.as_ref().map(|source| match source {
         prompt::CodeSource::Authenticator => TerminalCodeSource::Authenticator,
@@ -246,9 +250,46 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::RestoreSshKey { algorithm, fingerprint, policy } => {
             vec![format!("Key: {algorithm} {fingerprint}"), policy_summary(policy)]
         }
+        prompt::Action::CreateDatabase { key_file, key_file_new, key_derivation } => {
+            let mut lines = key_file_lines(key_file.as_deref(), *key_file_new);
+            lines.push(format!("Key derivation: {key_derivation}"));
+            lines
+        }
+        // Read before the current password and again before the new one.
+        prompt::Action::ChangeMasterKey {
+            new_password,
+            key_file,
+            key_file_new,
+            remove_key_file,
+        } => {
+            let mut lines = Vec::new();
+            if !new_password {
+                lines.push("The master password stays.".to_owned());
+            }
+            lines.extend(key_file_lines(key_file.as_deref(), *key_file_new));
+            if *remove_key_file {
+                lines.push("The database will need no key file.".to_owned());
+            }
+            lines
+        }
         _ => Vec::new(),
     };
     Some(TerminalAsk { ask, action, subject, code_source, rejected: None, details })
+}
+
+/// What a terminal reads of the key file a database will need: where it is, and whether
+/// the agent makes it.
+fn key_file_lines(key_file: Option<&str>, key_file_new: bool) -> Vec<String> {
+    key_file
+        .map(|path| {
+            if key_file_new {
+                format!("Key file: {path} (made now: keep a copy, the database opens only with it)")
+            } else {
+                format!("Key file: {path}")
+            }
+        })
+        .into_iter()
+        .collect()
 }
 
 /// The policy of a new SSH key on one line, as the configuration writes it, with each
@@ -712,6 +753,61 @@ mod tests {
             ask.details,
             ["Key: ED25519 SHA256:abc", "Policy: gate none (looser than the default)"]
         );
+    }
+
+    #[test]
+    fn a_new_database_asks_the_terminal_for_a_new_password_with_its_key_file() {
+        let request = prompt::PromptRequest {
+            ask: prompt::Ask::NewPassword,
+            action: prompt::Action::CreateDatabase {
+                key_file: Some("/home/ana/vault.keyx".into()),
+                key_file_new: true,
+                key_derivation: "Argon2id".into(),
+            },
+            subject: prompt::Subject::Database { path: "/home/ana/vault.kdbx".to_owned() },
+            ..passphrase_request(10_000)
+        };
+        let ask = terminal_ask(&request).unwrap();
+        assert_eq!(
+            (ask.ask, ask.action, &ask.subject),
+            (
+                TerminalSecret::NewPassword,
+                TerminalAction::CreateDatabase,
+                &TerminalSubject::Database { path: "/home/ana/vault.kdbx".into() }
+            ),
+            "(new database): (secret, action, subject)"
+        );
+        assert_eq!(
+            ask.details,
+            [
+                "Key file: /home/ana/vault.keyx (made now: keep a copy, the database opens only \
+                 with it)",
+                "Key derivation: Argon2id"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_change_tells_the_terminal_what_stays_and_what_goes() {
+        let request = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::ChangeMasterKey {
+                new_password: false,
+                key_file: None,
+                key_file_new: false,
+                remove_key_file: true,
+            },
+            subject: prompt::Subject::Database { path: "/home/ana/vault.kdbx".to_owned() },
+            ..passphrase_request(10_000)
+        };
+        let ask = terminal_ask(&request).unwrap();
+        assert_eq!(ask.action, TerminalAction::ChangeKey);
+        assert_eq!(
+            ask.details,
+            ["The master password stays.", "The database will need no key file."]
+        );
+        assert_eq!(key_file_lines(Some("/k.keyx"), false), ["Key file: /k.keyx"]);
+        assert!(key_file_lines(None, true).is_empty(), "(no key file): expected no line");
     }
 
     #[test]

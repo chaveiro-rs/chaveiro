@@ -67,6 +67,9 @@ pub enum Failure {
     /// Quick unlock was not turned on before anything was sent: Windows Hello cannot run
     /// here, or the user said no at the terminal.
     QuickUnlockNotAsked(String),
+    /// A file named on the command line has no absolute path, such as an empty one;
+    /// nothing was sent.
+    FileName(String),
 }
 
 impl fmt::Display for Failure {
@@ -104,7 +107,8 @@ impl fmt::Display for Failure {
             | Self::VaultNotReady(message)
             | Self::NotForThisVault(message)
             | Self::KeyInput(message)
-            | Self::QuickUnlockNotAsked(message) => f.write_str(message),
+            | Self::QuickUnlockNotAsked(message)
+            | Self::FileName(message) => f.write_str(message),
         }
     }
 }
@@ -289,7 +293,40 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultRestore { .. }
             | Command::SshNew { .. }
             | Command::SshImport { .. }
+            | Command::VaultKeepassCreate { .. }
+            | Command::VaultKeepassChangeKey { .. }
     )
+}
+
+/// `file` as typed, made absolute against the current directory: the agent runs in
+/// another one, and takes absolute paths only. Not resolved further, so a link stays a
+/// link and a file that does not exist yet can be named.
+///
+/// # Errors
+/// [`Failure::FileName`] for a name with no absolute form, such as an empty one.
+fn absolute_file(option: &str, file: &str) -> Result<String, Failure> {
+    let absolute = std::path::absolute(file).map_err(|error| {
+        Failure::FileName(format!("({option}): expected a file name | received: {file:?}, {error}"))
+    })?;
+    absolute.into_os_string().into_string().map_err(|name| {
+        Failure::FileName(format!("({option}): expected a path in UTF-8 | received: {name:?}"))
+    })
+}
+
+/// What `chaveiro vault keepass create` says while the agent's dialog is open.
+#[must_use]
+pub fn new_database_notice() -> &'static str {
+    tr!("Type the new database's master password twice in the chaveiro dialog.")
+}
+
+/// What `chaveiro vault keepass change-key` says while the agent's dialog is open.
+#[must_use]
+pub fn change_key_notice(keep_password: bool) -> &'static str {
+    if keep_password {
+        tr!("Type the current master password in the chaveiro dialog.")
+    } else {
+        tr!("Type the current master password in the chaveiro dialog, then the new one twice.")
+    }
 }
 
 /// Whether a question of the agent goes to its dialog. Always, without a terminal to
@@ -1285,6 +1322,27 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_vault(client, notice, offers_terminal)?;
             Request::VaultGet { item: item.clone(), field: field.clone(), prompt: true }
         }
+        Command::VaultKeepassCreate { path, key_file, .. } => {
+            let path = absolute_file("vault keepass create", path)?;
+            let key_file =
+                key_file.as_deref().map(|file| absolute_file("--key-file", file)).transpose()?;
+            if the_dialog_asks(client, offers_terminal)? {
+                notice(new_database_notice());
+            }
+            Request::VaultKeepassCreate { path, key_file }
+        }
+        Command::VaultKeepassChangeKey { key_file, remove_key_file, keep_password, .. } => {
+            let key_file =
+                key_file.as_deref().map(|file| absolute_file("--key-file", file)).transpose()?;
+            if the_dialog_asks(client, offers_terminal)? {
+                notice(change_key_notice(*keep_password));
+            }
+            Request::VaultKeepassChangeKey {
+                key_file,
+                remove_key_file: *remove_key_file,
+                keep_password: *keep_password,
+            }
+        }
         Command::Reload => {
             return reload(client, style).map(|reloaded| Zeroizing::new(reloaded.report));
         }
@@ -1379,6 +1437,20 @@ pub fn execute<S: Read + Write + Sync>(
             tr!("The agent locked its keys and is stopping.\n").to_owned()
         }
         (Command::Gui, Response::WindowOpened { already }) => render::window_opened(already),
+        (Command::VaultKeepassCreate { json: true, .. }, Response::KeepassCreated(created)) => {
+            pretty_json(&created)
+        }
+        (Command::VaultKeepassCreate { json: false, .. }, Response::KeepassCreated(created)) => {
+            render::keepass_created(&created)
+        }
+        (
+            Command::VaultKeepassChangeKey { json: true, .. },
+            Response::KeepassKeyChanged(changed),
+        ) => pretty_json(&changed),
+        (
+            Command::VaultKeepassChangeKey { json: false, .. },
+            Response::KeepassKeyChanged(changed),
+        ) => render::keepass_key_changed(&changed),
         _ => return Err(Failure::UnexpectedAnswer { request: request.name() }),
     };
     Ok(Zeroizing::new(text))
@@ -2634,6 +2706,95 @@ mod tests {
             problems: Vec::new(),
             capabilities: None,
         }
+    }
+
+    #[test]
+    fn the_keepass_commands_send_absolute_files_and_say_the_dialog_asks() {
+        let here = std::env::current_dir().unwrap();
+        let in_here = |name: &str| here.join(name).to_str().unwrap().to_owned();
+        let created = Response::KeepassCreated(chaveiro_proto::KeepassCreated {
+            path: in_here("new.kdbx"),
+            key_file: None,
+            key_file_created: false,
+            key_derivation: "Argon2id".into(),
+        });
+        let create = Command::VaultKeepassCreate {
+            path: "new.kdbx".into(),
+            key_file: Some("new.keyx".into()),
+            json: false,
+        };
+        let mut client = ScriptedDaemon::answering(&created);
+        let mut notices = Vec::new();
+        let text = execute(
+            &create,
+            &mut client,
+            Style::PLAIN,
+            &mut |line| notices.push(line.to_owned()),
+            None,
+        )
+        .unwrap();
+        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        assert_eq!(
+            sent,
+            Request::VaultKeepassCreate {
+                path: in_here("new.kdbx"),
+                key_file: Some(in_here("new.keyx")),
+            },
+            "(vault keepass create): request sent"
+        );
+        assert_eq!(notices, [new_database_notice()], "(vault keepass create): notices");
+        assert!(text.starts_with("Created the KeePass database"), "received:\n{}", *text);
+
+        let changed = Response::KeepassKeyChanged(chaveiro_proto::KeepassKeyChanged {
+            path: in_here("new.kdbx"),
+            password_changed: false,
+            key_file: None,
+            key_file_changed: true,
+            key_file_created: false,
+            quick_unlock_turned_off: false,
+            vault_locked: false,
+        });
+        let change = Command::VaultKeepassChangeKey {
+            key_file: None,
+            remove_key_file: true,
+            keep_password: true,
+            json: true,
+        };
+        let mut client = ScriptedDaemon::answering(&changed);
+        let mut notices = Vec::new();
+        let text = execute(
+            &change,
+            &mut client,
+            Style::PLAIN,
+            &mut |line| notices.push(line.to_owned()),
+            None,
+        )
+        .unwrap();
+        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        assert_eq!(
+            sent,
+            Request::VaultKeepassChangeKey {
+                key_file: None,
+                remove_key_file: true,
+                keep_password: true
+            },
+            "(vault keepass change-key): request sent"
+        );
+        assert_eq!(notices, [change_key_notice(true)], "(vault keepass change-key): notices");
+        assert!(text.contains("\"key_file_changed\": true"), "(--json) received:\n{}", *text);
+    }
+
+    #[test]
+    fn an_empty_file_name_is_refused_before_anything_is_sent() {
+        let create =
+            Command::VaultKeepassCreate { path: String::new(), key_file: None, json: false };
+        let mut client = ScriptedDaemon::answering(&Response::Stopping);
+        let failure = execute(&create, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap_err();
+        assert!(
+            matches!(&failure, Failure::FileName(message) if message.starts_with("(vault keepass create): expected a file name")),
+            "(empty file): expected Failure::FileName | received: {failure:?}"
+        );
+        assert!(client.into_inner().received.is_empty(), "(empty file): expected nothing sent");
     }
 
     #[test]

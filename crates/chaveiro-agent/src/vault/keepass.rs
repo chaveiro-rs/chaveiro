@@ -43,14 +43,22 @@ use self::remembered::Remembered;
 use crate::diagnostics;
 use crate::vault::{
     FetchedVault, NewerCopyWatch, RevealedSecret, SyncError, VaultAccount, VaultError, VaultFetch,
-    VaultItem, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync, VaultWarning, VaultWriting,
+    VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync,
+    VaultWarning, VaultWriting,
 };
 use chaveiro_vault::account::{QuickUnlockForget, TokenStore};
 use std::collections::BTreeMap;
 
+pub use self::create::{
+    CreatedDatabase, NewDatabaseFile, check_key_file, check_new_database, create_database,
+    make_key_file, new_database_key_derivation,
+};
+
+mod create;
 mod entries;
 mod mapping;
 mod quick;
+mod rekey;
 mod remembered;
 mod write;
 
@@ -94,6 +102,9 @@ struct FileRead {
 /// One KeePass database file.
 pub struct KeePassAccount {
     location: KeePassLocation,
+    /// The key file the configuration named. A change of master key can move `location`
+    /// to another; the configuration keeps naming this one until the user edits it.
+    configured_key_file: Option<PathBuf>,
     /// What the status and the dialogs call the vault: the file's name.
     name: String,
     remembered_file: PathBuf,
@@ -135,6 +146,7 @@ impl KeePassAccount {
         );
         let watch = Arc::new(DatabaseWatch::of(&location.database));
         Self {
+            configured_key_file: location.key_file.clone(),
             location,
             name,
             remembered_file,
@@ -421,6 +433,12 @@ impl VaultAccount for KeePassAccount {
 
     fn write_unavailable(&self) -> Option<String> {
         read_only_reason(&self.location.database)
+    }
+
+    fn key_change_capability(&mut self) -> Option<&mut dyn VaultKeyChanging> {
+        // Even read-only: a change that saved the file must still be finished. The start
+        // checks `write_unavailable` first.
+        Some(self)
     }
 }
 

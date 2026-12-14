@@ -122,9 +122,12 @@ component SegmentedChoice inherits Rectangle {
 }
 
 // The password field with its label and the line a refusal is shown on. It takes the
-// keyboard when it appears and again after every refused attempt.
+// keyboard when it appears and again after every refused attempt. A new password is typed
+// twice: a second field follows, which Enter in the first moves to.
 component SecretEntry inherits VerticalLayout {
     in property <string> label;
+    // The label of the field the secret is typed again in; empty for none.
+    in property <string> confirm-label;
     in property <string> error;
     in property <bool> busy;
     // Show what is typed, for a one-time code read off another screen.
@@ -132,11 +135,15 @@ component SecretEntry inherits VerticalLayout {
     // The host bumps this to ask for a fresh attempt.
     in property <int> attempt;
     in-out property <string> text <=> input.text;
+    in-out property <string> confirmation;
     callback submitted();
     // The field gained (true) or lost (false) the keyboard, and true again every 250 ms
     // while it has it: the host turns macOS secure event input on and off by it, and
     // notices from the missing beats that the field went away.
     callback typing(bool);
+
+    // Bumped to move the keyboard to the second field, which lives under an `if`.
+    private property <int> confirm-focus;
 
     spacing: Theme.gap-tight + 2px;
 
@@ -154,6 +161,7 @@ component SecretEntry inherits VerticalLayout {
     }
     changed attempt => {
         input.text = "";
+        root.confirmation = "";
         input.focus();
     }
 
@@ -168,6 +176,27 @@ component SecretEntry inherits VerticalLayout {
         input-type: root.shown ? InputType.text : InputType.password;
         enabled: !root.busy;
         accessible-label: root.label;
+        accepted => {
+            if (root.confirm-label != "" && root.confirmation == "") {
+                root.confirm-focus += 1;
+            } else {
+                root.submitted();
+            }
+        }
+    }
+
+    // Its label is its placeholder: a row of its own would push the buttons off a small
+    // screen.
+    if root.confirm-label != "": LineEdit {
+        property <int> focus-request: root.confirm-focus;
+        changed focus-request => {
+            self.focus();
+        }
+        input-type: InputType.password;
+        enabled: !root.busy;
+        placeholder-text: root.confirm-label;
+        accessible-label: root.confirm-label;
+        text <=> root.confirmation;
         accepted => {
             root.submitted();
         }
@@ -230,6 +259,10 @@ export component PromptWindow inherits Window {
     in property <string> secret-label;
     // True when the secret is a one-time code, shown as it is typed.
     in property <bool> secret-shown;
+    // For a new password: the label of the field it is typed again in, and what the error
+    // line says while the two differ. Empty for any other secret.
+    in property <string> confirm-label;
+    in property <string> mismatch-error;
     in property <string> error;
     // One muted line above the password field about quick unlock, such as why it turned
     // off; empty for none. The host empties it once the agent has said something newer.
@@ -421,6 +454,18 @@ export component PromptWindow inherits Window {
     // What the user typed in the password field. The field is cleared as soon as the text
     // is handed to the host, so it lives here only while it is being typed.
     private property <string> typed;
+    // The same for the second field of a new password, and whether the last approval found
+    // the two different. Typing in either field clears that.
+    private property <string> confirmed;
+    private property <bool> mismatched;
+    changed typed => {
+        root.mismatched = false;
+    }
+    changed confirmed => {
+        root.mismatched = false;
+    }
+    out property <bool> confirm-entry-shown: root.secret-entry-shown && root.confirm-label != "";
+    out property <string> shown-error: root.mismatched ? root.mismatch-error : root.error;
 
     // False for a moment after the window appears, while the approving buttons do nothing:
     // a click aimed at the window below must not answer a question nobody has read.
@@ -471,8 +516,14 @@ export component PromptWindow inherits Window {
         if (!root.approvable) {
             return;
         }
+        // A new password goes out only once it was typed the same twice.
+        if (root.confirm-label != "" && root.typed != root.confirmed) {
+            root.mismatched = true;
+            return;
+        }
         root.approve(root.typed, burst);
         root.typed = "";
+        root.confirmed = "";
     }
 
     title: "Chaveiro";
@@ -826,11 +877,13 @@ export component PromptWindow inherits Window {
 
                 if !root.hello-waiting: SecretEntry {
                     label: root.secret-label;
+                    confirm-label: root.confirm-label;
                     shown: root.secret-shown;
-                    error: root.error;
+                    error: root.shown-error;
                     busy: root.busy;
                     attempt: root.attempt;
                     text <=> root.typed;
+                    confirmation <=> root.confirmed;
                     submitted => {
                         root.submit(false);
                     }

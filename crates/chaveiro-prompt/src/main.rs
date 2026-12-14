@@ -428,6 +428,8 @@ fn show_view(window: &PromptWindow, prompt_view: &PromptView, opened_active: boo
     window.set_ask_secret(prompt_view.secret_label.is_some());
     window.set_secret_label(prompt_view.secret_label.as_deref().unwrap_or_default().into());
     window.set_secret_shown(prompt_view.secret_shown);
+    window.set_confirm_label(prompt_view.confirm_label.as_deref().unwrap_or_default().into());
+    window.set_mismatch_error(view::new_passwords_differ().into());
     window.set_quick_unlock_notice(prompt_view.quick_unlock_notice.as_str().into());
     window.set_deny_label(prompt_view.decline_label.into());
     let choices: Vec<SharedString> =

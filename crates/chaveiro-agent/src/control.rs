@@ -46,6 +46,7 @@ use crate::policy_edit::{self, EditLimits};
 use crate::reload_approval;
 use crate::requester::requester_of;
 use crate::terminal::{Connection, ConnectionTerminal};
+use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
 use crate::vault::{commands, items, login, write as vault_write};
 
@@ -252,6 +253,23 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             Ok(password) => Response::GeneratedPassword { password },
             Err(error) => Response::Error(error),
         },
+        Request::VaultKeepassCreate { path, key_file } => {
+            match keepass_commands::create(state, caller, path, key_file.as_deref()) {
+                Ok(created) => Response::KeepassCreated(created),
+                Err(error) => Response::Error(error),
+            }
+        }
+        Request::VaultKeepassChangeKey { key_file, remove_key_file, keep_password } => {
+            let request = KeyChangeRequest {
+                key_file: key_file.as_deref(),
+                remove_key_file: *remove_key_file,
+                keep_password: *keep_password,
+            };
+            match keepass_commands::change_key(state, caller, request) {
+                Ok(changed) => Response::KeepassKeyChanged(changed),
+                Err(error) => Response::Error(error),
+            }
+        }
         Request::Reload => reload_approval::reload(state, caller),
         Request::AuditTail { limit } => {
             let limit = usize::try_from((*limit).min(MAX_AUDIT_RECORDS)).unwrap_or(usize::MAX);

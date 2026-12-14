@@ -115,6 +115,9 @@ msgstr "o cliente, não o chaveiro"
 msgid "Server key"
 msgstr "Chave do servidor"
 
+msgid "The new master password again"
+msgstr "A nova senha mestra de novo"
+
 msgid "Log in"
 msgstr "Entrar"
 
@@ -144,6 +147,12 @@ msgstr "Restaurar"
 
 msgid "Turn on"
 msgstr "Ativar"
+
+msgid "Create"
+msgstr "Criar"
+
+msgid "Change key"
+msgstr "Trocar a chave"
 
 msgid "Allow {program} for {span}"
 msgstr "Permitir {program} por {span}"
@@ -249,6 +258,51 @@ msgstr "Carregar uma configuração que afrouxa várias chaves ou configuraçõe
 
 msgid "Turn on quick unlock with Windows Hello?"
 msgstr "Ativar desbloqueio por Windows Hello?"
+
+msgid "Create the KeePass database {name}?"
+msgstr "Criar o banco de dados KeePass {name}?"
+
+msgid "Create a KeePass database?"
+msgstr "Criar um banco de dados KeePass?"
+
+msgid "Change the master key of {name}?"
+msgstr "Trocar a chave mestra de {name}?"
+
+msgid "Change the master key of the database?"
+msgstr "Trocar a chave mestra do banco de dados?"
+
+msgid "The two passwords differ. Type the same password in both fields."
+msgstr "As duas senhas são diferentes. Digite a mesma senha nos dois campos."
+
+msgid "{path} (made now)"
+msgstr "{path} (criado agora)"
+
+msgid "Key file"
+msgstr "Arquivo de chave"
+
+msgid "Key derivation"
+msgstr "Derivação de chave"
+
+msgid "changes"
+msgstr "muda"
+
+msgid "stays"
+msgstr "continua"
+
+msgid "none from now on"
+msgstr "nenhum daqui em diante"
+
+msgid "unchanged"
+msgstr "sem mudança"
+
+msgid "Password"
+msgstr "Senha"
+
+msgid "Keep a copy of the key file somewhere safe: without it the database does not open."
+msgstr "Guarde uma cópia do arquivo de chave em lugar seguro: sem ele o banco de dados não abre."
+
+msgid "Afterwards only the new key opens the database, and quick unlock turns off."
+msgstr "Depois disso só a nova chave abre o banco de dados, e o desbloqueio rápido é desativado."
 
 msgid "Save the new login “{item}”?"
 msgstr "Salvar o novo login “{item}”?"
@@ -664,8 +718,14 @@ msgstr "Frase secreta de {name}"
 msgid "Passphrase"
 msgstr "Frase secreta"
 
+msgid "New master password"
+msgstr "Nova senha mestra"
+
 msgid "Master password for {account}"
 msgstr "Senha mestra de {account}"
+
+msgid "Current master password"
+msgstr "Senha mestra atual"
 
 msgid "Master password"
 msgstr "Senha mestra"

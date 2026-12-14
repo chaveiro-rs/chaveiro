@@ -217,6 +217,13 @@ pub enum Ask {
     /// where the user finds it. The code is short-lived, so the prompter may show it as it
     /// is typed.
     Code,
+    /// A new password for the database in the subject. The prompter asks for it twice and
+    /// sends it only once both match, so a typing slip does not lock the user out of a
+    /// file nobody else can open.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this ask fails to read the request, which counts as a denial.
+    NewPassword,
 }
 
 impl Ask {
@@ -276,6 +283,15 @@ pub enum Subject {
     VaultItem {
         /// Item name.
         item: String,
+    },
+    /// A KeePass database file, for an [`Action::CreateDatabase`] or an
+    /// [`Action::ChangeMasterKey`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this subject fails to read the request, which counts as a denial.
+    Database {
+        /// Where the file is, as the daemon names it.
+        path: String,
     },
 }
 
@@ -453,6 +469,42 @@ pub enum Action {
         /// (`quick_unlock_after_restart = false`). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         password_after_restart: bool,
+    },
+    /// Create the KeePass database in the subject, a file that does not exist yet, under
+    /// the password the request asks for ([`Ask::NewPassword`]).
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    CreateDatabase {
+        /// The key file the database will also need, when it takes one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_file: Option<String>,
+        /// The key file does not exist yet: the daemon makes it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        key_file_new: bool,
+        /// The key derivation the file is saved with, in words.
+        key_derivation: String,
+    },
+    /// Change the master key of the KeePass database in the subject. The daemon asks the
+    /// current master password first ([`Ask::MasterPassword`]), then a new one
+    /// ([`Ask::NewPassword`]) unless the password stays. After the change the old key no
+    /// longer opens the file, and quick unlock is turned off.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    ChangeMasterKey {
+        /// The master password changes.
+        #[serde(default, skip_serializing_if = "is_false")]
+        new_password: bool,
+        /// The key file the database will need from now on, when it changes to one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_file: Option<String>,
+        /// That key file does not exist yet: the daemon makes it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        key_file_new: bool,
+        /// The database will need no key file any more.
+        #[serde(default, skip_serializing_if = "is_false")]
+        remove_key_file: bool,
     },
 }
 
@@ -1148,6 +1200,64 @@ mod tests {
 
         let without = serde_json::to_string(&login_request()).unwrap();
         assert!(!without.contains("quick"), "(request without one): received: {without}");
+    }
+
+    #[test]
+    fn a_new_database_and_a_key_change_have_a_stable_wire_form() {
+        let create = PromptRequest {
+            ask: Ask::NewPassword,
+            subject: Subject::Database { path: "/home/ana/vault.kdbx".into() },
+            action: Action::CreateDatabase {
+                key_file: Some("/home/ana/vault.keyx".into()),
+                key_file_new: true,
+                key_derivation: "Argon2id, 10 passes, 64 MiB, 2 lanes".into(),
+            },
+            quick_unlock: None,
+            ..login_request()
+        };
+        let json = serde_json::to_value(&create).unwrap();
+        assert_eq!(json["ask"], "new-password");
+        assert_eq!(
+            json["subject"],
+            serde_json::json!({ "type": "database", "path": "/home/ana/vault.kdbx" })
+        );
+        assert_eq!(
+            json["action"],
+            serde_json::json!({
+                "type": "create-database",
+                "key-file": "/home/ana/vault.keyx",
+                "key-file-new": true,
+                "key-derivation": "Argon2id, 10 passes, 64 MiB, 2 lanes"
+            })
+        );
+        let line = serde_json::to_string(&create).unwrap();
+        assert_eq!(serde_json::from_str::<PromptRequest>(&line).unwrap(), create);
+        assert!(Ask::NewPassword.needs_secret(), "(new password): expected a secret in the answer");
+
+        let change = Action::ChangeMasterKey {
+            new_password: true,
+            key_file: None,
+            key_file_new: false,
+            remove_key_file: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&change).unwrap(),
+            serde_json::json!({
+                "type": "change-master-key",
+                "new-password": true,
+                "remove-key-file": true
+            })
+        );
+        let only_type = serde_json::json!({ "type": "change-master-key" });
+        assert_eq!(
+            serde_json::from_value::<Action>(only_type).unwrap(),
+            Action::ChangeMasterKey {
+                new_password: false,
+                key_file: None,
+                key_file_new: false,
+                remove_key_file: false
+            }
+        );
     }
 
     #[test]

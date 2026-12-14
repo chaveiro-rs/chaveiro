@@ -2798,6 +2798,16 @@ impl FixtureDaemon {
                 &FixtureWrite::EditTyped { item, write: TypedWrite::of_identity_changes(changes) },
                 withdrawal,
             ),
+            // The window sends neither: they are commands of the CLI.
+            Request::VaultKeepassCreate { .. } | Request::VaultKeepassChangeKey { .. } => {
+                Err(refusal(
+                    ErrorCode::UnknownRequest,
+                    format!(
+                        "(request): expected a request the window sends | received: {:?}",
+                        request.name()
+                    ),
+                ))
+            }
         }
     }
 }

@@ -101,6 +101,12 @@ msgstr "Desbloqueia o cofre com o Windows Hello daqui em diante; desativa\nem qu
 msgid "Stop it and delete the Windows Hello key"
 msgstr "Desativa e exclui a chave do Windows Hello"
 
+msgid "Make a new KeePass database (KDBX 4, Argon2id). The agent asks\nfor its master password, twice; --key-file adds a key file,\nmade now if it does not exist"
+msgstr "Cria um novo banco de dados KeePass (KDBX 4, Argon2id). O agente\npede a senha mestra dele duas vezes; --key-file acrescenta um\narquivo de chave, criado agora se não existir"
+
+msgid "Change the master key of the KeePass database the agent serves.\nThe agent asks for the current password, then the new one\ntwice unless --keep-password; quick unlock turns off"
+msgstr "Troca a chave mestra do banco de dados KeePass que o agente serve.\nO agente pede a senha atual e depois a nova duas vezes, a menos\nque --keep-password; o desbloqueio rápido é desativado"
+
 msgid "Open the agent's password manager window, or bring it forward"
 msgstr "Abre a janela do gerenciador de senhas do agente ou a traz à frente"
 
@@ -134,8 +140,8 @@ msgstr "Um banco de dados KeePass não tem conta em que entrar, então vault log
 msgid "Options:"
 msgstr "Opções:"
 
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, log)"
-msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, vault keepass, log)"
+msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault restore, vault keepass, log)"
 
 msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks"
 msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta"
@@ -205,6 +211,15 @@ msgstr "Imprime as chaves públicas como linhas de authorized_keys (ssh keys)"
 
 msgid "The new key's policy, saved in its item as chaveiro.* fields and\nread as the configuration reads them (ssh new, ssh import); a\nlist is comma-separated"
 msgstr "A política da nova chave, salva no item como campos chaveiro.* e\nlida como a configuração as lê (ssh new, ssh import); uma\nlista é separada por vírgulas"
+
+msgid "The key file the database opens with, besides the password;\nmade now when it does not exist (vault keepass create,\nchange-key)"
+msgstr "O arquivo de chave com que o banco de dados abre, além da senha;\ncriado agora quando não existe (vault keepass create,\nchange-key)"
+
+msgid "Open the database with the password alone from now on\n(vault keepass change-key)"
+msgstr "Abre o banco de dados só com a senha daqui em diante\n(vault keepass change-key)"
+
+msgid "Keep the master password and change the key file only\n(vault keepass change-key)"
+msgstr "Mantém a senha mestra e troca só o arquivo de chave\n(vault keepass change-key)"
 
 msgid "How many log entries to show (log; default 20)"
 msgstr "Quantas entradas do registro mostrar (log; padrão 20)"
@@ -567,6 +582,39 @@ msgstr "Desbloqueio rápido ativado: o cofre desbloqueia com o Windows Hello. El
 
 msgid "Quick unlock is off and its Windows Hello key is deleted.\n"
 msgstr "Desbloqueio rápido desativado e a chave dele no Windows Hello foi excluída.\n"
+
+msgid "Created the KeePass database {path} ({key_derivation}).\n"
+msgstr "Banco de dados KeePass {path} criado ({key_derivation}).\n"
+
+msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
+msgstr "Para o agente servi-lo, ponha estas linhas na configuração e reinicie o agente:\n"
+
+msgid "Changed the master password of {path}.\n"
+msgstr "Senha mestra de {path} trocada.\n"
+
+msgid "Changed the key file of {path}; the master password stays.\n"
+msgstr "Arquivo de chave de {path} trocado; a senha mestra continua a mesma.\n"
+
+msgid "It opens without a key file now.\n"
+msgstr "Agora ele abre sem arquivo de chave.\n"
+
+msgid "Set key_file = {key_file} under [vault] in the configuration before the agent next starts: it opens the database with the old key file until then.\n"
+msgstr "Defina key_file = {key_file} em [vault] na configuração antes que o agente inicie de novo: até lá ele abre o banco de dados com o arquivo de chave antigo.\n"
+
+msgid "Remove key_file from [vault] in the configuration before the agent next starts.\n"
+msgstr "Tire key_file de [vault] na configuração antes que o agente inicie de novo.\n"
+
+msgid "Quick unlock is off: it held the old key. `chaveiro vault quick-unlock enable` turns it on again.\n"
+msgstr "Desbloqueio rápido desativado: ele guardava a chave antiga. `chaveiro vault quick-unlock enable` o ativa de novo.\n"
+
+msgid "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n"
+msgstr "O cofre está bloqueado: `chaveiro vault unlock` o abre com a nova chave.\n"
+
+msgid "Made the key file {key_file}. Keep a copy somewhere safe: without it the database does not open.\n"
+msgstr "Arquivo de chave {key_file} criado. Guarde uma cópia em lugar seguro: sem ele o banco de dados não abre.\n"
+
+msgid "It also opens with the key file {key_file}.\n"
+msgstr "Ele também abre com o arquivo de chave {key_file}.\n"
 
 msgid "Vault synced: {keys} at hand.\n"
 msgstr "Cofre sincronizado: {keys} à mão.\n"
@@ -984,6 +1032,15 @@ msgid_plural "The code is good for {seconds} more seconds."
 msgstr[0] "O código vale por mais {seconds} segundo."
 msgstr[1] "O código vale por mais {seconds} segundos."
 
+msgid "Type the new database's master password twice in the chaveiro dialog."
+msgstr "Digite duas vezes a senha mestra do novo banco de dados no diálogo do chaveiro."
+
+msgid "Type the current master password in the chaveiro dialog."
+msgstr "Digite a senha mestra atual no diálogo do chaveiro."
+
+msgid "Type the current master password in the chaveiro dialog, then the new one twice."
+msgstr "Digite a senha mestra atual no diálogo do chaveiro e depois a nova duas vezes."
+
 msgid "Type the passphrase of {key} in the chaveiro dialog."
 msgstr "Digite a frase secreta de {key} no diálogo do chaveiro."
 
@@ -1039,6 +1096,9 @@ msgstr "O agente bloqueou as chaves e está parando.\n"
 msgid "The agent asks for something this chaveiro does not know how to ask. Update chaveiro, or answer in the agent's dialog.\n"
 msgstr "O agente pede algo que este chaveiro não sabe como pedir. Atualize o chaveiro ou responda no diálogo do agente.\n"
 
+msgid "The two passwords differ. Try again.\n"
+msgstr "As duas senhas são diferentes. Tente de novo.\n"
+
 msgid "\nThe agent stopped waiting for this answer. Nothing typed was sent.\n"
 msgstr "\nO agente parou de esperar por esta resposta. Nada do que foi digitado foi enviado.\n"
 
@@ -1078,8 +1138,17 @@ msgstr "Senha mestra, para restaurar a chave SSH {item} da lixeira e servi-la de
 msgid "Master password, for {item}: "
 msgstr "Senha mestra, para {item}: "
 
+msgid "Current master password of {path}: "
+msgstr "Senha mestra atual de {path}: "
+
 msgid "Master password: "
 msgstr "Senha mestra: "
+
+msgid "New master password for {path}: "
+msgstr "Nova senha mestra para {path}: "
+
+msgid "New master password: "
+msgstr "Nova senha mestra: "
 
 msgid "Code from your authenticator app: "
 msgstr "Código do seu app autenticador: "

@@ -62,6 +62,9 @@ pub struct PromptView {
     pub warning: String,
     /// Label of the password field, when the request asks for a secret.
     pub secret_label: Option<String>,
+    /// Label of the second field a new password is typed again in; `None` for any other
+    /// secret. The dialog sends the password only once both fields match.
+    pub confirm_label: Option<String>,
     /// True when what is typed in that field is shown instead of dots: a one-time code is
     /// read off another screen and is worthless a minute later.
     pub secret_shown: bool,
@@ -358,6 +361,9 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         Action::RestoreSshKey { algorithm, fingerprint, policy } => {
             ssh_key_facts(algorithm, Some(fingerprint), policy)
         }
+        Action::CreateDatabase { .. } | Action::ChangeMasterKey { .. } => {
+            database_facts(&request.action)
+        }
         _ => Vec::new(),
     };
     facts.push(origin_fact(&request.origin));
@@ -398,6 +404,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         facts,
         warning: warning(&request.origin, &request.action, unrecognized, loosening),
         secret_label,
+        confirm_label: (request.ask == Ask::NewPassword)
+            .then(|| tr!("The new master password again").to_owned()),
         quick_unlock_notice,
         secret_shown: request.ask == Ask::Code,
         retention,
@@ -419,6 +427,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::DeleteItem => tr!("Delete for good"),
             Action::RestoreItem | Action::RestoreSshKey { .. } => tr!("Restore"),
             Action::EnableQuickUnlock { .. } => tr!("Turn on"),
+            Action::CreateDatabase { .. } => tr!("Create"),
+            Action::ChangeMasterKey { .. } => tr!("Change key"),
         },
         decline_label: decline_label(&request.action),
         offers_hello: request
@@ -498,7 +508,7 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 item = item
             ),
             Subject::VaultItem { item } => tr!("Reveal \u{201c}{item}\u{201d}?", item = item),
-            Subject::Vault { .. } | Subject::Configuration { .. } => {
+            Subject::Vault { .. } | Subject::Configuration { .. } | Subject::Database { .. } => {
                 tr!("Reveal the vault?").into()
             }
         },
@@ -507,7 +517,7 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::VaultField { item, .. } | Subject::VaultItem { item } => {
                 tr!("Unlock {item}?", item = item)
             }
-            Subject::Vault { .. } | Subject::Configuration { .. } => {
+            Subject::Vault { .. } | Subject::Configuration { .. } | Subject::Database { .. } => {
                 tr!("Unlock the vault?").into()
             }
         },
@@ -516,14 +526,16 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::SshKey { .. }
             | Subject::VaultField { .. }
             | Subject::VaultItem { .. }
-            | Subject::Configuration { .. } => tr!("Log in?").into(),
+            | Subject::Configuration { .. }
+            | Subject::Database { .. } => tr!("Log in?").into(),
         },
         Action::ChangePolicy { .. } => match subject {
             Subject::SshKey { name, .. } => tr!("Change the policy of {name}?", name = name),
             Subject::VaultField { .. }
             | Subject::VaultItem { .. }
             | Subject::Vault { .. }
-            | Subject::Configuration { .. } => tr!("Change a policy?").into(),
+            | Subject::Configuration { .. }
+            | Subject::Database { .. } => tr!("Change a policy?").into(),
         },
         Action::SaveLogin { new, .. } => save_headline(SavedKind::Login, *new, subject),
         Action::SaveItem { kind, new, .. } => save_headline(SavedKind::of(*kind), *new, subject),
@@ -531,9 +543,10 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
                 tr!("Restore \u{201c}{item}\u{201d} from the trash?", item = item)
             }
-            Subject::SshKey { .. } | Subject::Vault { .. } | Subject::Configuration { .. } => {
-                tr!("Restore an item from the trash?").into()
-            }
+            Subject::SshKey { .. }
+            | Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. } => tr!("Restore an item from the trash?").into(),
         },
         // Once restored the key signs again, under its policy: the headline says so.
         Action::RestoreSshKey { .. } => match subject {
@@ -541,7 +554,10 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 "Restore the SSH key \u{201c}{item}\u{201d} from the trash and serve it again?",
                 item = item
             ),
-            Subject::SshKey { .. } | Subject::Vault { .. } | Subject::Configuration { .. } => {
+            Subject::SshKey { .. }
+            | Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. } => {
                 tr!("Restore an SSH key from the trash and serve it again?").into()
             }
         },
@@ -549,25 +565,28 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
                 tr!("Save the new SSH key \u{201c}{item}\u{201d}?", item = item)
             }
-            Subject::SshKey { .. } | Subject::Vault { .. } | Subject::Configuration { .. } => {
-                tr!("Save a new SSH key?").into()
-            }
+            Subject::SshKey { .. }
+            | Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. } => tr!("Save a new SSH key?").into(),
         },
         Action::TrashItem => match subject {
             Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
                 tr!("Move \u{201c}{item}\u{201d} to the trash?", item = item)
             }
-            Subject::SshKey { .. } | Subject::Vault { .. } | Subject::Configuration { .. } => {
-                tr!("Move an item to the trash?").into()
-            }
+            Subject::SshKey { .. }
+            | Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. } => tr!("Move an item to the trash?").into(),
         },
         Action::DeleteItem => match subject {
             Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
                 tr!("Delete \u{201c}{item}\u{201d} for good?", item = item)
             }
-            Subject::SshKey { .. } | Subject::Vault { .. } | Subject::Configuration { .. } => {
-                tr!("Delete an item for good?").into()
-            }
+            Subject::SshKey { .. }
+            | Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. } => tr!("Delete an item for good?").into(),
         },
         Action::ReloadConfiguration { keys, settings, .. } => {
             match (keys.as_slice(), settings.is_empty()) {
@@ -581,6 +600,90 @@ fn headline(action: &Action, subject: &Subject) -> String {
             }
         }
         Action::EnableQuickUnlock { .. } => tr!("Turn on quick unlock with Windows Hello?").into(),
+        Action::CreateDatabase { .. } => match subject {
+            Subject::Database { path } => {
+                tr!("Create the KeePass database {name}?", name = file_name_of(path))
+            }
+            _ => tr!("Create a KeePass database?").into(),
+        },
+        Action::ChangeMasterKey { .. } => match subject {
+            Subject::Database { path } => {
+                tr!("Change the master key of {name}?", name = file_name_of(path))
+            }
+            _ => tr!("Change the master key of the database?").into(),
+        },
+    }
+}
+
+/// What the error line says while the two fields of a new password differ.
+#[must_use]
+pub fn new_passwords_differ() -> &'static str {
+    tr!("The two passwords differ. Type the same password in both fields.")
+}
+
+/// The last part of `path`, whichever separator it uses: what a headline names a file by.
+fn file_name_of(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}
+
+/// The lines of a new database or a key change: what the database will need to open, and
+/// how its key is derived.
+fn database_facts(action: &Action) -> Vec<Fact> {
+    let key_file_value = |path: &str, new: bool| {
+        if new { tr!("{path} (made now)", path = path) } else { path.to_owned() }
+    };
+    match action {
+        Action::CreateDatabase { key_file, key_file_new, key_derivation } => {
+            let mut facts: Vec<Fact> = key_file
+                .iter()
+                .map(|path| Fact {
+                    label: tr!("Key file"),
+                    value: key_file_value(path, *key_file_new),
+                    caution: false,
+                })
+                .collect();
+            facts.push(Fact {
+                label: tr!("Key derivation"),
+                value: key_derivation.clone(),
+                caution: false,
+            });
+            facts
+        }
+        Action::ChangeMasterKey { new_password, key_file, key_file_new, remove_key_file } => {
+            let password = if *new_password { tr!("changes") } else { tr!("stays") };
+            let key_file = match (key_file, remove_key_file) {
+                (Some(path), _) => key_file_value(path, *key_file_new),
+                (None, true) => tr!("none from now on").to_owned(),
+                // Its own word: some languages agree it with the noun.
+                (None, false) => tr!("unchanged").to_owned(),
+            };
+            vec![
+                Fact { label: tr!("Password"), value: password.to_owned(), caution: false },
+                Fact { label: tr!("Key file"), value: key_file, caution: false },
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What the dialog of a new database or a key change warns of: a key file made now is the
+/// only copy, and a new key ends quick unlock.
+fn database_warning(action: &Action) -> Option<String> {
+    let copy =
+        tr!("Keep a copy of the key file somewhere safe: without it the database does not open.");
+    match action {
+        Action::CreateDatabase { key_file_new: true, .. } => Some(copy.to_owned()),
+        // A key file made now says enough: the database will not open without it.
+        Action::ChangeMasterKey { key_file_new: true, .. } => Some(copy.to_owned()),
+        Action::ChangeMasterKey { .. } => Some(
+            tr!("Afterwards only the new key opens the database, and quick unlock turns off.")
+                .to_owned(),
+        ),
+        _ => None,
     }
 }
 
@@ -609,7 +712,10 @@ impl SavedKind {
 fn save_headline(kind: SavedKind, new: bool, subject: &Subject) -> String {
     let item = match subject {
         Subject::VaultItem { item } | Subject::VaultField { item, .. } => Some(item.as_str()),
-        Subject::SshKey { .. } | Subject::Vault { .. } | Subject::Configuration { .. } => None,
+        Subject::SshKey { .. }
+        | Subject::Vault { .. }
+        | Subject::Configuration { .. }
+        | Subject::Database { .. } => None,
     };
     match (kind, new, item) {
         (SavedKind::Login, true, Some(item)) => {
@@ -704,7 +810,9 @@ fn decline_label(action: &Action) -> &'static str {
         | Action::Login
         | Action::ChangePolicy { .. }
         | Action::ReloadConfiguration { .. }
-        | Action::EnableQuickUnlock { .. } => tr!("Cancel"),
+        | Action::EnableQuickUnlock { .. }
+        | Action::CreateDatabase { .. }
+        | Action::ChangeMasterKey { .. } => tr!("Cancel"),
         _ => tr!("Deny"),
     }
 }
@@ -975,7 +1083,7 @@ fn subject_line(subject: &Subject) -> String {
         }
         Subject::VaultItem { item } => tr!("{item} \u{b7} vault", item = item),
         Subject::Vault { account, server } => format!("{account} \u{b7} {server}"),
-        Subject::Configuration { path } => path.clone(),
+        Subject::Configuration { path } | Subject::Database { path } => path.clone(),
     }
 }
 
@@ -1361,6 +1469,11 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
             .chain(about_origin.map(str::to_owned))
             .collect::<Vec<_>>()
             .join(" ");
+    } else if let Some(database) = database_warning(action) {
+        return std::iter::once(database)
+            .chain(about_origin.map(str::to_owned))
+            .collect::<Vec<_>>()
+            .join(" ");
     } else if matches!(action, Action::DeleteItem) {
         Some(delete_for_good_warning())
     } else if matches!(action, Action::SaveSshKey { .. }) {
@@ -1426,10 +1539,12 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             ) => tr!("Passphrase for {name}", name = name),
             _ => tr!("Passphrase").to_owned(),
         }),
+        Ask::NewPassword => Some(tr!("New master password").to_owned()),
         Ask::MasterPassword => Some(match &request.subject {
             Subject::Vault { account, .. } => {
                 tr!("Master password for {account}", account = account)
             }
+            Subject::Database { .. } => tr!("Current master password").to_owned(),
             Subject::SshKey { .. }
             | Subject::VaultField { .. }
             | Subject::VaultItem { .. }

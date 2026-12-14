@@ -16,9 +16,10 @@ use chaveiro_platform::local_time::UtcOffsets;
 use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
-    MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey, SshKeyCertificate, SshKeyCertificateState,
-    SshKeyState, VaultItem, VaultItemType, VaultLoginMethod, VaultQuickUnlock, VaultSshKeyCreated,
-    VaultState, VaultStatus, VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
+    KeepassCreated, KeepassKeyChanged, MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey,
+    SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultItem, VaultItemType,
+    VaultLoginMethod, VaultQuickUnlock, VaultSshKeyCreated, VaultState, VaultStatus, VaultWritten,
+    local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -444,6 +445,107 @@ pub fn quick_unlock_enabled(held: &VaultQuickUnlock) -> String {
 #[must_use]
 pub fn quick_unlock_disabled() -> String {
     tr!("Quick unlock is off and its Windows Hello key is deleted.\n").to_owned()
+}
+
+/// `chaveiro vault keepass create`: the new file, what else it needs to open, and how to
+/// have the agent serve it.
+#[must_use]
+pub fn keepass_created(created: &KeepassCreated) -> String {
+    let mut text = tr!(
+        "Created the KeePass database {path} ({key_derivation}).\n",
+        path = created.path,
+        key_derivation = created.key_derivation
+    );
+    if let Some(key_file) = &created.key_file {
+        text.push_str(&key_file_line(key_file, created.key_file_created));
+    }
+    let settings = match &created.key_file {
+        Some(key_file) => format!(
+            "[vault]\nkind = \"keepass\"\npath = {}\nkey_file = {}\n",
+            toml_string(&created.path),
+            toml_string(key_file)
+        ),
+        None => format!("[vault]\nkind = \"keepass\"\npath = {}\n", toml_string(&created.path)),
+    };
+    text.push_str(tr!(
+        "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
+    ));
+    text.push_str(&settings);
+    text
+}
+
+/// `chaveiro vault keepass change-key`: what changed, and what the configuration and quick
+/// unlock need now.
+#[must_use]
+pub fn keepass_key_changed(changed: &KeepassKeyChanged) -> String {
+    let mut text = if changed.password_changed {
+        tr!("Changed the master password of {path}.\n", path = changed.path)
+    } else {
+        tr!("Changed the key file of {path}; the master password stays.\n", path = changed.path)
+    };
+    match &changed.key_file {
+        Some(key_file) => text.push_str(&key_file_line(key_file, changed.key_file_created)),
+        None if changed.key_file_changed => {
+            text.push_str(tr!("It opens without a key file now.\n"));
+        }
+        None => {}
+    }
+    if changed.key_file_changed {
+        match &changed.key_file {
+            Some(key_file) => text.push_str(&tr!(
+                "Set key_file = {key_file} under [vault] in the configuration before the agent \
+                 next starts: it opens the database with the old key file until then.\n",
+                key_file = toml_string(key_file)
+            )),
+            None => text.push_str(tr!(
+                "Remove key_file from [vault] in the configuration before the agent next starts.\n"
+            )),
+        }
+    }
+    if changed.quick_unlock_turned_off {
+        text.push_str(tr!(
+            "Quick unlock is off: it held the old key. `chaveiro vault quick-unlock enable` turns \
+             it on again.\n"
+        ));
+    }
+    if changed.vault_locked {
+        text.push_str(tr!(
+            "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n"
+        ));
+    }
+    text
+}
+
+/// The line about a database's key file; one made now carries the warning that the
+/// database does not open without it.
+fn key_file_line(key_file: &str, created: bool) -> String {
+    if created {
+        tr!(
+            "Made the key file {key_file}. Keep a copy somewhere safe: without it the database \
+             does not open.\n",
+            key_file = key_file
+        )
+    } else {
+        tr!("It also opens with the key file {key_file}.\n", key_file = key_file)
+    }
+}
+
+/// `text` as a TOML basic string, for a line the user copies into the configuration.
+fn toml_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            control if control.is_control() => {
+                let _ = write!(quoted, "\\u{:04X}", u32::from(control));
+            }
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// `chaveiro vault sync`.
@@ -3177,6 +3279,90 @@ mod tests {
         );
         assert_translated_around("autostart enabled", &[], || autostart_enabled(true));
         assert_translated_around("autostart disabled", &[], || autostart_disabled(true));
+    }
+
+    fn created_database(key_file: Option<&str>, key_file_created: bool) -> KeepassCreated {
+        KeepassCreated {
+            path: "C:\\Users\\ana\\vault.kdbx".into(),
+            key_file: key_file.map(str::to_owned),
+            key_file_created,
+            key_derivation: "Argon2id".into(),
+        }
+    }
+
+    #[test]
+    fn a_new_database_prints_the_configuration_that_serves_it() {
+        assert_eq!(
+            keepass_created(&created_database(Some("C:\\Users\\ana\\vault.keyx"), true)),
+            "Created the KeePass database C:\\Users\\ana\\vault.kdbx (Argon2id).\nMade the key \
+             file C:\\Users\\ana\\vault.keyx. Keep a copy somewhere safe: without it the \
+             database does not open.\nFor the agent to serve it, put these lines in the \
+             configuration and restart the agent:\n[vault]\nkind = \"keepass\"\npath = \
+             \"C:\\\\Users\\\\ana\\\\vault.kdbx\"\nkey_file = \"C:\\\\Users\\\\ana\\\\vault.keyx\"\n"
+        );
+        let without_key_file = keepass_created(&created_database(None, false));
+        assert!(
+            without_key_file.ends_with("path = \"C:\\\\Users\\\\ana\\\\vault.kdbx\"\n")
+                && !without_key_file.contains("key_file"),
+            "(no key file): expected a path line and no key_file | received:\n{without_key_file}"
+        );
+        assert_translated_around("keepass created", &["vault.kdbx", "vault.keyx"], || {
+            keepass_created(&created_database(Some("/home/ana/vault.keyx"), true))
+        });
+    }
+
+    #[test]
+    fn a_changed_key_says_what_the_configuration_and_quick_unlock_need() {
+        let changed = KeepassKeyChanged {
+            path: "/home/ana/vault.kdbx".into(),
+            password_changed: true,
+            key_file: Some("/home/ana/new.keyx".into()),
+            key_file_changed: true,
+            key_file_created: false,
+            quick_unlock_turned_off: true,
+            vault_locked: true,
+        };
+        assert_eq!(
+            keepass_key_changed(&changed),
+            "Changed the master password of /home/ana/vault.kdbx.\nIt also opens with the key \
+             file /home/ana/new.keyx.\nSet key_file = \"/home/ana/new.keyx\" under [vault] in \
+             the configuration before the agent next starts: it opens the database with the \
+             old key file until then.\nQuick unlock is off: it held the old key. `chaveiro \
+             vault quick-unlock enable` turns it on again.\nThe vault is locked: `chaveiro \
+             vault unlock` opens it with the new key.\n"
+        );
+        let removed = KeepassKeyChanged {
+            password_changed: false,
+            key_file: None,
+            quick_unlock_turned_off: false,
+            vault_locked: false,
+            ..changed.clone()
+        };
+        assert_eq!(
+            keepass_key_changed(&removed),
+            "Changed the key file of /home/ana/vault.kdbx; the master password stays.\nIt opens \
+             without a key file now.\nRemove key_file from [vault] in the configuration before \
+             the agent next starts.\n"
+        );
+        let password_only = KeepassKeyChanged {
+            key_file: Some("/home/ana/new.keyx".into()),
+            key_file_changed: false,
+            password_changed: true,
+            ..removed.clone()
+        };
+        let text = keepass_key_changed(&password_only);
+        assert!(
+            !text.contains("key_file") && !text.contains("Quick unlock"),
+            "(password only): expected no configuration advice | received:\n{text}"
+        );
+        assert_translated_around("keepass key changed", &["vault.kdbx", "new.keyx"], || {
+            keepass_key_changed(&changed)
+        });
+    }
+
+    #[test]
+    fn a_toml_string_escapes_quotes_backslashes_and_controls() {
+        assert_eq!(toml_string("C:\\a \"b\"\n"), "\"C:\\\\a \\\"b\\\"\\u000A\"");
     }
 
     #[test]
