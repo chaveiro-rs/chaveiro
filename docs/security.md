@@ -90,9 +90,11 @@ goal against root is narrower: no key leaves the machine with lasting value.
   what the agent holds between requests is [sealed](#the-agent-process) under a key the
   kernel keeps, so a dump of the agent's process alone opens nothing; root can still run
   code inside the agent, or read the kernel, and open it. On Linux root reads the kernel's
-  memory unless kernel lockdown is in its `confidentiality` mode. Every SSH key is in plain bytes at
-  the moment it signs. Keys kept in hardware, which root could use but not carry away, are
-  being worked out (#207).
+  memory unless kernel lockdown is in its `confidentiality` mode. On a Mac with a Secure
+  Enclave the key that opens them never leaves the chip: root can ask the enclave to open
+  them from inside the agent while it runs, but cannot carry that key away. Every SSH key
+  is in plain bytes at the moment it signs. Keys kept in hardware, which root could use but
+  not carry away, are being worked out (#207).
 
 ## A full memory image
 
@@ -101,7 +103,11 @@ holds everything in memory at that moment, pinned pages included: pinning keeps 
 of swap, not out of a hibernation file. It takes root or the disk to get one. Anything
 unlocked when the image was taken can be read from it, on every system: on Windows and
 Linux the key that seals the agent's secrets is in the kernel's memory, which the image
-holds beside the sealed values.
+holds beside the sealed values. Only the Secure Enclave of a Mac keeps that key out: the image holds
+the session keys wrapped by an enclave key, which stays in the chip and is gone when the
+agent releases it. What the image catches in the clear is the one value open for a
+request at that moment, and its session key.
+
 
 What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
 its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in
@@ -145,7 +151,7 @@ works and where it stops.
 | No debugger (`PT_DENY_ATTACH`), no core | malware as you | |
 | Task port closed by the hardened runtime | malware as you; root too while SIP is on | a Developer ID build |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | |
-| Secrets held between requests sealed, their key pinned in the agent's memory | nothing beyond pinning yet | |
+| Secrets held between requests sealed, their key wrapped by an ephemeral Secure Enclave key | a dump of the agent's process, by anyone; a full memory image | Apple silicon or a T2 chip |
 | Stack wiped after each request | a dump of the agent's process | |
 
 ## The settings of the machine
@@ -434,7 +440,22 @@ Some copies remain out of reach:
     agent checks this at start with a real seal and open. Root can read the key from the
     kernel's memory unless kernel lockdown is in its `confidentiality` mode, and a full
     memory image holds it (#206).
-  - On macOS, and on Windows or Linux if that check fails, the session keys are pinned
+
+  - On macOS each session asks the Secure Enclave for a new P-256 key that is not
+    permanent: no keychain item, so no entitlement is needed and a build from source or
+    the ad hoc bundle gets one too, and no access control, so nothing asks you. The
+    session's AES key is encrypted to that key's public half
+    (`kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM`) and wiped; each
+    seal and open asks the enclave to decrypt it for that one operation, a median of 0.9 to
+    1.4 ms on an Apple silicon CI runner, and wipes it after, with the stack the operation
+    used (AES's key schedule begins with the key). A test searches the readable memory of
+    a process holding a session and finds no copy of its key. Ending the session releases the
+    enclave key, after which the wrapped key opens nothing. A dump of the agent, and a
+    full memory image, hold wrapped keys and sealed values; code running inside the agent
+    can still ask the enclave to open them while the session lasts. A Mac without a
+    Secure Enclave (Intel without a T2 chip), or one whose enclave refuses, falls back as
+    below, and the agent checks this at start with a real seal and open.
+  - Where one of these checks fails, and on other systems, the session keys are pinned
     and wiped like any other secret but kept in the clear in the agent's memory: whoever
     can read that memory can open what they seal. `chaveiro status` names the backend on
     its `sealed` row and lists the fallback as a problem, with the reason;

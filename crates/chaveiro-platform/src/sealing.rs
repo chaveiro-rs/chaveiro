@@ -13,6 +13,10 @@ use chaveiro_core::seal::{MemorySealer, SealingSession};
 
 #[cfg(target_os = "linux")]
 mod linux;
+// The enclave logic builds everywhere, so its tests with a fake enclave run on every CI
+// system; only its `system` module, the real enclave, is macOS's.
+#[cfg(any(target_os = "macos", test))]
+mod secure_enclave;
 #[cfg(windows)]
 mod windows;
 
@@ -33,7 +37,13 @@ const LONG_PROBE_LEN: usize = 64 * 1024 + 1;
 /// after "only pinned, not sealed:"), or the backend failed its seal and open, in
 /// `expected | received` words.
 pub fn detect_memory_sealer() -> Result<&'static dyn MemorySealer, String> {
-    match system_sealer() {
+    detect(system_sealer())
+}
+
+/// `sealer` if it seals and opens, else why not; [`detect_memory_sealer`] with the
+/// system's backend.
+fn detect(sealer: Option<&'static dyn MemorySealer>) -> Result<&'static dyn MemorySealer, String> {
+    match sealer {
         Some(sealer) => probe(sealer).map(|()| sealer),
         None => Err(format!("no backend on {} yet", std::env::consts::OS)),
     }
@@ -53,8 +63,16 @@ fn system_sealer() -> Option<&'static dyn MemorySealer> {
     Some(&SEALER)
 }
 
+/// The backend of this system, untried.
+#[cfg(target_os = "macos")]
+fn system_sealer() -> Option<&'static dyn MemorySealer> {
+    static SEALER: secure_enclave::EnclaveSealer<secure_enclave::SystemSecureEnclave> =
+        secure_enclave::EnclaveSealer { enclave: secure_enclave::SystemSecureEnclave };
+    Some(&SEALER)
+}
+
 /// The backend of this system, untried: none here yet.
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn system_sealer() -> Option<&'static dyn MemorySealer> {
     None
 }
@@ -162,7 +180,7 @@ mod tests {
         assert_eq!(session.seal(b"x").unwrap().unseal().unwrap().expose(), b"x");
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     #[test]
     fn a_system_without_a_backend_says_so() {
         let reason = detect_memory_sealer().map(|sealer| sealer.backend()).unwrap_err();
