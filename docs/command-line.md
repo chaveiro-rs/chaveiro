@@ -437,7 +437,7 @@ process. What it leaves:
 
 `chaveiro ssh unlock <key>` asks for the passphrase of a key file now, so that later
 signatures find the key unlocked. The key is kept as its first signature would keep it:
-for [`retain`](configuration.md#keys), in the dialog for what you pick there, and never
+for [`retain`](configuration.md#keysname), in the dialog for what you pick there, and never
 longer than `max_retain`. `--for 1h` keeps it for less. It locks again on the events of
 `relock_on`, and `chaveiro ssh lock` locks it at once.
 
