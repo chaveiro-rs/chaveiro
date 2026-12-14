@@ -14,7 +14,14 @@
 //!   (creating the group when it names none), and otherwise deletes it and records a
 //!   deleted object, so that a client that merges does not bring it back;
 //! - restoring moves an entry from the recycle bin to the group it came from when the file
-//!   records one (KDBX 4.1 `PreviousParentGroup`), and to the root group otherwise.
+//!   records one (KDBX 4.1 `PreviousParentGroup`), and to the root group otherwise;
+//! - groups are added, renamed, moved, removed and restored the same way, a group taking
+//!   everything in it along; a group deleted for good, or emptied out of the bin, leaves a
+//!   deleted object for itself and for every group and entry it held;
+//! - a move sets the `LocationChanged` time of what moved, and nothing moves into the
+//!   recycle bin except by a removal;
+//! - restoring a history item pushes the current state to the history first, then gives the
+//!   entry the item's fields, attachments and settings under its own identifier and times.
 //!
 //! Nothing here reads the clock or a random source: the caller passes the time and a spare
 //! identifier in a [`Context`], and the seeds of a save in [`Seeds`].
@@ -29,6 +36,22 @@
 //! removes, the entry gone or deleted, or edited when this change removes it. That is
 //! narrower than KeePassXC's rule (the newest modification time wins as a whole) because a
 //! refusal costs the user a retry, and a silent overwrite costs a password.
+//!
+//! The same rule covers the other changes. Each is refused when:
+//!
+//! - a move of an entry or a group: the other client deleted it, moved it to the recycle
+//!   bin, or moved it elsewhere; or deleted or binned the group it goes to; or (for a group)
+//!   moved that group under the one being moved, which would make a cycle;
+//! - a group edit: the other client changed the name, notes or icon this edit sets, to
+//!   something else;
+//! - a group removal: the other client deleted or binned the group, or, when the removal
+//!   deletes for good, changed anything in it;
+//! - a restore of a group: the other client deleted or restored it;
+//! - emptying the bin: the bin holds an entry or group the other client put there, or an
+//!   entry it changed there, since the user last saw it;
+//! - restoring a history item: the other client changed the entry, or its history so that
+//!   the index names a different item; removing a history item: the same for that item;
+//! - adding a group: the other client deleted or binned its parent.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -49,6 +72,8 @@ use crate::model::{SecretBytes, Uuid};
 use crate::time::TimeSpelling;
 use crate::tree::{BinaryPool, Element, Node, PoolBinary, parse_tree};
 use crate::variant::VariantDictionary;
+
+mod groups;
 
 /// The first version that records where an entry or group was before it went to the
 /// recycle bin (`PreviousParentGroup`).
@@ -176,6 +201,101 @@ pub enum Change {
         /// The entry.
         uuid: Uuid,
     },
+    /// Moves entry `uuid` to another group outside the recycle bin.
+    MoveEntry {
+        /// The entry.
+        uuid: Uuid,
+        /// The group it goes to.
+        group: Uuid,
+    },
+    /// Makes history item `index` of entry `uuid` (0 is the oldest, as
+    /// [`Editor::history_of`] lists them) the entry's current state. The current state goes
+    /// to the history first, as KeePassXC does it.
+    RestoreHistory {
+        /// The entry.
+        uuid: Uuid,
+        /// The history item.
+        index: usize,
+    },
+    /// Removes history items of entry `uuid`: item `index`, or every item for `None`.
+    RemoveHistory {
+        /// The entry.
+        uuid: Uuid,
+        /// The history item, or `None` for all of them.
+        index: Option<usize>,
+    },
+    /// Adds a group.
+    AddGroup(NewGroup),
+    /// Renames group `uuid`, or changes its notes or icon.
+    EditGroup {
+        /// The group.
+        uuid: Uuid,
+        /// What to set.
+        edit: GroupEdit,
+    },
+    /// Moves group `uuid`, with everything in it, under another group outside the recycle
+    /// bin.
+    MoveGroup {
+        /// The group.
+        uuid: Uuid,
+        /// Its new parent.
+        parent: Uuid,
+    },
+    /// Moves group `uuid` to the recycle bin, or deletes it and everything in it when the
+    /// database has none, recording a deleted object for each.
+    RemoveGroup {
+        /// The group.
+        uuid: Uuid,
+    },
+    /// Moves group `uuid` out of the recycle bin.
+    RestoreGroup {
+        /// The group.
+        uuid: Uuid,
+    },
+    /// Deletes everything in the recycle bin for good, recording a deleted object for each
+    /// entry and group. The bin group itself stays.
+    EmptyRecycleBin,
+}
+
+/// A group to add.
+#[derive(Debug, Clone)]
+pub struct NewGroup {
+    /// The group's identifier, drawn by the caller.
+    pub uuid: Uuid,
+    /// The group to add it to; `None` for the root group.
+    pub parent: Option<Uuid>,
+    /// Its name.
+    pub name: String,
+    /// Its notes.
+    pub notes: String,
+    /// Its icon, an index into KeePass's standard icons; `None` for the folder icon.
+    pub icon: Option<u32>,
+}
+
+/// What a group edit sets. `None` keeps what the group has.
+#[derive(Debug, Clone, Default)]
+pub struct GroupEdit {
+    /// A new name.
+    pub name: Option<String>,
+    /// New notes.
+    pub notes: Option<String>,
+    /// A new standard icon.
+    pub icon: Option<u32>,
+}
+
+/// A group of the database, as [`Editor::groups`] lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupSummary {
+    /// The group identifier.
+    pub uuid: Uuid,
+    /// The group name.
+    pub name: String,
+    /// The parent group; `None` for the root group.
+    pub parent: Option<Uuid>,
+    /// Names of the groups from just below the root down to this one; empty for the root.
+    pub path: Vec<String>,
+    /// Whether this is the recycle bin or lies under it.
+    pub in_recycle_bin: bool,
 }
 
 /// What a change did.
@@ -627,6 +747,15 @@ impl Editor {
             Change::Edit { uuid, edit } => self.edit_entry(*uuid, edit, context),
             Change::Remove { uuid } => self.remove_entry(*uuid, context),
             Change::Restore { uuid } => self.restore_entry(*uuid, context),
+            Change::MoveEntry { uuid, group } => self.move_entry(*uuid, *group, context),
+            Change::RestoreHistory { uuid, index } => self.restore_history(*uuid, *index, context),
+            Change::RemoveHistory { uuid, index } => self.remove_history(*uuid, *index),
+            Change::AddGroup(group) => self.add_group(group, context),
+            Change::EditGroup { uuid, edit } => self.edit_group(*uuid, edit, context),
+            Change::MoveGroup { uuid, parent } => self.move_group(*uuid, *parent, context),
+            Change::RemoveGroup { uuid } => self.remove_group(*uuid, context),
+            Change::RestoreGroup { uuid } => self.restore_group(*uuid, context),
+            Change::EmptyRecycleBin => self.empty_recycle_bin(context),
         }
     }
 
@@ -662,6 +791,23 @@ impl Editor {
                     )));
                 }
             }
+            Change::MoveEntry { uuid, group } => {
+                self.check_move_entry_against(base, *uuid, *group)?
+            }
+            Change::RestoreHistory { uuid, index } => {
+                self.check_restore_history_against(base, *uuid, *index)?;
+            }
+            Change::RemoveHistory { uuid, index } => {
+                self.check_remove_history_against(base, *uuid, *index)?;
+            }
+            Change::AddGroup(group) => self.check_add_group_against(base, group)?,
+            Change::EditGroup { uuid, edit } => self.check_edit_group_against(base, *uuid, edit)?,
+            Change::MoveGroup { uuid, parent } => {
+                self.check_move_group_against(base, *uuid, *parent)?;
+            }
+            Change::RemoveGroup { uuid } => self.check_remove_group_against(base, *uuid)?,
+            Change::RestoreGroup { uuid } => self.check_restore_group_against(*uuid)?,
+            Change::EmptyRecycleBin => self.check_empty_bin_against(base)?,
         }
         self.apply(change, context)
     }

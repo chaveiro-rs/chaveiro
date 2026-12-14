@@ -11,6 +11,7 @@ use crate::time::format_binary;
 use crate::variant::{Variant, encode};
 
 mod formats;
+mod groups;
 
 const NOW: i64 = 1_800_000_000;
 const CREATED: i64 = 1_700_000_000;
