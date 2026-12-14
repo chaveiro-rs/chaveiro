@@ -72,17 +72,21 @@ goal against root is narrower: no key leaves the machine with lasting value.
 - **The quick unlock key** is made by Windows Hello, which keeps it in the TPM when the
   machine has one: root can ask Windows Hello for a signature, which still shows its own
   prompt, but cannot copy the key elsewhere.
-- **What is unlocked** is in the agent's memory and root can take it. Today every SSH key
-  chaveiro serves is there, in plain bytes, while it is retained and at the moment it
-  signs. Keys kept in hardware, which root could use but not carry away, are being worked
-  out (#207).
+- **What is unlocked** is in the agent's memory and root can take it. On Windows what the
+  agent holds between requests is [sealed](#the-agent-process) under a key the kernel
+  keeps, so a dump of the agent's process alone opens nothing; root can still run code
+  inside the agent, or read the kernel, and open it. Every SSH key is in plain bytes at
+  the moment it signs. Keys kept in hardware, which root could use but not carry away, are
+  being worked out (#207).
 
 ## A full memory image
 
 A hibernation file, a VM snapshot, a crash dump of the whole system or a cold boot attack
 holds everything in memory at that moment, pinned pages included: pinning keeps a page out
 of swap, not out of a hibernation file. It takes root or the disk to get one. Anything
-unlocked when the image was taken can be read from it, on every system.
+unlocked when the image was taken can be read from it, on every system: on Windows the
+key that seals the agent's secrets is in the kernel's memory, which the image holds beside
+the sealed values.
 
 What keeps a vault out of it is locking first. A vault or key that locks on `suspend`
 (`relock_on`) is wiped before the system sleeps, and so is not in the hibernation file
@@ -101,6 +105,8 @@ works and where it stops.
 | Access list on the agent, the window and the dialog: query, wait and end only | malware as you | |
 | Left out of crash reports, no crash dialogs | malware as you | |
 | Secrets pinned out of swap (`VirtualLock`) and wiped when released | the disk | |
+| Secrets held between requests sealed, their key under `CryptProtectMemory` | a dump of the agent's process, by anyone | |
+| Stack wiped after each request | a dump of the agent's process | |
 | Quick unlock key in Windows Hello | root (cannot copy it) | a TPM for hardware |
 
 | Linux | Against | Needs |
@@ -108,6 +114,8 @@ works and where it stops.
 | Socket in a directory only you can enter, peer read from the kernel | malware as you, other users | |
 | Not dumpable, no core (`PR_SET_DUMPABLE`, `RLIMIT_CORE`) | malware as you | |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | enough `RLIMIT_MEMLOCK` |
+| Secrets held between requests sealed, their key pinned in the agent's memory | nothing beyond pinning yet | |
+| Stack wiped after each request | a dump of the agent's process | |
 
 | macOS | Against | Needs |
 | --- | --- | --- |
@@ -115,6 +123,8 @@ works and where it stops.
 | No debugger (`PT_DENY_ATTACH`), no core | malware as you | |
 | Task port closed by the hardened runtime | malware as you; root too while SIP is on | a Developer ID build |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | |
+| Secrets held between requests sealed, their key pinned in the agent's memory | nothing beyond pinning yet | |
+| Stack wiped after each request | a dump of the agent's process | |
 
 ## How requests are judged
 
