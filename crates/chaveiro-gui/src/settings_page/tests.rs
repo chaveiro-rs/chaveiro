@@ -252,6 +252,32 @@ fn a_reload_reads_the_settings_again_and_keeps_the_draft() {
 }
 
 #[test]
+fn a_reload_heard_while_a_read_is_on_its_way_reads_again() {
+    let mut page = loaded_page();
+    page.mark_stale();
+    page.fetching();
+    // The agent loaded another file after it answered the read below.
+    page.mark_stale();
+    page.fetched(Ok(Response::Settings(Box::new(settings()))));
+
+    assert!(
+        page.needs_fetch(),
+        "(reload during the read): expected another read, the answer may predate the reload"
+    );
+}
+
+#[test]
+fn a_reload_heard_while_a_save_is_on_its_way_reads_again() {
+    let mut page = loaded_page();
+    text(&mut page, "Vault work", "Lock after", "5m");
+    let Some(_) = page.save() else { panic!("(save): expected edits to send") };
+    page.mark_stale();
+    page.saved(Ok(Response::SettingsSet { settings: Box::new(settings()), changes: Vec::new() }));
+
+    assert!(page.needs_fetch(), "(reload during the save): expected another read");
+}
+
+#[test]
 fn the_security_rows_come_from_the_status() {
     let page = loaded_page();
     let status: DaemonStatus = serde_json::from_value(serde_json::json!({

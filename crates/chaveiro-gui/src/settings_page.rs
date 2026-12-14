@@ -200,8 +200,14 @@ pub struct SettingsPage {
     /// The values the user changed, by setting.
     draft: BTreeMap<String, Value>,
     phase: Phase,
-    /// The agent's settings changed since they were read: read them again.
-    stale: bool,
+    /// Bumped each time the agent says its configuration changed.
+    changes_heard: u64,
+    /// The `changes_heard` the settings on screen are as new as; `None` before the first
+    /// answer. Behind `changes_heard`, the page reads again.
+    read_at: Option<u64>,
+    /// The `changes_heard` when the read or the save on its way was sent: its answer is no
+    /// newer than that.
+    sent_at: u64,
     problem: Option<String>,
     notice: Option<(Tone, String)>,
     /// See [`SettingsView::generation`].
@@ -214,7 +220,9 @@ impl Default for SettingsPage {
             loaded: None,
             draft: BTreeMap::new(),
             phase: Phase::Idle,
-            stale: true,
+            changes_heard: 0,
+            read_at: None,
+            sent_at: 0,
             problem: None,
             notice: None,
             generation: 0,
@@ -226,17 +234,18 @@ impl SettingsPage {
     /// Whether the settings should be read now: never read, or changed since.
     #[must_use]
     pub fn needs_fetch(&self) -> bool {
-        self.stale && self.phase == Phase::Idle
+        self.read_at != Some(self.changes_heard) && self.phase == Phase::Idle
     }
 
     /// The agent's configuration changed: the page reads it again when it is next shown.
     pub fn mark_stale(&mut self) {
-        self.stale = true;
+        self.changes_heard += 1;
     }
 
     /// A read is on its way.
     pub fn fetching(&mut self) {
         self.phase = Phase::Loading;
+        self.sent_at = self.changes_heard;
     }
 
     /// The answer to a read. The draft stays: a reload that changed something else does not
@@ -247,12 +256,12 @@ impl SettingsPage {
         }
         match outcome {
             Ok(Response::Settings(settings)) => {
-                self.stale = false;
+                self.read_at = Some(self.sent_at);
                 self.problem = None;
                 self.take(*settings);
             }
             Ok(Response::Error(error)) if error.code == ErrorCode::UnknownRequest => {
-                self.stale = false;
+                self.read_at = Some(self.sent_at);
                 self.problem = Some(
                     tr!("This agent is older than the Settings page. Restart it with the new \
                          version to change its settings here; until then, change them in its \
@@ -339,6 +348,7 @@ impl SettingsPage {
             return None;
         }
         self.phase = Phase::Saving;
+        self.sent_at = self.changes_heard;
         self.notice = Some((Tone::Neutral, tr!("Waiting for the agent…").to_owned()));
         Some(edits)
     }
@@ -350,7 +360,7 @@ impl SettingsPage {
             Ok(Response::SettingsSet { settings, changes }) => {
                 self.draft.clear();
                 self.take(*settings);
-                self.stale = false;
+                self.read_at = Some(self.sent_at);
                 if changes.is_empty() {
                     (Tone::Neutral, tr!("Nothing changed.").to_owned())
                 } else {
