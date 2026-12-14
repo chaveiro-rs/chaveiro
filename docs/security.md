@@ -367,8 +367,10 @@ Some copies remain out of reach:
     key. The agent's memory holds two file descriptors and no key; a test reads a child's
     `/proc/<pid>/mem`, as root too, and finds no trace of a known key handed to AF_ALG,
     where it finds the same key held in the child's own memory. The kernel bounds one
-    request, so a value longer than 32 KiB is sealed in parts, each with its own nonce
-    and its place bound in. This needs the kernel's AEAD interface
+    request by the socket's send buffer, so a value longer than 32 KiB, or than the send
+    buffer holds where `net.core.wmem_default` is small, is sealed in parts, each with its
+    own nonce and its place bound in. A request that still does not fit fails rather than
+    waits. This needs the kernel's AEAD interface
     (`CONFIG_CRYPTO_USER_API_AEAD`, the `algif_aead` module) and a process allowed to
     open AF_ALG sockets: a container's or sandbox's seccomp filter can refuse them. The
     agent checks this at start with a real seal and open. Root can read the key from the
