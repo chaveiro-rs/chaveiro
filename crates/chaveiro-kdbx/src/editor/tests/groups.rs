@@ -273,6 +273,31 @@ fn the_root_and_the_bin_are_not_removed() {
 }
 
 #[test]
+fn a_group_holding_the_recycle_bin_is_refused_and_nothing_changes() {
+    // The bin is a group under Work, as a user can arrange it in KeePass.
+    let meta = format!(
+        "<RecycleBinEnabled>True</RecycleBinEnabled><RecycleBinUUID>{}</RecycleBinUUID>",
+        b64(SPARE)
+    );
+    let mut editor = Fixture::with(rich_writer(), &meta).editor();
+    editor.apply(&new_group(SPARE, Some(WORK), "Bin under Work"), &context()).unwrap();
+    assert_eq!(editor.recycle_bin_group(), Some(uuid(SPARE)), "(setup): expected the new bin");
+    let before = editor.root.clone();
+    let deleted_before = deleted_uuids(&editor);
+    let reason = invalid_text(
+        editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()),
+        "removing the group that holds the bin",
+    );
+    assert!(
+        reason.contains("holds the recycle bin"),
+        "(refusal): expected it to name the bin inside | received: {reason}"
+    );
+    assert!(editor.root == before, "(refused removal): expected the document unchanged");
+    assert!(group(&editor, WORK).is_some(), "(Work): expected it still in the tree");
+    assert_eq!(deleted_uuids(&editor), deleted_before, "(deleted objects): expected no new one");
+}
+
+#[test]
 fn emptying_the_bin_deletes_what_it_holds_and_records_each_deletion() {
     let mut editor = fixture().editor();
     editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()).unwrap();

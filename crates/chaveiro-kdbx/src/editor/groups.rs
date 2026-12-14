@@ -419,6 +419,18 @@ impl Editor {
                  empty the bin to delete it"
             )));
         }
+        // Moving a group into the bin it holds cannot be done. KeePass deletes such a group
+        // for good, bin and all; refusing loses nothing, and the user can move the bin out
+        // first or turn it off. Checked before anything changes, as every refusal is.
+        if !self.remove_deletes_for_good()
+            && let Some(bin) = self.recycle_bin()
+            && self.group_path(bin).is_some_and(|bin_path| bin_path.starts_with(&path))
+        {
+            return Err(EditError::Invalid(format!(
+                "(group {uuid}): expected a group that does not hold the recycle bin | \
+                 received: one that holds the recycle bin; move the bin out or turn it off first"
+            )));
+        }
         let parent = self.parent_uuid(&path);
         if self.remove_deletes_for_good() {
             let group = self.detach(&path).ok_or_else(|| not_found_group(uuid))?;

@@ -242,7 +242,8 @@ pub enum Change {
         parent: Uuid,
     },
     /// Moves group `uuid` to the recycle bin, or deletes it and everything in it when the
-    /// database has none, recording a deleted object for each.
+    /// database has none, recording a deleted object for each. A group that holds the
+    /// recycle bin is refused while the bin is on.
     RemoveGroup {
         /// The group.
         uuid: Uuid,
