@@ -793,12 +793,22 @@ identity's numbers, the value of a custom field, a key file's passphrase), or a 
 imported, which the window reads and decrypts itself. The new process never held any of
 it; the agent takes it for its window from then on, by its own process id and start time,
 and the old one is a client like any other until it ends. A window that held no secret
-keeps its process. The replacement waits for two things: a secret on the clipboard is
-cleared first, when `clipboard_clear` says, so the copy keeps its time; and a request of
-the window still waiting for a dialog is answered first, since ending the process would
-withdraw it. The window saves its size and panes before it asks, and the new one restores
-them. An agent older than the request, or a window it does not take for its own, leaves the
-process as it was.
+keeps its process. The replacement waits for three things: a secret on the clipboard is
+cleared first, when `clipboard_clear` says, so the copy keeps its time; a request of the
+window still waiting for a dialog is answered first, since ending the process would
+withdraw it; and a form left open, by a save that was denied or failed, waits until you
+close it, and the next hide asks. The window saves its size and panes before it asks, and
+the new one restores them. An agent older than the request, or a window it does not take
+for its own, leaves the process as it was.
+
+The agent answers once the new window is up in the tray, which it tells by its
+subscription to the agent's events. A new window that ends first, or is not up within 5
+seconds, is ended, and the old one stays the window. From the switch on, only the new
+window hears the agent's requests to come up: the old one's subscription is closed. A
+`chaveiro gui` while the new window starts brings it up as soon as it is. Opening the
+window from the old tray icon while the agent is asked waits for the answer, and then
+brings up whichever process stays. When the answer is lost, the old window asks the agent
+whether it is still the window, and ends if it is not.
 
 ### Replacing a program after the start
 
