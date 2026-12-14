@@ -18,9 +18,10 @@
 //! The keys are sealed ([`chaveiro_core::seal`]) in a session of the read, which a lock,
 //! the vault's timeout or the next read of the file ends: the composite key, and the key
 //! the derivation gave for the file as read. A write keeps no editor between two requests:
-//! it opens the transformed key and decrypts the bytes that were read, which are kept as
-//! they came, encrypted. A password check, a reread and a derived key open the composite
-//! key, and each wipes it after.
+//! it opens the transformed key, and its job decrypts the bytes that were read, which are
+//! kept as they came, encrypted. A password check, a reread, a write, a change of master
+//! key and a derived key open the composite key, and each wipes it after. A sealer that
+//! fails while the database is unlocked locks it ([`VaultAccount::sealer_failure`]).
 //!
 //! What only a server has is absent: there is no login, and nothing is uploaded. See
 //! `entries` for what an entry is here, `mapping` for how an item becomes the strings of
