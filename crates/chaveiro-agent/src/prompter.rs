@@ -345,11 +345,27 @@ impl Approver for ProcessApprover {
 /// Reads the prompter's responses on a thread, so the conversation can also watch the
 /// clock and the client.
 fn read_responses(stdout: PipeReader) -> Receiver<io::Result<PromptResponse>> {
+    read_responses_scrubbing(stdout, chaveiro_core::secret::scrub_stack)
+}
+
+/// [`read_responses`], calling `scrub` on the reader thread after each read.
+///
+/// An answer carries the master password or a passphrase, and decoding it leaves copies
+/// in the dead part of the reader's stack. A finished thread's stack is not wiped either:
+/// glibc keeps it for the next thread as it is. So `scrub` runs after every read, from the
+/// loop's frame, which leaves the decoding's frames in the wiped area, and the thread has
+/// the stack size a scrub needs.
+fn read_responses_scrubbing(
+    stdout: PipeReader,
+    scrub: impl Fn() + Send + 'static,
+) -> Receiver<io::Result<PromptResponse>> {
     let (sender, receiver) = mpsc::channel();
-    let reader = thread::Builder::new().name("prompter-reader".to_owned()).spawn(move || {
+    let reader = chaveiro_core::secret::scrubbing_thread("prompter-reader").spawn(move || {
         let mut stdout = BufReader::new(stdout);
         loop {
-            match proto::read_message::<PromptResponse>(&mut stdout) {
+            let read = proto::read_message::<PromptResponse>(&mut stdout);
+            scrub();
+            match read {
                 Ok(Some(response)) => {
                     if sender.send(Ok(response)).is_err() {
                         return;
@@ -1249,6 +1265,89 @@ mod tests {
             matches!(outcome, AskOutcome::Failed(_)),
             "(prompter of the user's choosing): expected it to see {GRAPHICS_VARIABLE} and \
              exit unanswered | received: {outcome:?}"
+        );
+    }
+
+    /// Set in the copy of the test binary that reads answers with a small `RUST_MIN_STACK`.
+    const SMALL_MIN_STACK_READER_CHILD: &str = "CHAVEIRO_TEST_PROMPTER_READER_SMALL_MIN_STACK";
+
+    /// Records the thread each scrub ran on, then runs the real scrub.
+    #[derive(Clone, Default)]
+    struct RecordingScrub {
+        threads: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    impl RecordingScrub {
+        fn scrub(&self) {
+            let name = thread::current().name().map(str::to_owned);
+            self.threads.lock().unwrap().push(name);
+            chaveiro_core::secret::scrub_stack();
+        }
+
+        fn threads(&self) -> Vec<Option<String>> {
+            self.threads.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn the_reader_wipes_its_stack_after_each_answer() {
+        if std::env::var_os(SMALL_MIN_STACK_READER_CHILD).is_none() {
+            // Again in a process with a stack default below the scrub's size: a reader on a
+            // thread with std's default stack would overflow there. std reads the variable
+            // once per process, so it cannot be set in this one.
+            let name = "the_reader_wipes_its_stack_after_each_answer";
+            let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&format!("{module}::{name}"), "--exact", "--nocapture", "--test-threads=1"])
+                .env(SMALL_MIN_STACK_READER_CHILD, "1")
+                .env("RUST_MIN_STACK", "65536")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "(reader with RUST_MIN_STACK=65536): expected its one test to pass | \
+                 received: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (output, mut input) = io::pipe().unwrap();
+        for secret in ["hunter2", "correct horse"] {
+            let answer = PromptResponse {
+                id: "42".into(),
+                decision: Decision::Approve,
+                secret: Some(proto::Secret::new(secret.to_owned())),
+                retention: None,
+                burst: false,
+                quick_unlock: None,
+            };
+            proto::write_message(&mut input, &answer).unwrap();
+        }
+        drop(input);
+        let recording = RecordingScrub::default();
+        let scrub = recording.clone();
+
+        let responses = read_responses_scrubbing(output, move || scrub.scrub());
+        // The channel closes when the reader returns, after its last scrub.
+        let secrets: Vec<Option<String>> = responses
+            .iter()
+            .map(|response| response.unwrap().secret.map(|secret| secret.expose().to_owned()))
+            .collect();
+
+        assert_eq!(
+            secrets,
+            [Some("hunter2".to_owned()), Some("correct horse".to_owned())],
+            "(answers through the reader): expected both secrets in order"
+        );
+        let scrubbed_on = recording.threads();
+        assert_eq!(
+            scrubbed_on,
+            vec![Some("prompter-reader".to_owned()); 3],
+            "(scrubs): expected one on the reader after each answer and one at the end of \
+             the stream | received: {scrubbed_on:?}"
         );
     }
 

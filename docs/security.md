@@ -436,7 +436,8 @@ Some copies remain out of reach:
     or lock sets off, the agent wipes 128 KiB of its stack below the loop that did the
     work. Crypto code leaves copies there that no drop reaches, such as an AES key schedule:
     a memory dump taken after a vault read found the user key in that dead stack, and
-    after a lock too, until this wipe.
+    after a lock too, until this wipe. The thread that reads the dialog's answers, master
+    passwords and passphrases included, wipes its stack the same way after each answer.
 - On Linux the agent cannot be dumped or traced by your other programs
   (`PR_SET_DUMPABLE`), and its core size is zero. On Windows its process and threads carry
   an access list that keeps your other programs from reading its memory, and it is left out
