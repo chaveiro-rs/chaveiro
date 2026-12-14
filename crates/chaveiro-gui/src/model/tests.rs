@@ -20,6 +20,7 @@ mod portuguese;
 mod quick_unlock;
 mod read_only;
 mod replacement;
+mod several_vaults;
 
 /// A fake clipboard the test keeps a handle on while the model owns it.
 #[derive(Clone, Default)]
@@ -74,9 +75,12 @@ fn unlocked_model() -> (AppModel, SharedFakeClipboard, Instant) {
         "(first poll of an unlocked vault): expected quick unlock and the items fetched"
     );
     let items = daemon.call(&Request::VaultItems { search: None, prompt: true });
-    model.apply(Event::Finished { job: Job::FetchItems, outcome: items }, now);
+    model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome: items }, now);
     let quick_unlock = daemon.call(&Request::VaultQuickUnlockStatus);
-    model.apply(Event::Finished { job: Job::FetchQuickUnlock, outcome: quick_unlock }, now);
+    model.apply(
+        Event::Finished { vault: None, job: Job::FetchQuickUnlock, outcome: quick_unlock },
+        now,
+    );
     (model, clipboard, now)
 }
 
@@ -164,7 +168,7 @@ fn fetch_field(
     };
     assert_eq!(field, name);
     let outcome = answered(item_id, name, value, seconds);
-    model.apply(Event::Finished { job, outcome }, now + took);
+    model.apply(Event::Finished { vault: None, job, outcome }, now + took);
 }
 
 #[test]
@@ -177,7 +181,7 @@ fn an_unlocked_vault_lists_its_items_and_selects_the_first() {
     assert!(model.apply(poll_once(&daemon), now).is_empty());
 
     let items = daemon.call(&Request::VaultItems { search: None, prompt: true });
-    model.apply(Event::Finished { job: Job::FetchItems, outcome: items }, now);
+    model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome: items }, now);
     let view = model.view(now).vault;
     assert_eq!(view.screen, VaultScreen::Unlocked);
     assert_eq!((view.item_count, view.visible_count, view.selected_position), (43, 43, Some(0)));
@@ -231,7 +235,8 @@ fn a_locked_vault_unlocks_once_at_a_time_and_says_why_it_did_not() {
         ErrorCode::NotApproved,
         "(vault unlock): expected the master password in the dialog | received: the dialog was denied",
     )));
-    let effects = model.apply(Event::Finished { job: Job::Unlock, outcome: denied }, now);
+    let effects =
+        model.apply(Event::Finished { vault: None, job: Job::Unlock, outcome: denied }, now);
     assert_eq!(effects, [Effect::PollNow]);
     let view = model.view(now).vault;
     assert_eq!(view.busy, None);
@@ -287,7 +292,10 @@ fn an_older_daemon_asks_for_the_email_only_after_a_login_without_one() {
         ErrorCode::Malformed,
         "(vault login): expected the account's email, in the request or as `email` in [vault] | received: neither",
     )));
-    model.apply(Event::Finished { job: Job::Login { email: None }, outcome: no_email }, now);
+    model.apply(
+        Event::Finished { vault: None, job: Job::Login { email: None }, outcome: no_email },
+        now,
+    );
     let view = model.view(now).vault;
     assert!(view.ask_email);
     assert_eq!(view.notice.map(|notice| notice.0), Some(Tone::Caution));
@@ -484,7 +492,7 @@ fn unlocked_model_with(adjust: impl FnOnce(&mut Scenario)) -> (AppModel, Instant
     let (mut model, _, now) = new_model();
     model.apply(poll_once(&daemon), now);
     let items = daemon.call(&Request::VaultItems { search: None, prompt: false });
-    model.apply(Event::Finished { job: Job::FetchItems, outcome: items }, now);
+    model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome: items }, now);
     (model, now)
 }
 
@@ -515,7 +523,7 @@ fn a_code_refreshes_by_itself_without_a_prompt_when_the_gate_lets_it() {
         "(refresh): expected the code without a prompt"
     );
     let outcome = answered(item_id, "totp", "771204", Some(30));
-    model.apply(Event::Finished { job: job.clone(), outcome }, expiry);
+    model.apply(Event::Finished { vault: None, job: job.clone(), outcome }, expiry);
     assert_eq!(field(&model, "totp", expiry).value, "771 204");
 }
 
@@ -551,7 +559,7 @@ fn a_refresh_the_daemon_would_have_asked_for_ends_quietly() {
         )
         .with_reason("not-asked"),
     ));
-    model.apply(Event::Finished { job, outcome: not_asked }, expiry);
+    model.apply(Event::Finished { vault: None, job, outcome: not_asked }, expiry);
     let code = field(&model, "totp", expiry);
     assert!(
         !code.shown && !code.waiting && code.note.is_empty(),
@@ -608,7 +616,7 @@ fn refused_and_absent_fields_say_so_on_their_row() {
         )
         .with_reason("field-absent"),
     ));
-    model.apply(Event::Finished { job, outcome: absent }, now);
+    model.apply(Event::Finished { vault: None, job, outcome: absent }, now);
     assert_eq!(field(&model, "password", now).note, "Not set on this item.");
 
     select_named(&mut model, "home router");
@@ -619,7 +627,7 @@ fn refused_and_absent_fields_say_so_on_their_row() {
         ErrorCode::NotApproved,
         "(vault get): expected an approval in the dialog | received: no answer in time",
     )));
-    model.apply(Event::Finished { job, outcome: denied }, now);
+    model.apply(Event::Finished { vault: None, job, outcome: denied }, now);
     let password = field(&model, "password", now);
     assert_eq!(
         (password.note.as_str(), password.note_tone),
@@ -654,7 +662,11 @@ fn a_field_the_list_says_is_empty_offers_nothing_and_asks_nothing() {
         item.filled_fields = None;
     }
     model.apply(
-        Event::Finished { job: Job::FetchItems, outcome: Ok(Response::VaultItems { items }) },
+        Event::Finished {
+            vault: None,
+            job: Job::FetchItems,
+            outcome: Ok(Response::VaultItems { items }),
+        },
         now,
     );
     select_named(&mut model, "home router");
@@ -671,7 +683,7 @@ fn a_copied_secret_stays_as_long_as_the_configuration_says() {
     .unwrap_or_else(|message| panic!("{message}"));
     model.apply(poll_once(&daemon), now);
     let items = daemon.call(&Request::VaultItems { search: None, prompt: true });
-    model.apply(Event::Finished { job: Job::FetchItems, outcome: items }, now);
+    model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome: items }, now);
     select_named(&mut model, "fastmail");
     fetch_field(&mut model, "password", FieldPurpose::Copy, "secret", None, Duration::ZERO, now);
     assert_eq!(clipboard.text().as_deref(), Some("secret"));
@@ -742,7 +754,7 @@ fn the_view_gives_the_search_that_filters_the_list_across_a_section_switch_and_a
     let effects = model.apply(poll_once(&daemon), now);
     assert_eq!(effects, [Effect::Run(Job::FetchItems)]);
     let items = daemon.call(&Request::VaultItems { search: None, prompt: false });
-    model.apply(Event::Finished { job: Job::FetchItems, outcome: items }, now);
+    model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome: items }, now);
     let relocked = model.view(now).vault;
     assert_eq!(
         (relocked.search.as_str(), relocked.visible_count, relocked.item_count),
@@ -791,7 +803,7 @@ fn a_sync_fetches_the_items_again_or_says_why_it_failed() {
     assert_eq!(model.sync(), [Effect::Run(Job::Sync)]);
     assert_eq!(model.view(now).vault.busy, Some(VaultAction::Sync));
     let vault = fixture("vault").call(&Request::VaultStatus);
-    let effects = model.apply(Event::Finished { job: Job::Sync, outcome: vault }, now);
+    let effects = model.apply(Event::Finished { vault: None, job: Job::Sync, outcome: vault }, now);
     assert_eq!(effects, [Effect::Run(Job::FetchItems), Effect::PollNow]);
     assert_eq!(model.view(now).vault.notice, Some((Tone::Good, "Synced.".to_owned())));
 
@@ -800,7 +812,7 @@ fn a_sync_fetches_the_items_again_or_says_why_it_failed() {
         ErrorCode::Failed,
         "(server connection): expected an answer in time | received: a timeout",
     )));
-    model.apply(Event::Finished { job: Job::Sync, outcome: failed }, now);
+    model.apply(Event::Finished { vault: None, job: Job::Sync, outcome: failed }, now);
     assert_eq!(
         model.view(now).vault.notice,
         Some((
@@ -870,7 +882,10 @@ fn a_poll_that_carries_no_items_still_asks_for_them() {
 fn items_a_poll_carries_do_not_replace_a_fetch_the_events_asked_for() {
     let (mut model, _, now) = new_model();
     // The daemon said the vault was unlocked or replaced before this poll was read.
-    model.apply(Event::Changed(DaemonEvent::Vault { change: VaultChange::Unlocked }), now);
+    model.apply(
+        Event::Changed(DaemonEvent::Vault { change: VaultChange::Unlocked, vault: None }),
+        now,
+    );
     let effects = beside_quick_unlock(model.apply(first_poll_carrying(Some(fixture_items())), now));
     assert_eq!(
         effects,
@@ -1019,7 +1034,10 @@ fn keys_are_listed_with_their_policy_and_lock_one_by_one_or_all() {
     assert!(model.lock_keys(Some(99)).is_empty());
     assert_eq!(model.lock_keys(None), [Effect::Run(Job::LockKeys { key: None })]);
     let job = Job::LockKeys { key: None };
-    model.apply(Event::Finished { job, outcome: Ok(Response::SshLocked { locked: 2 }) }, now);
+    model.apply(
+        Event::Finished { vault: None, job, outcome: Ok(Response::SshLocked { locked: 2 }) },
+        now,
+    );
     assert_eq!(model.view(now).keys.notice, Some((Tone::Good, "Locked 2 keys.".to_owned())));
 
     model.copy_key(0, true, now);
@@ -1103,10 +1121,11 @@ fn an_event_that_replaces_the_vault_fetches_the_items_again() {
         model.apply(poll_once(&daemon), now).is_empty(),
         "(poll without a change): expected no fetch"
     );
-    let replaced = Event::Changed(DaemonEvent::Vault { change: VaultChange::Replaced });
+    let replaced =
+        Event::Changed(DaemonEvent::Vault { change: VaultChange::Replaced, vault: None });
     assert_eq!(model.apply(replaced, now), [Effect::PollNow]);
     assert_eq!(model.apply(poll_once(&daemon), now), [Effect::Run(Job::FetchItems)]);
-    let locked = Event::Changed(DaemonEvent::Vault { change: VaultChange::Locked });
+    let locked = Event::Changed(DaemonEvent::Vault { change: VaultChange::Locked, vault: None });
     assert_eq!(model.apply(locked, now), [Effect::PollNow]);
     assert!(
         model.apply(poll_once(&daemon), now).is_empty(),
@@ -1173,7 +1192,11 @@ fn a_locked_key_unlocks_through_the_dialog_and_shows_its_time_left() {
         remaining_seconds: Some(28_740),
     });
     let effects = model.apply(
-        Event::Finished { job: Job::UnlockKey { key: name.clone() }, outcome: unlocked },
+        Event::Finished {
+            vault: None,
+            job: Job::UnlockKey { key: name.clone() },
+            outcome: unlocked,
+        },
         now,
     );
     assert_eq!(effects, [Effect::PollNow]);
@@ -1238,7 +1261,7 @@ fn a_key_unlock_denied_in_the_dialog_says_so_calmly() {
     let denied = Err(DaemonError::Refused(
         ControlError::new(ErrorCode::NotApproved, "denied").with_reason("user-denied"),
     ));
-    model.apply(Event::Finished { job, outcome: denied }, now);
+    model.apply(Event::Finished { vault: None, job, outcome: denied }, now);
     let keys = model.view(now).keys;
     assert!(!keys.any_unlocking);
     assert_eq!(
@@ -1379,7 +1402,7 @@ fn hiding_in_the_tray_wipes_revealed_values_as_a_lock_does_and_keeps_the_clipboa
     );
     let Job::GetField { item_id, .. } = &late else { panic!("expected a field request") };
     let outcome = answered(item_id, "totp", "123456", Some(20));
-    model.apply(Event::Finished { job: late.clone(), outcome }, now);
+    model.apply(Event::Finished { vault: None, job: late.clone(), outcome }, now);
     assert!(
         !field(&model, "totp", now).shown,
         "(reveal answered while hidden): expected the code not shown"
@@ -1568,7 +1591,7 @@ fn finish_activity_fetch(
     now: Instant,
 ) -> Vec<Effect> {
     let outcome = Job::FetchActivity.request().and_then(|request| daemon.call(&request));
-    model.apply(Event::Finished { job: Job::FetchActivity, outcome }, now)
+    model.apply(Event::Finished { vault: None, job: Job::FetchActivity, outcome }, now)
 }
 
 #[test]
@@ -1686,14 +1709,15 @@ fn a_log_read_that_failed_says_so_and_is_tried_again_only_when_asked_or_reopened
         ErrorCode::UnknownRequest,
         "(control request): expected one this daemon knows | received: \"audit-tail\"",
     )));
-    let effects = model.apply(Event::Finished { job: Job::FetchActivity, outcome: failure }, now);
+    let effects = model
+        .apply(Event::Finished { vault: None, job: Job::FetchActivity, outcome: failure }, now);
     assert!(effects.is_empty(), "(failed read): expected no retry by itself | {effects:?}");
     let view = model.view(now).activity;
     assert_eq!(view.screen, ActivityScreen::Failed);
     assert!(view.problem.contains("older than this window"), "received: {}", view.problem);
     assert!(runs_activity_fetch(&model.refresh_activity()), "(Try again)");
     let failure = Err(DaemonError::Failed("(socket): expected an answer | received: none".into()));
-    model.apply(Event::Finished { job: Job::FetchActivity, outcome: failure }, now);
+    model.apply(Event::Finished { vault: None, job: Job::FetchActivity, outcome: failure }, now);
     model.select_section(Section::Vault);
     assert!(
         runs_activity_fetch(&model.select_section(Section::Activity)),
@@ -1909,7 +1933,7 @@ fn finish_policy_save(
 ) -> Vec<Effect> {
     let job = the_job(effects);
     let outcome = job.request().and_then(|request| daemon.call(&request));
-    model.apply(Event::Finished { job, outcome }, now)
+    model.apply(Event::Finished { vault: None, job, outcome }, now)
 }
 
 #[test]
@@ -1997,15 +2021,20 @@ fn settle(
         match effect {
             Effect::Run(job) => {
                 let outcome = job.request().and_then(|request| daemon.call(&request));
-                pending.extend(model.apply(Event::Finished { job, outcome }, now));
+                pending.extend(model.apply(Event::Finished { vault: None, job, outcome }, now));
             }
             Effect::PollNow => pending.extend(model.apply(poll_once(daemon), now)),
             Effect::Withdraw(write) => withdrawn.push(write),
             Effect::Raise | Effect::Close | Effect::EndReplaced { .. } => {}
+            Effect::RunInVault { vault, job } => {
+                panic!(
+                    "(settle): expected no job in another vault of a one-vault fixture | received: {job:?} in {vault:?}"
+                )
+            }
             Effect::ReplaceProcess => {
                 let job = Job::ReplaceWindow;
                 let outcome = job.request().and_then(|request| daemon.call(&request));
-                pending.extend(model.apply(Event::Finished { job, outcome }, now));
+                pending.extend(model.apply(Event::Finished { vault: None, job, outcome }, now));
             }
         }
     }
@@ -2113,7 +2142,7 @@ fn an_agent_older_than_the_list_that_passes_the_check_loses_writes_when_one_come
         ErrorCode::UnknownRequest,
         "(request): expected a request this agent knows | received: vault-create-login",
     )));
-    model.apply(Event::Finished { job, outcome: unknown }, now);
+    model.apply(Event::Finished { vault: None, job, outcome: unknown }, now);
     model.close_form();
     let view = writes(&model, now);
     assert!(!view.can_create && !view.can_edit && !view.can_trash, "(unknown write): {view:?}");
@@ -2136,7 +2165,7 @@ fn an_agent_that_lists_refusals_is_trusted_and_a_one_off_refusal_does_not_stick(
         )
         .with_reason("refused"),
     ));
-    model.apply(Event::Finished { job, outcome: refused }, now);
+    model.apply(Event::Finished { vault: None, job, outcome: refused }, now);
     model.close_form();
     let view = writes(&model, now);
     assert!(
@@ -2298,7 +2327,11 @@ fn an_older_listing_says_nothing_and_a_refused_write_teaches_the_buttons() {
         item.trash_refusal = None;
     }
     model.apply(
-        Event::Finished { job: Job::FetchItems, outcome: Ok(Response::VaultItems { items }) },
+        Event::Finished {
+            vault: None,
+            job: Job::FetchItems,
+            outcome: Ok(Response::VaultItems { items }),
+        },
         now,
     );
     select_named(&mut model, "acme");
@@ -2308,7 +2341,7 @@ fn an_older_listing_says_nothing_and_a_refused_write_teaches_the_buttons() {
     // Answered here, not settled: a poll would bring the fixture's list back.
     let job = the_job(&model.save_form());
     let outcome = job.request().and_then(|request| daemon.call(&request));
-    model.apply(Event::Finished { job, outcome }, now);
+    model.apply(Event::Finished { vault: None, job, outcome }, now);
     let (tone, text) = editor(&model, now).outcome.unwrap_or_default();
     assert_eq!(tone, Tone::Caution);
     assert!(text.contains("expected a personal item"), "(refused edit): {text}");
@@ -2331,7 +2364,11 @@ fn a_listed_trash_refusal_alone_leaves_edit_on_and_says_which_write_is_off() {
         item.trash_refusal = Some("(vault rm \"GitLab\"): kept by a policy".into());
     }
     model.apply(
-        Event::Finished { job: Job::FetchItems, outcome: Ok(Response::VaultItems { items }) },
+        Event::Finished {
+            vault: None,
+            job: Job::FetchItems,
+            outcome: Ok(Response::VaultItems { items }),
+        },
         now,
     );
     select_named(&mut model, "gitlab");
@@ -2441,7 +2478,10 @@ fn a_remove_that_deleted_for_good_says_so_and_does_not_point_to_a_restore() {
         sync_problem: None,
         deleted_for_good: true,
     };
-    model.apply(Event::Finished { job, outcome: Ok(Response::VaultWritten(answer)) }, now);
+    model.apply(
+        Event::Finished { vault: None, job, outcome: Ok(Response::VaultWritten(answer)) },
+        now,
+    );
     let notice = model.view(now).vault.notice.map(|(_, text)| text);
     assert_eq!(
         notice.as_deref(),
@@ -2560,7 +2600,11 @@ fn a_refused_delete_for_good_is_worded_as_a_delete() {
         item.trash_refusal = Some("(vault rm \"GitLab\"): kept by a policy".into());
     }
     model.apply(
-        Event::Finished { job: Job::FetchItems, outcome: Ok(Response::VaultItems { items }) },
+        Event::Finished {
+            vault: None,
+            job: Job::FetchItems,
+            outcome: Ok(Response::VaultItems { items }),
+        },
         now,
     );
     select_named(&mut model, "gitlab");
@@ -2585,7 +2629,7 @@ fn a_save_withdrawn_while_the_dialog_is_up_keeps_the_form_and_ignores_the_late_a
     assert!(withdrawn.starts_with("Withdrawn"), "{withdrawn}");
     // The answer of the hung-up call comes late, and changes nothing on screen.
     let late = Err(DaemonError::Failed("connection aborted".into()));
-    model.apply(Event::Finished { job, outcome: late }, now);
+    model.apply(Event::Finished { vault: None, job, outcome: late }, now);
     assert_eq!(editor(&model, now).outcome.unwrap_or_default().1, withdrawn);
     // Escape again closes it.
     assert!(model.close_form().is_empty());
@@ -2746,7 +2790,7 @@ fn a_denied_or_withdrawn_new_key_keeps_the_form_and_an_older_agent_offers_none()
         ErrorCode::UnknownRequest,
         "(request): expected a request this agent knows | received: vault-create-ssh-key",
     )));
-    model.apply(Event::Finished { job, outcome: unknown }, now);
+    model.apply(Event::Finished { vault: None, job, outcome: unknown }, now);
     let (tone, text) = creator(&model, now).outcome.unwrap_or_default();
     assert!(tone == Tone::Caution && text.contains("older than this window"), "{text}");
     model.close_key_creator();
@@ -3030,7 +3074,11 @@ fn large_model(folders: usize) -> (AppModel, Instant) {
         }
     }
     model.apply(
-        Event::Finished { job: Job::FetchItems, outcome: Ok(Response::VaultItems { items }) },
+        Event::Finished {
+            vault: None,
+            job: Job::FetchItems,
+            outcome: Ok(Response::VaultItems { items }),
+        },
         now,
     );
     (model, now)

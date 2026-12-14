@@ -109,6 +109,9 @@ msgstr "Ajustes"
 msgid "the agent and the vault"
 msgstr "o agente e o cofre"
 
+msgid "Vault"
+msgstr "Cofre"
+
 msgid "the client, not chaveiro"
 msgstr "o cliente, não o chaveiro"
 

@@ -1064,6 +1064,18 @@ msgstr "Todos os itens"
 msgid "Trash"
 msgstr "Lixeira"
 
+msgctxt "vault"
+msgid "Locked"
+msgstr "Bloqueado"
+
+msgctxt "vault"
+msgid "Unavailable"
+msgstr "Indisponível"
+
+msgctxt "vault"
+msgid "Logged out"
+msgstr "Desconectado"
+
 msgid "Loading…"
 msgstr "Carregando…"
 
@@ -1084,6 +1096,11 @@ msgstr "Responda ao diálogo do chaveiro para salvar a política de {name}."
 
 msgid "Connecting to the agent"
 msgstr "Conectando ao agente"
+
+msgid "{unlocked} of {count} vault unlocked"
+msgid_plural "{unlocked} of {count} vaults unlocked"
+msgstr[0] "{unlocked} de {count} cofre desbloqueado"
+msgstr[1] "{unlocked} de {count} cofres desbloqueados"
 
 msgid "Vault unlocked"
 msgstr "Cofre desbloqueado"
@@ -2173,6 +2190,9 @@ msgstr "Fechar a janela (o agente continua em execução)"
 
 msgid "{}, favorite"
 msgstr "{}, favorito"
+
+msgid "{}, in the vault {}"
+msgstr "{}, no cofre {}"
 
 msgid "{}, hidden"
 msgstr "{}, oculto"

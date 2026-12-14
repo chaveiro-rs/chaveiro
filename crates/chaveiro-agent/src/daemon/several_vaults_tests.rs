@@ -166,6 +166,12 @@ fn an_unlock_a_wrong_password_and_a_lock_change_only_the_vault_they_name() {
         })
         .collect();
     assert_eq!(servers, ["~/work.kdbx", "https://vault.example.com"]);
+    let named: Vec<Option<String>> = dialog.shown().into_iter().map(|shown| shown.vault).collect();
+    assert_eq!(
+        named,
+        [Some("work".to_owned()), Some("home".to_owned())],
+        "(dialogs beside two vaults): expected each to name the vault it unlocks"
+    );
 
     let unlocked = call(&daemon, Some("work"), &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock work): received: {unlocked:?}");
@@ -197,6 +203,41 @@ fn an_unlock_a_wrong_password_and_a_lock_change_only_the_vault_they_name() {
     let all = call(&daemon, None, &Request::VaultLock);
     assert!(matches!(all, Response::Vault(_)), "(vault lock): received: {all:?}");
     assert!(!home.service.state().is_unlocked() && !work.service.state().is_unlocked());
+}
+
+/// #208 part 4: a client hears which vault changed, so a window reads again that one's
+/// items and leaves the other's alone.
+#[test]
+fn the_event_of_a_vault_change_names_the_vault() {
+    let sandbox = Sandbox::new("vaults-events", TWO_VAULTS);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_two(&sandbox, &dialog);
+    let subscription = daemon.state().events.subscribe(None).unwrap();
+
+    let unlocked = call(&daemon, Some("work"), &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock work): received: {unlocked:?}");
+    let expected = Event::Vault {
+        change: chaveiro_proto::VaultChange::Unlocked,
+        vault: Some("work".to_owned()),
+    };
+    let heard = std::cell::RefCell::new(Vec::new());
+    eventually("the unlock event of work", || {
+        heard.borrow_mut().extend(subscription.queued());
+        heard.borrow().contains(&expected)
+    });
+    // The sync after the unlock may follow with events of its own: every one names work.
+    let heard = heard.into_inner();
+    let named: Vec<Option<&str>> = heard
+        .iter()
+        .filter_map(|event| match event {
+            Event::Vault { vault, .. } => Some(vault.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        named.iter().all(|vault| *vault == Some("work")),
+        "(unlock of work): expected every vault event to name work | received: {heard:?}"
+    );
 }
 
 #[test]
@@ -249,10 +290,9 @@ fn a_vault_table_reads_as_the_default_vault_and_its_records_name_none() {
     let config = "\n[vault]\nserver = \"https://vault.example.com\"\n";
     let sandbox = Sandbox::new("vaults-single", config);
     let account = account_with("deploy", "id_ed25519_plain");
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let replacements = Replacements {
-        approver: Some(Box::new(ScriptedDialog::answering(&[DialogAnswer::Secret(
-            MASTER_PASSWORD,
-        )]))),
+        approver: Some(Box::new(dialog.clone())),
         vault_account: Some(Box::new(account)),
         ..Replacements::default()
     };
@@ -260,6 +300,8 @@ fn a_vault_table_reads_as_the_default_vault_and_its_records_name_none() {
     let default = daemon.state().vault_for(None).unwrap();
     assert_eq!((default.name.as_str(), default.named_table), ("default", false));
     assert!(matches!(call(&daemon, None, &Request::VaultUnlock), Response::Vault(_)));
+    let named: Vec<Option<String>> = dialog.shown().into_iter().map(|shown| shown.vault).collect();
+    assert_eq!(named, [None], "(dialog of the only vault): expected no vault name, as before");
     let audit = audit_lines(&sandbox);
     assert!(
         audit.iter().any(|line| line.contains(r#""action":"unlock""#)),

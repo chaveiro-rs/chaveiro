@@ -111,6 +111,14 @@ pub struct PromptRequest {
     /// prompters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_unlock_notice: Option<String>,
+    /// The name of the vault the request is about, when the daemon serves several: the
+    /// prompter shows it, so the user knows which master password or which item is meant.
+    /// Absent with one vault, and for a request about no vault.
+    ///
+    /// Added in version 1 as [`PromptRequest::quick_unlock`] was, and sent only to the
+    /// prompter shipped with the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
     /// Milliseconds the user has, counted from when the prompter receives the request. A
     /// relative value keeps the two processes independent of wall-clock adjustments.
     pub timeout_ms: u64,
@@ -1048,6 +1056,7 @@ mod tests {
             code_source: None,
             quick_unlock: None,
             quick_unlock_notice: None,
+            vault: None,
             timeout_ms: 90_000,
         }
     }

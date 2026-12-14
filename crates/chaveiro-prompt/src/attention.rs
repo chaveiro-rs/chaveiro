@@ -193,6 +193,7 @@ mod tests {
             code_source: None,
             quick_unlock: None,
             quick_unlock_notice: None,
+            vault: None,
             timeout_ms: 60_000,
         }
     }

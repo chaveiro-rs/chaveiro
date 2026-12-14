@@ -17,7 +17,7 @@ fn the_daemons_window(replaces: bool) -> (AppModel, SharedFakeClipboard, Fixture
     let (mut model, clipboard, now) = new_model();
     model.apply(poll_once(&daemon), now);
     let items = daemon.call(&Request::VaultItems { search: None, prompt: false });
-    model.apply(Event::Finished { job: Job::FetchItems, outcome: items }, now);
+    model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome: items }, now);
     model.apply(Event::Watching { window: true }, now);
     (model, clipboard, daemon, now)
 }
@@ -42,7 +42,7 @@ fn answer_replacement(
     outcome: Result<Response, DaemonError>,
     now: Instant,
 ) -> Vec<Effect> {
-    model.apply(Event::Finished { job: Job::ReplaceWindow, outcome }, now)
+    model.apply(Event::Finished { vault: None, job: Job::ReplaceWindow, outcome }, now)
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn lost_answer() -> Result<Response, DaemonError> {
 
 fn standing(model: &mut AppModel, window: bool, now: Instant) -> Vec<Effect> {
     let outcome = Ok(Response::Watching { window });
-    model.apply(Event::Finished { job: Job::CheckStanding, outcome }, now)
+    model.apply(Event::Finished { vault: None, job: Job::CheckStanding, outcome }, now)
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn a_form_left_open_by_a_denied_save_is_not_dropped_by_a_new_process() {
     let denied = Err(DaemonError::Refused(
         ControlError::new(ErrorCode::NotApproved, "denied").with_reason("user-denied"),
     ));
-    model.apply(Event::Finished { job: save, outcome: denied }, now);
+    model.apply(Event::Finished { vault: None, job: save, outcome: denied }, now);
     assert!(model.login_editor.is_some(), "(denied save, hidden): expected the form kept open");
     assert_eq!(model.form_waiting_write(), None, "(denied save): expected the write answered");
 

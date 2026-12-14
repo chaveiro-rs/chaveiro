@@ -370,6 +370,11 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         }
         _ => Vec::new(),
     };
+    // Beside several vaults the daemon names the one meant: first, since the rest of the
+    // dialog is about something in it.
+    if let Some(vault) = &request.vault {
+        facts.insert(0, Fact { label: tr!("Vault"), value: vault.clone(), caution: false });
+    }
     facts.push(origin_fact(&request.origin));
     if let Some(process) = &request.process {
         facts.push(process_fact(process, &request.origin));
@@ -1699,6 +1704,7 @@ mod tests {
             code_source: None,
             quick_unlock: None,
             quick_unlock_notice: None,
+            vault: None,
             timeout_ms: 100_000,
         }
     }
@@ -1726,6 +1732,34 @@ mod tests {
         // The button repeats the verb of the headline.
         assert_eq!(view.approve_label, "Log in");
         assert_eq!(view.burst_label, None);
+    }
+
+    #[test]
+    fn a_request_that_names_its_vault_shows_the_vault_first() {
+        let request = PromptRequest {
+            ask: Ask::MasterPassword,
+            subject: Subject::Vault {
+                account: "ana@example.com".into(),
+                server: "vault.example.com".into(),
+            },
+            action: Action::Unlock,
+            retention: None,
+            vault: Some("work".into()),
+            ..login_request()
+        };
+        let view = describe(&request);
+        assert_eq!(
+            view.facts.first(),
+            Some(&Fact { label: "Vault", value: "work".into(), caution: false }),
+            "(unlock beside several vaults): expected the vault named first | received: {:?}",
+            view.facts
+        );
+        let unnamed = describe(&PromptRequest { vault: None, ..request });
+        assert!(
+            unnamed.facts.iter().all(|fact| fact.label != "Vault"),
+            "(unlock of the only vault): expected no vault line | received: {:?}",
+            unnamed.facts
+        );
     }
 
     #[test]

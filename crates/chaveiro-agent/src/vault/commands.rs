@@ -379,6 +379,7 @@ pub(crate) fn unlock(
         code_source: None,
         quick_unlock: check,
         quick_unlock_notice: notice,
+        vault: state.vault_name_for_dialog(vault),
     };
     let mut quick_unlocked = false;
     let outcome =
@@ -621,6 +622,7 @@ pub(crate) fn enable_quick_unlock(
             pending.challenge(),
         )),
         quick_unlock_notice: None,
+        vault: state.vault_name_for_dialog(vault),
     };
     let mut pending = Some(pending);
     let mut enabled = false;

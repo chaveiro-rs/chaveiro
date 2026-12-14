@@ -134,6 +134,7 @@ fn converse(
             code_source,
             quick_unlock: None,
             quick_unlock_notice: None,
+            vault: state.vault_name_for_dialog(vault),
         };
         state.agent.ask_question(question, caller.terminal, caller.hung_up, judge)
     };
@@ -325,6 +326,7 @@ pub(crate) fn login_with_api_key(
         code_source: None,
         quick_unlock: None,
         quick_unlock_notice: None,
+        vault: state.vault_name_for_dialog(vault),
     };
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {

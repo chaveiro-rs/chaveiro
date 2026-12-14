@@ -88,6 +88,7 @@ pub(crate) fn create(
         code_source: None,
         quick_unlock: None,
         quick_unlock_notice: None,
+        vault: None,
     };
     let mut created = None;
     let outcome =
@@ -209,6 +210,7 @@ pub(crate) fn change_key(
         code_source: None,
         quick_unlock: None,
         quick_unlock_notice: None,
+        vault: state.vault_name_for_dialog(vault),
     };
     let not_approved = |outcome: QuestionOutcome, wanted: &str| {
         if outcome.is_worth_recording() {

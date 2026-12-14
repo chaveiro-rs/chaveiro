@@ -144,7 +144,20 @@ component Sidebar inherits Rectangle {
             }
         }
 
-        NavItem {
+        // Several vaults: one entry each, its state where the one entry shows its count.
+        for vault[index] in App.vaults: NavItem {
+            icon: Icons.vault;
+            label: vault.name;
+            count: vault.state;
+            hint: vault.chosen ? "Ctrl+1" : "";
+            selected: App.section == Section.vault && vault.chosen;
+            accessible-description: vault.unlocked ? @tr("Unlocked") : vault.state;
+            clicked => {
+                Actions.choose-vault(index);
+            }
+        }
+
+        if App.vaults.length == 0: NavItem {
             icon: Icons.vault;
             label: @tr("Vault");
             count: App.screen == Screen.unlocked ? "\{App.vault-item-count}" : "";

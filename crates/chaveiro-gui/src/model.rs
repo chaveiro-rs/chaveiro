@@ -19,7 +19,7 @@ use chaveiro_i18n::{tr, trn};
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, Response, SecretText, SshKey,
     SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultItem, VaultItemType,
-    VaultQuickUnlock, VaultState, VaultStatus, VaultWritten, capability,
+    VaultQuickUnlock, VaultRow, VaultState, VaultStatus, VaultWritten, capability,
 };
 
 use crate::activity::{ActivityFilter, ActivityLog};
@@ -34,7 +34,8 @@ use crate::offers::{VaultOffers, source_line};
 use crate::policy_editor::{EditorPhase, PolicyEdit, PolicyEditor};
 use crate::view::{
     ActivityRowView, ConnectionView, DetailView, FieldView, FooterLine, FooterView, KeyView,
-    KeysView, QuickUnlockView, Tone, TrayView, VaultScreen, VaultView, View, WritesView,
+    KeysView, QuickUnlockView, Tone, TrayView, VaultEntryView, VaultScreen, VaultView, View,
+    WritesView,
 };
 use crate::words::{self, WriteKind};
 use crate::worker::{Event, FieldPurpose, ItemWrite, Job, NewKeySource};
@@ -138,8 +139,17 @@ enum QuickUnlock {
 /// What has to happen outside the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// Run this job on the daemon.
+    /// Run this job on the daemon; one about a vault is for the chosen vault
+    /// ([`AppModel::job_vault`]).
     Run(Job),
+    /// Run this job about the vault called `vault`, which is not the chosen one: the items
+    /// of another unlocked vault, for the search.
+    RunInVault {
+        /// The vault's name.
+        vault: String,
+        /// The job.
+        job: Job,
+    },
     /// Ask the daemon how it is doing now rather than at the next poll.
     PollNow,
     /// Bring the window to the front: `chaveiro gui` found it open.
@@ -276,6 +286,22 @@ struct TrashListing {
     problem: Option<String>,
 }
 
+/// An unlocked vault other than the one chosen in the sidebar, beside several: its items
+/// are read so that the search finds them too. A locked one has none here.
+#[derive(Debug)]
+struct OtherVault {
+    /// Its name, as the agent's status rows give it.
+    name: String,
+    /// Its items, once read.
+    catalog: Catalog,
+    /// A read of its items is on its way.
+    loading: bool,
+    /// An event said its items changed: read them again.
+    stale: bool,
+    /// Its items were read at least once since it unlocked.
+    fetched: bool,
+}
+
 /// What the window says of an agent older than writes, in the language in use.
 fn writes_unsupported_words() -> &'static str {
     tr!("This agent is older than the window and cannot change the vault. Restart it with the \
@@ -340,6 +366,14 @@ pub struct AppModel {
     /// runs. Unlike `hidden` it still shows the model, and revealed values still go with the
     /// keyboard focus, which Windows takes away on minimizing.
     minimized: bool,
+
+    /// The vault chosen in the sidebar, by name, when the agent serves several; `None`
+    /// for the default one. Everything below about "the vault" is about this one.
+    vault_choice: Option<String>,
+    /// The unlocked vaults besides the chosen one, in the order of the configuration.
+    others: Vec<OtherVault>,
+    /// Bumped each time the items of another vault change, so the window rebuilds its rows.
+    others_generation: u64,
 
     catalog: Catalog,
     /// Bumped each time the catalog is replaced, so the window rebuilds its rows.
@@ -431,6 +465,9 @@ impl AppModel {
             focused: true,
             hidden: false,
             minimized: false,
+            vault_choice: None,
+            others: Vec::new(),
+            others_generation: 0,
             catalog: Catalog::default(),
             catalog_generation: 0,
             items_loading: false,
@@ -472,8 +509,51 @@ impl AppModel {
         }
     }
 
+    /// The vault the window shows: the one chosen in the sidebar beside several, else the
+    /// agent's only (or default) one.
     fn vault(&self) -> Option<&VaultStatus> {
+        if self.several_vaults() {
+            return self.chosen_row().map(|row| &row.status);
+        }
         self.status.as_ref().and_then(|status| status.vault.as_ref())
+    }
+
+    /// The agent's vaults, one row each, in the order of the configuration. Empty from an
+    /// agent older than the rows, which serves one vault.
+    fn vault_rows(&self) -> &[VaultRow] {
+        self.status.as_ref().map_or(&[], |status| status.vaults.as_slice())
+    }
+
+    /// Whether the agent serves several vaults: the sidebar lists them, and requests about
+    /// one name it. With one, the window looks and asks as it did before there could be more.
+    fn several_vaults(&self) -> bool {
+        self.vault_rows().len() > 1
+    }
+
+    /// The row of the chosen vault: the one named in the sidebar, else the default one, as
+    /// the agent picks it for a request without a name (`default`, else the first).
+    fn chosen_row(&self) -> Option<&VaultRow> {
+        let rows = self.vault_rows();
+        let named = self.vault_choice.as_deref();
+        named
+            .and_then(|name| rows.iter().find(|row| row.name == name))
+            .or_else(|| rows.iter().find(|row| row.name == "default"))
+            .or_else(|| rows.first())
+    }
+
+    /// The name of the chosen vault beside several; `None` with one, whose requests name
+    /// no vault.
+    #[must_use]
+    pub fn chosen_vault_name(&self) -> Option<&str> {
+        self.several_vaults().then(|| self.chosen_row().map(|row| row.name.as_str())).flatten()
+    }
+
+    /// The vault `job`'s request names: the chosen one beside several, for a job about a
+    /// vault. The window's shell asks as it starts the job, in the same step the job was
+    /// asked for, so the choice is the one it was asked under.
+    #[must_use]
+    pub fn job_vault(&self, job: &Job) -> Option<String> {
+        job.is_vault_scoped().then(|| self.chosen_vault_name().map(str::to_owned)).flatten()
     }
 
     fn vault_state(&self) -> Option<VaultState> {
@@ -500,6 +580,25 @@ impl AppModel {
     #[must_use]
     pub const fn catalog_generation(&self) -> u64 {
         self.catalog_generation
+    }
+
+    /// Every item the list can show, with the name of its vault beside several (empty with
+    /// one): the chosen vault's, then each other unlocked vault's, in the order
+    /// [`Self::visible`] counts them.
+    pub fn listed_items(&self) -> impl Iterator<Item = (&str, &VaultItem)> {
+        let chosen = self.chosen_vault_name().unwrap_or_default();
+        let own = self.catalog.items().map(move |item| (chosen, item));
+        let others = self
+            .others
+            .iter()
+            .flat_map(|other| other.catalog.items().map(|item| (other.name.as_str(), item)));
+        own.chain(others)
+    }
+
+    /// Changes whenever [`Self::listed_items`] does, so the window rebuilds its rows.
+    #[must_use]
+    pub const fn listing_generation(&self) -> (u64, u64) {
+        (self.catalog_generation, self.others_generation)
     }
 
     /// The listing indices of the items that match the search, in display order.
@@ -569,13 +668,20 @@ impl AppModel {
                     self.quick_unlock = QuickUnlock::Unknown;
                     self.quick_unlock_read_under = None;
                     self.forget_vault();
+                    self.forget_other_vaults();
                     self.keys.clear();
                     self.close_editor_of_a_key_gone();
                     self.activity.forget();
                 }
                 Vec::new()
             }
-            Event::Finished { job, outcome } => self.finished(job, outcome, now),
+            // The answer about a vault no longer chosen: kept for the search, or dropped.
+            Event::Finished { vault: Some(vault), job, outcome }
+                if self.chosen_vault_name() != Some(vault.as_str()) =>
+            {
+                self.finished_elsewhere(&vault, job, outcome, now)
+            }
+            Event::Finished { job, outcome, .. } => self.finished(job, outcome, now),
             Event::Watching { window } => {
                 if self.watch == Watch::WindowLost && !window {
                     // The daemon replaced this window, and its answer is late or lost.
@@ -633,15 +739,141 @@ impl AppModel {
                 self.quick_unlock_read_under = None;
                 vec![Effect::PollNow]
             }
-            DaemonEvent::Vault { change: VaultChange::Locked | VaultChange::SyncFailed }
+            // Another vault than the chosen one: its items, if the search holds them, are
+            // read again. A lock drops them at the poll that follows.
+            DaemonEvent::Vault { vault: Some(vault), change }
+                if self.several_vaults() && self.chosen_vault_name() != Some(vault.as_str()) =>
+            {
+                if !matches!(change, VaultChange::Locked | VaultChange::SyncFailed) {
+                    self.mark_other_stale(Some(vault));
+                }
+                vec![Effect::PollNow]
+            }
+            DaemonEvent::Vault {
+                change: VaultChange::Locked | VaultChange::SyncFailed, ..
+            }
             | DaemonEvent::SshKeys
             | DaemonEvent::Stopping => vec![Effect::PollNow],
             // Unlocked, replaced, or a change this window does not know: the items may
-            // differ from the ones on screen.
-            DaemonEvent::Vault { .. } | DaemonEvent::Other => {
+            // differ from the ones on screen. An agent older than naming the vault may mean
+            // any of them.
+            DaemonEvent::Vault { vault, .. } => {
                 self.items_stale = true;
+                if vault.is_none() {
+                    self.mark_other_stale(None);
+                }
                 vec![Effect::PollNow]
             }
+            DaemonEvent::Other => {
+                self.items_stale = true;
+                self.mark_other_stale(None);
+                vec![Effect::PollNow]
+            }
+        }
+    }
+
+    /// The items of the other vault called `name`, or of every other one, are read again at
+    /// the next poll.
+    fn mark_other_stale(&mut self, name: Option<&str>) {
+        for other in &mut self.others {
+            if name.is_none_or(|name| other.name == name) {
+                other.stale = true;
+            }
+        }
+    }
+
+    /// The agent is out of reach: the other vaults' items go with the chosen one's.
+    fn forget_other_vaults(&mut self) {
+        if !self.others.is_empty() {
+            self.others.clear();
+            self.others_generation += 1;
+            self.refilter();
+        }
+    }
+
+    /// Follows the other unlocked vaults of the status just read: a vault that unlocked is
+    /// read, one read again when an event said so, and one that locked, logged out or went
+    /// from the file forgets its items. Returns the reads to start.
+    fn follow_other_vaults(&mut self) -> Vec<Effect> {
+        let chosen = self.chosen_vault_name().map(str::to_owned);
+        let unlocked: Vec<String> = self
+            .vault_rows()
+            .iter()
+            .filter(|row| row.status.state == VaultState::Unlocked)
+            .filter(|row| self.several_vaults() && chosen.as_deref() != Some(row.name.as_str()))
+            .map(|row| row.name.clone())
+            .collect();
+        let mut kept = Vec::with_capacity(unlocked.len());
+        let mut held = std::mem::take(&mut self.others);
+        for name in unlocked {
+            let other = match held.iter().position(|other| other.name == name) {
+                Some(position) => held.swap_remove(position),
+                None => OtherVault {
+                    name,
+                    catalog: Catalog::default(),
+                    loading: false,
+                    stale: false,
+                    fetched: false,
+                },
+            };
+            kept.push(other);
+        }
+        let dropped = held.iter().any(|other| other.fetched);
+        self.others = kept;
+        let mut effects = Vec::new();
+        for other in &mut self.others {
+            if !other.loading && (!other.fetched || other.stale) {
+                other.loading = true;
+                other.stale = false;
+                effects
+                    .push(Effect::RunInVault { vault: other.name.clone(), job: Job::FetchItems });
+            }
+        }
+        if dropped {
+            self.others_generation += 1;
+            self.refilter();
+        }
+        effects
+    }
+
+    /// The answer to a job about `vault`, which is not the chosen vault (any more): the
+    /// items of another vault are kept for the search; anything else only ends what waited
+    /// for it.
+    fn finished_elsewhere(
+        &mut self,
+        vault: &str,
+        job: Job,
+        outcome: Result<Response, DaemonError>,
+        now: Instant,
+    ) -> Vec<Effect> {
+        match job {
+            Job::FetchItems => {
+                let Some(other) = self.others.iter_mut().find(|other| other.name == vault) else {
+                    return Vec::new();
+                };
+                other.loading = false;
+                if let Ok(Response::VaultItems { items }) = outcome {
+                    other.catalog = Catalog::new(items);
+                    other.fetched = true;
+                    self.others_generation += 1;
+                    self.refilter();
+                }
+                // Changed again while the answer was on its way, or failed: the next poll
+                // asks again.
+                Vec::new()
+            }
+            Job::FetchQuickUnlock => {
+                self.quick_unlock_reading = false;
+                self.read_quick_unlock_if_due()
+            }
+            Job::GetField { .. } => {
+                self.field_request = None;
+                Vec::new()
+            }
+            Job::FetchTrash => Vec::new(),
+            // Switching vaults waits for these, so they end here only if the vault went
+            // away meanwhile: the notice they leave is still the user's to read.
+            _ => self.finished(job, outcome, now),
         }
     }
 
@@ -658,14 +890,29 @@ impl AppModel {
             self.keys = keys;
             self.close_editor_of_a_key_gone();
         }
-        let vault = status.vault.clone();
         // What the agent lists settles whether it writes; without a list, what a write
         // learned stays.
         if let Some(listed) = &status.capabilities {
             let writes = listed.iter().any(|name| name == "vault-create-login");
             self.writes = if writes { Writes::Supported } else { Writes::Unsupported };
         }
+        let shown_before = self.chosen_vault_name().map(str::to_owned);
         self.status = Some(status);
+        // A chosen vault the file no longer has: back to the default one.
+        if self
+            .vault_choice
+            .as_deref()
+            .is_some_and(|name| !self.vault_rows().iter().any(|row| row.name == name))
+        {
+            self.vault_choice = None;
+        }
+        // The items on screen are of the vault shown before: another one now (a reload
+        // dropped or added vaults) starts from nothing.
+        if self.chosen_vault_name() != shown_before.as_deref() {
+            self.forget_vault();
+            self.forget_chosen_vault_state();
+        }
+        let vault = self.vault().cloned();
         if let Some(vault) = vault.as_ref().filter(|vault| vault.state == VaultState::LoggedOut)
             && reports_settings(vault)
         {
@@ -673,6 +920,7 @@ impl AppModel {
             self.ask_email = vault.configured_email.is_none();
         }
         let mut effects = self.read_quick_unlock_if_due();
+        effects.extend(self.follow_other_vaults());
         let Some(vault) = vault.filter(|vault| vault.state == VaultState::Unlocked) else {
             self.forget_vault();
             return effects;
@@ -753,6 +1001,18 @@ impl AppModel {
         self.select_after_fetch = None;
     }
 
+    /// What the window knew of the vault shown, beside its items, goes when another vault
+    /// is shown: its quick unlock, its notice, the refusals its answers taught.
+    fn forget_chosen_vault_state(&mut self) {
+        self.quick_unlock = QuickUnlock::Unknown;
+        self.quick_unlock_read_under = None;
+        self.vault_notice = None;
+        self.ask_email = false;
+        self.write_refusals.clear();
+        self.field_request = None;
+        self.folder = FolderFilter::All;
+    }
+
     /// Closes the login form or the item form, wiping its draft, unless its save waits for
     /// the dialog, whose answer decides.
     fn close_idle_login_editor(&mut self) {
@@ -789,7 +1049,7 @@ impl AppModel {
                 self.trash_arrived(outcome);
                 Vec::new()
             }
-            Job::Login { .. } | Job::Unlock | Job::Lock | Job::Sync => {
+            Job::Login { .. } | Job::Unlock | Job::Lock | Job::LockVaults | Job::Sync => {
                 self.vault_finished(&job, outcome, now)
             }
             Job::FetchQuickUnlock => self.quick_unlock_read(outcome),
@@ -2230,7 +2490,7 @@ impl AppModel {
         let doing = match job {
             Job::Login { .. } => tr!("log in"),
             Job::Unlock => tr!("unlock"),
-            Job::Lock => tr!("lock"),
+            Job::Lock | Job::LockVaults => tr!("lock"),
             _ => tr!("sync"),
         };
         match outcome {
@@ -2609,9 +2869,19 @@ impl AppModel {
         self.minimized
     }
 
-    /// Locks the vault and every key: the tray's "Lock all". Only what is unlocked.
+    /// Locks the vault and every key: the tray's "Lock all". Only what is unlocked. Beside
+    /// several vaults, one lock that names none locks every one of them.
     pub fn lock_everything(&mut self) -> Vec<Effect> {
-        let mut effects = self.lock();
+        let mut effects = if self.several_vaults() {
+            if self.vault_rows().iter().any(|row| row.status.state == VaultState::Unlocked) {
+                self.hide_all();
+                self.start_vault_action(VaultAction::Lock, Job::LockVaults)
+            } else {
+                Vec::new()
+            }
+        } else {
+            self.lock()
+        };
         if self.keys.iter().any(key_unlocked) {
             effects.extend(self.lock_keys(None));
         }
@@ -2629,6 +2899,16 @@ impl AppModel {
     /// Recomputes the visible items and keeps the selection on one of them.
     fn refilter(&mut self) {
         self.visible = self.catalog.search(&self.query, &self.folder);
+        // A search over every item finds those of the other unlocked vaults too, listed
+        // after the chosen one's. A folder or the trash is one vault's: it keeps to it.
+        if self.searches_every_vault() {
+            let mut offset = self.catalog.len();
+            for other in &self.others {
+                let found = other.catalog.search(&self.query, &FolderFilter::All);
+                self.visible.extend(found.into_iter().map(|index| index + offset));
+                offset += other.catalog.len();
+            }
+        }
         let still_visible = self
             .selected
             .as_deref()
@@ -2653,28 +2933,144 @@ impl AppModel {
         self.fields = self.selected_fields().iter().map(|_| FieldState::Idle).collect();
     }
 
-    /// Selects the item at `position` of the visible list.
-    pub fn select_visible(&mut self, position: usize) {
-        let id = self
-            .visible
-            .get(position)
-            .and_then(|index| self.catalog.get(*index))
-            .map(|item| item.id.clone());
-        if id.is_some() {
+    /// Whether the search looks at every unlocked vault: beside several, with words typed,
+    /// all items listed and not the trash.
+    fn searches_every_vault(&self) -> bool {
+        self.several_vaults()
+            && !self.query.trim().is_empty()
+            && self.folder == FolderFilter::All
+            && self.trash.is_none()
+    }
+
+    /// Whether the items listed are marked with their vault: a search that looks at every
+    /// vault lists items of several.
+    fn marks_vaults(&self) -> bool {
+        self.searches_every_vault()
+    }
+
+    /// Selects the item at `position` of the visible list. An item of another vault,
+    /// found by the search, chooses that vault first, keeping the search.
+    pub fn select_visible(&mut self, position: usize) -> Vec<Effect> {
+        let Some(&index) = self.visible.get(position) else { return Vec::new() };
+        if let Some(item) = self.catalog.get(index) {
+            let id = Some(item.id.clone());
             self.select_id(id);
+            return Vec::new();
         }
+        let Some((vault, id)) = self.other_item_at(index - self.catalog.len()) else {
+            return Vec::new();
+        };
+        if !self.can_switch_vault() {
+            return Vec::new();
+        }
+        let effects = self.switch_vault(Some(vault), true);
+        self.select_id(Some(id));
+        effects
+    }
+
+    /// The vault and the id of the item at `index` of the other vaults' items, counted as
+    /// [`Self::listed_items`] lists them.
+    fn other_item_at(&self, mut index: usize) -> Option<(String, String)> {
+        for other in &self.others {
+            if let Some(item) = other.catalog.get(index) {
+                return Some((other.name.clone(), item.id.clone()));
+            }
+            index -= other.catalog.len();
+        }
+        None
     }
 
     /// Moves the selection `delta` rows up (negative) or down, stopping at the ends.
-    pub fn move_selection(&mut self, delta: i32) {
-        let Some(last) = self.visible.len().checked_sub(1) else { return };
+    pub fn move_selection(&mut self, delta: i32) -> Vec<Effect> {
+        let Some(last) = self.visible.len().checked_sub(1) else { return Vec::new() };
         let current = self.selected_position().unwrap_or(0);
         let target = if delta < 0 {
             current.saturating_sub(delta.unsigned_abs() as usize)
         } else {
             current.saturating_add(delta.unsigned_abs() as usize).min(last)
         };
-        self.select_visible(target);
+        self.select_visible(target)
+    }
+
+    /// Whether another vault may be chosen now: not while a dialog of the chosen one is up
+    /// or a write to it waits, whose answer belongs to what is on screen.
+    fn can_switch_vault(&self) -> bool {
+        self.vault_action.is_none()
+            && !self.write_waiting()
+            && !self.key_creator_waiting()
+            && self.connection == Connection::Up
+    }
+
+    /// The sidebar's entry at `index`, beside several vaults: shows that vault's items, its
+    /// lock screen or its login. Choosing the vault on screen only brings the Vault section
+    /// back. Nothing happens while the chosen vault waits for a dialog.
+    pub fn choose_vault(&mut self, index: usize) -> Vec<Effect> {
+        let Some(name) = self.vault_rows().get(index).map(|row| row.name.clone()) else {
+            return Vec::new();
+        };
+        let mut effects = self.select_section(Section::Vault);
+        if self.chosen_vault_name() == Some(name.as_str()) || !self.can_switch_vault() {
+            return effects;
+        }
+        effects.extend(self.switch_vault(Some(name), false));
+        effects
+    }
+
+    /// Shows the vault called `name` in place of the chosen one. Its items come from what
+    /// the search already read, else from a read; the chosen one's are kept for the search
+    /// while it stays unlocked. `keep_query` keeps the search the user is in, for an item
+    /// found in another vault; a choice in the sidebar starts afresh.
+    fn switch_vault(&mut self, name: Option<String>, keep_query: bool) -> Vec<Effect> {
+        let query = keep_query.then(|| self.query.clone());
+        self.leave_trash();
+        let leaving = self.chosen_vault_name().map(str::to_owned);
+        let left_unlocked = self.unlocked() && self.catalog_generation != 0;
+        let left_catalog = std::mem::take(&mut self.catalog);
+        let left_loading = self.items_loading;
+        // The vault shown next, if the search read it already.
+        let found = name
+            .as_deref()
+            .and_then(|name| self.others.iter().position(|other| other.name == name))
+            .map(|position| self.others.remove(position));
+        if let (Some(leaving), true) = (leaving, left_unlocked) {
+            // Kept in the order of the file, as the poll lists the others.
+            let order = |name: &str| self.vault_rows().iter().position(|row| row.name == name);
+            let at = self
+                .others
+                .iter()
+                .position(|other| order(&other.name) > order(&leaving))
+                .unwrap_or(self.others.len());
+            self.others.insert(
+                at,
+                OtherVault {
+                    name: leaving,
+                    catalog: left_catalog,
+                    loading: left_loading,
+                    stale: self.items_stale,
+                    fetched: true,
+                },
+            );
+        }
+        self.forget_vault();
+        self.forget_chosen_vault_state();
+        self.vault_choice = name;
+        if let Some(found) = found {
+            if found.fetched {
+                self.catalog = found.catalog;
+                self.catalog_generation = self.catalog_generation.wrapping_add(1).max(1);
+                self.items_stale = found.stale;
+            }
+            // A read on its way now lands in the chosen vault.
+            self.items_loading = found.loading;
+        }
+        if let Some(query) = query {
+            self.query = query;
+        }
+        self.others_generation += 1;
+        self.refilter();
+        let mut effects = vec![Effect::PollNow];
+        effects.extend(self.read_quick_unlock_if_due());
+        effects
     }
 
     /// The position of the selected item in the visible list.
@@ -3062,7 +3458,7 @@ impl AppModel {
                     tr!("The agent cannot show its dialog, so requests that need an approval are refused.").to_owned(),
                 ));
             }
-            if let Some(vault) = &status.vault {
+            if let Some(vault) = self.vault() {
                 // A source with no server has no login to renew and no sync to fail.
                 let syncs = VaultOffers::of(Some(vault)).sync();
                 if syncs && vault.login_required {
@@ -3182,6 +3578,9 @@ impl AppModel {
             }
         } else if self.items_problem.is_some() {
             self.items_problem.clone().unwrap_or_default()
+        } else if self.visible.iter().any(|index| *index >= self.catalog.len()) {
+            // The search found items in another vault: the list is not empty.
+            String::new()
         } else if self.catalog.is_empty() && self.write_block(None, false).is_none() {
             tr!("The vault has no items. New login (Ctrl+N) adds one.").to_owned()
         } else if self.catalog.is_empty() && !offers.write() {
@@ -3272,7 +3671,51 @@ impl AppModel {
             editor: self.login_editor.as_ref().map(LoginEditor::view),
             item_editor: self.item_editor.as_ref().map(ItemEditor::view),
             quick_unlock: self.quick_unlock_view(),
+            vaults: self.vault_entries(),
+            marks_vaults: self.marks_vaults(),
         }
+    }
+
+    /// The sidebar's entries, one per vault, beside several; none with one.
+    fn vault_entries(&self) -> Vec<VaultEntryView> {
+        if !self.several_vaults() || self.connection != Connection::Up {
+            return Vec::new();
+        }
+        let chosen = self.chosen_vault_name();
+        self.vault_rows()
+            .iter()
+            .map(|row| {
+                let is_chosen = chosen == Some(row.name.as_str());
+                let unavailable = VaultOffers::of(Some(&row.status)).unavailable();
+                // The count of the vault on screen leaves out the trash while it is listed.
+                let count = if is_chosen {
+                    (self.catalog_generation != 0).then(|| {
+                        self.trash.as_ref().map_or(self.catalog.len(), |trash| trash.vault.len())
+                    })
+                } else {
+                    self.others
+                        .iter()
+                        .find(|other| other.name == row.name && other.fetched)
+                        .map(|other| other.catalog.len())
+                };
+                let state = match row.status.state {
+                    VaultState::Unlocked => {
+                        count.map(|count| count.to_string()).unwrap_or_default()
+                    }
+                    VaultState::Locked => tr!("vault" => "Locked").to_owned(),
+                    VaultState::LoggedOut if unavailable => {
+                        tr!("vault" => "Unavailable").to_owned()
+                    }
+                    VaultState::LoggedOut => tr!("vault" => "Logged out").to_owned(),
+                };
+                VaultEntryView {
+                    name: row.name.clone(),
+                    state,
+                    unlocked: row.status.state == VaultState::Unlocked,
+                    chosen: is_chosen,
+                }
+            })
+            .collect()
     }
 
     /// What a secret field waits for, in words, as the gate the daemon reports decides it
@@ -3384,14 +3827,28 @@ impl AppModel {
             Connection::Up => {
                 // Each part is a whole phrase of its own, translated as one; only the
                 // middle dot between them is the window's.
-                let vault = self.vault_state().map(|state| match state {
-                    VaultState::Unlocked => tr!("Vault unlocked"),
-                    VaultState::Locked => tr!("Vault locked"),
-                    VaultState::LoggedOut if self.offers().unavailable() => {
-                        tr!("Vault unavailable")
-                    }
-                    VaultState::LoggedOut => tr!("Vault logged out"),
+                let rows = self.vault_rows();
+                let unlocked_vaults =
+                    rows.iter().filter(|row| row.status.state == VaultState::Unlocked).count();
+                let several = self.several_vaults().then(|| {
+                    trn!(
+                        "{unlocked} of {count} vault unlocked",
+                        "{unlocked} of {count} vaults unlocked",
+                        u64::try_from(rows.len()).unwrap_or(u64::MAX),
+                        unlocked = unlocked_vaults,
+                        count = rows.len()
+                    )
                 });
+                let one =
+                    self.vault_state().filter(|_| several.is_none()).map(|state| match state {
+                        VaultState::Unlocked => tr!("Vault unlocked"),
+                        VaultState::Locked => tr!("Vault locked"),
+                        VaultState::LoggedOut if self.offers().unavailable() => {
+                            tr!("Vault unavailable")
+                        }
+                        VaultState::LoggedOut => tr!("Vault logged out"),
+                    });
+                let vault = several.or_else(|| one.map(str::to_owned));
                 let keys = match (
                     self.keys.len(),
                     self.keys.iter().filter(|key| key_unlocked(key)).count(),
@@ -3408,7 +3865,7 @@ impl AppModel {
                 // The keys' part leads the line when there is no vault part: capital first.
                 let keys =
                     if vault.is_some() { keys } else { keys.and_then(|keys| capitalized(&keys)) };
-                let line = vault.map(str::to_owned).into_iter().chain(keys).collect::<Vec<_>>();
+                let line = vault.into_iter().chain(keys).collect::<Vec<_>>();
                 let line = if line.is_empty() {
                     tr!("No vault or keys").to_owned()
                 } else {
@@ -3425,6 +3882,7 @@ impl AppModel {
         };
         let anything_unlocked = self.connection == Connection::Up
             && (self.vault_state() == Some(VaultState::Unlocked)
+                || self.vault_rows().iter().any(|row| row.status.state == VaultState::Unlocked)
                 || self.keys.iter().any(key_unlocked));
         TrayView { status, anything_unlocked }
     }

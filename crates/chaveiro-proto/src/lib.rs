@@ -644,6 +644,10 @@ pub enum Event {
     Vault {
         /// What happened to it.
         change: VaultChange,
+        /// The name of the vault that changed, as [`VaultRow::name`] gives it. Absent from a
+        /// daemon older than the field: then any of its vaults may have changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault: Option<String>,
     },
     /// An SSH key was unlocked, locked or ran out, or the key set changed: read
     /// [`Request::SshKeys`] again.
@@ -3509,8 +3513,13 @@ mod tests {
             String::from_utf8(line).unwrap()
         };
         assert_eq!(
-            line(&Event::Vault { change: VaultChange::SyncFailed }),
+            line(&Event::Vault { change: VaultChange::SyncFailed, vault: None }),
             "{\"event\":\"vault\",\"change\":\"sync-failed\"}\n"
+        );
+        assert_eq!(
+            line(&Event::Vault { change: VaultChange::Locked, vault: Some("work".into()) }),
+            "{\"event\":\"vault\",\"change\":\"locked\",\"vault\":\"work\"}\n",
+            "(event of a named vault): expected the name beside the change"
         );
         assert_eq!(line(&Event::SshKeys), "{\"event\":\"ssh-keys\"}\n");
         assert_eq!(line(&Event::Reloaded), "{\"event\":\"reloaded\"}\n");
@@ -3521,7 +3530,7 @@ mod tests {
         assert_eq!(newer, Event::Other);
         let newer_change: Event =
             serde_json::from_str("{\"event\":\"vault\",\"change\":\"renamed\"}").unwrap();
-        assert_eq!(newer_change, Event::Vault { change: VaultChange::Other });
+        assert_eq!(newer_change, Event::Vault { change: VaultChange::Other, vault: None });
     }
 
     #[test]
@@ -3538,11 +3547,12 @@ mod tests {
     fn a_watch_reads_events_until_the_daemon_hangs_up() {
         let mut daemon_side = Vec::new();
         write_response(&mut daemon_side, &Response::Watching { window: false }).unwrap();
-        write_event(&mut daemon_side, &Event::Vault { change: VaultChange::Locked }).unwrap();
+        let locked = Event::Vault { change: VaultChange::Locked, vault: None };
+        write_event(&mut daemon_side, &locked).unwrap();
         write_event(&mut daemon_side, &Event::SshKeys).unwrap();
         let mut watch = Client::new(ScriptedDaemon::sending(daemon_side)).watch().unwrap();
         assert!(!watch.is_window());
-        assert_eq!(watch.next_event().unwrap(), Some(Event::Vault { change: VaultChange::Locked }));
+        assert_eq!(watch.next_event().unwrap(), Some(locked));
         assert_eq!(watch.next_event().unwrap(), Some(Event::SshKeys));
         assert_eq!(watch.next_event().unwrap(), None, "(end of the connection)");
         assert_eq!(watch.stream.into_inner().received, request_line(&Request::Watch).into_bytes());

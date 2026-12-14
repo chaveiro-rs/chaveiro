@@ -53,6 +53,8 @@ pub enum Job {
     Unlock,
     /// Locks the vault.
     Lock,
+    /// Locks every vault of an agent that serves several: a lock that names none.
+    LockVaults,
     /// Brings the vault from the server.
     Sync,
     /// What quick unlock is doing on this device; the daemon asks nothing.
@@ -308,7 +310,7 @@ impl Job {
                 Request::VaultLogin { email: email.clone(), accept_kdf_change: false }
             }
             Self::Unlock => Request::VaultUnlock,
-            Self::Lock => Request::VaultLock,
+            Self::Lock | Self::LockVaults => Request::VaultLock,
             Self::Sync => Request::VaultSync,
             Self::FetchQuickUnlock => Request::VaultQuickUnlockStatus,
             Self::SetQuickUnlock { on: true } => Request::VaultQuickUnlockEnable,
@@ -333,6 +335,33 @@ impl Job {
             Self::CheckStanding => Request::Watch,
             // Not reached: `request` reads an import first.
             Self::CreateSshKey { key, .. } => generated_key_request(key),
+        }
+    }
+
+    /// Whether the job's request is about one vault, and so names it beside several. The
+    /// keys, the audit log, the generator and the window's own requests are the agent's.
+    #[must_use]
+    pub const fn is_vault_scoped(&self) -> bool {
+        match self {
+            Self::FetchItems
+            | Self::FetchTrash
+            | Self::Login { .. }
+            | Self::Unlock
+            | Self::Lock
+            | Self::Sync
+            | Self::FetchQuickUnlock
+            | Self::SetQuickUnlock { .. }
+            | Self::GetField { .. }
+            | Self::WriteItem { .. }
+            | Self::CreateSshKey { .. } => true,
+            Self::LockVaults
+            | Self::LockKeys { .. }
+            | Self::UnlockKey { .. }
+            | Self::SetPolicy { .. }
+            | Self::FetchActivity
+            | Self::GeneratePassword { .. }
+            | Self::ReplaceWindow
+            | Self::CheckStanding => false,
         }
     }
 
@@ -402,6 +431,9 @@ pub enum Event {
     },
     /// A job ended.
     Finished {
+        /// The vault the job's request named, as [`start_job`] was given it; `None` for a
+        /// request that named none.
+        vault: Option<String>,
         /// The job.
         job: Job,
         /// The daemon's answer.
@@ -456,7 +488,10 @@ fn event_of_status(
                 .vault
                 .as_ref()
                 .is_some_and(|vault| vault.state == chaveiro_proto::VaultState::Unlocked);
-            if !(prefetch_items && unlocked) {
+            // Beside several vaults the window lists the one chosen in its sidebar, which
+            // the poll does not know: it asks for that one's items itself.
+            let one_vault = status.vaults.len() <= 1;
+            if !(prefetch_items && unlocked && one_vault) {
                 let keys = keys_of(daemon.call(&Request::SshKeys));
                 return Event::Polled { status, keys, items: None };
             }
@@ -482,40 +517,46 @@ fn event_of_status(
     }
 }
 
-/// Runs `job` against `daemon` on a thread of its own and reports through `sink`.
-pub fn start_job(daemon: &Arc<dyn Daemon>, job: Job, sink: &EventSink) {
-    start_on_thread(daemon, job, None, sink);
+/// Runs `job` against `daemon` on a thread of its own and reports through `sink`. With
+/// `vault`, its request names that vault of a daemon that serves several.
+pub fn start_job(daemon: &Arc<dyn Daemon>, vault: Option<String>, job: Job, sink: &EventSink) {
+    start_on_thread(daemon, vault, job, None, sink);
 }
 
 /// As [`start_job`], for a job the user may withdraw with `withdrawal` while the daemon's
 /// dialog is up.
 pub fn start_withdrawable_job(
     daemon: &Arc<dyn Daemon>,
+    vault: Option<String>,
     job: Job,
     withdrawal: Withdrawal,
     sink: &EventSink,
 ) {
-    start_on_thread(daemon, job, Some(withdrawal), sink);
+    start_on_thread(daemon, vault, job, Some(withdrawal), sink);
 }
 
-/// Sends `job`'s request and waits for the answer. [`Job::CheckStanding`] subscribes
-/// instead, reads only whether the daemon took this process for its window, and hangs up.
+/// Sends `job`'s request, for `vault` when there is one, and waits for the answer.
+/// [`Job::CheckStanding`] subscribes instead, reads only whether the daemon took this
+/// process for its window, and hangs up.
 fn run_job(
     daemon: &dyn Daemon,
+    vault: Option<&str>,
     job: &Job,
     withdrawal: Option<&Withdrawal>,
 ) -> Result<Response, DaemonError> {
     if *job == Job::CheckStanding {
         return daemon.watch().map(|feed| Response::Watching { window: feed.is_window() });
     }
-    job.request().and_then(|request| match withdrawal {
-        Some(withdrawal) => daemon.call_withdrawable(&request, withdrawal),
-        None => daemon.call(&request),
+    job.request().and_then(|request| match (withdrawal, vault) {
+        (Some(withdrawal), vault) => daemon.call_withdrawable(vault, &request, withdrawal),
+        (None, Some(vault)) => daemon.call_in_vault(vault, &request),
+        (None, None) => daemon.call(&request),
     })
 }
 
 fn start_on_thread(
     daemon: &Arc<dyn Daemon>,
+    vault: Option<String>,
     job: Job,
     withdrawal: Option<Withdrawal>,
     sink: &EventSink,
@@ -523,12 +564,19 @@ fn start_on_thread(
     let daemon = Arc::clone(daemon);
     let thread_sink = Arc::clone(sink);
     let job_for_thread = job.clone();
+    let vault_for_thread = vault.clone();
     let spawned = thread::Builder::new().name("chaveiro-gui-job".to_owned()).spawn(move || {
-        let outcome = run_job(daemon.as_ref(), &job_for_thread, withdrawal.as_ref());
-        thread_sink(Event::Finished { job: job_for_thread, outcome });
+        let outcome = run_job(
+            daemon.as_ref(),
+            vault_for_thread.as_deref(),
+            &job_for_thread,
+            withdrawal.as_ref(),
+        );
+        thread_sink(Event::Finished { vault: vault_for_thread, job: job_for_thread, outcome });
     });
     if let Err(error) = spawned {
         sink(Event::Finished {
+            vault,
             outcome: Err(DaemonError::Failed(format!(
                 "(job thread): expected it to start | received: {error}"
             ))),
@@ -1055,13 +1103,120 @@ mod tests {
             },
         });
         let (sink, events) = channel_sink();
-        start_job(&daemon, Job::Unlock, &sink);
+        start_job(&daemon, None, Job::Unlock, &sink);
         match events.recv_timeout(Duration::from_secs(5)) {
-            Ok(Event::Finished { job: Job::Unlock, outcome: Err(DaemonError::Refused(error)) }) => {
+            Ok(Event::Finished {
+                vault: None,
+                job: Job::Unlock,
+                outcome: Err(DaemonError::Refused(error)),
+            }) => {
                 assert_eq!(error.code, ErrorCode::NotApproved);
             }
             other => panic!("expected the unlock to finish refused | received: {other:?}"),
         }
+    }
+
+    /// A daemon of several vaults that records the vault each request named, and answers
+    /// every one as stopping.
+    struct NamingDaemon {
+        named: Mutex<Vec<(Option<String>, String)>>,
+    }
+
+    impl Daemon for NamingDaemon {
+        fn call(&self, request: &Request) -> Result<Response, DaemonError> {
+            self.named.lock().unwrap().push((None, request.name().to_owned()));
+            Ok(Response::Stopping)
+        }
+
+        fn call_in_vault(&self, vault: &str, request: &Request) -> Result<Response, DaemonError> {
+            self.named.lock().unwrap().push((Some(vault.to_owned()), request.name().to_owned()));
+            Ok(Response::Stopping)
+        }
+
+        fn watch(&self) -> Result<Box<dyn crate::daemon::EventFeed>, DaemonError> {
+            Err(DaemonError::Failed("no events".to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_job_for_a_vault_names_it_and_its_answer_says_which() {
+        let daemon = Arc::new(NamingDaemon { named: Mutex::default() });
+        let (sink, events) = channel_sink();
+        let as_daemon = Arc::clone(&daemon) as Arc<dyn Daemon>;
+        start_job(&as_daemon, Some("work".into()), Job::Unlock, &sink);
+        match next(&events) {
+            Event::Finished { vault, job: Job::Unlock, .. } => assert_eq!(
+                vault.as_deref(),
+                Some("work"),
+                "(unlock of work): expected the answer to name work"
+            ),
+            other => panic!("(unlock of work): expected it finished | received: {other:?}"),
+        }
+        let trash = Job::WriteItem { write: 1, what: ItemWrite::Trash { item_id: "1".into() } };
+        start_withdrawable_job(
+            &as_daemon,
+            Some("home".into()),
+            trash,
+            Withdrawal::default(),
+            &sink,
+        );
+        assert!(
+            matches!(next(&events), Event::Finished { vault: Some(name), .. } if name == "home")
+        );
+        start_job(&as_daemon, None, Job::Lock, &sink);
+        assert!(matches!(next(&events), Event::Finished { vault: None, .. }));
+        assert_eq!(
+            *daemon.named.lock().unwrap(),
+            [
+                (Some("work".to_owned()), "vault-unlock".to_owned()),
+                (Some("home".to_owned()), "vault-trash".to_owned()),
+                (None, "vault-lock".to_owned()),
+            ],
+            "(requests): expected each to name the vault its job was for, the lock of every \
+             vault none"
+        );
+    }
+
+    #[test]
+    fn only_the_jobs_about_a_vault_name_one() {
+        assert!(Job::FetchItems.is_vault_scoped() && Job::Unlock.is_vault_scoped());
+        let write = Job::WriteItem { write: 1, what: ItemWrite::Restore { item_id: "1".into() } };
+        assert!(write.is_vault_scoped(), "(restore): expected it for the item's vault");
+        for agent_wide in [
+            Job::LockVaults,
+            Job::LockKeys { key: None },
+            Job::FetchActivity,
+            Job::GeneratePassword { rules: PasswordRules::default(), asked: 1 },
+            Job::ReplaceWindow,
+        ] {
+            assert!(!agent_wide.is_vault_scoped(), "(job {agent_wide:?}): expected no vault");
+        }
+    }
+
+    #[test]
+    fn a_poll_beside_several_vaults_leaves_the_items_to_the_window() {
+        let daemon = fixture("vault");
+        let Ok(Response::Status(mut status)) = daemon.call(&Request::Status) else {
+            panic!("(fixture status): expected a status");
+        };
+        let row = |name: &str| chaveiro_proto::VaultRow {
+            name: name.to_owned(),
+            status: status.vault.clone().unwrap(),
+            lock_after: "15m".to_owned(),
+            relock_on: Vec::new(),
+            quick_unlock: None,
+        };
+        status.vaults = vec![row("home"), row("work")];
+        let Event::Polled { items, .. } =
+            event_of_status(daemon.as_ref(), Ok(Response::Status(status)), true)
+        else {
+            panic!("(two vaults): expected a poll result");
+        };
+        assert!(
+            items.is_none(),
+            "(two vaults, prefetch on): expected no items of the default vault | received: \
+             {items:?}"
+        );
     }
 
     #[test]
@@ -1079,11 +1234,15 @@ mod tests {
             write: 7,
             what: ItemWrite::Trash { item_id: "0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10".into() },
         };
-        start_withdrawable_job(&daemon, job, withdrawal.clone(), &sink);
+        start_withdrawable_job(&daemon, None, job, withdrawal.clone(), &sink);
         thread::sleep(Duration::from_millis(100));
         withdrawal.withdraw();
         match events.recv_timeout(Duration::from_secs(5)) {
-            Ok(Event::Finished { job, outcome: Err(DaemonError::Refused(refusal)) }) => {
+            Ok(Event::Finished {
+                vault: None,
+                job,
+                outcome: Err(DaemonError::Refused(refusal)),
+            }) => {
                 assert_eq!(job.write_number(), Some(7));
                 assert_eq!(refusal.reason.as_deref(), Some("cancelled"));
             }
@@ -1279,6 +1438,7 @@ mod tests {
             (Job::Login { email: None }, "vault-login"),
             (Job::Unlock, "vault-unlock"),
             (Job::Lock, "vault-lock"),
+            (Job::LockVaults, "vault-lock"),
             (Job::Sync, "vault-sync"),
             (Job::FetchQuickUnlock, "vault-quick-unlock-status"),
             (Job::SetQuickUnlock { on: true }, "vault-quick-unlock-enable"),
@@ -1473,7 +1633,7 @@ mod tests {
                 policy: VaultSshKeyPolicy::default(),
             }),
         };
-        start_job(&(Arc::clone(&daemon) as Arc<dyn Daemon>), job, &sink);
+        start_job(&(Arc::clone(&daemon) as Arc<dyn Daemon>), None, job, &sink);
         match events.recv_timeout(Duration::from_secs(5)) {
             Ok(Event::Finished { outcome: Err(DaemonError::Failed(message)), .. }) => {
                 assert!(message.contains("expected a readable private key file"), "{message}");

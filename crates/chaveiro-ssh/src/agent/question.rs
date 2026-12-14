@@ -40,6 +40,9 @@ pub struct Question {
     /// One line about quick unlock to show above the password field, such as why it
     /// turned off. Dropped, as the check is, for a prompter that does not run quick unlock.
     pub quick_unlock_notice: Option<String>,
+    /// The name of the vault the question is about, when the daemon serves several. Dropped
+    /// for a prompter that does not name vaults ([`Approver::names_vaults`]).
+    pub vault: Option<String>,
 }
 
 /// What the caller makes of one approving answer.
@@ -171,6 +174,7 @@ impl Agent {
             code_source: question.code_source,
             quick_unlock,
             quick_unlock_notice,
+            vault: question.vault.filter(|_| approver.names_vaults()),
             timeout_ms: u64::try_from(self.settings().prompt_timeout.as_millis())
                 .unwrap_or(u64::MAX),
         };
