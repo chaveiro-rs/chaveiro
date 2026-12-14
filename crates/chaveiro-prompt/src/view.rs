@@ -753,6 +753,16 @@ fn move_facts(
             LeftBehind::Expiry => tr!("the expiry date").to_owned(),
             LeftBehind::AutoType => tr!("the auto-type settings").to_owned(),
             LeftBehind::AutofillOnPageLoad => tr!("autofill on page load").to_owned(),
+            LeftBehind::Icon => tr!("the icon").to_owned(),
+            LeftBehind::Colours => tr!("the colours").to_owned(),
+            LeftBehind::PluginData => tr!("the data plugins keep on the entry").to_owned(),
+            LeftBehind::QualityCheckOff => {
+                tr!("the password quality check, turned off; the new entry has it on").to_owned()
+            }
+            LeftBehind::Protection { string } => tr!(
+                "the protection of {string}; the new entry keeps it unprotected",
+                string = string
+            ),
         };
         facts.push(Fact { label: tr!("Not moved"), value, caution: true });
     }

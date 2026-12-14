@@ -255,7 +255,7 @@ impl EditableItem {
 
 /// What an item holds beyond the content [`EditableItem`] carries, counted, never read:
 /// [`VaultWriting::item_extras`]. Each source fills what it has; the rest stays zero.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemExtras {
     /// Attached files. The key of a KeePass SSH key entry and its `KeeAgent.settings` are
     /// not counted: they are the key.
@@ -274,6 +274,12 @@ pub struct ItemExtras {
     pub auto_type: bool,
     /// Whether a Bitwarden login fills itself in on page load.
     pub autofill_on_page_load: bool,
+    /// Parts of a KeePass entry the read for an edit does not take, named. A move refuses
+    /// while one is there.
+    pub uncarried: Vec<String>,
+    /// Settings of a KeePass entry a new entry goes without: an icon, colours, plugin
+    /// data. A move names them as left behind.
+    pub settings: Vec<proto::LeftBehind>,
 }
 
 /// A folder a write names, as the vault knows it: [`VaultWriting::folder`].
@@ -4249,7 +4255,7 @@ pub(crate) mod tests {
             if !self.unlocked {
                 return Err(Self::locked_error());
             }
-            Ok(self.extras.get(item_id).copied().unwrap_or_default())
+            Ok(self.extras.get(item_id).cloned().unwrap_or_default())
         }
 
         fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {

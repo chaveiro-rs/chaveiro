@@ -335,6 +335,21 @@ msgstr "as configurações de digitação automática"
 msgid "autofill on page load"
 msgstr "o preenchimento automático ao carregar a página"
 
+msgid "the icon"
+msgstr "o ícone"
+
+msgid "the colours"
+msgstr "as cores"
+
+msgid "the data plugins keep on the entry"
+msgstr "os dados que plugins guardam na entrada"
+
+msgid "the password quality check, turned off; the new entry has it on"
+msgstr "a verificação de qualidade da senha, desligada; a nova entrada a tem ligada"
+
+msgid "the protection of {string}; the new entry keeps it unprotected"
+msgstr "a proteção de {string}; a nova entrada o guarda sem proteção"
+
 msgid "Not moved"
 msgstr "Não movido"
 

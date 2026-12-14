@@ -416,6 +416,12 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
             "the re-prompt turned on".to_owned(),
         ));
     }
+    if !extras.uncarried.is_empty() {
+        return Err(not_carried(
+            "every part of the entry in a form the move carries",
+            extras.uncarried.join(", "),
+        ));
+    }
     if let Some(linked) = found.custom_fields.iter().find(|field| field.kind == FieldKind::Linked) {
         return Err(not_carried(
             "custom fields that hold a value",
@@ -441,6 +447,7 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
     if extras.autofill_on_page_load {
         left_behind.push(prompt::LeftBehind::AutofillOnPageLoad);
     }
+    left_behind.extend(extras.settings.iter().cloned());
     // The read for an edit is a projection: what it leaves out would be lost, and the
     // read-back, which goes through the same projection, would not see it.
     match unread_part(found, &read) {
@@ -537,50 +544,85 @@ enum Unread {
 
 /// Compares what the listing of `found` says it holds with `read`, the item as an edit
 /// reads it: a TOTP in a layout the edit does not read, or a URI or custom field it
-/// skips, would be lost by a move.
+/// skips, would be lost by a move. Only what the listing has and the read lacks counts:
+/// an empty value is read as empty, and a read that holds more loses nothing. A KeePass
+/// entry is classified string by string as well, in its own `item_extras`.
 fn unread_part(found: &VaultItem, read: &EditableItem) -> Unread {
     let holds = |secret: SecretField| found.stored_secrets.contains(&secret);
-    let set = |value: &Option<Zeroizing<String>>| value.as_ref().is_some_and(|v| !v.is_empty());
+    let lacks =
+        |secret: SecretField, value: &Option<Zeroizing<String>>| holds(secret) && value.is_none();
+    let listed_uris = found.uris.iter().filter(|uri| !uri.trim().is_empty()).count();
+    let listed_username = found.username.as_deref().is_some_and(|name| !name.trim().is_empty());
+    let read_username = |name: &Option<String>| name.as_deref().is_some_and(|n| !n.is_empty());
+    // What only a login carries: any of it on another item would be lost.
+    let login_parts = || {
+        if holds(SecretField::Totp) {
+            Some("the TOTP")
+        } else if listed_uris > 0 {
+            Some("a URI")
+        } else {
+            None
+        }
+    };
     let (fields, notes) = match read {
         EditableItem::Login(login) => {
-            if holds(SecretField::Totp) != set(&login.totp) {
+            if lacks(SecretField::Totp, &login.totp) {
                 return Unread::Part("the TOTP");
             }
-            if holds(SecretField::Password) != set(&login.password) {
+            if lacks(SecretField::Password, &login.password) {
                 return Unread::Part("the password");
             }
-            let uris =
-                login.uris.iter().filter(|uri| uri.uri.as_deref().is_some_and(|u| !u.is_empty()));
-            if uris.count() != found.uris.len() {
+            let read_uris = login
+                .uris
+                .iter()
+                .filter(|uri| uri.uri.as_deref().is_some_and(|u| !u.trim().is_empty()));
+            if read_uris.count() < listed_uris {
                 return Unread::Part("a URI");
             }
-            if found.username.as_deref().is_some_and(|name| !name.is_empty())
-                && login.username.as_deref().is_none_or(str::is_empty)
-            {
+            if listed_username && !read_username(&login.username) {
                 return Unread::Part("the user name");
             }
             (&login.fields, &login.notes)
         }
-        EditableItem::Note(item) => (&item.fields, &item.notes),
-        EditableItem::Card(item) => (&item.fields, &item.notes),
-        EditableItem::Identity(item) => (&item.fields, &item.notes),
+        EditableItem::Note(NoteItem { fields, notes, .. })
+        | EditableItem::Card(chaveiro_vault::model::CardItem { fields, notes, .. }) => {
+            if let Some(part) = login_parts() {
+                return Unread::Part(part);
+            }
+            if holds(SecretField::Password) {
+                return Unread::Part("the password");
+            }
+            if listed_username {
+                return Unread::Part("the user name");
+            }
+            (fields, notes)
+        }
+        EditableItem::Identity(item) => {
+            if let Some(part) = login_parts() {
+                return Unread::Part(part);
+            }
+            if holds(SecretField::Password) {
+                return Unread::Part("the password");
+            }
+            if listed_username && !read_username(&item.username) {
+                return Unread::Part("the user name");
+            }
+            (&item.fields, &item.notes)
+        }
         EditableItem::SshKey(item) => {
-            if holds(SecretField::Totp) {
-                return Unread::Part("the TOTP");
+            if let Some(part) = login_parts() {
+                return Unread::Part(part);
             }
-            if !found.uris.is_empty() {
-                return Unread::Part("a URI");
-            }
-            if found.username.as_deref().is_some_and(|name| !name.is_empty()) {
+            if listed_username {
                 return Unread::Part("the user name");
             }
             (&item.fields, &item.notes)
         }
     };
-    if fields.len() != found.custom_fields.len() {
+    if fields.len() < found.custom_fields.len() {
         return Unread::Part("a custom field");
     }
-    if holds(SecretField::Notes) != set(notes) {
+    if lacks(SecretField::Notes, notes) {
         return Unread::Part("the notes");
     }
     if matches!(read, EditableItem::SshKey(_)) && holds(SecretField::Password) {

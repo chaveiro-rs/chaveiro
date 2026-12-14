@@ -49,6 +49,7 @@ use super::mapping::{
     id_of_uuid, login_edit, login_of, new_login, new_note, new_ssh_key, note_edit, note_of,
     refused, uuid_of_id,
 };
+use super::move_check::{entry_parts, is_passkey_string};
 use super::typed::{card_edit, card_of, identity_edit, identity_of, new_card, new_identity};
 use super::{
     FileRead, KeePassAccount, KeePassLocation, OpenedFile, ReadForWrite, accepted_cost,
@@ -98,12 +99,20 @@ impl VaultWriting for KeePassAccount {
         let editor =
             unlocked.for_write().and_then(|read| read.open()).map_err(VaultError::Unavailable)?;
         let settings = editor.settings_of(uuid);
+        // Every string opened, as an edit's read opens them, and wiped when dropped.
+        let (item_type, entry) = unlocked.entries.typed_entry(item_id)?;
+        let key = unlocked.entries.key_facts(item_id)?;
+        let parts = entry_parts(&entry, item_type, &editor.customized_elements(uuid), key.as_ref());
+        let passkeys = usize::from(entry.fields.iter().any(|field| is_passkey_string(&field.key)));
         Ok(ItemExtras {
             attachments,
+            passkeys,
             history: editor.history_of(uuid).len(),
             tags,
             expires: settings.expires,
             auto_type: settings.auto_type_customized,
+            uncarried: parts.uncarried,
+            settings: parts.left_behind,
             ..ItemExtras::default()
         })
     }

@@ -610,6 +610,19 @@ pub enum LeftBehind {
     AutoType,
     /// A Bitwarden login's autofill on page load.
     AutofillOnPageLoad,
+    /// A KeePass entry's icon or custom icon.
+    Icon,
+    /// A KeePass entry's text or background colour.
+    Colours,
+    /// Data plugins keep on a KeePass entry (`CustomData`).
+    PluginData,
+    /// A KeePass entry's password quality check, turned off.
+    QualityCheckOff,
+    /// The protected flag of a KeePass standard string: the new entry keeps it unprotected.
+    Protection {
+        /// The string: `Title`, `UserName`, `URL` or `Notes`.
+        string: String,
+    },
 }
 
 /// The SSH user certificate an [`Action::SshLogin`] presents. The daemon has not verified

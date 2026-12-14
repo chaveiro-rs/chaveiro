@@ -1270,6 +1270,42 @@ impl Editor {
         EntrySettings { expires, auto_type_customized }
     }
 
+    /// The elements of entry `uuid` that hold something a new entry does not, by element
+    /// name, in document order: an icon, colours, an override URL, plugin data, a quality
+    /// check turned off, and any element this crate does not know. The strings, the
+    /// attachments, the tags, the times, the auto-type and the history are left out: other
+    /// calls report them. Empty for an entry that is not there.
+    #[must_use]
+    pub fn customized_elements(&self, uuid: Uuid) -> Vec<String> {
+        let Some(entry) = self.entry(uuid) else { return Vec::new() };
+        let nil_uuid = uuid_text(Uuid::from_bytes([0; 16]));
+        entry
+            .elements()
+            .filter(|child| {
+                let text = child.text();
+                let text = text.trim();
+                match child.name.as_str() {
+                    // Reported elsewhere, or what every entry has.
+                    "UUID"
+                    | "String"
+                    | "Binary"
+                    | "Tags"
+                    | "Times"
+                    | "AutoType"
+                    | "History"
+                    | "PreviousParentGroup" => false,
+                    "IconID" => !matches!(text, "" | "0"),
+                    "CustomIconUUID" => !text.is_empty() && text != nil_uuid,
+                    "ForegroundColor" | "BackgroundColor" | "OverrideURL" => !text.is_empty(),
+                    "CustomData" => child.elements().next().is_some(),
+                    "QualityCheck" => !text.eq_ignore_ascii_case("true"),
+                    _ => true,
+                }
+            })
+            .map(|child| child.name.clone())
+            .collect()
+    }
+
     /// The history of entry `uuid`, oldest first, as the titles and modification times of its
     /// items: `(title, unix seconds)`.
     #[must_use]

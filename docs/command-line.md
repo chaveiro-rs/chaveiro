@@ -1003,15 +1003,24 @@ A move carries the name, every field of the item, its notes, custom fields, URIs
 secret and favorite mark, and the folder of the same name in the other vault, which has
 to exist there. The dialog names what stays with the original: the item's earlier
 versions (the password history), a KeePass entry's tags, expiry date and auto-type
-settings, a Bitwarden login's autofill on page load, the passphrase a KeePass SSH key
-entry keeps in its password (the key arrives decrypted, without one), and the folder of
-an SSH key item, which goes in none. It refuses, before the dialog: attachments,
-passkeys, the master password re-prompt, linked custom fields, a part the agent does not
-read for an edit (a TOTP KeePassXC or KeeWeb stored in their own strings, a user name,
-URI or TOTP on a KeePass SSH key entry), what a KeePass database cannot store (a
-favorite, a checkbox field, a URI match type), organization items and accounts at
-security version 2 or more, and an SSH key item a `[keys.<name>]` entry names. For that
-one, point the entry at the other vault after the move, or remove it, then move.
+settings, icon, colours and plugin data, a protected flag on its title, user name, URL or
+notes, its password quality check turned off, a Bitwarden login's autofill on page load,
+the passphrase a KeePass SSH key entry keeps in its password (the key arrives decrypted,
+without one), and the folder of an SSH key item, which goes in none. It refuses, before
+the dialog: attachments, passkeys (a KeePassXC `KPEX_PASSKEY_*` string too), the master
+password re-prompt, linked custom fields, and organization items and accounts at
+security version 2 or more. It also refuses what a KeePass database cannot store (a
+favorite, a checkbox field, a URI match type), and an SSH key item a `[keys.<name>]`
+entry names. For that one, point the entry at the other vault after the move, or remove
+it, then move.
+
+A KeePass entry moves only when the agent knows every part of it. Each string and setting
+is checked against what the agent reads for the entry's type. Anything else that holds a
+value refuses the move, by name. Examples: a TOTP that KeePass 2 or an older plugin
+stored in its own strings, a password, URL or TOTP on a card or an identity, a user name
+on a card or a note, an override URL, KeeAgent settings other than the ones a new key
+entry gets, a password on an SSH key entry whose key has no passphrase, and settings the
+agent does not know.
 
 When something fails half way, nothing is lost. If the new item cannot be written or
 does not read back as written, the original stays where it was; a write that got no

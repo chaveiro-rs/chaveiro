@@ -358,6 +358,20 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String>
             prompt::LeftBehind::AutofillOnPageLoad => {
                 "Not moved: autofill on page load.".to_owned()
             }
+            prompt::LeftBehind::Icon => "Not moved: the icon.".to_owned(),
+            prompt::LeftBehind::Colours => "Not moved: the colours.".to_owned(),
+            prompt::LeftBehind::PluginData => {
+                "Not moved: the data plugins keep on the entry.".to_owned()
+            }
+            prompt::LeftBehind::QualityCheckOff => {
+                "Not moved: the password quality check, turned off; the new entry has it on."
+                    .to_owned()
+            }
+            prompt::LeftBehind::Protection { string } => {
+                format!(
+                    "Not moved: the protection of {string}; the new entry keeps it unprotected."
+                )
+            }
         });
     }
     if *deletes_for_good {

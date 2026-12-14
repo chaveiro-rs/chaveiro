@@ -40,7 +40,7 @@ use chaveiro_core::synced_policy::{is_certificate_setting, policy_setting, ssh_k
 use chaveiro_core::vault_item::{FieldKind, FieldSummary, ItemType, SecretField};
 use chaveiro_kdbx::{
     Attachment, Database, Entry, Field, KEEAGENT_SETTINGS_ATTACHMENT, KeeAgentLocation,
-    SecretBytes as KdbxSecretBytes, SecretString,
+    KeeAgentSettings, SecretBytes as KdbxSecretBytes, SecretString,
 };
 use chaveiro_ssh::key::{
     UnlockError, inspect_private_key_text, private_key_text_without_passphrase,
@@ -77,6 +77,17 @@ const TIME_OTP_SECRET_BASE32: &str = "TimeOtp-Secret-Base32";
 const LEGACY_TOTP_SEED: &str = "TOTP Seed";
 const LEGACY_TOTP_SETTINGS: &str = "TOTP Settings";
 
+/// What a move needs to know of an entry's SSH key, read when the entry is listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct KeyFacts {
+    /// The private key has a passphrase of its own: the entry's password is that, and no
+    /// secret of its own.
+    pub(super) encrypted: bool,
+    /// The KeeAgent settings that differ from those a new key entry is written with, by
+    /// their KeeAgent names.
+    pub(super) settings: Vec<&'static str>,
+}
+
 /// The SSH key of one entry, as its KeeAgent settings name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryKey {
@@ -92,6 +103,8 @@ enum EntryKey {
         policy: KeyPolicy,
         /// The entry's `chaveiro.certificate` string.
         certificate: Option<String>,
+        /// What a move asks of the key: see [`KeyFacts`].
+        facts: KeyFacts,
     },
     /// The settings name a key that cannot be served, and why.
     Unusable {
@@ -507,6 +520,16 @@ impl ReadEntries {
     /// How many attachments and tags entry `item_id` has, from its shape: nothing is
     /// opened. The attachment that holds a usable SSH key and its `KeeAgent.settings` are
     /// the key, not attachments of their own, and are not counted.
+    /// What a move needs to know of the SSH key of item `item_id`; `None` for an entry
+    /// whose key the agent does not serve.
+    pub(super) fn key_facts(&self, item_id: &str) -> Result<Option<KeyFacts>, VaultError> {
+        let index = self.index(item_id)?;
+        Ok(match self.keys.get(&index) {
+            Some(EntryKey::Usable { facts, .. }) => Some(facts.clone()),
+            _ => None,
+        })
+    }
+
     pub(super) fn attachments_and_tags(&self, item_id: &str) -> Result<(usize, usize), VaultError> {
         let index = self.index(item_id)?;
         let shape = &self.held(index)?.shape;
@@ -683,6 +706,7 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
     if !settings.allow_use {
         return None;
     }
+    let customized = customized_keeagent_settings(&settings);
     let attachment = match settings.location {
         Some(KeeAgentLocation::Attachment { name }) => name,
         Some(KeeAgentLocation::File { path }) => {
@@ -711,8 +735,8 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
             held.data.len()
         ));
     };
-    let public = match inspect_private_key_text(text) {
-        Ok((public, _encrypted)) => public,
+    let (public, encrypted) = match inspect_private_key_text(text) {
+        Ok(inspected) => inspected,
         Err(error) => {
             return unusable(match other_key_format(text) {
                 Some(format) => format!(
@@ -746,9 +770,30 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
             attachment,
             policy,
             certificate,
+            facts: KeyFacts { encrypted, settings: customized },
         },
         warnings,
     ))
+}
+
+/// The KeeAgent settings of `settings` that differ from those a new key entry is written
+/// with (see `mapping::keeagent_settings`), by their KeeAgent names. A move writes those
+/// fixed settings, so it would drop each of these.
+fn customized_keeagent_settings(settings: &KeeAgentSettings) -> Vec<&'static str> {
+    let mut customized = Vec::new();
+    if settings.add_at_database_open {
+        customized.push("AddAtDatabaseOpen");
+    }
+    if settings.remove_at_database_close {
+        customized.push("RemoveAtDatabaseClose");
+    }
+    if settings.use_confirm_constraint {
+        customized.push("UseConfirmConstraintWhenAdding");
+    }
+    if settings.use_lifetime_constraint {
+        customized.push("UseLifetimeConstraintWhenAdding");
+    }
+    customized
 }
 
 /// What a private key that is not in OpenSSH format is, and how to make it one, when the

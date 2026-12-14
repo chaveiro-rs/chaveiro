@@ -440,6 +440,26 @@ msgid "autofill on page load"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "the icon"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the colours"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the data plugins keep on the entry"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the password quality check, turned off; the new entry has it on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the protection of {string}; the new entry keeps it unprotected"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Not moved"
 msgstr ""
 

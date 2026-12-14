@@ -568,11 +568,121 @@ fn a_totp_the_edit_does_not_read_is_refused_and_both_databases_stay_as_they_were
             (fs::read(&personal).unwrap(), fs::read(&work).unwrap());
         let error = refused(moving.move_item("personal", "Bank", "work"));
         assert_eq!(error.reason.as_deref(), Some("not-carried"), "({layout}): {}", error.message);
-        assert!(error.message.contains("TOTP"), "({layout}): received: {}", error.message);
+        assert!(
+            error.message.contains("TOTP") || error.message.contains("TimeOtp"),
+            "({layout}): expected the TOTP string named | received: {}",
+            error.message
+        );
         assert!(moving.shown().is_empty(), "({layout}): expected no dialog");
         assert_eq!(fs::read(&personal).unwrap(), personal_before, "({layout}): personal changed");
         assert_eq!(fs::read(&work).unwrap(), work_before, "({layout}): work changed");
     }
+}
+
+#[test]
+fn a_string_the_read_of_an_entry_skips_is_refused_and_both_databases_stay_as_they_were() {
+    let field = |key: &str, value: &str, protected: bool| TestField {
+        key: key.into(),
+        value: value.into(),
+        protected,
+    };
+    // An entry of each type, empty but for its title, with `marker` as its type.
+    let typed = |marker: Option<&str>, strings: Vec<TestField>| {
+        let mut entry = TestEntry::login(9, "Item", "", "");
+        entry.fields.extend(marker.map(|marker| field("chaveiro.type", marker, false)));
+        entry.fields.extend(strings);
+        entry
+    };
+    let otp = "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP";
+    let cases = [
+        (
+            "card with a PIN in Password",
+            typed(
+                Some("card"),
+                vec![
+                    field("Card number", "4111111111111111", true),
+                    field("Password", "1234", true),
+                ],
+            ),
+            "\"Password\"",
+        ),
+        (
+            "card with a URL",
+            typed(Some("card"), vec![field("URL", "https://bank.example", false)]),
+            "\"URL\"",
+        ),
+        ("card with a TOTP", typed(Some("card"), vec![field("otp", otp, true)]), "\"otp\""),
+        (
+            "identity with a URL",
+            typed(
+                Some("identity"),
+                vec![field("First name", "Ana", false), field("URL", "https://gov.example", false)],
+            ),
+            "\"URL\"",
+        ),
+        (
+            "login with KeePass 2 TOTP beside otp",
+            typed(
+                None,
+                vec![
+                    field("otp", otp, true),
+                    field("TimeOtp-Secret-Base32", "JBSWY3DPEHPK3PXP", true),
+                ],
+            ),
+            "TimeOtp-Secret-Base32",
+        ),
+        (
+            "login with a passkey",
+            typed(None, vec![field("KPEX_PASSKEY_PRIVATE_KEY_PEM", "pem", true)]),
+            "passkey",
+        ),
+    ];
+    for (case, entry, named) in cases {
+        let label = format!("move-unread-{}", case.replace(' ', "-"));
+        let (_scratch, moving, personal, work) =
+            two_databases(&label, vec![entry], &[DialogAnswer::Approve]);
+        let (personal_before, work_before) =
+            (fs::read(&personal).unwrap(), fs::read(&work).unwrap());
+        let error = refused(moving.move_item("personal", "Item", "work"));
+        assert_eq!(error.reason.as_deref(), Some("not-carried"), "({case}): {}", error.message);
+        assert!(
+            error.message.contains(named),
+            "({case}): expected {named} named | received: {}",
+            error.message
+        );
+        assert!(moving.shown().is_empty(), "({case}): expected no dialog");
+        assert_eq!(fs::read(&personal).unwrap(), personal_before, "({case}): personal changed");
+        assert_eq!(fs::read(&work).unwrap(), work_before, "({case}): work changed");
+    }
+}
+
+#[test]
+fn empty_values_count_the_same_on_both_sides() {
+    use chaveiro_vault::model::{ItemType, LoginUri, SecretField};
+
+    use super::{Unread, unread_part};
+
+    // An account that stores empty strings: the listing says the login holds a password
+    // and a TOTP, and a blank URI, and the read gives them back empty.
+    let listed = crate::vault::VaultItem {
+        item_type: ItemType::Login,
+        stored_secrets: vec![SecretField::Password, SecretField::Totp],
+        username: Some(String::new()),
+        uris: vec![String::new()],
+        custom_fields: Vec::new(),
+        ..crate::vault::tests::login_item("id-1", "Blank")
+    };
+    let read = EditableItem::Login(LoginItem {
+        name: "Blank".into(),
+        password: Some(Zeroizing::new(String::new())),
+        totp: Some(Zeroizing::new(String::new())),
+        uris: vec![LoginUri::new("")],
+        ..LoginItem::default()
+    });
+    assert_eq!(unread_part(&listed, &read), Unread::Nothing, "(empty on both sides)");
+    // A read that holds more than the listing loses nothing.
+    let bare = crate::vault::VaultItem { stored_secrets: Vec::new(), uris: Vec::new(), ..listed };
+    assert_eq!(unread_part(&bare, &read), Unread::Nothing, "(more in the read)");
 }
 
 #[test]

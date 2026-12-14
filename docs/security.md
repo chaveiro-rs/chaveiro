@@ -1658,7 +1658,9 @@ What it does not cover:
   same reader as the first read, so before the dialog the agent also checks the item as
   read against what its listing says it holds (TOTP, password, notes, user name, URIs,
   custom fields) and refuses the move on any difference: a part the reader skips would be
-  lost and the read-back would not see it. A target write that fails or does not read back
+  lost and the read-back would not see it. A KeePass entry is checked string by string
+  and setting by setting against what the reader takes for its type. A part outside that
+  list refuses the move, so a layout the agent does not know is refused, not lost. A target write that fails or does not read back
   leaves the original as it was, and one that got no answer says the target may hold a
   copy. The original is read again just before the trash and kept when it changed; that,
   or a trash that fails, leaves the item in both vaults, and the answer names both vaults
