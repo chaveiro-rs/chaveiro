@@ -130,7 +130,7 @@ impl Editor {
             master_seed: [0u8; 32],
             encryption_iv: vec![0u8; self.cipher.iv_length()],
             kdf_seed: vec![0u8; self.kdf_dictionary.require_bytes("S")?.len()],
-            inner_key: Zeroizing::new(vec![0u8; self.inner_key_length]),
+            inner_key: Zeroizing::new(vec![0u8; self.inner_stream.key_length()]),
         };
         draw(&mut seeds.master_seed)?;
         draw(&mut seeds.encryption_iv)?;

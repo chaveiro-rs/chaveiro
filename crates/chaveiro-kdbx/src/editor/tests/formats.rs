@@ -415,3 +415,41 @@ fn the_test_writers_frame_a_document_byte_for_byte_as_the_editor_does() {
         "(KDBX 3.1 file from the test writer): expected the bytes of the real save"
     );
 }
+
+#[test]
+fn a_save_draws_a_full_length_inner_stream_key_whatever_the_file_had() {
+    let key = composite();
+    // A file whose inner stream key is a single byte, as a careless or hostile writer could
+    // make it: the save draws the length KeePass draws for the stream, not the file's.
+    for (stream, expected) in [(InnerStreamChoice::Salsa20, 32), (InnerStreamChoice::ChaCha20, 64)]
+    {
+        let v4 = Kdbx4Writer { inner_stream: stream, inner_stream_key: vec![7], ..rich_writer() };
+        let mut protector = v4.protector();
+        let bytes = v4.write(&key, &rich_xml(&mut protector, &bin_enabled()));
+        let mut fill = SequentialFill::new(0);
+        let saved = open_editor(&bytes, &key)
+            .save(&key, &TransformLimits::HARD, &mut |buffer| fill.fill(buffer))
+            .unwrap();
+        assert_eq!(
+            fill.lengths.get(3),
+            Some(&expected),
+            "(KDBX 4 {stream:?} inner key): expected {expected} bytes | received: {:?}",
+            fill.lengths
+        );
+        open_saved(&saved);
+
+        let v3 = Kdbx3Writer { inner_stream: stream, protected_stream_key: vec![7], ..v3_writer() };
+        let bytes = v3.write(&key, &with_header_hash(&v3_xml(&v3, &bin_enabled())));
+        let mut fill = SequentialFill::new(0);
+        let saved = open_editor(&bytes, &key)
+            .save(&key, &TransformLimits::HARD, &mut |buffer| fill.fill(buffer))
+            .unwrap();
+        assert_eq!(
+            fill.lengths.get(3),
+            Some(&expected),
+            "(KDBX 3 {stream:?} inner key): expected {expected} bytes | received: {:?}",
+            fill.lengths
+        );
+        open_saved(&saved);
+    }
+}

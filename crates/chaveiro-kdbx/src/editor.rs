@@ -222,7 +222,6 @@ pub struct Editor {
     pub(crate) kdf_dictionary: VariantDictionary,
     pub(crate) extra_header_fields: Vec<(u8, Vec<u8>)>,
     pub(crate) inner_stream: InnerStreamKind,
-    pub(crate) inner_key_length: usize,
     /// Every attachment, whichever way the file stored it; entries refer to them by index.
     pub(crate) pool: Vec<PoolBinary>,
     /// The `KeePassFile` element.
@@ -311,7 +310,6 @@ impl Editor {
             kdf_dictionary,
             extra_header_fields: header.extra_fields.clone(),
             inner_stream,
-            inner_key_length: decrypted.stream_key.len(),
             pool: pool.binaries,
             root,
             kdbx4_content_at_open: BTreeSet::new(),
