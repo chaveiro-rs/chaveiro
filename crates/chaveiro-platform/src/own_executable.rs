@@ -181,18 +181,69 @@ mod tests {
         );
     }
 
+    /// Set for the copy of the test binary that
+    /// [`the_kernels_deleted_marker_is_read_from_the_link_of_a_running_program`] runs.
+    #[cfg(target_os = "linux")]
+    const WAITING_CHILD_VARIABLE: &str = "CHAVEIRO_TEST_OWN_EXECUTABLE_WAITING_CHILD";
+
+    /// A child process that is killed and collected when the test ends, passed or failed.
+    #[cfg(target_os = "linux")]
+    struct KilledOnDrop(std::process::Child);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for KilledOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The child's half: a program that keeps running until it is killed. Does nothing
+    /// outside the child.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn waiting_child_runs_until_killed() {
+        if std::env::var_os(WAITING_CHILD_VARIABLE).is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_kernels_deleted_marker_is_read_from_the_link_of_a_running_program() {
         use std::os::unix::fs::PermissionsExt;
         use std::process::{Command, Stdio};
 
+        // A copy of this test binary, not of /bin/sleep: where coreutils is one multi-call
+        // binary, a copy under another name picks no applet and exits at once.
         let sandbox = Sandbox::new("kernel-marker");
-        let program = sandbox.0.join("sleeper");
-        fs::copy("/bin/sleep", &program).unwrap();
+        let program = sandbox.0.join("waiter");
+        fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = Command::new(&program).arg("30").stdout(Stdio::null()).spawn().unwrap();
-        let link = PathBuf::from(format!("/proc/{}/exe", child.id()));
+        // The kernel names the file by its resolved path.
+        let resolved = fs::canonicalize(&program).unwrap();
+        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        let child = Command::new(&program)
+            .args([
+                &format!("{module}::waiting_child_runs_until_killed"),
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(WAITING_CHILD_VARIABLE, "1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let child = KilledOnDrop(child);
+        let link = PathBuf::from(format!("/proc/{}/exe", child.0.id()));
+        // The link names the copy only while the child runs it: a child that exited, or one
+        // still running something else, would make the checks below say nothing.
+        let target = fs::read_link(&link);
+        assert!(
+            target.as_ref().is_ok_and(|target| *target == resolved),
+            "(link of the running copy): expected {} | received: {target:?}",
+            resolved.display()
+        );
         assert!(
             !link_says_deleted(&link),
             "(running program, file in place): expected the link to carry no marker"
@@ -204,8 +255,7 @@ mod tests {
         fs::rename(&incoming, &program).unwrap();
 
         let says_deleted = link_says_deleted(&link);
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(child);
         assert!(
             says_deleted,
             "(running program, file renamed over): expected the link to end in ' (deleted)'"
