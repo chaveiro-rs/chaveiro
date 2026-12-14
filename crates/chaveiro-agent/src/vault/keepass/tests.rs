@@ -4,8 +4,10 @@
 //! reader's own tests, and ones written here with the settings a case needs.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chaveiro_core::policy::{Gate, KeyPolicy};
+use chaveiro_core::seal::{InProcessSealer, SEAL_NONCE_LEN, SessionKey};
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::test_support::{
     Kdbx4Writer, TestEntry, TestField, TestGroup, WriterKdf, database_xml,
@@ -76,6 +78,85 @@ impl Scratch {
             KeePassLocation { accept_weak_kdf: true, ..self.location() },
             &self.cache(),
         )
+    }
+}
+
+/// A memory sealer a test can make fail, standing in for a system backend that does:
+/// `CryptProtectMemory` once its key was wiped, an `AF_ALG` request the kernel refuses. Its
+/// keys run the in-process cipher while it works.
+struct FailingSealer {
+    /// New sessions are refused.
+    refuse_sessions: AtomicBool,
+    /// Every seal and open of the keys it gave is refused.
+    refuse_operations: Arc<AtomicBool>,
+}
+
+/// The name the failing sealer's errors give.
+const FAILING_SEALER: &str = "failing-for-a-test";
+
+impl FailingSealer {
+    /// A working one, kept for the rest of the test process, as a registered sealer is.
+    fn leaked() -> &'static Self {
+        Box::leak(Box::new(Self {
+            refuse_sessions: AtomicBool::new(false),
+            refuse_operations: Arc::new(AtomicBool::new(false)),
+        }))
+    }
+
+    fn refuse_sessions(&self, refuse: bool) {
+        self.refuse_sessions.store(refuse, Ordering::Relaxed);
+    }
+}
+
+fn refused_by_the_test(step: &'static str) -> SealError {
+    SealError::Backend { backend: FAILING_SEALER, step, detail: "refused by the test".to_owned() }
+}
+
+impl MemorySealer for FailingSealer {
+    fn backend(&self) -> &'static str {
+        FAILING_SEALER
+    }
+
+    fn session_key(&self) -> Result<Box<dyn SessionKey>, SealError> {
+        if self.refuse_sessions.load(Ordering::Relaxed) {
+            return Err(refused_by_the_test("start a session"));
+        }
+        Ok(Box::new(FailingSessionKey {
+            inner: InProcessSealer.session_key()?,
+            refuse: Arc::clone(&self.refuse_operations),
+        }))
+    }
+}
+
+/// A session key of [`FailingSealer`].
+struct FailingSessionKey {
+    inner: Box<dyn SessionKey>,
+    refuse: Arc<AtomicBool>,
+}
+
+impl SessionKey for FailingSessionKey {
+    fn seal(
+        &self,
+        nonce: &[u8; SEAL_NONCE_LEN],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, SealError> {
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(refused_by_the_test("seal"));
+        }
+        self.inner.seal(nonce, aad, plaintext)
+    }
+
+    fn open(
+        &self,
+        nonce: &[u8; SEAL_NONCE_LEN],
+        aad: &[u8],
+        sealed: &[u8],
+    ) -> Result<SecretBytes, SealError> {
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(refused_by_the_test("open"));
+        }
+        self.inner.open(nonce, aad, sealed)
     }
 }
 
@@ -961,6 +1042,31 @@ mod quick_unlock {
         quick.quick_unlock(&mut restarted, &LIMITS).unwrap();
         assert_eq!(restarted.ssh_keys().len(), 2);
         assert_eq!(*quick.forgotten.lock().unwrap(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_quick_unlock_whose_keys_do_not_seal_uses_up_none_of_its_unlocks() {
+        let quick = QuickScratch::new("quick-unsealed");
+        let sealer = FailingSealer::leaked();
+        let mut account = quick.account_over(quick.scratch.account().with_memory_sealer(sealer));
+        let once = QuickUnlockLimits { max_unlocks: Some(1), ..LIMITS };
+        quick.enable(&mut account, FIXTURE_PASSWORD).unwrap();
+
+        sealer.refuse_sessions(true);
+        let refused = quick.quick_unlock(&mut account, &once);
+        assert!(
+            matches!(&refused, Err(QuickUnlockFailure::Unavailable(reason)) if reason.contains(FAILING_SEALER)),
+            "(quick unlock with a sealer that fails): expected the sealer's error | received: \
+             {refused:?}"
+        );
+        assert!(matches!(account.state(), VaultState::Locked { .. }));
+
+        // The one unlock allowed is still there.
+        sealer.refuse_sessions(false);
+        quick.quick_unlock(&mut account, &once).unwrap_or_else(|failure| {
+            panic!("(quick unlock after one that did not seal): expected it to open | {failure:?}")
+        });
+        assert!(account.state().is_unlocked());
     }
 
     #[test]

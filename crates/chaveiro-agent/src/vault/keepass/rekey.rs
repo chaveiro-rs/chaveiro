@@ -28,6 +28,7 @@ use super::{
     FileRead, KeePassAccount, KeePassLocation, ReadForWrite, candidate_keys, check_key_file_for,
     in_database, read_key_file, read_only_reason, transform_limits,
 };
+use crate::diagnostics;
 use crate::vault::{
     KeyChangeError, KeyChanged, KeyFileChange, MasterKeyChange, SentWrite, VaultError,
     VaultKeyChanging, WriteError, WriteSend,
@@ -128,9 +129,19 @@ impl VaultKeyChanging for KeePassAccount {
         // Whatever unlock or quick unlock was on its way started from the old key.
         self.generation += 1;
         // A key that did not seal leaves the account with the old one, which opens the file
-        // no more: locked, as below.
+        // no more: locked, as below, and the log says why.
         let taken = match opened {
-            Some(opened) if current => self.take(opened, new_key).is_ok(),
+            Some(opened) if current => match self.take(opened, new_key) {
+                Ok(_) => true,
+                Err(reason) => {
+                    diagnostics::warning(format_args!(
+                        "vault {}: (database under its new master key): expected it sealed \
+                         as read | received: {reason}; locked",
+                        self.name
+                    ));
+                    false
+                }
+            },
             _ => false,
         };
         let locked = if taken {

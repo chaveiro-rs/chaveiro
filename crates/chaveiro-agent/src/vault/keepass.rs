@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::kdf::{Argon2Variant, KdfComparison, KdfCost, KdfLimits};
-use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
+use chaveiro_core::seal::{MemorySealer, SealError, SealedValue, SealingSession};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::vault_item::SecretField;
 use chaveiro_kdbx::{
@@ -236,6 +236,23 @@ pub struct KeePassAccount {
     generation: u64,
     /// How a saved database gets in place; the tests swap in one that fails.
     replace_steps: Arc<dyn ReplaceSteps + Send + Sync>,
+    /// The sealer of the sessions of each read; `None` is the one the daemon registered
+    /// ([`SealingSession::start`]). The tests swap in one that fails.
+    sealer: Option<&'static dyn MemorySealer>,
+}
+
+/// A read with its keys sealed in a session of its own, which the account has not taken yet.
+/// Sealing comes first because it can fail: nothing of the account changes until it did not.
+struct SealedRead {
+    session: SealingSession,
+    key: SealedValue,
+    transformed: SealedValue,
+    entries: ReadEntries,
+    editable: Result<Editable, String>,
+    cost: KdfCost,
+    stamp: FileStamp,
+    digest: [u8; 32],
+    bytes: Arc<[u8]>,
 }
 
 impl std::fmt::Debug for KeePassAccount {
@@ -271,6 +288,7 @@ impl KeePassAccount {
             quick_unlock: None,
             generation: 0,
             replace_steps: Arc::new(SystemSteps::new()),
+            sealer: None,
         }
     }
 
@@ -280,6 +298,23 @@ impl KeePassAccount {
     pub(crate) fn with_replace_steps(mut self, steps: Arc<dyn ReplaceSteps + Send + Sync>) -> Self {
         self.replace_steps = steps;
         self
+    }
+
+    /// The same database, sealing what it reads with `sealer` alone: no fallback to the
+    /// process's memory when it fails, which is what a test of that failure needs.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_memory_sealer(mut self, sealer: &'static dyn MemorySealer) -> Self {
+        self.sealer = Some(sealer);
+        self
+    }
+
+    /// A session for the values of one read.
+    fn start_session(&self) -> Result<SealingSession, SealError> {
+        match self.sealer {
+            Some(sealer) => SealingSession::with_sealer(sealer),
+            None => SealingSession::start(),
+        }
     }
 
     /// The same database, offering quick unlock: the envelope is kept in `tokens`, and
@@ -323,21 +358,56 @@ impl KeePassAccount {
     /// Why the keys did not seal, in `expected | received` words; the account is then as it
     /// was.
     fn take(&mut self, opened: OpenedFile, key: CompositeKey) -> Result<Vec<VaultWarning>, String> {
+        let sealed = self.seal_read(opened, &key).map_err(|error| error.to_string())?;
+        drop(key);
+        Ok(self.take_sealed(sealed))
+    }
+
+    /// Seals the keys of a read in a new session, and changes nothing of the account: a
+    /// caller with more to do on an unlock (count it, note the password) does it once this
+    /// went through, so a failure here leaves no trace.
+    ///
+    /// # Errors
+    /// The sealer's.
+    fn seal_read(&self, opened: OpenedFile, key: &CompositeKey) -> Result<SealedRead, SealError> {
         let started = std::time::Instant::now();
         let OpenedFile { entries, editor, cost, stamp, digest, bytes, transformed } = opened;
-        let editable = editor.map(|editor| Editable::of(&editor));
-        let seal = |session: &SealingSession| {
-            Ok::<_, SealError>((
-                session.seal(key.expose_digest())?,
-                session.seal(transformed.as_bytes())?,
-            ))
-        };
-        let (session, sealed_key, sealed_transformed) = SealingSession::start()
-            .and_then(|session| {
-                seal(&session).map(|(key, transformed)| (session, key, transformed))
-            })
-            .map_err(|error| error.to_string())?;
-        drop((key, transformed));
+        let session = self.start_session()?;
+        let sealed_key = session.seal(key.expose_digest())?;
+        let sealed_transformed = session.seal(transformed.as_bytes())?;
+        drop(transformed);
+        diagnostics::debug(format_args!(
+            "timing: vault {}: sealed what the read holds in {} µs",
+            self.name,
+            started.elapsed().as_micros()
+        ));
+        Ok(SealedRead {
+            session,
+            key: sealed_key,
+            transformed: sealed_transformed,
+            entries,
+            editable: editor.map(|editor| Editable::of(&editor)),
+            cost,
+            stamp,
+            digest,
+            bytes,
+        })
+    }
+
+    /// Makes a sealed read what the account holds, and does what a read is followed by:
+    /// the warnings, the record of the keys, the watch of the file.
+    fn take_sealed(&mut self, sealed: SealedRead) -> Vec<VaultWarning> {
+        let SealedRead {
+            session,
+            key: sealed_key,
+            transformed: sealed_transformed,
+            entries,
+            editable,
+            cost,
+            stamp,
+            digest,
+            bytes,
+        } = sealed;
         for note in entries.notes() {
             diagnostics::warning(format_args!("vault {}: {note}", self.name));
         }
@@ -366,12 +436,7 @@ impl KeePassAccount {
             file: FileRead { digest, stamp },
             read_at: unix_now(),
         });
-        diagnostics::debug(format_args!(
-            "timing: vault {}: sealed what the read holds in {} µs",
-            self.name,
-            started.elapsed().as_micros()
-        ));
-        Ok(warnings)
+        warnings
     }
 
     /// The unlocked database, or `what` refused because the vault is locked.
@@ -477,11 +542,15 @@ impl VaultAccount for KeePassAccount {
         while let Some(key) = keys.next() {
             match open_database(&self.location, &bytes, stamp, &key) {
                 Ok(opened) => {
+                    // Sealed first: an unlock that fails there changes nothing.
+                    let sealed = self
+                        .seal_read(opened, &key)
+                        .map_err(|error| VaultError::Unavailable(error.to_string()))?;
                     self.generation += 1;
                     // An empty password is no secret: it may have been tried as "none".
                     self.password_in_key = !password.is_empty();
                     self.password_proved(&key, true);
-                    return self.take(opened, key).map_err(VaultError::Unavailable);
+                    return Ok(self.take_sealed(sealed));
                 }
                 // The other meaning of an empty password is still to try.
                 Err(OpenFailure::WrongKey) if keys.peek().is_some() => {}

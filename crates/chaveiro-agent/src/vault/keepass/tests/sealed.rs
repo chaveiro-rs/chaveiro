@@ -164,6 +164,63 @@ fn a_write_and_a_key_change_open_the_file_in_their_job_and_not_under_the_account
 }
 
 #[test]
+fn an_unlock_whose_keys_do_not_seal_leaves_the_account_as_it_was() {
+    let scratch = Scratch::new("sealed-unlock-refused");
+    scratch.hold_fixture(FIXTURE);
+    let sealer = FailingSealer::leaked();
+    let mut account = scratch.account().with_memory_sealer(sealer);
+
+    sealer.refuse_sessions(true);
+    let error = account.unlock(FIXTURE_PASSWORD).unwrap_err().to_string();
+    assert!(
+        error.contains(FAILING_SEALER) && error.contains("start a session"),
+        "(unlock with a sealer that fails): expected the sealer's error | received: {error}"
+    );
+    // A generation counted would supersede a reload or quick unlock on its way for nothing.
+    assert_eq!(account.generation, 0, "(generation after an unlock that did not seal)");
+    assert!(matches!(account.state(), VaultState::Locked { .. }));
+
+    sealer.refuse_sessions(false);
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+    assert_eq!(account.generation, 1, "(generation after the unlock that sealed)");
+}
+
+#[test]
+fn a_key_change_whose_new_key_does_not_seal_locks_the_vault_and_says_why() {
+    use crate::vault::{KeyFileChange, MasterKeyChange, VaultKeyChanging};
+
+    let scratch = Scratch::new("sealed-rekey-refused");
+    scratch.hold_fixture("kdbx4-aes-kdf-aes.kdbx");
+    let log = scratch.directory.join("agent.log");
+    diagnostics::log_to_file(&log).unwrap();
+    let sealer = FailingSealer::leaked();
+    let mut account = scratch.account().with_memory_sealer(sealer);
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+
+    let change = MasterKeyChange {
+        current_password: FIXTURE_PASSWORD,
+        new_password: Some("another password"),
+        key_file: KeyFileChange::Keep,
+    };
+    let send = account.start_key_change(&change).unwrap();
+    let sent = send();
+    // The file is saved under the new key; the read of it that follows does not seal.
+    sealer.refuse_sessions(true);
+    let changed = account.finish_key_change(sent).unwrap();
+    assert!(changed.locked, "(key change whose read did not seal): expected the vault locked");
+    assert!(!account.state().is_unlocked());
+
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains("(database under its new master key): expected it sealed as read")
+            && logged.contains("start a session"),
+        "(log after the key change): expected why the vault locked | received: {logged}"
+    );
+    sealer.refuse_sessions(false);
+    account.unlock("another password").unwrap();
+}
+
+#[test]
 fn a_sealed_database_key_of_another_length_is_refused() {
     let session = SealingSession::start().unwrap();
     let short = session.seal(&[7; 16]).unwrap();

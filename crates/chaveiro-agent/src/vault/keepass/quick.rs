@@ -230,6 +230,8 @@ impl VaultQuickUnlocking for KeePassAccount {
             // The file cannot be read now: the envelope is as good as it was.
             Err(OpenFailure::Unavailable(reason)) => return Err(unavailable(reason)),
         };
+        // Sealed before the unlock is counted: one that fails here uses up none of them.
+        let sealed = self.seal_read(file, &key).map_err(unavailable)?;
         if let Some(store) = &self.quick_unlock {
             QuickUnlockEntries::new(store.tokens.as_ref())
                 .count_unlock(&opened, &limits, &binding_of(&self.location), &mut system_rng())
@@ -240,7 +242,7 @@ impl VaultQuickUnlocking for KeePassAccount {
         // key: one that is what an empty password gives, with or without the key file,
         // holds no secret.
         self.password_in_key = password_is_in_key(&self.location, &key);
-        self.take(file, key).map_err(unavailable)
+        Ok(self.take_sealed(sealed))
     }
 
     fn start_enable_quick_unlock(&mut self) -> Result<QuickUnlockEnrolment, QuickUnlockFailure> {
