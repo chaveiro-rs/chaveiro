@@ -132,6 +132,16 @@ pub enum VaultWrite<'a> {
     },
     /// Create a personal SSH key item, its private key encrypted under a new item key.
     CreateSshKey(&'a SshKeyItem),
+    /// Replace the name, notes, custom fields and folder of SSH key item `id` with those of
+    /// `item`, keeping its key: the parts a [`NoteItem`] holds are the parts an edit of an
+    /// SSH key changes. An account refuses it: the official clients' SSH key item is not
+    /// rewritten here. A KeePass database takes it.
+    UpdateSshKey {
+        /// The item.
+        id: &'a str,
+        /// Its new name, notes, custom fields and folder.
+        item: &'a NoteItem,
+    },
     /// Move item `id` to the trash, as the official clients' Delete does; the web vault
     /// can restore it. Only the item types this client writes go: see [`check_trashable`].
     Trash {
@@ -488,6 +498,11 @@ fn prepare(
         }
         VaultWrite::UpdateIdentity { id, item } => {
             prepare_update(vault, user_id, id, Content::Identity(item), now, rng)
+        }
+        // The same refusal `check_editable` gives an SSH key item, before any dialog.
+        VaultWrite::UpdateSshKey { id, .. } => {
+            editable_item(vault, id, None)?;
+            Err(refused(expected_types(EDITABLE), "an SSH key item"))
         }
         VaultWrite::Trash { id } => {
             personal_item(vault, id, TRASHABLE, Trashed::No)?;

@@ -56,8 +56,9 @@ use chaveiro_proto::{
     VaultChange, VaultCustomField, VaultFieldKind, VaultFieldSummary, VaultFieldValue,
     VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultItem, VaultItemType, VaultKind,
     VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges, VaultLoginMethod,
-    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultQuickUnlock, VaultSshKeyCreated,
-    VaultSshKeyPolicy, VaultState, VaultStatus, VaultWritten, parse_rfc3339_utc, rfc3339_utc,
+    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultQuickUnlock, VaultSshKeyChanges,
+    VaultSshKeyCreated, VaultSshKeyPolicy, VaultState, VaultStatus, VaultWritten,
+    parse_rfc3339_utc, rfc3339_utc,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -1449,6 +1450,36 @@ impl TypedWrite {
             touched: changes.touched(),
         }
     }
+
+    /// An SSH key item's edit: its policy as the `chaveiro.*` text fields the agent
+    /// writes, a reset as the removal of the field of that name.
+    fn of_ssh_key_changes(changes: &VaultSshKeyChanges) -> Self {
+        Self {
+            item_type: VaultItemType::SshKey,
+            name: changes.name.clone(),
+            favorite: None,
+            folder: changes.folder.clone(),
+            values: Self::values([("notes", changes.notes.as_ref().map(SecretText::expose))]),
+            fields: changes
+                .policy
+                .settings()
+                .into_iter()
+                .map(|(setting, value)| VaultCustomField {
+                    name: format!("chaveiro.{setting}"),
+                    value: SecretText::new(value),
+                    hidden: None,
+                    kind: None,
+                })
+                .collect(),
+            remove_fields: changes
+                .reset_policy
+                .iter()
+                .map(|setting| format!("chaveiro.{setting}"))
+                .collect(),
+            field_order: None,
+            touched: changes.touched(),
+        }
+    }
 }
 
 /// What a write asks of the custom fields: those it sets, those it removes, and their new
@@ -1704,7 +1735,11 @@ impl FixtureWrite<'_> {
 const fn edited(item_type: VaultItemType, typed: bool) -> bool {
     match item_type {
         VaultItemType::Login => true,
-        VaultItemType::SecureNote | VaultItemType::Card | VaultItemType::Identity => typed,
+        // An SSH key by its own request, which an account refuses (see `listed_refusal`).
+        VaultItemType::SecureNote
+        | VaultItemType::Card
+        | VaultItemType::Identity
+        | VaultItemType::SshKey => typed,
         _ => false,
     }
 }
@@ -1715,9 +1750,9 @@ const fn edited(item_type: VaultItemType, typed: bool) -> bool {
 /// changes logins only, though an SSH key item may go to the trash. The scenario names the
 /// items the account cannot write. `None` when it would not.
 ///
-/// A `database` edits logins and notes and refuses the content of an SSH key entry for a
-/// reason of its own, which the scenario gives, and which does not send anyone to a web
-/// vault.
+/// A `database` edits an SSH key entry's name, notes, folder and policy, unless the
+/// scenario gives a reason of its own, which does not send anyone to a web vault. An
+/// account refuses that edit, as the agent does, by the item's type.
 fn listed_refusal(
     item: &VaultItem,
     operation: &str,
@@ -1727,11 +1762,20 @@ fn listed_refusal(
     database: bool,
 ) -> Option<(&'static str, String)> {
     if database && item.item_type == VaultItemType::SshKey {
-        // Its entry may go to the trash, and its content is not rewritten.
+        // Its entry may go to the trash.
         return refusals
             .get(&item.id)
             .filter(|_| !trash)
             .map(|reason| ("refused", format!("({operation} {:?}): {reason}", item.name)));
+    }
+    if typed && !trash && item.item_type == VaultItemType::SshKey {
+        return Some((
+            "refused",
+            format!(
+                "({operation} {:?}): (vault write): expected a login, secure note, card or identity item (type 1, 2, 3 or 4) | received: a type 5 item; change it in the web vault",
+                item.name
+            ),
+        ));
     }
     let trashed =
         trash && (item.item_type == VaultItemType::SshKey || edited(item.item_type, typed));
@@ -2592,6 +2636,7 @@ impl FixtureDaemon {
             | Request::VaultEditCard { .. }
             | Request::VaultCreateIdentity { .. }
             | Request::VaultEditIdentity { .. }
+            | Request::VaultEditSshKey { .. }
             | Request::VaultRestore { .. }
                 if !vault.supports.write =>
             {
@@ -2762,6 +2807,7 @@ impl FixtureDaemon {
             | Request::VaultEditCard { .. }
             | Request::VaultCreateIdentity { .. }
             | Request::VaultEditIdentity { .. }
+            | Request::VaultEditSshKey { .. }
             | Request::VaultRestore { .. }
             | Request::VaultTrashed { .. }
                 if self.scenario.without_events || self.scenario.without_item_types =>
@@ -2796,6 +2842,10 @@ impl FixtureDaemon {
                 .write(&FixtureWrite::CreateTyped(TypedWrite::of_identity(identity)), withdrawal),
             Request::VaultEditIdentity { item, changes } => self.write(
                 &FixtureWrite::EditTyped { item, write: TypedWrite::of_identity_changes(changes) },
+                withdrawal,
+            ),
+            Request::VaultEditSshKey { item, changes } => self.write(
+                &FixtureWrite::EditTyped { item, write: TypedWrite::of_ssh_key_changes(changes) },
                 withdrawal,
             ),
             // The window sends neither: they are commands of the CLI.

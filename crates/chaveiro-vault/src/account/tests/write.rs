@@ -193,6 +193,25 @@ fn an_ssh_key_item_goes_to_the_trash_but_is_not_edited() {
         ),
         "{edit}"
     );
+    // The write a KeePass database takes is refused here, with the same words and no request.
+    let details = crate::model::NoteItem {
+        name: "renamed".into(),
+        notes: None,
+        fields: Vec::new(),
+        favorite: false,
+        folder_id: None,
+    };
+    let refused = account
+        .write(VaultWrite::UpdateSshKey { id: "ssh-1", item: &details })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.ends_with(
+            "expected a login, secure note, card or identity item (type 1, 2, 3 or 4) | received: \
+             a type 5 item"
+        ),
+        "(SSH key item edit on an account): expected the edit's refusal | received: {refused}"
+    );
     let mut trashed = ssh_item;
     trashed["deletedDate"] = json!("2026-12-09T00:00:00Z");
     let mut after: Value = serde_json::from_str(&harness.remote().sync()).unwrap();

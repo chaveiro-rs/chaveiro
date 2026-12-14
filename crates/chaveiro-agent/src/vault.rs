@@ -179,6 +179,10 @@ pub enum EditableItem {
     Card(CardItem),
     /// An identity, boxed: its 18 fields make it the largest by far.
     Identity(Box<IdentityItem>),
+    /// The parts of an SSH key item an edit changes: its name, notes, custom fields (the
+    /// `chaveiro.*` policy fields among them) and folder. The key is no part of it and stays
+    /// as stored. Never created this way: a new key goes through [`PlannedWrite::CreateSshKey`].
+    SshKey(NoteItem),
 }
 
 impl EditableItem {
@@ -190,17 +194,28 @@ impl EditableItem {
             Self::Note(_) => ItemType::SecureNote,
             Self::Card(_) => ItemType::Card,
             Self::Identity(_) => ItemType::Identity,
+            Self::SshKey(_) => ItemType::SshKey,
         }
     }
 
     /// The write that creates it.
-    fn create(&self) -> VaultWrite<'_> {
-        match self {
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for an SSH key, which has a write of its own.
+    fn create(&self) -> Result<VaultWrite<'_>, WriteError> {
+        Ok(match self {
             Self::Login(item) => VaultWrite::CreateLogin(item),
             Self::Note(item) => VaultWrite::CreateNote(item),
             Self::Card(item) => VaultWrite::CreateCard(item),
             Self::Identity(item) => VaultWrite::CreateIdentity(item),
-        }
+            Self::SshKey(_) => {
+                return Err(WriteError::Refused(
+                    "(vault write): expected a new login, secure note, card or identity | \
+                     received: an SSH key without its key; `chaveiro ssh new` makes one"
+                        .to_owned(),
+                ));
+            }
+        })
     }
 
     /// The write that makes item `id` hold it.
@@ -210,6 +225,7 @@ impl EditableItem {
             Self::Note(item) => VaultWrite::UpdateNote { id, item },
             Self::Card(item) => VaultWrite::UpdateCard { id, item },
             Self::Identity(item) => VaultWrite::UpdateIdentity { id, item },
+            Self::SshKey(item) => VaultWrite::UpdateSshKey { id, item },
         }
     }
 
@@ -218,7 +234,7 @@ impl EditableItem {
     pub fn folder_id(&self) -> Option<&str> {
         match self {
             Self::Login(item) => item.folder_id.as_deref(),
-            Self::Note(item) => item.folder_id.as_deref(),
+            Self::Note(item) | Self::SshKey(item) => item.folder_id.as_deref(),
             Self::Card(item) => item.folder_id.as_deref(),
             Self::Identity(item) => item.folder_id.as_deref(),
         }
@@ -229,7 +245,7 @@ impl EditableItem {
     pub fn set_folder_id(&mut self, folder_id: Option<String>) {
         match self {
             Self::Login(item) => item.folder_id = folder_id,
-            Self::Note(item) => item.folder_id = folder_id,
+            Self::Note(item) | Self::SshKey(item) => item.folder_id = folder_id,
             Self::Card(item) => item.folder_id = folder_id,
             Self::Identity(item) => item.folder_id = folder_id,
         }
@@ -1653,7 +1669,7 @@ impl VaultService {
             }
             let writer = writing(account.as_mut())?;
             match plan {
-                PlannedWrite::Create(item) => writer.start_write(item.create())?,
+                PlannedWrite::Create(item) => writer.start_write(item.create()?)?,
                 PlannedWrite::CreateSshKey(item) => {
                     writer.start_write(VaultWrite::CreateSshKey(item))?
                 }
@@ -2777,7 +2793,17 @@ pub(crate) mod tests {
                 folder: None,
                 stored_secrets: vec![SecretField::SshPrivateKey],
                 organization_id: None,
-                edit_refusal: self.trashed.then(|| in_trash.to_owned()),
+                // An account rewrites no SSH key item: it refuses the edit, in or out of the
+                // trash.
+                edit_refusal: Some(
+                    if self.trashed {
+                        in_trash
+                    } else {
+                        "(vault write): expected a login, secure note, card or identity item \
+                         (type 1, 2, 3 or 4) | received: a type 5 item"
+                    }
+                    .to_owned(),
+                ),
                 trash_refusal: self.trashed.then(|| in_trash.to_owned()),
                 restore_refusal: (!self.trashed).then(|| {
                     "(vault write): expected an item in the trash | received: an item outside it"
@@ -3087,7 +3113,7 @@ pub(crate) mod tests {
     fn fake_item(id: &str, item: &EditableItem) -> FakeSecretItem {
         let (name, notes, favorite, subtitle, fields) = match item {
             EditableItem::Login(login) => return fake_login(id, login),
-            EditableItem::Note(note) => {
+            EditableItem::Note(note) | EditableItem::SshKey(note) => {
                 (&note.name, &note.notes, note.favorite, None, &note.fields)
             }
             EditableItem::Card(card) => {
@@ -3778,10 +3804,12 @@ pub(crate) mod tests {
                 VaultWrite::Restore { id } if in_trash(id) => {
                     FakeWriteRequest::Restore { id: id.to_owned() }
                 }
+                // As the real account does, an SSH key item edit is refused.
                 VaultWrite::UpdateLogin { id, .. }
                 | VaultWrite::UpdateNote { id, .. }
                 | VaultWrite::UpdateCard { id, .. }
                 | VaultWrite::UpdateIdentity { id, .. }
+                | VaultWrite::UpdateSshKey { id, .. }
                 | VaultWrite::Trash { id }
                 | VaultWrite::Restore { id } => {
                     return Err(WriteError::Refused(format!(
@@ -3811,7 +3839,9 @@ pub(crate) mod tests {
                     FakeWriteRequest::Save { id: None, item } => {
                         let (name, kind) = match item {
                             EditableItem::Login(item) => (&item.name, "login"),
-                            EditableItem::Note(item) => (&item.name, "note"),
+                            EditableItem::Note(item) | EditableItem::SshKey(item) => {
+                                (&item.name, "note")
+                            }
                             EditableItem::Card(item) => (&item.name, "card"),
                             EditableItem::Identity(item) => (&item.name, "identity"),
                         };

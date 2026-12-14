@@ -279,6 +279,19 @@ pub enum Request {
         /// The new item.
         key: VaultNewSshKey,
     },
+    /// Changes what `changes` sets on an SSH key item and keeps the rest, then syncs: its
+    /// name, folder, notes and the policy it carries in its `chaveiro.*` fields. The key
+    /// itself is never touched. Asked about as [`Request::VaultCreateLogin`] is; the dialog
+    /// lists each policy change as [`Request::SshSetPolicy`] words it. A KeePass database
+    /// takes it; an account refuses an SSH key item edit. A daemon older than this request
+    /// answers [`ErrorCode::UnknownRequest`], so a client offers it only to a daemon whose
+    /// [`DaemonStatus::capabilities`] list `vault-edit-ssh-key`.
+    VaultEditSshKey {
+        /// The item, named as [`Request::VaultGet`] names one.
+        item: String,
+        /// What changes.
+        changes: VaultSshKeyChanges,
+    },
     /// Creates a secure note, then syncs. Asked about as [`Request::VaultCreateLogin`] is.
     /// A daemon older than this request, and than the other note, card, identity and
     /// restore requests, answers [`ErrorCode::UnknownRequest`].
@@ -417,6 +430,7 @@ impl Request {
             Self::VaultEditLogin { .. } => "vault-edit-login",
             Self::VaultTrash { .. } => "vault-trash",
             Self::VaultCreateSshKey { .. } => "vault-create-ssh-key",
+            Self::VaultEditSshKey { .. } => "vault-edit-ssh-key",
             Self::VaultCreateNote { .. } => "vault-create-note",
             Self::VaultEditNote { .. } => "vault-edit-note",
             Self::VaultCreateCard { .. } => "vault-create-card",
@@ -478,6 +492,7 @@ impl Request {
             | Self::VaultEditLogin { .. }
             | Self::VaultTrash { .. }
             | Self::VaultCreateSshKey { .. }
+            | Self::VaultEditSshKey { .. }
             | Self::VaultCreateNote { .. }
             | Self::VaultEditNote { .. }
             | Self::VaultCreateCard { .. }
@@ -1225,11 +1240,12 @@ pub struct VaultItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_fields: Option<Vec<VaultFieldSummary>>,
     /// Why the edit of the item's type ([`Request::VaultEditLogin`], `VaultEditNote`,
-    /// `VaultEditCard` or `VaultEditIdentity`) would refuse the item, in the words of that
-    /// refusal; for a type no request edits, the login edit's refusal. `None` when it would
-    /// not refuse, and from a daemon older than the field, which says nothing either way.
-    /// A daemon from before the note, card and identity edits gave the login edit's
-    /// refusal for every type.
+    /// `VaultEditCard`, `VaultEditIdentity` or `VaultEditSshKey`) would refuse the item, in
+    /// the words of that refusal; for a type no request edits, the login edit's refusal.
+    /// `None` when it would not refuse, and from a daemon older than the field, which says
+    /// nothing either way. A daemon from before the note, card and identity edits gave the
+    /// login edit's refusal for every type, and one from before the SSH key edit gave an SSH
+    /// key the login edit's refusal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_refusal: Option<String>,
     /// Why [`Request::VaultTrash`] would refuse the item; `None` as for `edit_refusal`.
@@ -2040,6 +2056,11 @@ pub struct VaultSshKeyPolicy {
 }
 
 impl VaultSshKeyPolicy {
+    /// Every setting, by the name [`VaultSshKeyPolicy::settings`] gives it, in the order
+    /// the configuration lists them.
+    pub const SETTINGS: [&str; 7] =
+        ["gate", "retain", "max_retain", "relock_on", "origins", "prompt", "burst"];
+
     /// Whether no setting is given.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -2063,6 +2084,54 @@ impl VaultSshKeyPolicy {
         .into_iter()
         .filter_map(|(setting, value)| value.map(|value| (setting, value)))
         .collect()
+    }
+}
+
+/// What [`Request::VaultEditSshKey`] changes. A field left out keeps its value; empty notes
+/// clear them. The key, its public half and anything else the item holds stay as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VaultSshKeyChanges {
+    /// A new name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// New notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<SecretText>,
+    /// The folder to move the item to, as for [`VaultLoginChanges::folder`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The policy settings to set, each written to its `chaveiro.<setting>` field as
+    /// [`VaultNewSshKey::policy`] writes them. A setting left out keeps what the item has.
+    #[serde(default, skip_serializing_if = "VaultSshKeyPolicy::is_empty")]
+    pub policy: VaultSshKeyPolicy,
+    /// The policy settings to take out of the item, by the names of
+    /// [`VaultSshKeyPolicy::SETTINGS`]: the key then takes the vault default for each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reset_policy: Vec<String>,
+}
+
+impl VaultSshKeyChanges {
+    /// What the changes touch: `name`, `notes`, [`FOLDER_FIELD`], then the `chaveiro.*`
+    /// field of each policy setting set or reset. Never a value. Empty when nothing changes.
+    #[must_use]
+    pub fn touched(&self) -> Vec<String> {
+        let mut touched: Vec<String> = [
+            ("name", self.name.is_some()),
+            ("notes", self.notes.is_some()),
+            (FOLDER_FIELD, self.folder.is_some()),
+        ]
+        .iter()
+        .filter(|(_, set)| *set)
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+        let settings = self.policy.settings().into_iter().map(|(setting, _)| setting);
+        for setting in settings.chain(self.reset_policy.iter().map(String::as_str)) {
+            let field = format!("chaveiro.{setting}");
+            if !touched.contains(&field) {
+                touched.push(field);
+            }
+        }
+        touched
     }
 }
 
@@ -2839,7 +2908,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 39] = [
+const KNOWN_REQUESTS: [&str; 40] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -2864,6 +2933,7 @@ const KNOWN_REQUESTS: [&str; 39] = [
     "vault-edit-login",
     "vault-trash",
     "vault-create-ssh-key",
+    "vault-edit-ssh-key",
     "vault-create-note",
     "vault-edit-note",
     "vault-create-card",
@@ -3301,6 +3371,7 @@ mod tests {
             Request::VaultTrash { item: "GitHub".into() },
             Request::VaultCreateSshKey { key: generated_ssh_key() },
             Request::VaultCreateSshKey { key: imported_ssh_key() },
+            Request::VaultEditSshKey { item: "laptop".into(), changes: sample_ssh_key_changes() },
             Request::VaultCreateNote { note: sample_note() },
             Request::VaultEditNote { item: "Wifi".into(), changes: VaultNoteChanges::default() },
             Request::VaultCreateCard { card: sample_card() },
@@ -3920,6 +3991,59 @@ mod tests {
         };
         assert_eq!(note.touched(), ["name", "notes", "old"]);
         assert!(VaultCardChanges::default().touched().is_empty());
+    }
+
+    fn sample_ssh_key_changes() -> VaultSshKeyChanges {
+        VaultSshKeyChanges {
+            name: Some("laptop work".into()),
+            folder: Some("Work/Servers".into()),
+            policy: VaultSshKeyPolicy {
+                gate: Some("confirm".into()),
+                origins: Some(vec!["local".into(), "wsl".into()]),
+                ..VaultSshKeyPolicy::default()
+            },
+            reset_policy: vec!["retain".into(), "gate".into()],
+            ..VaultSshKeyChanges::default()
+        }
+    }
+
+    #[test]
+    fn an_ssh_key_edit_touches_each_policy_field_once_and_travels_without_what_it_leaves() {
+        assert_eq!(
+            sample_ssh_key_changes().touched(),
+            ["name", FOLDER_FIELD, "chaveiro.gate", "chaveiro.origins", "chaveiro.retain"],
+            "(touched): expected the name, the folder, then each chaveiro.* field once"
+        );
+        assert!(VaultSshKeyChanges::default().touched().is_empty());
+        let notes = VaultSshKeyChanges {
+            notes: Some(SecretText::new(String::new())),
+            ..VaultSshKeyChanges::default()
+        };
+        assert_eq!(notes.touched(), ["notes"], "(empty notes): expected them touched");
+        let line =
+            request_line(&Request::VaultEditSshKey { item: "k".into(), changes: notes.clone() });
+        assert_eq!(
+            line,
+            "{\"version\":1,\"request\":\"vault-edit-ssh-key\",\"item\":\"k\",\"changes\":{\"notes\":\
+             \"\"}}\n"
+        );
+        // The names a reset takes are the ones a policy writes.
+        let every = VaultSshKeyPolicy {
+            gate: Some("none".into()),
+            retain: Some("8h".into()),
+            max_retain: Some("1d".into()),
+            relock_on: Some(Vec::new()),
+            origins: Some(vec!["local".into()]),
+            prompt: Some("any".into()),
+            burst: Some(true),
+        };
+        let written: Vec<&str> = every.settings().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(written, VaultSshKeyPolicy::SETTINGS);
+        assert!(capabilities().iter().any(|name| name == "vault-edit-ssh-key"));
+        assert_eq!(
+            Request::VaultEditSshKey { item: "k".into(), changes: notes }.answer_wait(),
+            AnswerWait::OnPerson
+        );
     }
 
     #[test]
@@ -5498,6 +5622,7 @@ mod tests {
                 | "vault-edit-login"
                 | "vault-trash"
                 | "vault-create-ssh-key"
+                | "vault-edit-ssh-key"
                 | "vault-create-note"
                 | "vault-edit-note"
                 | "vault-create-card"

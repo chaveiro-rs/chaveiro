@@ -539,16 +539,23 @@ pub enum ItemKind {
     Card,
     /// A person's details.
     Identity,
+    /// An SSH key item, for an edit of its name, folder, notes and policy; never its key.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this kind fails to read the request, which counts as a denial.
+    SshKey,
 }
 
 impl ItemKind {
-    /// The kind in words, as a headline puts it: `secure note`, `card`, `identity`.
+    /// The kind in words, as a headline puts it: `secure note`, `card`, `identity`, `SSH
+    /// key`.
     #[must_use]
     pub const fn words(self) -> &'static str {
         match self {
             Self::SecureNote => "secure note",
             Self::Card => "card",
             Self::Identity => "identity",
+            Self::SshKey => "SSH key",
         }
     }
 }
@@ -647,6 +654,23 @@ pub enum LoginChange {
         /// The folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
+    },
+    /// A setting of the policy an SSH key item carries changes, worded as an
+    /// [`Action::ChangePolicy`] words it: the agent serves the key under the new policy once
+    /// it is saved. A change that loosens deserves the user's attention, as there.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this change fails to read the request, which counts as a denial.
+    Policy {
+        /// The setting, as [`PolicyChange::setting`] names a key's.
+        setting: String,
+        /// Its value before, as the configuration writes it.
+        from: String,
+        /// Its value after.
+        to: String,
+        /// The new value asks for less or reaches further.
+        #[serde(default, skip_serializing_if = "is_false")]
+        loosens: bool,
     },
 }
 
@@ -1766,8 +1790,44 @@ mod tests {
             serde_json::json!({ "type": "restore-item" })
         );
         let words: Vec<&str> =
-            [ItemKind::SecureNote, ItemKind::Card, ItemKind::Identity].map(ItemKind::words).into();
-        assert_eq!(words, ["secure note", "card", "identity"]);
+            [ItemKind::SecureNote, ItemKind::Card, ItemKind::Identity, ItemKind::SshKey]
+                .map(ItemKind::words)
+                .into();
+        assert_eq!(words, ["secure note", "card", "identity", "SSH key"]);
+    }
+
+    #[test]
+    fn an_ssh_key_item_edit_carries_its_policy_changes_on_a_stable_wire_form() {
+        let edit = Action::SaveItem {
+            kind: ItemKind::SshKey,
+            new: false,
+            changes: vec![
+                LoginChange::Rename { name: "laptop".into() },
+                LoginChange::Policy {
+                    setting: "gate".into(),
+                    from: "confirm".into(),
+                    to: "none".into(),
+                    loosens: true,
+                },
+                LoginChange::Policy {
+                    setting: "retain".into(),
+                    from: "8h".into(),
+                    to: "never".into(),
+                    loosens: false,
+                },
+            ],
+        };
+        let json = serde_json::to_value(&edit).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "type": "save-item", "kind": "ssh-key", "changes": [
+                { "change": "rename", "name": "laptop" },
+                { "change": "policy", "setting": "gate", "from": "confirm", "to": "none",
+                    "loosens": true },
+                { "change": "policy", "setting": "retain", "from": "8h", "to": "never" },
+            ] })
+        );
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), edit);
     }
 
     #[test]
