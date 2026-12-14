@@ -26,11 +26,11 @@ use chaveiro_vault::model::{
 use zeroize::Zeroizing;
 
 use super::{
-    ApiKeyUnlock, CodeRequest, EditableItem, FetchedLogin, FetchedVault, LoginCode, LoginError,
-    LoginStep, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure, QuickUnlockHandoff,
-    QuickUnlockPrompt, RevealedSecret, SentWrite, SyncError, VaultAccount, VaultError, VaultFetch,
-    VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync, VaultWarning,
-    VaultWriting, WriteDone, WriteError, WriteSend,
+    ApiKeyUnlock, ChosenFolder, CodeRequest, EditableItem, FetchedLogin, FetchedVault, LoginCode,
+    LoginError, LoginStep, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
+    QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SyncError, VaultAccount,
+    VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState,
+    VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError, WriteSend,
 };
 
 /// Most parts one token is stored in: 40 KiB, several times the largest session a server
@@ -267,6 +267,25 @@ fn folder_name(folder_id: Option<&str>, folders: &[Folder]) -> Option<String> {
         .find(|folder| Some(folder.id.as_str()) == folder_id)
         .map(|folder| folder.name.clone())
         .filter(|name| !name.is_empty())
+}
+
+/// The folder of `folders` called `name`, as a write names one. The account has no way to
+/// make a folder here, so a name none has is refused with the names there are; the first of
+/// two folders of one name is taken.
+fn folder_named(name: &str, folders: &[Folder]) -> Result<ChosenFolder, WriteError> {
+    if let Some(folder) = folders.iter().find(|folder| folder.name == name) {
+        return Ok(ChosenFolder { id: folder.id.clone(), name: folder.name.clone() });
+    }
+    let known: Vec<String> = folders
+        .iter()
+        .filter(|folder| !folder.name.is_empty())
+        .map(|folder| format!("{:?}", folder.name))
+        .collect();
+    Err(WriteError::Refused(format!(
+        "(folder {name:?}): expected one of the vault's folders, {} | received: a name none \
+         has; make the folder in the web vault first",
+        if known.is_empty() { "none so far".to_owned() } else { known.join(" | ") }
+    )))
 }
 
 /// An item of the client's vault, in the daemon's terms: what a list shows. `folders` are
@@ -634,6 +653,15 @@ impl VaultWriting for ClientAccount {
         editable_content(vault, item_id).map_err(|error| VaultError::Unavailable(error.to_string()))
     }
 
+    fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
+        let vault = self.account.vault().ok_or_else(|| {
+            WriteError::NotUnlocked(
+                "(folder): expected an unlocked vault | received: locked".to_owned(),
+            )
+        })?;
+        folder_named(name, vault.folders())
+    }
+
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
         let ticket = self.account.start_write(write).map_err(|error| write_error(&error))?;
         Ok(Box::new(move || SentWrite::new(ticket.send())))
@@ -924,6 +952,34 @@ mod tests {
         assert_eq!(folder_name(Some("folder-2"), &folders), None, "(undecrypted name)");
         assert_eq!(folder_name(Some("folder-9"), &folders), None, "(folder that is gone)");
         assert_eq!(folder_name(None, &folders), None, "(item in no folder)");
+    }
+
+    #[test]
+    fn a_write_names_an_account_folder_by_its_exact_name_and_a_missing_one_is_refused() {
+        let folders = [
+            Folder { id: "folder-1".into(), name: "Work".into() },
+            Folder { id: "folder-2".into(), name: String::new() },
+            Folder { id: "folder-3".into(), name: "Work".into() },
+        ];
+        assert_eq!(
+            folder_named("Work", &folders).unwrap(),
+            ChosenFolder { id: "folder-1".into(), name: "Work".into() },
+            "(two folders of one name): expected the first"
+        );
+        match folder_named("work", &folders) {
+            Err(WriteError::Refused(reason)) => assert!(
+                reason.contains(r#"expected one of the vault's folders, "Work" | "Work""#)
+                    && reason.contains("make the folder in the web vault"),
+                "(folder \"work\"): received {reason}"
+            ),
+            other => panic!("(folder \"work\"): expected a refusal | received: {other:?}"),
+        }
+        match folder_named("Home", &[]) {
+            Err(WriteError::Refused(reason)) => {
+                assert!(reason.contains("none so far"), "(no folders): received {reason}");
+            }
+            other => panic!("(no folders): expected a refusal | received: {other:?}"),
+        }
     }
 
     #[test]

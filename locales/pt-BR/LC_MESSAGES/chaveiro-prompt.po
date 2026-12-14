@@ -433,6 +433,12 @@ msgstr "Pessoa"
 msgid "Email"
 msgstr "E-mail"
 
+msgid "no folder"
+msgstr "nenhuma pasta"
+
+msgid "Folder"
+msgstr "Pasta"
+
 msgid "and {hidden} more"
 msgstr "e mais {hidden}"
 

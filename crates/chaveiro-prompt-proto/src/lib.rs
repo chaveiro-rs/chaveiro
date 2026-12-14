@@ -589,6 +589,13 @@ pub enum LoginChange {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         email: Option<String>,
     },
+    /// The item goes in this folder: a folder's name, or a KeePass group path such as
+    /// `Work/Servers`. `None` takes it out of any folder.
+    Folder {
+        /// The folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
 }
 
 /// One key of an [`Action::ReloadConfiguration`].

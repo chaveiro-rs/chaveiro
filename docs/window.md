@@ -119,7 +119,8 @@ nothing in the vault): they are absent, not greyed. **New login**, **Edit**, the
 button, **Restore**, **Trash** in the folder filter and **New key** (`N`) work as for an
 account, and write to the file as [`chaveiro vault add`, `edit`, `rm` and
 `restore`](command-line.md#a-keepass-database) do, with the same dialog and the same
-limits: logins, notes and SSH keys, no favorite, folder, card or identity. An entry that
+limits: logins, notes and SSH keys, no favorite, card or identity. The folder of a form is
+the entry's group path, such as `Work/Servers`, and the groups it lacks are made. An entry that
 holds an SSH key shows no **Edit**, and neither does one in the recycle bin. When a save
 meets another program's save of the same fields, the window shows the agent's reason and
 the file is as the other program left it. In a database whose recycle bin is turned off,
@@ -178,6 +179,13 @@ to one shows as a problem and keeps Save off, and a move keeps the two in their 
 field needs a name no other field has. A new field is Text, Hidden or Checkbox; an agent older than
 field kinds offers only Text and Hidden.
 
+The **Folder** field under the name puts the item in a folder, typed by its name: an
+account's folder as the web vault names it (the web vault makes new ones), or for a
+KeePass database a group path such as `Work/Servers`. An edit starts from the folder the
+list shows; emptying the field takes the item out of its folder. The summary and the
+dialog name the folder. An agent older than `vault-folder` would save the item where it
+was, so with it the form shows no Folder field.
+
 The arrows beside a custom field (Move up and Move down, to a screen reader, with the
 field's name) move it one place; after a move the keyboard stays on the arrow, beside the
 field that moved. A new item is saved with its fields in the order shown, and an edit
@@ -231,7 +239,7 @@ tray all close it, unless its dialog is up.
 The arrow beside **New login** (`Ctrl+Shift+N`) opens a menu: Login, Secure note, Card and
 Identity. The arrow keys move through it, `Enter` chooses, and `Escape` closes it and puts
 the keyboard back on the arrow. Each opens its form in the item's place, with the name,
-favorite, Save and Withdraw of the login form, and the same dialog:
+folder, favorite, Save and Withdraw of the login form, and the same dialog:
 
 - **Secure note**: its text, on several lines.
 - **Card**: cardholder, brand (the list the official clients offer), number, expiry month

@@ -33,7 +33,8 @@ use std::sync::Arc;
 
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
-    Applied, Change, CompositeKey, Context, EditError, Editor, Header, KdbxError, ParseLimits, Uuid,
+    Applied, Change, CompositeKey, Context, EditError, Editor, EntryEdit, Header, KdbxError,
+    NewEntry, NewGroup, ParseLimits, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
@@ -51,8 +52,8 @@ use super::{
     open_transformed, read_database_file, read_only_reason, stamp_of, transform_limits, unix_now,
 };
 use crate::vault::{
-    EditableItem, SentWrite, SyncError, VaultError, VaultWrite, VaultWriting, WriteDone,
-    WriteError, WriteSend,
+    ChosenFolder, EditableItem, SentWrite, SyncError, VaultError, VaultWrite, VaultWriting,
+    WriteDone, WriteError, WriteSend,
 };
 
 impl VaultWriting for KeePassAccount {
@@ -81,6 +82,20 @@ impl VaultWriting for KeePassAccount {
             .is_some_and(Editor::remove_deletes_for_good)
     }
 
+    /// A folder is a group path. Groups the path does not have yet are made by the write,
+    /// so only a path that cannot be a group, or one into the recycle bin, is refused.
+    fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
+        let path = folder_path(name)?;
+        let joined = path.join("/");
+        let editor = self.unlocked.as_ref().and_then(|unlocked| unlocked.editor.as_ref().ok());
+        if let Some(editor) = editor {
+            // The spare identifiers are never used: nothing is applied here.
+            let placement = Placement { spare: vec![Uuid::from_bytes([0; 16]); path.len()], path };
+            placement.resolve(editor).map_err(edit_failure)?;
+        }
+        Ok(ChosenFolder { id: joined.clone(), name: joined })
+    }
+
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
         let Some(unlocked) = &self.unlocked else {
             return Err(WriteError::NotUnlocked(
@@ -93,19 +108,20 @@ impl VaultWriting for KeePassAccount {
         }
         let base =
             unlocked.editor.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
-        let (change, item_id) = plan(&unlocked.entries, write)?;
+        let (planned, item_id) = plan(&unlocked.entries, write)?;
         let context = Context { now: unix_seconds(), spare_uuid: random_uuid()? };
         // Applied here as well as in the send half, so a change the entries do not take is
         // refused now, before anything is derived.
         let mut updated = base.clone();
-        let applied = updated.apply(&change, &context).map_err(edit_failure)?;
+        let changes = planned.changes_on(base).map_err(edit_failure)?;
+        let applied = apply_all(&mut updated, &changes, &context).map_err(edit_failure)?;
         let job = SaveJob {
             generation: self.generation,
             location: self.location.clone(),
             key: CompositeKey::from_digest(*unlocked.key.expose_digest()),
             base: base.clone(),
             updated: (applied == Applied::Changed).then_some(updated),
-            change,
+            planned,
             context,
             read: unlocked.file,
             steps: Arc::clone(&self.replace_steps),
@@ -152,7 +168,7 @@ struct SaveJob {
     base: Editor,
     /// `base` with the change applied, when it changed anything.
     updated: Option<Editor>,
-    change: Change,
+    planned: Planned,
     context: Context,
     /// What the file was when the account read it.
     read: FileRead,
@@ -314,7 +330,13 @@ impl SaveJob {
         let transformed = header.transform(&self.key, &transform_limits()).map_err(unreadable)?;
         let mut theirs = Editor::open(bytes, &header, &transformed, &ParseLimits::default())
             .map_err(unreadable)?;
-        match theirs.apply_over(&self.base, &self.change, &self.context) {
+        // The folder is looked up again in the newer file: a group another program made
+        // meanwhile is used rather than made twice.
+        let replayed = self
+            .planned
+            .changes_on(&theirs)
+            .and_then(|changes| apply_all_over(&mut theirs, &self.base, &changes, &self.context));
+        match replayed {
             Ok(Applied::Changed) => Ok(Replayed::Merged(theirs)),
             Ok(Applied::Unchanged) => {
                 let opened = open_transformed(bytes, &header, &transformed, cost, stamp)
@@ -351,30 +373,201 @@ enum Replayed {
     NothingToAdd(Box<OpenedFile>),
 }
 
+/// A write as the editor makes it: one change, and, when the write puts the entry in a
+/// group, where. The groups of that path are looked up in whichever file the write lands
+/// in, the one read or a newer one another program saved, so the changes are worked out
+/// per file by [`Planned::changes_on`].
+struct Planned {
+    change: Change,
+    place: Option<Placement>,
+}
+
+/// The group an entry goes in: its path below the root group, and the identifiers of the
+/// groups the path may need made, one per part, drawn ahead.
+struct Placement {
+    path: Vec<String>,
+    spare: Vec<Uuid>,
+}
+
+impl Placement {
+    /// The group at `folder`, a path as [`folder_path`] reads it ("" for the root group).
+    fn of(folder: Option<&str>) -> Result<Self, WriteError> {
+        let path = folder.map(folder_path).transpose()?.unwrap_or_default();
+        let spare = path.iter().map(|_| random_uuid()).collect::<Result<_, _>>()?;
+        Ok(Self { path, spare })
+    }
+
+    /// The group of `editor` the path names, and the groups to add first for the parts it
+    /// does not have yet. At each level the first group of that name is taken, as
+    /// KeePassXC's command line takes it.
+    ///
+    /// # Errors
+    /// [`EditError::Invalid`] for a path that leads into the recycle bin.
+    fn resolve(&self, editor: &Editor) -> Result<(Uuid, Vec<Change>), EditError> {
+        let groups = editor.groups();
+        let root = groups.iter().find(|group| group.parent.is_none()).ok_or_else(|| {
+            EditError::NotFound("(root group): expected one | received: none".to_owned())
+        })?;
+        let mut parent = root.uuid;
+        let mut added = Vec::new();
+        for (name, spare) in self.path.iter().zip(&self.spare) {
+            let existing = added.is_empty().then(|| {
+                groups.iter().find(|group| group.parent == Some(parent) && group.name == *name)
+            });
+            match existing.flatten() {
+                Some(group) if group.in_recycle_bin => {
+                    return Err(EditError::Invalid(in_bin_folder(&self.path.join("/"))));
+                }
+                Some(group) => parent = group.uuid,
+                None => {
+                    added.push(Change::AddGroup(NewGroup {
+                        uuid: *spare,
+                        parent: Some(parent),
+                        name: name.clone(),
+                        notes: String::new(),
+                        icon: None,
+                    }));
+                    parent = *spare;
+                }
+            }
+        }
+        Ok((parent, added))
+    }
+}
+
+impl Planned {
+    /// The changes the write is on `editor`: the groups its folder needs, then the change,
+    /// then, for an entry that changes folder, its move.
+    fn changes_on(&self, editor: &Editor) -> Result<Vec<Change>, EditError> {
+        let Some(place) = &self.place else { return Ok(vec![self.change.clone()]) };
+        let (group, mut changes) = place.resolve(editor)?;
+        match &self.change {
+            Change::Add(entry) => {
+                changes.push(Change::Add(NewEntry { group: Some(group), ..entry.clone() }));
+            }
+            Change::Edit { uuid, edit } => {
+                if !is_empty_edit(edit) {
+                    changes.insert(0, self.change.clone());
+                }
+                changes.push(Change::MoveEntry { uuid: *uuid, group });
+            }
+            other => changes.push(other.clone()),
+        }
+        Ok(changes)
+    }
+}
+
+fn is_empty_edit(edit: &EntryEdit) -> bool {
+    edit.set_fields.is_empty()
+        && edit.remove_fields.is_empty()
+        && edit.set_attachments.is_empty()
+        && edit.remove_attachments.is_empty()
+        && edit.tags.is_none()
+}
+
+/// Applies `changes` in turn; changed when any of them changed something.
+fn apply_all(
+    editor: &mut Editor,
+    changes: &[Change],
+    context: &Context,
+) -> Result<Applied, EditError> {
+    let mut applied = Applied::Unchanged;
+    for change in changes {
+        if editor.apply(change, context)? == Applied::Changed {
+            applied = Applied::Changed;
+        }
+    }
+    Ok(applied)
+}
+
+/// [`apply_all`] over a file another program saved after `base`, as
+/// [`Editor::apply_over`] replays one change. The caller drops `editor` on an error, so a
+/// change half made is never saved.
+fn apply_all_over(
+    editor: &mut Editor,
+    base: &Editor,
+    changes: &[Change],
+    context: &Context,
+) -> Result<Applied, EditError> {
+    let mut applied = Applied::Unchanged;
+    for change in changes {
+        if editor.apply_over(base, change, context)? == Applied::Changed {
+            applied = Applied::Changed;
+        }
+    }
+    Ok(applied)
+}
+
+/// The group path a folder names: its parts between the slashes, with one slash at either
+/// end ignored. A KeePass group name may hold a `/`, but such a group cannot be named here,
+/// as KeePassXC's command line cannot name it either.
+///
+/// # Errors
+/// [`WriteError::Refused`] for a path with an empty part, or none at all.
+pub(super) fn folder_path(folder: &str) -> Result<Vec<String>, WriteError> {
+    let trimmed = folder.strip_prefix('/').unwrap_or(folder);
+    let trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
+    if trimmed.is_empty() {
+        return Err(WriteError::Refused(format!(
+            "(folder {folder:?}): expected a group path such as Work/Servers | received: the \
+             root group; give no folder to put the item there"
+        )));
+    }
+    let path: Vec<String> = trimmed.split('/').map(str::to_owned).collect();
+    if path.iter().any(String::is_empty) {
+        return Err(WriteError::Refused(format!(
+            "(folder {folder:?}): expected a group name between each two slashes | received: \
+             an empty one"
+        )));
+    }
+    Ok(path)
+}
+
+fn in_bin_folder(folder: &str) -> String {
+    format!(
+        "(folder {folder:?}): expected a group outside the recycle bin | received: the bin or a \
+         group in it; `vault rm` moves an item there"
+    )
+}
+
 /// The change a write is, and the id of the item it is about.
-fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Change, String), WriteError> {
-    let created = |entry: chaveiro_kdbx::NewEntry| {
+fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String), WriteError> {
+    let created = |entry: NewEntry, folder: Option<&str>| -> Result<_, WriteError> {
         let id = id_of_uuid(entry.uuid);
-        (Change::Add(entry), id)
+        let place = folder.map(|folder| Placement::of(Some(folder))).transpose()?;
+        Ok((Planned { change: Change::Add(entry), place }, id))
     };
+    // The change an edit is, with a move when the item changes folder.
+    let edited = |id: &str, edit: EntryEdit, old: Option<&str>, new: Option<&str>| {
+        let place = (old != new).then(|| Placement::of(new)).transpose()?;
+        let change = Change::Edit { uuid: uuid_of_id(id)?, edit };
+        Ok::<_, WriteError>((Planned { change, place }, id.to_owned()))
+    };
+    let only = |change: Change, id: &str| (Planned { change, place: None }, id.to_owned());
     Ok(match write {
-        VaultWrite::CreateLogin(item) => created(new_login(random_uuid()?, item)?),
-        VaultWrite::CreateNote(item) => created(new_note(random_uuid()?, item)?),
-        VaultWrite::CreateSshKey(item) => created(new_ssh_key(random_uuid()?, item)?),
+        VaultWrite::CreateLogin(item) => {
+            created(new_login(random_uuid()?, item)?, item.folder_id.as_deref())?
+        }
+        VaultWrite::CreateNote(item) => {
+            created(new_note(random_uuid()?, item)?, item.folder_id.as_deref())?
+        }
+        VaultWrite::CreateSshKey(item) => created(new_ssh_key(random_uuid()?, item)?, None)?,
         VaultWrite::UpdateLogin { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
             expect_type(id, item_type, ItemType::Login)?;
-            let edit = login_edit(entry, &login_of(entry), item)?;
-            (Change::Edit { uuid: uuid_of_id(id)?, edit }, id.to_owned())
+            let old = login_of(entry);
+            let edit = login_edit(entry, &old, item)?;
+            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
         VaultWrite::UpdateNote { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
             expect_type(id, item_type, ItemType::SecureNote)?;
-            let edit = note_edit(&note_of(entry), item)?;
-            (Change::Edit { uuid: uuid_of_id(id)?, edit }, id.to_owned())
+            let old = note_of(entry);
+            let edit = note_edit(&old, item)?;
+            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
-        VaultWrite::Trash { id } => (Change::Remove { uuid: uuid_of_id(id)? }, id.to_owned()),
-        VaultWrite::Restore { id } => (Change::Restore { uuid: uuid_of_id(id)? }, id.to_owned()),
+        VaultWrite::Trash { id } => only(Change::Remove { uuid: uuid_of_id(id)? }, id),
+        VaultWrite::Restore { id } => only(Change::Restore { uuid: uuid_of_id(id)? }, id),
         VaultWrite::CreateCard(_)
         | VaultWrite::UpdateCard { .. }
         | VaultWrite::CreateIdentity(_)

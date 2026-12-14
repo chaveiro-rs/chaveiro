@@ -313,6 +313,19 @@ export component LoginForm inherits Rectangle {
                         }
                     }
 
+                    if App.form-folder-shown: Setting {
+                        title: @tr("FOLDER");
+                        FormLine {
+                            text <=> App.form-folder;
+                            enabled: root.open-for-edits;
+                            placeholder-text: App.form-folder-placeholder;
+                            accessible-label: @tr("Folder");
+                            edited(text) => {
+                                Actions.form-text("folder", -1, text);
+                            }
+                        }
+                    }
+
                     Setting {
                         title: @tr("USER NAME");
                         FormLine {

@@ -210,6 +210,38 @@ impl EditableItem {
             Self::Identity(item) => VaultWrite::UpdateIdentity { id, item },
         }
     }
+
+    /// The folder the item is in, by the id the vault gives it; `None` for no folder.
+    #[must_use]
+    pub fn folder_id(&self) -> Option<&str> {
+        match self {
+            Self::Login(item) => item.folder_id.as_deref(),
+            Self::Note(item) => item.folder_id.as_deref(),
+            Self::Card(item) => item.folder_id.as_deref(),
+            Self::Identity(item) => item.folder_id.as_deref(),
+        }
+    }
+
+    /// Puts the item in folder `folder_id`, an id [`VaultWriting::folder`] gave, or in
+    /// no folder for `None`.
+    pub fn set_folder_id(&mut self, folder_id: Option<String>) {
+        match self {
+            Self::Login(item) => item.folder_id = folder_id,
+            Self::Note(item) => item.folder_id = folder_id,
+            Self::Card(item) => item.folder_id = folder_id,
+            Self::Identity(item) => item.folder_id = folder_id,
+        }
+    }
+}
+
+/// A folder a write names, as the vault knows it: [`VaultWriting::folder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenFolder {
+    /// What an item's `folder_id` holds for it: an account's folder id, or a KeePass group
+    /// path.
+    pub id: String,
+    /// The name the dialog and the item list show, as [`VaultItem::folder`] gives it.
+    pub name: String,
 }
 
 /// One secret of an item, decrypted for [`VaultAccount::reveal`].
@@ -1066,6 +1098,20 @@ pub trait VaultWriting {
     /// trash holds what it takes.
     fn trash_deletes_for_good(&self) -> bool {
         false
+    }
+
+    /// The folder a write's `folder` names (see [`chaveiro_proto::FOLDER_FIELD`]), not
+    /// empty: what an item's `folder_id` is to hold, and the name to show. Asked before the
+    /// dialog, so a folder the vault cannot take is refused before the user is asked.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a folder this vault has no place for, in `expected |
+    /// received` words. The default refuses every folder.
+    fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
+        Err(WriteError::Refused(format!(
+            "(folder {name:?}): expected a vault that keeps items in folders | received: one \
+             that does not"
+        )))
     }
 
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
@@ -1981,6 +2027,14 @@ impl VaultService {
         writing(self.account().as_mut()).is_ok_and(|writer| writer.trash_deletes_for_good())
     }
 
+    /// The folder a write's `folder` names, as [`VaultWriting::folder`].
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of [`VaultWriting::folder`].
+    pub fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
+        writing(self.account().as_mut())?.folder(name)
+    }
+
     /// One secret of item `item_id`, as [`VaultAccount::reveal`]; an empty value counts
     /// as none. Never the private key of an SSH key item: that one is used through the
     /// agent, under the key's own gate, and reading it would go around that gate.
@@ -2528,6 +2582,9 @@ pub(crate) mod tests {
         quick_unlock_expired: Option<u64>,
         /// The `chaveiro.certificate` field of items, by id.
         certificates: BTreeMap<String, String>,
+        /// The folders a write may name. The fake gives each the id of its name, so the
+        /// list names an item's folder by the id it was written with.
+        folders: Vec<String>,
         server: Arc<FakeVaultServer>,
     }
 
@@ -2853,7 +2910,7 @@ pub(crate) mod tests {
                 fingerprint: None,
                 custom_fields,
                 favorite: login.favorite,
-                folder: None,
+                folder: login.folder_id.clone(),
                 stored_secrets: Vec::new(),
                 organization_id: None,
                 edit_refusal: None,
@@ -2915,6 +2972,7 @@ pub(crate) mod tests {
                 uris: Vec::new(),
                 custom_fields,
                 favorite,
+                folder: item.folder_id().map(str::to_owned),
                 ..login_item(id, name)
             },
             secrets,
@@ -2990,8 +3048,15 @@ pub(crate) mod tests {
                 quick_unlock_enrolled: false,
                 quick_unlock_expired: None,
                 certificates: BTreeMap::new(),
+                folders: Vec::new(),
                 server: Arc::new(FakeVaultServer::default()),
             }
+        }
+
+        /// The same account with folders `names`, which a write may name.
+        pub(crate) fn with_folders(mut self, names: &[&str]) -> Self {
+            self.folders.extend(names.iter().map(|name| (*name).to_owned()));
+            self
         }
 
         /// The same account with `chaveiro.certificate` field `line` on item `id`, which
@@ -3472,6 +3537,15 @@ pub(crate) mod tests {
     }
 
     impl VaultWriting for FakeVaultAccount {
+        fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
+            if self.folders.iter().any(|folder| folder == name) {
+                return Ok(ChosenFolder { id: name.to_owned(), name: name.to_owned() });
+            }
+            Err(WriteError::Refused(format!(
+                "(folder {name:?}): expected one of the vault's folders | received: a name none has"
+            )))
+        }
+
         fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError> {
             if !self.unlocked {
                 return Err(Self::locked_error());

@@ -2217,6 +2217,39 @@ fn an_edit_starts_from_the_listed_values_and_sends_only_the_change() {
 }
 
 #[test]
+fn an_edit_moves_the_item_to_the_folder_typed_and_an_older_agent_hides_the_input() {
+    let daemon = fixture_with(|_| {});
+    let (mut model, now) = writing_model(&daemon);
+    select_named(&mut model, "slack");
+    model.open_edit();
+    let form = editor(&model, now);
+    assert!(form.folder_shown, "(agent listing vault-folder): expected the folder input");
+    assert_eq!(form.folder, "Work", "(edit): expected the listed folder");
+    model.form_text("folder", -1, "Work/Chat".into());
+    let effects = model.save_form();
+    let Job::WriteItem { what: ItemWrite::Edit { changes, .. }, .. } = the_job(&effects) else {
+        panic!("(save): expected an edit | received: {effects:?}");
+    };
+    assert_eq!(changes.touched(), ["folder"], "(edit): expected only the folder sent");
+    assert_eq!(changes.folder.as_deref(), Some("Work/Chat"));
+    settle(&mut model, &daemon, effects, now);
+    assert_eq!(model.view(now).vault.editor, None, "(saved): expected the form closed");
+
+    // An agent that writes but lists no folders.
+    let (mut model, now) = writing_model(&daemon);
+    let Event::Polled { mut status, keys, .. } = poll_once(&daemon) else {
+        panic!("(poll): expected the fixture to answer");
+    };
+    if let Some(listed) = &mut status.capabilities {
+        listed.retain(|name| name != capability::FOLDER);
+    }
+    model.apply(Event::Polled { status, keys, items: None }, now);
+    select_named(&mut model, "slack");
+    model.open_edit();
+    assert!(!editor(&model, now).folder_shown, "(older agent): expected no folder input");
+}
+
+#[test]
 fn a_denied_save_keeps_the_form_and_says_so_calmly() {
     let daemon = fixture_with(|scenario| scenario.write_answers = vec!["deny".into()]);
     let (mut model, now) = writing_model(&daemon);

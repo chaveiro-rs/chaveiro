@@ -766,6 +766,10 @@ fn login_change_facts(changes: &[LoginChange]) -> Vec<Fact> {
             LoginChange::Email { email } => {
                 lines.push(fact(tr!("Email"), quoted_or_removed(email)));
             }
+            LoginChange::Folder { folder } => {
+                let value = folder.as_deref().map_or_else(|| tr!("no folder").into(), quoted);
+                lines.push(fact(tr!("Folder"), value));
+            }
         }
     }
     let hidden = lines.len().saturating_sub(MAX_CHANGE_LINES);
@@ -2375,6 +2379,21 @@ mod tests {
         let mut request = vault_write_request(Ask::Confirm, note);
         request.subject = Subject::Configuration { path: "chaveiro.toml".into() };
         assert_eq!(describe(&request).headline, "Save the new secure note?");
+    }
+
+    #[test]
+    fn saving_an_item_shows_the_folder_it_goes_to_or_that_it_leaves_its_folder() {
+        let moved = Action::SaveItem {
+            kind: ItemKind::SecureNote,
+            new: false,
+            changes: vec![LoginChange::Folder { folder: Some("Work/Servers".into()) }],
+        };
+        let view = describe(&vault_write_request(Ask::Confirm, moved));
+        assert_eq!(change_lines(&view), [("Folder", "“Work/Servers”")]);
+        let unfiled =
+            Action::SaveLogin { new: false, changes: vec![LoginChange::Folder { folder: None }] };
+        let view = describe(&vault_write_request(Ask::Confirm, unfiled));
+        assert_eq!(change_lines(&view), [("Folder", "no folder")]);
     }
 
     #[test]

@@ -51,6 +51,7 @@ pub mod daemon;
 pub mod fields;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
+pub mod folder_draft;
 pub mod item_editor;
 pub mod key_creator;
 pub mod login_editor;

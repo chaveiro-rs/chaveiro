@@ -490,6 +490,7 @@ fn every_word_of_a_change_has_a_portuguese_wording() {
         "totp",
         "notes",
         "favorite",
+        "folder",
         "cardholder_name",
         "brand",
         "number",

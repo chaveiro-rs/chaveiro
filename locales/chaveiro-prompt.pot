@@ -572,6 +572,14 @@ msgid "Email"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "no folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "and {hidden} more"
 msgstr ""
 

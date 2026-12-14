@@ -13,7 +13,8 @@ use chaveiro_proto::{
     CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, PasswordRules, Problem,
     ProblemKind, Request, Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer,
     TerminalAsk, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldValue, VaultIdentity,
-    VaultIdentityChanges, VaultLogin, VaultNewSshKey, VaultQuickUnlock, VaultState, capability,
+    VaultIdentityChanges, VaultItem, VaultLogin, VaultNewSshKey, VaultQuickUnlock, VaultState,
+    capability,
 };
 use chaveiro_ssh::key::UnlockError;
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -907,19 +908,35 @@ fn check_vault_unlocked<S: Read + Write>(
 /// [`capability::FIELD_ORDER`]: an older agent would save the rest of the edit and leave
 /// the order as it was, without a word.
 fn check_orders_fields<S: Read + Write>(client: &mut Client<S>) -> Result<(), Failure> {
+    check_agent_lists(client, "--field-order", capability::FIELD_ORDER, "the order")
+}
+
+/// Refuses `--folder` and `--no-folder` before anything is typed when the agent does not
+/// list [`capability::FOLDER`]: an older agent would save the item where it was.
+fn check_takes_folders<S: Read + Write>(client: &mut Client<S>) -> Result<(), Failure> {
+    check_agent_lists(client, "--folder", capability::FOLDER, "the folder")
+}
+
+/// Refuses `option` unless the agent lists `capability`; an agent without it would save
+/// the write without `dropped`.
+fn check_agent_lists<S: Read + Write>(
+    client: &mut Client<S>,
+    option: &str,
+    capability: &str,
+    dropped: &str,
+) -> Result<(), Failure> {
     let Response::Status(status) = client.call(&Request::Status)? else {
         return Err(Failure::UnexpectedAnswer { request: "status" });
     };
     let listed = status.capabilities.unwrap_or_default();
-    if listed.iter().any(|name| name == capability::FIELD_ORDER) {
+    if listed.iter().any(|name| name == capability) {
         return Ok(());
     }
     Err(Failure::OlderAgent(ControlError::new(
         ErrorCode::UnknownRequest,
         format!(
-            "(--field-order): expected an agent that lists {} | received: one that does not, \
-             which would save the edit without the order; nothing was sent",
-            capability::FIELD_ORDER
+            "({option}): expected an agent that lists {capability} | received: one that does \
+             not, which would save the item without {dropped}; nothing was sent"
         ),
     )))
 }
@@ -1053,6 +1070,16 @@ pub fn write_to_vault<S: Read + Write + Sync>(
     };
     if orders_fields {
         check_orders_fields(client)?;
+    }
+    let names_folder = match command {
+        Command::VaultAdd { login, .. } => login.folder.is_some(),
+        Command::VaultEdit { changes, .. } => changes.folder.is_some(),
+        Command::VaultAddItem { item, .. } => item.folder().is_some(),
+        Command::VaultEditItem { changes, .. } => changes.folder().is_some(),
+        _ => false,
+    };
+    if names_folder {
+        check_takes_folders(client)?;
     }
     let mut generated = false;
     let (request, written) = match command {
@@ -1326,16 +1353,17 @@ pub fn execute<S: Read + Write + Sync>(
         (Command::VaultQuickUnlock(QuickUnlockAction::Disable), Response::VaultQuickUnlock(_)) => {
             render::quick_unlock_disabled()
         }
-        (Command::VaultList { json: true, .. }, Response::VaultItems { items }) => {
-            pretty_json(&items)
+        (Command::VaultList { folder, json: true, .. }, Response::VaultItems { items }) => {
+            pretty_json(&in_folder(items, folder.as_deref()))
         }
         (
-            Command::VaultList { search, trash: true, json: false },
+            Command::VaultList { search, trash: true, folder, json: false },
             Response::VaultItems { items },
-        ) => render::trashed_items(style, &items, search.as_deref()),
-        (Command::VaultList { search, json: false, .. }, Response::VaultItems { items }) => {
-            render::vault_items(style, &items, search.as_deref())
-        }
+        ) => render::trashed_items(style, &in_folder(items, folder.as_deref()), search.as_deref()),
+        (
+            Command::VaultList { search, folder, json: false, .. },
+            Response::VaultItems { items },
+        ) => render::vault_items(style, &in_folder(items, folder.as_deref()), search.as_deref()),
         (Command::VaultGet { json: true, .. }, Response::VaultField(field)) => {
             return Ok(released_field_json(&ReleasedField::pin(field)));
         }
@@ -1354,6 +1382,27 @@ pub fn execute<S: Read + Write + Sync>(
         _ => return Err(Failure::UnexpectedAnswer { request: request.name() }),
     };
     Ok(Zeroizing::new(text))
+}
+
+/// The items `vault list --folder` shows: those in `folder` or a folder under it, as a
+/// KeePass group path names them (`Work` takes `Work/Servers`), or for an empty `folder`
+/// those in none. Every item for `None`. The daemon lists them all; the filter is the
+/// command's, so it works with a daemon of any version.
+fn in_folder(items: Vec<VaultItem>, folder: Option<&str>) -> Vec<VaultItem> {
+    let Some(wanted) = folder else { return items };
+    let wanted = wanted.trim_matches('/');
+    items
+        .into_iter()
+        .filter(|item| match item.folder.as_deref() {
+            None => wanted.is_empty(),
+            Some(name) => {
+                !wanted.is_empty()
+                    && name
+                        .strip_prefix(wanted)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1609,7 +1658,12 @@ mod tests {
 
     #[test]
     fn vault_list_says_a_dialog_opens_only_for_a_locked_vault_and_prints_the_items() {
-        let list = Command::VaultList { search: Some("git".into()), trash: false, json: false };
+        let list = Command::VaultList {
+            search: Some("git".into()),
+            trash: false,
+            folder: None,
+            json: false,
+        };
         let locked = Response::Vault(sample_vault(VaultState::Locked));
         let items = Response::VaultItems { items: sample_items() };
 
@@ -1625,7 +1679,7 @@ mod tests {
         assert_eq!(notices, [unlock_notice()]);
 
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-        let json = Command::VaultList { search: None, trash: false, json: true };
+        let json = Command::VaultList { search: None, trash: false, folder: None, json: true };
         let (result, _, notices) = converse(&json, &[unlocked, items]);
         assert_eq!(
             serde_json::from_str::<Vec<VaultItem>>(&result.unwrap()).unwrap(),
@@ -1636,7 +1690,7 @@ mod tests {
 
     #[test]
     fn vault_list_trash_asks_for_the_trashed_items_and_says_when_there_are_none() {
-        let list = Command::VaultList { search: None, trash: true, json: false };
+        let list = Command::VaultList { search: None, trash: true, folder: None, json: false };
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
 
         let (result, sent, _) =
@@ -1862,7 +1916,7 @@ mod tests {
         assert!(refuse_a_secret_on_a_terminal(&Command::VaultUnlock, true).is_ok());
         assert!(
             refuse_a_secret_on_a_terminal(
-                &Command::VaultList { search: None, trash: false, json: false },
+                &Command::VaultList { search: None, trash: false, folder: None, json: false },
                 true
             )
             .is_ok()
@@ -1966,7 +2020,7 @@ mod tests {
             ErrorCode::UnknownRequest,
             "(control request): expected one of status | stop | received: \"vault-items\"",
         ));
-        let list = Command::VaultList { search: None, trash: false, json: false };
+        let list = Command::VaultList { search: None, trash: false, folder: None, json: false };
 
         let (result, _, _) = converse(&list, &[unlocked, unknown]);
 
@@ -3242,6 +3296,69 @@ mod tests {
             );
             assert!(!sent.contains("vault-edit-card"), "(older agent): nothing sent | {sent}");
         }
+    }
+
+    #[test]
+    fn a_folder_is_sent_only_to_an_agent_that_lists_folders() {
+        let command = Command::VaultEditItem {
+            item: "Wifi".into(),
+            changes: ItemChanges::Note(VaultNoteChanges {
+                folder: Some("Home/Network".into()),
+                ..VaultNoteChanges::default()
+            }),
+            asked: Vec::new(),
+            json: false,
+            secrets_stdin: false,
+        };
+        let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
+        let status = |capabilities: Option<Vec<String>>| {
+            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
+        };
+
+        let (result, sent, _, _) = converse_write(
+            &command,
+            &[unlocked(), status(Some(chaveiro_proto::capabilities())), written("Wifi", None)],
+        );
+        assert!(result.is_ok(), "(agent listing folders): received {result:?}");
+        assert!(
+            sent.contains(r#""folder":"Home/Network""#),
+            "(request): expected the folder sent | received: {sent}"
+        );
+
+        let older = vec!["status".to_owned(), "vault-edit-note".to_owned()];
+        let (result, sent, _, _) = converse_write(&command, &[unlocked(), status(Some(older))]);
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.starts_with(
+                "(--folder): expected an agent that lists vault-folder | received: one that \
+                 does not"
+            ),
+            "(older agent): received {error}"
+        );
+        assert!(!sent.contains("vault-edit-note"), "(older agent): nothing sent | {sent}");
+    }
+
+    #[test]
+    fn vault_list_folder_keeps_the_items_of_a_group_and_those_below_it_or_those_in_none() {
+        let item = |name: &str, folder: Option<&str>| VaultItem {
+            name: name.into(),
+            folder: folder.map(str::to_owned),
+            ..sample_items().remove(0)
+        };
+        let items = vec![
+            item("root", None),
+            item("work", Some("Work")),
+            item("server", Some("Work/Servers")),
+            item("workshop", Some("Workshop")),
+        ];
+        let names = |folder: Option<&str>| -> Vec<String> {
+            in_folder(items.clone(), folder).into_iter().map(|item| item.name).collect()
+        };
+        assert_eq!(names(None), ["root", "work", "server", "workshop"]);
+        assert_eq!(names(Some("Work")), ["work", "server"]);
+        assert_eq!(names(Some("/Work/Servers/")), ["server"]);
+        assert_eq!(names(Some("")), ["root"]);
+        assert!(names(Some("Home")).is_empty(), "(folder Home): expected no items");
     }
 
     /// Runs `command` with a user who types each of `typed` in turn when a hidden value is

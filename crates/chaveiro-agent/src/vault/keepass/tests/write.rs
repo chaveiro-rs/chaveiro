@@ -579,9 +579,9 @@ fn what_a_keepass_entry_cannot_hold_is_refused_and_nothing_is_written() {
     let cases: Vec<(&str, LoginItem, &str)> = vec![
         ("a favorite", with(&|login| login.favorite = true), "(favorite): expected an item"),
         (
-            "a folder id",
-            with(&|login| login.folder_id = Some("folder".to_owned())),
-            "(folder): expected no folder id",
+            "a folder with an empty group name",
+            with(&|login| login.folder_id = Some("Work//Servers".to_owned())),
+            "expected a group name between each two slashes",
         ),
         (
             "a checkbox field",
@@ -645,6 +645,138 @@ fn what_a_keepass_entry_cannot_hold_is_refused_and_nothing_is_written() {
         Err(WriteError::Refused(reason)) => assert!(reason.contains("a card or an identity")),
         other => panic!("(card): expected a refusal | received: {other:?}"),
     }
+}
+
+// ----- folders are groups -----
+
+/// The groups of the file as it is now, by path, the root group left out.
+fn group_paths(scratch: &Scratch) -> Vec<String> {
+    let account = reopened(scratch);
+    let editor = account.unlocked.as_ref().unwrap().editor.as_ref().unwrap();
+    editor.groups().into_iter().skip(1).map(|group| group.path.join("/")).collect()
+}
+
+/// A root group holding `beta` and a group `Work` holding `alpha`, with a recycle bin.
+fn database_with_a_work_group(writer: &Kdbx4Writer) -> Vec<u8> {
+    let work = TestGroup {
+        uuid: [5; 16],
+        name: "Work".into(),
+        entries: vec![TestEntry::login(1, "alpha", "alice", "pw-alice")],
+        groups: Vec::new(),
+    };
+    let bin = TestGroup {
+        uuid: [9; 16],
+        name: "Recycle Bin".into(),
+        entries: Vec::new(),
+        groups: Vec::new(),
+    };
+    let root = TestGroup {
+        uuid: [1; 16],
+        name: "Root".into(),
+        entries: vec![TestEntry::login(2, "beta", "bert", "pw-bert")],
+        groups: vec![work, bin],
+    };
+    let mut protector = writer.protector();
+    let xml = database_xml("Written", Some([9; 16]), &root, &mut protector);
+    writer.write(&CompositeKey::new(Some(WRITTEN_PASSWORD), None).unwrap(), &xml)
+}
+
+#[test]
+fn a_folder_is_a_group_path_its_missing_groups_made_and_existing_ones_taken() {
+    let scratch = Scratch::new("write-folder-create");
+    scratch.hold_bytes(&database_with_a_work_group(&Kdbx4Writer::new()));
+    let mut account = reopened(&scratch);
+
+    let mut login = a_login("gamma");
+    login.folder_id = Some("Work/Servers".to_owned());
+    let done = run_ok(&mut account, VaultWrite::CreateLogin(&login));
+
+    for account in [&account, &reopened(&scratch)] {
+        let items = account.items().unwrap();
+        let gamma = item_named(&items, "gamma");
+        assert_eq!(gamma.id, done.item_id);
+        assert_eq!(gamma.folder.as_deref(), Some("Work/Servers"), "(created item's folder)");
+        assert_eq!(item_named(&items, "alpha").folder.as_deref(), Some("Work"));
+    }
+    // `Work` was there already: only `Servers` was made, under it.
+    assert_eq!(group_paths(&scratch), ["Work", "Work/Servers", "Recycle Bin"]);
+    // The edit starts from the folder the entry is in.
+    assert_eq!(editable_login(&account, &done.item_id).folder_id.as_deref(), Some("Work/Servers"));
+}
+
+#[test]
+fn an_edit_moves_the_entry_to_another_group_or_to_the_root_and_keeps_its_other_changes() {
+    let scratch = Scratch::new("write-folder-move");
+    scratch.hold_bytes(&database_with_a_work_group(&Kdbx4Writer::new()));
+    let mut account = reopened(&scratch);
+    let alpha = item_named(&account.items().unwrap(), "alpha").id.clone();
+
+    let mut moved = editable_login(&account, &alpha);
+    moved.folder_id = Some("Home".to_owned());
+    moved.username = Some("alice-home".to_owned());
+    run_ok(&mut account, VaultWrite::UpdateLogin { id: &alpha, item: &moved });
+    let account = reopened(&scratch);
+    let item = account.items().unwrap();
+    let item = item_named(&item, "alpha");
+    assert_eq!(
+        (item.folder.as_deref(), item.username.as_deref()),
+        (Some("Home"), Some("alice-home"))
+    );
+
+    let mut account = account;
+    let mut out = editable_login(&account, &alpha);
+    out.folder_id = None;
+    run_ok(&mut account, VaultWrite::UpdateLogin { id: &alpha, item: &out });
+    let account = reopened(&scratch);
+    assert_eq!(item_named(&account.items().unwrap(), "alpha").folder, None, "(moved to root)");
+    assert_eq!(string_of(&account, &alpha, "UserName").as_deref(), Some("alice-home"));
+}
+
+#[test]
+fn a_folder_the_database_cannot_have_is_refused_before_the_dialog() {
+    let scratch = Scratch::new("write-folder-refused");
+    scratch.hold_bytes(&database_with_a_work_group(&Kdbx4Writer::new()));
+    let account = reopened(&scratch);
+    let cases = [
+        ("Recycle Bin", "expected a group outside the recycle bin"),
+        ("Recycle Bin/Old", "expected a group outside the recycle bin"),
+        ("/", "expected a group path such as Work/Servers"),
+        ("Work//Servers", "expected a group name between each two slashes"),
+    ];
+    for (folder, expected) in cases {
+        match account.folder(folder) {
+            Err(WriteError::Refused(reason)) => assert!(
+                reason.contains(expected),
+                "(folder {folder:?}): expected {expected:?} | received: {reason}"
+            ),
+            other => panic!("(folder {folder:?}): expected a refusal | received: {other:?}"),
+        }
+    }
+    let chosen = account.folder("/Work/Servers/").unwrap();
+    assert_eq!((chosen.id.as_str(), chosen.name.as_str()), ("Work/Servers", "Work/Servers"));
+}
+
+#[test]
+fn a_group_another_program_made_meanwhile_is_used_rather_than_made_twice() {
+    let scratch = Scratch::new("write-folder-merge");
+    scratch.hold_bytes(&database_with_a_work_group(&Kdbx4Writer::new()));
+    let mut account = reopened(&scratch);
+    let mut mine = a_login("mine");
+    mine.folder_id = Some("Home/Network".to_owned());
+    // Planned against the file as read: `Home` is not there yet.
+    let send = account.start_write(VaultWrite::CreateLogin(&mine)).unwrap();
+
+    let mut other = reopened(&scratch);
+    let mut theirs = a_login("theirs");
+    theirs.folder_id = Some("Home".to_owned());
+    run_ok(&mut other, VaultWrite::CreateLogin(&theirs));
+
+    let done = account.finish_write(send()).unwrap();
+    assert!(done.synced.is_ok(), "(replayed write): {:?}", done.synced);
+    assert_eq!(group_paths(&scratch), ["Work", "Recycle Bin", "Home", "Home/Network"]);
+    let items = reopened(&scratch).items().unwrap();
+    assert_eq!(item_named(&items, "mine").folder.as_deref(), Some("Home/Network"));
+    assert_eq!(item_named(&items, "theirs").folder.as_deref(), Some("Home"));
 }
 
 #[test]

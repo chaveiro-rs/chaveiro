@@ -257,7 +257,7 @@ export global App {
 
     // The login form, in the detail's place while it is open. The form of a note, a card or
     // an identity shares `form-open` and the properties of the title, the name, the
-    // favorite and the footer with it.
+    // folder, the favorite and the footer with it.
     in property <bool> form-open;
     // The form open is the item form, for this kind.
     in property <bool> item-form-open;
@@ -270,6 +270,10 @@ export global App {
     in-out property <string> form-username;
     in property <[string]> form-uris;
     in property <bool> form-favorite;
+    // The folder input shows only when the agent takes a folder with a write.
+    in-out property <string> form-folder;
+    in property <bool> form-folder-shown;
+    in property <string> form-folder-placeholder;
     // The secrets typed or generated in the form; the host clears them when it closes.
     in-out property <string> form-password;
     in-out property <string> form-totp;
