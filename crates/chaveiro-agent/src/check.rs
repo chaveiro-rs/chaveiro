@@ -14,13 +14,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::config::{VaultSource, expand_home};
 use chaveiro_core::display_text::without_disguises;
+use chaveiro_core::policy::RelockEvent;
 use chaveiro_core::timestamp::utc_time_words;
+use chaveiro_platform::machine_settings::read_machine_settings;
 use chaveiro_ssh::agent::KeyEntry;
 use chaveiro_ssh::certificate::{CertificateReading, Validity};
 
 use crate::daemon::{read_configuration_silently, require_config_file};
 use crate::helpers::{InstallWarning, SystemInstallAccess, install_warnings};
 use crate::keys::load_file_keys;
+use crate::machine_notes::{
+    NoteContext, everything_locks_on_suspend, machine_lines, machine_notes,
+};
 use crate::vault::keepass::KeePassAccount;
 
 /// What `--check` found.
@@ -155,6 +160,29 @@ fn sealing_line(detected: Result<&str, String>) -> String {
             format!("Memory: unlocked secrets would only be pinned, not sealed: {reason}\n")
         }
     }
+}
+
+/// The machine settings the protections depend on, read now, as a block after the verdict
+/// and not part of it (see [`crate::machine_notes`]). Whether hibernation is noted follows
+/// the vault and the key files of `config_file`; a key of the vault is not known before an
+/// unlock, so the vault's own `relock_on` decides for it. The credential store is not
+/// chosen here: choosing it may move entries into the keyring, and a check changes nothing.
+/// The disk is read under `stored_dirs`, the state and cache directories.
+#[must_use]
+pub fn machine_report(config_file: &Path, home: &Path, stored_dirs: &[&Path]) -> String {
+    let config =
+        read_configuration_silently(config_file).map(|(config, _)| config).unwrap_or_default();
+    let loaded = load_file_keys(&config, home);
+    let vault_locks_on_suspend =
+        config.vault.as_ref().map(|vault| vault.relock_on.contains(&RelockEvent::Suspend));
+    let context = NoteContext {
+        everything_locks_on_suspend: everything_locks_on_suspend(
+            vault_locks_on_suspend,
+            loaded.entries.iter().map(|entry| (entry.kind, &entry.policy.relock_on)),
+        ),
+        credential_files: None,
+    };
+    machine_lines(&machine_notes(&read_machine_settings(stored_dirs), &context))
 }
 
 /// The `Install:` block for `warnings`, empty for none.
@@ -558,6 +586,38 @@ mod tests {
         );
         // The verdict about the configuration itself is not touched by the install.
         assert!(scratch.check(&file, true).passed);
+    }
+
+    /// The block reads this machine, so its rows vary; what holds everywhere is that it is
+    /// a block of notes, and that hibernation follows `relock_on`.
+    #[test]
+    fn the_machine_notes_name_hibernation_only_while_the_vault_stays_open_through_a_suspend() {
+        let scratch = Scratch::new("machine", &[]);
+        let state_dir = scratch.0.join("state");
+        let stays_open =
+            scratch.config("[vault]\nserver = \"https://vault.example.com\"\nrelock_on = []\n");
+        let report = machine_report(&stays_open, &scratch.0, &[&state_dir]);
+        if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
+            assert!(
+                report.starts_with("Machine (notes, not part of the check):\n  disk-encryption  "),
+                "(machine block): expected the heading and the disk first | received: {report}"
+            );
+        }
+        if cfg!(windows) {
+            assert!(
+                report.contains("\n  hibernation  "),
+                "(vault that stays open through a suspend): expected hibernation noted | {report}"
+            );
+            let locks = scratch.config(
+                "[vault]\nserver = \"https://vault.example.com\"\nrelock_on = [\"suspend\"]\n",
+            );
+            let report = machine_report(&locks, &scratch.0, &[&state_dir]);
+            assert!(
+                !report.contains("hibernation"),
+                "(vault that locks on suspend): expected no hibernation note | {report}"
+            );
+        }
+        assert!(!report.contains("credential-store"), "(check): expected no store chosen");
     }
 
     #[test]

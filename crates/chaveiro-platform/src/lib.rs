@@ -25,6 +25,9 @@
 //!   start it from.
 //! - [`install_access`]: whether the user's own programs can write or read a file or a
 //!   directory, to warn about an install they can swap programs in.
+//! - [`machine_settings`]: the machine settings the agent's protections depend on (disk
+//!   and swap encryption, hibernation, Yama, System Integrity Protection), read without
+//!   elevation.
 //! - [`own_executable`]: whether the running program was replaced on disk, an update that
 //!   waits for a restart.
 //! - [`process_tracing`]: whether another program is attached to a process.
@@ -53,6 +56,7 @@ pub mod helper_file;
 pub mod install_access;
 pub mod ipc;
 pub mod local_time;
+pub mod machine_settings;
 pub mod memory;
 pub mod own_executable;
 pub mod panic_report;

@@ -197,6 +197,9 @@ pub(crate) struct OpenVault {
     /// (`credentials::SelectedStore::description`). `None` when the vault's account came
     /// from a replacement and uses no store.
     pub(crate) credential_store: Option<String>,
+    /// Whether that store is the files under the state directory, which keep the entries
+    /// unencrypted: a note of `chaveiro status`.
+    pub(crate) credential_store_in_files: bool,
 }
 
 /// What a running daemon is made of. The control channel works on this.
@@ -331,7 +334,7 @@ impl DaemonState {
     /// Whether `event` locks the vault: the configuration says so, or one of the vault's
     /// keys does. A vault key is at hand while the vault is unlocked, so the vault is
     /// what there is to lock.
-    fn vault_relocks_on(&self, event: RelockEvent) -> bool {
+    pub(crate) fn vault_relocks_on(&self, event: RelockEvent) -> bool {
         let configured = {
             let config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
             config.vault.as_ref().is_some_and(|vault| vault.relock_on.contains(&event))
@@ -637,6 +640,7 @@ fn open_vault(
         quick_unlock_system.unwrap_or_else(|| Arc::new(WindowsHelloSystem));
     // Set where an account is built on a store, to tell `chaveiro status` which one.
     let mut credential_store: Option<String> = None;
+    let mut credential_store_in_files = false;
     let mut keyring_problem: Option<String> = None;
     let account: Result<Box<dyn VaultAccount>, String> = match (replacement, &configured.source) {
         (Some(account), _) => Ok(account),
@@ -646,6 +650,7 @@ fn open_vault(
                 &options.paths.credential_namespace,
             );
             credential_store = Some(selected.description);
+            credential_store_in_files = selected.in_files;
             keyring_problem = selected.keyring_problem;
             ClientAccount::open(server, &options.paths.cache_dir.join("vault"), selected.store)
                 .map(|mut account| {
@@ -667,6 +672,7 @@ fn open_vault(
                 &options.paths.credential_namespace,
             );
             credential_store = Some(selected.description);
+            credential_store_in_files = selected.in_files;
             let account = KeePassAccount::open(
                 KeePassLocation {
                     database: expand_home(path, &options.home),
@@ -714,7 +720,14 @@ fn open_vault(
                 diagnostics::info(format_args!("vault {source}: secrets kept in {store}"));
             }
             VaultAtStart {
-                vault: Some(OpenVault { source, kind, service, quick_unlock, credential_store }),
+                vault: Some(OpenVault {
+                    source,
+                    kind,
+                    service,
+                    quick_unlock,
+                    credential_store,
+                    credential_store_in_files,
+                }),
                 changes: Some(changes),
                 failure: None,
             }

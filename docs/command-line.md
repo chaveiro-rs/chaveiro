@@ -75,9 +75,16 @@ warning: it changes neither the verdict nor the exit status.
 [Replacing a program after the start](security.md#replacing-a-program-after-the-start)
 says what the agent does about it.
 
-Its last line, `Memory:`, says whether the agent would
+A `Memory:` line says whether the agent would
 [seal](security.md#the-agent-process) the secrets it holds and under what, or why it
 would only pin them. That is information too, outside the verdict.
+
+Last, under `Machine`, it notes the settings of the machine the protections depend on: disk
+and swap encryption, hibernation, Yama, System Integrity Protection. These are notes too,
+never part of the verdict; [The settings of the
+machine](security.md#the-settings-of-the-machine) lists them. `chaveiro status` shows the
+same under `machine`, and also the credential store when it is the files of the state
+directory.
 
 It checks the configuration, the key files and that install, and nothing else: not whether the endpoint
 can be created, not whether another agent already runs (a start would then exit with

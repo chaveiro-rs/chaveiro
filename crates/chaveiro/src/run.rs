@@ -2324,6 +2324,7 @@ mod tests {
             vault: None,
             credential_store: None,
             configuration: None,
+            machine: Vec::new(),
             problems: Vec::new(),
             capabilities: None,
         }

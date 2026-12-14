@@ -330,6 +330,9 @@ pub struct SelectedStore {
     /// keyring are out of reach while this is set. `None` when the Secret Service is the
     /// store, and where it is not an option (Windows, macOS, a test run).
     pub keyring_problem: Option<String>,
+    /// Whether the store is the files under the state directory, whose entries are kept as
+    /// they are, not encrypted: `chaveiro status` notes it.
+    pub in_files: bool,
 }
 
 impl std::fmt::Debug for SelectedStore {
@@ -338,6 +341,7 @@ impl std::fmt::Debug for SelectedStore {
             .debug_struct("SelectedStore")
             .field("description", &self.description)
             .field("keyring_problem", &self.keyring_problem)
+            .field("in_files", &self.in_files)
             .finish()
     }
 }
@@ -393,6 +397,7 @@ pub fn select_store(state_dir: &Path, namespace: &str) -> SelectedStore {
             store: Box::new(CredentialManagerStore::in_namespace(namespace)),
             description: "Windows Credential Manager".to_owned(),
             keyring_problem: None,
+            in_files: false,
         }
     }
     #[cfg(target_os = "macos")]
@@ -407,6 +412,7 @@ pub fn select_store(state_dir: &Path, namespace: &str) -> SelectedStore {
             ),
             description: kind.description().to_owned(),
             keyring_problem: None,
+            in_files: false,
         }
     }
     #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
@@ -438,6 +444,7 @@ fn files_selected(state_dir: &Path, reason: &str) -> SelectedStore {
             state_dir.join("credentials").display()
         ),
         keyring_problem: None,
+        in_files: true,
     }
 }
 
@@ -459,6 +466,7 @@ fn secret_service_or_files<Calls: secret_service::SecretServiceCalls + 'static>(
                 )),
                 description,
                 keyring_problem: None,
+                in_files: false,
             }
         }
         Err(reason) => SelectedStore {
@@ -738,6 +746,7 @@ pub(crate) mod tests {
         let selected =
             secret_service_or_files(provider.clone(), state_dir.path(), &test_namespace("ss"));
         assert_eq!(selected.description, "Secret Service, collection \"Login\"");
+        assert!(!selected.in_files, "(Secret Service): expected it not counted as the files");
         assert_eq!(selected.store.get("api-key").unwrap().unwrap().expose(), b"from a file");
         assert_eq!(provider.items().len(), 1, "(items in the collection): expected the file moved");
         assert!(
@@ -767,6 +776,7 @@ pub(crate) mod tests {
             "(description of the fallback): expected the directory and the prompt | received: {}",
             selected.description
         );
+        assert!(selected.in_files, "(fallback): expected it counted as the files");
         selected.store.set("api-key", b"kept in a file").unwrap();
         assert!(directory.join("api-key").exists(), "(file store): expected the secret in a file");
     }

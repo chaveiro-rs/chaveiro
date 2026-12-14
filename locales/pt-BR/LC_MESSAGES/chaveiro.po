@@ -320,6 +320,24 @@ msgstr "{days}d"
 msgid "{days}d {hours}h"
 msgstr "{days}d {hours}h"
 
+msgctxt "machine setting state"
+msgid "on"
+msgstr "ligado"
+
+msgctxt "machine setting state"
+msgid "off"
+msgstr "desligado"
+
+msgctxt "machine setting state"
+msgid "unknown"
+msgstr "desconhecido"
+
+msgid "machine"
+msgstr "máquina"
+
+msgid "(notes: the agent runs the same either way)"
+msgstr "(notas: o agente funciona do mesmo jeito em qualquer caso)"
+
 msgid "problems"
 msgstr "problemas"
 
