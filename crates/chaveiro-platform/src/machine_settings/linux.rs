@@ -64,14 +64,29 @@ impl SystemFiles for RealSystemFiles {
 /// three.
 const MAX_DEVICE_DEPTH: usize = 8;
 
+/// The device mapper uuid prefixes cryptsetup gives a device that encrypts:
+/// `CRYPT-<type>-`, for each type of `libcryptsetup.h` but `VERITY` and `INTEGRITY`, which
+/// only check what they hold.
+const ENCRYPTING_UUID_PREFIXES: [&str; 7] = [
+    "CRYPT-LUKS1-",
+    "CRYPT-LUKS2-",
+    "CRYPT-PLAIN-",
+    "CRYPT-LOOPAES-",
+    "CRYPT-TCRYPT-",
+    "CRYPT-BITLK-",
+    "CRYPT-FVAULT2-",
+];
+
 /// Whether the block device whose `/sys` directory is `device` is dm-crypt or stands on
-/// one: its own `dm/uuid` starts with `CRYPT-`, or one in its `slaves` does.
+/// one: its own `dm/uuid` starts with one of [`ENCRYPTING_UUID_PREFIXES`], or one in its
+/// `slaves` does.
 fn stands_on_dm_crypt(files: &dyn SystemFiles, device: &Path, depth: usize) -> bool {
     if depth > MAX_DEVICE_DEPTH {
         return false;
     }
-    if files.read_text(&device.join("dm/uuid")).is_ok_and(|uuid| uuid.trim().starts_with("CRYPT-"))
-    {
+    if files.read_text(&device.join("dm/uuid")).is_ok_and(|uuid| {
+        ENCRYPTING_UUID_PREFIXES.iter().any(|prefix| uuid.trim().starts_with(prefix))
+    }) {
         return true;
     }
     files.entry_names(&device.join("slaves")).unwrap_or_default().iter().any(|lower| {
@@ -344,6 +359,36 @@ mod tests {
         let plain = FakeSystemFiles::default()
             .text("/proc/swaps", &format!("{SWAPS_HEADER}/dev/sda3 partition 1048572 0 -2\n"));
         assert_eq!(swap_encryption(&plain).detail, "not encrypted: /dev/sda3");
+    }
+
+    /// dm-verity and dm-integrity carry a `CRYPT-` uuid from cryptsetup, and check what
+    /// they hold without encrypting it.
+    #[test]
+    fn only_device_mapper_types_that_encrypt_count_as_dm_crypt() {
+        let cases = [
+            ("CRYPT-LUKS1-0123-root", SettingState::On),
+            ("CRYPT-LUKS2-0123-root", SettingState::On),
+            ("CRYPT-PLAIN-root", SettingState::On),
+            ("CRYPT-LOOPAES-root", SettingState::On),
+            ("CRYPT-TCRYPT-root", SettingState::On),
+            ("CRYPT-BITLK-root", SettingState::On),
+            ("CRYPT-FVAULT2-root", SettingState::On),
+            ("CRYPT-VERITY-0123-root", SettingState::Off),
+            ("CRYPT-INTEGRITY-root", SettingState::Off),
+            ("CRYPT-TEMP-root", SettingState::Off),
+            ("LVM-abc", SettingState::Off),
+        ];
+        for (uuid, expected) in cases {
+            let files = FakeSystemFiles::default()
+                .device(STATE, (253, 0))
+                .text("/sys/dev/block/253:0/dev", "253:0\n")
+                .text("/sys/dev/block/253:0/dm/uuid", &format!("{uuid}\n"));
+            let reading = disk_encryption(&files, Path::new(STATE));
+            assert_eq!(
+                reading.state, expected,
+                "(dm uuid {uuid}): expected {expected:?} | received: {reading:?}"
+            );
+        }
     }
 
     #[test]
