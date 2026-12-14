@@ -159,6 +159,11 @@ pub(crate) fn test_private_key_der() -> Vec<u8> {
     wrapped.decrypt(&user_key).unwrap().bytes.expose().to_vec()
 }
 
+/// The PKCS#8 DER of a 4098-bit RSA key from `openssl genpkey`: just over the sizes an
+/// account key may have. Generating one in a test takes too long.
+pub(crate) const TEST_PRIVATE_KEY_4098_BITS_DER: &[u8] =
+    include_bytes!("rsa_oaep/test_key_4098.der");
+
 /// Encrypts `plaintext` to the public half of the test private key as a type 4 EncString
 /// (RSA-OAEP-SHA1), the way the server hands out organization keys.
 pub(crate) fn encrypt_to_test_private_key(plaintext: &[u8], rng: &mut impl CryptoRng) -> String {

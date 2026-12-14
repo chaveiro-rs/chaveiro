@@ -1318,13 +1318,13 @@ What it does not cover:
   lock or the vault's timeout ends. A sync, a read or a write opens the one key it needs
   and wipes it after. The secret fields of items stay encrypted in memory as the server
   sent them: a field is decrypted when it is asked for.
-- The account's RSA private key is checked at unlock by reading its encoding in place; it
-  is not turned into numbers. Only opening an organization's key does that, once per
-  organization at unlock and sync. The `rsa` crate that does it frees the intermediate
-  values of the work, such as copies of the key's primes, without wiping them (its source
-  marks this as a to-do), so pieces of the private key can stay in the agent's heap while
-  you are a member of an organization, until the allocator reuses that memory. An account
-  in no organization never builds the key.
+- The account's RSA private key is checked at login and unlock by reading its encoding in
+  place. A key of more than 4096 bits is refused there: Bitwarden clients make 2048-bit
+  keys, and the stack a decryption uses grows with the key (66 KiB at 4096 bits, 115 KiB
+  at 8192) toward the 128 KiB the agent wipes. Organization keys are opened once per
+  organization at login, at unlock and at each sync (on the agent's sync thread). Each is
+  decrypted with fixed-size numbers on the stack, which the thread wipes after its request
+  or sync, and without the key's primes.
 - A private key of the vault is decrypted from its item for each signature and wiped after
   it. It is never written to disk outside the encrypted copy.
 - The access and refresh tokens are pinned out of swap and wiped when released, not

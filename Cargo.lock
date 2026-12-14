@@ -1070,6 +1070,7 @@ dependencies = [
  "chaveiro-core",
  "chaveiro-passgen",
  "chaveiro-totp",
+ "crypto-bigint",
  "getrandom 0.4.4",
  "hkdf",
  "hmac",

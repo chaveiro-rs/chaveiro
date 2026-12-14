@@ -3,7 +3,9 @@
 use super::*;
 use crate::crypto::encoding::b64_decode;
 use crate::crypto::test_rng::ScriptedRng;
-use crate::crypto::test_support::{TestSigningKey, test_public_key_spki};
+use crate::crypto::test_support::{
+    TEST_PRIVATE_KEY_4098_BITS_DER, TestSigningKey, test_public_key_spki,
+};
 use crate::crypto::test_vectors::{PASSWORD, legacy, sha256_hex, signing as upstream, v1, v2};
 
 /// The SDK's V2 test account with its genuine signed objects.
@@ -277,6 +279,58 @@ fn v1_account_without_a_usable_private_key_still_unlocks() {
         account.private_key().unwrap_err(),
         CryptoError::Unauthentic { what: "type 2 EncString" }
     );
+}
+
+const OVER_4096_BITS: &str =
+    "(RSA private key): expected a modulus of 1024 to 4096 bits | received: 4098 bits";
+
+#[test]
+fn a_v1_account_with_a_private_key_over_4096_bits_unlocks_and_says_why_it_has_none() {
+    let user_key = SymmetricKey::aes256_cbc_hmac_from_array(&[3; 64]);
+    let mut rng = ScriptedRng::new(&[]);
+    let wrapped = EncString::encrypt(
+        &user_key,
+        TEST_PRIVATE_KEY_4098_BITS_DER,
+        ContentFormat::OctetStream,
+        &mut rng,
+    )
+    .unwrap()
+    .to_string();
+    let keys = WrappedAccountKeys { wrapped_private_key: Some(&wrapped), ..Default::default() };
+    let account = unlock_with_user_key(user_key, &keys).unwrap();
+    assert_eq!(account.private_key().unwrap_err().to_string(), OVER_4096_BITS);
+}
+
+#[test]
+fn a_v2_account_with_a_private_key_over_4096_bits_does_not_unlock() {
+    let user_key = v2_user_key();
+    let mut rng = ScriptedRng::new(&[]);
+    let signer = TestSigningKey::new(0x33);
+    let wrapped_private_key = EncString::encrypt(
+        &user_key,
+        TEST_PRIVATE_KEY_4098_BITS_DER,
+        ContentFormat::Pkcs8PrivateKey,
+        &mut rng,
+    )
+    .unwrap()
+    .to_string();
+    let wrapped_signing_key = signer.wrapped(&user_key, &mut rng);
+    // A claim on the key's own public half, so that only its size stops the unlock.
+    let spki = {
+        use rsa::pkcs8::{DecodePrivateKey as _, EncodePublicKey as _};
+        let private = rsa::PrivateKey::from_pkcs8_der(TEST_PRIVATE_KEY_4098_BITS_DER).unwrap();
+        private.to_public_key().to_public_key_der().unwrap()
+    };
+    let signed_public_key = signer.sign_public_key(spki.as_bytes());
+    let security_state = signer.sign_security_state(2);
+    let keys = WrappedAccountKeys {
+        wrapped_private_key: Some(&wrapped_private_key),
+        wrapped_signing_key: Some(&wrapped_signing_key),
+        signed_public_key: Some(&signed_public_key),
+        security_state: Some(&security_state),
+    };
+    let error = unlock_with_user_key(user_key, &keys).unwrap_err();
+    assert_eq!(error.to_string(), OVER_4096_BITS);
 }
 
 #[test]
