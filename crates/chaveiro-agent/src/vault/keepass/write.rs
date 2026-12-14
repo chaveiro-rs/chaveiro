@@ -36,7 +36,7 @@ use std::sync::Arc;
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
     Applied, Change, CompositeKey, Context, EditError, Editor, EntryEdit, GroupSummary, Header,
-    KdbxError, NewEntry, NewGroup, ParseLimits, Saved, TransformedKey, Uuid,
+    KdbxError, NewEntry, NewGroup, ParseLimits, Saved, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
@@ -238,7 +238,7 @@ impl SaveJob {
                 ))
             })?;
         let place = SavePlace { location: &self.location, path: &path, stamp };
-        place.put_in_place(&to_save, &saved, self.steps.as_ref())
+        place.put_in_place(&to_save, saved, self.steps.as_ref())
     }
 
     /// The change replayed on the file `bytes`, which another program saved after the
@@ -325,14 +325,17 @@ impl SavePlace<'_> {
     pub(super) fn put_in_place(
         &self,
         to_save: &Editor,
-        saved: &Saved,
+        saved: Saved,
         steps: &dyn ReplaceSteps,
     ) -> Result<Landed, WriteError> {
         let (database, path, stamp) = (&self.location.database, self.path, self.stamp);
         let unavailable = |reason: String| WriteError::Unavailable(reason);
-        let written = <[u8; 32]>::from(Sha256::digest(&saved.bytes));
+        let Saved { bytes: saved_bytes, transformed } = saved;
+        let written = <[u8; 32]>::from(Sha256::digest(&saved_bytes));
         let mut checked: Option<OpenedFile> = None;
-        let replaced = replace_file(path, &saved.bytes, steps, &mut |copy| {
+        // Moved into the copy's read once, not copied: the check runs once.
+        let mut transformed = Some(transformed);
+        let replaced = replace_file(path, &saved_bytes, steps, &mut |copy| {
             // The copy as the disk holds it, opened by the same reader that opens the
             // database: a save that cannot be read back is never put in place.
             let (read_back, copy_stamp) = read_database_file(copy).map_err(io::Error::other)?;
@@ -344,7 +347,9 @@ impl SavePlace<'_> {
             let header = Header::parse(&read_back).map_err(io::Error::other)?;
             let cost =
                 accepted_cost(&header, self.location.accept_weak_kdf).map_err(io::Error::other)?;
-            let transformed = TransformedKey::from_bytes(*saved.transformed.as_bytes());
+            let transformed = transformed.take().ok_or_else(|| {
+                io::Error::other("(saved copy): expected the key of its save | received: none left")
+            })?;
             let opened = open_transformed(&read_back, &header, transformed, cost, copy_stamp)
                 .map_err(|error| io::Error::other(format!("(saved copy): {error}")))?;
             let reread = opened.editor.as_ref().map_err(|reason| {

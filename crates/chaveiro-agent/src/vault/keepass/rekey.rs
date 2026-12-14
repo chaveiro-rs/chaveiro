@@ -273,6 +273,6 @@ impl KeyChangeJob {
                 ))
             })?;
         let place = SavePlace { location: &self.location, path: &path, stamp };
-        place.put_in_place(&editor, &saved, self.steps.as_ref())
+        place.put_in_place(&editor, saved, self.steps.as_ref())
     }
 }
