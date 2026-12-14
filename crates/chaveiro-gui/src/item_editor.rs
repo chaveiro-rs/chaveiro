@@ -25,8 +25,9 @@ use std::fmt;
 
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
-    SecretText, VaultCard, VaultCardChanges, VaultIdentity, VaultIdentityChanges,
-    VaultIdentityFields, VaultItem, VaultItemType, VaultNote, VaultNoteChanges,
+    SecretText, VaultCard, VaultCardChanges, VaultFieldKind, VaultIdentity, VaultIdentityChanges,
+    VaultIdentityFields, VaultItem, VaultItemType, VaultNote, VaultNoteChanges, VaultSshKeyChanges,
+    VaultSshKeyPolicy,
 };
 use zeroize::Zeroizing;
 
@@ -45,10 +46,13 @@ pub enum ItemKind {
     Card,
     /// An identity.
     Identity,
+    /// An SSH key item, edited only: its name, notes, folder and the policy it carries in
+    /// `chaveiro.*` fields. `chaveiro ssh new` and `ssh import` make one.
+    SshKey,
 }
 
 impl ItemKind {
-    /// Every kind, in the order the New menu offers them after a login.
+    /// Every kind the New menu offers, in its order after a login.
     pub const ALL: [Self; 3] = [Self::Note, Self::Card, Self::Identity];
 
     /// The kind of a listed item; `None` for a login or a type this form does not write.
@@ -58,8 +62,15 @@ impl ItemKind {
             VaultItemType::SecureNote => Some(Self::Note),
             VaultItemType::Card => Some(Self::Card),
             VaultItemType::Identity => Some(Self::Identity),
+            VaultItemType::SshKey => Some(Self::SshKey),
             _ => None,
         }
+    }
+
+    /// The form makes a new item of this kind. An SSH key comes from `ssh new`.
+    #[must_use]
+    pub const fn creates(self) -> bool {
+        !matches!(self, Self::SshKey)
     }
 
     /// The kind the window names `name`: "note", "card" or "identity".
@@ -75,6 +86,7 @@ impl ItemKind {
             Self::Note => "note",
             Self::Card => "card",
             Self::Identity => "identity",
+            Self::SshKey => "ssh-key",
         }
     }
 
@@ -85,6 +97,7 @@ impl ItemKind {
             Self::Note => "vault-create-note",
             Self::Card => "vault-create-card",
             Self::Identity => "vault-create-identity",
+            Self::SshKey => "vault-create-ssh-key",
         }
     }
 
@@ -95,17 +108,27 @@ impl ItemKind {
             Self::Note => "vault-edit-note",
             Self::Card => "vault-edit-card",
             Self::Identity => "vault-edit-identity",
+            Self::SshKey => "vault-edit-ssh-key",
         }
     }
 
-    /// Its fields, in the order and the groups the official clients show them.
+    /// Its fields, in the order and the groups the official clients show them; for an SSH
+    /// key, its policy as `chaveiro ssh-set-policy` names it, then its notes.
     #[must_use]
     pub const fn fields(self) -> &'static [FieldSpec] {
         match self {
             Self::Note => &NOTE_FIELDS,
             Self::Card => &CARD_FIELDS,
             Self::Identity => &IDENTITY_FIELDS,
+            Self::SshKey => &SSH_KEY_FIELDS,
         }
+    }
+
+    /// The item has a favorite mark and custom fields the form edits. An SSH key item's
+    /// custom fields carry its policy, which the form edits setting by setting instead.
+    #[must_use]
+    pub const fn has_custom_fields(self) -> bool {
+        !matches!(self, Self::SshKey)
     }
 }
 
@@ -215,6 +238,14 @@ impl FieldSpec {
             "ssn" => tr!("Social security number"),
             "passport_number" => tr!("Passport number"),
             "license_number" => tr!("Licence number"),
+            // The words the agent's dialog gives each setting.
+            "gate" => tr!("Approval"),
+            "retain" => tr!("Kept for"),
+            "max_retain" => tr!("At most"),
+            "relock_on" => tr!("Locks on"),
+            "origins" => tr!("Answers"),
+            "prompt" => tr!("Dialog"),
+            "burst" => tr!("Burst"),
             other => other,
         }
     }
@@ -230,6 +261,7 @@ impl FieldSpec {
             "Contact" => tr!("Contact"),
             "Address" => tr!("Address"),
             "IDs" => tr!("IDs"),
+            "Policy" => tr!("Policy"),
             other => other,
         }
     }
@@ -245,6 +277,13 @@ pub fn choice_label(stored: &'static str) -> &'static str {
         "Mrs" => tr!("Mrs"),
         "Ms" => tr!("Ms"),
         "Dr" => tr!("Dr"),
+        "none" => tr!("no approval"),
+        "confirm" => tr!("one click per use"),
+        "master" => tr!("master password every use"),
+        "any" => tr!("any dialog"),
+        "gui-only" => tr!("window dialog only"),
+        "true" => tr!("on"),
+        "false" => tr!("off"),
         other => other,
     }
 }
@@ -326,6 +365,61 @@ const IDENTITY_FIELDS: [FieldSpec; 19] = [
     secret(field("license_number"), "license-number"),
     heading(NOTES, "Notes"),
 ];
+
+/// The gates a vault key takes, as `chaveiro.gate` stores them.
+pub const SSH_KEY_GATES: [&str; 3] = ["none", "confirm", "master"];
+
+/// The dialogs a key may ask in, as `chaveiro.prompt` stores them.
+pub const SSH_KEY_PROMPTS: [&str; 2] = ["any", "gui-only"];
+
+/// Burst on or off, as `chaveiro.burst` stores it.
+pub const SSH_KEY_BURST: [&str; 2] = ["true", "false"];
+
+/// A policy setting of an SSH key item: never shown, as the list does not carry it, and
+/// offering Remove, which takes the field off so the key gets the default, when the item
+/// carries the `chaveiro.*` field `listed`.
+const fn policy(spec: FieldSpec, listed: &'static str) -> FieldSpec {
+    FieldSpec { listed: Some(listed), ..spec }
+}
+
+const SSH_KEY_FIELDS: [FieldSpec; 8] = [
+    heading(
+        policy(
+            FieldSpec { input: Input::Choice(&SSH_KEY_GATES), ..field("gate") },
+            "chaveiro.gate",
+        ),
+        "Policy",
+    ),
+    policy(field("retain"), "chaveiro.retain"),
+    policy(field("max_retain"), "chaveiro.max_retain"),
+    policy(field("origins"), "chaveiro.origins"),
+    policy(field("relock_on"), "chaveiro.relock_on"),
+    policy(
+        FieldSpec { input: Input::Choice(&SSH_KEY_PROMPTS), ..field("prompt") },
+        "chaveiro.prompt",
+    ),
+    policy(FieldSpec { input: Input::Choice(&SSH_KEY_BURST), ..field("burst") }, "chaveiro.burst"),
+    heading(NOTES, "Notes"),
+];
+
+/// The settings of the policy an SSH key item carries, as each field's key names them.
+const SSH_KEY_SETTINGS: [&str; 7] =
+    ["gate", "retain", "max_retain", "origins", "relock_on", "prompt", "burst"];
+
+/// The policy fields `item` carries, by their `chaveiro.*` names in lower case, as the
+/// agent's reader matches them.
+fn carried_policy(item: &VaultItem) -> Vec<String> {
+    item.custom_fields
+        .iter()
+        .flatten()
+        .filter(|field| field.kind != VaultFieldKind::Linked)
+        .filter_map(|field| {
+            let name = field.name.trim().to_ascii_lowercase();
+            let setting = name.strip_prefix("chaveiro.")?.trim();
+            SSH_KEY_SETTINGS.contains(&setting).then(|| format!("chaveiro.{setting}"))
+        })
+        .collect()
+}
 
 /// A field's value as the form holds it.
 #[derive(Clone, PartialEq, Eq)]
@@ -519,6 +613,10 @@ pub struct ItemEditorView {
     pub name: String,
     /// Favorite.
     pub favorite: bool,
+    /// The favorite checkbox shows: not for an SSH key, whose edit leaves the mark alone.
+    pub favorite_shown: bool,
+    /// The custom fields show: not for an SSH key, whose fields carry its policy.
+    pub custom_shown: bool,
     /// The folder typed.
     pub folder: String,
     /// The folder input shows.
@@ -679,20 +777,31 @@ impl ItemEditor {
                 }
             })
             .collect();
+        // An SSH key's policy fields count as filled when the item carries them, so each
+        // offers Remove; its custom fields are not edited as such.
+        let (filled, custom) = if kind.has_custom_fields() {
+            (item.filled_fields.clone(), CustomFields::listed(item))
+        } else {
+            let filled = item.filled_fields.clone().map(|mut filled| {
+                filled.extend(carried_policy(item));
+                filled
+            });
+            (filled, CustomFields::default())
+        };
         Some(Self {
             kind,
             original: Some(Original {
                 item_id: item.id.clone(),
                 name: item.name.clone(),
                 favorite: item.favorite,
-                filled: item.filled_fields.clone(),
+                filled,
             }),
             name: item.name.clone(),
             name_touched: true,
             favorite: item.favorite,
             folder: FolderDraft::listed(item),
             values,
-            custom: CustomFields::listed(item),
+            custom,
             phase: Phase::Editing,
         })
     }
@@ -800,6 +909,9 @@ impl ItemEditor {
                     ItemKind::Identity => {
                         tr!("(name): expected a name for the identity | received: an empty one")
                     }
+                    ItemKind::SshKey => {
+                        tr!("(name): expected a name for the SSH key | received: an empty one")
+                    }
                 }
                 .to_owned(),
             );
@@ -853,7 +965,10 @@ impl ItemEditor {
         let notes = self.value_of("notes");
         let fields = self.custom.written();
         match self.kind {
-            ItemKind::Note => TypedItem::Note(VaultNote { name, notes, fields, favorite, folder }),
+            // Never sent for an SSH key: [`ItemEditor::write`] creates none.
+            ItemKind::Note | ItemKind::SshKey => {
+                TypedItem::Note(VaultNote { name, notes, fields, favorite, folder })
+            }
             ItemKind::Card => TypedItem::Card(VaultCard {
                 name,
                 cardholder_name: self.text_of("cardholder_name"),
@@ -923,7 +1038,49 @@ impl ItemEditor {
                 favorite,
                 folder,
             }),
+            ItemKind::SshKey => {
+                let (policy, reset_policy) = self.policy_changes();
+                TypedChanges::SshKey(VaultSshKeyChanges {
+                    name,
+                    notes,
+                    folder,
+                    policy,
+                    reset_policy,
+                })
+            }
         }
+    }
+
+    /// The policy settings an SSH key edit sets, and those it resets: a setting typed or
+    /// chosen is set, one removed is reset, the rest stay as the item carries them.
+    fn policy_changes(&self) -> (VaultSshKeyPolicy, Vec<String>) {
+        let mut policy = VaultSshKeyPolicy::default();
+        let mut reset = Vec::new();
+        for setting in SSH_KEY_SETTINGS {
+            let Some(value) = self.text_of(setting) else { continue };
+            if value.is_empty() {
+                reset.push(setting.to_owned());
+                continue;
+            }
+            let list = || -> Vec<String> {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            match setting {
+                "gate" => policy.gate = Some(value.clone()),
+                "retain" => policy.retain = Some(value.clone()),
+                "max_retain" => policy.max_retain = Some(value.clone()),
+                "origins" => policy.origins = Some(list()),
+                "relock_on" => policy.relock_on = Some(list()),
+                "prompt" => policy.prompt = Some(value.clone()),
+                _ => policy.burst = Some(value == "true"),
+            }
+        }
+        (policy, reset)
     }
 
     /// What Save would write, or `None` when it would write nothing or the draft has a
@@ -933,6 +1090,7 @@ impl ItemEditor {
             return None;
         }
         match &self.original {
+            None if !self.kind.creates() => None,
             None => Some(ItemWrite::CreateTyped(Box::new(self.created()))),
             Some(original) => {
                 let changes = self.changes(original);
@@ -1027,12 +1185,17 @@ impl ItemEditor {
                 ItemKind::Note => tr!("Save adds this secure note to the vault.").to_owned(),
                 ItemKind::Card => tr!("Save adds this card to the vault.").to_owned(),
                 ItemKind::Identity => tr!("Save adds this identity to the vault.").to_owned(),
+                // An SSH key form is always an edit.
+                ItemKind::SshKey => String::new(),
             },
             (None, Some(_)) => tr!("Nothing changed yet.").to_owned(),
             (None, None) => match self.kind {
                 ItemKind::Note => tr!("Give the secure note a name to save it.").to_owned(),
                 ItemKind::Card => tr!("Give the card a name to save it.").to_owned(),
                 ItemKind::Identity => tr!("Give the identity a name to save it.").to_owned(),
+                ItemKind::SshKey => {
+                    tr!("chaveiro ssh new makes an SSH key; this form edits one.").to_owned()
+                }
             },
         };
         let waiting = self.waiting_write().is_some();
@@ -1043,10 +1206,13 @@ impl ItemEditor {
                 (None, ItemKind::Note) => tr!("New secure note").to_owned(),
                 (None, ItemKind::Card) => tr!("New card").to_owned(),
                 (None, ItemKind::Identity) => tr!("New identity").to_owned(),
+                (None, ItemKind::SshKey) => tr!("New SSH key").to_owned(),
             },
             editing: self.original.is_some(),
             name: self.name.clone(),
             favorite: self.favorite,
+            favorite_shown: self.kind.has_custom_fields(),
+            custom_shown: self.kind.has_custom_fields(),
             folder: self.folder.text().to_owned(),
             folder_shown: self.folder.shown(),
             folder_placeholder: self.folder.placeholder().to_owned(),

@@ -90,13 +90,92 @@ fn each_kind_lists_its_fields_with_the_secrets_marked() {
 fn a_kind_is_found_by_type_and_by_word_and_names_its_requests() {
     assert_eq!(ItemKind::of(VaultItemType::Card), Some(ItemKind::Card));
     assert_eq!(ItemKind::of(VaultItemType::Login), None, "(login): its own form");
-    assert_eq!(ItemKind::of(VaultItemType::SshKey), None);
+    assert_eq!(ItemKind::of(VaultItemType::SshKey), Some(ItemKind::SshKey));
+    assert_eq!(ItemKind::of(VaultItemType::Passport), None);
     for kind in ItemKind::ALL {
         assert_eq!(ItemKind::named(kind.word()), Some(kind));
         assert!(kind.create_request().starts_with("vault-create-"), "({kind:?})");
         assert!(kind.edit_request().starts_with("vault-edit-"), "({kind:?})");
+        assert!(kind.creates() && kind.has_custom_fields(), "({kind:?})");
     }
     assert_eq!(ItemKind::named("login"), None);
+    // An SSH key is edited only, and never offered by the New menu.
+    assert_eq!(ItemKind::named("ssh-key"), None);
+    assert_eq!(ItemKind::SshKey.edit_request(), "vault-edit-ssh-key");
+    assert!(!ItemKind::SshKey.creates() && !ItemKind::SshKey.has_custom_fields());
+}
+
+/// A listed SSH key item that carries a gate and a burst setting, the gate under a name
+/// the agent's reader matches loosely, and notes.
+fn deploy_key() -> VaultItem {
+    let summary = |name: &str, kind| chaveiro_proto::VaultFieldSummary { name: name.into(), kind };
+    VaultItem {
+        custom_fields: Some(vec![
+            summary(" Chaveiro.Gate ", VaultFieldKind::Text),
+            summary("chaveiro.burst", VaultFieldKind::Boolean),
+            summary("server", VaultFieldKind::Text),
+        ]),
+        ..listed(VaultItemType::SshKey, "deploy", Some("SHA256:abc"), &["notes"])
+    }
+}
+
+#[test]
+fn an_ssh_key_edit_sets_typed_and_chosen_settings_and_resets_removed_ones() {
+    let mut editor = ItemEditor::edit(&deploy_key()).unwrap();
+    let view = editor.view();
+    assert_eq!((view.kind, view.title.as_str()), (ItemKind::SshKey, "Edit deploy"));
+    assert!(!view.favorite_shown && !view.custom_shown, "(SSH key): no favorite, no fields");
+    assert!(!view.can_save, "(untouched): expected nothing to save");
+    // Each setting reads Unchanged; those the item carries offer Remove.
+    let removable: Vec<&str> = view
+        .fields
+        .iter()
+        .filter(|field| field.can_clear)
+        .map(|field| field.key.as_str())
+        .collect();
+    assert_eq!(removable, ["gate", "burst", "notes"]);
+    assert_eq!(field(&view, "gate").choices[0], "Unchanged");
+    assert_eq!(field(&view, "retain").placeholder, "Not set");
+    assert_eq!(field(&view, "gate").group, "Policy");
+
+    editor.apply(ItemEdit::Choose(at(ItemKind::SshKey, "gate"), 2));
+    typed(&mut editor, "origins", "local, wsl");
+    editor.apply(ItemEdit::Clear(at(ItemKind::SshKey, "burst")));
+    // Remove does nothing on a setting the item does not carry.
+    editor.apply(ItemEdit::Clear(at(ItemKind::SshKey, "prompt")));
+    editor.apply(ItemEdit::Name("deploy prod".into()));
+    let Some(ItemWrite::EditTyped { item_id, changes }) = editor.save(3) else {
+        panic!("(save): expected an edit");
+    };
+    assert_eq!(item_id, "deploy-id");
+    assert_eq!(
+        *changes,
+        TypedChanges::SshKey(VaultSshKeyChanges {
+            name: Some("deploy prod".into()),
+            policy: VaultSshKeyPolicy {
+                gate: Some("confirm".into()),
+                origins: Some(vec!["local".into(), "wsl".into()]),
+                ..VaultSshKeyPolicy::default()
+            },
+            reset_policy: vec!["burst".into()],
+            ..VaultSshKeyChanges::default()
+        })
+    );
+}
+
+#[test]
+fn an_ssh_key_form_never_creates_and_reads_carried_settings_by_any_case() {
+    let mut editor = ItemEditor::new_item(ItemKind::SshKey);
+    editor.apply(ItemEdit::Name("new".into()));
+    assert_eq!(editor.save(1), None, "(new SSH key form): expected no write");
+    assert_eq!(editor.view().title, "New SSH key");
+    assert_eq!(
+        carried_policy(&deploy_key()),
+        ["chaveiro.gate", "chaveiro.burst"],
+        "(carried): expected the policy fields by their lower-case names"
+    );
+    let unlisted = VaultItem { custom_fields: None, ..deploy_key() };
+    assert!(carried_policy(&unlisted).is_empty());
 }
 
 #[test]
@@ -464,8 +543,8 @@ fn a_new_note_card_or_identity_saves_its_custom_fields_with_their_kinds() {
         assert_eq!(
             summary,
             [
-                ("member id", "Q7X-41", Some(chaveiro_proto::VaultFieldKind::Hidden)),
-                ("badge", "true", Some(chaveiro_proto::VaultFieldKind::Boolean)),
+                ("member id", "Q7X-41", Some(VaultFieldKind::Hidden)),
+                ("badge", "true", Some(VaultFieldKind::Boolean)),
             ],
             "({kind:?}): expected a hidden field then a checkbox, in the order added"
         );
@@ -477,7 +556,7 @@ fn a_card_edit_sends_its_custom_field_changes_and_names_them_in_the_summary() {
     let item = VaultItem {
         custom_fields: Some(vec![chaveiro_proto::VaultFieldSummary {
             name: "PIN".into(),
-            kind: chaveiro_proto::VaultFieldKind::Hidden,
+            kind: VaultFieldKind::Hidden,
         }]),
         filled_fields: Some(["card-number", "PIN"].map(str::to_owned).to_vec()),
         ..listed_visa()
