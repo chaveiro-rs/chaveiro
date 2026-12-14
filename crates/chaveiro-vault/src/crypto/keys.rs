@@ -538,13 +538,16 @@ impl fmt::Debug for RsaPrivateKey {
 }
 
 impl RsaPrivateKey {
-    /// Takes PKCS#8 DER and checks that it encodes a two-prime RSA key. The check reads
-    /// the encoding in place and copies none of the key's numbers.
+    /// Takes PKCS#8 DER and checks that it encodes a two-prime RSA key of a size
+    /// [`Self::decrypt`] takes, so an account whose key could not open its organizations
+    /// fails to unlock and says why. The check reads the encoding in place and copies none
+    /// of the key's numbers.
     ///
     /// # Errors
-    /// [`CryptoError::Malformed`] when it does not parse.
+    /// [`CryptoError::Malformed`] when it does not parse; [`CryptoError::Unsupported`] for a
+    /// modulus outside 1024 to 4096 bits.
     pub fn from_pkcs8_der(der: SecretBytes) -> Result<Self, CryptoError> {
-        rsa_key_fields(der.expose())?;
+        rsa_oaep::modulus_of_a_supported_size(&rsa_key_fields(der.expose())?)?;
         Ok(Self { der })
     }
 
@@ -585,7 +588,7 @@ impl RsaPrivateKey {
     /// # Errors
     /// [`CryptoError::WrongKey`] for a symmetric EncString; [`CryptoError::Unauthentic`] when
     /// OAEP decoding fails; [`CryptoError::Unsupported`] for a modulus outside 1024 to 4096
-    /// bits.
+    /// bits, which [`Self::from_pkcs8_der`] already refuses.
     pub fn decrypt(
         &self,
         encrypted: &EncString,

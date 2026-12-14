@@ -35,10 +35,33 @@ use super::CryptoError;
 /// What a failed decryption names: the RSA EncString types share this decryption.
 const WHAT: &str = "RSA EncString";
 
-/// The modulus sizes this decryption takes. The `rsa` crate refuses smaller keys too;
-/// Bitwarden accounts have 2048-bit keys.
+/// The modulus sizes this decryption takes. An unlock refuses a key of another size up
+/// front (see [`modulus_of_a_supported_size`]), so a key that unlocks always opens its
+/// organizations. The `rsa` crate refuses smaller keys too. The stack the arithmetic uses
+/// grows with the modulus: in a release build it reaches 40 KiB below the call at 2048
+/// bits, 66 KiB at 4096 and 115 KiB at 8192, against the 128 KiB the agent's stack scrub
+/// wipes. Bitwarden clients make 2048-bit keys.
 const SMALLEST_MODULUS_BITS: usize = 1024;
 const LARGEST_MODULUS_BITS: usize = 4096;
+
+/// The modulus of `key`, big-endian without leading zeros, if it is 1024 to 4096 bits.
+///
+/// # Errors
+/// [`CryptoError::Unsupported`] for a modulus of another size.
+pub(crate) fn modulus_of_a_supported_size<'key>(
+    key: &RsaPrivateKeyRef<'key>,
+) -> Result<&'key [u8], CryptoError> {
+    let modulus = without_leading_zeros(key.modulus.as_bytes());
+    let modulus_bits = bit_length(modulus);
+    if !(SMALLEST_MODULUS_BITS..=LARGEST_MODULUS_BITS).contains(&modulus_bits) {
+        return Err(CryptoError::unsupported(
+            "RSA private key",
+            "a modulus of 1024 to 4096 bits",
+            format!("{modulus_bits} bits"),
+        ));
+    }
+    Ok(modulus)
+}
 
 /// Decrypts `ciphertext` with `key` by RSAES-OAEP with hash `D` for both the label hash and
 /// MGF1, and the label `label`. `rng` draws the blinding factor.
@@ -53,16 +76,9 @@ pub(crate) fn decrypt<D: Digest>(
     label: &[u8],
     rng: &mut impl CryptoRng,
 ) -> Result<SecretBytes, CryptoError> {
-    let modulus = without_leading_zeros(key.modulus.as_bytes());
+    let modulus = modulus_of_a_supported_size(key)?;
     let modulus_bits = bit_length(modulus);
-    if !(SMALLEST_MODULUS_BITS..=LARGEST_MODULUS_BITS).contains(&modulus_bits) {
-        return Err(CryptoError::unsupported(
-            "RSA private key",
-            "a modulus of 1024 to 4096 bits",
-            format!("{modulus_bits} bits"),
-        ));
-    }
-    // The smallest integer type the modulus fits: the work grows with the square of it.
+    // The smallest integer type the modulus fits: the work grows with the cube of it.
     if modulus_bits <= 1024 {
         decrypt_with::<{ U1024::LIMBS }, D>(modulus, key, ciphertext, label, rng)
     } else if modulus_bits <= 2048 {

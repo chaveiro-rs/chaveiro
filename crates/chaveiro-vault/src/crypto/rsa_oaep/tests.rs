@@ -368,6 +368,21 @@ fn agrees_with_the_rsa_crate_on_keys_of_a_bit_less_than_whole_bytes() {
 }
 
 #[test]
+fn a_key_the_decryption_would_refuse_is_refused_when_it_is_loaded() {
+    use crate::crypto::test_support::TEST_PRIVATE_KEY_4098_BITS_DER;
+    // `rsa` takes it, so without the check an unlock would too.
+    let reference = rsa::PrivateKey::from_pkcs8_der(TEST_PRIVATE_KEY_4098_BITS_DER).unwrap();
+    assert_eq!(bit_length(&modulus_bytes(&reference)), 4098, "(fixture modulus bits)");
+    let error =
+        RsaPrivateKey::from_pkcs8_der(SecretBytes::new(TEST_PRIVATE_KEY_4098_BITS_DER.to_vec()))
+            .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "(RSA private key): expected a modulus of 1024 to 4096 bits | received: 4098 bits"
+    );
+}
+
+#[test]
 fn opens_the_ciphertexts_the_rsa_crate_makes_for_3072_and_4096_bit_keys() {
     for (seed, bits) in [(30, 3072), (40, 4096)] {
         let mut rng = HashRng::new(seed);
