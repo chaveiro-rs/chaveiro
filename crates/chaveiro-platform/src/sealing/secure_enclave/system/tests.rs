@@ -263,10 +263,31 @@ unsafe extern "C" {
 }
 
 /// `VM_REGION_BASIC_INFO_64` and its `VM_REGION_BASIC_INFO_COUNT_64`, in 32-bit words; the
-/// first word of the info is the region's current protection.
+/// info's first word is the region's current protection, its fourth whether it is shared.
 const VM_REGION_BASIC_INFO_64: i32 = 9;
 const VM_REGION_BASIC_INFO_COUNT_64: u32 = 9;
 const VM_PROT_READ: i32 = 1;
+const VM_PROT_WRITE: i32 = 2;
+const INFO_SHARED: usize = 3;
+
+/// Whether the search reads a region with this basic info: readable, and not a read-only
+/// shared mapping (the dyld shared cache, mapped files), which the process cannot have
+/// written a key into and which take most of the search's time.
+fn region_may_hold_a_copy(info: &[i32]) -> bool {
+    let readable = info[0] & VM_PROT_READ != 0;
+    let read_only_shared = info[0] & VM_PROT_WRITE == 0 && info[INFO_SHARED] != 0;
+    readable && !read_only_shared
+}
+
+#[test]
+fn the_search_skips_read_only_shared_regions_only() {
+    let info = |protection: i32, shared: i32| [protection, 7, 0, shared, 0, 0, 0, 0, 0];
+    assert!(region_may_hold_a_copy(&info(VM_PROT_READ | VM_PROT_WRITE, 0)), "(private rw)");
+    assert!(region_may_hold_a_copy(&info(VM_PROT_READ | VM_PROT_WRITE, 1)), "(shared rw)");
+    assert!(region_may_hold_a_copy(&info(VM_PROT_READ, 0)), "(private read-only)");
+    assert!(!region_may_hold_a_copy(&info(VM_PROT_READ, 1)), "(shared read-only)");
+    assert!(!region_may_hold_a_copy(&info(0, 0)), "(unreadable)");
+}
 
 fn decode_hex(hex: &str) -> Vec<u8> {
     hex.as_bytes()
@@ -339,7 +360,7 @@ fn find_masked_in_own_memory(mask: &[u8], masked: &[u8]) -> Option<String> {
             return None;
         }
         let end = address + size;
-        if info[0] & VM_PROT_READ != 0 {
+        if region_may_hold_a_copy(&info) {
             let mut offset = address;
             while offset < end {
                 let length = (end - offset).min(WINDOW + overlap);
