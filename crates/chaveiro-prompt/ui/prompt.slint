@@ -144,13 +144,15 @@ component SecretEntry inherits VerticalLayout {
 
     // Bumped to move the keyboard to the second field, which lives under an `if`.
     private property <int> confirm-focus;
+    // The second field has the keyboard. Secure input covers both fields alike.
+    private property <bool> confirm-has-focus;
 
     spacing: Theme.gap-tight + 2px;
 
     // Not an item: the layout does not see it.
     Timer {
         interval: 250ms;
-        running: input.has-focus;
+        running: input.has-focus || root.confirm-has-focus;
         triggered => {
             root.typing(true);
         }
@@ -183,6 +185,9 @@ component SecretEntry inherits VerticalLayout {
                 root.submitted();
             }
         }
+        changed has-focus => {
+            root.typing(self.has-focus || root.confirm-has-focus);
+        }
     }
 
     // Its label is its placeholder: a row of its own would push the buttons off a small
@@ -201,7 +206,8 @@ component SecretEntry inherits VerticalLayout {
             root.submitted();
         }
         changed has-focus => {
-            root.typing(self.has-focus);
+            root.confirm-has-focus = self.has-focus;
+            root.typing(self.has-focus || input.has-focus);
         }
     }
 

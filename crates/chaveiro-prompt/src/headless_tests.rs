@@ -717,6 +717,57 @@ fn a_new_password_goes_out_only_once_both_fields_match() {
     assert_eq!(sent, [Some("correct horse".to_owned())], "{place}: secrets sent");
 }
 
+/// The second field of a new password takes secure input as the first does: it reports the
+/// keyboard when it gets it, beats while it has it, and gives it up with the window.
+#[test]
+fn the_confirmation_field_reports_the_keyboard_as_the_first_field_does() {
+    use chaveiro_platform::secure_input::HEARTBEAT;
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "keepass-create.json";
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    window.on_secret_typing({
+        let reports = Rc::clone(&reports);
+        move |focused| reports.borrow_mut().push(focused)
+    });
+    type_text(&window, "correct horse");
+    // Enter in the first field moves the keyboard to the second.
+    press(&window, slint::platform::Key::Return).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    reports.borrow_mut().clear();
+    thread::sleep(HEARTBEAT + Duration::from_millis(100));
+    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    let beats = reports.borrow().clone();
+    assert!(
+        !beats.is_empty() && beats.iter().all(|focused| *focused),
+        "(request {name}, second field focused): expected heartbeats reporting the keyboard | \
+         received: {beats:?}"
+    );
+    reports.borrow_mut().clear();
+    for active in [false, true] {
+        window
+            .window()
+            .dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(active))
+            .unwrap_or_else(|error| panic!("(active {active}): expected it delivered: {error}"));
+        redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    }
+    let reports = reports.borrow().clone();
+    assert_eq!(
+        reports.first().copied(),
+        Some(false),
+        "(request {name}, second field, window deactivated): expected false first | received: \
+         {reports:?}"
+    );
+    assert_eq!(
+        reports.last().copied(),
+        Some(true),
+        "(request {name}, second field, window activated again): expected true last | \
+         received: {reports:?}"
+    );
+}
+
 /// Any other secret has one field, whatever it is typed for.
 #[test]
 fn only_a_new_password_has_a_second_field() {
