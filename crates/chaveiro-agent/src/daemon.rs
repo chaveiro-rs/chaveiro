@@ -1207,6 +1207,8 @@ impl Daemon {
                 for key in unlocked_keys {
                     let Some(state) = follower.upgrade() else { return };
                     state.offer_baseline_key(key);
+                    // The key derivation behind it opened the user key.
+                    chaveiro_core::secret::scrub_stack();
                 }
             })
             .map_err(StartError::Thread)?;
@@ -1253,6 +1255,8 @@ impl Daemon {
                     let Some(vault) = &syncer.vault else { return };
                     while sync_is_due(&sync_wake, syncer.vault_sync_look_interval(vault)) {
                         commands::sync_unattended(vault);
+                        // A sync opens the user key and reads every item with it.
+                        chaveiro_core::secret::scrub_stack();
                     }
                 })
                 .map_err(StartError::Thread)?;

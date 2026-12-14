@@ -51,6 +51,8 @@ fn serve_connection(mut stream: Stream, transport: Transport, agent: &Agent) {
     {
         reply.clear();
         connection.handle(&mut body, &mut reply, &|| stream.peer_has_hung_up());
+        // What signing left on the stack below this frame: key schedules, parsed keys.
+        chaveiro_core::secret::scrub_stack();
         if stream.write_all(&reply).is_err() {
             break;
         }

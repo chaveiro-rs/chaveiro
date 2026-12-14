@@ -118,11 +118,51 @@ impl From<String> for SecretBytes {
     }
 }
 
+/// How much of the stack [`scrub_stack`] wipes: well past the deepest a request goes
+/// while it decrypts (a vault read reaches about 40 KiB below the connection's loop), and
+/// far inside the 2 MiB a thread gets.
+pub const STACK_SCRUB_BYTES: usize = 128 * 1024;
+
+/// Wipes the [`STACK_SCRUB_BYTES`] of the calling thread's stack below its frame.
+///
+/// Wiping a key on drop does not reach the copies a crypto library leaves on the stack
+/// while it works, such as the AES key schedule built before it moves into the cipher:
+/// they stay in the dead part of the stack until something overwrites them. A full
+/// memory dump of the agent found the vault's user key there after a read. A loop that
+/// serves requests calls this after each one, from its own frame, so the calls the
+/// request made lie in the wiped area.
+#[inline(never)]
+pub fn scrub_stack() {
+    let mut area = [0_u8; STACK_SCRUB_BYTES];
+    // Volatile writes: the compiler may not drop them as dead stores.
+    area.zeroize();
+    std::hint::black_box(&area);
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    /// Leaves a marker in a frame below the caller's, as a crypto library leaves a key.
+    #[inline(never)]
+    fn leave_a_marker_on_the_stack() -> usize {
+        let marker = std::hint::black_box([0xA5_u8; 4096]);
+        std::ptr::from_ref(&marker) as usize
+    }
+
+    #[test]
+    fn scrubbing_the_stack_runs_on_a_thread_with_the_default_stack() {
+        let reached = std::thread::spawn(|| {
+            let marker_at = leave_a_marker_on_the_stack();
+            scrub_stack();
+            marker_at
+        })
+        .join()
+        .expect("(scrub_stack on a new thread): expected it to return | received: a panic");
+        assert_ne!(reached, 0);
+    }
 
     /// Records what the buffer asked the platform to pin, standing in for mlock.
     struct RecordingMemoryGuard {

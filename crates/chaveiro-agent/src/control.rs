@@ -153,6 +153,9 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
             }
             Err(error) => Response::Error(error.clone()),
         };
+        // What the request left on the stack below this frame: a vault read leaves the
+        // AES key schedules of the keys it opened.
+        chaveiro_core::secret::scrub_stack();
         if write_response(locked().get_mut(), &response).is_err() || terminal.out_of_step() {
             return;
         }
