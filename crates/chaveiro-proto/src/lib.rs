@@ -898,8 +898,13 @@ pub mod capability {
     /// and lists such entries as cards and identities. A daemon older than it refuses them
     /// there, so a client offers them on a database only to a daemon that lists this.
     pub const DATABASE_CARDS: &str = "vault-database-cards";
+    /// The `vault` beside a request's `version` is read: it names the vault a vault
+    /// request is for. A daemon older than it ignores the name and answers for its one
+    /// vault, so a client names a vault only to a daemon that lists this.
+    pub const VAULT_NAMES: &str = "vault-names";
     /// Every capability, in the order [`capabilities`](crate::capabilities) lists them.
-    pub const ALL: [&str; 5] = [FIELD_KIND, IMPORT_KEY_FILE, FIELD_ORDER, FOLDER, DATABASE_CARDS];
+    pub const ALL: [&str; 6] =
+        [FIELD_KIND, IMPORT_KEY_FILE, FIELD_ORDER, FOLDER, DATABASE_CARDS, VAULT_NAMES];
 }
 
 /// What this version of the daemon supports, for [`DaemonStatus::capabilities`]: every
@@ -2620,6 +2625,10 @@ pub struct IncomingRequest {
     pub request: Request,
     /// True when the client can ask the user in its terminal.
     pub terminal: bool,
+    /// The vault a vault request is for, by the name the configuration gives it. `None`
+    /// for the default vault: the one named `default`, or the only one. A daemon that
+    /// does not list [`capability::VAULT_NAMES`] reads every request as for that one.
+    pub vault: Option<String>,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -2825,6 +2834,7 @@ struct RequestHead {
     version: Option<u64>,
     request: Option<String>,
     terminal: Option<bool>,
+    vault: Option<String>,
 }
 
 /// Writes `request` as one line.
@@ -2907,7 +2917,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
         ),
         _ => malformed(error),
     })?;
-    Ok(IncomingRequest { request, terminal: head.terminal.unwrap_or(false) })
+    Ok(IncomingRequest { request, terminal: head.terminal.unwrap_or(false), vault: head.vault })
 }
 
 /// Every request name, for the error that answers an unknown one.
@@ -5151,7 +5161,7 @@ mod tests {
         let json = serde_json::to_string(&sample_status()).unwrap();
         assert!(
             json.ends_with(
-                r#""vault-field-kind","vault-import-key-file","vault-field-order","vault-folder","vault-database-cards"]}"#
+                r#""vault-field-kind","vault-import-key-file","vault-field-order","vault-folder","vault-database-cards","vault-names"]}"#
             ) && json.contains(r#""capabilities":["status","#),
             "received: {json}"
         );
@@ -5411,7 +5421,7 @@ mod tests {
         let mut source = Cursor::new(wire);
         for request in requests {
             let read = read_request(&mut source).unwrap();
-            assert_eq!(read, Some(Ok(IncomingRequest { request, terminal: false })));
+            assert_eq!(read, Some(Ok(IncomingRequest { request, terminal: false, vault: None })));
         }
         assert_eq!(read_request(&mut source).unwrap(), None);
     }
@@ -5472,7 +5482,7 @@ mod tests {
         }
         assert_eq!(
             read_request(&mut source).unwrap(),
-            Some(Ok(IncomingRequest { request: Request::Status, terminal: false }))
+            Some(Ok(IncomingRequest { request: Request::Status, terminal: false, vault: None }))
         );
     }
 
@@ -5917,12 +5927,35 @@ mod tests {
             read_request(&mut Cursor::new(offered)).unwrap(),
             Some(Ok(IncomingRequest {
                 request: Request::SshLock { key: Some("work".into()) },
-                terminal: true
+                terminal: true,
+                vault: None,
             }))
         );
         // A flag of the wrong shape is a malformed request, not a silent no.
         let error = refusal(r#"{"version":1,"terminal":"yes","request":"status"}"#);
         assert_eq!(error.code, ErrorCode::Malformed, "{error}");
+    }
+
+    /// #208: a request names its vault beside the version; one that names none is for the
+    /// default vault.
+    #[test]
+    fn a_request_names_its_vault_beside_the_version() {
+        let named = "{\"version\":1,\"vault\":\"work\",\"request\":\"vault-unlock\"}\n";
+        assert_eq!(
+            read_request(&mut Cursor::new(named)).unwrap(),
+            Some(Ok(IncomingRequest {
+                request: Request::VaultUnlock,
+                terminal: false,
+                vault: Some("work".to_owned()),
+            }))
+        );
+        let error = refusal(r#"{"version":1,"vault":7,"request":"vault-unlock"}"#);
+        assert_eq!(error.code, ErrorCode::Malformed, "(vault 7): expected a refusal | {error}");
+        assert!(
+            capabilities().iter().any(|name| name == capability::VAULT_NAMES),
+            "(capabilities): expected {} listed",
+            capability::VAULT_NAMES
+        );
     }
 
     #[test]
