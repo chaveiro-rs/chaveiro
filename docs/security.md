@@ -11,7 +11,9 @@ It is built against two attackers on your machine, and the answer differs for ea
   locked vault without the master password.
 
 A third case, a [full memory image](#a-full-memory-image) (a hibernation file, a VM
-snapshot), needs root or the disk, and is covered by locking.
+snapshot), needs root or the disk, and is covered by locking. Each measure the agent takes
+is listed in [What protects the agent](#what-protects-the-agent) with the attacker it is
+for, and [Out of scope](#out-of-scope) lists what none of them covers.
 
 ## Malware running as you
 
@@ -96,6 +98,23 @@ goal against root is narrower: no key leaves the machine with lasting value.
   is in plain bytes at the moment it signs. Keys kept in hardware, which root could use but
   not carry away, are being worked out (#207).
 
+How far root gets into the agent differs by system:
+
+- **Windows.** The agent's access list grants SYSTEM and the Administrators group full
+  access, so an elevated program opens it, reads its memory and runs code in it. The
+  mitigation policies keep out code that arrives through the extension points they name,
+  not code an administrator writes into the process.
+- **Linux.** Root reads `/proc/<pid>/mem` and attaches with `ptrace`, whatever
+  `PR_SET_DUMPABLE` says, unless Yama's `ptrace_scope` is 3. Kernel lockdown in its
+  `confidentiality` mode keeps root from reading the kernel's own memory, where the AF_ALG
+  key lies, but not from attaching to the agent. chaveiro does not read the lockdown mode
+  yet (#297).
+- **macOS.** While System Integrity Protection is on, the hardened runtime keeps root from
+  the agent's task port as well, so root cannot read its memory or start a thread in it
+  through that port. Root can still turn SIP off with a restart into recovery, or replace
+  the agent's program for its next start. `chaveiro status` shows SIP under
+  `integrity-protection`.
+
 ## A full memory image
 
 A hibernation file, a VM snapshot, a crash dump of the whole system or a cold boot attack
@@ -103,11 +122,10 @@ holds everything in memory at that moment, pinned pages included: pinning keeps 
 of swap, not out of a hibernation file. It takes root or the disk to get one. Anything
 unlocked when the image was taken can be read from it, on every system: on Windows and
 Linux the key that seals the agent's secrets is in the kernel's memory, which the image
-holds beside the sealed values. Only the Secure Enclave of a Mac keeps that key out: the image holds
-the session keys wrapped by an enclave key, which stays in the chip and is gone when the
-agent releases it. What the image catches in the clear is the one value open for a
+holds beside the sealed values. Only the Secure Enclave of a Mac keeps that key out: the
+image holds the session keys wrapped by an enclave key, which stays in the chip and is gone
+when the agent releases it. What the image catches in the clear is the one value open for a
 request at that moment, and its session key.
-
 
 What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
 its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in
@@ -122,37 +140,94 @@ says so under `suspend-wait`. A logout does not wait: logind has no inhibitor fo
 Full-disk encryption (BitLocker, FileVault, LUKS) keeps the hibernation file and swap
 unreadable to someone who takes the disk while the machine is off.
 
+## Out of scope
+
+No measure below closes these, at either level:
+
+- **Root using what is unlocked**, or reading what you type, as above. The only key root
+  cannot carry away today is the [quick unlock](#quick-unlock) key, which Windows Hello
+  keeps in the TPM when the machine has one. SSH keys are served from files and vaults:
+  the agent does not sign with FIDO security keys (the `sk-` key types), and keeps no SSH
+  key in a TPM or an enclave yet (#207).
+- **Someone at your unlocked session.** The agent cannot tell them from you. A click
+  approves for whoever clicks; a passphrase gate or `cli_gate = "master"` asks for
+  something they would have to know. With quick unlock on, your Windows PIN also opens the
+  vault.
+- **What a program does with what you approved.** A signature or a field you allow is the
+  program's from then on, and a key's `burst` lets the same process sign again without a
+  dialog for a short time.
+- **The clipboard while a secret is on it.** Any program running as you can read it until
+  `clipboard_clear` takes it off; the sensitive markers are requests that clipboard
+  managers may ignore ([how](#the-chaveiro-command)).
+- **The screen on Linux**: X11 and Wayland have no request to keep a window out of a
+  capture.
+- **A remote host you forward the agent to.** Its root can use your forwarded agent while
+  you are connected, for what the keys' `origins` allow for that host.
+- **A kernel, firmware or hypervisor that is not yours.** A compromised kernel is root; the
+  host of a virtual machine can take a snapshot of it at any time. Side channels between
+  processes on the same processor are left to the system.
+- **A vault server that deletes.** It cannot read the vault, and one that lies about key
+  derivation is refused, but it can delete items or replace them with garbage. A backup of
+  your own covers that.
+
 ## What protects the agent
 
-Each measure is listed with the attacker it is for; *The agent process* below says how each
-works and where it stops.
+Each measure is listed with the attacker it is for and what it needs. "Malware as you" is
+the first level above, "root" the second. "A dump" is a copy of one process's memory: root
+can always take one, malware as you only where the measures against it fail. The sections
+after these tables say how each measure works and where it stops.
+
+| Every system | Against | Needs |
+| --- | --- | --- |
+| Every signature and field passes the key's gate and the dialog ([How requests are judged](#how-requests-are-judged)) | malware as you | |
+| Sealed secrets: what the agent holds between requests is encrypted under a key of its session, opened for one operation ([The agent process](#the-agent-process)) | a dump | a working system sealer, per system below |
+| Stack wiped after each request, after each rebuild of the key list and after each dialog answer | a dump | |
+| The dialog lives for one question; the window ends and starts afresh once it held a secret ([The agent's window](#the-agents-window)) | a dump of the window or the dialog | |
+| The dialog and the window compared with their record before each start ([Replacing a program after the start](#replacing-a-program-after-the-start)) | malware as you that replaces them | an install directory you cannot write to close the gap fully |
+| Locking on screen lock, suspend and logout (`relock_on`), and after `lock_after` | malware as you that waits; a full memory image | |
+| Audit log with a hash chain and a copy in the system log ([The audit log](#the-audit-log)) | malware as you that edits it | a system log (none on macOS) |
 
 | Windows | Against | Needs |
 | --- | --- | --- |
 | Pipes for your account only, no remote clients | malware as you, other users | |
-| Access list on the agent, the window and the dialog: query, wait and end only | malware as you | |
+| Access list on the agent, the window and the dialog: query, wait and end only for your account | malware as you | |
+| Agent restarted so that no launcher keeps a full handle to it | malware as you that finds the launcher's handle later, not one waiting for the start | |
+| Mitigation policies from creation: no AppInit DLLs, global hooks, Winsock LSPs or legacy IMEs, only Microsoft-signed images, no dynamic code; libraries from System32 | malware as you that loads code through those | |
 | Heap left out of crash reports (`WER_FAULT_REPORTING_FLAG_NOHEAP`), no crash dialogs | malware as you | |
 | Secrets pinned out of swap (`VirtualLock`) and wiped when released | the disk | |
-| Secrets held between requests sealed, their key under `CryptProtectMemory` | a dump of the agent's process, by anyone | |
-| Stack wiped after each request | a dump of the agent's process | |
+| Session keys under `CryptProtectMemory` | a dump, by anyone | |
+| Dialog and window left out of screen capture (`WDA_EXCLUDEFROMCAPTURE`) | malware as you that records the screen | Windows 10 version 2004 for exclusion; before it they come out black |
+| A copied secret kept out of clipboard history and cloud clipboard | the history and other devices | clipboard tools that honour the formats |
+| Lock on suspend from `PBT_APMSUSPEND` | a full memory image (hibernation) | the lock finishing in the time Windows gives |
 | Quick unlock key in Windows Hello | root (cannot copy it) | a TPM for hardware |
 
 | Linux | Against | Needs |
 | --- | --- | --- |
-| Socket in a directory only you can enter, peer read from the kernel | malware as you, other users | |
+| Socket in a directory only you can enter, peer read from the kernel | malware as you, other users | a pidfd (Linux 6.5) to pin the peer beyond its start time |
+| Request from another namespace classed as `container` | a container handed the socket | `/proc` |
 | Not dumpable, no core (`PR_SET_DUMPABLE`, `RLIMIT_CORE`) | malware as you | |
+| Agent started again without loader variables (`LD_PRELOAD` and the rest); dialog and window started with an allow-list of variables | malware as you that sets the agent's environment | |
+| `PR_SET_NO_NEW_PRIVS` on the agent, the dialog and the window | privileges gained through a program they start | |
+| Dialog and window started from the file the agent recorded (`execveat`), and refused when traced (`TracerPid`) | malware as you that replaces or attaches to them | |
+| Dialog and window installed unreadable to you (`0711`, owned by root) | malware as you that attaches before they harden themselves | the `.deb` or `.rpm`, or such an install; otherwise Yama's `ptrace_scope` at 1 or more narrows it |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | enough `RLIMIT_MEMLOCK` |
-| Secrets held between requests sealed, their key in a kernel crypto transform (AF_ALG) | a dump of the agent's process, by anyone | `CONFIG_CRYPTO_USER_API_AEAD`, AF_ALG sockets not refused by seccomp |
-| Stack wiped after each request | a dump of the agent's process | |
+| Session keys in a kernel crypto transform (AF_ALG) | a dump, by anyone; root reading kernel memory, only under kernel lockdown `confidentiality` | `CONFIG_CRYPTO_USER_API_AEAD`, AF_ALG sockets not refused by seccomp |
+| A copied secret marked `x-kde-passwordManagerHint` | clipboard history | clipboard managers that honour it |
+| Lock on suspend, with a logind `delay` inhibitor | a full memory image (hibernation) | logind |
 
 | macOS | Against | Needs |
 | --- | --- | --- |
 | Socket in a directory only you can enter, peer read from the audit token | malware as you, other users | |
 | No debugger (`PT_DENY_ATTACH`), no core | malware as you | |
-| Task port closed by the hardened runtime | malware as you; root too while SIP is on | a release bundle (Developer ID or ad hoc), or a build from source signed with it |
+| Hardened runtime: task port closed, `DYLD_*` variables ignored | malware as you; root too while SIP is on | a release bundle (Developer ID or ad hoc), or a build from source signed with it |
+| Dialog and window started with an allow-list of variables | malware as you that sets the agent's environment | |
+| Secure event input while a secret field has the keyboard | malware as you reading the keyboard through event taps | |
+| Dialog and window left out of screen capture (`sharingType` none) | malware as you that records the screen | not certain on macOS 15 and later |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | |
-| Secrets held between requests sealed, their key wrapped by an ephemeral Secure Enclave key | a dump of the agent's process, by anyone; a full memory image | Apple silicon or a T2 chip |
-| Stack wiped after each request | a dump of the agent's process | |
+| Session keys wrapped by an ephemeral Secure Enclave key | a dump, by anyone; a full memory image | Apple silicon or a T2 chip |
+| A copied secret marked concealed and kept on this Mac | clipboard history, Universal Clipboard | history managers that follow nspasteboard.org |
+| Lock on suspend, the sleep acknowledged after it | a full memory image (hibernation) | |
+| Tokens in the data protection keychain, this device only | backups and other devices | a Developer ID build with a provisioning profile |
 
 ## The settings of the machine
 
@@ -423,8 +498,8 @@ Some copies remain out of reach:
     and open. A key lies in the clear only while a value is sealed or opened under it.
     A minidump or a memory scan from user mode finds ciphertext and the encrypted key;
     neither opens anything outside the agent's process. It does not protect against code
-    running inside the agent, nor against a full memory image of the machine, which holds
-    the kernel's own key for that call (#206).
+    running inside the agent, nor against a [full memory image](#a-full-memory-image) of
+    the machine, which holds the kernel's own key for that call.
   - On Linux each session key goes into the kernel: the agent opens an AF_ALG socket bound
     to `gcm(aes)`, sets the key on it with `ALG_SET_KEY` and wipes its own copy. Each seal
     and open is a request on that socket, and closing it ends the session and frees the
@@ -439,8 +514,8 @@ Some copies remain out of reach:
     (`CONFIG_CRYPTO_USER_API_AEAD`, the `algif_aead` module) and a process allowed to
     open AF_ALG sockets: a container's or sandbox's seccomp filter can refuse them. The
     agent checks this at start with a real seal and open. Root can read the key from the
-    kernel's memory unless kernel lockdown is in its `confidentiality` mode, and a full
-    memory image holds it (#206).
+    kernel's memory unless kernel lockdown is in its `confidentiality` mode, and a [full
+    memory image](#a-full-memory-image) holds it.
 
   - On macOS each session asks the Secure Enclave for a new P-256 key that is not
     permanent: no keychain item, so no entitlement is needed and a build from source or
