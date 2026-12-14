@@ -9,7 +9,7 @@ use chaveiro_i18n::tr;
 use chaveiro_proto::{
     PasswordRules, SecretText, SshKeyMaterial, VaultCard, VaultCardChanges, VaultCustomField,
     VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultLogin, VaultLoginChanges,
-    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyPolicy,
+    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
 };
 use lexopt::prelude::*;
 use zeroize::Zeroizing;
@@ -195,7 +195,9 @@ pub fn usage() -> String {
         (
             "      --type <type>",
             tr!("What vault add saves or vault edit changes: login (the default),\n\
-                 note, card or identity. For ssh new, the type of the key"),
+                 note, card or identity; vault edit also ssh-key, for the name,\n\
+                 notes, folder and policy of a key in a KeePass database. For\n\
+                 ssh new, the type of the key"),
         ),
         (
             "      --username <name>, --uri <uri>, --notes <text>",
@@ -291,9 +293,15 @@ pub fn usage() -> String {
         ("      --public", tr!("Print the public keys as authorized_keys lines (ssh keys)")),
         (
             "      --gate <gate>, --retain <time>, --max-retain <time>, --origins <list>,\n      --relock-on <list>, --prompt <prompter>, --burst, --no-burst",
-            tr!("The new key's policy, saved in its item as chaveiro.* fields and\n\
-                 read as the configuration reads them (ssh new, ssh import); a\n\
-                 list is comma-separated"),
+            tr!("The key's policy, saved in its item as chaveiro.* fields and\n\
+                 read as the configuration reads them (ssh new, ssh import,\n\
+                 vault edit --type ssh-key); a list is comma-separated"),
+        ),
+        (
+            "      --reset-policy <setting>",
+            tr!("Remove the chaveiro.* field of a policy setting, such as gate or\n\
+                 max-retain, so the key takes the default; repeats or takes a\n\
+                 comma-separated list (vault edit --type ssh-key)"),
         ),
         (
             "      --key-file <file>",
@@ -738,6 +746,8 @@ pub enum ItemChanges {
     Card(VaultCardChanges),
     /// `--type identity`.
     Identity(Box<VaultIdentityChanges>),
+    /// `--type ssh-key`: the name, notes, folder and policy of an SSH key item.
+    SshKey(VaultSshKeyChanges),
 }
 
 impl ItemChanges {
@@ -748,6 +758,7 @@ impl ItemChanges {
             Self::Note(changes) => changes.field_order.as_deref(),
             Self::Card(changes) => changes.field_order.as_deref(),
             Self::Identity(changes) => changes.field_order.as_deref(),
+            Self::SshKey(_) => None,
         }
     }
 
@@ -758,6 +769,7 @@ impl ItemChanges {
             Self::Note(changes) => changes.folder.as_deref(),
             Self::Card(changes) => changes.folder.as_deref(),
             Self::Identity(changes) => changes.folder.as_deref(),
+            Self::SshKey(changes) => changes.folder.as_deref(),
         }
     }
 }
@@ -901,7 +913,8 @@ impl ItemKind {
             "card" => Ok(Self::Card),
             "identity" => Ok(Self::Identity),
             other => Err(format!(
-                "(--type): expected login | note | card | identity | received: {other:?}"
+                "(--type): expected login | note | card | identity | ssh-key | received: \
+                 {other:?}"
             )),
         }
     }
@@ -1737,8 +1750,10 @@ const SSH_KEY_ITEM_OPTIONS: [(&str, &str); 3] = [
     ("--favorite", "vault add, vault edit, ssh new or ssh import"),
 ];
 
-/// The options only `ssh new` and `ssh import` take: the key type and its policy.
-const SSH_KEY_OPTIONS: [&str; 9] = [
+/// The options of a key's type and policy: `ssh new` and `ssh import` take all but
+/// `--reset-policy`, `vault edit --type ssh-key` all but `--type`, which names the item type
+/// there.
+const SSH_KEY_OPTIONS: [&str; 10] = [
     "--type",
     "--gate",
     "--retain",
@@ -1748,15 +1763,18 @@ const SSH_KEY_OPTIONS: [&str; 9] = [
     "--prompt",
     "--burst",
     "--no-burst",
+    "--reset-policy",
 ];
 
-/// The key type and policy options of `ssh new` and `ssh import`, as given.
+/// The key type and policy options, as given.
 #[derive(Default)]
 struct SshKeyOptions {
     /// Each option given, by name, to say which one a command does not take.
     given: Vec<&'static str>,
     algorithm: Option<String>,
     policy: VaultSshKeyPolicy,
+    /// The settings `--reset-policy` takes off an SSH key item, in the order given.
+    reset: Vec<String>,
 }
 
 impl SshKeyOptions {
@@ -1793,10 +1811,49 @@ impl SshKeyOptions {
             "--relock-on" => policy.relock_on = Some(list(option_value(parser, name, "a list")?)),
             "--prompt" => policy.prompt = Some(option_value(parser, name, "a prompter")?),
             "--burst" => policy.burst = Some(true),
-            _ => policy.burst = Some(false),
+            "--no-burst" => policy.burst = Some(false),
+            // Repeated or a comma list; `max-retain` and `relock-on` as the options name them.
+            _ => self.reset.extend(
+                list(option_value(parser, name, "a policy setting")?)
+                    .into_iter()
+                    .map(|setting| setting.replace('-', "_")),
+            ),
         }
         Ok(())
     }
+}
+
+/// `vault edit <item> --type ssh-key`: the name, notes, folder and policy of an SSH key
+/// item, from the write options and the policy options. `all_words` are the words as typed,
+/// for errors.
+fn ssh_key_edit_command(
+    write: WriteOptions,
+    key: SshKeyOptions,
+    item: &str,
+    json: bool,
+    all_words: &[String],
+) -> Result<Command, String> {
+    write.refuse_others(&["--name", "--notes", "--folder", "--no-folder"], all_words)?;
+    let changes = VaultSshKeyChanges {
+        name: write.name,
+        notes: write.notes,
+        folder: write.folder,
+        policy: key.policy,
+        reset_policy: key.reset,
+    };
+    if changes == VaultSshKeyChanges::default() && write.asked.is_empty() {
+        return Err(format!(
+            "(vault edit {item} --type ssh-key): expected a field to change, such as --gate, \
+             --reset-policy or --name | received: none"
+        ));
+    }
+    Ok(Command::VaultEditItem {
+        item: item.to_owned(),
+        changes: ItemChanges::SshKey(changes),
+        asked: write.asked,
+        json,
+        secrets_stdin: false,
+    })
 }
 
 /// `ssh new` or `ssh import`, from `words`, the write options and the key options.
@@ -1808,6 +1865,9 @@ fn ssh_key_command(
     json: bool,
     all_words: &[String],
 ) -> Result<Command, String> {
+    if key.given.contains(&"--reset-policy") {
+        return Err(option_misplaced("--reset-policy", "vault edit --type ssh-key", all_words));
+    }
     let favorite = write.favorite.unwrap_or(false);
     // A key's notes are not typed later: only the vault commands ask for secrets.
     if write.asked.contains(&AskedSecret::Notes) {
@@ -2007,16 +2067,31 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
         },
         ["vault", "get", item] => vault_get(item, DEFAULT_VAULT_FIELD, json, copy, show)?,
         ["vault", "get", item, field] => vault_get(item, field, json, copy, show)?,
-        ["vault", "add" | "edit", _] => {
+        ["vault", "add" | "edit", item] => {
             // `--type` names the kind of item here, and the kind of key for `ssh new`.
             let item_type = ssh_key.take_item_type();
-            write_command(
-                std::mem::take(&mut write),
-                item_type.as_deref(),
-                &words_borrowed,
-                json,
-                &words,
-            )?
+            if item_type.as_deref() == Some("ssh-key") {
+                if words_borrowed.get(1) == Some(&"add") {
+                    return Err("(vault add --type ssh-key): expected ssh new <name> or ssh \
+                                import <file>, which make the key | received: vault add"
+                        .to_owned());
+                }
+                ssh_key_edit_command(
+                    std::mem::take(&mut write),
+                    std::mem::take(&mut ssh_key),
+                    item,
+                    json,
+                    &words,
+                )?
+            } else {
+                write_command(
+                    std::mem::take(&mut write),
+                    item_type.as_deref(),
+                    &words_borrowed,
+                    json,
+                    &words,
+                )?
+            }
         }
         ["vault", "generate"] => {
             write_command(std::mem::take(&mut write), None, &words_borrowed, json, &words)?
@@ -2090,10 +2165,10 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
     // Taken by the write commands above; left here, they were given to another one.
     write.refuse_others(&[], &words)?;
     if let Some(option) = ssh_key.given.first() {
-        let commands = if *option == "--type" {
-            "ssh new, vault add or vault edit"
-        } else {
-            "ssh new or ssh import"
+        let commands = match *option {
+            "--type" => "ssh new, vault add or vault edit",
+            "--reset-policy" => "vault edit --type ssh-key",
+            _ => "ssh new, ssh import or vault edit --type ssh-key",
         };
         return Err(option_misplaced(option, commands, &words));
     }
@@ -3155,7 +3230,8 @@ mod tests {
         for (words, error) in [
             (
                 &["ssh", "keys", "--gate", "none"][..],
-                "(--gate): expected it with ssh new or ssh import | received: it with ssh keys",
+                "(--gate): expected it with ssh new, ssh import or vault edit --type ssh-key | \
+                 received: it with ssh keys",
             ),
             (
                 &["ssh", "import", "key", "--type", "ed25519"],
@@ -3164,7 +3240,8 @@ mod tests {
             ),
             (
                 &["vault", "add", "Mail", "--type", "ed25519"],
-                "(--type): expected login | note | card | identity | received: \"ed25519\"",
+                "(--type): expected login | note | card | identity | ssh-key | received: \
+                 \"ed25519\"",
             ),
             (
                 &["vault", "rm", "Mail", "--type", "card"],
@@ -3365,6 +3442,87 @@ mod tests {
             parse_all(&["vault", "edit", "Visa", "--type", "card"]).unwrap_err(),
             "(vault edit Visa --type card): expected a field to change, such as --exp-year or \
              --code | received: none"
+        );
+    }
+
+    #[test]
+    fn an_ssh_key_edit_takes_its_name_notes_folder_and_policy_options() {
+        assert_eq!(
+            parse_all(&[
+                "vault",
+                "edit",
+                "deploy",
+                "--type",
+                "ssh-key",
+                "--name",
+                "deploy prod",
+                "--notes",
+                "--folder",
+                "Work/Servers",
+                "--gate",
+                "confirm",
+                "--origins",
+                "local, wsl",
+                "--no-burst",
+                "--reset-policy",
+                "max-retain,relock-on",
+                "--reset-policy",
+                "prompt",
+            ]),
+            Ok(Command::VaultEditItem {
+                item: "deploy".into(),
+                changes: ItemChanges::SshKey(VaultSshKeyChanges {
+                    name: Some("deploy prod".into()),
+                    folder: Some("Work/Servers".into()),
+                    policy: VaultSshKeyPolicy {
+                        gate: Some("confirm".into()),
+                        origins: Some(vec!["local".into(), "wsl".into()]),
+                        burst: Some(false),
+                        ..VaultSshKeyPolicy::default()
+                    },
+                    reset_policy: vec!["max_retain".into(), "relock_on".into(), "prompt".into()],
+                    ..VaultSshKeyChanges::default()
+                }),
+                asked: vec![AskedSecret::Notes],
+                json: false,
+                secrets_stdin: false,
+            })
+        );
+        let no_folder = parse_all(&["vault", "edit", "k", "--type", "ssh-key", "--no-folder"]);
+        assert!(
+            matches!(
+                &no_folder,
+                Ok(Command::VaultEditItem { changes: ItemChanges::SshKey(changes), .. })
+                    if changes.folder.as_deref() == Some("")
+            ),
+            "(--no-folder): expected the folder emptied | received: {no_folder:?}"
+        );
+        assert_eq!(
+            parse_all(&["vault", "edit", "k", "--type", "ssh-key"]).unwrap_err(),
+            "(vault edit k --type ssh-key): expected a field to change, such as --gate, \
+             --reset-policy or --name | received: none"
+        );
+        assert!(
+            parse_all(&["vault", "add", "k", "--type", "ssh-key"])
+                .unwrap_err()
+                .contains("expected ssh new <name> or ssh import <file>"),
+        );
+        // What an SSH key item does not hold, and the policy on other kinds, are refused.
+        let favorite = parse_all(&["vault", "edit", "k", "--type", "ssh-key", "--favorite"]);
+        assert!(favorite.unwrap_err().contains("--favorite"));
+        let on_note =
+            parse_all(&["vault", "edit", "n", "--type", "note", "--name", "m", "--gate", "none"]);
+        assert!(
+            on_note.as_ref().unwrap_err().contains("vault edit --type ssh-key"),
+            "(--gate on a note): received: {on_note:?}"
+        );
+        let on_new = parse_all(&["ssh", "new", "k", "--reset-policy", "gate"]);
+        assert!(
+            on_new.as_ref().unwrap_err().contains("vault edit --type ssh-key"),
+            "(--reset-policy on ssh new): received: {on_new:?}"
+        );
+        assert!(
+            parse_all(&["vault", "edit", "k", "--type", "key"]).unwrap_err().contains("ssh-key")
         );
     }
 
