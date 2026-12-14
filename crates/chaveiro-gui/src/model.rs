@@ -3002,6 +3002,7 @@ impl AppModel {
             return Vec::new();
         };
         if !self.can_switch_vault() {
+            self.refuse_switch();
             return Vec::new();
         }
         let effects = self.switch_vault(Some(vault), true);
@@ -3035,6 +3036,19 @@ impl AppModel {
 
     /// Whether another vault may be chosen now: not while a dialog of the chosen one is up
     /// or a write to it waits, whose answer belongs to what is on screen.
+    /// Says on the notice line why another vault was not chosen, so the click or key that
+    /// asked does not look ignored.
+    fn refuse_switch(&mut self) {
+        let reason = if self.form_open() || self.key_creator.is_some() {
+            tr!("Save or cancel the open form first, then choose another vault.")
+        } else if self.connection != Connection::Up {
+            return;
+        } else {
+            tr!("Answer the agent's dialog first, then choose another vault.")
+        };
+        self.vault_notice = Some(Notice::lasting(Tone::Caution, reason));
+    }
+
     fn can_switch_vault(&self) -> bool {
         self.vault_action.is_none()
             && !self.write_waiting()
@@ -3079,7 +3093,11 @@ impl AppModel {
             return Vec::new();
         };
         let mut effects = self.select_section(Section::Vault);
-        if self.chosen_vault_name() == Some(name.as_str()) || !self.can_switch_vault() {
+        if self.chosen_vault_name() == Some(name.as_str()) {
+            return effects;
+        }
+        if !self.can_switch_vault() {
+            self.refuse_switch();
             return effects;
         }
         effects.extend(self.switch_vault(Some(name), false));

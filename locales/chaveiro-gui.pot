@@ -1212,6 +1212,14 @@ msgid "Could not copy: {message}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Save or cancel the open form first, then choose another vault."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Answer the agent's dialog first, then choose another vault."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Type the account's email first."
 msgstr ""
 

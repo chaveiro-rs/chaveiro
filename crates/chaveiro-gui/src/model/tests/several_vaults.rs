@@ -347,6 +347,19 @@ fn lock_all_reaches_every_vault_while_an_unlock_dialog_waits() {
     );
 }
 
+/// The notice line says why the vault was not switched.
+fn assert_refused_for_the_form(model: &AppModel, now: Instant, asked_by: &str) {
+    let notice = model.view(now).vault.notice;
+    assert_eq!(
+        notice,
+        Some((
+            Tone::Caution,
+            "Save or cancel the open form first, then choose another vault.".to_owned()
+        )),
+        "({asked_by}, form open): expected the notice to say why no vault was chosen"
+    );
+}
+
 #[test]
 fn another_vault_is_not_chosen_over_an_open_form() {
     let daemon = work_and_home();
@@ -356,6 +369,25 @@ fn another_vault_is_not_chosen_over_an_open_form() {
     model.choose_vault(1);
     assert_eq!(model.chosen_vault_name(), Some("work"), "(form open): expected work kept");
     assert!(model.view(now).vault.editor.is_some(), "(form open): expected the draft kept");
+    assert_refused_for_the_form(&model, now, "sidebar");
+
+    // Arrowing into a row of another vault is refused the same way.
+    let daemon_with_home = work_and_home();
+    daemon_with_home.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut searching, now) = polled_model(&daemon_with_home);
+    searching.set_query("GitHub");
+    searching.open_new_login();
+    let effects = searching.select_visible(0);
+    assert!(
+        effects.is_empty(),
+        "(row of home, form open): expected nothing sent | received: {effects:?}"
+    );
+    assert_eq!(
+        searching.chosen_vault_name(),
+        Some("work"),
+        "(row of home, form open): expected work kept"
+    );
+    assert_refused_for_the_form(&searching, now, "row of another vault");
 
     let (mut model, now) = polled_model(&daemon);
     model.select_section(Section::SshKeys);
@@ -364,6 +396,7 @@ fn another_vault_is_not_chosen_over_an_open_form() {
     model.choose_vault(1);
     assert_eq!(model.chosen_vault_name(), Some("work"), "(new key form open): expected work kept");
     assert!(model.view(now).keys.creator.is_some(), "(new key form open): expected it kept");
+    assert_refused_for_the_form(&model, now, "new key form");
 }
 
 #[test]

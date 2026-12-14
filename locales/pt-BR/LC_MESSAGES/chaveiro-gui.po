@@ -926,6 +926,12 @@ msgstr "Copiado: {label}"
 msgid "Could not copy: {message}"
 msgstr "Não foi possível copiar: {message}"
 
+msgid "Save or cancel the open form first, then choose another vault."
+msgstr "Salve ou cancele o formulário aberto antes de escolher outro cofre."
+
+msgid "Answer the agent's dialog first, then choose another vault."
+msgstr "Responda ao diálogo do agente antes de escolher outro cofre."
+
 msgid "Type the account's email first."
 msgstr "Digite primeiro o e-mail da conta."
 
