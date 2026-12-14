@@ -378,9 +378,11 @@ pub(crate) struct Approved {
     keys: Vec<ApprovedKey>,
     agent: ApprovedAgent,
     /// The vault called `default`: the one of a `[vault]` table, or `[vaults.default]`.
-    /// Every record has it, at the defaults for a file without it, as one written before a
-    /// file could name several vaults did.
-    vault: ApprovedVault,
+    /// Left out for a file without it, so a vault added later counts as added. A record
+    /// written before a file could name several vaults always has it, at the defaults for
+    /// a file without a vault, and reads as one that approved such a vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vault: Option<ApprovedVault>,
     /// The other vaults, by name. Left out while there is none, so a record of one vault
     /// serializes as it did and its MAC, computed over the serialization, holds.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -407,14 +409,9 @@ impl Approved {
                 prompter: config.agent.prompter.clone(),
                 allow_screen_capture: settings.allow_screen_capture,
             },
-            vault: ApprovedVault::of(
-                &settings
-                    .vaults
-                    .get(VaultConfig::DEFAULT_NAME)
-                    .cloned()
-                    .unwrap_or_else(VaultSettings::defaults),
-                settings.sources.get(VaultConfig::DEFAULT_NAME).cloned(),
-            ),
+            vault: settings.vaults.get(VaultConfig::DEFAULT_NAME).map(|vault| {
+                ApprovedVault::of(vault, settings.sources.get(VaultConfig::DEFAULT_NAME).cloned())
+            }),
             vaults: settings
                 .vaults
                 .iter()
@@ -433,8 +430,8 @@ impl Approved {
         let mut vaults = BTreeMap::new();
         let mut sources = BTreeMap::new();
         let named = self.vaults.iter().map(|(name, vault)| (name.as_str(), vault));
-        for (name, vault) in std::iter::once((VaultConfig::DEFAULT_NAME, &self.vault)).chain(named)
-        {
+        let default = self.vault.iter().map(|vault| (VaultConfig::DEFAULT_NAME, vault));
+        for (name, vault) in default.chain(named) {
             let table = if name == VaultConfig::DEFAULT_NAME {
                 "vault".to_owned()
             } else {

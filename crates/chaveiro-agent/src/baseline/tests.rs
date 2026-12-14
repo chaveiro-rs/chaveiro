@@ -165,6 +165,28 @@ fn a_vault_the_baseline_does_not_know_loosens_it() {
     assert!(!both.is_loosened_by(&renamed, &[]), "(a vault dropped): expected no loosening");
 }
 
+/// #208: a baseline of a file without a vault knows no vault, so a `[vault]` or a
+/// `[vaults.default]` added to it is a vault added, as a reload counts it. Recording the
+/// defaults as the vault called `default` made it one the baseline knew.
+#[test]
+fn a_baseline_of_keys_alone_counts_a_default_vault_added_to_the_file() {
+    let directory = key_directory("baseline-keys-alone");
+    let keys = config_of(&work_key("confirm"));
+    let approved = Approved::of(&keys, &entries_of(&directory, &keys));
+    for added in ["[vault]\nserver = \"https://v\"\n", "[vaults.default]\nserver = \"https://v\"\n"]
+    {
+        let config = config_of(&format!("{}{added}", work_key("confirm")));
+        assert!(
+            approved.is_loosened_by(&config, &entries_of(&directory, &config)),
+            "({added:?} added to keys alone): expected a loosening"
+        );
+    }
+    let text = serde_json::to_string(&approved).unwrap();
+    assert!(!text.contains("\"vault\""), "(keys alone): expected no vault | received: {text}");
+    let read: Approved = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, approved, "(keys alone): expected the record read back as written");
+}
+
 /// #208: the baseline records what each vault reads, so a name it knows pointed at another
 /// database is a vault it does not know. A record from before the source was recorded
 /// serializes as it did, so its MAC holds, and matches any source.

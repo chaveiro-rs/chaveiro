@@ -1182,7 +1182,10 @@ What a start does:
   tightens is served as written. A vault the baseline does not know, by name or by what
   it reads, is served with the stricter of the file and the defaults, and the file counts
   as loosening, so the unlock that checks the baseline asks about it as a vault added.
-  Renaming `[vault]` to `[vaults.<name>]` makes such a vault.
+  Renaming `[vault]` to `[vaults.<name>]` makes such a vault, and so does adding `[vault]`
+  to a file that had none. A baseline written by a version that read one `[vault]` at most
+  always holds one, at the defaults when the file had none, so until it is written again it
+  counts a `[vault]` at the defaults or stricter as approved.
 - A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
   until the baseline is verified and names it. Before that the baseline cannot be checked,
   so what it says about the prompter is not believed. A file that names another prompter
