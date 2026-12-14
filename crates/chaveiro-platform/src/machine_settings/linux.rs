@@ -140,55 +140,98 @@ pub fn swap_encryption(files: &dyn SystemFiles) -> SettingReading {
             );
         }
     };
-    // A header line, then `<file name> <type> <size> <used> <priority>`, a blank in the
-    // name written as `\040`.
+    // A header line, then `<file name> <type> <size> <used> <priority>`, the name with its
+    // blanks and backslashes escaped in octal.
     let areas: Vec<(String, String)> = swaps
         .lines()
         .skip(1)
         .filter_map(|line| {
             let mut columns = line.split_whitespace();
-            Some((columns.next()?.replace("\\040", " "), columns.next()?.to_owned()))
+            Some((decode_octal_escapes(columns.next()?), columns.next()?.to_owned()))
         })
         .collect();
     if areas.is_empty() {
         return SettingReading::new(setting, SettingState::On, "no swap");
     }
-    let exposed: Vec<&str> = areas
-        .iter()
-        .filter(|(name, kind)| !swap_area_is_safe(files, Path::new(name), kind))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if exposed.is_empty() {
-        SettingReading::new(setting, SettingState::On, "every swap area is encrypted or in memory")
-    } else {
+    let mut exposed = Vec::new();
+    let mut untold = Vec::new();
+    for (name, kind) in &areas {
+        match swap_area_is_safe(files, Path::new(name), kind) {
+            Some(true) => {}
+            Some(false) => exposed.push(name.as_str()),
+            None => untold.push(name.as_str()),
+        }
+    }
+    // One area known to be exposed is enough; one that cannot be told keeps the rest from
+    // counting as safe.
+    if !exposed.is_empty() {
         SettingReading::new(
             setting,
             SettingState::Off,
             format!("not encrypted: {}", exposed.join(", ")),
         )
+    } else if !untold.is_empty() {
+        SettingReading::new(
+            setting,
+            SettingState::Unknown,
+            format!("cannot tell what lies under: {}", untold.join(", ")),
+        )
+    } else {
+        SettingReading::new(setting, SettingState::On, "every swap area is encrypted or in memory")
     }
 }
 
-/// Whether the swap area `name` of `kind` (`partition` or `file`) is in memory (zram) or
-/// on dm-crypt.
-fn swap_area_is_safe(files: &dyn SystemFiles, name: &Path, kind: &str) -> bool {
-    let device = if kind == "file" {
-        match files.device_of(name) {
-            Ok((major, minor)) if major != 0 => {
-                PathBuf::from(format!("/sys/dev/block/{major}:{minor}"))
-            }
-            _ => return false,
+/// `text` with each `\ooo` octal escape, as `/proc/swaps` and `/proc/mounts` write a blank,
+/// a tab, a line break or a backslash in a path, turned back into its byte.
+fn decode_octal_escapes(text: &str) -> String {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after_first)) = rest.split_first() {
+        if let Some(byte) = leading_octal_escape(rest) {
+            decoded.push(byte);
+            rest = rest.get(4..).unwrap_or_default();
+        } else {
+            decoded.push(first);
+            rest = after_first;
         }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// The byte of the `\ooo` escape `bytes` starts with, if they start with one.
+fn leading_octal_escape(bytes: &[u8]) -> Option<u8> {
+    let [b'\\', digits @ ..] = bytes.get(..4)? else { return None };
+    let mut value = 0_u32;
+    for digit in digits {
+        if !(b'0'..=b'7').contains(digit) {
+            return None;
+        }
+        value = value * 8 + u32::from(digit - b'0');
+    }
+    u8::try_from(value).ok()
+}
+
+/// Whether the swap area `name` of `kind` (`partition` or `file`) is in memory (zram) or
+/// on dm-crypt; `None` when what lies under a swap file cannot be told.
+fn swap_area_is_safe(files: &dyn SystemFiles, name: &Path, kind: &str) -> Option<bool> {
+    let device = if kind == "file" {
+        // Major 0 is a file system without a block device of its own (btrfs, for one):
+        // the device number does not tell what lies under the file, as for the state
+        // directory. A file that cannot be read tells nothing either.
+        let (major, minor) = files.device_of(name).ok().filter(|(major, _)| *major != 0)?;
+        let device = PathBuf::from(format!("/sys/dev/block/{major}:{minor}"));
+        files.read_text(&device.join("dev")).ok()?;
+        device
     } else {
         let resolved = files.resolved(name).unwrap_or_else(|_| name.to_owned());
-        let Some(device_name) = resolved.file_name() else { return false };
+        let Some(device_name) = resolved.file_name() else { return Some(false) };
         let device_name = device_name.to_string_lossy();
         if device_name.starts_with("zram") {
-            return true;
+            return Some(true);
         }
         Path::new("/sys/class/block").join(device_name.as_ref())
     };
-    stands_on_dm_crypt(files, &device, 0)
+    Some(stands_on_dm_crypt(files, &device, 0))
 }
 
 /// Yama's `ptrace_scope`: on above 0. A kernel without Yama lets any program of the user
@@ -359,6 +402,83 @@ mod tests {
         let plain = FakeSystemFiles::default()
             .text("/proc/swaps", &format!("{SWAPS_HEADER}/dev/sda3 partition 1048572 0 -2\n"));
         assert_eq!(swap_encryption(&plain).detail, "not encrypted: /dev/sda3");
+    }
+
+    /// A swap file on btrfs (major 0), or one whose device cannot be read, may stand on
+    /// dm-crypt or not: that is unknown, not off. An area known to be exposed still makes
+    /// the whole reading off.
+    #[test]
+    fn a_swap_file_whose_device_cannot_be_told_is_unknown() {
+        let btrfs_file = FakeSystemFiles::default()
+            .text("/proc/swaps", &format!("{SWAPS_HEADER}/swap/swapfile file 1048572 0 -2\n"))
+            .device("/swap/swapfile", (0, 40));
+        let unreadable_file = FakeSystemFiles::default()
+            .text("/proc/swaps", &format!("{SWAPS_HEADER}/swapfile file 1048572 0 -2\n"));
+        let device_without_sys_entry = FakeSystemFiles::default()
+            .text("/proc/swaps", &format!("{SWAPS_HEADER}/swapfile file 1048572 0 -2\n"))
+            .device("/swapfile", (8, 2));
+        let btrfs_file_and_plain_partition = FakeSystemFiles::default()
+            .text(
+                "/proc/swaps",
+                &format!(
+                    "{SWAPS_HEADER}/swap/swapfile file 1048572 0 -2\n\
+                     /dev/sda3 partition 1048572 0 -3\n"
+                ),
+            )
+            .device("/swap/swapfile", (0, 40));
+        let cases = [
+            (
+                "a file on btrfs",
+                btrfs_file,
+                SettingState::Unknown,
+                "cannot tell what lies under: /swap/swapfile",
+            ),
+            (
+                "a file that cannot be read",
+                unreadable_file,
+                SettingState::Unknown,
+                "cannot tell what lies under: /swapfile",
+            ),
+            (
+                "a file on a device /sys lacks",
+                device_without_sys_entry,
+                SettingState::Unknown,
+                "cannot tell what lies under: /swapfile",
+            ),
+            (
+                "a file on btrfs and a plain partition",
+                btrfs_file_and_plain_partition,
+                SettingState::Off,
+                "not encrypted: /dev/sda3",
+            ),
+        ];
+        for (case, files, expected, detail) in cases {
+            let reading = swap_encryption(&files);
+            assert_eq!(
+                (reading.state, reading.detail.as_str()),
+                (expected, detail),
+                "({case}): expected {expected:?} with {detail:?} | received: {reading:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn swap_names_lose_every_octal_escape() {
+        assert_eq!(decode_octal_escapes(r"/swap\040file"), "/swap file");
+        assert_eq!(decode_octal_escapes(r"/a\011tab\012line\134slash"), "/a\ttab\nline\\slash");
+        // A backslash that starts no escape stays as it is.
+        assert_eq!(decode_octal_escapes(r"/odd\04"), r"/odd\04");
+        assert_eq!(decode_octal_escapes(r"/odd\089"), r"/odd\089");
+        assert_eq!(decode_octal_escapes(r"/odd\777"), r"/odd\777");
+        let tab_in_name = encrypted_root()
+            .text("/proc/swaps", &format!("{SWAPS_HEADER}/swap\\011file file 1048572 0 -2\n"))
+            .device("/swap\tfile", (253, 1));
+        let reading = swap_encryption(&tab_in_name);
+        assert_eq!(
+            reading.state,
+            SettingState::On,
+            "(a swap file with a tab in its name): expected On | received: {reading:?}"
+        );
     }
 
     /// dm-verity and dm-integrity carry a `CRYPT-` uuid from cryptsetup, and check what
