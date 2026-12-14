@@ -24,8 +24,9 @@
 //! the daemon can say so.
 //!
 //! Each value carries the id of the session that sealed it, as associated data of the
-//! cipher, and a random nonce of its own. A value handed to another session, or whose
-//! session has ended, is an error, never garbage.
+//! cipher, and a nonce of its own: the session counts its values, and since every session
+//! draws a key of its own, a count never repeats under one key. A value handed to another
+//! session, or whose session has ended, is an error, never garbage.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -374,6 +375,32 @@ struct SessionInner {
     id: u64,
     backend: &'static str,
     key: Box<dyn SessionKey>,
+    /// How many nonces the session handed out: the counter in the next one.
+    nonces_used: AtomicU64,
+}
+
+impl SessionInner {
+    /// The nonce of the next value this session seals: a count of the values before it, in
+    /// the first eight bytes, big-endian, and four zero bytes.
+    ///
+    /// A counter is enough because each session draws a key of its own and no other
+    /// session's values are sealed under it: a nonce is never used twice with one key. The
+    /// four zero bytes leave room for a backend that seals a long value in parts and mixes
+    /// the part's index into the last four bytes (AF_ALG): part nonces of one value never
+    /// meet another value's.
+    fn next_nonce(&self) -> Result<[u8; SEAL_NONCE_LEN], SealError> {
+        let counter = self
+            .nonces_used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(1))
+            .map_err(|_| SealError::Backend {
+                backend: self.backend,
+                step: "count a nonce",
+                detail: format!("the session sealed {} values, all its nonces", u64::MAX),
+            })?;
+        let mut nonce = [0u8; SEAL_NONCE_LEN];
+        nonce[..8].copy_from_slice(&counter.to_be_bytes());
+        Ok(nonce)
+    }
 }
 
 /// A session id no other session of this process had.
@@ -424,7 +451,12 @@ impl SealingSession {
     /// The sealer's error.
     pub fn with_sealer(sealer: &dyn MemorySealer) -> Result<Self, SealError> {
         let key = sealer.session_key()?;
-        let inner = SessionInner { id: next_session_id(), backend: sealer.backend(), key };
+        let inner = SessionInner {
+            id: next_session_id(),
+            backend: sealer.backend(),
+            key,
+            nonces_used: AtomicU64::new(0),
+        };
         Ok(Self { inner: Arc::new(inner) })
     }
 
@@ -440,13 +472,12 @@ impl SealingSession {
         self.inner.backend
     }
 
-    /// Seals `plaintext` under this session, with a fresh random nonce.
+    /// Seals `plaintext` under this session, with the session's next nonce.
     ///
     /// # Errors
-    /// [`SealError::Backend`] when the random source or the backend fails.
+    /// [`SealError::Backend`] when the backend fails, or the session ran out of nonces.
     pub fn seal(&self, plaintext: &[u8]) -> Result<SealedValue, SealError> {
-        let mut nonce = [0u8; SEAL_NONCE_LEN];
-        random_bytes(self.inner.backend, &mut nonce)?;
+        let nonce = self.inner.next_nonce()?;
         let ciphertext = self.inner.key.seal(&nonce, &self.inner.id.to_le_bytes(), plaintext)?;
         Ok(SealedValue {
             session: Arc::downgrade(&self.inner),
@@ -463,18 +494,14 @@ impl SealingSession {
     /// bytes, rather than once per value: for a read that seals thousands of values.
     ///
     /// # Errors
-    /// [`SealError::Backend`] when the random source or the backend fails.
+    /// As [`SealingSession::seal`].
     pub fn seal_all(&self, plaintexts: &[&[u8]]) -> Result<Vec<SealedValue>, SealError> {
         let aad = self.inner.id.to_le_bytes();
         let mut sealed = Vec::with_capacity(plaintexts.len());
         for batch in seal_batches(plaintexts) {
             let values = batch
                 .iter()
-                .map(|plaintext| {
-                    let mut nonce = [0u8; SEAL_NONCE_LEN];
-                    random_bytes(self.inner.backend, &mut nonce)?;
-                    Ok(BatchValue { nonce, plaintext })
-                })
+                .map(|plaintext| Ok(BatchValue { nonce: self.inner.next_nonce()?, plaintext }))
                 .collect::<Result<Vec<_>, SealError>>()?;
             let ciphertexts = self.inner.key.seal_batch(&aad, &values)?;
             if ciphertexts.len() != values.len() {
@@ -744,6 +771,48 @@ mod tests {
         let second = session.seal(b"same").unwrap();
         assert_ne!(first.nonce, second.nonce, "(nonces): expected one per value");
         assert_ne!(first.ciphertext, second.ciphertext);
+    }
+
+    #[test]
+    fn nonces_count_the_session_s_values_and_leave_the_last_four_bytes_zero() {
+        let session = SealingSession::with_sealer(&InProcessSealer).unwrap();
+        let single = session.seal(b"one").unwrap();
+        let batch = session.seal_all(&[b"two", b"three"]).unwrap();
+        let nonces: Vec<[u8; SEAL_NONCE_LEN]> =
+            std::iter::once(&single).chain(&batch).map(|value| value.nonce).collect();
+        let expected: Vec<[u8; SEAL_NONCE_LEN]> = (0u64..3)
+            .map(|count| {
+                let mut nonce = [0; SEAL_NONCE_LEN];
+                nonce[..8].copy_from_slice(&count.to_be_bytes());
+                nonce
+            })
+            .collect();
+        assert_eq!(nonces, expected, "(nonces of three values): expected the counts 0, 1, 2");
+
+        // Another session counts from 0 again, under a key of its own.
+        let other = SealingSession::with_sealer(&InProcessSealer).unwrap();
+        assert_eq!(other.seal(b"one").unwrap().nonce, expected[0]);
+    }
+
+    #[test]
+    fn a_session_that_used_every_nonce_refuses_to_seal_again() {
+        let session = SealingSession::with_sealer(&InProcessSealer).unwrap();
+        session.inner.nonces_used.store(u64::MAX - 1, Ordering::Relaxed);
+        let last = session.seal(b"last").unwrap();
+        assert_eq!(last.nonce[..8], u64::MAX.wrapping_sub(1).to_be_bytes());
+        let error = session.seal(b"one too many").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "(memory sealing, in-process): expected to count a nonce | received: the \
+                 session sealed {} values, all its nonces",
+                u64::MAX
+            )
+        );
+        assert!(
+            session.seal_all(&[b"x"]).is_err(),
+            "(batch past the last nonce): expected an error"
+        );
     }
 
     #[test]

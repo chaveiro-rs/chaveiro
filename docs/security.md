@@ -487,8 +487,9 @@ Some copies remain out of reach:
 - Decrypted keys and passphrases sit in memory that is pinned out of swap and wiped when
   released.
 - Secrets the agent holds between requests are also sealed: encrypted in memory with
-  AES-256-GCM under a key of their own session, a fresh nonce each time, and the session's
-  id bound in as associated data. Each is opened for one operation and the clear copy is
+  AES-256-GCM under a key of their own session, a nonce of their own (the session counts
+  its values, and a new session draws a new key, so a nonce never repeats under a key), and
+  the session's id bound in as associated data. Each is opened for one operation and the clear copy is
   wiped after it. When a session ends (the vault locks, a retention runs out) its key is
   wiped, and what it sealed can no longer be opened: trying gives an error, not the old
   value. What is sealed is listed under [The vault](#the-vault) and [Quick
