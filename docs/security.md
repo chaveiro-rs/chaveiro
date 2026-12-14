@@ -86,10 +86,11 @@ goal against root is narrower: no key leaves the machine with lasting value.
 - **The quick unlock key** is made by Windows Hello, which keeps it in the TPM when the
   machine has one: root can ask Windows Hello for a signature, which still shows its own
   prompt, but cannot copy the key elsewhere.
-- **What is unlocked** is in the agent's memory and root can take it. On Windows what the
-  agent holds between requests is [sealed](#the-agent-process) under a key the kernel
-  keeps, so a dump of the agent's process alone opens nothing; root can still run code
-  inside the agent, or read the kernel, and open it. Every SSH key is in plain bytes at
+- **What is unlocked** is in the agent's memory and root can take it. On Windows and Linux
+  what the agent holds between requests is [sealed](#the-agent-process) under a key the
+  kernel keeps, so a dump of the agent's process alone opens nothing; root can still run
+  code inside the agent, or read the kernel, and open it. On Linux root reads the kernel's
+  memory unless kernel lockdown is in its `confidentiality` mode. Every SSH key is in plain bytes at
   the moment it signs. Keys kept in hardware, which root could use but not carry away, are
   being worked out (#207).
 
@@ -98,9 +99,9 @@ goal against root is narrower: no key leaves the machine with lasting value.
 A hibernation file, a VM snapshot, a crash dump of the whole system or a cold boot attack
 holds everything in memory at that moment, pinned pages included: pinning keeps a page out
 of swap, not out of a hibernation file. It takes root or the disk to get one. Anything
-unlocked when the image was taken can be read from it, on every system: on Windows the
-key that seals the agent's secrets is in the kernel's memory, which the image holds beside
-the sealed values.
+unlocked when the image was taken can be read from it, on every system: on Windows and
+Linux the key that seals the agent's secrets is in the kernel's memory, which the image
+holds beside the sealed values.
 
 What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
 its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in
@@ -128,7 +129,7 @@ works and where it stops.
 | Socket in a directory only you can enter, peer read from the kernel | malware as you, other users | |
 | Not dumpable, no core (`PR_SET_DUMPABLE`, `RLIMIT_CORE`) | malware as you | |
 | Secrets pinned out of swap (`mlock`) and wiped when released | the disk | enough `RLIMIT_MEMLOCK` |
-| Secrets held between requests sealed, their key pinned in the agent's memory | nothing beyond pinning yet | |
+| Secrets held between requests sealed, their key in a kernel crypto transform (AF_ALG) | a dump of the agent's process, by anyone | `CONFIG_CRYPTO_USER_API_AEAD`, AF_ALG sockets not refused by seccomp |
 | Stack wiped after each request | a dump of the agent's process | |
 
 | macOS | Against | Needs |
@@ -395,10 +396,26 @@ Some copies remain out of reach:
     neither opens anything outside the agent's process. It does not protect against code
     running inside the agent, nor against a full memory image of the machine, which holds
     the kernel's own key for that call (#206).
-  - Elsewhere, and on Windows if that check fails, the session keys are pinned and wiped
-    like any other secret but kept in the clear in the agent's memory: whoever can read
-    that memory can open what they seal. `chaveiro status` names the backend on its
-    `sealed` row, and `chaveiro-agent --check` lists the fallback as a problem.
+  - On Linux each session key goes into the kernel: the agent opens an AF_ALG socket bound
+    to `gcm(aes)`, sets the key on it with `ALG_SET_KEY` and wipes its own copy. Each seal
+    and open is a request on that socket, and closing it ends the session and frees the
+    key. The agent's memory holds two file descriptors and no key; a test reads a child's
+    `/proc/<pid>/mem`, as root too, and finds no trace of a known key handed to AF_ALG,
+    where it finds the same key held in the child's own memory. The kernel bounds one
+    request by the socket's send buffer, so a value longer than 32 KiB, or than the send
+    buffer holds where `net.core.wmem_default` is small, is sealed in parts, each with its
+    own nonce and its place bound in. A request that still does not fit fails rather than
+    waits. This needs the kernel's AEAD interface
+    (`CONFIG_CRYPTO_USER_API_AEAD`, the `algif_aead` module) and a process allowed to
+    open AF_ALG sockets: a container's or sandbox's seccomp filter can refuse them. The
+    agent checks this at start with a real seal and open. Root can read the key from the
+    kernel's memory unless kernel lockdown is in its `confidentiality` mode, and a full
+    memory image holds it (#206).
+  - On macOS, and on Windows or Linux if that check fails, the session keys are pinned
+    and wiped like any other secret but kept in the clear in the agent's memory: whoever
+    can read that memory can open what they seal. `chaveiro status` names the backend on
+    its `sealed` row and lists the fallback as a problem, with the reason;
+    `chaveiro-agent --check` gives the reason on its `Memory:` line.
   - After each request, and after each rebuild of the key list that a vault unlock, sync
     or lock sets off, the agent wipes 128 KiB of its stack below the loop that did the
     work. Crypto code leaves copies there that no drop reaches, such as an AES key schedule:

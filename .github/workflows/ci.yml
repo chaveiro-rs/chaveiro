@@ -85,7 +85,11 @@ jobs:
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-nextest
+      # The runner's Linux kernel has AF_ALG: the memory sealer's tests must find it there,
+      # not skip. The variable means nothing elsewhere.
       - run: cargo nextest run --workspace --locked --profile ci
+        env:
+          CHAVEIRO_TEST_AF_ALG: "1"
       # nextest does not run doctests.
       - run: cargo test --workspace --doc --locked
       # The step above skips these logins: they need the variable. Here `ssh` logs in to

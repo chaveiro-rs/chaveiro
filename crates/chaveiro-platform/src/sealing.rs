@@ -11,11 +11,20 @@
 
 use chaveiro_core::seal::{MemorySealer, SealingSession};
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
+pub use linux::refuse_af_alg_sockets;
+
 /// A value sealed and opened at detection. Not a secret.
 const PROBE: &[u8] = b"chaveiro memory sealing probe";
+
+/// The length of a second, longer value sealed and opened at detection: longer than a
+/// backend that bounds its requests takes in one (AF_ALG), so its parts are tried too.
+const LONG_PROBE_LEN: usize = 64 * 1024 + 1;
 
 /// The sealer of this system, after a seal and an open with it worked.
 ///
@@ -37,25 +46,40 @@ fn system_sealer() -> Option<&'static dyn MemorySealer> {
     Some(&SEALER)
 }
 
+/// The backend of this system, untried.
+#[cfg(target_os = "linux")]
+fn system_sealer() -> Option<&'static dyn MemorySealer> {
+    static SEALER: linux::AfAlgSealer = linux::AfAlgSealer;
+    Some(&SEALER)
+}
+
 /// The backend of this system, untried: none here yet.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn system_sealer() -> Option<&'static dyn MemorySealer> {
     None
 }
 
-/// Seals [`PROBE`] with `sealer` and opens it again.
+/// Seals [`PROBE`] and a value of [`LONG_PROBE_LEN`] bytes with `sealer` and opens them
+/// again.
 fn probe(sealer: &dyn MemorySealer) -> Result<(), String> {
     let session = SealingSession::with_sealer(sealer).map_err(|error| error.to_string())?;
-    let opened = session.seal(PROBE).and_then(|sealed| sealed.unseal());
-    match opened {
-        Ok(opened) if opened.expose() == PROBE => Ok(()),
-        Ok(_) => Err(format!(
-            "(memory sealing, {}): expected a sealed value to open to what was sealed | \
-             received: other bytes",
-            sealer.backend()
-        )),
-        Err(error) => Err(error.to_string()),
+    let long_probe = vec![0xa5; LONG_PROBE_LEN];
+    for value in [PROBE, &long_probe] {
+        let opened = session.seal(value).and_then(|sealed| sealed.unseal());
+        match opened {
+            Ok(opened) if opened.expose() == value => {}
+            Ok(_) => {
+                return Err(format!(
+                    "(memory sealing, {}): expected a sealed value of {} bytes to open to what \
+                     was sealed | received: other bytes",
+                    sealer.backend(),
+                    value.len()
+                ));
+            }
+            Err(error) => return Err(error.to_string()),
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -106,9 +130,27 @@ mod tests {
         assert_eq!(probe(&InProcessSealer), Ok(()));
         assert_eq!(
             probe(&GarblingSealer).unwrap_err(),
-            "(memory sealing, garbling): expected a sealed value to open to what was sealed | \
-             received: other bytes"
+            "(memory sealing, garbling): expected a sealed value of 29 bytes to open to what \
+             was sealed | received: other bytes"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_detects_af_alg_with_a_real_seal_and_open_or_says_why_not() {
+        match detect_memory_sealer() {
+            Ok(sealer) => assert_eq!(sealer.backend(), "AF_ALG"),
+            Err(reason) => {
+                assert!(
+                    std::env::var_os("CHAVEIRO_TEST_AF_ALG").is_none(),
+                    "(CHAVEIRO_TEST_AF_ALG set): expected AF_ALG detected | received: {reason}"
+                );
+                assert!(
+                    reason.starts_with("(memory sealing, AF_ALG): expected to "),
+                    "(fallback reason): expected the AF_ALG step that failed | received: {reason}"
+                );
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -120,7 +162,7 @@ mod tests {
         assert_eq!(session.seal(b"x").unwrap().unseal().unwrap().expose(), b"x");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     #[test]
     fn a_system_without_a_backend_says_so() {
         let reason = detect_memory_sealer().map(|sealer| sealer.backend()).unwrap_err();

@@ -44,8 +44,13 @@ impl Sandbox {
 
     /// Runs the agent with `arguments`, killing it at the deadline.
     fn run(&self, arguments: &[&Path]) -> Output {
+        self.run_command(Command::new(env!("CARGO_BIN_EXE_chaveiro-agent")), arguments)
+    }
+
+    /// Runs `command`, the agent prepared by the caller, as [`Sandbox::run`] does.
+    fn run_command(&self, mut command: Command, arguments: &[&Path]) -> Output {
         let text = |path: PathBuf| path.display().to_string().replace('\\', "/");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_chaveiro-agent"))
+        let mut child = command
             .args(arguments)
             .env("CHAVEIRO_CONFIG_DIR", text(self.path("config")))
             .env("CHAVEIRO_STATE_DIR", text(self.path("state")))
@@ -103,15 +108,52 @@ fn check_prints_a_verdict_on_standard_output_and_exits_0_for_a_valid_file() {
         rest.starts_with("Install:\n  install directory  "),
         "(stdout): expected the writable build directory to be warned about | received: {rest}"
     );
-    // Last, what would seal the secrets of an unlocked vault.
+    // Last, what would seal the secrets of an unlocked vault. On Linux the kernel may lack
+    // AF_ALG; CI's has it and says so with CHAVEIRO_TEST_AF_ALG.
     let memory = if cfg!(windows) {
         "Memory: unlocked secrets would be sealed under CryptProtectMemory.\n"
+    } else if cfg!(target_os = "linux")
+        && (std::env::var_os("CHAVEIRO_TEST_AF_ALG").is_some()
+            || !rest.contains("Memory: unlocked secrets would only be pinned"))
+    {
+        "Memory: unlocked secrets would be sealed under AF_ALG.\n"
     } else {
         "Memory: unlocked secrets would only be pinned, not sealed: "
     };
     assert!(
         rest.contains(memory),
         "(stdout): expected the memory line {memory:?} | received: {rest}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code, reason = "`pre_exec` installs the seccomp filter in the child")]
+#[test]
+fn check_says_secrets_would_only_be_pinned_where_seccomp_refuses_af_alg() {
+    use std::os::unix::process::CommandExt;
+
+    let sandbox = Sandbox::new("check-seccomp");
+    let file = sandbox.path("good.toml");
+    fs::write(&file, "[agent]\nprompt_timeout = \"30s\"\n").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chaveiro-agent"));
+    // SAFETY: the closure runs in the forked child before `exec` and makes two `prctl`
+    // calls on a static filter, which allocate nothing and are async-signal-safe.
+    unsafe {
+        command.pre_exec(chaveiro_platform::sealing::refuse_af_alg_sockets);
+    }
+
+    let output =
+        sandbox.run_command(command, &[Path::new("--check"), Path::new("--config"), &file]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "(exit status): expected 0 | stdout: {stdout}");
+    let memory = "Memory: unlocked secrets would only be pinned, not sealed: (memory sealing, \
+                  AF_ALG): expected to open an AF_ALG socket | received: Address family not \
+                  supported by protocol (os error 97): the kernel has no AF_ALG, or a seccomp \
+                  filter refuses it\n";
+    assert!(
+        stdout.contains(memory),
+        "(stdout under a filter refusing AF_ALG): expected {memory:?} | received: {stdout}"
     );
 }
 
