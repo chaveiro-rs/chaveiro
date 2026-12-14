@@ -97,14 +97,51 @@ fn a_kdbx_3_save_writes_the_header_hash_and_the_pool_into_meta() {
         )),
         "(Meta HeaderHash): expected the SHA-256 of the new header"
     );
-    // Gzip database: every binary compressed. The two copies of "alpha" are one, the binary
-    // no entry used is gone, and the protected one stays protected.
+    // The two copies of "alpha" are one, the binary no entry used is gone, and the protected
+    // one stays protected. KeePass 2 never decompresses a protected binary, so it is written
+    // uncompressed even in a gzip database.
     assert_eq!(xml.matches("<Binary ID=").count(), 1, "(Meta Binaries): expected one binary");
-    assert!(xml.contains("<Binary ID=\"0\" Compressed=\"True\" Protected=\"True\">"));
+    assert!(
+        xml.contains("<Binary ID=\"0\" Protected=\"True\">"),
+        "(protected Meta binary): expected Protected and no Compressed attribute | received: {:?}",
+        binary_tags(xml)
+    );
     assert!(decrypted.binaries.is_empty(), "(KDBX 3): expected no inner header pool");
     let mail = mail_entry(&read_database(&saved.bytes, &key)).clone();
     assert_eq!(mail.attachment("a.txt").unwrap().data.expose(), b"alpha");
     assert_eq!(mail.attachment("b.txt").unwrap().data.expose(), b"alpha");
+}
+
+/// The opening `<Binary ...>` tags of `xml`, for a failure message.
+fn binary_tags(xml: &str) -> Vec<&str> {
+    xml.match_indices("<Binary ID=")
+        .map(|(at, _)| &xml[at..at + xml[at..].find('>').map_or(0, |end| end + 1)])
+        .collect()
+}
+
+#[test]
+fn a_kdbx_3_save_compresses_only_the_binaries_that_are_not_protected() {
+    let key = composite();
+    let writer = v3_writer();
+    // b.txt gets its own unprotected binary instead of a second copy of "alpha".
+    let xml = v3_xml(&writer, &bin_enabled()).replace(
+        &STANDARD.encode(gzip_compress(b"alpha")),
+        &STANDARD.encode(gzip_compress(b"delta")),
+    );
+    let editor = open_editor(&writer.write(&key, &with_header_hash(&xml)), &key);
+    let saved = save(&editor, &key, 1);
+    let header = Header::parse(&saved.bytes).unwrap();
+    let decrypted =
+        decrypt_file(&saved.bytes, &header, &saved.transformed, &ParseLimits::default()).unwrap();
+    let xml = decrypted.xml().unwrap();
+    assert_eq!(
+        binary_tags(xml),
+        ["<Binary ID=\"0\" Protected=\"True\">", "<Binary ID=\"1\" Compressed=\"True\">"],
+        "(Meta binaries of a gzip KDBX 3 file): expected the protected one uncompressed"
+    );
+    let mail = mail_entry(&read_database(&saved.bytes, &key)).clone();
+    assert_eq!(mail.attachment("a.txt").unwrap().data.expose(), b"alpha");
+    assert_eq!(mail.attachment("b.txt").unwrap().data.expose(), b"delta");
 }
 
 #[test]

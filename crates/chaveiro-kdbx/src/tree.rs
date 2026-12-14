@@ -585,9 +585,10 @@ impl TreeWriter<'_> {
         self.out.push_str("</HeaderHash>");
     }
 
-    /// `<Binaries>` with one `<Binary ID="n">` per pool binary: gzipped when the database is,
-    /// then XORed with the inner stream when protected, then base64, the order the reader
-    /// undoes.
+    /// `<Binaries>` with one `<Binary ID="n">` per pool binary: XORed with the inner stream
+    /// when protected, else gzipped when the database is, then base64. KeePass 2 never
+    /// compresses a protected binary and reads one without decompressing it, so a protected
+    /// binary that was also compressed would read back as its gzip stream there.
     fn meta_binaries(&mut self, kdbx3: &Kdbx3Meta<'_>) -> Result<(), KdbxError> {
         if kdbx3.binaries.is_empty() {
             self.out.push_str("<Binaries/>");
@@ -596,12 +597,13 @@ impl TreeWriter<'_> {
         self.out.push_str("<Binaries>");
         for (index, binary) in kdbx3.binaries.iter().enumerate() {
             let _ = write!(self.out, "<Binary ID=\"{index}\"");
-            let mut bytes = Zeroizing::new(if kdbx3.compress {
+            let compress = kdbx3.compress && !binary.is_protected();
+            let mut bytes = Zeroizing::new(if compress {
                 gzip_compress(binary.data.expose())
             } else {
                 binary.data.expose().to_vec()
             });
-            if kdbx3.compress {
+            if compress {
                 self.out.push_str(" Compressed=\"True\"");
             }
             if binary.is_protected() {
@@ -951,10 +953,13 @@ mod tests {
                 "(header hash after Generator): {}",
                 written.as_str()
             );
+            // Only the plain binary is compressed: KeePass 2 never decompresses a protected one.
             let compressed = if compress { " Compressed=\"True\"" } else { "" };
             assert!(
-                written.contains(&format!("<Binary ID=\"0\"{compressed} Protected=\"True\">")),
-                "(protected binary, compressed {compress}): {}",
+                written.contains("<Binary ID=\"0\" Protected=\"True\">")
+                    && written.contains(&format!("<Binary ID=\"1\"{compressed}>")),
+                "(binaries, database compressed {compress}): expected the protected one \
+                 uncompressed | received: {}",
                 written.as_str()
             );
             let mut pool = BinaryPool::from_inner_header(Vec::new());
