@@ -110,6 +110,12 @@ pub(super) fn is_typed_string(entry: &Entry, key: &str) -> bool {
     })
 }
 
+/// Whether string `key` is one of the strings of `kind` that a listing shows: not one of
+/// its secrets, which are protected.
+pub(super) fn is_listed_typed_string(kind: TypedKind, key: &str) -> bool {
+    kind.strings().iter().any(|(name, protected)| !protected && *name == key)
+}
+
 /// The value of string `key` of `entry`, when it holds one.
 pub(super) fn plain_of(entry: &Entry, key: &str) -> Option<String> {
     entry
@@ -374,7 +380,12 @@ pub(super) fn stored_typed_secrets(entry: &Entry, kind: TypedKind) -> Vec<Secret
     secrets
         .iter()
         .copied()
-        .filter(|field| secret_key(kind, *field).is_some_and(|key| plain_of(entry, key).is_some()))
+        .filter(|field| {
+            // Looked at where it is: a copy would leave the number in memory nobody wipes.
+            secret_key(kind, *field).is_some_and(|key| {
+                entry.field(key).is_some_and(|stored| !stored.value.expose().is_empty())
+            })
+        })
         .collect()
 }
 

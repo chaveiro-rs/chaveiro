@@ -63,7 +63,8 @@ fn reopened(scratch: &Scratch) -> KeePassAccount {
     account
 }
 
-fn entry_of<'a>(account: &'a KeePassAccount, id: &str) -> &'a chaveiro_kdbx::Entry {
+/// Entry `id` with every value opened.
+fn entry_of(account: &KeePassAccount, id: &str) -> chaveiro_kdbx::Entry {
     account.unlocked.as_ref().unwrap().entries.entry(id).unwrap()
 }
 
@@ -222,7 +223,8 @@ fn an_edit_changes_what_the_user_changed_and_keeps_what_chaveiro_does_not_show()
     assert_eq!(string_of(&account, &alpha, "Added").as_deref(), Some("yes"));
     // What the listing never shows is still there, byte for byte.
     assert_eq!(string_of(&account, &alpha, "TOTP Seed").as_deref(), Some("JBSWY3DPEHPK3PXP"));
-    let report = entry_of(&account, &alpha).attachment("report.txt").unwrap();
+    let alpha_entry = entry_of(&account, &alpha);
+    let report = alpha_entry.attachment("report.txt").unwrap();
     assert_eq!(report.data.expose(), b"the report");
     // The version before the edit joined the two old ones.
     assert_eq!(history_len(&account, &alpha), 3);
@@ -1142,8 +1144,11 @@ fn a_kdbx_3_database_takes_writes_and_stays_kdbx_3() {
     let account = unlocked();
     assert_eq!(string_of(&account, &created, "UserName").as_deref(), Some("bob"));
     assert_eq!(string_of(&account, &login_id, "Password").as_deref(), Some("edited-in-kdbx-3"));
-    let attachment = entry_of(&account, &login_id).attachment("notes.txt");
-    assert!(attachment.is_some(), "(attachment in Meta/Binaries): expected it kept");
+    let login = entry_of(&account, &login_id);
+    assert!(
+        login.attachment("notes.txt").is_some(),
+        "(attachment in Meta/Binaries): expected it kept"
+    );
 }
 
 #[test]

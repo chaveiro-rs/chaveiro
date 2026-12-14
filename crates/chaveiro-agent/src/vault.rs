@@ -2221,7 +2221,14 @@ impl VaultService {
 
     /// The items of the unlocked vault, as [`VaultAccount::items`].
     pub fn items(&self) -> Result<Vec<VaultItem>, VaultError> {
-        self.account().items()
+        let started = Instant::now();
+        let items = self.account().items()?;
+        crate::diagnostics::debug(format_args!(
+            "timing: listed {} items in {} µs",
+            items.len(),
+            started.elapsed().as_micros()
+        ));
+        Ok(items)
     }
 
     /// The items of the unlocked vault in the trash, as [`VaultAccount::trashed_items`].

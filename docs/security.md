@@ -1530,17 +1530,29 @@ When the vault is a KeePass database file, the above holds with these difference
   digest, and wipe it after. The agent keeps no decrypted copy of the document for
   writing: it keeps the file's bytes as it read them, still encrypted, and a write or a
   change of master key opens the derived key, decrypts them into an editor while other
-  requests go on, and drops the editor once the file is saved. The entries read are held
-  decrypted, in memory wiped when the vault locks. The inner stream key, which hides
-  protected values inside the file, is used while the file is parsed and not kept.
+  requests go on, and drops the editor once the file is saved. The inner stream key, which
+  hides protected values inside the file, is used while the file is parsed and not kept.
+- The entries are sealed in the same session. What the list shows stays in plain memory:
+  the title, user name and addresses of an entry, a card's cardholder, brand and expiry,
+  an identity's names, address and contact details, the names of custom fields, the
+  folder, and an SSH key's public key, certificate and policy. The list itself, with a
+  card's last four digits, is worked out at the read. Every other value is sealed: the
+  password, the notes, custom fields (shown or hidden), the strings of a TOTP seed, a
+  card's number and code, an identity's numbers, and every attachment, SSH keys included.
+  The earlier versions of an entry, its history, are not held at all. A `vault get` opens
+  the one value it asks for, a TOTP code the strings of its seed, a signature the key's
+  attachment and the password that may be its passphrase, and an edit every string of the
+  entry it changes. Each copy is wiped once the request is answered, except the value of a
+  custom field shown as text that an edit opens: the item an edit starts from holds it as
+  plain text, so it stays in freed memory until that memory is used again.
 - When the system sealer stops working while the database is unlocked, nothing sealed
   opens any more. The agent logs why and locks the vault, which a new unlock seals again.
 - A locked database lists its SSH keys from a record in the cache directory
   (`vault/keepass.json`): the name, entry id and public key of each, and the settings of
   the last key derivation. Nothing vouches for it, so it decides nothing, as with the
   index of an account. It holds no secret.
-- The passphrase of an SSH key is the entry's password, read from the unlocked database.
-  The decrypted key stays in the agent's memory until the vault locks.
+- The passphrase of an SSH key is the entry's password. Both are opened for each
+  signature, and the decrypted key is wiped after it, as a vault key of an account is.
 - [Quick unlock](#quick-unlock) seals that digest instead of an account's key, bound to
   the paths of the database and its key file. An envelope that no longer opens the
   database, because its password changed, is deleted with its Windows Hello key.

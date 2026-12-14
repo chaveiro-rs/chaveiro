@@ -272,6 +272,101 @@ fn a_sealer_that_fails_while_unlocked_locks_the_vault_and_the_log_says_why() {
 }
 
 #[test]
+fn the_values_of_the_entries_are_sealed_in_the_session_of_the_read_and_kept_out_of_plain() {
+    let (_scratch, account) = unlocked_fixture("sealed-values");
+    let unlocked = account.unlocked.as_ref().unwrap();
+    let session = unlocked._session.id();
+    let sealed: Vec<&SealedValue> = unlocked.entries.sealed_values().collect();
+    assert!(
+        sealed.len() > 10,
+        "(sealed values): expected the fixture's secrets | received: {}",
+        sealed.len()
+    );
+    assert!(
+        sealed.iter().all(|value| value.session_id() == session),
+        "(sealed values): expected every one in the session of the read"
+    );
+    // The secrets the other tests reveal from this file are nowhere in what stays plain.
+    for shape in unlocked.entries.shapes() {
+        for field in &shape.fields {
+            for secret in ["current-password-3", "first pet: Rex"] {
+                assert!(
+                    !field.value.expose().contains(secret),
+                    "(plain string {} of \"{}\"): expected no secret | received: {secret}",
+                    field.key,
+                    shape.title().unwrap_or_default()
+                );
+            }
+        }
+        assert!(
+            shape.attachments.iter().all(|attachment| attachment.data.is_empty()),
+            "(attachments of \"{}\"): expected them all sealed",
+            shape.title().unwrap_or_default()
+        );
+    }
+    // What the listing shows still reads, and every secret it lists opens.
+    let items = account.items().unwrap();
+    let login = item_named(&items, "Example login");
+    assert_eq!(login.username.as_deref(), Some("alice"));
+    assert_eq!(
+        revealed(&account, login, SecretField::Password).as_deref(),
+        Some("current-password-3")
+    );
+}
+
+#[test]
+fn no_value_of_an_entry_opens_once_the_session_of_its_read_ended() {
+    let (_scratch, mut account) = unlocked_fixture("sealed-values-ended");
+    let items: Vec<VaultItem> =
+        account.items().unwrap().into_iter().chain(account.trashed_items().unwrap()).collect();
+    let Unlocked { _session, key, canary, copy, entries, editable, file, read_at } =
+        account.unlocked.take().unwrap();
+    drop(_session);
+    account.unlocked = Some(Unlocked {
+        _session: SealingSession::start().unwrap(),
+        key,
+        canary,
+        copy,
+        entries,
+        editable,
+        file,
+        read_at,
+    });
+
+    let ended = |what: String, error: VaultError| {
+        assert!(
+            error.to_string().contains("expected its sealing session"),
+            "({what}): expected the ended session named | received: {error}"
+        );
+    };
+    let mut tried = 0;
+    for item in &items {
+        for field in
+            item.stored_secrets.iter().filter(|field| **field != SecretField::SshPrivateKey)
+        {
+            let error = account.reveal(&item.id, *field, 1_700_000_000).unwrap_err();
+            ended(format!("{} {field:?}", item.name), error);
+            tried += 1;
+        }
+        if item.public_key.is_some() {
+            ended(
+                format!("{} private key", item.name),
+                account.ssh_private_key(&item.id).unwrap_err(),
+            );
+            tried += 1;
+        }
+    }
+    assert!(tried > 5, "(values tried): expected the fixture's secrets | received: {tried}");
+    let login = item_named(&items, "Example login");
+    ended("editable login".to_owned(), account.editable_item(&login.id).unwrap_err());
+    // The listing holds no secret, and still lists.
+    assert_eq!(
+        account.items().unwrap().len(),
+        items.len() - account.trashed_items().unwrap().len()
+    );
+}
+
+#[test]
 fn a_sealed_database_key_of_another_length_is_refused() {
     let session = SealingSession::start().unwrap();
     let short = session.seal(&[7; 16]).unwrap();
@@ -281,4 +376,185 @@ fn a_sealed_database_key_of_another_length_is_refused() {
     );
     let right = session.seal(&[7; 32]).unwrap();
     assert_eq!(with_opened_key(&right, |key| *key).unwrap(), [7; 32]);
+}
+
+/// The secrets of [`every_kind_of_entry`], by the entry that holds them.
+const LOGIN_SECRETS: [&str; 4] =
+    ["login-password-7q", "login-notes-7q", "hidden-field-7q", "JBSWY3DPEHPK3PXP"];
+/// A login's custom field shown as text: sealed while held, like the others.
+const TEXT_FIELD_SECRET: &str = "text-field-7q";
+const CARD_SECRETS: [&str; 2] = ["4111111111111111", "card-code-7q"];
+const IDENTITY_SECRETS: [&str; 3] = ["078-05-1120", "X12345678Q", "D-1234-5678-90"];
+const KEY_ENTRY_SECRET: &str = "key-entry-token-7q";
+
+/// An unlocked database with a login, a card, an identity and an SSH key entry, each with
+/// the secrets its kind holds.
+fn every_kind_of_entry(label: &str) -> (Scratch, KeePassAccount) {
+    let scratch = Scratch::new(label);
+    let mut writer = Kdbx4Writer::new();
+    let mut login = TestEntry::login(1, "site", "ana", LOGIN_SECRETS[0]);
+    login.fields.extend([
+        field("Notes", LOGIN_SECRETS[1], false),
+        field("Recovery", LOGIN_SECRETS[2], true),
+        field("otp", &format!("otpauth://totp/x?secret={}", LOGIN_SECRETS[3]), true),
+        field("PIN", TEXT_FIELD_SECRET, false),
+    ]);
+    let mut card = TestEntry::login(2, "visa", "", "");
+    card.fields.extend([
+        field("chaveiro.type", "card", false),
+        field("Brand", "Visa", false),
+        field("Card number", CARD_SECRETS[0], true),
+        field("Security code", CARD_SECRETS[1], true),
+    ]);
+    let mut identity = TestEntry::login(3, "papers", "ana", "");
+    identity.fields.extend([
+        field("chaveiro.type", "identity", false),
+        field("First name", "Ana", false),
+        field("Social security number", IDENTITY_SECRETS[0], true),
+        field("Passport number", IDENTITY_SECRETS[1], true),
+        field("License number", IDENTITY_SECRETS[2], true),
+    ]);
+    let key = ssh_entry(
+        &mut writer,
+        4,
+        "deploy key",
+        KEY_PASSPHRASE,
+        &ssh_fixture("id_ed25519"),
+        vec![field("chaveiro.gate", "none", false), field("Deploy token", KEY_ENTRY_SECRET, true)],
+    );
+    scratch.hold_bytes(&written_database(&writer, vec![login, card, identity, key]));
+    let mut account = scratch.account_accepting_weak_kdf();
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+    (scratch, account)
+}
+
+/// Every secret [`every_kind_of_entry`] holds, the private key's text included.
+fn every_secret() -> Vec<String> {
+    let private_key = ssh_fixture("id_ed25519");
+    // A line of the key's body: the armour lines are the same in every key.
+    let key_body = private_key.lines().nth(2).unwrap().to_owned();
+    LOGIN_SECRETS
+        .into_iter()
+        .chain([TEXT_FIELD_SECRET, KEY_ENTRY_SECRET, KEY_PASSPHRASE])
+        .chain(CARD_SECRETS)
+        .chain(IDENTITY_SECRETS)
+        .map(str::to_owned)
+        .chain([key_body])
+        .collect()
+}
+
+#[test]
+fn what_a_read_works_out_and_keeps_in_plain_holds_no_secret_of_any_kind_of_entry() {
+    let (_scratch, account) = every_kind_of_entry("sealed-worked-out");
+    let unlocked = account.unlocked.as_ref().unwrap();
+    let items = account.items().unwrap();
+    for (name, item_type) in [
+        ("site", ItemType::Login),
+        ("visa", ItemType::Card),
+        ("papers", ItemType::Identity),
+        ("deploy key", ItemType::SshKey),
+    ] {
+        let item = item_named(&items, name);
+        assert_eq!(item.item_type, item_type, "(entry {name:?}): expected a {item_type:?}");
+    }
+    let shapes: Vec<String> = unlocked
+        .entries
+        .shapes()
+        .flat_map(|shape| shape.fields.iter().map(|field| field.value.expose().to_owned()))
+        .collect();
+    let kept = [
+        ("listing, keys and notes", unlocked.entries.worked_out()),
+        ("what a write plans against", format!("{:?}", unlocked.editable)),
+        ("plain strings", shapes.join("\n")),
+    ];
+    for secret in every_secret() {
+        for (what, text) in &kept {
+            assert!(
+                !text.contains(&secret),
+                "({what}): expected no secret | received: {secret} in\n{text}"
+            );
+        }
+    }
+    // The card's last four digits are listed by design, and only those.
+    assert_eq!(item_named(&items, "visa").subtitle.as_deref(), Some("Visa, *1111"));
+}
+
+#[test]
+fn opening_an_entry_for_an_edit_leaves_no_unwiped_copy_of_its_secrets() {
+    use crate::test_support::freed_memory::unwiped_copies_freed;
+    use crate::vault::VaultWriting;
+
+    let (_scratch, account) = every_kind_of_entry("sealed-edit-wiped");
+    let items = account.items().unwrap();
+    let cases: [(&str, &[&str]); 4] = [
+        ("site", &LOGIN_SECRETS),
+        ("visa", &CARD_SECRETS),
+        ("papers", &IDENTITY_SECRETS),
+        ("deploy key", &[KEY_ENTRY_SECRET, KEY_PASSPHRASE]),
+    ];
+    for (name, secrets) in cases {
+        let id = &item_named(&items, name).id;
+        for secret in secrets {
+            let freed = unwiped_copies_freed(secret.as_bytes(), || {
+                drop(account.editable_item(id).unwrap());
+            });
+            assert_eq!(
+                freed, 0,
+                "(edit of {name:?}): expected no freed copy of {secret} that was not wiped | \
+                 received: {freed}"
+            );
+        }
+    }
+    // A custom field shown as text is the exception: the item model holds its value as a
+    // plain string, so the copy an edit makes of it is not wiped, as security.md says.
+    let site = &item_named(&items, "site").id;
+    let text_field = unwiped_copies_freed(TEXT_FIELD_SECRET.as_bytes(), || {
+        drop(account.editable_item(site).unwrap());
+    });
+    assert!(
+        text_field > 0,
+        "(edit of a text custom field): expected its unwiped copy, which security.md \
+         describes | received: none; the copy is wiped now, so say so there"
+    );
+}
+
+#[test]
+fn a_reveal_or_a_signature_whose_entry_does_not_open_locks_the_vault() {
+    use std::sync::mpsc;
+
+    use crate::vault::VaultService;
+
+    let (_scratch, account) = every_kind_of_entry("sealed-entry-sealer-fails");
+    let sealer = FailingSealer::leaked();
+    let mut account = account.with_memory_sealer(sealer);
+    account.lock();
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+    let (changed, _changes) = mpsc::channel();
+    let service = VaultService::new(Box::new(account), changed);
+    let items = service.items().unwrap();
+    let card = item_named(&items, "visa").id.clone();
+    let key = item_named(&items, "deploy key");
+    let (key_id, key_blob) = (key.id.clone(), blob_of(key.public_key.as_deref().unwrap()));
+    assert!(
+        service.reveal(&card, SecretField::CardNumber, 0).unwrap().is_some(),
+        "(card number with a working sealer): expected it revealed"
+    );
+
+    sealer.refuse_operations(true);
+    let error = service.reveal(&card, SecretField::CardNumber, 0).unwrap_err().to_string();
+    assert!(error.contains(FAILING_SEALER), "(reveal): expected the sealer's error | {error}");
+    assert!(
+        !service.state().is_unlocked(),
+        "(reveal with a failing sealer): expected the vault locked"
+    );
+
+    sealer.refuse_operations(false);
+    service.prove_password(WRITTEN_PASSWORD).unwrap();
+    assert!(service.private_key(&key_id, &key_blob).is_ok(), "(working sealer): expected a key");
+    sealer.refuse_operations(true);
+    let error = service.private_key(&key_id, &key_blob).unwrap_err();
+    assert!(
+        !service.state().is_unlocked(),
+        "(signature with a failing sealer): expected the vault locked | error: {error:?}"
+    );
 }
