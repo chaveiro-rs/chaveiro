@@ -23,7 +23,7 @@ use crate::win32::CurrentUser;
 
 /// Which part of a restart a re-executed test binary plays.
 const ROLE_VARIABLE: &str = "CHAVEIRO_TEST_RESTART_ROLE";
-/// The value of the started signal's handle, for the restarted role. The agent passes it
+/// The name of the started signal's pipe, for the restarted role. The agent passes it
 /// as an argument, which the test harness would refuse.
 const SIGNAL_VARIABLE: &str = "CHAVEIRO_TEST_RESTART_SIGNAL";
 /// The status the restarted role ends with in a test of a failure before serving.
@@ -220,25 +220,35 @@ fn role_command(name: &str, role: &str) -> Command {
 /// Plays the launcher: starts `restarted_role` the way the agent restarts itself, says how
 /// long it held the full handle, and exits with the status the agent's would.
 fn play_launcher(name: &str, restarted_role: &str) -> ! {
-    let request = ChildRequest::new(std::env::current_exe().unwrap())
-        .args(role_command(name, restarted_role).get_args())
-        .envs([(ROLE_VARIABLE, restarted_role)])
-        .stdin(ChildStdio::inherit())
-        .stdout(ChildStdio::inherit())
-        .stderr(ChildStdio::inherit());
-    let launched =
-        launch(request, |request, value| request.envs([(SIGNAL_VARIABLE, value.to_string())]))
-            .unwrap();
+    let launched = launch(restarted_request(name, restarted_role), |request, signal| {
+        request.envs([(SIGNAL_VARIABLE, signal)])
+    })
+    .unwrap();
     println!("\n{HELD_PREFIX}{}", launched.full_access_held.as_nanos());
     std::process::exit(launched.code);
 }
 
-/// Plays the restarted agent: says its pid, says it serves, and waits for its standard
-/// input to close.
+/// The request that starts this test binary in `restarted_role`, as the agent's restart
+/// starts the agent.
+fn restarted_request(name: &str, restarted_role: &str) -> ChildRequest {
+    ChildRequest::new(std::env::current_exe().unwrap())
+        .args(role_command(name, restarted_role).get_args())
+        .envs([(ROLE_VARIABLE, restarted_role)])
+        .stdin(ChildStdio::inherit())
+        .stdout(ChildStdio::inherit())
+        .stderr(ChildStdio::inherit())
+}
+
+/// Plays the restarted agent: hears from its first process, says its pid, says it serves,
+/// and waits for its standard input to close.
 fn play_restarted() {
-    let value: u64 = std::env::var(SIGNAL_VARIABLE).unwrap().parse().unwrap();
-    let started = StartedSignal { pipe: inherited_pipe(value) };
-    assert!(started.pipe.is_some(), "(started signal {value}): expected an inherited pipe");
+    let value = std::env::var(SIGNAL_VARIABLE).unwrap();
+    let (pipe, outcome) = connect(&SignalName::parse(&value).unwrap()).unwrap();
+    assert!(
+        outcome.is_applied(),
+        "(restart outcome heard over {value}): expected applied | received: {outcome}"
+    );
+    let started = StartedSignal { pipe: Some(pipe) };
     let mut stdout = io::stdout();
     stdout.write_all(format!("\n{PID_PREFIX}{}\n", std::process::id()).as_bytes()).unwrap();
     stdout.flush().unwrap();
@@ -391,11 +401,86 @@ fn the_launcher_exits_with_the_status_of_an_agent_that_ends_before_serving() {
     );
 }
 
+/// A program of the user that reads the pipe's name and connects before the restarted
+/// process is let go with nothing sent, and the restarted process still gets through.
 #[test]
-fn a_value_that_names_no_pipe_gives_no_started_signal() {
-    assert!(inherited_pipe(0).is_none(), "(value 0): expected no pipe");
-    // A handle this process has that is a file, not a pipe.
-    let file = File::open(std::env::current_exe().unwrap()).unwrap();
-    let value = file.as_raw_handle().addr() as u64;
-    assert!(inherited_pipe(value).is_none(), "(a file's handle): expected no pipe");
+fn a_stranger_on_the_pipe_gets_nothing_and_the_restarted_process_gets_through() {
+    const NAME: &str = "a_stranger_on_the_pipe_gets_nothing_and_the_restarted_process_gets_through";
+    match std::env::var(ROLE_VARIABLE).as_deref() {
+        Ok("stranger-launcher") => {
+            let mut stranger = None;
+            let launched = launch(restarted_request(NAME, "restarted"), |request, signal| {
+                // The launcher's own process plays the stranger: its pid is not the child's.
+                let name = SignalName::parse(signal).unwrap();
+                stranger = Some(open_signal_pipe(&name, Duration::from_secs(5)).unwrap());
+                request.envs([(SIGNAL_VARIABLE, signal)])
+            })
+            .unwrap();
+            let mut stranger = stranger.unwrap();
+            let mut heard = [0_u8; 4];
+            let read = stranger.read(&mut heard);
+            assert!(
+                !matches!(read, Ok(count) if count > 0),
+                "(stranger's read): expected nothing, the pipe let go | received: {read:?}"
+            );
+            std::process::exit(launched.code);
+        }
+        Ok("restarted") => return play_restarted(),
+        _ => {}
+    }
+    let output = role_command(NAME, "stranger-launcher").stdin(Stdio::null()).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "(launcher with a stranger on the pipe): expected 0, the restarted process served | \
+         received: {}; stdout: {stdout}; stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        value_after(&stdout, PID_PREFIX).is_some(),
+        "(launcher output): expected the restarted pid | received: {stdout}"
+    );
+}
+
+#[test]
+fn the_restriction_status_reaches_the_restarted_process_as_its_outcome() {
+    let applied = restriction_outcome(restriction_status(&Ok(())));
+    assert!(applied.is_applied(), "(restricted): expected applied | received: {applied}");
+
+    let denied = io::Error::from_raw_os_error(5);
+    let status = restriction_status(&Err(denied));
+    assert_eq!(status, 5, "(access denied): expected its code");
+    let MeasureOutcome::Failed(error) = restriction_outcome(status) else {
+        panic!("(access denied): expected failed");
+    };
+    let expected = format!(
+        "(first process of the restart): expected its own access list restricted | received: {}",
+        io::Error::from_raw_os_error(5)
+    );
+    assert_eq!(error.to_string(), expected);
+
+    let uncoded = restriction_status(&Err(io::Error::other("no code")));
+    assert_eq!(uncoded, NO_ERROR_CODE);
+    let MeasureOutcome::Failed(error) = restriction_outcome(uncoded) else {
+        panic!("(error without a code): expected failed");
+    };
+    assert!(
+        error.to_string().ends_with("received: an error without a code"),
+        "(error without a code): received {error}"
+    );
+}
+
+#[test]
+fn a_pipe_owned_by_nobody_waiting_is_reported_not_found() {
+    let name = SignalName::random().unwrap();
+    let error = connect(&name).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound, "({name}): received {error}");
+    assert!(
+        error.to_string().starts_with(&format!(
+            "(started signal {name}): expected the first process's pipe | received: "
+        )),
+        "({name}): received {error}"
+    );
 }

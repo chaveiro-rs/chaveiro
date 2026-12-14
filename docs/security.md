@@ -585,7 +585,11 @@ Some copies remain out of reach:
   restricted list from the start and no console, and turns the full handle it got back
   into one that can only query and wait (about 10 µs later in tests). It exits once the
   second process serves, with status 0, or with the second process's status if that one
-  ends first, so a launcher sees the exit codes it saw before. The first process lived 80
+  ends first, so a launcher sees the exit codes it saw before. The two talk over a named
+  pipe with a random name that only you can open; the first process answers only a client
+  whose process id is the second process's, and tells it whether restricting its own access
+  list worked. The second reports `launcher_handle_dropped` as applied only after it heard
+  that it did: the option on its command line alone proves nothing. The first process lived 80
   to 350 ms in these runs, elevated or not; in that window the launcher still holds full access to it, and
   through it could change what the second process becomes. A launcher that is already
   hostile gains nothing new from this: it chose which program to start. `chaveiro status

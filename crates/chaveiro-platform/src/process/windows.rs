@@ -121,13 +121,11 @@ impl CreatedChild {
 /// creator's token, as with `std`.
 ///
 /// Of the handles this process holds open and inheritable, only the three standard
-/// streams are inherited, through `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and the ones in
-/// `also_inherited`, which must be inheritable already.
+/// streams are inherited, through `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
 pub(crate) fn create_process(
     request: &ChildRequest,
     descriptor: Option<&SecurityDescriptor>,
     extra_flags: u32,
-    also_inherited: &[HANDLE],
 ) -> io::Result<CreatedProcess> {
     let application = wide_checked(request.program.as_os_str(), "program")?;
     let mut command_line = command_line(&request.program, &request.arguments)?;
@@ -151,12 +149,7 @@ pub(crate) fn create_process(
     startup.StartupInfo.hStdError = raw(&streams[2]);
 
     // A stream this process does not have (no handle) has nothing to inherit.
-    let inherited: Vec<HANDLE> = streams
-        .iter()
-        .flatten()
-        .map(AsRawHandle::as_raw_handle)
-        .chain(also_inherited.iter().copied())
-        .collect();
+    let inherited: Vec<HANDLE> = streams.iter().flatten().map(AsRawHandle::as_raw_handle).collect();
     let attribute_list =
         if inherited.is_empty() { None } else { Some(HandleList::new(inherited)?) };
     let mut flags = CREATE_UNICODE_ENVIRONMENT | NO_CONSOLE_WINDOW | extra_flags;
@@ -251,8 +244,7 @@ fn inheritable_stream(
     }
 }
 
-/// An inheritable duplicate of `source`, with the same access.
-pub(crate) fn duplicate_inheritable(source: HANDLE) -> io::Result<OwnedHandle> {
+fn duplicate_inheritable(source: HANDLE) -> io::Result<OwnedHandle> {
     // SAFETY: the pseudo handle of the current process is always valid.
     let process = unsafe { GetCurrentProcess() };
     let mut duplicate: HANDLE = ptr::null_mut();

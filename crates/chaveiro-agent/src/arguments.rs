@@ -36,9 +36,9 @@ pub enum Invocation {
         /// The configuration file, when given.
         config_file: Option<PathBuf>,
         /// Set in the agent that a first process started out of its launcher's reach: the
-        /// value of [`STARTED_SIGNAL_OPTION`], for
-        /// [`chaveiro_platform::restart::restart_detached`].
-        started_signal: Option<u64>,
+        /// pipe name that followed [`STARTED_SIGNAL_OPTION`], which
+        /// [`chaveiro_platform::restart::restart_detached`] checks.
+        started_signal: Option<String>,
     },
     /// Validate the configuration and the key files it names, without serving.
     Check {
@@ -68,10 +68,10 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Invocation
             Some("--check") => check = true,
             Some(STARTED_SIGNAL_OPTION) => {
                 let value = arguments.next();
-                let number = value.as_ref().and_then(|value| value.to_str()?.parse().ok());
-                started_signal = Some(number.ok_or_else(|| {
+                let name = value.as_ref().and_then(|value| value.to_str()).map(str::to_owned);
+                started_signal = Some(name.ok_or_else(|| {
                     format!(
-                        "({STARTED_SIGNAL_OPTION}): expected a number after it | received: {}",
+                        "({STARTED_SIGNAL_OPTION}): expected a pipe name after it | received: {}",
                         value
                             .map_or_else(|| "nothing".into(), |v| v.to_string_lossy().into_owned())
                     )
@@ -117,19 +117,16 @@ mod tests {
     #[test]
     fn the_started_signal_marks_a_restarted_agent_and_keeps_the_rest() {
         assert_eq!(
-            parse_all(&["--config", "/etc/c.toml", "--started-signal", "1234"]),
+            parse_all(&["--config", "/etc/c.toml", "--started-signal", "chaveiro-restart-12ab"]),
             Ok(Invocation::Run {
                 config_file: Some(PathBuf::from("/etc/c.toml")),
-                started_signal: Some(1234),
+                // The restart checks the name's form, so the parser takes any text.
+                started_signal: Some("chaveiro-restart-12ab".to_owned()),
             })
         );
         assert_eq!(
-            parse_all(&["--started-signal", "pipe"]).unwrap_err(),
-            "(--started-signal): expected a number after it | received: pipe"
-        );
-        assert_eq!(
             parse_all(&["--started-signal"]).unwrap_err(),
-            "(--started-signal): expected a number after it | received: nothing"
+            "(--started-signal): expected a pipe name after it | received: nothing"
         );
         // Not for users, so the help leaves it out.
         assert!(!USAGE.contains(STARTED_SIGNAL_OPTION));

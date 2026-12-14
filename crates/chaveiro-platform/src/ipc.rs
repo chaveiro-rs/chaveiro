@@ -17,7 +17,7 @@ use crate::paths::Endpoint;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[cfg(unix)]
 use unix as sys;

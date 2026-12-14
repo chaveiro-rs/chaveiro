@@ -385,7 +385,7 @@ impl Stream {
 }
 
 /// Refuses a pipe created by anyone but the current user.
-fn ensure_owned_by_current_user(pipe: &File) -> io::Result<()> {
+pub(crate) fn ensure_owned_by_current_user(pipe: &File) -> io::Result<()> {
     let mut owner: PSID = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: the handle is open with READ_CONTROL (part of generic read); `owner` and

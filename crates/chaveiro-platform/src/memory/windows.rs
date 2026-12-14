@@ -215,7 +215,7 @@ fn spawn_in_window<P>(
     let state = DEFAULT_ACCESS.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(access) = state.as_ref() else {
         let (request, prepared) = prepare()?;
-        return Ok((create_process(&request, None, extra_flags, &[])?, prepared));
+        return Ok((create_process(&request, None, extra_flags)?, prepared));
     };
     let restricted = SecurityDescriptor::from_sddl(&access.restricted_sddl)?;
     // SAFETY: `original` holds the TOKEN_DEFAULT_DACL the system wrote, for which it is
@@ -226,8 +226,7 @@ fn spawn_in_window<P>(
     let mut window = SpawnWindow { restricted: &restricted, closed: false };
     // The request goes with the closure, so the child's ends of the pipes close here.
     let created = prepare().and_then(|(request, prepared)| {
-        create_process(&request, Some(&restricted), extra_flags, &[])
-            .map(|created| (created, prepared))
+        create_process(&request, Some(&restricted), extra_flags).map(|created| (created, prepared))
     });
     // Puts the restricted list back, then sweeps the threads.
     match (created, window.close()) {
