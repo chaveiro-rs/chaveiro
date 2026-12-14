@@ -1422,13 +1422,14 @@ impl ItemFormRows {
     }
 
     /// Shows `form`, or none: a closed form leaves no typed value in the window's
-    /// properties. The title, the name, the favorite and the footer are the login form's
-    /// properties, written here while this form is the one open.
+    /// properties. The title, the name, the folder, the favorite and the footer are the
+    /// login form's properties, written here while this form is the one open.
     fn show(&self, app: &App<'_>, form: Option<&ItemEditorView>) {
         let Some(form) = form else {
             if self.shown.replace(false) {
                 app.set_item_form_open(false);
                 app.set_form_name(SharedString::new());
+                app.set_form_folder(SharedString::new());
                 sync_rows(&self.fields, Vec::new());
             }
             return;
@@ -1446,6 +1447,11 @@ impl ItemFormRows {
         if app.get_form_name() != form.name.as_str() {
             app.set_form_name(form.name.as_str().into());
         }
+        if app.get_form_folder() != form.folder.as_str() {
+            app.set_form_folder(form.folder.as_str().into());
+        }
+        app.set_form_folder_shown(form.folder_shown);
+        app.set_form_folder_placeholder(form.folder_placeholder.as_str().into());
         let rows = {
             let mut lists = self.choices.borrow_mut();
             lists.resize_with(form.fields.len(), Default::default);
@@ -1627,6 +1633,7 @@ impl LoginFormRows {
                 app.set_form_notes(SharedString::new());
                 app.set_form_name(SharedString::new());
                 app.set_form_username(SharedString::new());
+                app.set_form_folder(SharedString::new());
                 sync_rows(&self.uris, Vec::new());
             }
             app.set_form_waiting(false);
@@ -1644,6 +1651,9 @@ impl LoginFormRows {
         let [password, totp, notes] = &form.secrets;
         write_back(app.get_form_name(), &form.name, &|text| app.set_form_name(text));
         write_back(app.get_form_username(), &form.username, &|text| app.set_form_username(text));
+        write_back(app.get_form_folder(), &form.folder, &|text| app.set_form_folder(text));
+        app.set_form_folder_shown(form.folder_shown);
+        app.set_form_folder_placeholder(form.folder_placeholder.as_str().into());
         write_back(app.get_form_password(), password, &|text| app.set_form_password(text));
         write_back(app.get_form_totp(), totp, &|text| app.set_form_totp(text));
         write_back(app.get_form_notes(), notes, &|text| app.set_form_notes(text));

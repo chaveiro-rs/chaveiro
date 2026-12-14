@@ -11,9 +11,10 @@
 //! | a shown or hidden custom field     | a string, unprotected or protected                     |
 //! | an SSH key                         | the private key and `KeeAgent.settings` attachments    |
 //!
-//! What KeePass has no place for is refused, not dropped: a favorite, a folder chosen by
-//! id, a checkbox or linked custom field, a card or an identity. A write that said it stored
-//! something and did not would lose it.
+//! The folder is the entry's group, by its path below the root group (`Work/Servers`); the
+//! write module looks it up and makes the groups it lacks. What KeePass has no place for is
+//! refused, not dropped: a favorite, a checkbox or linked custom field, a card or an
+//! identity. A write that said it stored something and did not would lose it.
 //!
 //! An edit is the difference between the item as it was read and as the user changed it, so
 //! it names only what the user touched. That is what lets it be applied to a file another
@@ -105,6 +106,12 @@ fn fields_of(entry: &Entry) -> Vec<CustomField> {
         .collect()
 }
 
+/// The folder of `entry`: its group path below the root group, joined with `/`, as the
+/// item list names it and a write's folder id holds it. `None` in the root group.
+pub(super) fn folder_of(entry: &Entry) -> Option<String> {
+    (!entry.group_path.is_empty()).then(|| entry.group_path.join("/"))
+}
+
 /// The login `entry` is, as an edit starts from it.
 pub(super) fn login_of(entry: &Entry) -> LoginItem {
     LoginItem {
@@ -116,7 +123,7 @@ pub(super) fn login_of(entry: &Entry) -> LoginItem {
         uris: uris_of(entry),
         fields: fields_of(entry),
         favorite: false,
-        folder_id: None,
+        folder_id: folder_of(entry),
     }
 }
 
@@ -127,24 +134,18 @@ pub(super) fn note_of(entry: &Entry) -> NoteItem {
         notes: secret_of(entry, "Notes"),
         fields: fields_of(entry),
         favorite: false,
-        folder_id: None,
+        folder_id: folder_of(entry),
     }
 }
 
-/// Refuses what an entry cannot hold: a favorite, a folder named by id.
-fn check_placement(favorite: bool, folder_id: Option<&str>) -> Result<(), WriteError> {
+/// Refuses what an entry cannot hold: a favorite. The folder is the entry's group, which
+/// the write places it in.
+fn check_favorite(favorite: bool) -> Result<(), WriteError> {
     if favorite {
         return Err(refused(
             "favorite",
             "an item without the favorite mark, which KeePass has no place for",
             "a favorite",
-        ));
-    }
-    if folder_id.is_some() {
-        return Err(refused(
-            "folder",
-            "no folder id, since a new KeePass entry goes in the root group",
-            "a folder id",
         ));
     }
     Ok(())
@@ -220,12 +221,12 @@ fn entry_of(uuid: Uuid, fields: Vec<NewField>, attachments: Vec<NewAttachment>) 
     NewEntry { uuid, group: None, fields, tags: Vec::new(), attachments }
 }
 
-/// The entry that holds `item`, in the root group.
+/// The entry that holds `item`; the write puts it in its folder's group.
 ///
 /// # Errors
 /// [`WriteError::Refused`] for what an entry cannot hold.
 pub(super) fn new_login(uuid: Uuid, item: &LoginItem) -> Result<NewEntry, WriteError> {
-    check_placement(item.favorite, item.folder_id.as_deref())?;
+    check_favorite(item.favorite)?;
     let custom = strings_of_fields(&item.fields)?;
     let mut fields = vec![
         NewField::new("Title", &item.name),
@@ -241,12 +242,12 @@ pub(super) fn new_login(uuid: Uuid, item: &LoginItem) -> Result<NewEntry, WriteE
     Ok(entry_of(uuid, fields, Vec::new()))
 }
 
-/// The entry that holds the secure note `item`, in the root group.
+/// The entry that holds the secure note `item`; the write puts it in its folder's group.
 ///
 /// # Errors
 /// [`WriteError::Refused`] for what an entry cannot hold.
 pub(super) fn new_note(uuid: Uuid, item: &NoteItem) -> Result<NewEntry, WriteError> {
-    check_placement(item.favorite, item.folder_id.as_deref())?;
+    check_favorite(item.favorite)?;
     let custom = strings_of_fields(&item.fields)?;
     let mut fields = vec![
         NewField::new("Title", &item.name),
@@ -305,7 +306,7 @@ fn keeagent_settings(attachment: &str) -> String {
 /// # Errors
 /// [`WriteError::Refused`] for what an entry cannot hold.
 pub(super) fn new_ssh_key(uuid: Uuid, item: &SshKeyItem) -> Result<NewEntry, WriteError> {
-    check_placement(item.favorite, None)?;
+    check_favorite(item.favorite)?;
     let custom = strings_of_fields(&item.fields)?;
     let attachment = key_attachment_name(&item.public_key);
     let mut fields = vec![
@@ -375,7 +376,7 @@ pub(super) fn login_edit(
     old: &LoginItem,
     new: &LoginItem,
 ) -> Result<EntryEdit, WriteError> {
-    check_placement(new.favorite, new.folder_id.as_deref())?;
+    check_favorite(new.favorite)?;
     let mut edit = EntryEdit::default();
     set_standard(&mut edit, "Title", Some(old.name.as_str()), Some(new.name.as_str()));
     set_standard(&mut edit, "UserName", old.username.as_deref(), new.username.as_deref());
@@ -422,7 +423,7 @@ pub(super) fn login_edit(
 /// # Errors
 /// [`WriteError::Refused`] for what an entry cannot hold.
 pub(super) fn note_edit(old: &NoteItem, new: &NoteItem) -> Result<EntryEdit, WriteError> {
-    check_placement(new.favorite, new.folder_id.as_deref())?;
+    check_favorite(new.favorite)?;
     let mut edit = EntryEdit::default();
     set_standard(&mut edit, "Title", Some(old.name.as_str()), Some(new.name.as_str()));
     set_standard(

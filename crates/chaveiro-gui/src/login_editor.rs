@@ -21,6 +21,7 @@ use chaveiro_proto::{
 use zeroize::Zeroizing;
 
 use crate::custom_fields::{CustomEdit, CustomFieldView, CustomFields};
+use crate::folder_draft::FolderDraft;
 use crate::policy_editor::ChoiceView;
 use crate::view::Tone;
 use crate::worker::ItemWrite;
@@ -75,6 +76,8 @@ pub enum LoginEdit {
     RemoveUri(usize),
     /// Favorite or not.
     Favorite(bool),
+    /// The folder typed.
+    Folder(String),
     /// What is typed in a secret's input; empty is "unchanged" for an edit.
     Secret(SecretSlot, String),
     /// Empties a secret the item holds.
@@ -125,6 +128,7 @@ impl LoginEdit {
         Some(match what {
             "name" => Self::Name(text),
             "username" => Self::Username(text),
+            "folder" => Self::Folder(text),
             "uri" => Self::Uri(index?, text),
             other => Self::Secret(SecretSlot::named(other)?, text),
         })
@@ -168,6 +172,7 @@ const fn edit_name(edit: &LoginEdit) -> &'static str {
         LoginEdit::AddUri => "AddUri",
         LoginEdit::RemoveUri(_) => "RemoveUri",
         LoginEdit::Favorite(_) => "Favorite",
+        LoginEdit::Folder(_) => "Folder",
         LoginEdit::Secret(..) => "Secret",
         LoginEdit::ClearSecret(_) => "ClearSecret",
         LoginEdit::ShowPassword(_) => "ShowPassword",
@@ -271,6 +276,12 @@ pub struct LoginEditorView {
     pub uris: Vec<String>,
     /// Favorite.
     pub favorite: bool,
+    /// The folder typed.
+    pub folder: String,
+    /// The folder input shows.
+    pub folder_shown: bool,
+    /// What the empty folder input says.
+    pub folder_placeholder: String,
     /// What was typed or generated for each [`SecretSlot`], in its order.
     pub secrets: [Zeroizing<String>; 3],
     /// What each empty secret input says.
@@ -326,6 +337,7 @@ pub struct LoginEditor {
     username: String,
     uris: Vec<String>,
     favorite: bool,
+    folder: FolderDraft,
     secrets: [Secret; 3],
     password_shown: bool,
     custom: CustomFields,
@@ -378,6 +390,7 @@ impl LoginEditor {
             username: String::new(),
             uris: vec![String::new()],
             favorite: false,
+            folder: FolderDraft::default(),
             secrets: Default::default(),
             password_shown: false,
             custom: CustomFields::default(),
@@ -399,6 +412,13 @@ impl LoginEditor {
     #[must_use]
     pub fn taking_order(mut self, taken: bool) -> Self {
         self.custom = std::mem::take(&mut self.custom).taking_order(taken);
+        self
+    }
+
+    /// The same form, showing the folder input when `taken`: the agent takes a folder.
+    #[must_use]
+    pub fn taking_folders(mut self, taken: bool) -> Self {
+        self.folder = std::mem::take(&mut self.folder).offering(taken);
         self
     }
 
@@ -428,6 +448,7 @@ impl LoginEditor {
             username,
             uris,
             favorite: item.favorite,
+            folder: FolderDraft::listed(item),
             custom: CustomFields::listed(item),
             ..Self::new_login()
         })
@@ -479,6 +500,7 @@ impl LoginEditor {
                 }
             }
             LoginEdit::Favorite(on) => self.favorite = on,
+            LoginEdit::Folder(text) => self.folder.type_text(text),
             LoginEdit::Secret(slot, text) => {
                 *self.secret_mut(slot) = if text.is_empty() && self.original.is_some() {
                     Secret::Unchanged
@@ -599,6 +621,7 @@ impl LoginEditor {
             remove_fields: self.custom.removed(),
             field_order: self.custom.order(),
             favorite: (self.favorite != original.favorite).then_some(self.favorite),
+            folder: self.folder.changed(),
         }
     }
 
@@ -614,6 +637,7 @@ impl LoginEditor {
             notes: notes.created(),
             fields: self.custom.written(),
             favorite: self.favorite,
+            folder: self.folder.created(),
         }
     }
 
@@ -693,6 +717,9 @@ impl LoginEditor {
             username: self.username.clone(),
             uris: self.uris.clone(),
             favorite: self.favorite,
+            folder: self.folder.text().to_owned(),
+            folder_shown: self.folder.shown(),
+            folder_placeholder: self.folder.placeholder().to_owned(),
             secrets: SLOTS.map(|slot| self.secret(slot).shown()),
             secret_placeholders: SLOTS.map(placeholder),
             can_clear: SLOTS
@@ -778,6 +805,7 @@ fn changed_field_words(name: &str) -> Option<&'static str> {
         "totp" => tr!("changed field" => "one-time code"),
         "notes" => tr!("changed field" => "notes"),
         "favorite" => tr!("changed field" => "favorite"),
+        "folder" => tr!("changed field" => "folder"),
         "cardholder_name" => tr!("changed field" => "cardholder"),
         "brand" => tr!("changed field" => "brand"),
         "number" => tr!("changed field" => "card number"),

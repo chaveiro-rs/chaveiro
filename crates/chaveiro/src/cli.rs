@@ -242,6 +242,14 @@ pub fn usage() -> String {
                  and the favorite flags go with every type"),
         ),
         (
+            "      --folder <folder>, --no-folder",
+            tr!("Put the item in a folder, or in none (vault add, vault edit;\n\
+                 --no-folder vault edit only). For a KeePass database the folder\n\
+                 is a group path such as Work/Servers, its missing groups made.\n\
+                 With vault list, list the items of that folder and those under\n\
+                 it, or with --no-folder those in none"),
+        ),
+        (
             "      --password",
             tr!("Type a new password (vault edit; vault add asks unless told\n\
                  otherwise)"),
@@ -388,12 +396,15 @@ pub enum Command {
     VaultSync,
     /// `chaveiro vault quick-unlock [status | enable [--yes] | disable]`.
     VaultQuickUnlock(QuickUnlockAction),
-    /// `chaveiro vault list [<search>] [--trash]`.
+    /// `chaveiro vault list [<search>] [--trash] [--folder <path> | --no-folder]`.
     VaultList {
         /// Text the name, the subtitle or a URI has to contain.
         search: Option<String>,
         /// List the items in the trash instead.
         trash: bool,
+        /// The folder whose items to list, its subfolders' included; empty for the items in
+        /// no folder.
+        folder: Option<String>,
         /// Print JSON.
         json: bool,
     },
@@ -657,6 +668,16 @@ impl NewItem {
             Self::Identity(identity) => &identity.name,
         }
     }
+
+    /// The folder `--folder` puts the item in.
+    #[must_use]
+    pub fn folder(&self) -> Option<&str> {
+        match self {
+            Self::Note(note) => note.folder.as_deref(),
+            Self::Card(card) => card.folder.as_deref(),
+            Self::Identity(identity) => identity.folder.as_deref(),
+        }
+    }
 }
 
 /// What `vault edit` changes in a secure note, card or identity.
@@ -678,6 +699,16 @@ impl ItemChanges {
             Self::Note(changes) => changes.field_order.as_deref(),
             Self::Card(changes) => changes.field_order.as_deref(),
             Self::Identity(changes) => changes.field_order.as_deref(),
+        }
+    }
+
+    /// The folder `--folder` or `--no-folder` moves the item to: empty for none.
+    #[must_use]
+    pub fn folder(&self) -> Option<&str> {
+        match self {
+            Self::Note(changes) => changes.folder.as_deref(),
+            Self::Card(changes) => changes.folder.as_deref(),
+            Self::Identity(changes) => changes.folder.as_deref(),
         }
     }
 }
@@ -1012,6 +1043,8 @@ struct WriteOptions {
     /// `--field-order`, each name in turn.
     field_order: Option<Vec<String>>,
     favorite: Option<bool>,
+    /// `--folder <path>`, or `--no-folder` as an empty one.
+    folder: Option<String>,
     password_prompt: bool,
     password_stdin: bool,
     /// `--secrets-stdin`.
@@ -1253,6 +1286,8 @@ impl WriteOptions {
             )?),
             "--favorite" => self.favorite = Some(true),
             "--no-favorite" => self.favorite = Some(false),
+            "--folder" => self.folder = Some(option_value(parser, name, "a folder")?),
+            "--no-folder" => self.folder = Some(String::new()),
             "--password" => self.password_prompt = true,
             "--password-stdin" => self.password_stdin = true,
             "--secrets-stdin" => self.secrets_stdin = true,
@@ -1339,6 +1374,13 @@ impl WriteOptions {
         Ok(true)
     }
 
+    /// Takes `--folder` and `--no-folder` out of the options given, for `vault list`, which
+    /// lists the items of a folder: `Some("")` for the items in none.
+    fn take_folder_filter(&mut self) -> Option<String> {
+        self.given.retain(|option| !matches!(*option, "--folder" | "--no-folder"));
+        self.folder.take()
+    }
+
     /// Refuses the first option given that is not in `takes`, naming the commands that
     /// take it.
     fn refuse_others(&self, takes: &[&str], words: &[String]) -> Result<(), String> {
@@ -1350,8 +1392,8 @@ impl WriteOptions {
 }
 
 /// The options `vault add` and `vault edit` take for every type of item.
-const COMMON_ITEM_OPTIONS: [&str; 5] =
-    ["--notes", "--field", "--hidden-field", "--favorite", "--secrets-stdin"];
+const COMMON_ITEM_OPTIONS: [&str; 6] =
+    ["--notes", "--field", "--hidden-field", "--favorite", "--folder", "--secrets-stdin"];
 
 /// The options only a login takes.
 const LOGIN_OPTIONS: [&str; 6] =
@@ -1365,7 +1407,8 @@ const CARD_OPTIONS: [&str; 6] =
 const IDENTITY_OPTIONS: [&str; 1] = ["--identity"];
 
 /// The options only `vault edit` takes.
-const EDIT_ONLY_OPTIONS: [&str; 4] = ["--name", "--remove-field", "--field-order", "--no-favorite"];
+const EDIT_ONLY_OPTIONS: [&str; 5] =
+    ["--name", "--remove-field", "--field-order", "--no-favorite", "--no-folder"];
 
 /// The rules flags.
 const RULE_OPTIONS: [&str; 6] = [
@@ -1427,6 +1470,7 @@ fn write_command(
                 notes: options.notes,
                 fields: options.fields,
                 favorite: options.favorite.unwrap_or(false),
+                folder: options.folder,
             };
             Ok(Command::VaultAdd { login, password, asked: options.asked, json, secrets_stdin })
         }
@@ -1445,6 +1489,7 @@ fn write_command(
                 remove_fields: options.remove_fields,
                 field_order: options.field_order,
                 favorite: options.favorite,
+                folder: options.folder,
             };
             let nothing = changes == VaultLoginChanges::default()
                 && password.is_none()
@@ -1481,7 +1526,7 @@ fn other_item_command(
     json: bool,
     all_words: &[String],
 ) -> Result<Command, String> {
-    let favorite = options.favorite;
+    let (favorite, folder) = (options.favorite, options.folder.clone());
     match words {
         ["vault", "add", name] => {
             let takes: Vec<&str> =
@@ -1503,6 +1548,7 @@ fn other_item_command(
                     notes,
                     fields,
                     favorite,
+                    folder,
                 }),
                 ItemKind::Identity => NewItem::Identity(Box::new(VaultIdentity {
                     name,
@@ -1510,9 +1556,10 @@ fn other_item_command(
                     notes,
                     fields,
                     favorite,
+                    folder,
                 })),
                 ItemKind::Note | ItemKind::Login => {
-                    NewItem::Note(VaultNote { name, notes, fields, favorite })
+                    NewItem::Note(VaultNote { name, notes, fields, favorite, folder })
                 }
             };
             Ok(Command::VaultAddItem { item, asked: options.asked, json, secrets_stdin })
@@ -1548,6 +1595,7 @@ fn other_item_command(
                         remove_fields,
                         field_order,
                         favorite,
+                        folder,
                     };
                     let nothing = changes == VaultCardChanges::default();
                     (ItemChanges::Card(changes), nothing, "--exp-year or --code")
@@ -1561,6 +1609,7 @@ fn other_item_command(
                         remove_fields,
                         field_order,
                         favorite,
+                        folder,
                     };
                     let nothing = changes == VaultIdentityChanges::default();
                     (ItemChanges::Identity(Box::new(changes)), nothing, "--identity email=<email>")
@@ -1573,6 +1622,7 @@ fn other_item_command(
                         remove_fields,
                         field_order,
                         favorite,
+                        folder,
                     };
                     let nothing = changes == VaultNoteChanges::default();
                     (ItemChanges::Note(changes), nothing, "--notes or --name")
@@ -1608,6 +1658,10 @@ fn write_option_commands(option: &str) -> &'static str {
         commands
     } else if RULE_OPTIONS.contains(&option) {
         "vault generate, or --generate"
+    } else if option == "--folder" {
+        "vault add, vault edit or vault list"
+    } else if option == "--no-folder" {
+        "vault edit or vault list"
     } else if EDIT_ONLY_OPTIONS.contains(&option) {
         "vault edit"
     } else {
@@ -1876,10 +1930,15 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
         ["vault", "quick-unlock", "disable"] => {
             Command::VaultQuickUnlock(QuickUnlockAction::Disable)
         }
-        ["vault", "list"] => Command::VaultList { search: None, trash, json },
-        ["vault", "list", search] => {
-            Command::VaultList { search: Some((*search).to_owned()), trash, json }
+        ["vault", "list"] => {
+            Command::VaultList { search: None, trash, folder: write.take_folder_filter(), json }
         }
+        ["vault", "list", search] => Command::VaultList {
+            search: Some((*search).to_owned()),
+            trash,
+            folder: write.take_folder_filter(),
+            json,
+        },
         ["vault", "get", item] => vault_get(item, DEFAULT_VAULT_FIELD, json, copy, show)?,
         ["vault", "get", item, field] => vault_get(item, field, json, copy, show)?,
         ["vault", "add" | "edit", _] => {
@@ -2023,6 +2082,12 @@ mod tests {
 
     #[test]
     fn every_command_is_recognized() {
+        let list = |search: Option<&str>, trash, folder: Option<&str>, json| Command::VaultList {
+            search: search.map(str::to_owned),
+            trash,
+            folder: folder.map(str::to_owned),
+            json,
+        };
         let get = |item: &str, field: &str, json| Command::VaultGet {
             item: item.into(),
             field: field.into(),
@@ -2034,22 +2099,21 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&[&str], Command); 44] = [
+        let cases: [(&[&str], Command); 46] = [
             (&["stop", "--force"], Command::ForceStop),
             (&["--force", "stop"], Command::ForceStop),
             (&["ssh", "unlock", "work"], unlock(None)),
             (&["ssh", "unlock", "work", "--for", "1h"], unlock(Some("1h"))),
             (&["--for=90m", "ssh", "unlock", "work"], unlock(Some("1h30m"))),
             (&["ssh", "unlock", "work", "--for", "logout"], unlock(Some("session"))),
-            (&["vault", "list"], Command::VaultList { search: None, trash: false, json: false }),
+            (&["vault", "list"], list(None, false, None, false)),
+            (&["vault", "list", "git hub", "--json"], list(Some("git hub"), false, None, true)),
+            (&["vault", "list", "--trash", "git"], list(Some("git"), true, None, false)),
             (
-                &["vault", "list", "git hub", "--json"],
-                Command::VaultList { search: Some("git hub".into()), trash: false, json: true },
+                &["vault", "list", "--folder", "Work/Servers"],
+                list(None, false, Some("Work/Servers"), false),
             ),
-            (
-                &["vault", "list", "--trash", "git"],
-                Command::VaultList { search: Some("git".into()), trash: true, json: false },
-            ),
+            (&["vault", "list", "git", "--no-folder"], list(Some("git"), false, Some(""), false)),
             (
                 &["vault", "restore", "GitHub", "--json"],
                 Command::VaultRestore { item: "GitHub".into(), json: true },
@@ -2645,6 +2709,8 @@ mod tests {
             "--field",
             "account=1=2",
             "--favorite",
+            "--folder",
+            "Work/Mail",
             "--json",
         ]);
         let login = VaultLogin {
@@ -2662,6 +2728,7 @@ mod tests {
                 kind: None,
             }],
             favorite: true,
+            folder: Some("Work/Mail".into()),
         };
         assert_eq!(
             added,

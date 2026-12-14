@@ -31,6 +31,7 @@ use chaveiro_proto::{
 use zeroize::Zeroizing;
 
 use crate::custom_fields::{CustomEdit, CustomFieldView, CustomFields};
+use crate::folder_draft::FolderDraft;
 use crate::login_editor::{Phase, Secret, changes_words};
 use crate::view::Tone;
 use crate::worker::{ItemWrite, TypedChanges, TypedItem};
@@ -385,6 +386,8 @@ pub enum ItemEdit {
     Name(String),
     /// Favorite or not.
     Favorite(bool),
+    /// The folder typed.
+    Folder(String),
     /// What is typed in the field at this index of [`ItemKind::fields`].
     Text(usize, String),
     /// The choice at this index of the field's choices, as [`ItemFieldView::choices`]
@@ -402,6 +405,7 @@ impl fmt::Debug for ItemEdit {
         match self {
             Self::Name(name) => write!(f, "Name({name:?})"),
             Self::Favorite(on) => write!(f, "Favorite({on})"),
+            Self::Folder(folder) => write!(f, "Folder({folder:?})"),
             Self::Text(index, _) => write!(f, "Text({index}, <typed>)"),
             Self::Choose(index, choice) => write!(f, "Choose({index}, {choice})"),
             Self::Clear(index) => write!(f, "Clear({index})"),
@@ -502,6 +506,12 @@ pub struct ItemEditorView {
     pub name: String,
     /// Favorite.
     pub favorite: bool,
+    /// The folder typed.
+    pub folder: String,
+    /// The folder input shows.
+    pub folder_shown: bool,
+    /// What the empty folder input says.
+    pub folder_placeholder: String,
     /// The type's fields, in order.
     pub fields: Vec<ItemFieldView>,
     /// The custom fields.
@@ -540,6 +550,7 @@ pub struct ItemEditor {
     /// The name was typed in: an empty one is then a problem worth showing.
     name_touched: bool,
     favorite: bool,
+    folder: FolderDraft,
     /// One per field of [`ItemKind::fields`].
     values: Vec<Value>,
     custom: CustomFields,
@@ -604,6 +615,7 @@ impl ItemEditor {
             name: String::new(),
             name_touched: false,
             favorite: false,
+            folder: FolderDraft::default(),
             values: kind.fields().iter().map(|_| known("")).collect(),
             custom: CustomFields::default(),
             phase: Phase::Editing,
@@ -623,6 +635,13 @@ impl ItemEditor {
     #[must_use]
     pub fn taking_order(mut self, taken: bool) -> Self {
         self.custom = std::mem::take(&mut self.custom).taking_order(taken);
+        self
+    }
+
+    /// The same form, showing the folder input when `taken`: the agent takes a folder.
+    #[must_use]
+    pub fn taking_folders(mut self, taken: bool) -> Self {
+        self.folder = std::mem::take(&mut self.folder).offering(taken);
         self
     }
 
@@ -658,6 +677,7 @@ impl ItemEditor {
             name: item.name.clone(),
             name_touched: true,
             favorite: item.favorite,
+            folder: FolderDraft::listed(item),
             values,
             custom: CustomFields::listed(item),
             phase: Phase::Editing,
@@ -707,6 +727,7 @@ impl ItemEditor {
                 self.name_touched = true;
             }
             ItemEdit::Favorite(on) => self.favorite = on,
+            ItemEdit::Folder(text) => self.folder.type_text(text),
             ItemEdit::Text(index, typed) => {
                 if specs.get(index).is_some_and(|spec| matches!(spec.input, Input::Choice(_))) {
                     return;
@@ -815,10 +836,11 @@ impl ItemEditor {
     fn created(&self) -> TypedItem {
         let name = self.name.trim().to_owned();
         let favorite = self.favorite;
+        let folder = self.folder.created();
         let notes = self.value_of("notes");
         let fields = self.custom.written();
         match self.kind {
-            ItemKind::Note => TypedItem::Note(VaultNote { name, notes, fields, favorite }),
+            ItemKind::Note => TypedItem::Note(VaultNote { name, notes, fields, favorite, folder }),
             ItemKind::Card => TypedItem::Card(VaultCard {
                 name,
                 cardholder_name: self.text_of("cardholder_name"),
@@ -830,6 +852,7 @@ impl ItemEditor {
                 notes,
                 fields,
                 favorite,
+                folder,
             }),
             ItemKind::Identity => TypedItem::Identity(VaultIdentity {
                 name,
@@ -837,6 +860,7 @@ impl ItemEditor {
                 notes,
                 fields,
                 favorite,
+                folder,
             }),
         }
     }
@@ -846,6 +870,7 @@ impl ItemEditor {
         let name = self.name.trim();
         let name = (name != original.name).then(|| name.to_owned());
         let favorite = (self.favorite != original.favorite).then_some(self.favorite);
+        let folder = self.folder.changed();
         let notes = self.value_of("notes");
         let fields = self.custom.written();
         let remove_fields = self.custom.removed();
@@ -858,6 +883,7 @@ impl ItemEditor {
                 remove_fields,
                 field_order,
                 favorite,
+                folder,
             }),
             ItemKind::Card => TypedChanges::Card(VaultCardChanges {
                 name,
@@ -872,6 +898,7 @@ impl ItemEditor {
                 remove_fields,
                 field_order,
                 favorite,
+                folder,
             }),
             ItemKind::Identity => TypedChanges::Identity(VaultIdentityChanges {
                 name,
@@ -881,6 +908,7 @@ impl ItemEditor {
                 remove_fields,
                 field_order,
                 favorite,
+                folder,
             }),
         }
     }
@@ -1006,6 +1034,9 @@ impl ItemEditor {
             editing: self.original.is_some(),
             name: self.name.clone(),
             favorite: self.favorite,
+            folder: self.folder.text().to_owned(),
+            folder_shown: self.folder.shown(),
+            folder_placeholder: self.folder.placeholder().to_owned(),
             fields: self
                 .kind
                 .fields()

@@ -1279,6 +1279,8 @@ struct TypedWrite {
     /// A new item's name, or an edit's new one.
     name: Option<String>,
     favorite: Option<bool>,
+    /// The folder a new item goes in, or an edit moves it to; empty for none.
+    folder: Option<String>,
     /// The values written, by the names the fixture keeps them under: a secret by its
     /// `vault-get` name, any other field by its name in the request. An empty one clears.
     values: Vec<(String, String)>,
@@ -1321,6 +1323,7 @@ impl TypedWrite {
             item_type: VaultItemType::SecureNote,
             name: Some(note.name.clone()),
             favorite: Some(note.favorite),
+            folder: note.folder.clone(),
             values: Self::values([("notes", note.notes.as_ref().map(SecretText::expose))]),
             fields: note.fields.clone(),
             remove_fields: Vec::new(),
@@ -1334,6 +1337,7 @@ impl TypedWrite {
             item_type: VaultItemType::SecureNote,
             name: changes.name.clone(),
             favorite: changes.favorite,
+            folder: changes.folder.clone(),
             values: Self::values([("notes", changes.notes.as_ref().map(SecretText::expose))]),
             fields: changes.fields.clone(),
             remove_fields: changes.remove_fields.clone(),
@@ -1362,6 +1366,7 @@ impl TypedWrite {
             item_type: VaultItemType::Card,
             name: Some(card.name.clone()),
             favorite: Some(card.favorite),
+            folder: card.folder.clone(),
             values: Self::card_values([
                 card.cardholder_name.as_deref(),
                 card.brand.as_deref(),
@@ -1383,6 +1388,7 @@ impl TypedWrite {
             item_type: VaultItemType::Card,
             name: changes.name.clone(),
             favorite: changes.favorite,
+            folder: changes.folder.clone(),
             values: Self::card_values([
                 changes.cardholder_name.as_deref(),
                 changes.brand.as_deref(),
@@ -1414,6 +1420,7 @@ impl TypedWrite {
             item_type: VaultItemType::Identity,
             name: Some(identity.name.clone()),
             favorite: Some(identity.favorite),
+            folder: identity.folder.clone(),
             values: Self::identity_values(&identity.identity, identity.notes.as_ref()),
             fields: identity.fields.clone(),
             remove_fields: Vec::new(),
@@ -1427,6 +1434,7 @@ impl TypedWrite {
             item_type: VaultItemType::Identity,
             name: changes.name.clone(),
             favorite: changes.favorite,
+            folder: changes.folder.clone(),
             values: Self::identity_values(&changes.identity, changes.notes.as_ref()),
             fields: changes.fields.clone(),
             remove_fields: changes.remove_fields.clone(),
@@ -2116,7 +2124,7 @@ impl FixtureDaemon {
                         subtitle: login.username.as_deref().and_then(stored),
                         uris: login.uris.iter().filter(|uri| !uri.is_empty()).cloned().collect(),
                         favorite: login.favorite,
-                        folder: None,
+                        folder: login.folder.clone().filter(|folder| !folder.is_empty()),
                         filled_fields: None,
                         custom_fields: Some(
                             login
@@ -2181,6 +2189,9 @@ impl FixtureDaemon {
                         if let Some(favorite) = changes.favorite {
                             held.favorite = favorite;
                         }
+                        if let Some(folder) = &changes.folder {
+                            held.folder = Some(folder.clone()).filter(|folder| !folder.is_empty());
+                        }
                         if let Some(custom) = CustomChanges::of(wanted) {
                             write_custom_fields(
                                 held.custom_fields.get_or_insert_with(Vec::new),
@@ -2234,7 +2245,7 @@ impl FixtureDaemon {
                         subtitle: typed_subtitle(write.item_type, &values),
                         uris: Vec::new(),
                         favorite: write.favorite.unwrap_or(false),
-                        folder: None,
+                        folder: write.folder.clone().filter(|folder| !folder.is_empty()),
                         filled_fields: None,
                         custom_fields: Some(custom),
                         edit_refusal: None,
@@ -2265,6 +2276,9 @@ impl FixtureDaemon {
                         }
                         if let Some(favorite) = write.favorite {
                             held.favorite = favorite;
+                        }
+                        if let Some(folder) = &write.folder {
+                            held.folder = Some(folder.clone()).filter(|folder| !folder.is_empty());
                         }
                         // Items of `items.json` keep their subtitle until a write gives
                         // what it is made of: the fixture holds no brand or names for them.

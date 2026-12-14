@@ -1503,7 +1503,11 @@ impl AppModel {
     /// vault is out of reach, the trash is listed, or the agent does not write.
     pub fn open_new_login(&mut self) {
         if self.can_open_new() {
-            self.login_editor = Some(LoginEditor::new_login().taking_kinds(self.takes_kinds()));
+            self.login_editor = Some(
+                LoginEditor::new_login()
+                    .taking_kinds(self.takes_kinds())
+                    .taking_folders(self.takes_folders()),
+            );
         }
     }
 
@@ -1511,7 +1515,11 @@ impl AppModel {
     /// agent creates that kind.
     pub fn open_new_item(&mut self, kind: ItemKind) {
         if self.can_open_new() && self.creates(kind) {
-            self.item_editor = Some(ItemEditor::new_item(kind).taking_kinds(self.takes_kinds()));
+            self.item_editor = Some(
+                ItemEditor::new_item(kind)
+                    .taking_kinds(self.takes_kinds())
+                    .taking_folders(self.takes_folders()),
+            );
         }
     }
 
@@ -1525,13 +1533,16 @@ impl AppModel {
         if self.write_block(Some(item), false).is_some() {
             return;
         }
-        let (kinds, order) = (self.takes_kinds(), self.takes_order());
+        let (kinds, order, folders) =
+            (self.takes_kinds(), self.takes_order(), self.takes_folders());
         if item.item_type == VaultItemType::Login {
-            self.login_editor = LoginEditor::edit(item)
-                .map(|editor| editor.taking_kinds(kinds).taking_order(order));
+            self.login_editor = LoginEditor::edit(item).map(|editor| {
+                editor.taking_kinds(kinds).taking_order(order).taking_folders(folders)
+            });
         } else {
-            self.item_editor =
-                ItemEditor::edit(item).map(|editor| editor.taking_kinds(kinds).taking_order(order));
+            self.item_editor = ItemEditor::edit(item).map(|editor| {
+                editor.taking_kinds(kinds).taking_order(order).taking_folders(folders)
+            });
         }
     }
 
@@ -1542,14 +1553,14 @@ impl AppModel {
         }
     }
 
-    /// The window's `form-text(what, index, text)`: the name and the custom fields go to
-    /// whichever form is open, anything else to the login form.
+    /// The window's `form-text(what, index, text)`: the name, the folder and the custom
+    /// fields go to whichever form is open, anything else to the login form.
     pub fn form_text(&mut self, what: &str, index: i32, text: String) -> Vec<Effect> {
         if self.item_editor.is_some() {
-            let edit = if what == "name" {
-                Some(ItemEdit::Name(text))
-            } else {
-                CustomEdit::typed(what, index, text).map(ItemEdit::Custom)
+            let edit = match what {
+                "name" => Some(ItemEdit::Name(text)),
+                "folder" => Some(ItemEdit::Folder(text)),
+                _ => CustomEdit::typed(what, index, text).map(ItemEdit::Custom),
             };
             if let Some(edit) = edit {
                 self.edit_item(edit);
@@ -1616,6 +1627,11 @@ impl AppModel {
     /// The agent takes a new order of an item's custom fields.
     fn takes_order(&self) -> bool {
         self.capable(capability::FIELD_ORDER) == Some(true)
+    }
+
+    /// The agent takes a folder with a write.
+    fn takes_folders(&self) -> bool {
+        self.capable(capability::FOLDER) == Some(true)
     }
 
     /// Takes in a change the user made in the form; one that asks for a generated

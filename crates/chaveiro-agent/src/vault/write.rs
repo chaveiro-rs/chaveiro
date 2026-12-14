@@ -33,8 +33,8 @@ use chaveiro_core::policy::{Gate, KeyPolicy};
 use chaveiro_core::policy_change::{PolicySetting as CorePolicySetting, policy_changes};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
-    ControlError, ErrorCode, FIELD_ORDER_TOUCHED, PasswordRules, SecretText, SshKeyMaterial,
-    VaultCard, VaultCardChanges, VaultCustomField, VaultFieldKind, VaultIdentity,
+    ControlError, ErrorCode, FIELD_ORDER_TOUCHED, FOLDER_FIELD, PasswordRules, SecretText,
+    SshKeyMaterial, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldKind, VaultIdentity,
     VaultIdentityChanges, VaultIdentityFields, VaultLogin, VaultLoginChanges, VaultNewSshKey,
     VaultNote, VaultNoteChanges, VaultSshKeyCreated, VaultSshKeyPolicy, VaultWritten,
 };
@@ -54,7 +54,9 @@ use super::commands::{
     not_for_this_vault, open_vault, vault_event,
 };
 use super::items::{Refusal, find_item, shown_name};
-use super::{EditableItem, PlannedWrite, VaultItem, VaultSshKey, VaultState, WriteError};
+use super::{
+    ChosenFolder, EditableItem, PlannedWrite, VaultItem, VaultSshKey, VaultState, WriteError,
+};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -84,6 +86,17 @@ impl NewItem<'_> {
             Self::Card(item) => &item.fields,
             Self::Identity(item) => &item.fields,
         }
+    }
+
+    /// The folder the new item goes in, by name; `None` for no folder.
+    fn folder(&self) -> Option<&str> {
+        let folder = match self {
+            Self::Login(item) => item.folder.as_deref(),
+            Self::Note(item) => item.folder.as_deref(),
+            Self::Card(item) => item.folder.as_deref(),
+            Self::Identity(item) => item.folder.as_deref(),
+        };
+        folder.filter(|folder| !folder.is_empty())
     }
 
     /// The item as the vault writes it. The fields were checked before the dialog, so
@@ -214,6 +227,16 @@ impl Changes<'_> {
             Self::Note(changes) => (&changes.fields, &changes.remove_fields),
             Self::Card(changes) => (&changes.fields, &changes.remove_fields),
             Self::Identity(changes) => (&changes.fields, &changes.remove_fields),
+        }
+    }
+
+    /// The folder the item moves to, by name, if the changes give one: empty for none.
+    fn folder(&self) -> Option<&str> {
+        match self {
+            Self::Login(changes) => changes.folder.as_deref(),
+            Self::Note(changes) => changes.folder.as_deref(),
+            Self::Card(changes) => changes.folder.as_deref(),
+            Self::Identity(changes) => changes.folder.as_deref(),
         }
     }
 
@@ -1463,10 +1486,10 @@ fn carry_out(
     };
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
 
-    let (target, action) = match wanted {
+    let (target, action, listed_folder) = match wanted {
         Wanted::Create(new) => {
             check_new_item(new).map_err(|refusal| refuse(&asked, refusal))?;
-            (asked, wanted.action(None, None, false))
+            (asked, wanted.action(None, None, false), None)
         }
         Wanted::Edit { item, .. } | Wanted::Trash { item } | Wanted::Restore { item } => {
             // A restore looks among the trashed items only, every other write outside them.
@@ -1513,8 +1536,36 @@ fn carry_out(
                     .map_err(|refusal| refuse(&target, refusal))?;
                 action = restore_ssh_key_action(&key, &public, &state.config_in_effect());
             }
-            (target, action)
+            (target, action, found.folder.clone())
         }
+    };
+    // Looked up before the dialog, so a folder the vault has no place for is refused before
+    // the user is asked, and the dialog shows the folder as the vault names it.
+    let folder = chosen_folder(vault, wanted).map_err(|refusal| refuse(&target, refusal))?;
+    let action = match &folder {
+        Some(chosen) => {
+            let name = chosen.as_ref().map(|folder| folder.name.clone());
+            let moves = matches!(wanted, Wanted::Create(_)) || name != listed_folder;
+            if !moves
+                && matches!(wanted, Wanted::Edit { changes, .. } if changes.touched() == [FOLDER_FIELD])
+            {
+                let refusal = Refusal::new(
+                    "nothing-to-change",
+                    format!(
+                        "(vault edit {:?}): expected at least one field to change | received: \
+                         the folder the item is in",
+                        target.name
+                    ),
+                );
+                return Err(refuse(&target, refusal));
+            }
+            if moves {
+                with_change(action, prompt::LoginChange::Folder { folder: name })
+            } else {
+                action
+            }
+        }
+        None => action,
     };
     let restores_a_key = matches!(action, prompt::Action::RestoreSshKey { .. });
 
@@ -1536,14 +1587,25 @@ fn carry_out(
                 refusal.error.with_reason(refusal.reason)
             })?;
     }
+    // The folder id an item is to take, when the write names a folder.
+    let folder_id = folder.map(|chosen| chosen.map(|folder| folder.id));
     let written = match wanted {
         Wanted::Create(new) => {
             // Wiped when dropped, once the write is sent. The fields were checked before
             // the dialog, so building the item does not fail in practice.
-            new.content().and_then(|item| vault.service.write(&PlannedWrite::Create(&item)))
+            new.content().and_then(|mut item| {
+                item.set_folder_id(folder_id.flatten());
+                vault.service.write(&PlannedWrite::Create(&item))
+            })
         }
         Wanted::Edit { changes, .. } => {
-            let change = |item: EditableItem| changes.apply(item);
+            let change = |item: EditableItem| {
+                let mut item = changes.apply(item)?;
+                if let Some(folder_id) = &folder_id {
+                    item.set_folder_id(folder_id.clone());
+                }
+                Ok(item)
+            };
             vault.service.write(&PlannedWrite::Edit { id, change: &change })
         }
         Wanted::Trash { .. } => vault.service.write(&PlannedWrite::Trash { id }),
@@ -1635,6 +1697,47 @@ fn check_new_item(new: &NewItem<'_>) -> Result<(), Refusal> {
     }
     check_field_names(new.fields())?;
     check_field_kinds(new.fields(), "vault add")
+}
+
+/// The folder `wanted` names, as the vault knows it: `None` when the write leaves the item's
+/// folder alone (a new item in no folder, an edit without one), `Some(None)` for an edit
+/// that takes the item out of its folder.
+///
+/// # Errors
+/// The vault's refusal of the folder, before any dialog.
+fn chosen_folder(
+    vault: &OpenVault,
+    wanted: &Wanted<'_>,
+) -> Result<Option<Option<ChosenFolder>>, Refusal> {
+    let asked = match wanted {
+        Wanted::Create(new) => new.folder(),
+        Wanted::Edit { changes, .. } => changes.folder(),
+        Wanted::Trash { .. } | Wanted::Restore { .. } => None,
+    };
+    match asked {
+        None => Ok(None),
+        Some("") => Ok(Some(None)),
+        Some(name) => vault
+            .service
+            .folder(name)
+            .map(|folder| Some(Some(folder)))
+            .map_err(|error| Refusal::new("invalid-folder", error.to_string())),
+    }
+}
+
+/// `action` with `change` among the lines of what a save writes. Only a save has them.
+fn with_change(action: prompt::Action, change: prompt::LoginChange) -> prompt::Action {
+    match action {
+        prompt::Action::SaveLogin { new, mut changes } => {
+            changes.push(change);
+            prompt::Action::SaveLogin { new, changes }
+        }
+        prompt::Action::SaveItem { kind, new, mut changes } => {
+            changes.push(change);
+            prompt::Action::SaveItem { kind, new, changes }
+        }
+        other => other,
+    }
 }
 
 fn check_field_names(fields: &[VaultCustomField]) -> Result<(), Refusal> {
@@ -3913,6 +4016,76 @@ mod tests {
                 refused(running.call(&change_password("card-1")), ErrorCode::Failed, "not-a-login");
             assert!(error.message.contains("received: a card"), "received: {error:?}");
             assert_eq!(running.dialog.shown().len(), 1, "(refused edits): expected no dialog");
+        }
+
+        #[test]
+        fn a_write_names_a_folder_shows_it_in_the_dialog_and_refuses_one_the_vault_lacks() {
+            let stored =
+                EditableItem::Note(NoteItem { name: "Wifi".into(), ..NoteItem::default() });
+            let running = Running::start(
+                "write-folder",
+                "",
+                unlocked_account().with_content("note-1", &stored).with_folders(&["Home"]),
+                &[DialogAnswer::Approve, DialogAnswer::Approve, DialogAnswer::Approve],
+            );
+            let to = |folder: &str| VaultNoteChanges {
+                folder: Some(folder.into()),
+                ..VaultNoteChanges::default()
+            };
+            let edit =
+                |folder: &str| Request::VaultEditNote { item: "Wifi".into(), changes: to(folder) };
+
+            written(running.call(&edit("Home")));
+            let Some(EditableItem::Note(sent)) = running.server.written_item("note-1") else {
+                panic!("(written item): expected the note");
+            };
+            assert_eq!(sent.folder_id.as_deref(), Some("Home"), "(moved note): folder id");
+            assert_eq!(
+                running.dialog.shown()[0].action,
+                prompt::Action::SaveItem {
+                    kind: prompt::ItemKind::SecureNote,
+                    new: false,
+                    changes: vec![prompt::LoginChange::Folder { folder: Some("Home".into()) }],
+                }
+            );
+
+            // The folder the note is in already, and one the vault does not have: refused
+            // before a dialog.
+            let error =
+                refused(running.call(&edit("Home")), ErrorCode::Failed, "nothing-to-change");
+            assert!(error.message.contains("the folder the item is in"), "received: {error:?}");
+            let error =
+                refused(running.call(&edit("Nowhere")), ErrorCode::Failed, "invalid-folder");
+            assert!(error.message.contains("(folder \"Nowhere\")"), "received: {error:?}");
+            assert_eq!(running.dialog.shown().len(), 1, "(refused folders): expected no dialog");
+
+            // An empty folder takes the note out of its folder.
+            written(running.call(&edit("")));
+            let Some(EditableItem::Note(sent)) = running.server.written_item("note-1") else {
+                panic!("(written item): expected the note");
+            };
+            assert_eq!(sent.folder_id, None, "(note taken out of its folder)");
+            assert_eq!(
+                running.dialog.shown()[1].action,
+                prompt::Action::SaveItem {
+                    kind: prompt::ItemKind::SecureNote,
+                    new: false,
+                    changes: vec![prompt::LoginChange::Folder { folder: None }],
+                }
+            );
+
+            // A new item goes in the folder named.
+            let note = VaultNote {
+                name: "Router".into(),
+                folder: Some("Home".into()),
+                ..VaultNote::default()
+            };
+            let created = written(running.call(&Request::VaultCreateNote { note }));
+            let Some(EditableItem::Note(sent)) = running.server.written_item(&created.item_id)
+            else {
+                panic!("(written item): expected the new note");
+            };
+            assert_eq!(sent.folder_id.as_deref(), Some("Home"), "(new note): folder id");
         }
 
         #[test]

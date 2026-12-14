@@ -818,8 +818,13 @@ pub mod capability {
     /// and its kin) is read. A daemon older than it ignores the order and saves the rest,
     /// so a client sends one only to a daemon that lists this.
     pub const FIELD_ORDER: &str = "vault-field-order";
+    /// The `folder` of a new item ([`VaultLogin::folder`](crate::VaultLogin::folder) and
+    /// its kin) and of an edit is read. A daemon older than it ignores the folder and saves
+    /// the item where it was, or in no folder, so a client sends one only to a daemon that
+    /// lists this.
+    pub const FOLDER: &str = "vault-folder";
     /// Every capability, in the order [`capabilities`](crate::capabilities) lists them.
-    pub const ALL: [&str; 3] = [FIELD_KIND, IMPORT_KEY_FILE, FIELD_ORDER];
+    pub const ALL: [&str; 4] = [FIELD_KIND, IMPORT_KEY_FILE, FIELD_ORDER, FOLDER];
 }
 
 /// What this version of the daemon supports, for [`DaemonStatus::capabilities`]: every
@@ -1366,7 +1371,21 @@ pub struct VaultLogin {
     /// Shown among the favorites.
     #[serde(default, skip_serializing_if = "is_false")]
     pub favorite: bool,
+    /// The folder to put the item in, by name; see [`FOLDER_FIELD`]. `None` or empty
+    /// puts it in no folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
+
+/// What the `folder` of a write names. For an account, the name of one of its folders, as
+/// [`VaultItem::folder`] gives it: a folder that does not exist is refused. For a KeePass
+/// database, a group path below the root group, its parts joined with `/` (`Work/Servers`),
+/// as KeePassXC's command line names groups: the first group of each name is taken, and
+/// a group that does not exist is created. A group whose name holds a `/` cannot be named.
+/// In an edit, an empty folder takes the item out of its folder.
+///
+/// A client sends a folder only to a daemon that lists [`capability::FOLDER`].
+pub const FOLDER_FIELD: &str = "folder";
 
 /// A custom field of an item to write.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1442,6 +1461,9 @@ pub struct VaultLoginChanges {
     /// Shown among the favorites, or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorite: Option<bool>,
+    /// The folder to move the item to, as [`FOLDER_FIELD`] says; empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// The name [`VaultLoginChanges::touched`] and its kin give a new order of the custom
@@ -1450,8 +1472,9 @@ pub const FIELD_ORDER_TOUCHED: &str = "field_order";
 
 impl VaultLoginChanges {
     /// What the changes touch, by the names [`Request::VaultGet`] takes: `name`,
-    /// `username`, `password`, `totp`, `notes`, `uri`, `favorite`, [`FIELD_ORDER_TOUCHED`],
-    /// then the custom fields set and removed. Never a value. Empty when nothing changes.
+    /// `username`, `password`, `totp`, `notes`, `uri`, `favorite`, [`FOLDER_FIELD`],
+    /// [`FIELD_ORDER_TOUCHED`], then the custom fields set and removed. Never a value.
+    /// Empty when nothing changes.
     #[must_use]
     pub fn touched(&self) -> Vec<String> {
         touched_names(
@@ -1463,6 +1486,7 @@ impl VaultLoginChanges {
                 ("notes", self.notes.is_some()),
                 ("uri", self.uris.is_some()),
                 ("favorite", self.favorite.is_some()),
+                (FOLDER_FIELD, self.folder.is_some()),
                 (FIELD_ORDER_TOUCHED, self.field_order.is_some()),
             ],
             &self.fields,
@@ -1485,6 +1509,9 @@ pub struct VaultNote {
     /// Shown among the favorites.
     #[serde(default, skip_serializing_if = "is_false")]
     pub favorite: bool,
+    /// The folder, as for [`VaultLogin::folder`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// What [`Request::VaultEditNote`] changes, as [`VaultLoginChanges`] does for a login.
@@ -1508,11 +1535,14 @@ pub struct VaultNoteChanges {
     /// Shown among the favorites, or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorite: Option<bool>,
+    /// The folder to move the item to, as for [`VaultLoginChanges::folder`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl VaultNoteChanges {
-    /// What the changes touch: `name`, `notes`, `favorite`, [`FIELD_ORDER_TOUCHED`], then
-    /// the custom fields set and removed. Never a value.
+    /// What the changes touch: `name`, `notes`, `favorite`, [`FOLDER_FIELD`],
+    /// [`FIELD_ORDER_TOUCHED`], then the custom fields set and removed. Never a value.
     #[must_use]
     pub fn touched(&self) -> Vec<String> {
         touched_names(
@@ -1520,6 +1550,7 @@ impl VaultNoteChanges {
                 ("name", self.name.is_some()),
                 ("notes", self.notes.is_some()),
                 ("favorite", self.favorite.is_some()),
+                (FOLDER_FIELD, self.folder.is_some()),
                 (FIELD_ORDER_TOUCHED, self.field_order.is_some()),
             ],
             &self.fields,
@@ -1561,6 +1592,9 @@ pub struct VaultCard {
     /// Shown among the favorites.
     #[serde(default, skip_serializing_if = "is_false")]
     pub favorite: bool,
+    /// The folder, as for [`VaultLogin::folder`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// What [`Request::VaultEditCard`] changes. A field left out keeps its value; an empty text
@@ -1603,11 +1637,15 @@ pub struct VaultCardChanges {
     /// Shown among the favorites, or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorite: Option<bool>,
+    /// The folder to move the item to, as for [`VaultLoginChanges::folder`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl VaultCardChanges {
     /// What the changes touch, by their names here (`cardholder_name`, `number`, ...),
-    /// [`FIELD_ORDER_TOUCHED`], then the custom fields set and removed. Never a value.
+    /// [`FOLDER_FIELD`], [`FIELD_ORDER_TOUCHED`], then the custom fields set and removed.
+    /// Never a value.
     #[must_use]
     pub fn touched(&self) -> Vec<String> {
         touched_names(
@@ -1621,6 +1659,7 @@ impl VaultCardChanges {
                 ("code", self.code.is_some()),
                 ("notes", self.notes.is_some()),
                 ("favorite", self.favorite.is_some()),
+                (FOLDER_FIELD, self.folder.is_some()),
                 (FIELD_ORDER_TOUCHED, self.field_order.is_some()),
             ],
             &self.fields,
@@ -1742,6 +1781,9 @@ pub struct VaultIdentity {
     /// Shown among the favorites.
     #[serde(default, skip_serializing_if = "is_false")]
     pub favorite: bool,
+    /// The folder, as for [`VaultLogin::folder`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// What [`Request::VaultEditIdentity`] changes. A field left out keeps its value; an empty
@@ -1769,17 +1811,22 @@ pub struct VaultIdentityChanges {
     /// Shown among the favorites, or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorite: Option<bool>,
+    /// The folder to move the item to, as for [`VaultLoginChanges::folder`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl VaultIdentityChanges {
     /// What the changes touch, by their names here (`first_name`, `ssn`, ...),
-    /// [`FIELD_ORDER_TOUCHED`], then the custom fields set and removed. Never a value.
+    /// [`FOLDER_FIELD`], [`FIELD_ORDER_TOUCHED`], then the custom fields set and removed.
+    /// Never a value.
     #[must_use]
     pub fn touched(&self) -> Vec<String> {
         let mut named = vec![("name", self.name.is_some())];
         named.extend(self.identity.named().map(|(name, value)| (name, value.is_some())));
         named.push(("notes", self.notes.is_some()));
         named.push(("favorite", self.favorite.is_some()));
+        named.push((FOLDER_FIELD, self.folder.is_some()));
         named.push((FIELD_ORDER_TOUCHED, self.field_order.is_some()));
         touched_names(&named, &self.fields, &self.remove_fields)
     }
@@ -3550,6 +3597,7 @@ mod tests {
                 kind: None,
             }],
             favorite: true,
+            folder: Some("Work/Servers".into()),
         }
     }
 
@@ -3566,6 +3614,7 @@ mod tests {
             }],
             remove_fields: vec!["PIN".into()],
             favorite: Some(false),
+            folder: Some(String::new()),
             ..VaultLoginChanges::default()
         }
     }
@@ -3577,7 +3626,8 @@ mod tests {
             "{\"version\":1,\"request\":\"vault-create-login\",\"login\":{\"name\":\"GitHub\",\
              \"username\":\"ana\",\"password\":\"hunter2\",\"totp\":\"JBSWY3DPEHPK3PXP\",\
              \"uris\":[\"https://github.com\"],\"notes\":\"recovery codes in the safe\",\
-             \"fields\":[{\"name\":\"PIN\",\"value\":\"4321\",\"hidden\":true}],\"favorite\":true}}\n"
+             \"fields\":[{\"name\":\"PIN\",\"value\":\"4321\",\"hidden\":true}],\"favorite\":true,\
+             \"folder\":\"Work/Servers\"}}\n"
         );
         assert_eq!(
             request_line(&Request::VaultEditLogin {
@@ -3587,7 +3637,7 @@ mod tests {
             "{\"version\":1,\"request\":\"vault-edit-login\",\"item\":\"GitHub\",\"changes\":{\
              \"username\":\"ana@work.example\",\"password\":\"n3w-secret\",\"uris\":[],\
              \"fields\":[{\"name\":\"Region\",\"value\":\"eu\"}],\"remove_fields\":[\"PIN\"],\
-             \"favorite\":false}}\n"
+             \"favorite\":false,\"folder\":\"\"}}\n"
         );
         assert_eq!(
             request_line(&Request::VaultTrash { item: "GitHub".into() }),
@@ -3618,6 +3668,7 @@ mod tests {
             notes: Some(SecretText::new("passphrase: correct horse".into())),
             fields: Vec::new(),
             favorite: false,
+            folder: None,
         }
     }
 
@@ -3724,6 +3775,25 @@ mod tests {
         };
         assert_eq!(note.touched(), ["name", "notes", "old"]);
         assert!(VaultCardChanges::default().touched().is_empty());
+    }
+
+    #[test]
+    fn a_folder_is_touched_on_every_kind_even_when_empty_and_left_out_of_the_wire_when_none() {
+        let folder = Some(String::new());
+        let touched = [
+            VaultLoginChanges { folder: folder.clone(), ..VaultLoginChanges::default() }.touched(),
+            VaultNoteChanges { folder: folder.clone(), ..VaultNoteChanges::default() }.touched(),
+            VaultCardChanges { folder: folder.clone(), ..VaultCardChanges::default() }.touched(),
+            VaultIdentityChanges { folder, ..VaultIdentityChanges::default() }.touched(),
+        ];
+        for names in &touched {
+            assert_eq!(names, &[FOLDER_FIELD], "(touched): expected the folder alone");
+        }
+        let note = VaultNote { name: "n".into(), ..VaultNote::default() };
+        assert_eq!(serde_json::to_string(&note).unwrap(), r#"{"name":"n"}"#);
+        let card = serde_json::from_str::<VaultCard>(r#"{"name":"c","folder":"Bank"}"#).unwrap();
+        assert_eq!(card.folder.as_deref(), Some("Bank"));
+        assert!(capabilities().iter().any(|name| name == capability::FOLDER));
     }
 
     #[test]
@@ -4017,7 +4087,7 @@ mod tests {
     fn changes_name_what_they_touch_and_never_a_value() {
         assert_eq!(
             sample_changes().touched(),
-            ["username", "password", "uri", "favorite", "Region", "PIN"]
+            ["username", "password", "uri", "favorite", "folder", "Region", "PIN"]
         );
         let both = VaultLoginChanges {
             name: Some("Git".into()),
@@ -4746,8 +4816,9 @@ mod tests {
         }
         let json = serde_json::to_string(&sample_status()).unwrap();
         assert!(
-            json.ends_with(r#""vault-field-kind","vault-import-key-file","vault-field-order"]}"#)
-                && json.contains(r#""capabilities":["status","#),
+            json.ends_with(
+                r#""vault-field-kind","vault-import-key-file","vault-field-order","vault-folder"]}"#
+            ) && json.contains(r#""capabilities":["status","#),
             "received: {json}"
         );
         // A status from a daemon older than the list: nothing is known, nothing is denied.

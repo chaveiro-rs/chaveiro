@@ -147,7 +147,7 @@ chaveiro vault lock          Lock the vault and every key it holds
 chaveiro vault sync          Bring the vault from the server now
 chaveiro vault list [<search>]
                              The items of the vault, without their secrets; --trash
-                             lists the trash
+                             lists the trash, --folder one folder
 chaveiro vault get <item> [<field>]
                              Print one field of an item: password unless named. A secret
                              goes to a pipe or a file, and to a terminal only with --show;
@@ -190,8 +190,9 @@ and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
-`vault-field-kind` (custom field kinds in `vault list --json` and on new fields) and
-`vault-field-order` (`--field-order`). An agent older than that list leaves it out.
+`vault-field-kind` (custom field kinds in `vault list --json` and on new fields),
+`vault-field-order` (`--field-order`) and `vault-folder` (`--folder`). An agent older than
+that list leaves it out.
 Each entry of `problems` has a `kind`: `key` (a configured key or vault key that is not
 served), `vault` (the vault did not open), `agent` (a setting a reload could not apply),
 `certificate` (a key's [SSH certificate](configuration.md#certificates) that the agent does
@@ -569,6 +570,14 @@ the dialog every write asks. What they do there:
   (attachments, history, icons, custom data, settings of other clients) is left as it was.
   An edit adds the entry as it was to its history, within the database's
   `HistoryMaxItems` and `HistoryMaxSize`, and sets its modification time.
+- A folder is the entry's group, named by its path below the root group with `/` between
+  the names, as `vault list` shows it: `--folder Work/Servers`. At each level the first
+  group of that name is taken, and the groups the path lacks are made, so a new folder
+  needs no step of its own. `edit --folder` moves the entry to that group, and
+  `--no-folder` to the root group. As in KeePassXC's command line, a `/` always separates
+  two names, so a group whose own name holds a `/` cannot be named; a path into the
+  recycle bin is refused. A program that saved meanwhile and made the same group keeps it:
+  the write puts the entry there rather than making a second one.
 - `rm` moves the entry to the recycle bin when the database has one turned on. Without
   one, it deletes the entry and records it as deleted, and `restore` cannot bring it back.
   The agent knows which before it asks: the dialog and the terminal prompt then say
@@ -582,9 +591,9 @@ the dialog every write asks. What they do there:
   out of the clients' own "add at open" and "remove at close" handling, which the
   agent's policy replaces. The key is stored in OpenSSH format without a passphrase, since
   the database is what encrypts it: an imported key file is decrypted with its passphrase
-  first, and the passphrase is not kept. Like every new entry, it goes in the database's
-  root group. An entry like that cannot be edited here: edit it in the KeePass client.
-- Refused, naming the reason, with the file untouched: a favorite, a folder choice, a
+  first, and the passphrase is not kept. It goes in the database's root group. An entry
+  like that cannot be edited here: edit it in the KeePass client.
+- Refused, naming the reason, with the file untouched: a favorite, a
   checkbox or linked custom field, a card or identity, a field name that is empty,
   repeated or one of the entry's own (`Title`, `UserName`, `Password`, `URL`, `Notes`,
   `otp`), and a file you made read-only (no write permission, or the read-only
@@ -702,6 +711,9 @@ vault is next locked. A logout clears both.
 without any secret. A word after it keeps the items whose name, subtitle or one of whose
 URIs contains it, in any case. A locked vault is unlocked first, as `vault unlock` does.
 `vault list --trash` shows the items in the trash instead, the ones `vault restore` takes.
+`--folder <folder>` keeps the items of that folder and of the folders under it, by the
+`/` in their names (`--folder Work` keeps `Work/Servers`), and `--no-folder` keeps the
+items in no folder.
 
 ```console
 $ chaveiro vault list git
@@ -861,18 +873,26 @@ password history, as in the official clients.
 | `--field-order <name>` | The custom fields in their new order, one option per field (edit). |
 | `--name <name>` | Rename the item (edit). |
 | `--favorite`, `--no-favorite` | Mark the item as a favorite, or not. |
+| `--folder <folder>`, `--no-folder` | Put the item in a folder, or take it out of its folder (edit). |
 | `--secrets-stdin` | Read every secret the command would type from standard input, one `name=value` per line ([below](#secrets-from-standard-input)). |
 
 `--type note`, `--type card` and `--type identity` write the other kinds. `--notes`,
 `--field`, `--hidden-field`, `--remove-field`, `--field-order`, `--name`, the favorite
-flags and `--secrets-stdin` go with every kind; the login's options go with logins only, and each kind has its
-own:
+and folder flags and `--secrets-stdin` go with every kind; the login's options go with
+logins only, and each kind has its own:
 
 | Option | For |
 | --- | --- |
 | `--cardholder <name>`, `--brand <brand>`, `--exp-month <month>`, `--exp-year <year>` | The card's fields, saved as given, as the web vault does. |
 | `--number`, `--code` | The card number and security code, typed without echo. |
 | `--identity <field=value>` | A field of the identity; repeats. The fields are `title`, `first-name`, `middle-name`, `last-name`, `address1`, `address2`, `address3`, `city`, `state`, `postal-code`, `country`, `company`, `email`, `phone`, `ssn`, `username`, `passport-number` and `license-number`. `ssn`, `passport-number` and `license-number` take no value: given alone, they are typed without echo. |
+
+`--folder` names a folder of the account by its exact name, as the web vault shows it; a
+name the account has no folder for is refused before the dialog, so make the folder in the
+web vault first. For a [KeePass database](#a-keepass-database) the folder is a group path.
+The dialog shows the folder the item goes to. An agent that does not list `vault-folder`
+in its capabilities would save the item where it was, so the command refuses to send a
+folder to it, before anything is typed.
 
 An edit names the kind of the item too: `vault edit Visa --type card --exp-year 2031`.
 An option of another kind is refused, naming the kind that takes it, and so is an edit

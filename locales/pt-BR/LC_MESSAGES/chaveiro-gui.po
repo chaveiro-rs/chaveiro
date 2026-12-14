@@ -257,6 +257,12 @@ msgstr "Passaporte"
 msgid "Item"
 msgstr "Item"
 
+msgid "No folder"
+msgstr "Sem pasta"
+
+msgid "Optional, such as Work/Servers"
+msgstr "Opcional, como Trabalho/Servidores"
+
 msgid "Optional"
 msgstr "Opcional"
 
@@ -553,6 +559,10 @@ msgstr "notas"
 msgctxt "changed field"
 msgid "favorite"
 msgstr "favorito"
+
+msgctxt "changed field"
+msgid "folder"
+msgstr "pasta"
 
 msgctxt "changed field"
 msgid "cardholder"
@@ -996,9 +1006,6 @@ msgstr "Nenhum item fora das pastas corresponde a “{query}”. A busca olha no
 
 msgid "All items"
 msgstr "Todos os itens"
-
-msgid "No folder"
-msgstr "Sem pasta"
 
 msgid "Trash"
 msgstr "Lixeira"
@@ -1858,6 +1865,12 @@ msgstr "NOME"
 msgid "Shown in the list"
 msgstr "Exibido na lista"
 
+msgid "FOLDER"
+msgstr "PASTA"
+
+msgid "Folder"
+msgstr "Pasta"
+
 msgid "{}. {}. From {}. {}"
 msgstr "{}. {}. De {}. {}"
 
@@ -2187,9 +2200,6 @@ msgstr[1] "Buscar {n} itens"
 
 msgid "Search the vault"
 msgstr "Buscar no cofre"
-
-msgid "Folder"
-msgstr "Pasta"
 
 msgid "Syncing"
 msgstr "Sincronizando"

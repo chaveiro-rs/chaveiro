@@ -331,6 +331,14 @@ msgstr ""
 msgid "Item"
 msgstr ""
 
+#: crates/chaveiro-gui/src/folder_draft.rs crates/chaveiro-gui/src/model.rs
+msgid "No folder"
+msgstr ""
+
+#: crates/chaveiro-gui/src/folder_draft.rs
+msgid "Optional, such as Work/Servers"
+msgstr ""
+
 #: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/login_editor.rs crates/chaveiro-gui/ui/login.slint
 msgid "Optional"
 msgstr ""
@@ -722,6 +730,11 @@ msgstr ""
 #: crates/chaveiro-gui/src/login_editor.rs
 msgctxt "changed field"
 msgid "favorite"
+msgstr ""
+
+#: crates/chaveiro-gui/src/login_editor.rs
+msgctxt "changed field"
+msgid "folder"
 msgstr ""
 
 #: crates/chaveiro-gui/src/login_editor.rs
@@ -1304,10 +1317,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "All items"
-msgstr ""
-
-#: crates/chaveiro-gui/src/model.rs
-msgid "No folder"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs crates/chaveiro-gui/ui/vault.slint
@@ -2451,6 +2460,14 @@ msgstr ""
 msgid "Shown in the list"
 msgstr ""
 
+#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint
+msgid "FOLDER"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint crates/chaveiro-gui/ui/vault.slint
+msgid "Folder"
+msgstr ""
+
 #: crates/chaveiro-gui/ui/keys.slint
 msgid "{}. {}. From {}. {}"
 msgstr ""
@@ -2886,10 +2903,6 @@ msgstr[1] ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Search the vault"
-msgstr ""
-
-#: crates/chaveiro-gui/ui/vault.slint
-msgid "Folder"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
