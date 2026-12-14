@@ -933,8 +933,6 @@ mod tests {
                 server: "https://vault.example.com".into(),
                 email: None,
             },
-            history: crate::baseline::VaultHistory::Used,
-            start_source_approved: std::sync::atomic::AtomicBool::new(false),
             kind: chaveiro_proto::VaultKind::Bitwarden,
             service,
             quick_unlock: Arc::new(FakeQuickUnlockSystem::default()),

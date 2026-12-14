@@ -27,7 +27,7 @@ use crate::crypto::encoding::hex_encode;
 use crate::model::wire::{AccountKeyRecord, KdfRecord};
 
 const INDEX: &str = "index.json";
-const DEVICE_ID: &str = "device-id";
+pub(crate) const DEVICE_ID: &str = "device-id";
 /// Version of the index layout; another value reads as a foreign cache.
 pub(crate) const FORMAT: u32 = 1;
 
@@ -67,14 +67,6 @@ pub(crate) enum CacheProblem {
     Empty,
     /// Something is cached but cannot be used; the text says why.
     Unusable(String),
-}
-
-/// See [`super::cache_holds_a_login`].
-pub(crate) fn holds_a_login(path: &Path) -> bool {
-    !matches!(
-        fs::symlink_metadata(path.join(INDEX)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound
-    )
 }
 
 /// The cache directory of one account.

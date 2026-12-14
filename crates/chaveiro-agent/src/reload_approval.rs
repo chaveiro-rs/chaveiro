@@ -97,9 +97,7 @@ impl Loosening {
         // that loosens nothing else would approve the source unasked, and seal it.
         // A baseline not verified yet is not taken at its word either: a forged one would
         // be approved, and sealed, by a reload that loosens nothing else.
-        in_effect
-            .vaults
-            .retain(|vault| state.baseline.approves_for_reload(&vault.name, &vault.source));
+        in_effect.vaults.retain(|vault| state.baseline.trusts(&vault.name, &vault.source));
         let mut settings: Vec<SettingChange> =
             setting_changes(&in_effect, new).into_iter().filter(|change| change.loosens).collect();
         settings.extend(prompter_change(state, new));

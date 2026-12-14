@@ -1290,48 +1290,54 @@ What a start does:
   a source in a run. A password login sends nothing to the server, not even the email,
   before its warned dialog is answered. An API key login is refused before the key is
   sent, since the key goes before any dialog; the audit log gets a refused `login` with
-  the same reason. The warning goes once a reload, or the reload dialog the verifying
-  unlock opens, loads a file that names the source. A reload lists such a vault as added
-  even when nothing else loosens, so the source is approved only through a dialog that
-  names it.
+  the same reason.
+- One rule decides which sources are trusted, and every warning and every write of the
+  baseline follows it. A vault's source is trusted when a baseline whose MAC this run
+  checked names that vault with that source, or when a dialog of this run named that
+  vault with that source and you approved it. Two dialogs do: the reload dialog, which
+  lists every vault whose source is not trusted as added, even when nothing else loosens;
+  and the vault's own dialog, approved past the warning and with the password accepted.
+  The match is on the vault's name and the full source (kind, server and email, or
+  path), not on the words the dialog shows. A wrong password, Cancel, a dialog that did
+  not warn, an unlock typed at a terminal, a background quick unlock and a database that
+  needs no password approve nothing; each still gets its audit record. Once trusted, a
+  source stays trusted for the run, whatever happens to the baseline later.
+- What the agent writes as the baseline holds only the vaults whose source is trusted.
+  The others are left out, read as added at the next start, and the reload dialog asks
+  about them. This holds for every write: the first unlock with no baseline, a reload, a
+  policy edit, and one over a baseline that cannot be read or whose MAC failed.
+- A baseline read at start, before its MAC is checked, also silences the warning for a
+  source it names, but only when it waits for a key this run can produce (the key of a
+  vault the file names, or of a key file with a passphrase): the first unlock then checks
+  it. Nothing is written or reloaded on its word. One that waits for any other key can
+  never be checked, so it silences nothing. A reload approved while a baseline waits is
+  written at once when a key is held, without waiting for the key the old baseline names,
+  which may never come (the vault moved while the agent was stopped, or the key file is
+  gone).
 - With no baseline, the agent decides once for the device whether this is a first run, from
-  what was there before the start opened anything. Each vault can leave a trace: for a
-  Bitwarden account, the index of its cache, which a login writes and a logout deletes
-  (the directory itself is created at every start); for a KeePass database, its cache
-  directory, which quick unlock creates. The audit log counts as well, when it records a
-  login or an unlock with a master password. A path that cannot be checked counts as a
-  trace. With no trace anywhere, the start is a first run: no dialog warns, and the debug
-  log says so. A first install would otherwise warn on every new user's first login and
-  teach them to click through it. With any trace, no vault is a first run, not even one
-  the file adds beside the others: the missing baseline is suspicious and every vault's
-  dialogs warn as above.
+  what was there before the start opened anything. Every vault cache under the cache
+  directory counts, whatever the file names now, so renaming a vault's table does not hide
+  one: `vault` and each directory under `vaults`, when it holds anything but the device id
+  a Bitwarden account writes as soon as it is opened. Any audit history counts too, the
+  rotated files included, so pushing records out of the live file does not hide it. A path
+  that cannot be checked counts as a trace. With no trace anywhere, the start is a first
+  run: every source is trusted, no dialog warns, and the debug log says so. A first
+  install would otherwise warn on every new user's first login and teach them to click
+  through it. With any trace, the missing baseline is suspicious and every vault's dialogs
+  warn as above.
 - A first run needs no baseline, so faking one always takes getting rid of the baseline,
-  which is already the limit below, and then every trace with it: the cache index or
-  directory of every vault (which also ends the sessions, so the next login asks for the
-  password again), the audit log's records of vaults, or starting the agent with
-  `CHAVEIRO_CACHE_DIR` or `CHAVEIRO_STATE_DIR` pointing at empty directories, which hides
-  the baseline and the traces at once. A faked first run gets that: the first login takes
-  the password without a warning, and the baseline it writes approves the file.
-- Outside a first run, nothing approves a source without a dialog that names it:
-  - With no baseline, or one whose MAC failed, what the agent writes records only the
-    vaults the user unlocked past an approved warning about their source, at the first
-    unlock or later in the run. An unlock with no such dialog (a background quick unlock,
-    a database that needs no password) vouches for nothing. The other vaults are left
-    out, read as added at the next start, and the reload dialog asks about them. A
-    policy edit writes no other vault either.
-  - A reload lists as added every vault whose source no approved configuration names,
-    and, until the first unlock has checked the baseline's MAC, every vault: a baseline
-    read at start is not taken at its word, or a forged one would be approved and sealed
-    by a reload that loosens nothing else. A reload approved before that unlock does not
-    skip the check either: the unlock still compares the MAC, and writes what was
-    approved only when it matches.
-  - After a reload approves another source for a vault, the vault still reads the one it
-    read at start until the agent restarts; once approved, that one does not warn again
-    in the run.
-- A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
-  until the baseline is verified and names it. Before that the baseline cannot be checked,
-  so what it says about the prompter is not believed. A file that names another prompter
-  counts as loosening, even when nothing else changed.
+  which is already the limit below, and then every trace with it: every vault cache
+  (which also ends the sessions, so the next login asks for the password again), every
+  audit file, or starting the agent with `CHAVEIRO_CACHE_DIR` or `CHAVEIRO_STATE_DIR`
+  pointing at empty directories, which hides the baseline and the traces at once. A faked
+  first run gets that: the first login takes the password without a warning, and the
+  baseline it writes approves the file.
+- A `[agent].prompter` is used only once a verified baseline names it or a reload approves
+  it; until then the bundled dialog asks. That goes for a baseline not checked yet, one
+  that cannot be read, and no baseline on a device used before; only a first run takes the
+  file's prompter as written. So the dialog whose approval trusts a source is always the
+  bundled one or one you approved. A file that names another prompter counts as loosening,
+  even when nothing else changed.
 - At that unlock the agent checks the HMAC. If it holds and the file loosens something, the
   reload dialog opens with the proofs a reload takes: approved, the file is loaded and
   becomes the baseline; refused, the stricter set stays in force and `chaveiro status` says
@@ -1373,12 +1379,13 @@ What this still does not stop:
 - Until the first unlock the baseline cannot be authenticated, so it is believed only for
   what cannot harm: it can make the agent stricter, never looser. A forged baseline that
   names the attacker's prompter does not get it used. The vault sources it names are the
-  exception: they decide whether that first unlock warns, and checking them needs the
-  key that unlock gives. A forged baseline that names the attacker's server is caught by
-  that unlock (the MAC fails, the audit log says so, and later dialogs warn), after the
-  password was typed without a warning. A login sends that password's hash to the
-  server; an unlock of an account the device holds does not. An older baseline put back
-  with its file names only sources you once approved.
+  exception: when it waits for a key this run can produce, they decide whether that first
+  unlock warns. A forged baseline that names the attacker's server and claims that
+  server's vault key is caught by that unlock (the MAC fails, the audit log says so, and
+  later dialogs warn), after the password was typed without a warning. A login sends that
+  password's hash to the server; an unlock of an account the device holds does not. One
+  that claims a key no unlock gives silences nothing. An older baseline put back with its
+  file names only sources you once approved.
 - The derived key sits in the agent's memory, with the keys the agent already holds there;
   hardening protects both alike.
 - A vault key the agent did not serve before is not compared: its policy is bounded by

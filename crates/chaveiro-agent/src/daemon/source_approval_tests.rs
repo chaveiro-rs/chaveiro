@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::thread;
 
+use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::KeyPolicy;
 use chaveiro_prompt_proto::{self as proto, UnapprovedVaultSource};
 use chaveiro_proto::{Request, Response};
-use chaveiro_ssh::agent::Requester;
+use chaveiro_ssh::agent::{Approver, AskOutcome, Requester};
 
 use super::tests::Sandbox;
 use super::*;
@@ -241,25 +242,10 @@ fn a_changed_keepass_path_names_both_in_the_unlock_dialog_and_is_recorded_once()
     wait_until("the reload to be refused", || dialog.shown().len() == 2);
     assert_eq!(dialog.shown()[0].unapproved_source, None, "(default vault): expected approved");
 
-    unlock(&second, Some("work"));
-    call(&second, Some("work"), &Request::VaultLock);
-    unlock(&second, Some("work"));
-    let shown = dialog.shown();
     let expected = Some(UnapprovedVaultSource {
         source: "~/other.kdbx".into(),
         approved: Some("~/work.kdbx".into()),
     });
-    assert_eq!(shown[2].unapproved_source, expected, "(work's unlock): expected both paths");
-    assert_eq!(shown[3].unapproved_source, expected, "(work's second unlock): still unapproved");
-    wait_until("the record of work's first unlock", || {
-        unapproved_unlock_records(&sandbox).iter().any(|line| line.contains(r#""vault":"work""#))
-    });
-    let of_work: Vec<String> = unapproved_unlock_records(&sandbox)
-        .into_iter()
-        .filter(|line| line.contains(r#""vault":"work""#))
-        .collect();
-    assert_eq!(of_work.len(), 1, "(audit of work): expected its first unlock alone | {of_work:?}");
-
     // `vault keepass create` of the file work reads now warns as work's unlock does; of
     // another file, nothing.
     let home = &sandbox.options.home;
@@ -273,6 +259,22 @@ fn a_changed_keepass_path_names_both_in_the_unlock_dialog_and_is_recorded_once()
         None,
         "(create a file no vault reads): expected nothing"
     );
+
+    unlock(&second, Some("work"));
+    call(&second, Some("work"), &Request::VaultLock);
+    unlock(&second, Some("work"));
+    let shown = dialog.shown();
+    assert_eq!(shown[2].unapproved_source, expected, "(work's unlock): expected both paths");
+    // Going past the warning approved that path for the rest of the run.
+    assert_eq!(shown[3].unapproved_source, None, "(work's second unlock): expected approved");
+    wait_until("the record of work's first unlock", || {
+        unapproved_unlock_records(&sandbox).iter().any(|line| line.contains(r#""vault":"work""#))
+    });
+    let of_work: Vec<String> = unapproved_unlock_records(&sandbox)
+        .into_iter()
+        .filter(|line| line.contains(r#""vault":"work""#))
+        .collect();
+    assert_eq!(of_work.len(), 1, "(audit of work): expected its first unlock alone | {of_work:?}");
 }
 
 #[test]
@@ -343,23 +345,31 @@ fn a_first_run_does_not_warn_and_neither_does_the_next_start() {
     assert_eq!(dialog.shown()[0].unapproved_source, None, "(next start): expected no warning");
 }
 
-/// Review of #310, P2-3: a Bitwarden account's directory is there after any start, so only
-/// the index a login writes is a trace; a KeePass database's directory is one.
+/// Review of #310, P2-3, and third review P2-5: what shows an earlier run is any vault
+/// cache holding more than an account's device id, whatever the configuration names, and
+/// any audit history, the rotated files included.
 #[test]
-fn a_vault_counts_as_used_before_only_by_what_its_use_leaves() {
-    let sandbox = Sandbox::new("source-vault-history", "");
-    let server = VaultSource::Bitwarden { server: "https://v".into(), email: None };
-    let database =
-        VaultSource::KeePass { path: "~/work.kdbx".into(), key_file: None, accept_weak_kdf: false };
-    let cache = vault_cache_dir(&sandbox.options.paths.cache_dir, "work");
-    assert_eq!(vault_history(&server, &cache), VaultHistory::Unused, "(nothing there)");
-    assert_eq!(vault_history(&database, &cache), VaultHistory::Unused, "(nothing there)");
-    fs::create_dir_all(&cache).unwrap();
-    fs::write(cache.join("device-id"), b"3f2a").unwrap();
-    assert_eq!(vault_history(&server, &cache), VaultHistory::Unused, "(an account opened only)");
-    assert_eq!(vault_history(&database, &cache), VaultHistory::Used, "(a database's directory)");
-    fs::write(cache.join("index.json"), b"{}").unwrap();
-    assert_eq!(vault_history(&server, &cache), VaultHistory::Used, "(an account logged in)");
+fn the_device_counts_as_used_before_by_any_trace_under_any_name() {
+    let sandbox = Sandbox::new("source-device-history", "");
+    let cache_dir = sandbox.options.paths.cache_dir.clone();
+    let audit = sandbox.options.paths.audit_log();
+    let used = || device_used_before(&cache_dir, &audit);
+    assert!(!used(), "(nothing there): expected a first run");
+    let renamed = vault_cache_dir(&cache_dir, "renamed-table");
+    fs::create_dir_all(&renamed).unwrap();
+    fs::write(renamed.join("device-id"), b"3f2a").unwrap();
+    assert!(!used(), "(an account opened only): expected a first run");
+    fs::write(renamed.join("index.json"), b"{}").unwrap();
+    assert!(used(), "(a vault under a name the file no longer uses): expected used before");
+    fs::remove_dir_all(cache_dir.join("vaults")).unwrap();
+    fs::create_dir_all(cache_dir.join("vault").join("quick-unlock")).unwrap();
+    assert!(used(), "(the default vault's cache): expected used before");
+    fs::remove_dir_all(cache_dir.join("vault")).unwrap();
+    fs::create_dir_all(audit.parent().unwrap()).unwrap();
+    let mut rotated = audit.clone().into_os_string();
+    rotated.push(".3");
+    fs::write(rotated, b"{}\n").unwrap();
+    assert!(used(), "(a rotated audit file only): expected used before");
 }
 
 /// A start with no baseline and the default vault's account cache holding a login: used before,
@@ -573,10 +583,7 @@ fn a_reload_to_another_source_leaves_the_one_in_force_approved() {
     let second = start_one(&sandbox, &dialog);
     unlock(&second, None);
     // The unlock's key checks the baseline on another thread.
-    wait_until("the baseline verified", || second.state().baseline.sources_proven());
-    wait_until("the source in force followed", || {
-        second.state().vault_for(None).unwrap().start_source_approved.load(Ordering::SeqCst)
-    });
+    wait_until("the baseline verified", || second.state().baseline.has_verified());
     sandbox.write_config(&server_vault("https://vault.example.net"));
     let reloaded = call(&second, None, &Request::Reload);
     assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received: {reloaded:?}");
@@ -584,5 +591,79 @@ fn a_reload_to_another_source_leaves_the_one_in_force_approved() {
         second.state().vault_for(None).unwrap().service.unapproved_source(),
         None,
         "(after the reload): expected the source in force still approved"
+    );
+}
+
+/// A session with no display: the dialog cannot be shown, so a terminal asks.
+struct NoDisplay;
+
+impl Approver for NoDisplay {
+    fn available(&self) -> Prompter {
+        Prompter::Unavailable
+    }
+
+    fn ask(
+        &self,
+        _request: &proto::PromptRequest,
+        _cancelled: &dyn Fn() -> bool,
+        _respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
+    ) -> AskOutcome {
+        panic!("(no display): expected the terminal asked, not the dialog")
+    }
+}
+
+/// A client's terminal that types the master password into whatever it is asked.
+struct MasterPasswordTerminal;
+
+impl Approver for MasterPasswordTerminal {
+    fn available(&self) -> Prompter {
+        Prompter::Terminal
+    }
+
+    fn ask(
+        &self,
+        request: &proto::PromptRequest,
+        _cancelled: &dyn Fn() -> bool,
+        respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
+    ) -> AskOutcome {
+        respond(proto::PromptResponse {
+            id: request.id.clone(),
+            decision: proto::Decision::Approve,
+            secret: Some(proto::Secret::new(MASTER_PASSWORD.to_owned())),
+            retention: None,
+            burst: false,
+            quick_unlock: None,
+        });
+        AskOutcome::Answered
+    }
+}
+
+/// Third review of #310, P3-9: an unlock typed at a terminal, which shows the warning as
+/// text with no deliberate step (#313), is recorded but approves nothing.
+#[test]
+fn an_unlock_at_a_terminal_approves_no_source() {
+    let sandbox = missing_baseline("source-terminal", &server_vault("https://vault.example.com"));
+    let replacements = Replacements {
+        approver: Some(Box::new(NoDisplay)),
+        vault_account: Some(Box::new(account())),
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let requester = Requester::default();
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: Some(&MasterPasswordTerminal),
+        window: false,
+        vault: None,
+        audit_vault: None,
+    };
+    let unlocked = crate::control::respond(daemon.state(), &Request::VaultUnlock, &caller);
+    assert!(matches!(unlocked, Response::Vault(_)), "(terminal unlock): received: {unlocked:?}");
+    wait_until("the record of the first unlock", || unapproved_unlock_records(&sandbox).len() == 1);
+    let source = &daemon.state().vault_for(None).unwrap().configured_source;
+    assert!(
+        !daemon.state().baseline.trusts("default", source),
+        "(after a terminal unlock): expected the source still untrusted"
     );
 }
