@@ -70,8 +70,7 @@ impl<E: SecureEnclave> MemorySealer for EnclaveSealer<E> {
         // Pinned by the registered memory guard, and wiped when dropped, also on failure.
         let mut key = SecretBytes::new(vec![0; SESSION_KEY_LEN]);
         random_bytes(BACKEND, key.expose_mut())?;
-        let wrapped = enclave_key.wrap(key.expose())?;
-        Ok(Box::new(WrappedSessionKey { enclave_key, wrapped }))
+        Ok(Box::new(WrappedSessionKey::wrap(enclave_key, key.expose())?))
     }
 }
 
@@ -82,6 +81,12 @@ struct WrappedSessionKey {
 }
 
 impl WrappedSessionKey {
+    /// `key` wrapped by `enclave_key`. The caller wipes `key`.
+    fn wrap(enclave_key: Box<dyn EnclaveKey>, key: &[u8]) -> Result<Self, SealError> {
+        let wrapped = enclave_key.wrap(key)?;
+        Ok(Self { enclave_key, wrapped })
+    }
+
     /// Runs `operation` with the key unwrapped by the enclave, and wipes it after.
     fn with_key<T>(
         &self,

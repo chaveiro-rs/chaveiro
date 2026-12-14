@@ -159,3 +159,18 @@ fn detection_takes_a_working_enclave_and_falls_back_from_a_refusing_one_with_the
             .to_owned())
     );
 }
+
+#[test]
+fn a_session_key_wrapped_from_given_bytes_seals_with_those_bytes() {
+    let enclave = FakeSecureEnclave::new();
+    let key =
+        WrappedSessionKey::wrap(enclave.create_key().unwrap(), &[6; SESSION_KEY_LEN]).unwrap();
+    let nonce = [2; SEAL_NONCE_LEN];
+    let sealed = key.seal(&nonce, b"aad", b"payload").unwrap();
+    assert_eq!(
+        sealed,
+        aes256_gcm_seal("test", &[6; SESSION_KEY_LEN], &nonce, b"aad", b"payload").unwrap(),
+        "(a value sealed by the wrapped key): expected AES-256-GCM under the given bytes"
+    );
+    assert_ne!(key.wrapped, [6; SESSION_KEY_LEN], "(the kept key): expected it wrapped");
+}

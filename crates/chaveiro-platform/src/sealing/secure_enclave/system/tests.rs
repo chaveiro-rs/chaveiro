@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use chaveiro_core::seal::{SESSION_KEY_LEN, SealingSession};
+use chaveiro_core::seal::{SESSION_KEY_LEN, SealingSession, SessionKey};
 
 use super::*;
 use crate::sealing::detect_memory_sealer;
@@ -236,3 +236,236 @@ fn the_secure_enclave_of_this_mac_seals_or_detection_says_why_not() {
     );
 }
 
+/// The environment variables that make [`memory_image_child`] the child of
+/// [`a_child_holding_an_enclave_session_has_no_copy_of_its_key_in_memory`]. The key comes
+/// as two hex shares whose XOR is the key, so neither the environment nor the search's
+/// own memory holds the key's bytes.
+const CHILD_MASK_VARIABLE: &str = "CHAVEIRO_TEST_SEALING_CHILD_MASK";
+const CHILD_MASKED_KEY_VARIABLE: &str = "CHAVEIRO_TEST_SEALING_CHILD_MASKED_KEY";
+const CHILD_MODE_VARIABLE: &str = "CHAVEIRO_TEST_SEALING_CHILD_MODE";
+const CHILD_FOUND: &str = "chaveiro sealing child found the key:";
+const CHILD_TEST: &str = "sealing::secure_enclave::system::tests::memory_image_child";
+
+#[link(name = "System")]
+unsafe extern "C" {
+    static mach_task_self_: u32;
+    fn mach_vm_region(
+        task: u32,
+        address: *mut u64,
+        size: *mut u64,
+        flavor: i32,
+        info: *mut i32,
+        count: *mut u32,
+        object_name: *mut u32,
+    ) -> i32;
+    fn mach_vm_read_overwrite(task: u32, address: u64, size: u64, data: u64, read: *mut u64)
+    -> i32;
+}
+
+/// `VM_REGION_BASIC_INFO_64` and its `VM_REGION_BASIC_INFO_COUNT_64`, in 32-bit words; the
+/// first word of the info is the region's current protection.
+const VM_REGION_BASIC_INFO_64: i32 = 9;
+const VM_REGION_BASIC_INFO_COUNT_64: u32 = 9;
+const VM_PROT_READ: i32 = 1;
+
+fn decode_hex(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|digits| u8::from_str_radix(std::str::from_utf8(digits).unwrap(), 16).unwrap())
+        .collect()
+}
+
+/// Whether `haystack` holds `mask XOR masked` at some offset, compared byte by byte so the
+/// key itself is never put together in memory.
+fn holds_masked(haystack: &[u8], mask: &[u8], masked: &[u8]) -> bool {
+    let first = mask[0] ^ masked[0];
+    let mut from = 0;
+    while from + mask.len() <= haystack.len() {
+        // SAFETY: the range `from..` is within `haystack`; `memchr` only reads it.
+        let found = unsafe {
+            libc::memchr(haystack[from..].as_ptr().cast(), i32::from(first), haystack.len() - from)
+        };
+        if found.is_null() {
+            return false;
+        }
+        let at = from + (found as usize - haystack[from..].as_ptr() as usize);
+        if at + mask.len() > haystack.len() {
+            return false;
+        }
+        if haystack[at..at + mask.len()]
+            .iter()
+            .zip(mask.iter().zip(masked))
+            .all(|(byte, (mask, masked))| byte ^ mask == *masked)
+        {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+/// Whether this process's readable memory holds `mask XOR masked`, read region by region
+/// with `mach_vm_region` and `mach_vm_read_overwrite` on its own task. The window the
+/// regions are copied into is skipped: it only ever holds what was read before.
+fn own_memory_holds_masked(mask: &[u8], masked: &[u8]) -> bool {
+    const WINDOW: u64 = 1 << 20;
+    let overlap = mask.len() as u64 - 1;
+    let mut window = vec![0u8; (WINDOW + overlap) as usize];
+    let window_start = window.as_ptr() as u64;
+    let window_end = window_start + window.len() as u64;
+    // SAFETY: a static the system library defines, read once.
+    let task = unsafe { mach_task_self_ };
+    let mut address: u64 = 0;
+    loop {
+        let mut size: u64 = 0;
+        let mut info = [0i32; VM_REGION_BASIC_INFO_COUNT_64 as usize];
+        let mut count = VM_REGION_BASIC_INFO_COUNT_64;
+        let mut object_name: u32 = 0;
+        // SAFETY: every out pointer is writable and `info` holds `count` words.
+        let result = unsafe {
+            mach_vm_region(
+                task,
+                &raw mut address,
+                &raw mut size,
+                VM_REGION_BASIC_INFO_64,
+                info.as_mut_ptr(),
+                &raw mut count,
+                &raw mut object_name,
+            )
+        };
+        if result != 0 {
+            // KERN_INVALID_ADDRESS: no region at or after `address`.
+            return false;
+        }
+        let end = address + size;
+        if info[0] & VM_PROT_READ != 0 {
+            let mut offset = address;
+            while offset < end {
+                let length = (end - offset).min(WINDOW + overlap);
+                let chunk_end = offset + length;
+                if chunk_end <= window_start || offset >= window_end {
+                    let mut read: u64 = 0;
+                    // SAFETY: the destination is `window`, writable for `length` bytes,
+                    // and the source range is not part of it.
+                    let result = unsafe {
+                        mach_vm_read_overwrite(
+                            task,
+                            offset,
+                            length,
+                            window.as_mut_ptr() as u64,
+                            &raw mut read,
+                        )
+                    };
+                    if result == 0 && holds_masked(&window[..read as usize], mask, masked) {
+                        return true;
+                    }
+                }
+                if chunk_end >= end {
+                    break;
+                }
+                // Overlap the windows by less than the key, so none is cut in two.
+                offset = chunk_end - overlap;
+            }
+        }
+        address = end;
+    }
+}
+
+#[test]
+fn holds_masked_finds_the_xor_of_the_shares_only() {
+    let mask = [0x0f, 0xf0, 0x55];
+    let masked = [0x01 ^ 0x0f, 0x02 ^ 0xf0, 0x03 ^ 0x55];
+    assert!(holds_masked(&[9, 1, 1, 2, 3, 9], &mask, &masked), "(key at offset 2)");
+    assert!(!holds_masked(&[1, 2, 9, 1, 2], &mask, &masked), "(key never whole)");
+    assert!(!holds_masked(&[1, 2], &mask, &masked), "(haystack shorter than the key)");
+}
+
+/// The child: puts the key together from the two shares and holds it in an enclave
+/// session (mode `enclave`), wiping its own copy after one seal and open, or in its own
+/// memory (`in-process`, the search's control). Then searches its own memory and prints
+/// whether it found the key. Does nothing when run as an ordinary test.
+#[test]
+fn memory_image_child() {
+    let (Ok(mask), Ok(masked), Ok(mode)) = (
+        std::env::var(CHILD_MASK_VARIABLE),
+        std::env::var(CHILD_MASKED_KEY_VARIABLE),
+        std::env::var(CHILD_MODE_VARIABLE),
+    ) else {
+        return;
+    };
+    let (mask, masked) = (decode_hex(&mask), decode_hex(&masked));
+    let mut key = SecretBytes::new(vec![0; SESSION_KEY_LEN]);
+    for (byte, (mask, masked)) in key.expose_mut().iter_mut().zip(mask.iter().zip(&masked)) {
+        *byte = mask ^ masked;
+    }
+    let held: (Option<super::super::WrappedSessionKey>, Option<SecretBytes>) = match mode.as_str() {
+        "enclave" => {
+            let enclave_key = SystemEnclaveKey::create().unwrap();
+            let session =
+                super::super::WrappedSessionKey::wrap(Box::new(enclave_key), key.expose()).unwrap();
+            drop(key);
+            let nonce = [1; chaveiro_core::seal::SEAL_NONCE_LEN];
+            let sealed = session.seal(&nonce, b"", b"in use").unwrap();
+            assert_eq!(session.open(&nonce, b"", &sealed).unwrap().expose(), b"in use");
+            (Some(session), None)
+        }
+        _ => (None, Some(key)),
+    };
+    let found = own_memory_holds_masked(&mask, &masked);
+    println!("{CHILD_FOUND} {found}");
+    drop(held);
+}
+
+/// Whether a child that holds a random key as `mode` says found the key's bytes in its own
+/// readable memory.
+fn key_in_child_memory(mode: &str) -> bool {
+    let mut mask = [0u8; SESSION_KEY_LEN];
+    let mut masked = [0u8; SESSION_KEY_LEN];
+    chaveiro_core::seal::random_bytes("test", &mut mask).unwrap();
+    chaveiro_core::seal::random_bytes("test", &mut masked).unwrap();
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
+        .env(CHILD_MASK_VARIABLE, hex(&mask))
+        .env(CHILD_MASKED_KEY_VARIABLE, hex(&masked))
+        .env(CHILD_MODE_VARIABLE, mode)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "(child {mode}): expected success | received: {} {stdout} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    match stdout.split(CHILD_FOUND).nth(1).map(|rest| rest.split_whitespace().next()) {
+        Some(Some("true")) => true,
+        Some(Some("false")) => false,
+        other => panic!(
+            "(child {mode}): expected \"{CHILD_FOUND} true|false\" | received: {other:?} in \
+             {stdout}"
+        ),
+    }
+}
+
+/// A child holding an enclave session must have no copy of the session key in its memory;
+/// one holding the key itself must, or the search proves nothing.
+#[test]
+fn a_child_holding_an_enclave_session_has_no_copy_of_its_key_in_memory() {
+    if let Err(error) = SystemEnclaveKey::create() {
+        println!("::notice title=Secure Enclave memory image::no enclave key: {error}");
+        assert!(
+            std::env::var_os(REQUIRE_VARIABLE).is_none(),
+            "({REQUIRE_VARIABLE} set): expected a Secure Enclave key | received: {error}"
+        );
+        return;
+    }
+    assert!(
+        key_in_child_memory("in-process"),
+        "(control, a key held in the child's memory): expected the search to find it"
+    );
+    assert!(
+        !key_in_child_memory("enclave"),
+        "(a key held in an enclave session): expected no copy in the child's memory"
+    );
+}
