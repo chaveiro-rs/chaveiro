@@ -244,6 +244,12 @@ impl Element {
         self.children.push(Node::Element(child));
     }
 
+    /// The levels of elements from this one down to its deepest descendant, itself counted:
+    /// 1 for an element without child elements.
+    pub(crate) fn height(&self) -> usize {
+        1 + self.elements().map(Element::height).max().unwrap_or(0)
+    }
+
     /// Whether the element holds a child element.
     fn has_elements(&self) -> bool {
         self.children.iter().any(|node| matches!(node, Node::Element(_)))
@@ -754,6 +760,13 @@ mod tests {
         assert_eq!(tree, again, "(tree after a round trip): expected it unchanged");
         assert!(written.contains("<Unknown a=\"1\" b=\"2\"><Deep/></Unknown>"), "{written}");
         assert!(written.contains("<Value Extra=\"x&quot;y\">a &lt;b&gt;</Value>"), "{written}");
+    }
+
+    #[test]
+    fn the_height_of_an_element_counts_it_and_its_deepest_descendant() {
+        let tree = parse("<A><B/><C><D>text</D></C></A>").unwrap();
+        assert_eq!(tree.height(), 3, "(height of A > C > D): expected 3");
+        assert_eq!(Element::leaf("Leaf", "text").height(), 1, "(height of a leaf)");
     }
 
     /// Found by the editor fuzz target: a value of control characters only was written as

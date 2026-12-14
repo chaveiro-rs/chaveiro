@@ -1,0 +1,731 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Groups, moves, the recycle bin as a whole and entry history, alone and over another
+//! client's save.
+
+use super::*;
+
+const SPARE: u8 = 0x40;
+const OTHER: u8 = 0x41;
+
+fn group(editor: &Editor, id: u8) -> Option<&Element> {
+    editor.group_path(uuid(id)).and_then(|path| editor.element_at(&path))
+}
+
+fn group_text(editor: &Editor, id: u8, name: &str) -> Option<String> {
+    group(editor, id)?.child_text(name)
+}
+
+fn group_times_text(editor: &Editor, id: u8, name: &str) -> Option<String> {
+    group(editor, id)?.child("Times")?.child_text(name)
+}
+
+fn parent_of_group(editor: &Editor, id: u8) -> Option<Uuid> {
+    editor.groups().into_iter().find(|group| group.uuid == uuid(id)).and_then(|group| group.parent)
+}
+
+fn deleted_uuids(editor: &Editor) -> Vec<Uuid> {
+    editor
+        .root
+        .child("Root")
+        .and_then(|root| root.child("DeletedObjects"))
+        .map(|objects| {
+            objects.elements().filter_map(|object| object.child_text("UUID")).collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|text| parse_uuid_text(text))
+        .collect()
+}
+
+fn new_group(id: u8, parent: Option<u8>, name: &str) -> Change {
+    Change::AddGroup(NewGroup {
+        uuid: uuid(id),
+        parent: parent.map(uuid),
+        name: name.to_owned(),
+        notes: String::new(),
+        icon: None,
+    })
+}
+
+fn rename(id: u8, name: &str) -> Change {
+    Change::EditGroup {
+        uuid: uuid(id),
+        edit: GroupEdit { name: Some(name.to_owned()), ..GroupEdit::default() },
+    }
+}
+
+fn bin_disabled() -> String {
+    "<RecycleBinEnabled>False</RecycleBinEnabled>".to_owned()
+}
+
+fn conflict_text(result: Result<Applied, EditError>, what: &str) -> String {
+    match result {
+        Err(EditError::Conflict(reason)) => reason,
+        other => panic!("({what}): expected a conflict | received: {other:?}"),
+    }
+}
+
+fn invalid_text(result: Result<Applied, EditError>, what: &str) -> String {
+    match result {
+        Err(EditError::Invalid(reason)) => reason,
+        other => panic!("({what}): expected the change refused | received: {other:?}"),
+    }
+}
+
+// ----- the tree -----
+
+#[test]
+fn the_group_tree_lists_paths_the_bin_and_each_entrys_group() {
+    let editor = fixture().editor();
+    let summary =
+        |id: u8, name: &str, parent: Option<u8>, path: &[&str], in_bin: bool| GroupSummary {
+            uuid: uuid(id),
+            name: name.to_owned(),
+            parent: parent.map(uuid),
+            path: path.iter().map(|name| (*name).to_owned()).collect(),
+            in_recycle_bin: in_bin,
+        };
+    assert_eq!(
+        editor.groups(),
+        vec![
+            summary(ROOT, "Root", None, &[], false),
+            summary(WORK, "Work", Some(ROOT), &["Work"], false),
+            summary(BIN, "Recycle Bin", Some(ROOT), &["Recycle Bin"], true),
+        ]
+    );
+    assert_eq!(editor.recycle_bin_group(), Some(uuid(BIN)));
+    assert_eq!(editor.group_of(uuid(MAIL)), Some(uuid(ROOT)));
+    assert_eq!(editor.group_of(uuid(BANK)), Some(uuid(WORK)));
+    assert_eq!(editor.group_of(uuid(0x55)), None, "(entry that is not there)");
+}
+
+// ----- groups -----
+
+#[test]
+fn an_added_group_lands_under_its_parent_with_times_and_survives_a_save() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    let applied = editor.apply(&new_group(SPARE, Some(WORK), "Servers"), &context()).unwrap();
+    assert_eq!(applied, Applied::Changed);
+    assert_eq!(parent_of_group(&editor, SPARE), Some(uuid(WORK)));
+    assert_eq!(group_times_text(&editor, SPARE, "CreationTime"), Some(stamp(NOW)));
+    assert_eq!(group_text(&editor, SPARE, "IconID").as_deref(), Some("48"));
+    let reopened = open_saved(&save(&editor, &fixture.key, 1));
+    let servers = reopened.groups().into_iter().find(|group| group.uuid == uuid(SPARE)).unwrap();
+    assert_eq!(servers.path, ["Work", "Servers"]);
+}
+
+#[test]
+fn a_group_that_cannot_be_added_is_refused_by_name() {
+    let mut editor = fixture().editor();
+    let reason = invalid_text(editor.apply(&new_group(WORK, None, "Again"), &context()), "same id");
+    assert!(reason.contains("expected a new identifier"), "{reason}");
+    let reason = invalid_text(editor.apply(&new_group(SPARE, Some(BIN), "x"), &context()), "bin");
+    assert!(reason.contains("expected a group outside the recycle bin"), "{reason}");
+    assert!(matches!(
+        editor.apply(&new_group(SPARE, Some(0x55), "x"), &context()),
+        Err(EditError::NotFound(_))
+    ));
+    assert!(editor.group_path(uuid(SPARE)).is_none(), "(refused adds): expected no group");
+}
+
+#[test]
+fn a_group_edit_renames_and_sets_notes_and_icon_and_a_no_op_changes_nothing() {
+    let mut editor = fixture().editor();
+    let edit = Change::EditGroup {
+        uuid: uuid(WORK),
+        edit: GroupEdit { name: Some("Office".into()), notes: Some("desk".into()), icon: Some(7) },
+    };
+    assert_eq!(editor.apply(&edit, &context()).unwrap(), Applied::Changed);
+    assert_eq!(
+        ["Name", "Notes", "IconID"].map(|name| group_text(&editor, WORK, name).unwrap()),
+        ["Office", "desk", "7"]
+    );
+    assert_eq!(group_times_text(&editor, WORK, "LastModificationTime"), Some(stamp(NOW)));
+    assert_eq!(editor.apply(&edit, &context()).unwrap(), Applied::Unchanged);
+}
+
+#[test]
+fn a_group_moves_with_its_entries_and_records_the_move() {
+    let mut editor = fixture().editor();
+    editor.apply(&new_group(SPARE, None, "Archive"), &context()).unwrap();
+    let change = Change::MoveGroup { uuid: uuid(WORK), parent: uuid(SPARE) };
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Changed);
+    assert_eq!(parent_of_group(&editor, WORK), Some(uuid(SPARE)));
+    assert_eq!(editor.group_of(uuid(BANK)), Some(uuid(WORK)), "(entry of the moved group)");
+    assert_eq!(group_times_text(&editor, WORK, "LocationChanged"), Some(stamp(NOW)));
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Unchanged);
+}
+
+#[test]
+fn moves_that_cannot_be_made_are_refused() {
+    let mut editor = fixture().editor();
+    editor.apply(&new_group(SPARE, Some(WORK), "Inner"), &context()).unwrap();
+    for (change, expected, what) in [
+        (
+            Change::MoveGroup { uuid: uuid(WORK), parent: uuid(SPARE) },
+            "expected a new parent outside the group",
+            "a cycle",
+        ),
+        (
+            Change::MoveGroup { uuid: uuid(WORK), parent: uuid(WORK) },
+            "expected a new parent outside the group",
+            "into itself",
+        ),
+        (Change::MoveGroup { uuid: uuid(ROOT), parent: uuid(WORK) }, "the root group", "the root"),
+        (Change::MoveGroup { uuid: uuid(BIN), parent: uuid(WORK) }, "the recycle bin", "the bin"),
+        (
+            Change::MoveGroup { uuid: uuid(WORK), parent: uuid(BIN) },
+            "remove it instead",
+            "into the bin",
+        ),
+        (
+            Change::MoveEntry { uuid: uuid(BANK), group: uuid(BIN) },
+            "remove it instead",
+            "an entry into the bin",
+        ),
+        (
+            Change::MoveEntry { uuid: uuid(OLD), group: uuid(WORK) },
+            "restore it first",
+            "an entry out of the bin",
+        ),
+    ] {
+        let reason = invalid_text(editor.apply(&change, &context()), what);
+        assert!(reason.contains(expected), "({what}): expected {expected:?} | received: {reason}");
+    }
+}
+
+#[test]
+fn an_entry_moves_to_another_group_and_records_the_move() {
+    let mut editor = fixture().editor();
+    let change = Change::MoveEntry { uuid: uuid(BANK), group: uuid(ROOT) };
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Changed);
+    assert_eq!(editor.group_of(uuid(BANK)), Some(uuid(ROOT)));
+    assert_eq!(times_text(&editor, BANK, "LocationChanged"), Some(stamp(NOW)));
+    assert_eq!(history_items(&editor, BANK).len(), 0, "(a move): expected no history item");
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Unchanged);
+}
+
+#[test]
+fn a_removed_group_goes_to_the_bin_with_its_entries_and_comes_back_where_it_was() {
+    let mut editor = fixture().editor();
+    editor.apply(&new_group(SPARE, None, "Archive"), &context()).unwrap();
+    editor.apply(&Change::MoveGroup { uuid: uuid(WORK), parent: uuid(SPARE) }, &context()).unwrap();
+    editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()).unwrap();
+    assert_eq!(parent_of_group(&editor, WORK), Some(uuid(BIN)));
+    assert!(editor.entry_is_in_bin(uuid(BANK)), "(entry of the removed group): expected binned");
+    assert_eq!(group_text(&editor, WORK, "PreviousParentGroup"), Some(b64(SPARE)));
+    let reason = invalid_text(
+        editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()),
+        "removed again",
+    );
+    assert!(reason.contains("empty the bin"), "{reason}");
+
+    editor.apply(&Change::RestoreGroup { uuid: uuid(WORK) }, &context()).unwrap();
+    assert_eq!(parent_of_group(&editor, WORK), Some(uuid(SPARE)));
+    assert_eq!(group_text(&editor, WORK, "PreviousParentGroup"), None);
+    assert!(!editor.entry_is_in_bin(uuid(BANK)));
+    let reason =
+        invalid_text(editor.apply(&Change::RestoreGroup { uuid: uuid(WORK) }, &context()), "again");
+    assert!(reason.contains("expected a group in the recycle bin"), "{reason}");
+}
+
+#[test]
+fn a_restored_group_whose_old_parent_is_gone_goes_to_the_root() {
+    let mut editor = fixture().editor();
+    editor.apply(&new_group(SPARE, None, "Archive"), &context()).unwrap();
+    editor.apply(&Change::MoveGroup { uuid: uuid(WORK), parent: uuid(SPARE) }, &context()).unwrap();
+    editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()).unwrap();
+    editor.apply(&Change::RemoveGroup { uuid: uuid(SPARE) }, &context()).unwrap();
+    editor.apply(&Change::RestoreGroup { uuid: uuid(WORK) }, &context()).unwrap();
+    assert_eq!(parent_of_group(&editor, WORK), Some(uuid(ROOT)));
+}
+
+#[test]
+fn a_kdbx_4_0_file_records_no_previous_parent_for_a_group() {
+    let fixture = Fixture::with(Kdbx4Writer { minor: 0, ..rich_writer() }, &bin_enabled());
+    let mut editor = fixture.editor();
+    editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()).unwrap();
+    assert_eq!(group_text(&editor, WORK, "PreviousParentGroup"), None);
+}
+
+#[test]
+fn without_a_bin_a_group_is_deleted_with_a_deleted_object_for_all_it_held() {
+    let mut editor = Fixture::with(rich_writer(), &bin_disabled()).editor();
+    editor.apply(&new_group(SPARE, Some(WORK), "Inner"), &context()).unwrap();
+    editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()).unwrap();
+    assert!(editor.group_path(uuid(WORK)).is_none() && editor.entry(uuid(BANK)).is_none());
+    let deleted = deleted_uuids(&editor);
+    for id in [WORK, BANK, SPARE] {
+        assert!(deleted.contains(&uuid(id)), "(deleted objects): expected {id} in {deleted:?}");
+    }
+}
+
+#[test]
+fn the_root_and_the_bin_are_not_removed() {
+    let mut editor = fixture().editor();
+    for (id, expected) in [(ROOT, "the root group"), (BIN, "empty it instead")] {
+        let reason =
+            invalid_text(editor.apply(&Change::RemoveGroup { uuid: uuid(id) }, &context()), "x");
+        assert!(reason.contains(expected), "{reason}");
+    }
+}
+
+#[test]
+fn a_group_holding_the_recycle_bin_is_refused_and_nothing_changes() {
+    // The bin is a group under Work, as a user can arrange it in KeePass.
+    let meta = format!(
+        "<RecycleBinEnabled>True</RecycleBinEnabled><RecycleBinUUID>{}</RecycleBinUUID>",
+        b64(SPARE)
+    );
+    let mut editor = Fixture::with(rich_writer(), &meta).editor();
+    editor.apply(&new_group(SPARE, Some(WORK), "Bin under Work"), &context()).unwrap();
+    assert_eq!(editor.recycle_bin_group(), Some(uuid(SPARE)), "(setup): expected the new bin");
+    let before = editor.root.clone();
+    let deleted_before = deleted_uuids(&editor);
+    let reason = invalid_text(
+        editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()),
+        "removing the group that holds the bin",
+    );
+    assert!(
+        reason.contains("holds the recycle bin"),
+        "(refusal): expected it to name the bin inside | received: {reason}"
+    );
+    assert!(editor.root == before, "(refused removal): expected the document unchanged");
+    assert!(group(&editor, WORK).is_some(), "(Work): expected it still in the tree");
+    assert_eq!(deleted_uuids(&editor), deleted_before, "(deleted objects): expected no new one");
+}
+
+#[test]
+fn emptying_the_bin_deletes_what_it_holds_and_records_each_deletion() {
+    let mut editor = fixture().editor();
+    editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()).unwrap();
+    assert_eq!(editor.apply(&Change::EmptyRecycleBin, &context()).unwrap(), Applied::Changed);
+    assert!(editor.entry(uuid(OLD)).is_none() && editor.group_path(uuid(WORK)).is_none());
+    assert!(editor.group_path(uuid(BIN)).is_some(), "(bin group): expected it kept");
+    let deleted = deleted_uuids(&editor);
+    for id in [OLD, WORK, BANK] {
+        assert!(deleted.contains(&uuid(id)), "(deleted objects): expected {id} in {deleted:?}");
+    }
+    assert_eq!(editor.apply(&Change::EmptyRecycleBin, &context()).unwrap(), Applied::Unchanged);
+}
+
+// ----- history -----
+
+#[test]
+fn restoring_a_history_item_keeps_the_current_state_in_the_history() {
+    let mut editor = fixture().editor();
+    let change = Change::RestoreHistory { uuid: uuid(MAIL), index: 0 };
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Changed);
+    assert_eq!(string_of(&editor, MAIL, "Title").unwrap().0, "Mail v1");
+    assert_eq!(string_of(&editor, MAIL, "Password").unwrap().0, "pw-1");
+    let titles: Vec<String> =
+        editor.history_of(uuid(MAIL)).into_iter().map(|(title, _)| title).collect();
+    assert_eq!(titles, ["Mail v1", "Mail v2", "Mail"], "(history after a restore)");
+    assert_eq!(times_text(&editor, MAIL, "LastModificationTime"), Some(stamp(NOW)));
+    assert_eq!(times_text(&editor, MAIL, "CreationTime"), Some(stamp(CREATED)));
+    assert_eq!(editor.entry_uuids().iter().filter(|id| **id == uuid(MAIL)).count(), 1);
+    assert!(matches!(
+        editor.apply(&Change::RestoreHistory { uuid: uuid(MAIL), index: 9 }, &context()),
+        Err(EditError::NotFound(reason)) if reason.contains("expected an item index below 3")
+    ));
+}
+
+#[test]
+fn history_items_are_removed_one_at_a_time_or_all_at_once() {
+    let mut editor = fixture().editor();
+    let one = Change::RemoveHistory { uuid: uuid(MAIL), index: Some(0) };
+    assert_eq!(editor.apply(&one, &context()).unwrap(), Applied::Changed);
+    let titles: Vec<String> =
+        editor.history_of(uuid(MAIL)).into_iter().map(|(title, _)| title).collect();
+    assert_eq!(titles, ["Mail v2"]);
+    let all = Change::RemoveHistory { uuid: uuid(MAIL), index: None };
+    assert_eq!(editor.apply(&all, &context()).unwrap(), Applied::Changed);
+    assert!(editor.history_of(uuid(MAIL)).is_empty());
+    assert_eq!(editor.apply(&all, &context()).unwrap(), Applied::Unchanged);
+    assert!(matches!(editor.apply(&one, &context()), Err(EditError::NotFound(_))));
+}
+
+// ----- over another client's save -----
+
+/// The file as read, and the file another client saved since with `other` applied.
+fn base_and_other(meta: &str, other: &[Change]) -> (Editor, Editor) {
+    let base = Fixture::with(rich_writer(), meta).editor();
+    let mut theirs = base.clone();
+    for change in other {
+        theirs.apply(change, &Context { now: NOW - 10, spare_uuid: uuid(0x98) }).unwrap();
+    }
+    (base, theirs)
+}
+
+#[test]
+fn a_rename_on_both_sides_is_a_conflict_unless_both_chose_the_same_name() {
+    let (base, mut theirs) = base_and_other(&bin_enabled(), &[rename(WORK, "Theirs")]);
+    let reason =
+        conflict_text(theirs.clone().apply_over(&base, &rename(WORK, "Mine"), &context()), "x");
+    assert!(reason.contains("the name another program changed"), "{reason}");
+    assert_eq!(
+        theirs.apply_over(&base, &rename(WORK, "Theirs"), &context()).unwrap(),
+        Applied::Unchanged
+    );
+    // Notes changed by them do not stand in the way of a rename.
+    let notes = Change::EditGroup {
+        uuid: uuid(WORK),
+        edit: GroupEdit { notes: Some("theirs".into()), ..GroupEdit::default() },
+    };
+    let (base, mut theirs) = base_and_other(&bin_enabled(), &[notes]);
+    theirs.apply_over(&base, &rename(WORK, "Mine"), &context()).unwrap();
+    assert_eq!(group_text(&theirs, WORK, "Name").as_deref(), Some("Mine"));
+    assert_eq!(group_text(&theirs, WORK, "Notes").as_deref(), Some("theirs"));
+}
+
+#[test]
+fn moving_a_group_they_removed_or_into_one_they_removed_is_a_conflict() {
+    let remove_work = Change::RemoveGroup { uuid: uuid(WORK) };
+    let (base, theirs) = base_and_other(&bin_enabled(), std::slice::from_ref(&remove_work));
+    let reason = conflict_text(
+        theirs.clone().apply_over(
+            &base,
+            &Change::MoveGroup { uuid: uuid(WORK), parent: uuid(ROOT) },
+            &context(),
+        ),
+        "move of a binned group",
+    );
+    assert!(reason.contains("moved to the recycle bin since"), "{reason}");
+    let reason = conflict_text(
+        theirs.clone().apply_over(
+            &base,
+            &Change::MoveEntry { uuid: uuid(MAIL), group: uuid(WORK) },
+            &context(),
+        ),
+        "move into a binned group",
+    );
+    assert!(reason.contains("(group "), "{reason}");
+
+    let (base, theirs) = base_and_other(&bin_disabled(), &[remove_work]);
+    let reason = conflict_text(
+        theirs.clone().apply_over(&base, &rename(WORK, "Mine"), &context()),
+        "rename of a deleted group",
+    );
+    assert!(reason.contains("another program deleted it"), "{reason}");
+}
+
+#[test]
+fn a_move_that_their_move_turns_into_a_cycle_is_a_conflict() {
+    let mut base = fixture().editor();
+    base.apply(&new_group(SPARE, None, "Archive"), &context()).unwrap();
+    let mut theirs = base.clone();
+    theirs.apply(&Change::MoveGroup { uuid: uuid(SPARE), parent: uuid(WORK) }, &context()).unwrap();
+    let reason = conflict_text(
+        theirs.apply_over(
+            &base,
+            &Change::MoveGroup { uuid: uuid(WORK), parent: uuid(SPARE) },
+            &context(),
+        ),
+        "cycle",
+    );
+    assert!(reason.contains("moved under it since"), "{reason}");
+}
+
+#[test]
+fn a_move_of_what_they_moved_elsewhere_is_a_conflict() {
+    let mut base = fixture().editor();
+    base.apply(&new_group(SPARE, None, "Archive"), &context()).unwrap();
+    base.apply(&new_group(OTHER, None, "Elsewhere"), &context()).unwrap();
+    let mut theirs = base.clone();
+    theirs.apply(&Change::MoveEntry { uuid: uuid(BANK), group: uuid(OTHER) }, &context()).unwrap();
+    let reason = conflict_text(
+        theirs.clone().apply_over(
+            &base,
+            &Change::MoveEntry { uuid: uuid(BANK), group: uuid(SPARE) },
+            &context(),
+        ),
+        "entry moved on both sides",
+    );
+    assert!(reason.contains("another program moved since"), "{reason}");
+    // The same move on both sides is no conflict.
+    let same = Change::MoveEntry { uuid: uuid(BANK), group: uuid(OTHER) };
+    assert_eq!(theirs.apply_over(&base, &same, &context()).unwrap(), Applied::Unchanged);
+}
+
+#[test]
+fn deleting_a_group_for_good_is_refused_when_they_changed_what_is_in_it() {
+    let added = Change::Add(NewEntry {
+        uuid: uuid(OTHER),
+        group: Some(uuid(WORK)),
+        fields: vec![NewField::new("Title", "theirs")],
+        tags: Vec::new(),
+        attachments: Vec::new(),
+    });
+    let (base, theirs) = base_and_other(&bin_disabled(), &[added]);
+    let remove = Change::RemoveGroup { uuid: uuid(WORK) };
+    let reason = conflict_text(theirs.clone().apply_over(&base, &remove, &context()), "for good");
+    assert!(reason.contains("expected what is in it to be as it was"), "{reason}");
+    // A move to the bin can be undone, so their entry does not stand in the way.
+    let (base, mut theirs) = base_and_other(
+        &bin_enabled(),
+        &[Change::Add(NewEntry {
+            uuid: uuid(OTHER),
+            group: Some(uuid(WORK)),
+            fields: Vec::new(),
+            tags: Vec::new(),
+            attachments: Vec::new(),
+        })],
+    );
+    theirs.apply_over(&base, &remove, &context()).unwrap();
+}
+
+#[test]
+fn emptying_a_bin_that_holds_what_the_user_did_not_see_is_a_conflict() {
+    let (base, theirs) = base_and_other(&bin_enabled(), &[Change::Remove { uuid: uuid(MAIL) }]);
+    let reason = conflict_text(
+        theirs.clone().apply_over(&base, &Change::EmptyRecycleBin, &context()),
+        "bin with their entry",
+    );
+    assert!(reason.contains("(recycle bin)"), "{reason}");
+    let (base, mut theirs) = base_and_other(&bin_enabled(), &[password_edit("theirs")]);
+    assert_eq!(
+        theirs.apply_over(&base, &Change::EmptyRecycleBin, &context()).unwrap(),
+        Applied::Changed
+    );
+}
+
+#[test]
+fn a_history_change_over_their_change_to_the_entry_or_its_history_is_a_conflict() {
+    let (base, theirs) = base_and_other(&bin_enabled(), &[password_edit("theirs")]);
+    let restore = Change::RestoreHistory { uuid: uuid(MAIL), index: 0 };
+    let reason = conflict_text(theirs.clone().apply_over(&base, &restore, &context()), "restore");
+    assert!(reason.contains("repeat the restore"), "{reason}");
+
+    let drop_first = Change::RemoveHistory { uuid: uuid(MAIL), index: Some(0) };
+    let (base, theirs) = base_and_other(&bin_enabled(), std::slice::from_ref(&drop_first));
+    let reason =
+        conflict_text(theirs.clone().apply_over(&base, &drop_first, &context()), "remove item");
+    assert!(reason.contains("(history of entry"), "{reason}");
+}
+
+#[test]
+fn removing_a_whole_history_they_changed_is_a_conflict() {
+    let drop_all = Change::RemoveHistory { uuid: uuid(MAIL), index: None };
+    // Their edit added an item the user never saw; their removal took one away.
+    for (theirs_did, what) in [
+        (password_edit("theirs"), "their edit added an item"),
+        (Change::RemoveHistory { uuid: uuid(MAIL), index: Some(0) }, "they removed an item"),
+    ] {
+        let (base, mut theirs) = base_and_other(&bin_enabled(), &[theirs_did]);
+        let before = history_items(&theirs, MAIL).len();
+        let reason = conflict_text(theirs.apply_over(&base, &drop_all, &context()), what);
+        assert!(reason.contains("(history of entry"), "({what}): {reason}");
+        assert_eq!(history_items(&theirs, MAIL).len(), before, "({what}): expected it kept");
+    }
+    // A change elsewhere leaves the history as the user saw it.
+    let (base, mut theirs) = base_and_other(&bin_enabled(), &[rename(WORK, "Theirs")]);
+    assert_eq!(theirs.apply_over(&base, &drop_all, &context()).unwrap(), Applied::Changed);
+    assert!(history_items(&theirs, MAIL).is_empty());
+}
+
+#[test]
+fn group_changes_survive_a_save() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    for change in [
+        new_group(SPARE, Some(WORK), "Inner"),
+        rename(WORK, "Office"),
+        Change::MoveEntry { uuid: uuid(MAIL), group: uuid(SPARE) },
+        Change::RemoveGroup { uuid: uuid(SPARE) },
+        Change::RemoveHistory { uuid: uuid(MAIL), index: Some(0) },
+    ] {
+        editor.apply(&change, &context()).unwrap();
+    }
+    let database = read_database(&save(&editor, &fixture.key, 3).bytes, &fixture.key);
+    assert_eq!(path_names(&database, MAIL), ["Recycle Bin", "Inner"]);
+    assert_eq!(path_names(&database, BANK), ["Office"]);
+}
+
+// ----- nesting a reader opens -----
+
+/// The identifier of group `level` of chain `chain`, as many as a test needs.
+fn chain_uuid(chain: u8, level: u16) -> Uuid {
+    let [high, low] = level.to_be_bytes();
+    Uuid::from_bytes([0xC0, chain, high, low, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+}
+
+/// Adds `length` groups, each under the one before, the first under the root.
+fn add_chain(editor: &mut Editor, chain: u8, length: u16) {
+    for level in 0..length {
+        let parent = level.checked_sub(1).map(|above| chain_uuid(chain, above));
+        let change = Change::AddGroup(NewGroup {
+            uuid: chain_uuid(chain, level),
+            parent,
+            name: format!("{chain}-{level}"),
+            notes: String::new(),
+            icon: None,
+        });
+        editor.apply(&change, &context()).unwrap();
+    }
+}
+
+#[test]
+fn an_add_or_move_that_nests_deeper_than_a_reader_opens_is_refused() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    // KeePassFile > Root > Group root, then 251 groups each with Times > its leaf: 256 levels.
+    add_chain(&mut editor, 1, 251);
+    let one_more = Change::AddGroup(NewGroup {
+        uuid: uuid(SPARE),
+        parent: Some(chain_uuid(1, 250)),
+        name: "too deep".into(),
+        notes: String::new(),
+        icon: None,
+    });
+    let reason = invalid_text(editor.apply(&one_more, &context()), "add past the cap");
+    assert!(reason.contains("expected XML nesting of at most 256 levels"), "{reason}");
+    assert!(reason.contains("received: 257"), "{reason}");
+    assert!(editor.group_path(uuid(SPARE)).is_none(), "(refused add): expected no group");
+    open_saved(&save(&editor, &fixture.key, 1));
+
+    // Two chains of 130 that each open, one moved under the other.
+    let mut editor = fixture.editor();
+    add_chain(&mut editor, 2, 130);
+    add_chain(&mut editor, 3, 130);
+    let under = Change::MoveGroup { uuid: chain_uuid(3, 0), parent: chain_uuid(2, 129) };
+    let reason = invalid_text(editor.apply(&under, &context()), "move past the cap");
+    assert!(reason.contains("expected XML nesting of at most 256 levels"), "{reason}");
+    assert_eq!(
+        editor.groups().into_iter().find(|group| group.uuid == chain_uuid(3, 0)).unwrap().parent,
+        Some(uuid(ROOT)),
+        "(refused move): expected the group where it was"
+    );
+    // An entry with history moved to the bottom of a full chain.
+    let mut editor = fixture.editor();
+    add_chain(&mut editor, 4, 251);
+    let entry = Change::MoveEntry { uuid: uuid(MAIL), group: chain_uuid(4, 250) };
+    let reason = invalid_text(editor.apply(&entry, &context()), "entry past the cap");
+    assert!(reason.contains("expected XML nesting of at most 256 levels"), "{reason}");
+    assert_eq!(editor.group_of(uuid(MAIL)), Some(uuid(ROOT)));
+}
+
+#[test]
+fn a_save_of_a_document_nested_deeper_than_a_reader_opens_is_refused() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    let mut deep = Element::leaf("Deepest", "x");
+    for _ in 0..260 {
+        let mut above = Element::new("Unknown");
+        above.push(deep);
+        deep = above;
+    }
+    editor.element_at_mut(&[]).unwrap().push(deep);
+    let mut fill = SequentialFill::new(1);
+    let error = editor
+        .save(&fixture.key, &TransformLimits::HARD, &mut |buffer| fill.fill(buffer))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "(XML element depth of the document): expected at most 256 | received: 264"
+    );
+    assert!(fill.lengths.is_empty(), "(refused save): expected no random bytes drawn");
+}
+
+// ----- a bin that is not one -----
+
+#[test]
+fn a_bin_named_as_the_root_group_is_no_bin_and_emptying_it_deletes_nothing() {
+    let meta = format!(
+        "<RecycleBinEnabled>True</RecycleBinEnabled><RecycleBinUUID>{}</RecycleBinUUID>",
+        b64(ROOT)
+    );
+    let fixture = Fixture::with(rich_writer(), &meta);
+    let mut editor = fixture.editor();
+    assert_eq!(editor.recycle_bin_group(), None, "(bin named as the root): expected no bin");
+    assert!(editor.groups().iter().all(|group| !group.in_recycle_bin), "(groups in a bin)");
+    assert_eq!(editor.apply(&Change::EmptyRecycleBin, &context()).unwrap(), Applied::Unchanged);
+    assert!(editor.entry(uuid(MAIL)).is_some(), "(entry after emptying): expected it kept");
+    assert_eq!(
+        deleted_uuids(&editor),
+        [uuid(0x66)],
+        "(deleted objects): expected only the old one"
+    );
+    // A removal makes a real bin under the root.
+    editor.apply(&Change::Remove { uuid: uuid(MAIL) }, &context()).unwrap();
+    assert_eq!(editor.recycle_bin_group(), Some(context().spare_uuid));
+    assert_eq!(editor.group_of(uuid(MAIL)), Some(context().spare_uuid));
+
+    let database = read_database(&fixture.bytes, &fixture.key);
+    assert!(
+        database.groups.iter().all(|group| !group.in_recycle_bin)
+            && database.entries.iter().all(|entry| !entry.in_recycle_bin),
+        "(reader, bin named as the root): expected nothing in a bin"
+    );
+}
+
+#[test]
+fn a_new_bin_whose_spare_identifier_is_taken_is_refused_and_nothing_changes() {
+    let fixture = Fixture::with(rich_writer(), "<RecycleBinEnabled>True</RecycleBinEnabled>");
+    let mut editor = fixture.editor();
+    let taken = Context { now: NOW, spare_uuid: uuid(WORK) };
+    for change in [Change::Remove { uuid: uuid(MAIL) }, Change::RemoveGroup { uuid: uuid(WORK) }] {
+        let reason = invalid_text(editor.apply(&change, &taken), "spare taken");
+        assert!(reason.contains("expected a new identifier for the recycle bin"), "{reason}");
+    }
+    assert_eq!(editor.group_of(uuid(MAIL)), Some(uuid(ROOT)), "(refused removal)");
+    assert_eq!(parent_of_group(&editor, WORK), Some(uuid(ROOT)), "(refused group removal)");
+    assert_eq!(editor.recycle_bin_group(), None);
+}
+
+// ----- what a history restore compares -----
+
+fn set_entry_icon(editor: &mut Editor, id: u8, icon: &str) {
+    let path = editor.entry_path(uuid(id)).unwrap();
+    editor.element_at_mut(&path).unwrap().set_child_text("IconID", icon);
+}
+
+#[test]
+fn a_history_item_that_differs_only_beyond_strings_is_restored() {
+    let mut editor = fixture().editor();
+    let path = editor.entry_path(uuid(MAIL)).unwrap();
+    let entry = editor.element_at_mut(&path).unwrap();
+    let mut item = entry.clone();
+    item.remove_children("History");
+    item.set_child_text("IconID", "9");
+    entry.child_mut("History").unwrap().push(item);
+    let restore = Change::RestoreHistory { uuid: uuid(MAIL), index: 2 };
+    assert_eq!(editor.apply(&restore, &context()).unwrap(), Applied::Changed);
+    let icon = editor.entry(uuid(MAIL)).and_then(|entry| entry.child_text("IconID"));
+    assert_eq!(icon.as_deref(), Some("9"), "(icon after the restore)");
+}
+
+#[test]
+fn a_restore_over_their_change_beyond_strings_is_a_conflict() {
+    let base = fixture().editor();
+    let mut theirs = base.clone();
+    set_entry_icon(&mut theirs, MAIL, "9");
+    let restore = Change::RestoreHistory { uuid: uuid(MAIL), index: 0 };
+    let reason = conflict_text(theirs.apply_over(&base, &restore, &context()), "their icon");
+    assert!(reason.contains("repeat the restore"), "{reason}");
+    // Their visit, which only changes times, does not stand in the way.
+    let mut theirs = base.clone();
+    let path = theirs.entry_path(uuid(MAIL)).unwrap();
+    touch_modified(theirs.element_at_mut(&path).unwrap(), &stamp(NOW - 5));
+    assert_eq!(theirs.apply_over(&base, &restore, &context()).unwrap(), Applied::Changed);
+}
+
+#[test]
+fn a_comparable_element_names_attachments_by_content_and_drops_what_is_skipped() {
+    let mut editor = fixture().editor();
+    let before = editor.comparable(editor.entry(uuid(MAIL)).unwrap(), &["Times", "History"]);
+    // "b.txt" refers to binary 2, the same bytes as binary 0.
+    let path = editor.entry_path(uuid(MAIL)).unwrap();
+    let entry = editor.element_at_mut(&path).unwrap();
+    for binary in entry.elements_mut().filter(|child| child.name == "Binary") {
+        binary.child_mut("Value").unwrap().set_attribute("Ref", "0");
+    }
+    entry.set_child_text("Times", "changed");
+    let after = editor.comparable(editor.entry(uuid(MAIL)).unwrap(), &["Times", "History"]);
+    assert!(before == after, "(renumbered attachment, other times): expected equal copies");
+    assert!(after.child("Times").is_none() && after.child("History").is_none());
+    set_entry_icon(&mut editor, MAIL, "9");
+    let iconed = editor.comparable(editor.entry(uuid(MAIL)).unwrap(), &["Times", "History"]);
+    assert!(iconed != after, "(other icon): expected different copies");
+}
