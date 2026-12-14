@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The daemon's command line. It has four options, so it is parsed by hand.
+//! The daemon's command line. It has four options, so it is parsed by hand, and one more
+//! that only the agent gives itself.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+
+use chaveiro_platform::restart::STARTED_SIGNAL_OPTION;
 
 /// The usage text.
 pub const USAGE: &str = "\
@@ -32,6 +35,10 @@ pub enum Invocation {
     Run {
         /// The configuration file, when given.
         config_file: Option<PathBuf>,
+        /// Set in the agent that a first process started out of its launcher's reach: the
+        /// pipe name that followed [`STARTED_SIGNAL_OPTION`], which
+        /// [`chaveiro_platform::restart::restart_detached`] checks.
+        started_signal: Option<String>,
     },
     /// Validate the configuration and the key files it names, without serving.
     Check {
@@ -52,12 +59,24 @@ pub enum Invocation {
 pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Invocation, String> {
     let mut config_file = None;
     let mut check = false;
+    let mut started_signal = None;
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("-h" | "--help") => return Ok(Invocation::Help),
             Some("-V" | "--version") => return Ok(Invocation::Version),
             Some("--check") => check = true,
+            Some(STARTED_SIGNAL_OPTION) => {
+                let value = arguments.next();
+                let name = value.as_ref().and_then(|value| value.to_str()).map(str::to_owned);
+                started_signal = Some(name.ok_or_else(|| {
+                    format!(
+                        "({STARTED_SIGNAL_OPTION}): expected a pipe name after it | received: {}",
+                        value
+                            .map_or_else(|| "nothing".into(), |v| v.to_string_lossy().into_owned())
+                    )
+                })?);
+            }
             Some("-c" | "--config") => {
                 let value = arguments.next().ok_or_else(|| {
                     "(--config): expected a file path after it | received: nothing".to_owned()
@@ -75,7 +94,11 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Invocation
             }
         }
     }
-    Ok(if check { Invocation::Check { config_file } } else { Invocation::Run { config_file } })
+    Ok(if check {
+        Invocation::Check { config_file }
+    } else {
+        Invocation::Run { config_file, started_signal }
+    })
 }
 
 #[cfg(test)]
@@ -88,12 +111,33 @@ mod tests {
 
     #[test]
     fn no_arguments_runs_with_the_default_configuration() {
-        assert_eq!(parse_all(&[]), Ok(Invocation::Run { config_file: None }));
+        assert_eq!(parse_all(&[]), Ok(Invocation::Run { config_file: None, started_signal: None }));
+    }
+
+    #[test]
+    fn the_started_signal_marks_a_restarted_agent_and_keeps_the_rest() {
+        assert_eq!(
+            parse_all(&["--config", "/etc/c.toml", "--started-signal", "chaveiro-restart-12ab"]),
+            Ok(Invocation::Run {
+                config_file: Some(PathBuf::from("/etc/c.toml")),
+                // The restart checks the name's form, so the parser takes any text.
+                started_signal: Some("chaveiro-restart-12ab".to_owned()),
+            })
+        );
+        assert_eq!(
+            parse_all(&["--started-signal"]).unwrap_err(),
+            "(--started-signal): expected a pipe name after it | received: nothing"
+        );
+        // Not for users, so the help leaves it out.
+        assert!(!USAGE.contains(STARTED_SIGNAL_OPTION));
     }
 
     #[test]
     fn config_is_accepted_in_three_spellings() {
-        let expected = Ok(Invocation::Run { config_file: Some(PathBuf::from("/etc/c.toml")) });
+        let expected = Ok(Invocation::Run {
+            config_file: Some(PathBuf::from("/etc/c.toml")),
+            started_signal: None,
+        });
         assert_eq!(parse_all(&["--config", "/etc/c.toml"]), expected);
         assert_eq!(parse_all(&["-c", "/etc/c.toml"]), expected);
         assert_eq!(parse_all(&["--config=/etc/c.toml"]), expected);

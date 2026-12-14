@@ -45,5 +45,15 @@ chaveiro-ssh = { workspace = true, features = ["test-support"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
 rsa = { workspace = true, features = ["std", "encoding"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# A job object that ends the agent the command-line tests start, and the process it restarts
+# as, when a test gives up on them.
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [lints]
 workspace = true

@@ -31,7 +31,9 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(label: &str) -> Self {
-        let directory = std::env::temp_dir()
+        // Not `temp_dir()` itself: on macOS a socket under it passes the 104 bytes of
+        // `sun_path`, and a run that should serve would end at its start.
+        let directory = chaveiro_platform::paths::Paths::sandbox_base_directory()
             .join(format!("chaveiro-agent-command-line-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(directory.join("home")).unwrap();
@@ -42,15 +44,41 @@ impl Sandbox {
         self.directory.join(name)
     }
 
-    /// Runs the agent with `arguments`, killing it at the deadline.
+    /// Runs the agent with `arguments`, ending it at the deadline.
     fn run(&self, arguments: &[&Path]) -> Output {
         self.run_command(Command::new(env!("CARGO_BIN_EXE_chaveiro-agent")), arguments)
     }
 
     /// Runs `command`, the agent prepared by the caller, as [`Sandbox::run`] does.
-    fn run_command(&self, mut command: Command, arguments: &[&Path]) -> Output {
+    fn run_command(&self, command: Command, arguments: &[&Path]) -> Output {
+        self.run_command_until(command, arguments, DEADLINE).unwrap_or_else(|stderr| {
+            panic!(
+                "(chaveiro-agent {arguments:?}): expected it to end | received: still running \
+                 after {DEADLINE:?}; stderr: {stderr}"
+            )
+        })
+    }
+
+    /// Runs the agent with `arguments` as [`Sandbox::run_command_until`] does.
+    fn run_until(&self, arguments: &[&Path], deadline: Duration) -> Result<Output, String> {
+        let agent = Command::new(env!("CARGO_BIN_EXE_chaveiro-agent"));
+        self.run_command_until(agent, arguments, deadline)
+    }
+
+    /// Runs `command` with `arguments`; past `deadline`, ends it and every process it
+    /// started, and returns what it wrote to standard error as the error.
+    ///
+    /// On Windows the agent restarts as a second process that shares its standard streams:
+    /// ending only the first would leave the second running and holding the pipes, and the
+    /// read of the output would never end.
+    fn run_command_until(
+        &self,
+        mut command: Command,
+        arguments: &[&Path],
+        deadline: Duration,
+    ) -> Result<Output, String> {
         let text = |path: PathBuf| path.display().to_string().replace('\\', "/");
-        let mut child = command
+        command
             .args(arguments)
             .env("CHAVEIRO_CONFIG_DIR", text(self.path("config")))
             .env("CHAVEIRO_STATE_DIR", text(self.path("state")))
@@ -61,23 +89,117 @@ impl Sandbox {
             .env("USERPROFILE", text(self.path("home")))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        let (mut child, contained) = contained::spawn(&mut command);
         let started = Instant::now();
         while child.try_wait().unwrap().is_none() {
-            if started.elapsed() > DEADLINE {
-                child.kill().unwrap();
+            if started.elapsed() > deadline {
+                contained.end_all(&mut child);
                 let output = child.wait_with_output().unwrap();
-                panic!(
-                    "(chaveiro-agent {arguments:?}): expected it to end | received: still running \
-                     after {DEADLINE:?}; stderr: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+                return Err(String::from_utf8_lossy(&output.stderr).into_owned());
             }
             thread::sleep(Duration::from_millis(20));
         }
-        child.wait_with_output().unwrap()
+        // An agent that restarted and served would still be running in the second process,
+        // holding the output pipes open.
+        contained.end_all(&mut child);
+        Ok(child.wait_with_output().unwrap())
+    }
+}
+
+/// The agent and every process it starts, ended together.
+#[cfg(windows)]
+mod contained {
+    #![allow(unsafe_code)]
+
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::ptr;
+
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        /// Resumes every thread of a process; `std` keeps no handle to its first thread.
+        fn NtResumeProcess(process: *mut core::ffi::c_void) -> i32;
+    }
+
+    /// A job object that ends every process in it when it is closed, so a test that panics
+    /// leaves no agent behind either.
+    pub(super) struct KillOnCloseJob(OwnedHandle);
+
+    impl KillOnCloseJob {
+        fn new() -> Self {
+            // SAFETY: no attributes and no name: a new anonymous job.
+            let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+            assert!(!job.is_null(), "(CreateJobObjectW): {}", std::io::Error::last_os_error());
+            // SAFETY: the call succeeded, so `job` is open and this code owns it.
+            let job = unsafe { OwnedHandle::from_raw_handle(job) };
+            // SAFETY: the structure is plain data, valid zeroed.
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `limits` is the structure the class names, and lives across the call.
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    u32::try_from(size_of_val(&limits)).unwrap(),
+                )
+            };
+            assert_ne!(ok, 0, "(SetInformationJobObject): {}", std::io::Error::last_os_error());
+            Self(job)
+        }
+
+        /// Ends every process in the job now.
+        pub(super) fn end_all(&self, child: &mut Child) {
+            // SAFETY: the job is open with all access.
+            let ok = unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+            assert_ne!(ok, 0, "(TerminateJobObject): {}", std::io::Error::last_os_error());
+            let _ = child.wait();
+        }
+    }
+
+    /// Starts `command` suspended, puts it in a new [`KillOnCloseJob`], then lets it run:
+    /// the agent's restart, which happens first thing, starts its second process inside the
+    /// job.
+    pub(super) fn spawn(command: &mut Command) -> (Child, KillOnCloseJob) {
+        let job = KillOnCloseJob::new();
+        let child = command.creation_flags(CREATE_SUSPENDED).spawn().unwrap();
+        // SAFETY: both handles are open; the child's has the access std opens it with.
+        let assigned =
+            unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), child.as_raw_handle()) };
+        assert_ne!(assigned, 0, "(AssignProcessToJobObject): {}", std::io::Error::last_os_error());
+        // SAFETY: the child's handle is open with PROCESS_SUSPEND_RESUME (all access).
+        let status = unsafe { NtResumeProcess(child.as_raw_handle()) };
+        assert!(status >= 0, "(NtResumeProcess): expected success | received: {status:#x}");
+        (child, job)
+    }
+}
+
+/// Elsewhere the agent does not restart: ending it ends everything it started.
+#[cfg(not(windows))]
+mod contained {
+    use std::process::{Child, Command};
+
+    pub(super) struct Alone;
+
+    impl Alone {
+        pub(super) fn end_all(&self, child: &mut Child) {
+            // An agent that already ended has nothing left to end.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    pub(super) fn spawn(command: &mut Command) -> (Child, Alone) {
+        (command.spawn().unwrap(), Alone)
     }
 }
 
@@ -203,6 +325,45 @@ fn check_without_a_config_option_reads_the_default_file() {
     let broken = sandbox.run(&[Path::new("--check")]);
     let stdout = String::from_utf8_lossy(&broken.stdout);
     assert_eq!(broken.status.code(), Some(1), "(exit status): expected 1 | stdout: {stdout}");
+}
+
+/// A run of an agent that serves returns, and leaves no agent behind. On Windows the agent
+/// restarts as a second process sharing its output pipes, and the first exits with 0 once
+/// the second serves: the read of the output used to wait for the second forever. Elsewhere
+/// the agent serves until the deadline ends it.
+#[test]
+fn a_run_of_a_serving_agent_returns_and_ends_the_process_it_restarted_as() {
+    let sandbox = Sandbox::new("serving");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let runner = thread::spawn(move || {
+        // No configuration file: the agent serves an empty one until it is ended.
+        let result = sandbox.run_until(&[], Duration::from_secs(3));
+        let _ =
+            sender.send(result.map(|output| {
+                (output.status, String::from_utf8_lossy(&output.stderr).into_owned())
+            }));
+    });
+
+    let result = receiver.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+        panic!(
+            "(run of a serving agent): expected it to return once the agent is ended | received: \
+             still waiting after 30 s"
+        )
+    });
+    runner.join().unwrap();
+    if cfg!(windows) {
+        assert!(
+            matches!(&result, Ok((status, _)) if status.code() == Some(0)),
+            "(first process of a serving agent): expected status 0 once the second serves | \
+             received: {result:?}"
+        );
+    } else {
+        assert!(
+            result.is_err(),
+            "(serving agent): expected it ended at the deadline | received: it exited by \
+             itself with {result:?}"
+        );
+    }
 }
 
 #[test]

@@ -30,6 +30,8 @@ serde = { workspace = true }
 zbus = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+# The random name of the pipe the two processes of the agent's restart talk over.
+getrandom = { workspace = true }
 windows = { workspace = true, features = [
     "Foundation",
     "Security_Credentials",

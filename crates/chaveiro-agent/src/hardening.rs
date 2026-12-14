@@ -25,15 +25,22 @@ static REPORT: OnceLock<HardeningReport> = OnceLock::new();
 /// What seals the secrets, kept for `chaveiro status`.
 static SEALING: OnceLock<SealingReport> = OnceLock::new();
 
-/// Hardens this process, registers the sealer of this system, and logs how each went.
+/// The name of the restart out of the launcher's reach among the measures: on Windows, no
+/// program that started the agent keeps a full-access handle to it.
+const RESTART_MEASURE: &str = "launcher_handle_dropped";
+
+/// Hardens this process, registers the sealer of this system, and logs how each went, with
+/// `restarted`, how the restart out of the launcher's reach went
+/// ([`chaveiro_platform::restart::restart_detached`]).
 ///
 /// Call it once, first thing, before any key is loaded: the measures cannot be undone and
 /// only protect what is created after them. A measure that fails is logged and the daemon
 /// goes on; running with most of the protection beats not running.
-pub fn harden_process() {
+pub fn harden_process(restarted: MeasureOutcome) {
     let hardening = harden_this_process(HardeningScope::Daemon);
     chaveiro_core::secret::set_memory_guard(&LOCKED_MEMORY);
-    let report = REPORT.get_or_init(|| HardeningReport::of(&hardening.measures()));
+    let report =
+        REPORT.get_or_init(|| HardeningReport::with_restart(&hardening.measures(), &restarted));
     diagnostics::info(format_args!("hardening: {}", report.summary()));
     for failure in &report.failures {
         diagnostics::warning(format_args!("hardening: {failure}"));
@@ -166,6 +173,16 @@ impl HardeningReport {
         Self { applied, failures }
     }
 
+    /// [`HardeningReport::of`] the process's `measures` and the restart's outcome.
+    fn with_restart(
+        measures: &[(&'static str, &MeasureOutcome)],
+        restarted: &MeasureOutcome,
+    ) -> Self {
+        let mut all = measures.to_vec();
+        all.push((RESTART_MEASURE, restarted));
+        Self::of(&all)
+    }
+
     /// One line naming the measures in effect.
     fn summary(&self) -> String {
         if self.applied.is_empty() {
@@ -200,6 +217,26 @@ mod tests {
         assert_eq!(
             report.failures,
             ["(thread_access_restricted): expected it to apply | received: permission denied"]
+        );
+    }
+
+    #[test]
+    fn the_restart_is_a_measure_like_the_others() {
+        let measures = [("process_access_restricted", &MeasureOutcome::Applied)];
+
+        let restarted = HardeningReport::with_restart(&measures, &MeasureOutcome::Applied);
+        assert_eq!(restarted.applied, ["process_access_restricted", "launcher_handle_dropped"]);
+
+        // Other systems do not restart, which is not news.
+        let elsewhere = HardeningReport::with_restart(&measures, &MeasureOutcome::Unsupported);
+        assert_eq!(elsewhere.applied, ["process_access_restricted"]);
+        assert_eq!(elsewhere.failures, [] as [String; 0]);
+
+        let refused = MeasureOutcome::Failed(io::Error::from(io::ErrorKind::PermissionDenied));
+        let failed = HardeningReport::with_restart(&measures, &refused);
+        assert_eq!(
+            failed.failures,
+            ["(launcher_handle_dropped): expected it to apply | received: permission denied"]
         );
     }
 

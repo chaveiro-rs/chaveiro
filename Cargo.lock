@@ -874,6 +874,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "windows-sys 0.101.0",
  "zeroize",
 ]
 
@@ -968,6 +969,7 @@ version = "0.1.0"
 dependencies = [
  "chaveiro-core",
  "chaveiro-peercred",
+ "getrandom 0.4.4",
  "libc",
  "serde",
  "sha2",
