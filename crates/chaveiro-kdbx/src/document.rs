@@ -62,6 +62,7 @@ pub(crate) fn parse_document(
             entries: Vec::new(),
         },
         attachment_bytes: 0,
+        pool_bytes: 0,
         seen_root: false,
     };
     parser.parse()?;
@@ -77,6 +78,11 @@ struct Parser<'a, 'k> {
     /// Bytes of attachments copied into entries, so one binary referenced from many entries
     /// cannot multiply past the payload cap.
     attachment_bytes: usize,
+    /// Bytes of the KDBX 3 pool in `Meta/Binaries`, referenced or not: each binary is
+    /// decoded and inflated within what is left of the payload cap, so many small
+    /// compressed binaries cannot add up past it. Kept apart from `attachment_bytes`, which
+    /// counts the copies entries make of the same binaries.
+    pool_bytes: usize,
     seen_root: bool,
 }
 
@@ -148,7 +154,16 @@ impl<'a> Parser<'a, '_> {
                     })?;
                     let id = id.to_owned();
                     let text = self.xml.read_text()?;
-                    let data = self.binary_bytes(&tag, &text)?;
+                    let budget = self.limits.max_payload_bytes.saturating_sub(self.pool_bytes);
+                    let data = self.binary_bytes_within(&tag, &text, budget)?;
+                    self.pool_bytes = self.pool_bytes.saturating_add(data.len());
+                    if self.pool_bytes > self.limits.max_payload_bytes {
+                        return Err(KdbxError::limit(
+                            "attachment pool bytes",
+                            self.limits.max_payload_bytes as u64,
+                            "more than the cap",
+                        ));
+                    }
                     if self.pool.len() >= self.limits.max_binaries {
                         return Err(KdbxError::limit(
                             "binaries",
@@ -448,12 +463,22 @@ impl<'a> Parser<'a, '_> {
         tag: &StartTag<'a>,
         text: &str,
     ) -> Result<Zeroizing<Vec<u8>>, KdbxError> {
+        self.binary_bytes_within(tag, text, self.limits.max_payload_bytes)
+    }
+
+    /// [`Parser::binary_bytes`], inflating to at most `max_inflated` bytes.
+    fn binary_bytes_within(
+        &mut self,
+        tag: &StartTag<'a>,
+        text: &str,
+        max_inflated: usize,
+    ) -> Result<Zeroizing<Vec<u8>>, KdbxError> {
         let mut bytes = decode_base64("attachment", text)?;
         if tag.flag("Protected") {
             self.stream.apply(&mut bytes)?;
         }
         if tag.flag("Compressed") {
-            return gunzip(&bytes, self.limits.max_payload_bytes);
+            return gunzip(&bytes, max_inflated);
         }
         Ok(bytes)
     }
@@ -837,6 +862,49 @@ mod tests {
             parse_with(&xml, Vec::new(), &limits),
             Err(KdbxError::LimitExceeded { what: "decompressed payload bytes", .. })
         ));
+    }
+
+    #[test]
+    fn pool_binaries_under_the_cap_alone_but_over_it_together_are_refused() {
+        // Three binaries of 3000 bytes each, none of them referenced: each stays under the
+        // 4096-byte cap, together they pass it.
+        let one = base64_of(&crate::gzip::gzip_compress(&[0u8; 3000]));
+        let binaries: String = (0..3)
+            .map(|id| format!("<Binary ID=\"{id}\" Compressed=\"True\">{one}</Binary>"))
+            .collect();
+        let xml = format!(
+            "<KeePassFile><Meta><Binaries>{binaries}</Binaries></Meta><Root/></KeePassFile>"
+        );
+        let limits = ParseLimits { max_payload_bytes: 4096, ..ParseLimits::HARD };
+        let result = parse_with(&xml, Vec::new(), &limits);
+        assert!(
+            matches!(
+                result,
+                Err(KdbxError::LimitExceeded { what: "decompressed payload bytes", .. })
+            ),
+            "(pool of 3 x 3000 bytes, cap 4096): expected LimitExceeded for decompressed payload \
+             bytes | received: {:?}",
+            result.map(|_| "the document")
+        );
+        let uncompressed = base64_of(&[1u8; 3000]);
+        let binaries: String =
+            (0..2).map(|id| format!("<Binary ID=\"{id}\">{uncompressed}</Binary>")).collect();
+        let xml = format!(
+            "<KeePassFile><Meta><Binaries>{binaries}</Binaries></Meta><Root/></KeePassFile>"
+        );
+        let result = parse_with(&xml, Vec::new(), &limits);
+        assert!(
+            matches!(result, Err(KdbxError::LimitExceeded { what: "attachment pool bytes", .. })),
+            "(pool of 2 x 3000 uncompressed bytes, cap 4096): expected LimitExceeded for the \
+             pool | received: {:?}",
+            result.map(|_| "the document")
+        );
+        // Under the cap together, the pool reads.
+        let xml = format!(
+            "<KeePassFile><Meta><Binaries><Binary ID=\"0\" Compressed=\"True\">{one}</Binary>\
+             </Binaries></Meta><Root/></KeePassFile>"
+        );
+        assert!(parse_with(&xml, Vec::new(), &limits).is_ok(), "(one binary under the cap)");
     }
 
     #[test]
