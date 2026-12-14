@@ -109,8 +109,15 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
             && incoming.request == Request::Watch
         {
             let mut stream = locked();
-            let window = state.window.is_window(&requester);
-            match state.events.subscribe(window) {
+            // Window events go to the process the daemon takes for its window now, not to
+            // one it replaced since.
+            let window_process = if state.window.is_window(&requester) {
+                requester.lineage.as_ref().map(|lineage| lineage.process)
+            } else {
+                None
+            };
+            let window = window_process.is_some();
+            match state.events.subscribe(window_process) {
                 Ok(subscription) => {
                     // The connection is the subscription from here on: nothing more is read.
                     if write_response(stream.get_mut(), &Response::Watching { window }).is_ok() {
@@ -276,12 +283,13 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             Ok(already) => Response::WindowOpened { already },
             Err(error) => Response::Error(error),
         },
-        // `replace` checks the process again under its lock; a window with a program
-        // attached is no window here either.
+        // A window with a program attached is no window here. `replace` checks only the
+        // process's identity again, under its lock, so that a window replaced meanwhile
+        // cannot have its successor replaced.
         Request::ReplaceWindow if !caller.window => {
             Response::Error(crate::window::replacement_refused())
         }
-        Request::ReplaceWindow => match state.window.replace(caller.requester) {
+        Request::ReplaceWindow => match state.window.replace(caller.requester, &state.events) {
             Ok(()) => Response::WindowReplaced,
             Err(error) => Response::Error(error),
         },
@@ -3173,9 +3181,12 @@ mod tests {
     fn the_window_is_replaced_at_its_own_request_and_then_reads_like_any_client() {
         let sandbox = Sandbox::new("control-window-replace", &vault_config());
         let launcher = FakeWindowLauncher::this_process();
-        let _daemon = start_with_window(&sandbox, "deny", &launcher);
+        let daemon = start_with_window(&sandbox, "deny", &launcher);
         let mut control = sandbox.control();
         control.call(&Request::OpenWindow).unwrap();
+        let mut old_watch = sandbox.control().watch().unwrap();
+        assert!(old_watch.is_window(), "(old window's subscription before)");
+        launcher.windows_come_up_on(Arc::clone(daemon.events()));
         launcher.next_as(ProcessIdentity { pid: u32::MAX, start_time: Some(1) });
 
         assert_eq!(control.call(&Request::ReplaceWindow).unwrap(), Response::WindowReplaced);
@@ -3185,6 +3196,11 @@ mod tests {
             [WindowStart { tray: true, hidden: false }, WindowStart { tray: true, hidden: true }],
             "(replace-window): expected a second window, hidden in the tray"
         );
+        // Its window subscription ends: a raise could no longer reach two windows.
+        assert!(
+            matches!(old_watch.next_event(), Ok(None) | Err(_)),
+            "(old window's subscription): expected it closed"
+        );
         // The old process is a client now: its read opens the dialog, which denies.
         let refused = refusal(control.call(&get("item-2", "password")));
         assert_eq!(refused.reason.as_deref(), Some("user-denied"), "received: {refused}");
@@ -3193,6 +3209,27 @@ mod tests {
         let again = refusal(control.call(&Request::ReplaceWindow));
         assert_eq!(again.code, ErrorCode::NotAllowed, "received: {again}");
         assert_eq!(launcher.launches(), 2, "(refused replacement): expected no third window");
+    }
+
+    #[test]
+    fn a_window_whose_replacement_dies_at_start_stays_the_window() {
+        let sandbox = Sandbox::new("control-window-replace-dies", &vault_config());
+        let launcher = FakeWindowLauncher::this_process();
+        let _daemon = start_with_window(&sandbox, "deny", &launcher);
+        let mut control = sandbox.control();
+        control.call(&Request::OpenWindow).unwrap();
+        launcher.next_as(ProcessIdentity { pid: u32::MAX, start_time: Some(1) });
+        launcher.next_dies_at_start();
+
+        let refused = refusal(control.call(&Request::ReplaceWindow));
+
+        assert_eq!(refused.code, ErrorCode::Failed, "received: {refused}");
+        // Still the window: its read needs no dialog, which would deny.
+        assert!(
+            matches!(control.call(&get("item-2", "password")), Ok(Response::VaultField(_))),
+            "(old window after a failed replacement): expected it to read as the window"
+        );
+        assert!(sandbox.control().watch().unwrap().is_window(), "(old window's subscription)");
     }
 
     #[test]

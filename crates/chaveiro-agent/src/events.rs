@@ -18,6 +18,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chaveiro_core::burst::ProcessIdentity;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_proto::{ControlError, ErrorCode, Event, write_event};
 
@@ -27,6 +28,8 @@ pub(crate) const MAX_SUBSCRIBERS: usize = 4;
 
 /// Subscriptions the daemon's own window may hold on top of those. It needs one; the
 /// second covers the moment it subscribes again before the hub saw the first one end.
+/// Counted for each window process, so a window being replaced does not take the new
+/// one's places.
 const MAX_WINDOW_SUBSCRIBERS: usize = 2;
 
 /// Events a subscriber may have waiting before it is dropped. A change sends two or three
@@ -51,8 +54,10 @@ struct Subscriber {
     events: SyncSender<Event>,
     /// Dead once the [`Subscription`] is dropped, before any event shows it.
     alive: Weak<()>,
-    /// The daemon's own window: it alone hears [`Event::Raise`].
-    window: bool,
+    /// The process of the daemon's window, when the subscriber is that window. Only the
+    /// current window hears [`Event::Raise`]: one the daemon replaced keeps hearing
+    /// nothing meant for the window until its subscription is dropped.
+    window: Option<ProcessIdentity>,
 }
 
 /// The receiving end of a subscription. Dropping it ends the subscription.
@@ -68,6 +73,12 @@ impl Subscription {
     pub(crate) fn queued(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
+
+    /// The next event waiting, or why there is none: an ended subscription is
+    /// [`mpsc::TryRecvError::Disconnected`].
+    pub(crate) fn try_next(&self) -> Result<Event, mpsc::TryRecvError> {
+        self.events.try_recv()
+    }
 }
 
 /// What the hub keeps under its lock.
@@ -77,12 +88,18 @@ struct HubState {
     /// Set by [`EventHub::announce_stop`]: whoever subscribes later hears
     /// [`Event::Stopping`] first, and nothing else matters to it.
     stopping: bool,
+    /// The last event meant for a window that had not subscribed yet: a window just
+    /// started, or one that took over from a replaced window, hears it as it subscribes,
+    /// so a `chaveiro gui` sent meanwhile still brings it up.
+    undelivered: Option<(ProcessIdentity, Event)>,
 }
 
 /// Hands every event to every subscriber.
 #[derive(Debug, Default)]
 pub(crate) struct EventHub {
     state: Mutex<HubState>,
+    /// Signalled when the daemon's window subscribes; see [`EventHub::wait_for_window`].
+    window_subscribed: Condvar,
 }
 
 /// The subscribers that were told [`Event::Stopping`], to wait for until they have
@@ -109,14 +126,17 @@ impl StopAnnouncement {
 }
 
 impl EventHub {
-    /// A new subscription, for the daemon's own window when `window` is true, or a
-    /// refusal when [`MAX_SUBSCRIBERS`] are served already.
-    pub(crate) fn subscribe(&self, window: bool) -> Result<Subscription, ControlError> {
+    /// A new subscription, for the daemon's own window when `window` names its process, or
+    /// a refusal when [`MAX_SUBSCRIBERS`] are served already.
+    pub(crate) fn subscribe(
+        &self,
+        window: Option<ProcessIdentity>,
+    ) -> Result<Subscription, ControlError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let HubState { subscribers, stopping } = &mut *state;
+        let HubState { subscribers, stopping, undelivered } = &mut *state;
         subscribers.retain(|subscriber| subscriber.alive.strong_count() > 0);
         // Counted apart, so that other clients cannot take the window's places.
-        let (kind, limit) = if window {
+        let (kind, limit) = if window.is_some() {
             ("subscriptions of the window", MAX_WINDOW_SUBSCRIBERS)
         } else {
             ("subscriptions", MAX_SUBSCRIBERS)
@@ -138,8 +158,15 @@ impl EventHub {
             // The announcement is over: this one would otherwise wait for an event that
             // was published before it came. The queue is empty, so this cannot fail.
             let _ = events.try_send(Event::Stopping);
+        } else if window.is_some()
+            && let Some((_, event)) = undelivered.take_if(|(to, _)| Some(*to) == window)
+        {
+            let _ = events.try_send(event);
         }
         subscribers.push(Subscriber { events, alive: Arc::downgrade(&alive), window });
+        if window.is_some() {
+            self.window_subscribed.notify_all();
+        }
         Ok(Subscription { events: receiver, _alive: alive })
     }
 
@@ -148,16 +175,59 @@ impl EventHub {
         self.publish_to(event, |_| true);
     }
 
-    /// Hands `event` to the subscriptions of the daemon's own window.
-    pub(crate) fn publish_to_window(&self, event: &Event) {
-        self.publish_to(event, |subscriber| subscriber.window);
+    /// Hands `event` to the subscriptions of the daemon's window, the process `window`.
+    /// A window that has not subscribed yet hears it as it does.
+    pub(crate) fn publish_to_window(&self, event: &Event, window: ProcessIdentity) {
+        let delivered = self.publish_to(event, |subscriber| subscriber.window == Some(window));
+        if !delivered {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.undelivered = Some((window, event.clone()));
+        }
     }
 
-    fn publish_to(&self, event: &Event, wanted: impl Fn(&Subscriber) -> bool) {
+    /// Hands `event` to the subscribers `wanted` picks; returns whether one took it.
+    fn publish_to(&self, event: &Event, wanted: impl Fn(&Subscriber) -> bool) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut delivered = false;
         state.subscribers.retain(|subscriber| {
-            !wanted(subscriber) || subscriber.events.try_send(event.clone()).is_ok()
+            if !wanted(subscriber) {
+                return true;
+            }
+            let sent = subscriber.events.try_send(event.clone()).is_ok();
+            delivered |= sent;
+            sent
         });
+        delivered
+    }
+
+    /// Ends every subscription of the window process `window`, which the daemon no longer
+    /// takes for its window: its connections close, and a subscription it makes again is
+    /// a client's. Returns the event still waiting for it, if any.
+    pub(crate) fn drop_window(&self, window: ProcessIdentity) -> Option<Event> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.subscribers.retain(|subscriber| subscriber.window != Some(window));
+        state.undelivered.take_if(|(to, _)| *to == window).map(|(_, event)| event)
+    }
+
+    /// Waits until the window process `window` has a subscription, at most `patience`.
+    /// Returns whether it has.
+    pub(crate) fn wait_for_window(&self, window: ProcessIdentity, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let subscribed = state.subscribers.iter().any(|subscriber| {
+                subscriber.window == Some(window) && subscriber.alive.strong_count() > 0
+            });
+            let left = deadline.saturating_duration_since(Instant::now());
+            if subscribed || left.is_zero() {
+                return subscribed;
+            }
+            state = self
+                .window_subscribed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// How many subscribers the hub still holds: not the ones it dropped for being behind.
@@ -356,11 +426,15 @@ mod tests {
 
     const LOCKED: Event = Event::Vault { change: VaultChange::Locked };
 
+    /// The daemon's window, and the one that replaces it.
+    const A_WINDOW: ProcessIdentity = ProcessIdentity { pid: 4242, start_time: Some(77) };
+    const NEXT_WINDOW: ProcessIdentity = ProcessIdentity { pid: 4343, start_time: Some(88) };
+
     #[test]
     fn every_subscriber_hears_every_event_in_order() {
         let hub = EventHub::default();
-        let first = hub.subscribe(false).unwrap();
-        let second = hub.subscribe(false).unwrap();
+        let first = hub.subscribe(None).unwrap();
+        let second = hub.subscribe(None).unwrap();
         hub.publish(&LOCKED);
         hub.publish(&Event::SshKeys);
         for subscription in [first, second] {
@@ -372,19 +446,95 @@ mod tests {
     #[test]
     fn only_the_window_hears_what_is_meant_for_it() {
         let hub = EventHub::default();
-        let window = hub.subscribe(true).unwrap();
-        let other = hub.subscribe(false).unwrap();
-        hub.publish_to_window(&Event::Raise);
+        let window = hub.subscribe(Some(A_WINDOW)).unwrap();
+        let other = hub.subscribe(None).unwrap();
+        hub.publish_to_window(&Event::Raise, A_WINDOW);
         hub.publish(&Event::SshKeys);
         assert_eq!(window.events.try_iter().collect::<Vec<_>>(), [Event::Raise, Event::SshKeys]);
         assert_eq!(other.events.try_iter().collect::<Vec<_>>(), [Event::SshKeys]);
     }
 
     #[test]
+    fn a_replaced_window_hears_nothing_meant_for_the_current_one_and_is_dropped() {
+        let hub = EventHub::default();
+        let replaced = hub.subscribe(Some(A_WINDOW)).unwrap();
+        let current = hub.subscribe(Some(NEXT_WINDOW)).unwrap();
+
+        hub.publish_to_window(&Event::Raise, NEXT_WINDOW);
+        assert_eq!(current.queued(), [Event::Raise], "(current window)");
+        assert_eq!(replaced.queued(), [], "(replaced window): expected no raise");
+
+        assert_eq!(hub.drop_window(A_WINDOW), None, "(nothing waiting for it)");
+        assert_eq!(
+            replaced.events.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "(replaced window): expected its subscription ended"
+        );
+        hub.publish(&Event::SshKeys);
+        assert_eq!(current.queued(), [Event::SshKeys], "(current window): expected it kept");
+    }
+
+    #[test]
+    fn a_raise_for_a_window_not_subscribed_yet_reaches_it_as_it_subscribes() {
+        let hub = EventHub::default();
+        let replaced = hub.subscribe(Some(A_WINDOW)).unwrap();
+        hub.publish_to_window(&Event::Raise, NEXT_WINDOW);
+        let client = hub.subscribe(None).unwrap();
+        assert_eq!(client.queued(), [], "(client): expected no raise");
+        assert_eq!(replaced.queued(), [], "(replaced window): expected no raise");
+
+        let current = hub.subscribe(Some(NEXT_WINDOW)).unwrap();
+        assert_eq!(current.queued(), [Event::Raise], "(new window's first subscription)");
+        let again = hub.subscribe(Some(NEXT_WINDOW)).unwrap();
+        assert_eq!(again.queued(), [], "(second subscription): expected the raise once");
+    }
+
+    #[test]
+    fn the_raise_waiting_for_a_window_that_never_came_is_handed_back() {
+        let hub = EventHub::default();
+        hub.publish_to_window(&Event::Raise, NEXT_WINDOW);
+        assert_eq!(hub.drop_window(NEXT_WINDOW), Some(Event::Raise));
+        assert_eq!(hub.drop_window(NEXT_WINDOW), None, "(taken): expected it gone");
+    }
+
+    #[test]
+    fn waiting_for_a_window_ends_when_it_subscribes_or_after_the_patience() {
+        let hub = EventHub::default();
+        let started = Instant::now();
+        assert!(!hub.wait_for_window(NEXT_WINDOW, Duration::from_millis(50)), "(no window)");
+        assert!(started.elapsed() >= Duration::from_millis(50), "(no window): expected the wait");
+        let _other = hub.subscribe(Some(A_WINDOW)).unwrap();
+        assert!(!hub.wait_for_window(NEXT_WINDOW, Duration::ZERO), "(another window's)");
+
+        thread::scope(|scope| {
+            let subscriber = scope.spawn(|| {
+                thread::sleep(Duration::from_millis(20));
+                hub.subscribe(Some(NEXT_WINDOW)).unwrap()
+            });
+            assert!(
+                hub.wait_for_window(NEXT_WINDOW, Duration::from_secs(30)),
+                "(window subscribed meanwhile): expected the wait to end"
+            );
+            drop(subscriber.join());
+        });
+    }
+
+    #[test]
+    fn each_window_process_has_places_of_its_own() {
+        let hub = EventHub::default();
+        let _replaced: Vec<Subscription> =
+            (0..MAX_WINDOW_SUBSCRIBERS).map(|_| hub.subscribe(Some(A_WINDOW)).unwrap()).collect();
+        assert!(
+            hub.subscribe(Some(NEXT_WINDOW)).is_ok(),
+            "(new window while the old one holds its places): expected a place"
+        );
+    }
+
+    #[test]
     fn a_subscriber_that_falls_behind_is_dropped_and_the_others_kept() {
         let hub = EventHub::default();
-        let behind = hub.subscribe(false).unwrap();
-        let reading = hub.subscribe(false).unwrap();
+        let behind = hub.subscribe(None).unwrap();
+        let reading = hub.subscribe(None).unwrap();
         for _ in 0..=QUEUE_LENGTH {
             hub.publish(&Event::SshKeys);
             assert_eq!(reading.events.try_recv(), Ok(Event::SshKeys), "(subscriber that reads)");
@@ -402,26 +552,29 @@ mod tests {
     fn subscriptions_are_capped_and_a_closed_one_frees_its_place() {
         let hub = EventHub::default();
         let mut held: Vec<Subscription> =
-            (0..MAX_SUBSCRIBERS).map(|_| hub.subscribe(false).unwrap()).collect();
-        let refused = hub.subscribe(false).unwrap_err();
+            (0..MAX_SUBSCRIBERS).map(|_| hub.subscribe(None).unwrap()).collect();
+        let refused = hub.subscribe(None).unwrap_err();
         assert_eq!(refused.reason.as_deref(), Some("too-many-watchers"));
         assert!(
             refused.message.ends_with(&format!("received: {}", MAX_SUBSCRIBERS + 1)),
             "received: {refused}"
         );
         drop(held.pop());
-        assert!(hub.subscribe(false).is_ok(), "(after one closed): expected a place");
+        assert!(hub.subscribe(None).is_ok(), "(after one closed): expected a place");
     }
 
     #[test]
     fn other_clients_cannot_take_the_windows_places() {
         let hub = EventHub::default();
         let _others: Vec<Subscription> =
-            (0..MAX_SUBSCRIBERS).map(|_| hub.subscribe(false).unwrap()).collect();
+            (0..MAX_SUBSCRIBERS).map(|_| hub.subscribe(None).unwrap()).collect();
         let _window: Vec<Subscription> = (0..MAX_WINDOW_SUBSCRIBERS)
-            .map(|_| hub.subscribe(true).expect("(window, hub full of others): expected a place"))
+            .map(|_| {
+                hub.subscribe(Some(A_WINDOW))
+                    .expect("(window, hub full of others): expected a place")
+            })
             .collect();
-        let refused = hub.subscribe(true).unwrap_err();
+        let refused = hub.subscribe(Some(A_WINDOW)).unwrap_err();
         assert_eq!(refused.reason.as_deref(), Some("too-many-watchers"));
         assert_eq!(
             refused.message,
@@ -436,20 +589,20 @@ mod tests {
     #[test]
     fn forwarding_ends_when_the_client_hangs_up_a_write_fails_or_the_hub_drops_it() {
         let hub = EventHub::default();
-        let subscription = hub.subscribe(false).unwrap();
+        let subscription = hub.subscribe(None).unwrap();
         hub.publish(&LOCKED);
         let mut sink = RecordingEventSink { hung_up: true, ..RecordingEventSink::default() };
         forward_events_checking_every(&subscription, &mut sink, Duration::from_millis(1));
         assert_eq!(sink.sent, [LOCKED], "(hung up): expected what was queued, then the end");
 
-        let subscription = hub.subscribe(false).unwrap();
+        let subscription = hub.subscribe(None).unwrap();
         hub.publish(&Event::SshKeys);
         hub.publish(&Event::Reloaded);
         let mut sink = RecordingEventSink { fails_after: Some(1), ..RecordingEventSink::default() };
         forward_events_checking_every(&subscription, &mut sink, Duration::from_secs(60));
         assert_eq!(sink.sent, [Event::SshKeys], "(write failed): expected the end");
 
-        let subscription = hub.subscribe(false).unwrap();
+        let subscription = hub.subscribe(None).unwrap();
         drop(hub);
         let mut sink = RecordingEventSink::default();
         forward_events_checking_every(&subscription, &mut sink, Duration::from_secs(60));
@@ -459,7 +612,7 @@ mod tests {
     #[test]
     fn forwarding_ends_once_stopping_is_written() {
         let hub = EventHub::default();
-        let subscription = hub.subscribe(false).unwrap();
+        let subscription = hub.subscribe(None).unwrap();
         let _announcement = hub.announce_stop();
         hub.publish(&Event::SshKeys);
         let mut sink = RecordingEventSink::default();
@@ -501,7 +654,7 @@ mod tests {
     #[test]
     fn a_write_that_never_returns_is_interrupted_after_the_timeout() {
         let hub = EventHub::default();
-        let subscription = hub.subscribe(false).unwrap();
+        let subscription = hub.subscribe(None).unwrap();
         hub.publish(&Event::SshKeys);
         let mut sink = BlockedEventSink::default();
         let interrupter = sink.clone();
@@ -545,7 +698,7 @@ mod tests {
         }
 
         let hub = EventHub::default();
-        let subscription = hub.subscribe(false).unwrap();
+        let subscription = hub.subscribe(None).unwrap();
         for _ in 0..3 {
             hub.publish(&Event::SshKeys);
         }
@@ -571,7 +724,7 @@ mod tests {
             (0..MAX_SUBSCRIBERS).map(|_| BlockedEventSink::default()).collect();
         thread::scope(|scope| {
             for sink in &sinks {
-                let subscription = hub.subscribe(false).unwrap();
+                let subscription = hub.subscribe(None).unwrap();
                 let (mut sink, release) = (sink.clone(), sink.clone());
                 // The interrupt is what lets a blocked write go: here it never comes
                 // inside the wait, so every subscriber is still writing when it ends.
@@ -605,7 +758,7 @@ mod tests {
     fn the_wait_for_stopping_ends_as_soon_as_every_subscriber_has_written_it() {
         let hub = EventHub::default();
         let subscriptions: Vec<Subscription> =
-            (0..MAX_SUBSCRIBERS).map(|_| hub.subscribe(false).unwrap()).collect();
+            (0..MAX_SUBSCRIBERS).map(|_| hub.subscribe(None).unwrap()).collect();
         let announcement = hub.announce_stop();
         thread::scope(|scope| {
             for subscription in subscriptions {
@@ -628,7 +781,7 @@ mod tests {
     fn a_subscriber_that_arrives_after_the_announcement_hears_stopping() {
         let hub = EventHub::default();
         let _announcement = hub.announce_stop();
-        let late = hub.subscribe(false).unwrap();
+        let late = hub.subscribe(None).unwrap();
         assert_eq!(late.queued(), [Event::Stopping], "(late subscriber): expected Stopping");
     }
 
