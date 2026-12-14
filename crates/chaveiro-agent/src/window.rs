@@ -12,13 +12,14 @@
 //! handle stays open.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chaveiro_core::burst::ProcessIdentity;
 use chaveiro_i18n::{LANGUAGE_VARIABLE, LanguageCell};
 use chaveiro_peercred::ProcessInfo;
-use chaveiro_platform::display;
 use chaveiro_platform::process::{ChildProcess, ChildRequest};
+use chaveiro_platform::{capture, display};
 use chaveiro_proto::{ControlError, ErrorCode, Event};
 use chaveiro_ssh::agent::Requester;
 
@@ -74,13 +75,29 @@ pub struct ProgramWindowLauncher {
     guard: Option<Arc<HelperGuard>>,
     /// The language each window is told to speak; see [`ProgramWindowLauncher::speaking`].
     language: Arc<LanguageCell>,
+    /// Whether captures may show each window; see [`ProgramWindowLauncher::capturing`].
+    screen_capture: Arc<AtomicBool>,
 }
 
 impl ProgramWindowLauncher {
     /// Starts `program`.
     #[must_use]
     pub fn new(program: PathBuf) -> Self {
-        Self { program, guard: None, language: Arc::new(LanguageCell::default()) }
+        Self {
+            program,
+            guard: None,
+            language: Arc::new(LanguageCell::default()),
+            screen_capture: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Tells each window whether screenshots and screen sharing may capture it, from
+    /// `allowed`, read when the window starts, as `ProcessApprover::capturing` does for the
+    /// dialog.
+    #[must_use]
+    pub fn capturing(mut self, allowed: Arc<AtomicBool>) -> Self {
+        self.screen_capture = allowed;
+        self
     }
 
     /// Refuses to start the program when it is not what `guard` recorded, and starts the
@@ -151,7 +168,13 @@ impl WindowLauncher for ProgramWindowLauncher {
             .args(start.arguments())
             .bundled_helper_environment()
             .envs(environment.variables().iter().map(|(name, value)| (name, value)))
-            .envs([(LANGUAGE_VARIABLE, self.language.get().tag())]);
+            .envs([
+                (LANGUAGE_VARIABLE, self.language.get().tag()),
+                (
+                    capture::SCREEN_CAPTURE_VARIABLE,
+                    capture::variable_value(self.screen_capture.load(Ordering::Relaxed)),
+                ),
+            ]);
         if let Some(checked) = checked {
             request = request.executing_file(checked);
         }

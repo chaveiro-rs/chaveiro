@@ -59,8 +59,8 @@ branch builds ad hoc and never reads the secrets, and neither does a pull reques
 The `macos-bundle` job runs steps 1 to 3 with a self-signed certificate named like a
 Developer ID one and a stand-in profile: the import, the signing, the entitlements, the
 image. The decisions in the code (which keychain, which autostart mechanism, how a status
-reads) are unit tests against fakes. Four things cannot run without the account, so check
-them once on a Mac with the first signed build:
+reads) are unit tests against fakes. These things cannot run without the account or a
+person at the screen, so check them once on a Mac with the first signed build:
 
 - **Launch.** Every program starts from the signed bundle. Reports on Developer ID builds
   say macOS honours an embedded profile for the bundle's main executable only, and kills a
@@ -81,3 +81,10 @@ them once on a Mac with the first signed build:
   `chaveiro autostart disable` leaves a running agent running: `SMAppService` may stop it.
 - **Gatekeeper.** `spctl --assess --type execute --verbose /Applications/Chaveiro.app` and
   opening the downloaded `.dmg` in a browser-quarantined state.
+- **Screen capture.** With an approval dialog open and a password revealed in the window,
+  `screencapture -x /tmp/shot.png` and a screen share in another app show neither of them.
+  On macOS 15 and later, also record the screen with a recorder built on ScreenCaptureKit,
+  such as OBS Studio's "macOS Screen Capture" source: macOS 15 is reported to ignore a
+  `sharingType` of none on some of its paths. Record in `docs/security.md` what it shows.
+  With `allow_screen_capture = true` under `[agent]`, approved and reloaded, the next
+  dialog and a window opened after it show up in all of them.

@@ -664,6 +664,10 @@ msgid "Clipboard"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Screen capture"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "screen lock"
 msgstr ""
 
@@ -733,6 +737,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "not offered"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "allowed"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "blocked"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

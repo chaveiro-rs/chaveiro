@@ -884,6 +884,7 @@ fn setting_label(setting: &str) -> Option<&'static str> {
         "vault.lock_after" => tr!("Vault idle"),
         "vault.relock_on" => tr!("Vault locks"),
         "vault.clipboard_clear" => tr!("Clipboard"),
+        "agent.allow_screen_capture" => tr!("Screen capture"),
         _ => return None,
     })
 }
@@ -949,6 +950,8 @@ fn policy_value_words(setting: &str, value: &str) -> String {
         ("prompt", "any") => tr!("dialog or terminal").into(),
         ("burst", "true") => tr!("offered").into(),
         ("burst", "false") => tr!("not offered").into(),
+        ("agent.allow_screen_capture", "true") => tr!("allowed").into(),
+        ("agent.allow_screen_capture", "false") => tr!("blocked").into(),
         (_, other) => other.to_owned(),
     }
 }
@@ -2846,6 +2849,10 @@ mod tests {
                 ("Vault locks", "screen lock, suspend → nothing"),
             ),
             (change("vault.clipboard_clear", "30s", "2m", true), ("Clipboard", "30 s → 2 min")),
+            (
+                change("agent.allow_screen_capture", "false", "true", true),
+                ("Screen capture", "blocked → allowed"),
+            ),
             (
                 change("vault.cli_gate", "master", "confirm", true),
                 ("Vault reads", "master password every use → one click per use"),

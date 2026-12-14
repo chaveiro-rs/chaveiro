@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::io::{self, BufReader, PipeReader, PipeWriter};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use chaveiro_core::engine::Prompter;
 use chaveiro_i18n::{LANGUAGE_VARIABLE, LanguageCell};
+use chaveiro_platform::capture;
 use chaveiro_platform::display::{self, DisplayEnvironment};
 use chaveiro_platform::process::{ChildProcess, ChildRequest, ChildStdio};
 use chaveiro_prompt_proto::{self as proto, PromptRequest, PromptResponse, Verdict};
@@ -63,6 +65,8 @@ pub struct ProcessApprover {
     recent_display: Mutex<Option<(Instant, DisplayEnvironment)>>,
     /// The language each dialog is told to speak; see [`ProcessApprover::speaking`].
     language: Arc<LanguageCell>,
+    /// Whether captures may show each dialog; see [`ProcessApprover::capturing`].
+    screen_capture: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for ProcessApprover {
@@ -89,6 +93,7 @@ impl ProcessApprover {
             find_display,
             recent_display: Mutex::new(None),
             language: Arc::new(LanguageCell::default()),
+            screen_capture: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -111,6 +116,17 @@ impl ProcessApprover {
     #[must_use]
     pub fn speaking(mut self, language: Arc<LanguageCell>) -> Self {
         self.language = language;
+        self
+    }
+
+    /// Tells each dialog whether screenshots and screen sharing may capture it, from
+    /// `allowed`, read when the dialog starts. Without it, they may not.
+    ///
+    /// The variable is set whatever the agent's own environment holds, so a value the
+    /// agent's launcher put there does not reach the dialog.
+    #[must_use]
+    pub fn capturing(mut self, allowed: Arc<AtomicBool>) -> Self {
+        self.screen_capture = allowed;
         self
     }
 
@@ -213,7 +229,13 @@ impl ProcessApprover {
             let mut request = ChildRequest::new(&self.program)
                 .args(&self.arguments)
                 .envs(display.variables().iter().map(|(name, value)| (name, value)))
-                .envs([(LANGUAGE_VARIABLE, self.language.get().tag())])
+                .envs([
+                    (LANGUAGE_VARIABLE, self.language.get().tag()),
+                    (
+                        capture::SCREEN_CAPTURE_VARIABLE,
+                        capture::variable_value(self.screen_capture.load(Ordering::Relaxed)),
+                    ),
+                ])
                 .stdin(child_input)
                 .stdout(child_output)
                 .stderr(ChildStdio::inherit());
@@ -1231,6 +1253,31 @@ mod tests {
     }
 
     #[test]
+    fn the_dialog_is_told_whether_captures_may_show_it_as_it_starts() {
+        let allowed = Arc::new(AtomicBool::new(false));
+        let approver = ProcessApprover::with_display(
+            scripted_prompter(),
+            Box::new(|| DisplayEnvironment::Inherited),
+        )
+        .bundled()
+        .capturing(Arc::clone(&allowed));
+
+        for (setting, value) in [(false, "excluded"), (true, "allowed"), (false, "excluded")] {
+            // A reload changes the cell; the next dialog reads it.
+            allowed.store(setting, Ordering::Relaxed);
+            let script = format!("expect-env:CHAVEIRO_SCREEN_CAPTURE={value},approve");
+            let (outcome, _) =
+                ask_through(&approver, &script, 10_000, &|| false, |_| Verdict::Accepted);
+            assert_eq!(
+                outcome,
+                AskOutcome::Answered,
+                "(allow_screen_capture = {setting}): expected the dialog to be told {value:?} | \
+                 received: {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_language_is_read_each_time_a_dialog_starts() {
         let chosen = Arc::new(LanguageCell::new(Language::English));
         let approver = ProcessApprover::with_display(
@@ -1255,7 +1302,7 @@ mod tests {
         let approver = ProcessApprover::with_display(
             scripted_prompter(),
             Box::new(move || {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                counted.fetch_add(1, Ordering::SeqCst);
                 DisplayEnvironment::Found(Vec::new())
             }),
         );
@@ -1265,7 +1312,7 @@ mod tests {
             ask_through(&approver, "approve", 10_000, &|| false, |_| Verdict::Accepted);
 
         assert_eq!(outcome, AskOutcome::Answered);
-        let searched = searches.load(std::sync::atomic::Ordering::SeqCst);
+        let searched = searches.load(Ordering::SeqCst);
         assert_eq!(searched, 1, "(display searches): expected 1 | received: {searched}");
     }
 }

@@ -122,6 +122,10 @@ fingerprint.
   when a dialog is due: from what the session imported into the systemd user manager
   (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`), or else from the Wayland and X11 sockets of
   your user. With no display at all, a key that needs an approval is refused.
+- On Windows and macOS, screenshots, screen recording and screen sharing leave the dialog
+  and the Windows Hello banner out: a capture shows what is behind them, or black before
+  Windows 10 version 2004. Set `allow_screen_capture = true` under
+  [`[agent]`](configuration.md#agent) to capture them. Linux has no way to ask for this.
 
 ## Windows Hello
 

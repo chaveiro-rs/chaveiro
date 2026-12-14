@@ -291,6 +291,16 @@ struct ApprovedAgent {
     burst: String,
     /// `agent.prompter` as the file wrote it; `None` is the bundled dialog.
     prompter: Option<String>,
+    /// `agent.allow_screen_capture`. A record written before the setting existed has
+    /// none, and approved the default: no capture. Left out while `false`, so such a
+    /// record serializes as it did and its MAC, computed over the serialization, holds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    allow_screen_capture: bool,
+}
+
+/// For `skip_serializing_if`, which passes a reference.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// `[vault]`, each setting at its default when the file had no section.
@@ -373,6 +383,7 @@ impl Approved {
             agent: ApprovedAgent {
                 burst: format_duration(settings.burst),
                 prompter: config.agent.prompter.clone(),
+                allow_screen_capture: settings.allow_screen_capture,
             },
             vault: ApprovedVault::of(&settings.vault),
         }
@@ -382,7 +393,11 @@ impl Approved {
     fn settings(&self) -> Result<SecuritySettings, String> {
         let burst = parse_duration(&self.agent.burst)
             .map_err(|message| format!("(agent.burst): {message}"))?;
-        Ok(SecuritySettings { burst, vault: self.vault.to_settings()? })
+        Ok(SecuritySettings {
+            burst,
+            allow_screen_capture: self.agent.allow_screen_capture,
+            vault: self.vault.to_settings()?,
+        })
     }
 
     /// Whether every policy in it parses.

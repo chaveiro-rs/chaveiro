@@ -6,6 +6,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -240,6 +241,9 @@ pub(crate) struct DaemonState {
     /// system's. Followed from the configuration in effect, so a reload changes it for the
     /// next dialog.
     language: Arc<LanguageCell>,
+    /// Whether screenshots may capture the dialog and the window: `[agent]
+    /// allow_screen_capture` of the configuration in effect, read when each one starts.
+    screen_capture: Arc<AtomicBool>,
     /// What the user last approved, which a start holds the file to. See [`crate::baseline`].
     pub(crate) baseline: Arc<ConfigBaseline>,
     /// Where the unlocks hand the keys that authenticate the baseline. Another thread takes
@@ -437,6 +441,7 @@ impl DaemonState {
     fn apply(&self, config: Config, text: Option<String>, serving: Serving) -> usize {
         *self.config_text.lock().unwrap_or_else(PoisonError::into_inner) = text;
         self.language.set(Language::detect(config.agent.language));
+        self.screen_capture.store(config.agent.allow_screen_capture, Ordering::Relaxed);
         self.agent.set_settings(AgentSettings {
             prompt_timeout: config.agent.prompt_timeout,
             burst: config.agent.burst,
@@ -1072,6 +1077,7 @@ impl Daemon {
         );
 
         let language = Arc::new(LanguageCell::new(Language::detect(config.agent.language)));
+        let screen_capture = Arc::new(AtomicBool::new(config.agent.allow_screen_capture));
         let prompter = prompter_program(&config, &options.home);
         // What the programs the daemon starts are, recorded now: a dialog or a window that
         // is another file by the time it is started is refused.
@@ -1120,7 +1126,8 @@ impl Daemon {
                     None => ProcessApprover::new(program),
                 }
                 .guarded(guard)
-                .speaking(Arc::clone(&language));
+                .speaking(Arc::clone(&language))
+                .capturing(Arc::clone(&screen_capture));
                 if bundled { approver.bundled() } else { approver }
             };
             if config.agent.prompter.is_none() {
@@ -1138,8 +1145,9 @@ impl Daemon {
         });
         let mut window_guard = None;
         let window_launcher = window_launcher.unwrap_or_else(|| {
-            let launcher =
-                ProgramWindowLauncher::beside_this_executable().speaking(Arc::clone(&language));
+            let launcher = ProgramWindowLauncher::beside_this_executable()
+                .speaking(Arc::clone(&language))
+                .capturing(Arc::clone(&screen_capture));
             let guard = Arc::new(
                 HelperGuard::record(
                     launcher.program().to_owned(),
@@ -1207,6 +1215,7 @@ impl Daemon {
             helper_guards,
             executable: executable.unwrap_or_else(ExecutableWatch::of_this_process),
             language,
+            screen_capture,
             baseline,
             baseline_keys: Mutex::new(baseline_keys),
         });

@@ -19,6 +19,8 @@
 //!   language in `CHAVEIRO_LANGUAGE`
 //! - `expect-unset:<name>`: no answer; exit with status 2 if the variable `name` is in the
 //!   environment
+//! - `expect-env:<name>=<value>`: no answer; exit with status 2 unless the environment
+//!   variable `name` holds `value`
 //!
 //! Each step may end in `+burst` to tick "allow this process", and `+retain=<value>` to
 //! pick a retention.
@@ -104,6 +106,14 @@ fn main() -> ExitCode {
             Some(("expect-unset", name)) => {
                 // Not an answer: a check that the daemon kept a variable from the dialog.
                 if std::env::var_os(name).is_none() {
+                    continue;
+                }
+                return ExitCode::from(2);
+            }
+            Some(("expect-env", assignment)) => {
+                // Not an answer: a check on a variable the daemon set for the dialog.
+                let (name, expected) = assignment.split_once('=').unwrap_or((assignment, ""));
+                if std::env::var(name).is_ok_and(|value| value == expected) {
                     continue;
                 }
                 return ExitCode::from(2);

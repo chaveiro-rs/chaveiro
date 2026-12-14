@@ -113,6 +113,16 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
     // out of the reach of the user's other programs. The daemon starts the window with the
     // process and first thread already restricted; this covers the threads it starts later.
     let _hardening = harden_process(HardeningScope::Leaf);
+    // Revealed fields are on screen: screenshots and screen sharing leave the window out,
+    // unless the agent says `[agent] allow_screen_capture` lets them show it. Windows and
+    // macOS honour this; X11 and Wayland have no such call.
+    let protected = !chaveiro_platform::capture::screen_capture_allowed();
+    slint::BackendSelector::new()
+        .with_winit_window_attributes_hook(move |attributes| {
+            attributes.with_content_protected(protected)
+        })
+        .select()
+        .map_err(|error| format!("(window backend): expected winit | received: {error}"))?;
 
     let layout_file;
     let daemon: Arc<dyn Daemon> = match fixture {

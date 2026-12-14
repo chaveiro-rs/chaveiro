@@ -49,6 +49,19 @@ What it can still do:
   defences are in [The dialog and the keyboard](#the-dialog-and-the-keyboard).
 - Get a click given without reading. A confirmation is worth less than a passphrase: use
   `gate = "passphrase"` for the keys that matter most.
+- See the screen on Linux. On Windows and macOS the dialog, the Windows Hello banner and
+  the window ask the system to leave them out of screenshots, screen recording and screen
+  sharing: `SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE` on Windows (Windows
+  before 10 version 2004 applies it as `WDA_MONITOR`, so they come out black), a window
+  `sharingType` of none on macOS. That keeps a revealed password and the question out of a
+  shared screen or a screenshot tool's capture, not out of reach of a program that reads
+  the keyboard or the accessibility tree. Only the window's own process can change the
+  setting. Known limit: macOS 15 is reported to ignore a `sharingType` of none in some
+  ScreenCaptureKit capture paths, and no ScreenCaptureKit recorder has been checked against
+  these windows yet, so on macOS 15 and later a recorder may still capture them. X11 and
+  Wayland have no such request: any X11 client can read the screen, and a Wayland
+  screencast is the portal's to allow. `allow_screen_capture` under `[agent]` turns the
+  exclusion off; turning it on is [asked about first](#reloading-the-configuration).
 - Rewrite the autostart entry or the agent's program in a place you can write, so that the
   next start runs something else ([Installing the programs where you cannot read them](#installing-the-programs-where-you-cannot-read-them)).
 
@@ -919,9 +932,10 @@ anything:
   with the defaults or stricter loosens nothing. A removed key loosens nothing.
 - Outside the keys, a longer `[agent].burst`, a weaker `[vault].cli_gate`, a longer
   `lock_after` (or `never`), an event taken out of `[vault].relock_on`, a longer
-  `clipboard_clear`, a longer `quick_unlock_max_age` and `quick_unlock_after_restart`
-  turned on loosen. A setting the file leaves out counts at its default: `relock_on`
-  left out names every event, so writing `relock_on = []` is asked first.
+  `clipboard_clear`, a longer `quick_unlock_max_age`, and `quick_unlock_after_restart` or
+  `[agent].allow_screen_capture` turned on loosen. A setting the file leaves out counts at
+  its default: `relock_on` left out names every event, so writing `relock_on = []` is asked
+  first.
 - When nothing loosens, the file loads as before, without a dialog and without a record.
 - When something does, one dialog lists every loosened key with its changes and every
   loosened setting, and starts on Cancel. It asks for one proof, whatever the number of
