@@ -398,7 +398,7 @@ fn a_file_saved_again_by_keepassxc_needs_a_new_transform_but_the_same_composite_
         );
 
         // Rebuilding the composite key from its digest and transforming again opens it.
-        let rebuilt = CompositeKey::from_digest(*composite.expose_digest());
+        let rebuilt = CompositeKey::copied_from_digest(composite.expose_digest());
         let fresh = second.transform(&rebuilt, &TransformLimits::default()).unwrap();
         let database = Database::open(&second_bytes, &second, &fresh).unwrap();
         assert_eq!(database.name(), "Chaveiro fixture");

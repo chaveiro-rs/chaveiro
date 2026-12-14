@@ -44,7 +44,8 @@
 //! KeePass clients draw a new master seed on every save, and KeePassXC a new KDF seed too,
 //! so a [`TransformedKey`] only opens the exact file it was derived for. A caller that must
 //! reopen a file another program may have saved keeps the [`CompositeKey`] (see
-//! [`CompositeKey::expose_digest`] and [`CompositeKey::from_digest`]) and transforms again.
+//! [`CompositeKey::expose_digest`] and [`CompositeKey::copied_from_digest`]) and transforms
+//! again.
 //!
 //! # Limits
 //!
