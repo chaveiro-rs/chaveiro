@@ -642,10 +642,11 @@ impl Approver for NoDisplay {
     }
 }
 
-/// A client's terminal that types the master password into whatever it is asked.
-struct MasterPasswordTerminal;
+/// A client's terminal that answers whatever it is asked with `typed`, or refuses when
+/// that is `None`.
+struct TypingTerminal(Option<&'static str>);
 
-impl Approver for MasterPasswordTerminal {
+impl Approver for TypingTerminal {
     fn available(&self) -> Prompter {
         Prompter::Terminal
     }
@@ -658,8 +659,12 @@ impl Approver for MasterPasswordTerminal {
     ) -> AskOutcome {
         respond(proto::PromptResponse {
             id: request.id.clone(),
-            decision: proto::Decision::Approve,
-            secret: Some(proto::Secret::new(MASTER_PASSWORD.to_owned())),
+            decision: if self.0.is_some() {
+                proto::Decision::Approve
+            } else {
+                proto::Decision::Deny
+            },
+            secret: self.0.map(|typed| proto::Secret::new(typed.to_owned())),
             retention: None,
             burst: false,
             quick_unlock: None,
@@ -668,34 +673,66 @@ impl Approver for MasterPasswordTerminal {
     }
 }
 
-/// Third review of #310, P3-9: an unlock typed at a terminal, which shows the warning as
-/// text with no deliberate step (#313), is recorded but approves nothing.
-#[test]
-fn an_unlock_at_a_terminal_approves_no_source() {
-    let sandbox = missing_baseline("source-terminal", &server_vault("https://vault.example.com"));
+/// A daemon with no display over a missing baseline on a device used before, with the
+/// fake account whose server a test watches.
+fn start_without_display(
+    label: &str,
+) -> (Sandbox, Daemon, Arc<crate::vault::tests::FakeVaultServer>) {
+    let sandbox = missing_baseline(label, &server_vault("https://vault.example.com"));
+    let unlocked_at_a_terminal = account();
+    let server = unlocked_at_a_terminal.server();
     let replacements = Replacements {
         approver: Some(Box::new(NoDisplay)),
-        vault_account: Some(Box::new(account())),
+        vault_account: Some(Box::new(unlocked_at_a_terminal)),
         ..Replacements::default()
     };
     let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    (sandbox, daemon, server)
+}
+
+/// Unlocks the default vault at a client's terminal, as the control socket does: the
+/// terminal witnessed by the baseline.
+fn unlock_at_a_terminal(daemon: &Daemon, terminal: TypingTerminal) -> Response {
+    let witnessed = crate::control::witnessed_terminal(daemon.state(), &terminal);
     let requester = Requester::default();
     let caller = Caller {
         requester: &requester,
         hung_up: &|| false,
-        terminal: Some(&MasterPasswordTerminal),
+        terminal: Some(&witnessed),
         window: false,
         vault: None,
         audit_vault: None,
     };
-    let unlocked = crate::control::respond(daemon.state(), &Request::VaultUnlock, &caller);
+    crate::control::respond(daemon.state(), &Request::VaultUnlock, &caller)
+}
+
+/// Sixth review of #310, P2: the master password typed at a client's terminal past the
+/// warning approves the source, as the dialog does: the vault then syncs.
+#[test]
+fn an_unlock_at_a_terminal_past_the_warning_approves_the_source() {
+    let (sandbox, daemon, server) = start_without_display("source-terminal");
+    let unlocked = unlock_at_a_terminal(&daemon, TypingTerminal(Some(MASTER_PASSWORD)));
     assert!(matches!(unlocked, Response::Vault(_)), "(terminal unlock): received: {unlocked:?}");
     wait_until("the record of the first unlock", || unapproved_unlock_records(&sandbox).len() == 1);
     let source = &daemon.state().vault_for(None).unwrap().configured_source;
-    assert!(
-        !daemon.state().baseline.trusts("default", source),
-        "(after a terminal unlock): expected the source still untrusted"
-    );
+    assert!(daemon.state().baseline.trusts("default", source), "(after the terminal unlock)");
+    let synced = call(&daemon, None, &Request::VaultSync);
+    assert!(matches!(synced, Response::Vault(_)), "(vault-sync): received: {synced:?}");
+    assert!(server.syncs_started() >= 1, "(server): expected the sync to reach it");
+}
+
+/// Sixth review of #310, P2: a refusal or a wrong password at the terminal approves
+/// nothing; only the password that opens the vault proves the user.
+#[test]
+fn a_refusal_or_a_wrong_password_at_a_terminal_approves_nothing() {
+    let (_sandbox, daemon, _server) = start_without_display("source-terminal-no");
+    let source = daemon.state().vault_for(None).unwrap().configured_source.clone();
+    let denied = unlock_at_a_terminal(&daemon, TypingTerminal(None));
+    assert!(!matches!(denied, Response::Vault(_)), "(denied): received: {denied:?}");
+    assert!(!daemon.state().baseline.trusts("default", &source), "(denied)");
+    let wrong = unlock_at_a_terminal(&daemon, TypingTerminal(Some("not the password")));
+    assert!(!matches!(wrong, Response::Vault(_)), "(wrong password): received: {wrong:?}");
+    assert!(!daemon.state().baseline.trusts("default", &source), "(wrong password)");
 }
 
 /// A default vault and a vault `work`, each on a server.

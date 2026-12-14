@@ -102,8 +102,8 @@ names, is what it read there:
  "approved":"https://vault.example.com (ana@example.com)"}}
 ```
 
-`unverified: true`, with no `approved`, says the configuration the user approved does
-name this source, but the agent has not checked it since it started: a program could have
+`unverified: true`, with no `approved`, says the configuration file names this source,
+but the agent has not yet checked that the user approved it: a program could have
 written it. The field is left out when false.
 
 A prompter shows both before the password field, as a warning, and makes going on a

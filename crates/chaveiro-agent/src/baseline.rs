@@ -253,18 +253,52 @@ impl Approver for ApprovedPrompter {
 /// Every dialog goes through this: it tells the baseline which warnings about a vault's
 /// source the user approved a dialog past, the only way an unlock vouches for a source
 /// (see [`ConfigBaseline::vouch_for`]).
-pub(crate) struct WarningWitness {
-    inner: Box<dyn Approver>,
-    baseline: Arc<ConfigBaseline>,
-}
+/// An approver lent for a while: what [`WarningWitness`] wraps when it does not own it.
+pub(crate) struct Borrowed<'a>(pub(crate) &'a dyn Approver);
 
-impl WarningWitness {
-    pub(crate) fn new(inner: Box<dyn Approver>, baseline: Arc<ConfigBaseline>) -> Self {
-        Self { inner, baseline }
+impl Approver for Borrowed<'_> {
+    fn available(&self) -> Prompter {
+        self.0.available()
+    }
+
+    fn ask(
+        &self,
+        request: &proto::PromptRequest,
+        cancelled: &dyn Fn() -> bool,
+        respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
+    ) -> AskOutcome {
+        self.0.ask(request, cancelled, respond)
+    }
+
+    fn runs_quick_unlock(&self) -> bool {
+        self.0.runs_quick_unlock()
     }
 }
 
-impl Approver for WarningWitness {
+pub(crate) struct WarningWitness<'a> {
+    inner: Box<dyn Approver + 'a>,
+    baseline: Arc<ConfigBaseline>,
+    /// Only an answer that carries a secret counts: a client's terminal, which anyone
+    /// driving the control socket can answer, proves the user only by a password that
+    /// opens the vault.
+    secret_only: bool,
+}
+
+impl<'a> WarningWitness<'a> {
+    pub(crate) fn new(inner: Box<dyn Approver + 'a>, baseline: Arc<ConfigBaseline>) -> Self {
+        Self { inner, baseline, secret_only: false }
+    }
+
+    /// For a client's terminal: see [`WarningWitness::secret_only`].
+    pub(crate) fn of_terminal(
+        inner: Box<dyn Approver + 'a>,
+        baseline: Arc<ConfigBaseline>,
+    ) -> Self {
+        Self { inner, baseline, secret_only: true }
+    }
+}
+
+impl Approver for WarningWitness<'_> {
     fn available(&self) -> Prompter {
         self.inner.available()
     }
@@ -277,7 +311,9 @@ impl Approver for WarningWitness {
     ) -> AskOutcome {
         let warned = request.unapproved_source.as_ref().map(|source| source.source.as_str());
         self.inner.ask(request, cancelled, &mut |response| {
-            let approved = response.decision == proto::Decision::Approve;
+            let typed = response.secret.as_ref().is_some_and(|secret| !secret.expose().is_empty());
+            let approved =
+                response.decision == proto::Decision::Approve && (typed || !self.secret_only);
             let verdict = respond(response);
             // Only an answer that was applied: a wrong password approves nothing.
             if let Some(words) = warned

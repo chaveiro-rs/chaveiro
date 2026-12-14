@@ -297,7 +297,8 @@ pub(crate) fn login_with_api_key(
             subject: Some(account).filter(|account| !account.is_empty()),
             purpose: Some(if unapproved.unverified {
                 format!(
-                    "API key login refused: the configuration that names {} is not verified yet",
+                    "API key login refused: the configuration file names {}, but the agent has \
+                     not yet checked that you approved it",
                     unapproved.source
                 )
             } else {
@@ -312,10 +313,10 @@ pub(crate) fn login_with_api_key(
             ErrorCode::NotApproved,
             if unapproved.unverified {
                 format!(
-                    "(vault login): expected a vault source a verified configuration names | \
-                     received: {}, named by the configuration you approved, which no unlock \
-                     has checked since the agent started. Run `chaveiro reload` to approve the \
-                     file, then log in again.",
+                    "(vault login): expected a vault source the agent checked you approved | \
+                     received: {}, which the configuration file names, but the agent has not \
+                     yet checked that you approved it, and a program could have written it. \
+                     Run `chaveiro reload` to approve the file, then log in again.",
                     unapproved.source
                 )
             } else {

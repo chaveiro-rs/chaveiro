@@ -327,7 +327,9 @@ pub(crate) fn sync_unattended(vault: &OpenVault) {
         return;
     }
     // Asked last: the watch reports a change once, and only an unlocked vault can use it.
-    if watch.is_some_and(|watch| !watch.has_newer_copy()) {
+    // Not asked for a sync about to be refused, which would take the change with it and
+    // leave nothing for the sync held back until the source is approved.
+    if !vault.service.refuses_network() && watch.is_some_and(|watch| !watch.has_newer_copy()) {
         return;
     }
     match vault.service.sync() {

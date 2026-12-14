@@ -1461,7 +1461,13 @@ pub struct VaultService {
     /// Whether the configuration the user last approved names the vault's source, as the
     /// daemon last found. A small lock, taken after the account.
     source_approval: Mutex<SourceApproval>,
+    /// Told of the first sync or write refused in a run for an unapproved source, as it
+    /// is refused: the daemon writes it to the audit log.
+    refusal_auditor: Mutex<Option<RefusalAuditor>>,
 }
+
+/// What [`VaultService::on_network_refusal`] is told: what was refused, and the source.
+pub(crate) type RefusalAuditor = Box<dyn Fn(NetworkUse, &str) + Send + Sync>;
 
 /// What a vault sends its server, as [`VaultService::first_network_refusal`] names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1490,8 +1496,6 @@ struct SourceApproval {
     /// A sync or a write was refused for the unapproved source, and none was tried since:
     /// one is due once the source is approved.
     network_refused: bool,
-    /// What was refused first in the run, until the audit log has it.
-    unrecorded_refusal: Option<NetworkUse>,
     /// The audit log has the first refusal of the run.
     network_refusal_recorded: bool,
 }
@@ -1544,6 +1548,7 @@ impl VaultService {
             capabilities,
             newer_copy_watch,
             source_approval: Mutex::new(SourceApproval::default()),
+            refusal_auditor: Mutex::new(None),
         })
     }
 
@@ -2096,25 +2101,40 @@ impl VaultService {
     /// token refresh and no write until the baseline is verified or the user approves the
     /// source in a dialog. `None` when the source is approved.
     fn network_refusal(&self, refused: NetworkUse) -> Option<String> {
-        let mut approval = self.source_approval();
-        let refusal = format!(
-            "(vault server): expected a source the configuration you approved names before \
-             the session goes to it | received: {}, not approved yet; nothing was sent until \
-             an unlock verifies the configuration baseline or you approve the source",
-            approval.notice.as_ref()?.source
-        );
-        approval.network_refused = true;
-        if !approval.network_refusal_recorded {
-            approval.network_refusal_recorded = true;
-            approval.unrecorded_refusal = Some(refused);
+        // Only a source that talks to a server has a session to keep: a KeePass database
+        // is read and written on the device.
+        if !self.capabilities.login {
+            return None;
         }
-        Some(refusal)
+        let (refusal, first) = {
+            let mut approval = self.source_approval();
+            let source = approval.notice.as_ref()?.source.clone();
+            approval.network_refused = true;
+            let first = !approval.network_refusal_recorded;
+            approval.network_refusal_recorded = true;
+            (source, first)
+        };
+        if first
+            && let Some(audit) =
+                &*self.refusal_auditor.lock().unwrap_or_else(PoisonError::into_inner)
+        {
+            audit(refused, &refusal);
+        }
+        Some(format!(
+            "(vault server): expected a source the configuration you approved names before \
+             the session goes to it | received: {refusal}, not approved yet; nothing was sent \
+             until an unlock verifies the configuration baseline or you approve the source"
+        ))
     }
 
-    /// What was refused first in the run for the unapproved source, once: the audit log
-    /// records it then.
-    pub(crate) fn first_network_refusal(&self) -> Option<NetworkUse> {
-        self.source_approval().unrecorded_refusal.take()
+    /// Whether a sync or a write would be refused now, for an unapproved source.
+    pub(crate) fn refuses_network(&self) -> bool {
+        self.capabilities.login && self.source_approval().notice.is_some()
+    }
+
+    /// Sets what is told of the first sync or write refused in a run.
+    pub(crate) fn on_network_refusal(&self, audit: RefusalAuditor) {
+        *self.refusal_auditor.lock().unwrap_or_else(PoisonError::into_inner) = Some(audit);
     }
 
     /// True when a sync was refused for the unapproved source and the source is approved
@@ -3084,6 +3104,8 @@ pub(crate) mod tests {
         /// list names an item's folder by the id it was written with.
         folders: Vec<String>,
         server: Arc<FakeVaultServer>,
+        /// No login: see [`FakeVaultAccount::on_the_device`].
+        on_the_device: bool,
     }
 
     #[derive(Clone)]
@@ -3558,7 +3580,15 @@ pub(crate) mod tests {
                 certificates: BTreeMap::new(),
                 folders: Vec::new(),
                 server: Arc::new(FakeVaultServer::default()),
+                on_the_device: false,
             }
+        }
+
+        /// The same account as a database on the device, as a KeePass one is: it has no
+        /// login, so no server to keep a session from.
+        pub(crate) fn on_the_device(mut self) -> Self {
+            self.on_the_device = true;
+            self
         }
 
         /// The same account with folders `names`, which a write may name.
@@ -3880,7 +3910,7 @@ pub(crate) mod tests {
         }
 
         fn login_capability(&mut self) -> Option<&mut dyn VaultLogin> {
-            Some(self)
+            if self.on_the_device { None } else { Some(self) }
         }
 
         fn sync_capability(&mut self) -> Option<&mut dyn VaultSync> {
@@ -4430,6 +4460,47 @@ pub(crate) mod tests {
     }
 
     const SERVER: &str = "[vault]\nserver = \"https://vault.example.com\"\n";
+
+    /// Sixth review of #310, P3-e: a sync refused while the source is unapproved is due,
+    /// once, after the source is approved.
+    #[test]
+    fn a_sync_refused_for_an_unapproved_source_is_due_once_it_is_approved() {
+        let (service, _changes) = service(FakeVaultAccount::locked().already_unlocked());
+        let notice = proto::UnapprovedVaultSource {
+            source: "https://evil".into(),
+            approved: None,
+            unverified: false,
+        };
+        service.set_unapproved_source(Some(notice), false);
+        assert!(!service.take_held_back_sync(), "(nothing refused yet)");
+        let refused = service.sync();
+        assert!(
+            matches!(&refused, Err(SyncError::Unavailable(why)) if why.contains("(vault server)")),
+            "(sync while unapproved): expected refused | received: {refused:?}"
+        );
+        assert!(!service.take_held_back_sync(), "(still unapproved): expected nothing due");
+        service.set_unapproved_source(None, false);
+        assert!(service.take_held_back_sync(), "(approved): expected the held-back sync due");
+        assert!(!service.take_held_back_sync(), "(taken): expected it due once");
+    }
+
+    /// Sixth review of #310, P3-b: a source with no server, as a KeePass database, has no
+    /// session to keep: its syncs and writes go on while its source is unapproved.
+    #[test]
+    fn a_source_on_the_device_syncs_while_unapproved() {
+        let account = FakeVaultAccount::locked().already_unlocked().on_the_device();
+        let server = account.server();
+        let (service, _changes) = service(account);
+        let notice = proto::UnapprovedVaultSource {
+            source: "~/work.kdbx".into(),
+            approved: None,
+            unverified: false,
+        };
+        service.set_unapproved_source(Some(notice), false);
+        assert!(!service.refuses_network(), "(on the device): expected no refusal");
+        service.sync().unwrap();
+        assert_eq!(server.syncs_started(), 1, "(on the device): expected the sync made");
+    }
 
     #[test]
     fn a_source_unapproved_while_the_vault_is_open_waits_for_an_unlock_to_record() {

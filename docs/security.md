@@ -1297,10 +1297,13 @@ What a start does:
   vault with that source and you approved it. Two dialogs do: the reload dialog, which
   lists every vault whose source is not trusted as added, even when nothing else loosens;
   and the vault's own dialog, approved past the warning and with the password accepted.
-  The approval goes to the vault that dialog unlocked, by its name and full source (kind,
-  server and email, or path), and every dialog's warning is refreshed at once. A wrong password, Cancel, a dialog that did
-  not warn, an unlock typed at a terminal, a background quick unlock and a database that
-  needs no password approve nothing; each still gets its audit record. Once trusted, a
+  Where no dialog can open, a password typed at the client's terminal past the warning
+  counts the same way; there a bare yes counts for nothing, since whoever drives the
+  control socket can give one, but not the password. The approval goes to the vault that
+  was unlocked, by its name and full source (kind, server and email, or path), and every
+  dialog's warning is refreshed at once. A wrong password, Cancel, a dialog that did not
+  warn, a background quick unlock and a database that needs no password approve nothing;
+  each still gets its audit record. Once trusted, a
   source stays trusted for the run, whatever happens to the baseline later.
 - What the agent writes as the baseline holds only the vaults whose source is trusted.
   The others are left out, read as added at the next start, and the reload dialog asks
@@ -1311,10 +1314,11 @@ What a start does:
   baseline waits for that vault's key and names it with the source it reads. That unlock
   produces the key and checks the MAC before the password goes anywhere: unlocking a
   Bitwarden account from its cache uses no network, and a KeePass unlock reads the file.
-  The session the cache holds stays on the device too: while the source is not trusted,
-  the agent sends nothing to the server, no sync, no token refresh and no write, and the
-  audit log records the first refusal of the run as a refused `sync` or `write` with the
-  reason `unapproved-source`. The server named in the cache index is no protection here, since
+  The session the cache holds stays on the device too: while the source of a vault on a
+  server is not trusted, the agent sends nothing to the server, no sync, no token refresh
+  and no write, and the audit log records the first refusal of the run, as it happens, as
+  a refused `sync` or `write` with the reason `unapproved-source`. A KeePass database has
+  no server and no session, so its reads and writes go on. The server named in the cache index is no protection here, since
   any program running as you can edit that file. A sync held back this way runs once the
   baseline verifies or you approve the source.
   While the baseline read at start names the source and is not checked yet, a login

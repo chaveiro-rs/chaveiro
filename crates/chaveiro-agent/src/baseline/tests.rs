@@ -1965,6 +1965,17 @@ fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
     assert!(approved().is_empty(), "(wrong password)");
     ask(DialogAnswer::Secret("x"), true, proto::Verdict::Accepted);
     assert_eq!(approved(), ["https://v".to_owned()].into(), "(approved and applied)");
+    // A client's terminal proves the user only with a typed secret: a bare yes, which
+    // whoever drives the control socket could give, approves nothing.
+    let at_terminal = |answer: DialogAnswer| {
+        let terminal = ScriptedDialog::answering(&[answer]);
+        let witness = WarningWitness::of_terminal(Box::new(terminal), Arc::clone(&baseline));
+        witness.ask(&request(true), &|| false, &mut |_| proto::Verdict::Accepted);
+    };
+    at_terminal(DialogAnswer::Approve);
+    assert!(approved().is_empty(), "(terminal, no secret)");
+    at_terminal(DialogAnswer::Secret("x"));
+    assert_eq!(approved(), ["https://v".to_owned()].into(), "(terminal, the password)");
 }
 
 /// The label a record from before sources were recorded names is read back out of an

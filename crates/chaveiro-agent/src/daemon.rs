@@ -630,6 +630,25 @@ impl DaemonState {
     /// Tells each vault whether the baseline names its source, for the dialogs that take
     /// its secrets, and records the first unlock of a vault whose source it does not name.
     /// Called after each change of the baseline and each change of a vault.
+    /// Records the first sync or write of a run refused for `vault`'s unapproved source.
+    fn record_network_refusal(&self, vault: &OpenVault, refused: crate::vault::NetworkUse) {
+        let (action, what) = match refused {
+            crate::vault::NetworkUse::Sync => (AuditAction::Sync, "sync"),
+            crate::vault::NetworkUse::Write => (AuditAction::Write, "write"),
+        };
+        self.audit.record(AuditEvent {
+            purpose: Some(format!(
+                "{what} refused: {} reads a source the configuration baseline does not name \
+                 yet, so its session stays on the device",
+                vault.source
+            )),
+            reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
+            subject: Some(vault.source.clone()),
+            vault: vault.audit_name(),
+            ..AuditEvent::new(action, AuditOutcome::Refused)
+        });
+    }
+
     fn myself(&self) -> Option<Arc<Self>> {
         self.myself.get().and_then(std::sync::Weak::upgrade)
     }
@@ -660,23 +679,6 @@ impl DaemonState {
             // warning may have trusted the source since.
             let unlocked_past = vault.service.first_unapproved_unlock();
             vault.service.set_unapproved_source(unapproved, unlock_checks_the_floor);
-            if let Some(refused) = vault.service.first_network_refusal() {
-                let (action, what) = match refused {
-                    crate::vault::NetworkUse::Sync => (AuditAction::Sync, "sync"),
-                    crate::vault::NetworkUse::Write => (AuditAction::Write, "write"),
-                };
-                self.audit.record(AuditEvent {
-                    purpose: Some(format!(
-                        "{what} refused: {} reads a source the configuration baseline does not \
-                         name yet, so its session stays on the device",
-                        vault.source
-                    )),
-                    reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
-                    subject: Some(vault.source.clone()),
-                    vault: vault.audit_name(),
-                    ..AuditEvent::new(action, AuditOutcome::Refused)
-                });
-            }
             // The baseline was verified, or the user approved the source, since a sync was
             // held back: the first sync after a restart can come before the unlock's key
             // checks the baseline. Apart from this thread, which may be a dialog's.
@@ -1796,6 +1798,17 @@ impl Daemon {
             myself: OnceLock::new(),
         });
         let _ = state.myself.set(Arc::downgrade(&state));
+        // A refused sync or write is recorded as it is refused.
+        for (index, vault) in state.vaults.iter().enumerate() {
+            let auditor = Arc::downgrade(&state);
+            vault.service.on_network_refusal(Box::new(move |refused, _| {
+                if let Some(state) = auditor.upgrade()
+                    && let Some(vault) = state.vaults.get(index)
+                {
+                    state.record_network_refusal(vault, refused);
+                }
+            }));
+        }
         // An approved warned dialog approves the vault it unlocked, and every dialog's
         // warning is refreshed at once, the ssh-sign path's included.
         let approvals = Arc::downgrade(&state);

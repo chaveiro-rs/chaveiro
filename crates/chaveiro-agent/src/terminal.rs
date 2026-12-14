@@ -307,8 +307,8 @@ fn unapproved_source_lines(unapproved: &prompt::UnapprovedVaultSource) -> Vec<St
         ],
         None if unapproved.unverified => vec![
             format!(
-                "Warning: this vault reads {}, as the configuration you approved says, but that \
-                 configuration has not been checked since the agent started.",
+                "Warning: the configuration file names this vault, which reads {}, but the agent \
+                 has not yet checked that you approved it, and a program could have written it.",
                 unapproved.source
             ),
             "Type the secret only if you expected to type it here.".to_owned(),

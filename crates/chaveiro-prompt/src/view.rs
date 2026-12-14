@@ -327,7 +327,7 @@ fn changed_source_warning() -> &'static str {
 
 fn unverified_source_warning() -> &'static str {
     tr!(
-        "The configuration you approved names this vault, but it has not been checked since the agent started, and a program could have written it. Go on only if you expected to type this password here."
+        "The configuration file names this vault, but the agent has not yet checked that you approved it, and a program could have written it. Go on only if you expected to type this password here."
     )
 }
 
@@ -2135,9 +2135,9 @@ mod tests {
         assert_eq!(view.emblem, Emblem::Caution);
         assert_eq!(
             view.warning,
-            "The configuration you approved names this vault, but it has not been checked since \
-             the agent started, and a program could have written it. Go on only if you expected \
-             to type this password here."
+            "The configuration file names this vault, but the agent has not yet checked that you \
+             approved it, and a program could have written it. Go on only if you expected to type \
+             this password here."
         );
         assert!(view.starts_on_deny(), "(unverified source): expected the keyboard on Cancel");
     }

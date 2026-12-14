@@ -1680,6 +1680,12 @@ msgstr "Editar a política de {key}"
 msgid "Edit a key's policy"
 msgstr "Editar a política de uma chave"
 
+msgid "Refuse a write to {server}"
+msgstr "Recusar uma gravação em {server}"
+
+msgid "Refuse a sync with {server}"
+msgstr "Recusar uma sincronização com {server}"
+
 msgid "Create {item}"
 msgstr "Criar {item}"
 
