@@ -1651,6 +1651,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            vault: None,
         }
     }
 

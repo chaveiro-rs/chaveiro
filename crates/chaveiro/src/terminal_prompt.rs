@@ -45,6 +45,11 @@ impl<D: TerminalDevice> TerminalPrompter<D> {
             // nothing about what to do next.
             let _ = self.device.write_text(&format!("{rejected}\n"));
         }
+        // Beside several vaults the dialog names the vault first, as its own line; so does
+        // the terminal.
+        if let Some(vault) = &ask.vault {
+            let _ = self.device.write_text(&tr!("Vault: {vault}\n", vault = vault));
+        }
         // Read first, as the dialog shows them: what a typed answer approves.
         for line in &ask.details {
             let _ = self.device.write_text(&format!("{line}\n"));
@@ -341,6 +346,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            vault: None,
         }
     }
 
@@ -401,6 +407,39 @@ mod tests {
             prompter.device.shown,
             "Policy: gate none (looser than the default); retain never\nMaster password, to \
              save SSH key laptop: \n"
+        );
+    }
+
+    #[test]
+    fn an_ask_that_names_its_vault_shows_the_vault_first() {
+        let unlock = |vault: Option<&str>| TerminalAsk {
+            details: vec!["Key file: /home/ana/work.keyx".into()],
+            vault: vault.map(str::to_owned),
+            ..ask(
+                TerminalSecret::MasterPassword,
+                TerminalSubject::Database { path: "/home/ana/work.kdbx".into() },
+            )
+        };
+        let shown = |ask: &TerminalAsk| {
+            let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("hunter2\n"));
+            prompter.answer(ask, &still_waiting);
+            prompter.device.shown
+        };
+
+        assert_eq!(
+            shown(&unlock(Some("work"))),
+            "Vault: work\nKey file: /home/ana/work.keyx\nCurrent master password of /home/ana/work.kdbx: \n",
+            "(unlock beside several vaults): expected the vault line before the rest"
+        );
+        assert_eq!(
+            with_language(Language::BrazilianPortuguese, || shown(&unlock(Some("work")))),
+            "Cofre: work\nKey file: /home/ana/work.keyx\nSenha mestra atual de /home/ana/work.kdbx: \n",
+            "(pt-BR): expected the dialog's word for vault"
+        );
+        let only_vault = shown(&unlock(None));
+        assert!(
+            !only_vault.contains("Vault"),
+            "(unlock of the only vault): expected no vault line | received: {only_vault:?}"
         );
     }
 

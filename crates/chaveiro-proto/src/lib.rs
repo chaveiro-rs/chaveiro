@@ -2514,6 +2514,11 @@ pub struct TerminalAsk {
     /// SSH key, for one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<String>,
+    /// The name of the vault the ask is about, when the daemon serves several: the client
+    /// shows it first, as the dialog does. Absent with one vault, and for an ask about no
+    /// vault. A client older than it ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
 }
 
 /// The secret a [`TerminalAsk`] wants.
@@ -4500,6 +4505,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            vault: None,
         };
         let json = serde_json::to_string(&ask).unwrap();
         assert_eq!(
@@ -4517,6 +4523,26 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_ask_names_its_vault_only_when_it_has_one() {
+        let unlock = TerminalAsk {
+            ask: TerminalSecret::MasterPassword,
+            action: TerminalAction::Unlock,
+            subject: TerminalSubject::Database { path: "/home/ana/work.kdbx".into() },
+            code_source: None,
+            rejected: None,
+            details: Vec::new(),
+            vault: Some("work".into()),
+        };
+        let json = serde_json::to_value(&unlock).unwrap();
+        assert_eq!(json["vault"], "work", "(ask beside several vaults): received: {json}");
+        let only_vault = serde_json::to_value(TerminalAsk { vault: None, ..unlock }).unwrap();
+        assert!(
+            only_vault.get("vault").is_none(),
+            "(ask of the only vault): expected no vault field | received: {only_vault}"
+        );
+    }
+
+    #[test]
     fn a_terminal_ask_for_a_new_database_password_has_a_stable_wire_form() {
         let ask = TerminalAsk {
             ask: TerminalSecret::NewPassword,
@@ -4525,6 +4551,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            vault: None,
         };
         let json = serde_json::to_string(&ask).unwrap();
         assert_eq!(
@@ -5958,6 +5985,7 @@ mod tests {
             code_source: None,
             rejected: rejected.map(str::to_owned),
             details: Vec::new(),
+            vault: None,
         }
     }
 
@@ -6099,6 +6127,7 @@ mod tests {
             }),
             rejected: None,
             details: Vec::new(),
+            vault: None,
         };
         assert_eq!(
             line_of(&code),
@@ -6113,6 +6142,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: vec!["Policy: gate none (looser than the default)".into()],
+            vault: None,
         };
         assert_eq!(
             line_of(&new_key),

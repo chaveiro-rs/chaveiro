@@ -1458,6 +1458,10 @@ msgid "The agent locked its keys and is stopping.\n"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "Vault: {vault}\n"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "The agent asks for something this chaveiro does not know how to ask. Update chaveiro, or answer in the agent's dialog.\n"
 msgstr ""
 

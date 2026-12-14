@@ -136,6 +136,11 @@ impl Approver for ConnectionTerminal<'_> {
         Prompter::Terminal
     }
 
+    /// The ask carries the vault, and a client older than the field ignores it.
+    fn names_vaults(&self) -> bool {
+        true
+    }
+
     fn ask(
         &self,
         request: &prompt::PromptRequest,
@@ -274,7 +279,9 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         }
         _ => Vec::new(),
     };
-    Some(TerminalAsk { ask, action, subject, code_source, rejected: None, details })
+    // Present only beside several vaults: the daemon names the vault by the dialog's rule.
+    let vault = request.vault.clone();
+    Some(TerminalAsk { ask, action, subject, code_source, rejected: None, details, vault })
 }
 
 /// What a terminal reads of the key file a database will need: where it is, and whether
@@ -493,6 +500,7 @@ mod tests {
                 code_source: None,
                 rejected: None,
                 details: Vec::new(),
+                vault: None,
             }
         );
         assert_eq!(asks[1].rejected.as_deref(), Some("Wrong passphrase. Try again."));
@@ -657,6 +665,41 @@ mod tests {
             ask.subject,
             TerminalSubject::VaultField { item: "mail".to_owned(), field: "password".to_owned() }
         );
+    }
+
+    #[test]
+    fn an_ask_beside_several_vaults_names_its_vault_on_the_terminal() {
+        let (pair, client) = ConnectedPair::new();
+        // The agent strips the vault from a request to an approver that does not read it.
+        assert!(
+            ConnectionTerminal::new(&pair.daemon).names_vaults(),
+            "(terminal approver): expected it to read the vault of a request"
+        );
+        let unlock = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::Unlock,
+            subject: prompt::Subject::Vault {
+                account: "ana@example.com".to_owned(),
+                server: "https://vault.example.com".to_owned(),
+            },
+            vault: Some("work".to_owned()),
+            ..passphrase_request(10_000)
+        };
+
+        let (outcome, _, asks, _) = converse(&pair, &unlock, &|| false, client, |mut user| {
+            let ask = user.next_ask().unwrap();
+            user.type_secret(PASSPHRASE);
+            vec![ask]
+        });
+
+        assert!(matches!(outcome, AskOutcome::Answered), "received: {outcome:?}");
+        assert_eq!(
+            asks[0].vault.as_deref(),
+            Some("work"),
+            "(unlock beside several vaults): expected the ask to name the vault"
+        );
+        let only_vault = terminal_ask(&prompt::PromptRequest { vault: None, ..unlock }).unwrap();
+        assert_eq!(only_vault.vault, None, "(unlock of the only vault): expected no vault");
     }
 
     #[test]
