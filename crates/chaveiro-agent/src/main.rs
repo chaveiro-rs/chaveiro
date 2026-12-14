@@ -109,6 +109,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    diagnostics::set_level_from(std::env::var(diagnostics::LOG_LEVEL_VARIABLE).ok().as_deref());
     if let Err(error) = diagnostics::log_to_file(&paths.state_dir.join("agent.log")) {
         diagnostics::warning(format_args!("no log file: {error}"));
     }

@@ -645,6 +645,79 @@ fn retained_key_signs_silently_until_its_time_runs_out() {
     assert_eq!(harness.approver.requests().len(), 2);
 }
 
+/// A value sealed under the session the retained key of slot 0 is sealed under: it opens
+/// exactly as long as that key does.
+fn retained_session_probe(harness: &Harness) -> SealedValue {
+    let state = harness.agent.state();
+    let retained = state.slots[0].retained.as_ref().expect("(slot 0): expected a retained key");
+    retained._session.seal(b"probe").unwrap()
+}
+
+#[test]
+fn a_retained_file_key_is_kept_sealed_and_signs_with_no_vault_behind_it() {
+    let harness = Harness::with_key("id_ed25519", policy(Gate::None, Retention::For(EIGHT_HOURS)));
+    let data = sshsig_data("git");
+    let mut connection = harness.local();
+    harness.approver.answer(Answer::secret(PASSPHRASE));
+    assert_signed(&call(&mut connection, sign_request(&ed25519(), &data, 0)), &ed25519(), &data);
+
+    let (source, _) = FileKeySource::open(&harness.fixtures[0].path, true).unwrap();
+    let expected = source.unlock(Some(PASSPHRASE)).unwrap();
+    {
+        let state = harness.agent.state();
+        let retained = state.slots[0].retained.as_ref().unwrap();
+        assert_eq!(
+            retained.sealed.unseal().unwrap().expose(),
+            expected.expose(),
+            "(retained file key): expected the sealed copy to open to the private key"
+        );
+    }
+    // The second signature opens the sealed key: no dialog.
+    assert_signed(&call(&mut connection, sign_request(&ed25519(), &data, 0)), &ed25519(), &data);
+    assert_eq!(harness.approver.requests().len(), 1);
+}
+
+#[test]
+fn the_timing_watcher_hears_each_signature_and_each_open_of_a_retained_key() {
+    let harness = Harness::with_key("id_ed25519", policy(Gate::None, Retention::For(EIGHT_HOURS)));
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&heard);
+    harness.agent.watch_timings(Arc::new(move |timing| {
+        let step = match timing {
+            SignTiming::OpenedRetained { key, .. } => format!("opened {key}"),
+            SignTiming::Signed { key, .. } => format!("signed {key}"),
+        };
+        sink.lock().unwrap().push(step);
+    }));
+    let data = sshsig_data("git");
+    let mut connection = harness.local();
+    harness.approver.answer(Answer::secret(PASSPHRASE));
+    call(&mut connection, sign_request(&ed25519(), &data, 0));
+    call(&mut connection, sign_request(&ed25519(), &data, 0));
+
+    // The first signature unlocked the key from its file; the second opened the sealed copy.
+    assert_eq!(*heard.lock().unwrap(), ["signed work", "opened work", "signed work"]);
+}
+
+#[test]
+fn a_retained_file_key_stops_opening_when_its_retention_ends() {
+    let harness = Harness::with_key("id_ed25519", policy(Gate::None, Retention::For(EIGHT_HOURS)));
+    let data = sshsig_data("git");
+    let mut connection = harness.local();
+    harness.approver.answer(Answer::secret(PASSPHRASE));
+    assert_signed(&call(&mut connection, sign_request(&ed25519(), &data, 0)), &ed25519(), &data);
+    let probe = retained_session_probe(&harness);
+    assert!(probe.unseal().is_ok());
+
+    harness.clock.advance(EIGHT_HOURS);
+    harness.agent.sweep();
+    let error = probe.unseal().unwrap_err();
+    assert!(
+        matches!(error, SealError::SessionEnded { .. }),
+        "(sealed value after the retention ended): expected SessionEnded | received: {error}"
+    );
+}
+
 #[test]
 fn user_picks_a_shorter_retention_but_never_one_that_was_not_offered() {
     let mut key_policy = policy(Gate::None, Retention::For(EIGHT_HOURS));
@@ -718,7 +791,7 @@ fn a_replaced_policy_bounds_the_keys_that_are_already_unlocked() {
 fn a_retained_key_ends_within_a_new_ceiling_counted_from_now() {
     let now = Instant::now();
     let hour = Duration::from_secs(3600);
-    let retained = |expires_at| Retained { material: SecretBytes::new(vec![0; 4]), expires_at };
+    let retained = |expires_at| Retained::seal(&SecretBytes::new(vec![0; 4]), expires_at).unwrap();
 
     let for_the_session = retained(None).ending_within(Retention::For(hour), now);
     assert_eq!(for_the_session.expires_at, Some(now + hour));

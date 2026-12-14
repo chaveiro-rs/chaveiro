@@ -27,7 +27,7 @@ use chaveiro_platform::termination::Termination;
 use chaveiro_proto::{Event, ProblemKind};
 use chaveiro_session::{SessionEvent, SessionMonitor};
 use chaveiro_ssh::agent::{
-    Agent, AgentSettings, Approver, LOCKED_BY_STOP, SystemClock, lock_event,
+    Agent, AgentSettings, Approver, LOCKED_BY_STOP, SignTiming, SystemClock, lock_event,
 };
 use chaveiro_ssh::hosts::KnownHostsFiles;
 use chaveiro_ssh::origin::Transport;
@@ -1162,6 +1162,11 @@ impl Daemon {
         let events = Arc::new(EventHub::default());
         let keys_events = Arc::clone(&events);
         agent.watch_keys(Arc::new(move || keys_events.publish(&Event::SshKeys)));
+        if diagnostics::debug_enabled() {
+            agent.watch_timings(Arc::new(|timing| {
+                diagnostics::debug(format_args!("{}", timing_line(timing)))
+            }));
+        }
         // Every record written from here on, by any thread, tells the windows that the log
         // grew. `publish` never blocks: a subscriber that falls behind is dropped.
         let audit_events = Arc::clone(&events);
@@ -1407,6 +1412,18 @@ fn start_session_monitor(state: &Arc<DaemonState>) -> Option<SessionMonitor> {
     }
 }
 
+/// The debug line of one timed step of a signature, in microseconds.
+fn timing_line(timing: SignTiming<'_>) -> String {
+    match timing {
+        SignTiming::OpenedRetained { key, took } => {
+            format!("timing: \"{key}\": opened the sealed retained key in {} µs", took.as_micros())
+        }
+        SignTiming::Signed { key, took } => {
+            format!("timing: \"{key}\": parsed and signed in {} µs", took.as_micros())
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::{Read, Write};
@@ -1576,6 +1593,19 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_timing_line_names_the_key_the_step_and_the_microseconds() {
+        let took = Duration::from_micros(1234);
+        assert_eq!(
+            timing_line(SignTiming::OpenedRetained { key: "work", took }),
+            "timing: \"work\": opened the sealed retained key in 1234 µs"
+        );
+        assert_eq!(
+            timing_line(SignTiming::Signed { key: "work", took }),
+            "timing: \"work\": parsed and signed in 1234 µs"
+        );
     }
 
     /// Regression for issue #109: every daemon a test starts got `chaveiro-<16 hex>`
