@@ -517,3 +517,44 @@ fn opening_an_entry_for_an_edit_leaves_no_unwiped_copy_of_its_secrets() {
          describes | received: none; the copy is wiped now, so say so there"
     );
 }
+
+#[test]
+fn a_reveal_or_a_signature_whose_entry_does_not_open_locks_the_vault() {
+    use std::sync::mpsc;
+
+    use crate::vault::VaultService;
+
+    let (_scratch, account) = every_kind_of_entry("sealed-entry-sealer-fails");
+    let sealer = FailingSealer::leaked();
+    let mut account = account.with_memory_sealer(sealer);
+    account.lock();
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+    let (changed, _changes) = mpsc::channel();
+    let service = VaultService::new(Box::new(account), changed);
+    let items = service.items().unwrap();
+    let card = item_named(&items, "visa").id.clone();
+    let key = item_named(&items, "deploy key");
+    let (key_id, key_blob) = (key.id.clone(), blob_of(key.public_key.as_deref().unwrap()));
+    assert!(
+        service.reveal(&card, SecretField::CardNumber, 0).unwrap().is_some(),
+        "(card number with a working sealer): expected it revealed"
+    );
+
+    sealer.refuse_operations(true);
+    let error = service.reveal(&card, SecretField::CardNumber, 0).unwrap_err().to_string();
+    assert!(error.contains(FAILING_SEALER), "(reveal): expected the sealer's error | {error}");
+    assert!(
+        !service.state().is_unlocked(),
+        "(reveal with a failing sealer): expected the vault locked"
+    );
+
+    sealer.refuse_operations(false);
+    service.prove_password(WRITTEN_PASSWORD).unwrap();
+    assert!(service.private_key(&key_id, &key_blob).is_ok(), "(working sealer): expected a key");
+    sealer.refuse_operations(true);
+    let error = service.private_key(&key_id, &key_blob).unwrap_err();
+    assert!(
+        !service.state().is_unlocked(),
+        "(signature with a failing sealer): expected the vault locked | error: {error:?}"
+    );
+}
