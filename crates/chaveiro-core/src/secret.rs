@@ -148,14 +148,31 @@ pub fn scrubbing_thread(name: impl Into<String>) -> std::thread::Builder {
 /// [`scrubbing_thread`].
 #[inline(never)]
 pub fn scrub_stack() {
-    scrub_stack_then(|_| {});
+    scrub_stack_then::<STACK_SCRUB_BYTES>(|_| {});
 }
 
-/// [`scrub_stack`], handing the wiped area to `inspect` while it is still in place, so a
-/// test can tell where it lies and read it without touching dead memory.
+/// How much of the stack [`scrub_call_stack`] wipes: past what one seal or open with a key
+/// in the clear goes below its caller, and small enough for any thread's stack.
+pub const CALL_STACK_SCRUB_BYTES: usize = 64 * 1024;
+
+/// Wipes the [`CALL_STACK_SCRUB_BYTES`] of the calling thread's stack below its frame.
+///
+/// A backend that has a session key in the clear for one call (AES-GCM with a key the
+/// Secure Enclave just unwrapped) calls this right after, from the frame that made the
+/// call, so the key schedule the call left does not wait for the request loop's
+/// [`scrub_stack`], or stay for good on a thread that never runs one. Any thread can call
+/// it.
 #[inline(never)]
-fn scrub_stack_then(inspect: impl FnOnce(&[u8])) {
-    let mut area = [0_u8; STACK_SCRUB_BYTES];
+pub fn scrub_call_stack() {
+    scrub_stack_then::<CALL_STACK_SCRUB_BYTES>(|_| {});
+}
+
+/// Wipes `BYTES` of the stack below the caller's frame, handing the wiped area to
+/// `inspect` while it is still in place, so a test can tell where it lies and read it
+/// without touching dead memory.
+#[inline(never)]
+fn scrub_stack_then<const BYTES: usize>(inspect: impl FnOnce(&[u8])) {
+    let mut area = [0_u8; BYTES];
     // Volatile writes: the compiler may not drop them as dead stores.
     area.zeroize();
     inspect(std::hint::black_box(&area));
@@ -231,36 +248,60 @@ mod tests {
 
     #[test]
     fn scrubbing_wipes_the_stack_a_deeper_call_left_behind() {
-        scrubbing_thread("scrub-coverage-test")
-            .spawn(|| {
+        let thread = scrubbing_thread("scrub-coverage-test");
+        assert_a_scrub_wipes_a_deeper_marker::<STACK_SCRUB_BYTES>(thread, 16, "scrub_stack");
+    }
+
+    #[test]
+    fn a_call_scrub_wipes_what_one_call_left_on_a_small_thread_stack() {
+        // Far smaller than a scrubbing thread's stack: any thread can call it. A seal or
+        // open goes a few frames down, not a whole request's sixteen.
+        let thread =
+            std::thread::Builder::new().name("call-scrub-test".into()).stack_size(256 * 1024);
+        assert_a_scrub_wipes_a_deeper_marker::<CALL_STACK_SCRUB_BYTES>(
+            thread,
+            4,
+            "scrub_call_stack",
+        );
+    }
+
+    /// On a thread from `thread`, leaves a marker `levels` frames below and checks that a
+    /// scrub of `BYTES`, as `scrub` does, covers and zeroes it.
+    fn assert_a_scrub_wipes_a_deeper_marker<const BYTES: usize>(
+        thread: std::thread::Builder,
+        levels: u8,
+        scrub: &'static str,
+    ) {
+        thread
+            .spawn(move || {
                 let caller = std::hint::black_box(0_u8);
                 let caller_at = std::ptr::from_ref(&caller).addr();
-                let marker = leave_a_marker_below(16);
+                let marker = leave_a_marker_below(levels);
                 assert!(
                     marker.end <= caller_at,
                     "(marker): expected below the caller's frame at {caller_at:#x} | received: {marker:#x?}"
                 );
                 // The marker's frames are dead now: their memory is read only through the
                 // live area that took their place.
-                scrub_stack_then(|area| {
+                scrub_stack_then::<BYTES>(|area| {
                     let start = area.as_ptr().addr();
                     let wiped = start..start + area.len();
                     assert!(
                         wiped.start <= marker.start && marker.end <= wiped.end,
-                        "(wiped area): expected to cover the marker at {marker:#x?} | received: {wiped:#x?}"
+                        "(area {scrub} wiped): expected to cover the marker at {marker:#x?} | received: {wiped:#x?}"
                     );
                     let offset = marker.start - wiped.start;
                     let left = &area[offset..offset + marker.len()];
                     let kept = left.iter().filter(|byte| **byte != 0).count();
                     assert_eq!(
                         kept, 0,
-                        "(marker bytes after the scrub): expected 0 not zero | received: {kept}"
+                        "(marker bytes after {scrub}): expected 0 not zero | received: {kept}"
                     );
                 });
             })
-            .expect("(scrubbing thread): expected it to start")
+            .expect("(thread for the scrub): expected it to start")
             .join()
-            .expect("(scrub on a scrubbing thread): expected it to return | received: a panic");
+            .expect("(scrub): expected it to return | received: a panic");
     }
 
     #[test]
@@ -283,7 +324,7 @@ mod tests {
                 let index = rayon::current_thread_index()
                     .expect("(scrub): expected it to run on a thread of the pool");
                 let marker = markers.lock().unwrap()[&index].clone();
-                scrub_stack_then(|area| {
+                scrub_stack_then::<STACK_SCRUB_BYTES>(|area| {
                     let start = area.as_ptr().addr();
                     let wiped = start..start + area.len();
                     assert!(

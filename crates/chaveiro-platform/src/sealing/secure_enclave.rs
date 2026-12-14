@@ -8,7 +8,7 @@
 //! reference to the enclave key, whose private half never leaves the chip.
 //!
 //! Each seal and open asks the enclave to decrypt the AES key into a pinned buffer, runs
-//! AES-256-GCM with it and wipes it. Dropping the session releases the enclave key, and
+//! AES-256-GCM with it and wipes it, with the stack the call used. Dropping the session releases the enclave key, and
 //! the wrapped key opens nothing from then on. A dump of the agent holds the wrapped key
 //! and the sealed values, and nothing that opens either.
 //!
@@ -19,7 +19,7 @@ use chaveiro_core::seal::{
     MemorySealer, SEAL_NONCE_LEN, SESSION_KEY_LEN, SealError, SessionKey, aes256_gcm_open,
     aes256_gcm_seal, random_bytes,
 };
-use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::secret::{SecretBytes, scrub_call_stack};
 
 #[cfg(target_os = "macos")]
 mod system;
@@ -87,13 +87,17 @@ impl WrappedSessionKey {
         Ok(Self { enclave_key, wrapped })
     }
 
-    /// Runs `operation` with the key unwrapped by the enclave, and wipes it after.
+    /// Runs `operation` with the key unwrapped by the enclave, and wipes it after, with the
+    /// stack the unwrap and `operation` used: AES-GCM leaves its key schedule there, which
+    /// begins with the key itself.
+    #[inline(never)]
     fn with_key<T>(
         &self,
         operation: impl FnOnce(&[u8]) -> Result<T, SealError>,
     ) -> Result<T, SealError> {
-        let key = self.enclave_key.unwrap(&self.wrapped)?;
-        operation(key.expose())
+        let result = self.enclave_key.unwrap(&self.wrapped).and_then(|key| operation(key.expose()));
+        scrub_call_stack();
+        result
     }
 }
 
