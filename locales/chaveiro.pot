@@ -88,7 +88,7 @@ msgid "Print one field of an item: password unless named. A secret\nfield is pri
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Save a new login; the agent asks you to approve it. The password\nis typed here without echo, unless given by --password-stdin or\n--generate. With --type, a secure note, card or identity"
+msgid "Save a new login; the agent asks you to approve it. The password\nis typed here without echo, unless read by --secrets-stdin or\n--password-stdin, or made by --generate. With --type, a secure\nnote, card or identity"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -208,19 +208,19 @@ msgid "Fields of the card (--type card)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "The card number and security code, typed here without echo\nunless given (--type card)"
+msgid "The card number and security code, typed here without echo\n(--type card)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "A field of the identity; repeats (--type identity). The fields:\ntitle, first-name, middle-name, last-name, address1, address2,\naddress3, city, state, postal-code, country, company, email,\nphone, ssn, username, passport-number, license-number. ssn,\npassport-number and license-number named alone are typed here\nwithout echo"
+msgid "A field of the identity; repeats (--type identity). The fields:\ntitle, first-name, middle-name, last-name, address1, address2,\naddress3, city, state, postal-code, country, company, email,\nphone, ssn, username, passport-number, license-number. ssn,\npassport-number and license-number take no value: named alone,\nthey are typed here without echo"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "The TOTP secret, base32 or an otpauth:// URI, typed here without\necho unless given (vault add, vault edit)"
+msgid "The TOTP secret, base32 or an otpauth:// URI, typed here without\necho (vault add, vault edit)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "A custom field, shown or hidden; repeats (vault add, vault edit).\nA hidden field named alone is typed here without echo; in an\nedit a field keeps its kind. Values given as options show in the\nprocess list"
+msgid "A custom field, shown or hidden; repeats (vault add, vault edit).\nThe value of a hidden field is typed here without echo; in an\nedit a field keeps its kind. The value of --field shows in the\nprocess list"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -245,6 +245,10 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "Read the password from the first line of standard input\n(vault add, vault edit)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Read every secret the command would have typed here from\nstandard input instead, one name=value per line: password,\ntotp, notes, number, code, hidden-field <name>, identity <field>\n(vault add, vault edit)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs

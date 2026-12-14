@@ -94,8 +94,9 @@ pub fn usage() -> String {
         (
             "  vault add <name>",
             tr!("Save a new login; the agent asks you to approve it. The password\n\
-                 is typed here without echo, unless given by --password-stdin or\n\
-                 --generate. With --type, a secure note, card or identity"),
+                 is typed here without echo, unless read by --secrets-stdin or\n\
+                 --password-stdin, or made by --generate. With --type, a secure\n\
+                 note, card or identity"),
         ),
         (
             "  vault edit <item>",
@@ -197,9 +198,9 @@ pub fn usage() -> String {
             tr!("Fields of the card (--type card)"),
         ),
         (
-            "      --number[=<number>], --code[=<code>]",
+            "      --number, --code",
             tr!("The card number and security code, typed here without echo\n\
-                 unless given (--type card)"),
+                 (--type card)"),
         ),
         (
             "      --identity <field=value>",
@@ -207,19 +208,19 @@ pub fn usage() -> String {
                  title, first-name, middle-name, last-name, address1, address2,\n\
                  address3, city, state, postal-code, country, company, email,\n\
                  phone, ssn, username, passport-number, license-number. ssn,\n\
-                 passport-number and license-number named alone are typed here\n\
-                 without echo"),
+                 passport-number and license-number take no value: named alone,\n\
+                 they are typed here without echo"),
         ),
         (
-            "      --totp[=<secret>]",
+            "      --totp",
             tr!("The TOTP secret, base32 or an otpauth:// URI, typed here without\n\
-                 echo unless given (vault add, vault edit)"),
+                 echo (vault add, vault edit)"),
         ),
         (
-            "      --field <name=value>, --hidden-field <name[=value]>",
+            "      --field <name=value>, --hidden-field <name>",
             tr!("A custom field, shown or hidden; repeats (vault add, vault edit).\n\
-                 A hidden field named alone is typed here without echo; in an\n\
-                 edit a field keeps its kind. Values given as options show in the\n\
+                 The value of a hidden field is typed here without echo; in an\n\
+                 edit a field keeps its kind. The value of --field shows in the\n\
                  process list"),
         ),
         ("      --remove-field <name>", tr!("Remove a custom field (vault edit)")),
@@ -248,6 +249,13 @@ pub fn usage() -> String {
         (
             "      --password-stdin",
             tr!("Read the password from the first line of standard input\n\
+                 (vault add, vault edit)"),
+        ),
+        (
+            "      --secrets-stdin",
+            tr!("Read every secret the command would have typed here from\n\
+                 standard input instead, one name=value per line: password,\n\
+                 totp, notes, number, code, hidden-field <name>, identity <field>\n\
                  (vault add, vault edit)"),
         ),
         (
@@ -410,6 +418,9 @@ pub enum Command {
         password: PasswordSource,
         /// The other secrets to type when the command runs.
         asked: Vec<AskedSecret>,
+        /// `--secrets-stdin`: the secrets come from standard input, one `name=value`
+        /// per line, instead of the terminal.
+        secrets_stdin: bool,
         /// Print JSON.
         json: bool,
     },
@@ -423,6 +434,9 @@ pub enum Command {
         password: Option<PasswordSource>,
         /// The other secrets to type when the command runs.
         asked: Vec<AskedSecret>,
+        /// `--secrets-stdin`: the secrets come from standard input, one `name=value`
+        /// per line, instead of the terminal.
+        secrets_stdin: bool,
         /// Print JSON.
         json: bool,
     },
@@ -432,6 +446,9 @@ pub enum Command {
         item: NewItem,
         /// The secrets to type when the command runs.
         asked: Vec<AskedSecret>,
+        /// `--secrets-stdin`: the secrets come from standard input, one `name=value`
+        /// per line, instead of the terminal.
+        secrets_stdin: bool,
         /// Print JSON.
         json: bool,
     },
@@ -443,6 +460,9 @@ pub enum Command {
         changes: ItemChanges,
         /// The secrets to type when the command runs.
         asked: Vec<AskedSecret>,
+        /// `--secrets-stdin`: the secrets come from standard input, one `name=value`
+        /// per line, instead of the terminal.
+        secrets_stdin: bool,
         /// Print JSON.
         json: bool,
     },
@@ -512,6 +532,24 @@ pub enum QuickUnlockAction {
     Disable,
 }
 
+impl Command {
+    /// Under `--secrets-stdin`, the name of each line standard input holds: `password` for
+    /// a password that would be typed, then each secret asked for, by
+    /// [`AskedSecret::stdin_name`]. `None` without `--secrets-stdin`.
+    #[must_use]
+    pub fn secrets_stdin_names(&self) -> Option<Vec<String>> {
+        let (password, asked) = match self {
+            Self::VaultAdd { password, asked, secrets_stdin: true, .. } => (Some(*password), asked),
+            Self::VaultEdit { password, asked, secrets_stdin: true, .. } => (*password, asked),
+            Self::VaultAddItem { asked, secrets_stdin: true, .. }
+            | Self::VaultEditItem { asked, secrets_stdin: true, .. } => (None, asked),
+            _ => return None,
+        };
+        let typed_password = (password == Some(PasswordSource::Prompt)).then(|| "password".into());
+        Some(typed_password.into_iter().chain(asked.iter().map(AskedSecret::stdin_name)).collect())
+    }
+}
+
 /// Where the password of a login written to the vault comes from. Never an argument:
 /// other users can read those in the process list, and the shell keeps them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,19 +610,17 @@ impl AskedSecret {
         }
     }
 
-    /// How it is given with its value, which then shows in the process list:
-    /// `--identity ssn=<value>`.
+    /// The name of its line under `--secrets-stdin`: the bare form without its dashes,
+    /// such as `identity ssn`.
     #[must_use]
-    pub fn given_form(&self) -> String {
-        match self {
-            Self::Totp => "--totp=<secret>".to_owned(),
-            Self::CardNumber => "--number=<number>".to_owned(),
-            Self::CardCode => "--code=<code>".to_owned(),
-            Self::Notes => "--notes=<text>".to_owned(),
-            Self::HiddenField { .. } | Self::IdentityField(_) => {
-                format!("{}=<value>", self.bare_form())
-            }
-        }
+    pub fn stdin_name(&self) -> String {
+        self.bare_form().trim_start_matches('-').to_owned()
+    }
+
+    /// How a script gives it: `--secrets-stdin` and a line `totp=<value>`.
+    #[must_use]
+    pub fn stdin_form(&self) -> String {
+        format!("--secrets-stdin with a line {}=<value>", self.stdin_name())
     }
 
     /// What it is, for a hint: `a card number`.
@@ -821,11 +857,23 @@ impl ItemKind {
 /// secret, meant as its value, so it is not shown.
 fn bare_secret_error(secret: &AskedSecret) -> String {
     format!(
-        "({}): expected {}, or {} alone to type it | received: a word right after it, not \
+        "({}): expected {} alone to type it, or {} | received: a word right after it, not \
          shown here",
         secret.option(),
-        secret.given_form(),
-        secret.bare_form()
+        secret.bare_form(),
+        secret.stdin_form()
+    )
+}
+
+/// The error for secret `secret` given as an option's value, which would show in the
+/// process list and the shell's history. The value is not repeated.
+fn given_secret_error(secret: &AskedSecret) -> String {
+    format!(
+        "({}): expected {} alone to type it, or {} | received: a value on the command line, \
+         not shown here",
+        secret.option(),
+        secret.bare_form(),
+        secret.stdin_form()
     )
 }
 
@@ -934,10 +982,10 @@ fn command_error(words: &[String], bare_secret: Option<&AskedSecret>) -> String 
     }
     let hint = match bare_secret {
         Some(secret) => format!(
-            "; {} goes as {}, or {} alone asks for it",
+            "; {} is typed after {} alone, or read with {}",
             secret.what(),
-            secret.given_form(),
-            secret.bare_form()
+            secret.bare_form(),
+            secret.stdin_form()
         ),
         None => "; options that carry a value take it as --option=value".to_owned(),
     };
@@ -957,7 +1005,6 @@ struct WriteOptions {
     username: Option<String>,
     uris: Option<Vec<String>>,
     notes: Option<SecretText>,
-    totp: Option<SecretText>,
     fields: Vec<VaultCustomField>,
     /// The secrets given without a value, to type later.
     asked: Vec<AskedSecret>,
@@ -967,16 +1014,16 @@ struct WriteOptions {
     favorite: Option<bool>,
     password_prompt: bool,
     password_stdin: bool,
+    /// `--secrets-stdin`.
+    secrets_stdin: bool,
     /// `--generate`, with its rules when it has some.
     generate: Option<Option<String>>,
     /// The rules flags, applied in order over the rules of `--generate` or the default.
     rule_flags: Vec<RuleFlag>,
     cardholder: Option<String>,
     brand: Option<String>,
-    number: Option<SecretText>,
     exp_month: Option<String>,
     exp_year: Option<String>,
-    code: Option<SecretText>,
     identity: VaultIdentityFields,
     /// The secret the option just taken asked for, if it did, for the parser to refuse a
     /// word right after it.
@@ -1035,17 +1082,14 @@ fn option_value(parser: &mut lexopt::Parser, option: &str, what: &str) -> Result
     })
 }
 
-/// A custom field given as `name=value`.
-fn custom_field(
-    option: &str,
-    text: &str,
-    hidden: Option<bool>,
-) -> Result<VaultCustomField, String> {
+/// A shown custom field given as `--field name=value`. A hidden one takes no value on the
+/// command line.
+fn custom_field(option: &str, text: &str) -> Result<VaultCustomField, String> {
     match text.split_once('=') {
         Some((name, value)) if !name.trim().is_empty() => Ok(VaultCustomField {
             name: name.to_owned(),
             value: SecretText::new(value.to_owned()),
-            hidden,
+            hidden: None,
             kind: None,
         }),
         // The value is left out: it may be a secret.
@@ -1070,27 +1114,22 @@ impl WriteOptions {
             .copied()
     }
 
-    /// The value of secret option `name` when given as `name=<value>`; `None` for a bare
-    /// one, added to the secrets to type as `asked` unless it already is. The word after a
-    /// bare one is never taken for its value.
-    fn secret_value(
+    /// A secret option, which takes no value: bare, it adds `asked` to the secrets to
+    /// type or read from standard input. The word after it is never taken for its value.
+    ///
+    /// # Errors
+    /// The option was given as `--option=<value>`, which would put the secret in the process
+    /// list and the shell's history.
+    fn secret_option(
         &mut self,
-        name: &str,
         parser: &mut lexopt::Parser,
         asked: AskedSecret,
-    ) -> Result<Option<SecretText>, String> {
-        match parser.optional_value() {
-            Some(value) => {
-                let value = value.into_string().map_err(|_| {
-                    format!("({name}): expected text | received: a value that is not UTF-8")
-                })?;
-                Ok(Some(SecretText::new(value)))
-            }
-            None => {
-                self.ask(asked);
-                Ok(None)
-            }
+    ) -> Result<(), String> {
+        if parser.optional_value().is_some() {
+            return Err(given_secret_error(&asked));
         }
+        self.ask(asked);
+        Ok(())
     }
 
     /// Adds `secret` to the secrets to type, once, and notes that this option asked.
@@ -1130,22 +1169,9 @@ impl WriteOptions {
             "--username" => self.username = Some(option_value(parser, name, "a user name")?),
             "--uri" => self.uris.get_or_insert_default().push(option_value(parser, name, "a URI")?),
             "--notes" => self.notes_value(parser)?,
-            // Only `--totp=<secret>` carries its value: a bare `--totp` asks for it.
-            "--totp" => {
-                if let Some(value) = self.secret_value(name, parser, AskedSecret::Totp)? {
-                    self.totp = Some(value);
-                }
-            }
-            "--number" => {
-                if let Some(value) = self.secret_value(name, parser, AskedSecret::CardNumber)? {
-                    self.number = Some(value);
-                }
-            }
-            "--code" => {
-                if let Some(value) = self.secret_value(name, parser, AskedSecret::CardCode)? {
-                    self.code = Some(value);
-                }
-            }
+            "--totp" => self.secret_option(parser, AskedSecret::Totp)?,
+            "--number" => self.secret_option(parser, AskedSecret::CardNumber)?,
+            "--code" => self.secret_option(parser, AskedSecret::CardCode)?,
             "--cardholder" => self.cardholder = Some(option_value(parser, name, "a name")?),
             "--brand" => self.brand = Some(option_value(parser, name, "a brand")?),
             "--exp-month" => self.exp_month = Some(option_value(parser, name, "a month")?),
@@ -1154,6 +1180,10 @@ impl WriteOptions {
                 let text = Zeroizing::new(option_value(parser, name, "field=value")?);
                 match text.split_once('=') {
                     Some((field, value)) => {
+                        // A secret field takes no value here, as `--totp` does not.
+                        if let Some(secret) = IdentitySecret::named(field) {
+                            return Err(given_secret_error(&AskedSecret::IdentityField(secret)));
+                        }
                         set_identity_field(&mut self.identity, field, value.to_owned())?;
                     }
                     // A secret field named alone is typed later.
@@ -1171,19 +1201,37 @@ impl WriteOptions {
             }
             "--field" => {
                 let text = Zeroizing::new(option_value(parser, name, "name=value")?);
-                self.fields.push(custom_field(name, &text, None)?);
+                self.fields.push(custom_field(name, &text)?);
             }
             "--hidden-field" => {
-                let text = Zeroizing::new(option_value(parser, name, "a name or name=value")?);
-                // A name alone asks for the value.
+                let text = Zeroizing::new(option_value(parser, name, "a name")?);
+                // The name alone: the value is typed or read from standard input.
                 if text.contains('=') {
-                    self.fields.push(custom_field(name, &text, Some(true))?);
+                    return Err(given_secret_error(&AskedSecret::HiddenField {
+                        name: "<name>".to_owned(),
+                        index: 0,
+                    }));
                 } else if text.trim().is_empty() {
                     return Err(
-                        "(--hidden-field): expected a name or name=value | received: an empty \
-                         name"
-                            .to_owned(),
+                        "(--hidden-field): expected a name | received: an empty name".to_owned()
                     );
+                } else if text.trim() != text.as_str() || text.contains(['\n', '\r']) {
+                    // Its line under --secrets-stdin is matched by its trimmed name, and a
+                    // line cannot hold a line break: such a name could never be read there.
+                    return Err(format!(
+                        "(--hidden-field): expected a name without blanks around it or line \
+                         breaks | received: {:?}",
+                        text.as_str()
+                    ));
+                } else if self.asked.iter().any(|asked| {
+                    matches!(asked, AskedSecret::HiddenField { name, .. } if *name == *text)
+                }) {
+                    // Two values of one name could not be told apart: the prompts would read
+                    // the same, and so would the lines under --secrets-stdin.
+                    return Err(format!(
+                        "(--hidden-field): expected each name once | received: {:?} again",
+                        text.as_str()
+                    ));
                 } else {
                     self.ask(AskedSecret::HiddenField {
                         name: text.to_string(),
@@ -1207,6 +1255,7 @@ impl WriteOptions {
             "--no-favorite" => self.favorite = Some(false),
             "--password" => self.password_prompt = true,
             "--password-stdin" => self.password_stdin = true,
+            "--secrets-stdin" => self.secrets_stdin = true,
             "--generate" => {
                 let rules =
                     parser.optional_value().map(|rules| rules.to_string_lossy().into_owned());
@@ -1266,6 +1315,30 @@ impl WriteOptions {
         }
     }
 
+    /// Whether the secrets come from standard input, given where the password comes from
+    /// (`password`).
+    ///
+    /// # Errors
+    /// `--secrets-stdin` with `--password-stdin`, which would read the same input twice, or
+    /// with no secret to read.
+    fn secrets_stdin(&self, password: Option<&PasswordSource>) -> Result<bool, String> {
+        if !self.secrets_stdin {
+            return Ok(false);
+        }
+        if self.password_stdin {
+            return Err("(--password-stdin, --secrets-stdin): expected one of them; with \
+                        --secrets-stdin the password is its line password=<value> | received: \
+                        both"
+                .to_owned());
+        }
+        if self.asked.is_empty() && password != Some(&PasswordSource::Prompt) {
+            return Err("(--secrets-stdin): expected a secret to read, such as --password, \
+                        --totp or --hidden-field <name> | received: none"
+                .to_owned());
+        }
+        Ok(true)
+    }
+
     /// Refuses the first option given that is not in `takes`, naming the commands that
     /// take it.
     fn refuse_others(&self, takes: &[&str], words: &[String]) -> Result<(), String> {
@@ -1277,7 +1350,8 @@ impl WriteOptions {
 }
 
 /// The options `vault add` and `vault edit` take for every type of item.
-const COMMON_ITEM_OPTIONS: [&str; 4] = ["--notes", "--field", "--hidden-field", "--favorite"];
+const COMMON_ITEM_OPTIONS: [&str; 5] =
+    ["--notes", "--field", "--hidden-field", "--favorite", "--secrets-stdin"];
 
 /// The options only a login takes.
 const LOGIN_OPTIONS: [&str; 6] =
@@ -1343,26 +1417,28 @@ fn write_command(
         ["vault", "add", name] => {
             options.refuse_others(&with_rules(&[]), all_words)?;
             let password = options.password()?.unwrap_or(PasswordSource::Prompt);
+            let secrets_stdin = options.secrets_stdin(Some(&password))?;
             let login = VaultLogin {
                 name: (*name).to_owned(),
                 username: options.username,
                 password: None,
-                totp: options.totp,
+                totp: None,
                 uris: options.uris.unwrap_or_default(),
                 notes: options.notes,
                 fields: options.fields,
                 favorite: options.favorite.unwrap_or(false),
             };
-            Ok(Command::VaultAdd { login, password, asked: options.asked, json })
+            Ok(Command::VaultAdd { login, password, asked: options.asked, json, secrets_stdin })
         }
         ["vault", "edit", item] => {
             options.refuse_others(&with_rules(&EDIT_ONLY_OPTIONS), all_words)?;
             let password = options.password()?;
+            let secrets_stdin = options.secrets_stdin(password.as_ref())?;
             let changes = VaultLoginChanges {
                 name: options.name,
                 username: options.username,
                 password: None,
-                totp: options.totp,
+                totp: None,
                 notes: options.notes,
                 uris: options.uris,
                 fields: options.fields,
@@ -1385,6 +1461,7 @@ fn write_command(
                 password,
                 asked: options.asked,
                 json,
+                secrets_stdin,
             })
         }
         // `vault generate`, which takes the rules only.
@@ -1410,6 +1487,7 @@ fn other_item_command(
             let takes: Vec<&str> =
                 COMMON_ITEM_OPTIONS.iter().chain(kind.own_options()).copied().collect();
             options.refuse_others(&takes, all_words)?;
+            let secrets_stdin = options.secrets_stdin(None)?;
             let name = (*name).to_owned();
             let (notes, fields, favorite) =
                 (options.notes, options.fields, favorite.unwrap_or(false));
@@ -1418,10 +1496,10 @@ fn other_item_command(
                     name,
                     cardholder_name: options.cardholder,
                     brand: options.brand,
-                    number: options.number,
+                    number: None,
                     exp_month: options.exp_month,
                     exp_year: options.exp_year,
-                    code: options.code,
+                    code: None,
                     notes,
                     fields,
                     favorite,
@@ -1437,7 +1515,7 @@ fn other_item_command(
                     NewItem::Note(VaultNote { name, notes, fields, favorite })
                 }
             };
-            Ok(Command::VaultAddItem { item, asked: options.asked, json })
+            Ok(Command::VaultAddItem { item, asked: options.asked, json, secrets_stdin })
         }
         ["vault", "edit", item] => {
             let takes: Vec<&str> = COMMON_ITEM_OPTIONS
@@ -1447,6 +1525,7 @@ fn other_item_command(
                 .copied()
                 .collect();
             options.refuse_others(&takes, all_words)?;
+            let secrets_stdin = options.secrets_stdin(None)?;
             let (name, notes, fields, remove_fields, field_order) = (
                 options.name,
                 options.notes,
@@ -1460,10 +1539,10 @@ fn other_item_command(
                         name,
                         cardholder_name: options.cardholder,
                         brand: options.brand,
-                        number: options.number,
+                        number: None,
                         exp_month: options.exp_month,
                         exp_year: options.exp_year,
-                        code: options.code,
+                        code: None,
                         notes,
                         fields,
                         remove_fields,
@@ -1511,6 +1590,7 @@ fn other_item_command(
                 changes,
                 asked: options.asked,
                 json,
+                secrets_stdin,
             })
         }
         _ => Err(format!(
@@ -2146,19 +2226,22 @@ mod tests {
         }
         assert_eq!(
             parse_all(&["vault", "add", "Mail", "--totp", SECRET]).unwrap_err(),
-            "(--totp): expected --totp=<secret>, or --totp alone to type it | received: a word \
-             right after it, not shown here"
+            "(--totp): expected --totp alone to type it, or --secrets-stdin with a line \
+             totp=<value> | received: a word right after it, not shown here"
         );
         assert_eq!(
             parse_all(&["vault", "add", "Mail", SECRET]).unwrap_err(),
             "(vault add): expected one name | received: 2 more arguments; options that carry a \
              value take it as --option=value"
         );
-        // After a bare --totp and another option, the hint points at --totp=.
+        // After a bare --totp and another option, the hint points at --secrets-stdin.
         assert!(
             parse_all(&["vault", "add", "--totp", "--favorite", "Mail", SECRET])
                 .unwrap_err()
-                .ends_with("a TOTP secret goes as --totp=<secret>, or --totp alone asks for it")
+                .ends_with(
+                    "a TOTP secret is typed after --totp alone, or read with --secrets-stdin \
+                     with a line totp=<value>"
+                )
         );
     }
 
@@ -2559,11 +2642,8 @@ mod tests {
             "--uri=https://webmail.example.com",
             "--notes",
             "recovery codes in the safe",
-            "--totp=JBSWY3DPEHPK3PXP",
             "--field",
-            "account=42",
-            "--hidden-field",
-            "pin=1=2",
+            "account=1=2",
             "--favorite",
             "--json",
         ]);
@@ -2571,24 +2651,16 @@ mod tests {
             name: "Mail".into(),
             username: Some("ana".into()),
             password: None,
-            totp: Some(secret("JBSWY3DPEHPK3PXP")),
+            totp: None,
             uris: vec!["https://mail.example.com".into(), "https://webmail.example.com".into()],
             notes: Some(secret("recovery codes in the safe")),
-            fields: vec![
-                VaultCustomField {
-                    name: "account".into(),
-                    value: secret("42"),
-                    hidden: None,
-                    kind: None,
-                },
-                // Split at the first `=`: a value may hold one.
-                VaultCustomField {
-                    name: "pin".into(),
-                    value: secret("1=2"),
-                    hidden: Some(true),
-                    kind: None,
-                },
-            ],
+            // Split at the first `=`: a value may hold one.
+            fields: vec![VaultCustomField {
+                name: "account".into(),
+                value: secret("1=2"),
+                hidden: None,
+                kind: None,
+            }],
             favorite: true,
         };
         assert_eq!(
@@ -2597,7 +2669,8 @@ mod tests {
                 login,
                 password: PasswordSource::Prompt,
                 asked: Vec::new(),
-                json: true
+                json: true,
+                secrets_stdin: false,
             })
         );
         let stdin = parse_all(&["vault", "add", "Mail", "--password-stdin"]).unwrap();
@@ -2637,6 +2710,7 @@ mod tests {
                 password: Some(PasswordSource::Prompt),
                 asked: Vec::new(),
                 json: false,
+                secrets_stdin: false,
             })
         );
         assert_eq!(
@@ -2688,12 +2762,72 @@ mod tests {
         );
         assert_eq!(
             parse_all(&["vault", "add", "Mail", "--hidden-field", " "]).unwrap_err(),
-            "(--hidden-field): expected a name or name=value | received: an empty name"
+            "(--hidden-field): expected a name | received: an empty name"
         );
         // --field has no secret to type: its value is still required.
         assert_eq!(
             parse_all(&["vault", "add", "Mail", "--field", "team"]).unwrap_err(),
             "(--field): expected name=value, with a name | received: no ="
+        );
+    }
+
+    /// A hidden field's value is typed after a prompt that names the field, or read from a
+    /// line `hidden-field <name>=` whose name is trimmed. A name that two prompts or two
+    /// lines would share, or that no line can carry, is refused before anything is asked.
+    #[test]
+    fn a_hidden_field_name_is_refused_when_no_prompt_or_line_could_name_it_alone() {
+        let cases: [(&[&str], &str); 4] = [
+            (
+                &["--hidden-field", "pin", "--hidden-field", "pin"],
+                "(--hidden-field): expected each name once | received: \"pin\" again",
+            ),
+            (
+                &["--hidden-field", " pin"],
+                "(--hidden-field): expected a name without blanks around it or line breaks | \
+                 received: \" pin\"",
+            ),
+            (
+                &["--hidden-field", "pin\t"],
+                "(--hidden-field): expected a name without blanks around it or line breaks | \
+                 received: \"pin\\t\"",
+            ),
+            (
+                &["--hidden-field", "p\nin"],
+                "(--hidden-field): expected a name without blanks around it or line breaks | \
+                 received: \"p\\nin\"",
+            ),
+        ];
+        for (options, expected) in cases {
+            for (command, item) in [("add", "Mail"), ("edit", "GitHub")] {
+                let mut words = vec!["vault", command, item];
+                words.extend_from_slice(options);
+                assert_eq!(
+                    parse_all(&words).unwrap_err(),
+                    expected,
+                    "(vault {command} {options:?})"
+                );
+            }
+        }
+        // A name with a blank inside, and two different names, are fine.
+        let added = parse_all(&[
+            "vault",
+            "add",
+            "Mail",
+            "--hidden-field",
+            "card pin",
+            "--hidden-field",
+            "pin",
+        ])
+        .unwrap();
+        let Command::VaultAdd { asked, .. } = added else {
+            panic!("(vault add): expected the add command | received: {added:?}");
+        };
+        assert_eq!(
+            asked,
+            [
+                AskedSecret::HiddenField { name: "card pin".into(), index: 0 },
+                AskedSecret::HiddenField { name: "pin".into(), index: 1 },
+            ]
         );
     }
 
@@ -2911,10 +3045,9 @@ mod tests {
         );
         assert!(parse_all(&["vault", "generate", "--json"]).unwrap_err().starts_with("(--json)"));
         // The value of a custom field may be a secret: an error leaves it out.
-        let error = parse_all(&["vault", "add", "Mail", "--hidden-field", "=hunter2"]).unwrap_err();
         assert_eq!(
-            error,
-            "(--hidden-field): expected name=value, with a name | received: an empty name"
+            parse_all(&["vault", "add", "Mail", "--field", "=hunter2"]).unwrap_err(),
+            "(--field): expected name=value, with a name | received: an empty name"
         );
         assert_eq!(
             parse_all(&["vault", "add", "Mail", "--field", "hunter2"]).unwrap_err(),
@@ -2938,6 +3071,7 @@ mod tests {
                 }),
                 asked: Vec::new(),
                 json: false,
+                secrets_stdin: false,
             })
         );
         let card = parse_all(&[
@@ -2952,7 +3086,7 @@ mod tests {
             "3",
             "--exp-year",
             "2031",
-            "--code=737",
+            "--code",
             "--json",
         ]);
         assert_eq!(
@@ -2963,11 +3097,11 @@ mod tests {
                     brand: Some("Visa".into()),
                     exp_month: Some("3".into()),
                     exp_year: Some("2031".into()),
-                    code: Some(SecretText::new("737".into())),
                     ..VaultCard::default()
                 }),
-                asked: vec![AskedSecret::CardNumber],
+                asked: vec![AskedSecret::CardNumber, AskedSecret::CardCode],
                 json: true,
+                secrets_stdin: false,
             })
         );
         let identity = parse_all(&[
@@ -2997,6 +3131,7 @@ mod tests {
                 })),
                 asked: vec![AskedSecret::IdentityField(IdentitySecret::Ssn)],
                 json: false,
+                secrets_stdin: false,
             })
         );
     }
@@ -3013,6 +3148,7 @@ mod tests {
                 }),
                 asked: vec![AskedSecret::CardCode],
                 json: false,
+                secrets_stdin: false,
             })
         );
         assert_eq!(
@@ -3028,6 +3164,7 @@ mod tests {
                 })),
                 asked: Vec::new(),
                 json: false,
+                secrets_stdin: false,
             })
         );
         assert_eq!(
@@ -3040,6 +3177,7 @@ mod tests {
                 }),
                 asked: Vec::new(),
                 json: false,
+                secrets_stdin: false,
             })
         );
         assert_eq!(
@@ -3079,6 +3217,7 @@ mod tests {
                 }),
                 asked: Vec::new(),
                 json: false,
+                secrets_stdin: false,
             })
         );
         // An order alone is a change.
@@ -3117,7 +3256,7 @@ mod tests {
                 "(--username): expected it with --type login | received: it with --type card",
             ),
             (
-                &["vault", "add", "Mail", "--number=4111"],
+                &["vault", "add", "Mail", "--number"],
                 "(--number): expected it with --type card | received: it with --type login",
             ),
             (
@@ -3148,18 +3287,19 @@ mod tests {
         for (words, error) in [
             (
                 &["vault", "add", "Visa", "--type", "card", "--number", NUMBER][..],
-                "(--number): expected --number=<number>, or --number alone to type it | \
-                 received: a word right after it, not shown here",
+                "(--number): expected --number alone to type it, or --secrets-stdin with a line \
+                 number=<value> | received: a word right after it, not shown here",
             ),
             (
                 &["vault", "add", "Visa", "--type", "card", "--code", "737"],
-                "(--code): expected --code=<code>, or --code alone to type it | received: a word \
-                 right after it, not shown here",
+                "(--code): expected --code alone to type it, or --secrets-stdin with a line \
+                 code=<value> | received: a word right after it, not shown here",
             ),
             (
                 &["vault", "add", "--type", "card", "--number", "--favorite", "Visa", NUMBER],
-                "(vault add): expected one name | received: 2 more arguments; a card number goes \
-                 as --number=<number>, or --number alone asks for it",
+                "(vault add): expected one name | received: 2 more arguments; a card number is \
+                 typed after --number alone, or read with --secrets-stdin with a line \
+                 number=<value>",
             ),
             (
                 &["vault", "add", "Ana", "--type", "identity", "--identity", "123-45-6789"],
@@ -3169,19 +3309,20 @@ mod tests {
             // Regression: the SSN after a bare `--identity ssn` became the item's name.
             (
                 &["vault", "add", "--type", "identity", "--identity", "ssn", "123-45-6789"],
-                "(--identity): expected --identity ssn=<value>, or --identity ssn alone to type \
-                 it | received: a word right after it, not shown here",
+                "(--identity): expected --identity ssn alone to type it, or --secrets-stdin with a \
+                 line identity ssn=<value> | received: a word right after it, not shown here",
             ),
             (
                 &["vault", "add", "Mail", "--hidden-field", "pin", "6789"],
-                "(--hidden-field): expected --hidden-field pin=<value>, or --hidden-field pin \
-                 alone to type it | received: a word right after it, not shown here",
+                "(--hidden-field): expected --hidden-field pin alone to type it, or --secrets-stdin \
+                 with a line hidden-field pin=<value> | received: a word right after it, not \
+                 shown here",
             ),
             // A bare option given twice still guards the word after it.
             (
                 &["vault", "add", "Visa", "--type", "card", "--code", "--code", "6789"],
-                "(--code): expected --code=<code>, or --code alone to type it | received: a word \
-                 right after it, not shown here",
+                "(--code): expected --code alone to type it, or --secrets-stdin with a line \
+                 code=<value> | received: a word right after it, not shown here",
             ),
             (
                 &[
@@ -3196,13 +3337,118 @@ mod tests {
                     "123-45-6789",
                 ],
                 "(vault add): expected one name | received: 2 more arguments; a social security \
-                 number goes as --identity ssn=<value>, or --identity ssn alone asks for it",
+                 number is typed after --identity ssn alone, or read with --secrets-stdin with a \
+                 line identity ssn=<value>",
             ),
         ] {
             let message = parse_all(words).unwrap_err();
             assert_eq!(message, error, "({words:?})");
             assert!(!message.contains(NUMBER) && !message.contains("6789"), "{message}");
         }
+    }
+
+    #[test]
+    fn a_secret_given_as_an_option_value_is_refused_unseen() {
+        // The value each case gives.
+        const VALUE: &str = "JBSWY3DPEHPK3PXP";
+        for (words, error) in [
+            (
+                &["vault", "add", "Mail", "--totp=JBSWY3DPEHPK3PXP"][..],
+                "(--totp): expected --totp alone to type it, or --secrets-stdin with a line \
+                 totp=<value> | received: a value on the command line, not shown here",
+            ),
+            (
+                &["vault", "edit", "Mail", "--hidden-field", "pin=JBSWY3DPEHPK3PXP"],
+                "(--hidden-field): expected --hidden-field <name> alone to type it, or \
+                 --secrets-stdin with a line hidden-field <name>=<value> | received: a value on \
+                 the command line, not shown here",
+            ),
+            (
+                &["vault", "add", "Visa", "--type", "card", "--number=JBSWY3DPEHPK3PXP"],
+                "(--number): expected --number alone to type it, or --secrets-stdin with a line \
+                 number=<value> | received: a value on the command line, not shown here",
+            ),
+            (
+                &["vault", "add", "Visa", "--type", "card", "--code=JBSWY3DPEHPK3PXP"],
+                "(--code): expected --code alone to type it, or --secrets-stdin with a line \
+                 code=<value> | received: a value on the command line, not shown here",
+            ),
+            (
+                &[
+                    "vault",
+                    "add",
+                    "Ana",
+                    "--type",
+                    "identity",
+                    "--identity",
+                    "ssn=JBSWY3DPEHPK3PXP",
+                ],
+                "(--identity): expected --identity ssn alone to type it, or --secrets-stdin with a \
+                 line identity ssn=<value> | received: a value on the command line, not shown here",
+            ),
+        ] {
+            let message = parse_all(words).unwrap_err();
+            assert_eq!(message, error, "({words:?})");
+            assert!(!message.contains(VALUE), "(message): expected no value | received: {message}");
+        }
+        // A field of the identity that is not a secret still takes its value.
+        assert!(
+            parse_all(&["vault", "add", "Ana", "--type", "identity", "--identity", "city=Rio"])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn secrets_stdin_names_each_line_the_command_reads() {
+        let names = |words: &[&str]| parse_all(words).unwrap().secrets_stdin_names();
+        assert_eq!(
+            names(&["vault", "add", "Mail", "--secrets-stdin", "--totp", "--hidden-field", "pin"]),
+            Some(vec!["password".into(), "totp".into(), "hidden-field pin".into()])
+        );
+        // A generated password is not read; a typed one is.
+        assert_eq!(
+            names(&["vault", "add", "Mail", "--generate", "--totp", "--secrets-stdin"]),
+            Some(vec!["totp".into()])
+        );
+        assert_eq!(
+            names(&["vault", "edit", "Mail", "--password", "--secrets-stdin"]),
+            Some(vec!["password".into()])
+        );
+        assert_eq!(
+            names(&[
+                "vault",
+                "add",
+                "Visa",
+                "--type",
+                "card",
+                "--number",
+                "--code",
+                "--secrets-stdin"
+            ]),
+            Some(vec!["number".into(), "code".into()])
+        );
+        assert_eq!(names(&["vault", "add", "Mail", "--totp"]), None);
+    }
+
+    #[test]
+    fn secrets_stdin_needs_a_secret_and_replaces_password_stdin() {
+        assert_eq!(
+            parse_all(&["vault", "add", "Mail", "--secrets-stdin", "--password-stdin"])
+                .unwrap_err(),
+            "(--password-stdin, --secrets-stdin): expected one of them; with --secrets-stdin the \
+             password is its line password=<value> | received: both"
+        );
+        assert_eq!(
+            parse_all(&["vault", "edit", "Mail", "--username", "ana", "--secrets-stdin"])
+                .unwrap_err(),
+            "(--secrets-stdin): expected a secret to read, such as --password, --totp or \
+             --hidden-field <name> | received: none"
+        );
+        assert_eq!(
+            parse_all(&["ssh", "new", "laptop", "--secrets-stdin"]).unwrap_err(),
+            "(--secrets-stdin): expected it with vault add or vault edit | received: it with \
+             ssh new"
+        );
     }
 
     #[test]
@@ -3237,21 +3483,22 @@ mod tests {
     }
 
     #[test]
-    fn each_asked_secret_names_its_option_and_both_forms() {
+    fn each_asked_secret_names_its_option_and_its_stdin_line() {
         let ssn = AskedSecret::IdentityField(IdentitySecret::Ssn);
         assert_eq!(
-            (ssn.option(), ssn.bare_form(), ssn.given_form()),
-            ("--identity", "--identity ssn".to_owned(), "--identity ssn=<value>".to_owned())
+            (ssn.option(), ssn.bare_form(), ssn.stdin_name()),
+            ("--identity", "--identity ssn".to_owned(), "identity ssn".to_owned())
         );
         let pin = AskedSecret::HiddenField { name: "pin".into(), index: 0 };
-        assert_eq!(pin.given_form(), "--hidden-field pin=<value>");
-        for (secret, given) in [
-            (AskedSecret::Totp, "--totp=<secret>"),
-            (AskedSecret::CardNumber, "--number=<number>"),
-            (AskedSecret::CardCode, "--code=<code>"),
-            (AskedSecret::Notes, "--notes=<text>"),
+        assert_eq!(pin.stdin_name(), "hidden-field pin");
+        assert_eq!(pin.stdin_form(), "--secrets-stdin with a line hidden-field pin=<value>");
+        for (secret, line) in [
+            (AskedSecret::Totp, "totp"),
+            (AskedSecret::CardNumber, "number"),
+            (AskedSecret::CardCode, "code"),
+            (AskedSecret::Notes, "notes"),
         ] {
-            assert_eq!(secret.given_form(), given);
+            assert_eq!(secret.stdin_name(), line);
             assert_eq!(secret.bare_form(), secret.option());
         }
         assert_eq!(IdentitySecret::PassportNumber.name(), "passport-number");
@@ -3299,7 +3546,10 @@ mod tests {
         assert_eq!(IdentitySecret::LicenseNumber.label(), "License number");
         assert_eq!(
             bare_secret_error(&AskedSecret::Totp).split(" | ").next(),
-            Some("(--totp): expected --totp=<secret>, or --totp alone to type it")
+            Some(
+                "(--totp): expected --totp alone to type it, or --secrets-stdin with a line \
+                  totp=<value>"
+            )
         );
     }
 }

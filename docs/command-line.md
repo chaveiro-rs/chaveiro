@@ -835,6 +835,7 @@ Deleted GitHub (0b9c1a6e) for good; it cannot be restored.
 ```
 
 The password is never an option's value. `vault add` asks for it twice without echo,
+`--secrets-stdin` reads it from standard input with the other secrets (see below),
 `--password-stdin` takes the first line of standard input instead, and `--generate` makes
 one. An empty password saves a login without one. `vault edit` changes the password only
 with `--password`, `--password-stdin` or `--generate`, and the old one goes to the item's
@@ -843,24 +844,25 @@ password history, as in the official clients.
 | Option | For |
 | --- | --- |
 | `--username <name>`, `--notes <text>` | The field. In an edit, an empty value clears it. |
-| `--totp[=<secret>]` | The TOTP secret, base32 or an `otpauth://` URI. Without `=<secret>` it is typed without echo. |
+| `--totp` | The TOTP secret, base32 or an `otpauth://` URI, typed without echo. |
 | `--uri <uri>` | A URI; repeats. In an edit the URIs given replace the list, and a URI the item had keeps how it is matched. |
-| `--field <name=value>`, `--hidden-field <name[=value]>` | A custom field, shown or hidden; repeats. A hidden field given by name alone is typed without echo. In an edit a field of that name takes the value in its place and keeps its kind: a hidden field stays hidden, and a checkbox takes `true` or `false`. |
+| `--field <name=value>`, `--hidden-field <name>` | A custom field, shown or hidden; repeats. The value of a hidden field is typed without echo. Each `--hidden-field` names a different field, with no blank at either end of its name, so that its prompt and its line under `--secrets-stdin` name it alone. In an edit a field of that name takes the value in its place and keeps its kind: a hidden field stays hidden, and a checkbox takes `true` or `false`. |
 | `--remove-field <name>` | Remove a custom field (edit). |
 | `--field-order <name>` | The custom fields in their new order, one option per field (edit). |
 | `--name <name>` | Rename the item (edit). |
 | `--favorite`, `--no-favorite` | Mark the item as a favorite, or not. |
+| `--secrets-stdin` | Read every secret the command would type from standard input, one `name=value` per line ([below](#secrets-from-standard-input)). |
 
 `--type note`, `--type card` and `--type identity` write the other kinds. `--notes`,
-`--field`, `--hidden-field`, `--remove-field`, `--field-order`, `--name` and the favorite
-flags go with every kind; the login's options go with logins only, and each kind has its
+`--field`, `--hidden-field`, `--remove-field`, `--field-order`, `--name`, the favorite
+flags and `--secrets-stdin` go with every kind; the login's options go with logins only, and each kind has its
 own:
 
 | Option | For |
 | --- | --- |
 | `--cardholder <name>`, `--brand <brand>`, `--exp-month <month>`, `--exp-year <year>` | The card's fields, saved as given, as the web vault does. |
-| `--number[=<number>]`, `--code[=<code>]` | The card number and security code. Without `=<value>` they are typed without echo. |
-| `--identity <field=value>` | A field of the identity; repeats. The fields are `title`, `first-name`, `middle-name`, `last-name`, `address1`, `address2`, `address3`, `city`, `state`, `postal-code`, `country`, `company`, `email`, `phone`, `ssn`, `username`, `passport-number` and `license-number`. `ssn`, `passport-number` and `license-number` given alone are typed without echo. |
+| `--number`, `--code` | The card number and security code, typed without echo. |
+| `--identity <field=value>` | A field of the identity; repeats. The fields are `title`, `first-name`, `middle-name`, `last-name`, `address1`, `address2`, `address3`, `city`, `state`, `postal-code`, `country`, `company`, `email`, `phone`, `ssn`, `username`, `passport-number` and `license-number`. `ssn`, `passport-number` and `license-number` take no value: given alone, they are typed without echo. |
 
 An edit names the kind of the item too: `vault edit Visa --type card --exp-year 2031`.
 An option of another kind is refused, naming the kind that takes it, and so is an edit
@@ -896,15 +898,48 @@ Approve the change in the chaveiro dialog.
 Saved the new identity Ana (91c4be20).
 ```
 
-Values given as options show in the process list and the shell's history. For the
-secrets there is a way around that: `--totp`, `--number`, `--code`, `--hidden-field
-<name>` and `--identity` with a secret field's name alone ask for the value at the
-terminal, once each, and the password is never an option's value. So does `--notes`
-with nothing after it or another option right after it, since a secure note's text is
-its secret; `--notes <text>` and `--notes=<text>` still take the text. A word right
-after any of these given bare is refused without being shown, since it is most likely
-the secret. Without a terminal, the error names the form that gives the value instead,
-such as `--identity ssn=<value>`.
+Values given as options show in the process list and the shell's history, so a secret is
+never one: `--totp`, `--number`, `--code`, `--hidden-field <name>` and `--identity` with a
+secret field's name take no value and ask for it at the terminal, once each, and so does
+the password. `--totp=<secret>`, `--hidden-field pin=1234` and the like are refused, and
+the error does not repeat the value. `--notes` with nothing after it or another option
+right after it asks too, since a secure note's text is its secret; `--notes <text>` and
+`--notes=<text>` still take the text. A word right after any of these given bare is
+refused without being shown, since it is most likely the secret. Without a terminal, the
+error names the line `--secrets-stdin` reads the value from instead.
+
+### Secrets from standard input
+
+A script has no terminal to type in. With `--secrets-stdin`, `vault add` and `vault edit`
+read every secret they would ask for from standard input instead, one `name=value` per
+line, in any order. The name is the option that asks for the secret, without its dashes:
+
+| Line | Asked for by |
+| --- | --- |
+| `password=<value>` | `vault add` without `--generate`, or `--password` |
+| `totp=<value>` | `--totp` |
+| `notes=<value>` | `--notes` alone |
+| `number=<value>`, `code=<value>` | `--number`, `--code` |
+| `hidden-field <name>=<value>` | `--hidden-field <name>` |
+| `identity <field>=<value>` | `--identity ssn`, `--identity passport-number`, `--identity license-number` |
+
+Only the first `=` ends the name, so a value may hold one; a line ending in CRLF loses the
+CR, and blank lines are skipped. Every line is read before the agent is asked anything. A
+line the command did not ask for, a name given twice, a line without `=` or a secret with
+no line is refused, naming the line by its number and never by what it holds. A value is
+one line, so notes that span lines are typed or written in the window.
+
+```console
+$ printf 'password=%s\ntotp=%s\nhidden-field pin=%s\n' "$PASSWORD" "$TOTP" "$PIN" |
+    chaveiro vault add Mail --username ana --totp --hidden-field pin --secrets-stdin
+Approve the change in the chaveiro dialog.
+Saved the new login Mail (0b9c1a6e).
+```
+
+`printf` is a shell builtin in bash and zsh, so the values do not reach the process list
+there either. `--password-stdin` still reads the password alone from the first line, for
+scripts that already use it; it cannot be given with `--secrets-stdin`, which reads the
+same input.
 
 The dialog shows what a save writes: the new name, the user name and each URI added or
 removed; for a card its brand, the last four digits of its number and its expiry; for an

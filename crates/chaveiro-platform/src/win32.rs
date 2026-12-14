@@ -178,6 +178,47 @@ impl SecurityDescriptor {
     }
 }
 
+/// Puts `text` in the input buffer of the console `input` as key presses, as someone
+/// typing would. For tests that read a console.
+#[cfg(test)]
+pub(crate) fn type_on_console(input: &std::fs::File, text: &str) {
+    use windows_sys::Win32::System::Console::{
+        INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
+        WriteConsoleInputW,
+    };
+
+    let records: Vec<INPUT_RECORD> = text
+        .encode_utf16()
+        .flat_map(|unit| {
+            [1, 0].map(|down| INPUT_RECORD {
+                EventType: u16::try_from(KEY_EVENT).unwrap(),
+                Event: INPUT_RECORD_0 {
+                    KeyEvent: KEY_EVENT_RECORD {
+                        bKeyDown: down,
+                        wRepeatCount: 1,
+                        // Enter needs its key code for the console to end the line.
+                        wVirtualKeyCode: if unit == 13 { 0x0D } else { 0 },
+                        wVirtualScanCode: 0,
+                        uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit },
+                        dwControlKeyState: 0,
+                    },
+                },
+            })
+        })
+        .collect();
+    let mut written = 0_u32;
+    // SAFETY: `records` holds the count passed, and `written` is writable.
+    let ok = unsafe {
+        WriteConsoleInputW(
+            input.as_raw_handle(),
+            records.as_ptr(),
+            u32::try_from(records.len()).unwrap(),
+            &raw mut written,
+        )
+    };
+    assert_ne!(ok, 0, "(WriteConsoleInputW): received: {}", io::Error::last_os_error());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

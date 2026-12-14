@@ -544,12 +544,22 @@ refusal comes before the agent is asked, so no dialog opens and no read is logge
 do that. A `kill -9` leaves what was copied where it was. Piped or redirected output is
 printed as before: the program on the other end is yours to trust.
 
-Two things stay open. The command line is in the process before it can harden itself, so
-an option that carries a secret (`--totp=<secret>`, `--hidden-field name=value`) is in the
-process list from the start; the bare option types it instead. And on Linux a process that
-is not dumpable hides its `/proc/<pid>/exe` and working directory from the rest of your
-programs, the agent included: the dialog and the audit record then name the command by its
-process name, without its path.
+The command line is in the process list before the command can harden itself, and in the
+shell's history, so no option takes a secret as its value. `--totp=<secret>`, `--number=`,
+`--code=`, `--hidden-field name=value` and `--identity ssn=` are refused without repeating
+the value; the bare option types the secret without echo, and `--secrets-stdin` reads it
+from standard input for a script ([how](command-line.md#secrets-from-standard-input)).
+A secret from standard input, with `--secrets-stdin`, `--password-stdin` or a piped API
+key, is read a byte at a time into a buffer that is wiped, not through the buffer the
+Rust standard library keeps for standard input, which nothing wipes. When standard input
+is a Windows console, it is read as UTF-16 and decoded one line at a time into wiped
+buffers, so a character typed there reaches the agent as typed, not in the console's code
+page.
+`--field name=value` and the other fields that are not secrets still take their value.
+
+One thing stays open. On Linux a process that is not dumpable hides its `/proc/<pid>/exe`
+and working directory from the rest of your programs, the agent included: the dialog and
+the audit record then name the command by its process name, without its path.
 
 ## The audit log
 

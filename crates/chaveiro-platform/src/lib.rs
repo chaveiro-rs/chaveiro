@@ -39,6 +39,8 @@
 //! - [`hello`]: Windows Hello, whose signature of a challenge is the key of quick unlock.
 //! - [`termination`]: hearing `SIGTERM`, Ctrl+C and a closing console in time to clean up.
 //! - [`terminal`]: reading a secret from the terminal a command runs in, without echo.
+//! - [`standard_input`]: standard input read without a buffer that would keep a secret,
+//!   and a Windows console read as text rather than in its code page.
 //! - [`agent_process`]: finding the agent's process by what the kernel says and ending it,
 //!   for an agent that no longer answers.
 //! - [`panic_report`]: what a panic writes to standard error, which leaves the message out of
@@ -66,6 +68,7 @@ pub mod process_tracing;
 pub mod safe_replace;
 pub mod screen;
 pub mod sealing;
+pub mod standard_input;
 pub mod system_log;
 pub mod terminal;
 pub mod termination;
