@@ -559,3 +559,80 @@ server = \"https://vault.example.com\"
         "(work): expected still logged out"
     );
 }
+
+/// #208: two logins to ana's account, `home` and `work` on one server, at once. The
+/// second starts while the first one's dialog is open, so it checks before the first
+/// holds the account. Checked apart from the login, both passed and both vaults held the
+/// account and its one Windows Hello key; one login at a time refuses the second.
+#[test]
+fn two_logins_at_once_to_one_account_let_one_vault_hold_it() {
+    let config = "
+[vaults.home]
+server = \"https://vault.example.com\"
+
+[vaults.work]
+server = \"https://vault.example.com\"
+";
+    let sandbox = Sandbox::new("vaults-logins-at-once", config);
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("home".into(), Box::new(FakeVaultAccount::logged_out()));
+    accounts.insert("work".into(), Box::new(FakeVaultAccount::logged_out()));
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let (opened, first_dialog_open) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    dialog.while_open(move || {
+        opened.send(()).unwrap();
+        // Held open until the second login has had its look at the accounts.
+        released.recv().unwrap();
+    });
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog)),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let state = daemon.state();
+    let login_to = |vault: &str| {
+        let requester = Requester::default();
+        let caller = Caller {
+            requester: &requester,
+            hung_up: &|| false,
+            terminal: None,
+            window: false,
+            vault: Some(vault),
+            audit_vault: None,
+        };
+        let login =
+            Request::VaultLogin { email: Some("ana@example.com".into()), accept_kdf_change: false };
+        crate::control::respond(state, &login, &caller)
+    };
+    let (first, second) = thread::scope(|scope| {
+        let first = scope.spawn(|| login_to("home"));
+        first_dialog_open.recv_timeout(Duration::from_secs(20)).unwrap();
+        let second = scope.spawn(|| login_to("work"));
+        // Long enough for the second login to get past any check made before the first
+        // ends; it waits for the dialog after that.
+        thread::sleep(Duration::from_millis(300));
+        release.send(()).unwrap();
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert!(matches!(first, Response::Vault(_)), "(home login): received: {first:?}");
+    let Response::Error(error) = &second else {
+        panic!("(work login, at once): expected a refusal | received: {second:?}");
+    };
+    assert!(
+        error.message.starts_with("(vault login): expected an account no other vault holds"),
+        "(work login, at once): received: {}",
+        error.message
+    );
+    assert!(
+        matches!(
+            named(&daemon, "work").service.state(),
+            crate::vault::VaultState::LoggedOut { .. }
+        ),
+        "(work): expected still logged out"
+    );
+}

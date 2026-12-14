@@ -11,6 +11,7 @@
 //! password that decrypts the vault.
 
 use std::cell::Cell;
+use std::sync::PoisonError;
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_prompt_proto as prompt;
@@ -215,6 +216,8 @@ pub(crate) fn login(
     if !vault.service.capabilities().login {
         return Err(not_for_this_vault(vault, chaveiro_proto::SourceOperation::LogIn));
     }
+    // See `DaemonState::vault_login`.
+    let _one_login = state.vault_login.lock().unwrap_or_else(PoisonError::into_inner);
     let email = account_to_log_in(state, vault, email)?;
     // A session the server still honours needs no new login; the dialogs would only
     // repeat what the device already has.
@@ -273,6 +276,8 @@ pub(crate) fn login_with_api_key(
     }
     let key = ApiKey::new(client_id, client_secret)
         .map_err(|error| ControlError::new(ErrorCode::Malformed, error.to_string()))?;
+    // See `DaemonState::vault_login`.
+    let _one_login = state.vault_login.lock().unwrap_or_else(PoisonError::into_inner);
     if matches!(
         vault.service.state(),
         VaultState::Locked { login_required: false, .. }

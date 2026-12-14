@@ -251,6 +251,10 @@ pub(crate) struct DaemonState {
     config_text: Mutex<Option<String>>,
     /// Held for the whole of a policy edit, its dialog included: one edit at a time.
     pub(crate) policy_edit: Mutex<()>,
+    /// Held for the whole of a vault login, its dialogs included: the check that no other
+    /// vault holds the account and the login that takes it are one step, so two logins to
+    /// one account in two vaults cannot both pass the check.
+    pub(crate) vault_login: Mutex<()>,
     problems: Mutex<Vec<KeyProblem>>,
     pub(crate) started: SystemTime,
     started_at: Instant,
@@ -1540,6 +1544,7 @@ impl Daemon {
             config: Mutex::new(Config::default()),
             config_text: Mutex::new(None),
             policy_edit: Mutex::new(()),
+            vault_login: Mutex::new(()),
             problems: Mutex::new(Vec::new()),
             started: SystemTime::now(),
             started_at: Instant::now(),
