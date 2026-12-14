@@ -335,6 +335,31 @@ impl Vault {
         self.editable_content(id)
     }
 
+    /// The name, notes, custom fields, favorite flag and folder of SSH key item `id`, as a
+    /// [`NoteItem`]: what a move to another vault carries beside the key, which
+    /// [`Vault::reveal`] gives with [`SecretField::SshPrivateKey`].
+    ///
+    /// # Errors
+    /// As [`Vault::login_item`], for an SSH key item.
+    pub fn ssh_key_parts(&self, id: &str) -> Result<NoteItem, VaultError> {
+        self.editable_content::<SshKeyParts>(id).map(|parts| parts.0)
+    }
+
+    /// What item `id` holds that [`Vault::login_item`] and the other readers leave out:
+    /// attachments, passkeys, the password history and the master password re-prompt. A
+    /// move to another vault carries none of them, so it has to know they are there.
+    ///
+    /// # Errors
+    /// [`VaultError::ItemNotFound`].
+    pub fn item_extras(&self, id: &str) -> Result<ItemExtras, VaultError> {
+        let item = self
+            .items
+            .iter()
+            .find(|item| item.summary.id == id)
+            .ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        Ok(ItemExtras::of_raw(&item.raw))
+    }
+
     /// The content of item `id`, of the type `T` is, as an update takes it.
     fn editable_content<T: EditableContent>(&self, id: &str) -> Result<T, VaultError> {
         let item = self
@@ -603,6 +628,49 @@ impl EditableContent for NoteItem {
     fn place(&mut self, favorite: bool, folder_id: Option<String>) {
         self.favorite = favorite;
         self.folder_id = folder_id;
+    }
+}
+
+/// The parts of an SSH key item a note also has: [`Vault::ssh_key_parts`].
+struct SshKeyParts(NoteItem);
+
+impl EditableContent for SshKeyParts {
+    const ITEM_TYPE: ItemType = ItemType::SshKey;
+    const WORDS: &'static str = "an SSH key";
+
+    fn from_view<S: FieldText>(view: &View<'_, S>, key: &SymmetricKey) -> Result<Self, String> {
+        NoteItem::from_view(view, key).map(Self)
+    }
+
+    fn place(&mut self, favorite: bool, folder_id: Option<String>) {
+        self.0.place(favorite, folder_id);
+    }
+}
+
+/// What an item holds outside the content this client reads and writes: [`Vault::item_extras`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ItemExtras {
+    /// How many files are attached.
+    pub attachments: usize,
+    /// How many passkeys a login holds.
+    pub passkeys: usize,
+    /// How many earlier passwords the history keeps.
+    pub password_history: usize,
+    /// Whether the item asks for the master password again before it shows a secret.
+    pub reprompt: bool,
+}
+
+impl ItemExtras {
+    /// Read from the item as the server sent it, keys in camelCase. Counted only: nothing
+    /// is decrypted.
+    fn of_raw(raw: &Value) -> Self {
+        let count = |value: Option<&Value>| value.and_then(Value::as_array).map_or(0, Vec::len);
+        Self {
+            attachments: count(raw.get("attachments")),
+            passkeys: count(raw.get("login").and_then(|login| login.get("fido2Credentials"))),
+            password_history: count(raw.get("passwordHistory")),
+            reprompt: raw.get("reprompt").and_then(Value::as_u64).is_some_and(|value| value != 0),
+        }
     }
 }
 

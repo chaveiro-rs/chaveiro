@@ -876,3 +876,48 @@ fn a_login_reads_back_its_nulls_as_nulls_and_keeps_linked_fields_in_place() {
         other => panic!("(odd checkbox): expected Unreadable | received: {other:?}"),
     }
 }
+
+#[test]
+fn item_extras_count_what_the_item_readers_leave_out() {
+    let mut fixture = Fixture::new(false);
+    let mut login = fixture.field_item(
+        "login",
+        1,
+        json!({"name": "GitHub", "login": {"username": "alice"}}),
+        false,
+    );
+    login["attachments"] = json!([{"id": "a-1"}, {"id": "a-2"}]);
+    login["passwordHistory"] = json!([{"password": "2.x|y|z"}]);
+    login["login"]["fido2Credentials"] = json!([{"credentialId": "2.x|y|z"}]);
+    login["reprompt"] = json!(1);
+    let plain = fixture.field_item("plain", 2, json!({"name": "Note", "secureNote": {}}), false);
+    let vault = fixture.vault(vec![login, plain]);
+
+    assert_eq!(
+        vault.item_extras("login").unwrap(),
+        ItemExtras { attachments: 2, passkeys: 1, password_history: 1, reprompt: true }
+    );
+    assert_eq!(vault.item_extras("plain").unwrap(), ItemExtras::default());
+    assert!(
+        matches!(vault.item_extras("nothing"), Err(VaultError::ItemNotFound { .. })),
+        "(item extras of an unknown id): expected ItemNotFound"
+    );
+}
+
+#[test]
+fn ssh_key_parts_read_the_name_notes_and_fields_of_an_ssh_key_item_only() {
+    let mut fixture = Fixture::new(false);
+    let ssh = ssh_item_with_fields(&mut fixture, &[("chaveiro.gate", "master")]);
+    let note = fixture.field_item("note", 2, json!({"name": "Note", "secureNote": {}}), false);
+    let vault = fixture.vault(vec![ssh, note]);
+
+    let parts = vault.ssh_key_parts("ssh").unwrap();
+    assert_eq!(parts.name, "Deploy key");
+    assert_eq!(parts.fields, [CustomField::text("chaveiro.gate", "master")]);
+    match vault.ssh_key_parts("note") {
+        Err(VaultError::Unreadable { reason, .. }) => {
+            assert!(reason.starts_with("(item type): expected an SSH key"), "{reason}");
+        }
+        other => panic!("(ssh key parts of a note): expected Unreadable | received: {other:?}"),
+    }
+}

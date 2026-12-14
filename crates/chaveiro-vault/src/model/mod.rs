@@ -47,7 +47,7 @@ pub use summary::{
     CardSummary, Collection, FieldKind, FieldSummary, Folder, IdentitySummary, ItemFormat,
     ItemSummary, ItemType, Readability, SecretField, SshKeySummary, TotpCode,
 };
-pub use vault::Vault;
+pub use vault::{ItemExtras, Vault};
 
 /// Why the vault could not be read, or a secret could not be revealed.
 ///
