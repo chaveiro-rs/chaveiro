@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroize;
 
+mod concealed;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -687,7 +688,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_sensitive_copy_is_concealed_on_macos_and_a_plain_one_is_not() {
-        use super::macos::{CONCEALED_TYPE, pasteboard_types};
+        use super::concealed::CONCEALED_TYPE;
+        use super::macos::pasteboard_types;
 
         let mut clipboard = SystemClipboard::new();
         let secret = clipboard
