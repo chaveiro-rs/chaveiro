@@ -612,3 +612,49 @@ fn a_save_of_a_document_nested_deeper_than_a_reader_opens_is_refused() {
     );
     assert!(fill.lengths.is_empty(), "(refused save): expected no random bytes drawn");
 }
+
+// ----- a bin that is not one -----
+
+#[test]
+fn a_bin_named_as_the_root_group_is_no_bin_and_emptying_it_deletes_nothing() {
+    let meta = format!(
+        "<RecycleBinEnabled>True</RecycleBinEnabled><RecycleBinUUID>{}</RecycleBinUUID>",
+        b64(ROOT)
+    );
+    let fixture = Fixture::with(rich_writer(), &meta);
+    let mut editor = fixture.editor();
+    assert_eq!(editor.recycle_bin_group(), None, "(bin named as the root): expected no bin");
+    assert!(editor.groups().iter().all(|group| !group.in_recycle_bin), "(groups in a bin)");
+    assert_eq!(editor.apply(&Change::EmptyRecycleBin, &context()).unwrap(), Applied::Unchanged);
+    assert!(editor.entry(uuid(MAIL)).is_some(), "(entry after emptying): expected it kept");
+    assert_eq!(
+        deleted_uuids(&editor),
+        [uuid(0x66)],
+        "(deleted objects): expected only the old one"
+    );
+    // A removal makes a real bin under the root.
+    editor.apply(&Change::Remove { uuid: uuid(MAIL) }, &context()).unwrap();
+    assert_eq!(editor.recycle_bin_group(), Some(context().spare_uuid));
+    assert_eq!(editor.group_of(uuid(MAIL)), Some(context().spare_uuid));
+
+    let database = read_database(&fixture.bytes, &fixture.key);
+    assert!(
+        database.groups.iter().all(|group| !group.in_recycle_bin)
+            && database.entries.iter().all(|entry| !entry.in_recycle_bin),
+        "(reader, bin named as the root): expected nothing in a bin"
+    );
+}
+
+#[test]
+fn a_new_bin_whose_spare_identifier_is_taken_is_refused_and_nothing_changes() {
+    let fixture = Fixture::with(rich_writer(), "<RecycleBinEnabled>True</RecycleBinEnabled>");
+    let mut editor = fixture.editor();
+    let taken = Context { now: NOW, spare_uuid: uuid(WORK) };
+    for change in [Change::Remove { uuid: uuid(MAIL) }, Change::RemoveGroup { uuid: uuid(WORK) }] {
+        let reason = invalid_text(editor.apply(&change, &taken), "spare taken");
+        assert!(reason.contains("expected a new identifier for the recycle bin"), "{reason}");
+    }
+    assert_eq!(editor.group_of(uuid(MAIL)), Some(uuid(ROOT)), "(refused removal)");
+    assert_eq!(parent_of_group(&editor, WORK), Some(uuid(ROOT)), "(refused group removal)");
+    assert_eq!(editor.recycle_bin_group(), None);
+}

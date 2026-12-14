@@ -476,7 +476,7 @@ impl Editor {
         // A bin yet to be made goes under the root: one level below it.
         let bin_path = self.recycle_bin().and_then(|bin| self.group_path(bin)).unwrap_or(vec![0]);
         self.check_move_fits(&path, &bin_path, &format!("group {uuid}"))?;
-        let bin = self.ensure_recycle_bin(context);
+        let bin = self.ensure_recycle_bin(context)?;
         // The bin was just made under the root, after this group: the path still holds.
         let mut group = self.detach(&path).ok_or_else(|| not_found_group(uuid))?;
         touch_location(&mut group, &self.stamp(context.now));

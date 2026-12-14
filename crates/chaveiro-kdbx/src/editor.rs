@@ -654,10 +654,13 @@ impl Editor {
         Some(current)
     }
 
-    /// The identifier of the recycle bin group, when the file names one that exists.
+    /// The identifier of the recycle bin group, when the file names one that exists below
+    /// the root. A file naming the root group has no bin: everything would be in it, and
+    /// emptying it would delete the whole database.
     fn recycle_bin(&self) -> Option<Uuid> {
         let uuid = parse_uuid_text(&self.meta_text("RecycleBinUUID")?)?;
-        (!uuid.is_nil() && self.group_path(uuid).is_some()).then_some(uuid)
+        let below_root = self.group_path(uuid).is_some_and(|path| !path.is_empty());
+        (!uuid.is_nil() && below_root).then_some(uuid)
     }
 
     /// Whether the entry or group at `path` is the bin or lies under it.
@@ -1080,7 +1083,7 @@ impl Editor {
             return Ok(Applied::Changed);
         }
         let parent_uuid = self.element_at(parent_path).and_then(element_uuid);
-        let bin = self.ensure_recycle_bin(context);
+        let bin = self.ensure_recycle_bin(context)?;
         let parent = self.element_at_mut(parent_path).ok_or_else(|| not_found_entry(uuid))?;
         let Node::Element(mut entry) = parent.children.remove(index) else {
             return Err(not_found_entry(uuid));
@@ -1103,12 +1106,19 @@ impl Editor {
     }
 
     /// The recycle bin group, made under the root group and named in `Meta` when the file
-    /// has none.
-    fn ensure_recycle_bin(&mut self, context: &Context) -> Uuid {
+    /// has none. Refused, before anything changes, when the spare identifier is already a
+    /// group's or an entry's: two groups with one identifier would make that one the bin.
+    fn ensure_recycle_bin(&mut self, context: &Context) -> Result<Uuid, EditError> {
         if let Some(bin) = self.recycle_bin() {
-            return bin;
+            return Ok(bin);
         }
         let bin = context.spare_uuid;
+        if bin.is_nil() || self.group_path(bin).is_some() || self.entry_path(bin).is_some() {
+            return Err(EditError::Invalid(format!(
+                "(recycle bin {bin}): expected a new identifier for the recycle bin | received: \
+                 one the database has, or the nil identifier"
+            )));
+        }
         let now = self.stamp(context.now);
         let mut group = Element::new("Group");
         group.push(Element::leaf("UUID", &uuid_text(bin)));
@@ -1128,7 +1138,7 @@ impl Editor {
             meta.set_child_text("RecycleBinUUID", &uuid_text(bin));
             meta.set_child_text("RecycleBinChanged", &now);
         }
-        bin
+        Ok(bin)
     }
 
     /// Notes a deleted entry in `Root/DeletedObjects`, which tells another client that

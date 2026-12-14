@@ -287,7 +287,10 @@ fn read_inner_header<'a>(
 fn assemble(header: &Header, parsed: Document) -> Database {
     let Document { name, recycle_bin_enabled, recycle_bin_uuid, mut groups, mut entries, .. } =
         parsed;
-    let bin = recycle_bin_uuid.and_then(|uuid| groups.iter().position(|group| group.uuid == uuid));
+    // A bin named as the root group is no bin: everything would be in it.
+    let bin = recycle_bin_uuid.and_then(|uuid| {
+        groups.iter().position(|group| group.uuid == uuid && group.parent.is_some())
+    });
     // Parents come before their children, so one forward pass sees each parent decided.
     let mut under_bin = vec![false; groups.len()];
     for index in 0..groups.len() {
