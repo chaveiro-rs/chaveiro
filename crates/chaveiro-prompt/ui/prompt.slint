@@ -133,8 +133,21 @@ component SecretEntry inherits VerticalLayout {
     in property <int> attempt;
     in-out property <string> text <=> input.text;
     callback submitted();
+    // The field gained (true) or lost (false) the keyboard, and true again every 250 ms
+    // while it has it: the host turns macOS secure event input on and off by it, and
+    // notices from the missing beats that the field went away.
+    callback typing(bool);
 
     spacing: Theme.gap-tight + 2px;
+
+    // Not an item: the layout does not see it.
+    Timer {
+        interval: 250ms;
+        running: input.has-focus;
+        triggered => {
+            root.typing(true);
+        }
+    }
 
     init => {
         input.focus();
@@ -157,6 +170,9 @@ component SecretEntry inherits VerticalLayout {
         accessible-label: root.label;
         accepted => {
             root.submitted();
+        }
+        changed has-focus => {
+            root.typing(self.has-focus);
         }
     }
 
@@ -291,6 +307,8 @@ export component PromptWindow inherits Window {
     // it is text, or an answer that the hold dropped: someone typing must stop before Enter
     // or Space answers.
     callback key-seen(text: string);
+    // The password field gained or lost the keyboard, or still has it: see `SecretEntry`.
+    callback secret-typing(focused: bool);
 
     // The tallest the window may be; past it the list of facts scrolls, and when even that
     // is not enough, everything above the password field and the buttons.
@@ -815,6 +833,9 @@ export component PromptWindow inherits Window {
                     text <=> root.typed;
                     submitted => {
                         root.submit(false);
+                    }
+                    typing(focused) => {
+                        root.secret-typing(focused);
                     }
                 }
             }

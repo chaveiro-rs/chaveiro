@@ -594,6 +594,86 @@ fn turning_quick_unlock_on_opens_on_the_password_field() {
     );
 }
 
+#[test]
+fn the_password_field_reports_when_it_gains_and_loses_the_keyboard() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "vault-enable-quick-unlock.json";
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    window.on_secret_typing({
+        let reports = Rc::clone(&reports);
+        move |focused| reports.borrow_mut().push(focused)
+    });
+    // The window going to the background takes the keyboard from the field, and coming
+    // back gives it back: secure input follows both.
+    for active in [false, true] {
+        window
+            .window()
+            .dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(active))
+            .unwrap_or_else(|error| panic!("(active {active}): expected it delivered: {error}"));
+        redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    }
+    let reports = reports.borrow().clone();
+    assert_eq!(
+        reports,
+        [false, true],
+        "(request {name}, window deactivated then activated): expected the field to report \
+         false, then true | received: {reports:?}"
+    );
+}
+
+/// A dialog opened in the background focuses its password field at init, while the user
+/// types into another program: secure input waits for the window to become active.
+#[test]
+fn a_dialog_never_active_keeps_secure_input_off_while_its_field_has_the_keyboard() {
+    use chaveiro_platform::secure_input::{HEARTBEAT, SecureInput};
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "vault-enable-quick-unlock.json";
+    let (window, _, _) = open_armed_as(&display, name, view::dialog_height_limit(None), false)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let system = secret_typing::CountingSecureEventInput::default();
+    let secure_input = Rc::new(RefCell::new(SecureInput::new(system.clone())));
+    let field_typing = secret_typing::secret_typing_handler(&secure_input);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    window.on_secret_typing({
+        let reports = Rc::clone(&reports);
+        move |focused| {
+            reports.borrow_mut().push(focused);
+            field_typing(focused);
+        }
+    });
+    // Long enough for the field's heartbeat to report that it has the keyboard.
+    thread::sleep(HEARTBEAT + Duration::from_millis(100));
+    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    let reports = reports.borrow().clone();
+    assert!(
+        reports.contains(&true),
+        "(request {name}, opened inactive): expected the field to report the keyboard | \
+         received: {reports:?}"
+    );
+    let counts = *system.counts.borrow();
+    assert_eq!(
+        counts,
+        (0, 0),
+        "(request {name}, field focused, window never active): expected no enable | \
+         received (enables, disables): {counts:?}"
+    );
+
+    // What the winit hook does on `Focused(true)`, and what Slint gets from it.
+    secret_typing::window_activity_handler(&secure_input)(true);
+    window
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(true))
+        .unwrap_or_else(|error| panic!("(activation): expected it delivered: {error}"));
+    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    assert!(secure_input.borrow().is_on(), "(window activated, field focused): expected on");
+    secure_input.borrow_mut().release();
+    let counts = *system.counts.borrow();
+    assert_eq!(counts, (1, 1), "(enables, disables): expected (1, 1) | received: {counts:?}");
+}
+
 /// Waits up to five seconds for `condition`, which a Windows Hello thread makes true.
 fn wait_for(condition: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);

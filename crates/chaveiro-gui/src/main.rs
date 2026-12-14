@@ -40,6 +40,7 @@ use chaveiro_gui::view::{
 use chaveiro_gui::worker::{self, Event, EventSink, FieldPurpose, Poller, Watcher};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::paths::Paths;
+use chaveiro_platform::secure_input::SecureInput;
 use chaveiro_proto::VaultItemType;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{
@@ -66,6 +67,7 @@ mod ui {
 use ui::{Actions, App, AppWindow};
 
 mod layout;
+mod secret_typing;
 
 #[cfg(test)]
 mod headless_display;
@@ -165,9 +167,21 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
         probe_tray_host()?;
     }
 
-    window.window().on_winit_window_event(|window, event| {
+    // macOS secure event input while a password or a passphrase field has the keyboard and
+    // the window is the active one.
+    let secure_input = Rc::new(RefCell::new(SecureInput::default()));
+    window
+        .global::<Actions>()
+        .on_secret_typing(secret_typing::secret_typing_handler(&secure_input));
+    let _gone_field_watch = secret_typing::watch_for_gone_fields(&secure_input);
+    let window_activity = secret_typing::window_activity_handler(&secure_input);
+
+    window.window().on_winit_window_event(move |window, event| {
         let signal = match event {
-            WindowEvent::Focused(focused) => WindowSignal::Focused(*focused),
+            WindowEvent::Focused(focused) => {
+                window_activity(*focused);
+                WindowSignal::Focused(*focused)
+            }
             WindowEvent::Resized(size) => {
                 WindowSignal::Resized { width: size.width, height: size.height }
             }
@@ -203,6 +217,7 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
     // is quit from there or the agent goes.
     slint::run_event_loop_until_quit()
         .map_err(|error| format!("(window): expected it to run | received: {error}"))?;
+    secure_input.borrow_mut().release();
     if let Some(layout) = layout {
         layout.save(&window);
     }

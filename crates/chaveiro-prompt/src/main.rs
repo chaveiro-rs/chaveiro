@@ -5,6 +5,7 @@
 // A dialog has no use for a console window; the daemon reads its pipes either way.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::path::Path;
@@ -18,6 +19,7 @@ use chaveiro_peercred::ProcessInfo;
 use chaveiro_platform::hello;
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::screen;
+use chaveiro_platform::secure_input::SecureInput;
 use chaveiro_prompt::arguments::{self, Invocation};
 use chaveiro_prompt::attention;
 use chaveiro_prompt::deadline::Deadline;
@@ -58,6 +60,10 @@ use ui::PromptWindow;
 
 mod banner_window;
 use banner_window::{Banner, Desktop, FOLLOW_EVERY, Follow, SETTLE_LOOKS, SystemDesktop, Words};
+
+// The window's: both turn macOS secure event input on for their secret fields alike.
+#[path = "../../chaveiro-gui/src/secret_typing.rs"]
+mod secret_typing;
 
 // The display is chaveiro-gui's: both windows render headless the same way.
 #[cfg(test)]
@@ -213,13 +219,22 @@ fn ask(request_file: Option<&Path>) -> Result<(), String> {
     // each time it becomes the active window. One timer shows when the hold ends; starting
     // it again moves that moment.
     let hold_timer = Rc::new(Timer::default());
+    // macOS secure event input while the password field has the keyboard and the dialog is
+    // the active window: a dialog opened in the background focuses its field all the same.
+    let secure_input = Rc::new(RefCell::new(SecureInput::default()));
+    window.on_secret_typing(secret_typing::secret_typing_handler(&secure_input));
+    let _gone_field_watch = secret_typing::watch_for_gone_fields(&secure_input);
     window.window().on_winit_window_event({
         let dialog = Arc::clone(&dialog);
         let hold_timer = Rc::clone(&hold_timer);
+        let window_activity = secret_typing::window_activity_handler(&secure_input);
         move |_, event| {
-            if let WindowEvent::Focused(true) = event {
-                dialog.grace().window_activated(Instant::now());
-                dialog.show_hold(&hold_timer);
+            if let WindowEvent::Focused(active) = event {
+                window_activity(*active);
+                if *active {
+                    dialog.grace().window_activated(Instant::now());
+                    dialog.show_hold(&hold_timer);
+                }
             }
             EventResult::Propagate
         }
@@ -262,6 +277,8 @@ fn ask(request_file: Option<&Path>) -> Result<(), String> {
 
     let ran =
         window.run().map_err(|error| format!("(window): expected it to run | received: {error}"));
+    // The dialog is answered or gone: the keyboard is the other programs' again.
+    secure_input.borrow_mut().release();
     // However the event loop ended, Windows is asked to close Windows Hello's prompt, a
     // best effort (issue 92).
     dialog.abandon_check();

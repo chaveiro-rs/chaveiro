@@ -381,6 +381,10 @@ export global App {
 }
 
 export global Actions {
+    // A password or passphrase field gained (true) or lost (false) the keyboard, and true
+    // again every 250 ms while it has it: the host turns macOS secure event input on and
+    // off by it, and notices from the missing beats that the field went away.
+    callback secret-typing(bool);
     callback search(string);
     // The folder choice at an index of `App.folder-choices`.
     callback choose-folder(int);
