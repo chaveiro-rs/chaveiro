@@ -288,6 +288,8 @@ pub struct WritesView {
     pub can_edit: bool,
     /// The selected item may go to the trash.
     pub can_trash: bool,
+    /// The vaults the selected item may move to; empty when it may not move.
+    pub move_targets: Vec<String>,
     /// The trash button deletes for good, as the agent's status says (a KeePass database
     /// with its recycle bin off): its label, its spoken name and the lines about it say so
     /// before the dialog opens.

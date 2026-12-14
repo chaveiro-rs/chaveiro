@@ -337,6 +337,9 @@ fn connect_login_actions(actions: &Actions<'_>) {
         })
     });
     actions.on_trash_item(|| with_shell(|shell| shell.update(|model, _| model.trash_selected())));
+    actions.on_move_item(|to| {
+        with_shell(|shell| shell.update(|model, _| model.move_selected_to(to.as_str())));
+    });
     actions
         .on_restore_item(|| with_shell(|shell| shell.update(|model, _| model.restore_selected())));
     actions.on_show_trash(|shown| {
@@ -1265,6 +1268,11 @@ impl Shell {
         app.set_can_create_identity(identity);
         app.set_can_edit(writes.can_edit);
         app.set_can_trash(writes.can_trash);
+        let targets: Vec<SharedString> =
+            writes.move_targets.iter().map(|target| target.as_str().into()).collect();
+        if app.get_move_targets().iter().ne(targets.iter().cloned()) {
+            app.set_move_targets(ModelRc::new(VecModel::from(targets)));
+        }
         app.set_trash_deletes_for_good(writes.deletes_for_good);
         app.set_can_restore(writes.can_restore);
         app.set_trash_shown(vault.trash_shown);

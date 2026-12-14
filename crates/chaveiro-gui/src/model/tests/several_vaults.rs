@@ -552,3 +552,102 @@ fn the_new_key_form_names_the_vault_the_key_goes_to() {
         "(new key beside several vaults): expected home named | received: {summary:?}"
     );
 }
+
+/// Work and home, both unlocked, work chosen with its first item selected.
+fn both_unlocked_with_a_selection() -> (SeveralVaultsDaemon, AppModel, Instant) {
+    let daemon = work_and_home();
+    daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut model, now) = polled_model(&daemon);
+    let effects = model.select_visible(0);
+    settle_vaults(&mut model, &daemon, effects, now);
+    (daemon, model, now)
+}
+
+#[test]
+fn move_to_offers_the_other_unlocked_vaults_and_never_a_locked_one() {
+    let daemon = work_and_home();
+    let (mut model, now) = polled_model(&daemon);
+    let effects = model.select_visible(0);
+    settle_vaults(&mut model, &daemon, effects, now);
+    assert!(
+        model.view(now).vault.writes.move_targets.is_empty(),
+        "(home locked): expected no Move to | received: {:?}",
+        model.view(now).vault.writes.move_targets
+    );
+    assert!(model.move_selected_to("home").is_empty(), "(home locked): expected nothing sent");
+
+    let (_daemon, model, now) = both_unlocked_with_a_selection();
+    assert_eq!(model.view(now).vault.writes.move_targets, ["home"]);
+    // One vault offers nothing to move to.
+    let one = quick_fixture("vault");
+    let (mut alone, _, now) = new_model();
+    alone.apply(poll_once(&one), now);
+    assert!(alone.move_targets().is_empty(), "(one vault): expected no Move to");
+}
+
+#[test]
+fn a_move_names_both_vaults_and_takes_the_item_off_the_list() {
+    let (daemon, mut model, now) = both_unlocked_with_a_selection();
+    let selected = model.view(now).vault.detail.map(|detail| detail.name).unwrap_or_default();
+    let effects = model.move_selected_to("home");
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Run(Job::WriteItem { what: ItemWrite::MoveTo { to, .. }, .. })] if to == "home"
+        ),
+        "(move): expected one write to home | received: {effects:?}"
+    );
+    assert!(model.view(now).vault.writes.waiting, "(move): expected the wait for the dialog");
+    assert!(
+        model.view(now).vault.writes.wait_text.contains("home"),
+        "(wait line): expected the target named | received: {}",
+        model.view(now).vault.writes.wait_text
+    );
+    settle_vaults(&mut model, &daemon, effects, now);
+    assert!(
+        daemon.requests().iter().any(|(vault, request)| vault.as_deref() == Some("work")
+            && matches!(request, Request::VaultMove { to, .. } if to == "home")),
+        "(move): expected vault-move sent to work | received: {:?}",
+        daemon.requests()
+    );
+    let notice = model.view(now).vault.notice.map(|(_, text)| text).unwrap_or_default();
+    assert!(
+        notice.contains(&selected) && notice.contains("home"),
+        "(notice): expected the item and the vault | received: {notice}"
+    );
+    assert!(
+        !listed(&model).iter().any(|(vault, name)| vault == "work" && *name == selected),
+        "(work after the move): expected {selected} gone | received: {:?}",
+        listed(&model)
+    );
+}
+
+#[test]
+fn a_move_left_in_both_vaults_says_so_and_a_refusal_says_why() {
+    let cases = [
+        ("source-not-removed", "in both vaults", Tone::Danger),
+        ("source-changed", "in both vaults", Tone::Danger),
+        ("read-back-mismatch", "did not read back", Tone::Danger),
+        ("not-carried", "nothing changed", Tone::Caution),
+    ];
+    for (reason, expected, tone) in cases {
+        let (_daemon, mut model, now) = both_unlocked_with_a_selection();
+        let effects = model.move_selected_to("home");
+        let [Effect::Run(job)] = effects.as_slice() else {
+            panic!("({reason}): expected one job | received: {effects:?}");
+        };
+        let message = format!("(vault move \"x\"): the agent's words for {reason}");
+        let refusal = ControlError::new(ErrorCode::Failed, message.clone()).with_reason(reason);
+        let outcome = Err(DaemonError::Refused(refusal));
+        model.apply(Event::Finished { vault: Some("work".into()), job: job.clone(), outcome }, now);
+        let (shown_tone, text) = model.view(now).vault.notice.unwrap_or_else(|| {
+            panic!("({reason}): expected a notice");
+        });
+        assert!(
+            text.contains(expected) && text.contains(&message),
+            "({reason}): expected {expected:?} and the agent's message | received: {text}"
+        );
+        assert_eq!(shown_tone, tone, "({reason})");
+        assert!(!model.view(now).vault.writes.waiting, "({reason}): expected the wait over");
+    }
+}

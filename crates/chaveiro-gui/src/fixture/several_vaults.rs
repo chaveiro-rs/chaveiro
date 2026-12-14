@@ -10,12 +10,19 @@
 //! default vault, except a lock, which locks every vault. Requests about the keys, the
 //! activity log and the agent itself go to the first vault's fixture, which holds them.
 //! Each vault's events come out of one subscription, named with their vault.
+//!
+//! A move to another vault trashes the item in its own vault, with that vault's dialog,
+//! and answers as the agent does; the other vault's list gains nothing, since a fixture
+//! holds no content to copy.
 
 use std::sync::mpsc;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-use chaveiro_proto::{DaemonStatus, Event, Request, Response, VaultRow};
+use chaveiro_proto::{
+    ControlError, DaemonStatus, ErrorCode, Event, Request, Response, VaultMoved, VaultRow,
+    VaultState,
+};
 
 use super::FixtureDaemon;
 use crate::daemon::{Daemon, DaemonError, EventFeed, Withdrawal};
@@ -112,6 +119,43 @@ impl SeveralVaultsDaemon {
 }
 
 /// The status `daemon` answers.
+impl SeveralVaultsDaemon {
+    /// A move of `item` of vault `from` to vault `to`: see the [module documentation](self).
+    fn move_item(
+        &self,
+        from: &str,
+        item: &str,
+        to: &str,
+        withdrawal: Option<&Withdrawal>,
+    ) -> Result<Response, DaemonError> {
+        let target = self.vault(to)?;
+        if let Ok(Response::Vault(status)) = target.call(&Request::VaultStatus)
+            && status.state != VaultState::Unlocked
+        {
+            return Err(DaemonError::Refused(ControlError::new(
+                ErrorCode::VaultLocked,
+                format!("(vault {to:?}): expected it unlocked | received: locked"),
+            )));
+        }
+        let trash = Request::VaultTrash { item: item.to_owned() };
+        let source = self.vault(from)?;
+        let answer = match withdrawal {
+            Some(withdrawal) => source.call_withdrawable(None, &trash, withdrawal)?,
+            None => source.call(&trash)?,
+        };
+        let Response::VaultWritten(written) = answer else { return Ok(answer) };
+        Ok(Response::VaultMoved(VaultMoved {
+            item: written.item,
+            from: from.to_owned(),
+            to_id: format!("moved-{}", written.item_id),
+            from_id: written.item_id,
+            to: to.to_owned(),
+            deleted_for_good: written.deleted_for_good,
+            sync_problem: None,
+        }))
+    }
+}
+
 fn status_of(daemon: &FixtureDaemon) -> Result<Box<DaemonStatus>, DaemonError> {
     match daemon.call(&Request::Status)? {
         Response::Status(status) => Ok(status),
@@ -139,6 +183,9 @@ impl Daemon for SeveralVaultsDaemon {
 
     fn call_in_vault(&self, vault: &str, request: &Request) -> Result<Response, DaemonError> {
         self.record(Some(vault), request);
+        if let Request::VaultMove { item, to } = request {
+            return self.move_item(vault, item, to, None);
+        }
         self.vault(vault)?.call(request)
     }
 
@@ -149,6 +196,10 @@ impl Daemon for SeveralVaultsDaemon {
         withdrawal: &Withdrawal,
     ) -> Result<Response, DaemonError> {
         self.record(vault, request);
+        if let Request::VaultMove { item, to } = request {
+            let from = vault.unwrap_or(&self.first.0).to_owned();
+            return self.move_item(&from, item, to, Some(withdrawal));
+        }
         let daemon = vault.map_or_else(|| Ok(self.first()), |vault| self.vault(vault))?;
         daemon.call_withdrawable(None, request, withdrawal)
     }
@@ -200,7 +251,7 @@ impl EventFeed for MergedEventFeed {
 mod tests {
     use std::path::Path;
 
-    use chaveiro_proto::{VaultChange, VaultState};
+    use chaveiro_proto::VaultChange;
 
     use super::*;
 

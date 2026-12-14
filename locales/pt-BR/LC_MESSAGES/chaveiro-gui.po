@@ -866,8 +866,20 @@ msgstr "{name} restaurado."
 msgid "Saved {name}."
 msgstr "{name} salvo."
 
+msgid "Moved {item} to {to}, but this device shows the change only after the next sync: {problem}"
+msgstr "{item} movido para {to}, mas este dispositivo só mostra a mudança após a próxima sincronização: {problem}"
+
+msgid "Moved {item} to {to}; the original was deleted for good."
+msgstr "{item} movido para {to}; o original foi excluído de vez."
+
+msgid "Moved {item} to {to}; the original is in this vault's trash."
+msgstr "{item} movido para {to}; o original está na lixeira deste cofre."
+
 msgid "the item"
 msgstr "o item"
+
+msgid "Answer the chaveiro dialog to move {name} to {to}…"
+msgstr "Responda à janela do chaveiro para mover {name} para {to}…"
 
 msgid "Type the master password in the chaveiro dialog to restore {name}…"
 msgstr "Digite a senha mestra no diálogo do chaveiro para restaurar {name}…"
@@ -1902,6 +1914,18 @@ msgstr "Algo que esta janela não conhece"
 msgid "{purpose} at {host}"
 msgstr "{purpose} em {host}"
 
+msgid "Moved, but the original could not be removed: the item is in both vaults now. Remove the original yourself.\n{message}"
+msgstr "Movido, mas não foi possível remover o original: o item agora está nos dois cofres. Remova o original você mesmo.\n{message}"
+
+msgid "Copied, but the original changed during the move, so it was kept: the item is in both vaults now. Compare them and remove one yourself.\n{message}"
+msgstr "Copiado, mas o original mudou durante a movimentação e foi mantido: o item agora está nos dois cofres. Compare os dois e remova um você mesmo.\n{message}"
+
+msgid "{not_done}: the copy in the other vault did not read back as written. The original is where it was.\n{message}"
+msgstr "{not_done}: a cópia no outro cofre não foi lida de volta como foi gravada. O original continua onde estava.\n{message}"
+
+msgid "{not_done}: nothing changed.\n{message}"
+msgstr "{not_done}: nada mudou.\n{message}"
+
 msgid "Not saved"
 msgstr "Não salvo"
 
@@ -1916,6 +1940,9 @@ msgstr "Não restaurado"
 
 msgid "Not created"
 msgstr "Não criada"
+
+msgid "Not moved"
+msgstr "Não movido"
 
 msgid "save again"
 msgstr "salvar novamente"
@@ -1940,6 +1967,9 @@ msgstr "restaurar"
 
 msgid "create the key"
 msgstr "criar a chave"
+
+msgid "move it to the other vault"
+msgstr "movê-lo para o outro cofre"
 
 msgid "{not_done}: denied in the dialog."
 msgstr "{not_done}: negado no diálogo."
@@ -2427,6 +2457,15 @@ msgstr "Mostrar {}"
 
 msgid "Copy {}"
 msgstr "Copiar {}"
+
+msgid "Move to"
+msgstr "Mover para"
+
+msgid "Move {} to another vault"
+msgstr "Mover {} para outro cofre"
+
+msgid "Move to vault"
+msgstr "Mover para o cofre"
 
 msgid "{} · {}"
 msgstr "{} · {}"

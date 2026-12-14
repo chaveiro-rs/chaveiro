@@ -1034,6 +1034,62 @@ fn two_vaults_render_in_the_sidebar_and_in_the_search_in_one_language() {
 }
 
 #[test]
+fn move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away() {
+    in_each_language(
+        move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away_in_one_language,
+    );
+}
+
+fn move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away_in_one_language() {
+    use chaveiro_gui::fixture::several_vaults::SeveralVaultsDaemon;
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let open = |name: &str| {
+        FixtureDaemon::open(&fixtures.join(name)).unwrap_or_else(|error| panic!("{error}"))
+    };
+    let daemon = SeveralVaultsDaemon::new(vec![
+        ("work".into(), open("keepass")),
+        ("home-and-the-family-accounts".into(), open("vault")),
+    ])
+    .unwrap_or_else(|message| panic!("{message}"));
+    let window = FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    window
+        .settle("two vaults unlocked", |app| {
+            app.get_vaults().row_count() == 2 && app.get_screen() == ui::Screen::Unlocked
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    actions.invoke_select_row(first_login(&app));
+    window
+        .settle("a login selected", |app| {
+            app.get_has_detail() && app.get_move_targets().row_count() == 1
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let targets: Vec<String> =
+        app.get_move_targets().iter().map(|target| target.to_string()).collect();
+    assert_eq!(targets, ["home-and-the-family-accounts"]);
+    let name = app.get_detail_name().to_string();
+    let mut failures = window.render_widths("Move to beside two unlocked vaults");
+
+    let count = app.get_visible_count();
+    actions.invoke_move_item("home-and-the-family-accounts".into());
+    window
+        .settle("the item moved", |app| !app.get_notice().is_empty())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(app.get_visible_count(), count - 1, "(after the move): expected one row fewer");
+    let notice = app.get_notice().to_string();
+    assert!(
+        notice.contains(&name) && notice.contains("home-and-the-family-accounts"),
+        "(after the move): expected a notice naming {name} and the vault | received: {notice}"
+    );
+    failures.extend(window.render_widths("an item moved to another vault"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn one_vault_keeps_the_one_vault_entry_and_unmarked_rows() {
     let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
     let window = unlocked_vault_window(&display);

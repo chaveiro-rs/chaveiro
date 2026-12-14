@@ -584,6 +584,58 @@ pub enum WriteKind {
     Restore,
     /// A new SSH key, generated or imported.
     NewKey,
+    /// A move of an item to another vault.
+    Move,
+}
+
+/// What a move that did not go through means, for the reasons only a move gives: the
+/// agent's message names the vaults and the ids, so it is shown whole. `None` for a reason
+/// any write gives.
+fn move_failure_words(
+    reason: Option<&str>,
+    not_done: &str,
+    message: &str,
+) -> Option<(Tone, String)> {
+    Some(match reason? {
+        // The one outcome that needs the user: the item is in both vaults.
+        "source-not-removed" => (
+            Tone::Danger,
+            tr!(
+                "Moved, but the original could not be removed: the item is in both vaults now. \
+                 Remove the original yourself.\n{message}",
+                message = message
+            ),
+        ),
+        // The original changed during the move: the agent kept both, so neither change is lost.
+        "source-changed" => (
+            Tone::Danger,
+            tr!(
+                "Copied, but the original changed during the move, so it was kept: the item is \
+                 in both vaults now. Compare them and remove one yourself.\n{message}",
+                message = message
+            ),
+        ),
+        "read-back-mismatch" => (
+            Tone::Danger,
+            tr!(
+                "{not_done}: the copy in the other vault did not read back as written. The \
+                 original is where it was.\n{message}",
+                not_done = not_done,
+                message = message
+            ),
+        ),
+        "same-vault"
+        | "not-carried"
+        | "not-storable"
+        | "named-by-entry"
+        | "invalid-folder"
+        | "changed-while-asked"
+        | "no-vault" => (
+            Tone::Caution,
+            tr!("{not_done}: nothing changed.\n{message}", not_done = not_done, message = message),
+        ),
+        _ => return None,
+    })
 }
 
 /// What a write that did not go through means, and what to do: the tone to show it in and
@@ -596,12 +648,15 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
         WriteKind::Delete => tr!("Not deleted"),
         WriteKind::Restore => tr!("Not restored"),
         WriteKind::NewKey => tr!("Not created"),
+        WriteKind::Move => tr!("Not moved"),
     };
     // The action as the verb phrase after "before you" and "then": an infinitive in
     // Portuguese.
     let again = match kind {
         WriteKind::Save => tr!("save again"),
-        WriteKind::Trash | WriteKind::Delete | WriteKind::Restore => tr!("try again"),
+        WriteKind::Trash | WriteKind::Delete | WriteKind::Restore | WriteKind::Move => {
+            tr!("try again")
+        }
         WriteKind::NewKey => tr!("create it again"),
     };
     let DaemonError::Refused(refusal) = error else {
@@ -611,10 +666,16 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
             WriteKind::Delete => tr!("delete it for good"),
             WriteKind::Restore => tr!("restore it"),
             WriteKind::NewKey => tr!("create the key"),
+            WriteKind::Move => tr!("move it to the other vault"),
         };
         return (Tone::Danger, refusal_words(doing, error));
     };
     let reason = refusal.reason.as_deref();
+    if kind == WriteKind::Move
+        && let Some(words) = move_failure_words(reason, not_done, &refusal.message)
+    {
+        return words;
+    }
     match (refusal.code, reason) {
         (ErrorCode::NotApproved, Some("user-denied") | None) => {
             (Tone::Neutral, tr!("{not_done}: denied in the dialog.", not_done = not_done))

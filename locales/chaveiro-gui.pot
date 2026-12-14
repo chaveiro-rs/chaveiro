@@ -1132,7 +1132,23 @@ msgid "Saved {name}."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Moved {item} to {to}, but this device shows the change only after the next sync: {problem}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Moved {item} to {to}; the original was deleted for good."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Moved {item} to {to}; the original is in this vault's trash."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "the item"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Answer the chaveiro dialog to move {name} to {to}…"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -2510,6 +2526,22 @@ msgid "{purpose} at {host}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Moved, but the original could not be removed: the item is in both vaults now. Remove the original yourself.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Copied, but the original changed during the move, so it was kept: the item is in both vaults now. Compare them and remove one yourself.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "{not_done}: the copy in the other vault did not read back as written. The original is where it was.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "{not_done}: nothing changed.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Not saved"
 msgstr ""
 
@@ -2527,6 +2559,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "Not created"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Not moved"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
@@ -2559,6 +2595,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "create the key"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "move it to the other vault"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
@@ -3206,6 +3246,18 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Copy {}"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Move to"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Move {} to another vault"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Move to vault"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
