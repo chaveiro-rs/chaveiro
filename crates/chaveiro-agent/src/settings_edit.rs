@@ -28,7 +28,7 @@ use chaveiro_proto::{
 
 use crate::control::Caller;
 use crate::daemon::DaemonState;
-use crate::reload_approval::{LooseningVerdict, approve_loosening};
+use crate::reload_approval::{LooseningVerdict, PrompterCounts, approve_loosening};
 use crate::vault::commands::{audit_outcome_of, not_answered, vault_event};
 
 /// Answers `settings`: the configuration in force.
@@ -147,7 +147,9 @@ pub(crate) fn set_settings(
         return Response::SettingsSet { settings: Box::new(settings_of(state)), changes };
     }
 
-    let approval = match approve_loosening(state, caller, &rewrite.config) {
+    // A settings change never names a prompter: one the file already names, unapproved
+    // before the first unlock, is not this change's to answer for.
+    let approval = match approve_loosening(state, caller, &rewrite.config, PrompterCounts::No) {
         LooseningVerdict::Nothing => None,
         LooseningVerdict::Asked(asked) if asked.accepted() => Some(asked.approval),
         LooseningVerdict::Asked(asked) => {

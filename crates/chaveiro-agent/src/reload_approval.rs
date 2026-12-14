@@ -61,7 +61,9 @@ struct Loosening {
 
 impl Loosening {
     /// What `new` loosens against the keys served now and the configuration in effect.
-    fn of(state: &DaemonState, new: &Config) -> Self {
+    /// `prompter` says whether a prompter the file names counts: a reload's file may name
+    /// one, a settings change never does.
+    fn of(state: &DaemonState, new: &Config, prompter: PrompterCounts) -> Self {
         let served = state.agent.statuses();
         let entries = in_configured_order(new, state.keys_of(new).entries);
         let keys = entries
@@ -101,7 +103,9 @@ impl Loosening {
         in_effect.vaults.retain(|vault| state.baseline.trusts(&vault.name, &vault.source));
         let mut settings: Vec<SettingChange> =
             setting_changes(&in_effect, new).into_iter().filter(|change| change.loosens).collect();
-        settings.extend(prompter_change(state, new));
+        if prompter == PrompterCounts::Yes {
+            settings.extend(prompter_change(state, new));
+        }
         Self { keys, settings }
     }
 
@@ -243,7 +247,7 @@ pub(crate) fn reload(state: &DaemonState, caller: &Caller<'_>) -> Response {
             ));
         }
     };
-    let outcome = match approve_loosening(state, caller, &config) {
+    let outcome = match approve_loosening(state, caller, &config, PrompterCounts::Yes) {
         LooseningVerdict::Nothing => return reloaded(state, config, text),
         LooseningVerdict::Asked(asked) => {
             asked.record(state, caller, RELOAD_PURPOSE_PREFIX);
@@ -266,6 +270,16 @@ pub(crate) fn reload(state: &DaemonState, caller: &Caller<'_>) -> Response {
         ),
         ..refused
     })
+}
+
+/// Whether [`Loosening::of`] counts a prompter the new file names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrompterCounts {
+    /// A reload: the file is the user's to name one in.
+    Yes,
+    /// A settings change: it never names one, so whatever the file says of the prompter
+    /// is what was there before, and not the change's to answer for.
+    No,
 }
 
 /// What [`approve_loosening`] came to.
@@ -320,8 +334,9 @@ pub(crate) fn approve_loosening(
     state: &DaemonState,
     caller: &Caller<'_>,
     config: &Config,
+    prompter: PrompterCounts,
 ) -> LooseningVerdict {
-    let loosening = Loosening::of(state, config);
+    let loosening = Loosening::of(state, config, prompter);
     if loosening.is_empty() {
         return LooseningVerdict::Nothing;
     }

@@ -224,6 +224,11 @@ fn an_invalid_value_is_refused_with_the_configuration_s_message() {
     assert!(error.message.contains("prompt_timeout"), "received: {}", error.message);
 }
 
+fn stop(daemon: Daemon) {
+    daemon.stopper().stop(crate::daemon::StopReason::Requested);
+    drop(daemon.wait());
+}
+
 fn only_record(sandbox: &Sandbox) -> String {
     let records = policy_audit_lines(sandbox);
     assert_eq!(records.len(), 1, "(audit): expected one policy record | received: {records:?}");
@@ -291,5 +296,36 @@ fn an_approved_mixed_save_records_every_change_with_the_approval() {
             && record.contains("vault.cli_gate confirm → master")
             && record.contains(r#""approval":"master-password""#),
         "(audit): expected both changes and the approval in one record | received: {record}"
+    );
+}
+
+#[test]
+fn a_prompter_the_baseline_has_not_verified_yet_is_not_a_loosening_of_a_save() {
+    // A first session unlocks the vault, which seals the baseline with the file's prompter.
+    let sandbox = Sandbox::new("settings-prompter", &config_with(""));
+    let first_dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start(&sandbox, &first_dialog);
+    let unlocked = call(&first, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(first unlock): received: {unlocked:?}");
+    let baseline = sandbox.options.paths.config_baseline();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !baseline.exists() {
+        assert!(std::time::Instant::now() < deadline, "(baseline): expected it written in 20 s");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    stop(first);
+
+    // Restarted, the stored baseline waits for the first unlock: no prompter approved yet.
+    let dialog = ScriptedDialog::default();
+    let daemon = start(&sandbox, &dialog);
+    let (_, changes) = applied(set(&daemon, vec![text("vault.lock_after", "5m")]));
+
+    assert_eq!(changes, ["vault.lock_after 15m → 5m"]);
+    assert_eq!(
+        dialog.shown().len(),
+        0,
+        "(tightening save before the unlock): expected no dialog about the prompter | \
+         received: {:?}",
+        dialog.shown()
     );
 }
