@@ -1157,8 +1157,9 @@ asks for less needs the master password, as `chaveiro ssh-set-policy` does. Once
 the key under its new policy, from its new group too.
 
 Refused before the dialog: a policy value the reader would not read back as given, an
-unknown setting, a setting both set and reset, and a reset of a setting the item does not
-carry. An agent that does not list `vault-edit-ssh-key` in its capabilities does not know
+unknown setting, a setting both set and reset, a reset of a setting the item does not
+carry, and a rename away from or to a name that a `source = "vault"` entry gives with
+`item = "<name>"`, which would leave the entry without its item or give it another. An agent that does not list `vault-edit-ssh-key` in its capabilities does not know
 the edit, and the command refuses to send it there, before anything is typed.
 
 An account's SSH key item is not edited: the agent refuses it with `(vault write): expected

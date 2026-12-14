@@ -1466,6 +1466,45 @@ fn check_name_free(
     Ok(())
 }
 
+/// Refuses renaming an SSH key item from `old` to `new` when an `item = "<name>"` entry of
+/// the configuration names either: away from it, the entry would name no item and its
+/// tighter policy would no longer apply; to it, the entry would take an item it did not
+/// mean. Matched exactly, as [`check_name_free`] matches.
+fn check_rename_keeps_entries(old: &str, new: &str, config: &Config) -> Result<(), Refusal> {
+    if old == new {
+        return Ok(());
+    }
+    let naming = |name: &str| {
+        config.keys.iter().find(|key| {
+            matches!(&key.source, ConfiguredSource::Vault {
+                selector: VaultKeySelector::ItemName(named), ..
+            } if named == name)
+        })
+    };
+    if let Some(entry) = naming(old) {
+        return Err(Refusal::new(
+            "name-taken",
+            format!(
+                "(vault edit {old:?}): expected a rename of an item no configured key names | \
+                 received: [keys.{}] names it with item = {old:?}; change that entry first, or \
+                 name the item by id with item_id",
+                entry.name
+            ),
+        ));
+    }
+    if let Some(entry) = naming(new) {
+        return Err(Refusal::new(
+            "name-taken",
+            format!(
+                "(vault edit {old:?}): expected a name no configured key names | received: \
+                 {new:?}, which [keys.{}] names with item = {new:?}; choose another name",
+                entry.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses the key of `public_key` when the vault or the agent holds it already, naming
 /// who holds it: an SSH key item other than `except_id`, compared by its public key, or by
 /// fingerprint when that does not parse, or a key the agent serves from a file.
@@ -1682,6 +1721,14 @@ fn carry_out(
             let mut current = None;
             if let Wanted::Edit { changes, .. } = wanted {
                 check_changes(found, *changes).map_err(|refusal| refuse(&target, refusal))?;
+                if let Changes::SshKey(VaultSshKeyChanges { name: Some(new_name), .. }) = changes {
+                    check_rename_keeps_entries(
+                        shown_name(found),
+                        new_name,
+                        &state.config_in_effect(),
+                    )
+                    .map_err(|refusal| refuse(&target, refusal))?;
+                }
                 // The content an edit starts from has to read back as it is stored. Read
                 // now, it also gives the dialog what an edit leaves as it is.
                 current = Some(vault.service.editable_item(&found.id).map_err(|error| {
@@ -5101,6 +5148,58 @@ mod tests {
                 ErrorCode::VaultLocked,
                 "vault-locked",
             );
+        }
+
+        #[test]
+        fn a_rename_away_from_or_to_a_name_a_configured_entry_uses_is_refused_before_the_dialog() {
+            let entry = |name: &str| {
+                format!("[keys.{name}]\nsource = \"vault\"\nitem = \"{name}\"\ngate = \"master\"\n")
+            };
+            let rename = |item: &str, to: &str| Request::VaultEditSshKey {
+                item: item.into(),
+                changes: VaultSshKeyChanges {
+                    name: Some(to.into()),
+                    ..VaultSshKeyChanges::default()
+                },
+            };
+            // An SSH key item the account would edit, as a KeePass database does.
+            let editable_key = || {
+                FakeVaultAccount::locked().already_unlocked().with_item_of(
+                    VaultItem { item_type: ItemType::SshKey, ..login_item("item-1", "deploy") },
+                    &[],
+                )
+            };
+            for (label, configured, to, words) in [
+                (
+                    "away",
+                    "deploy",
+                    "renamed",
+                    "(vault edit \"deploy\"): expected a rename of an item no configured key \
+                     names | received: [keys.deploy] names it with item = \"deploy\"",
+                ),
+                (
+                    "onto",
+                    "infra",
+                    "infra",
+                    "(vault edit \"deploy\"): expected a name no configured key names | \
+                     received: \"infra\", which [keys.infra] names with item = \"infra\"",
+                ),
+            ] {
+                let running = Running::start(
+                    &format!("ssh-rename-entry-{label}"),
+                    &entry(configured),
+                    editable_key(),
+                    &[DialogAnswer::Approve],
+                );
+                let error =
+                    refused(running.call(&rename("item-1", to)), ErrorCode::Failed, "name-taken");
+                assert!(
+                    error.message.starts_with(words),
+                    "(rename {label}): expected {words:?} | received: {}",
+                    error.message
+                );
+                assert!(running.dialog.shown().is_empty(), "(rename {label}): expected no dialog");
+            }
         }
 
         #[test]
