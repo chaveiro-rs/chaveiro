@@ -94,6 +94,9 @@ struct Unlocked {
     _session: SealingSession,
     /// The composite key's digest.
     key: SealedValue,
+    /// Nothing secret, sealed in the same session: what [`VaultAccount::sealer_failure`]
+    /// opens to tell whether the sealer still works, without opening a key.
+    canary: SealedValue,
     /// The file as it was read, still encrypted, and the key its derivation gave.
     copy: ReadCopy,
     entries: ReadEntries,
@@ -204,6 +207,9 @@ fn open_key(sealed: &SealedValue) -> Result<Zeroizing<[u8; 32]>, String> {
     Ok(Zeroizing::new(bytes))
 }
 
+/// What [`Unlocked::canary`] holds: no secret.
+const CANARY: &[u8] = b"canary";
+
 /// What identifies the bytes of a database file that were read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileRead {
@@ -246,6 +252,7 @@ pub struct KeePassAccount {
 struct SealedRead {
     session: SealingSession,
     key: SealedValue,
+    canary: SealedValue,
     transformed: SealedValue,
     entries: ReadEntries,
     editable: Result<Editable, String>,
@@ -374,6 +381,7 @@ impl KeePassAccount {
         let OpenedFile { entries, editor, cost, stamp, digest, bytes, transformed } = opened;
         let session = self.start_session()?;
         let sealed_key = session.seal(key.expose_digest())?;
+        let canary = session.seal(CANARY)?;
         let sealed_transformed = session.seal(transformed.as_bytes())?;
         drop(transformed);
         diagnostics::debug(format_args!(
@@ -384,6 +392,7 @@ impl KeePassAccount {
         Ok(SealedRead {
             session,
             key: sealed_key,
+            canary,
             transformed: sealed_transformed,
             entries,
             editable: editor.map(|editor| Editable::of(&editor)),
@@ -400,6 +409,7 @@ impl KeePassAccount {
         let SealedRead {
             session,
             key: sealed_key,
+            canary,
             transformed: sealed_transformed,
             entries,
             editable,
@@ -430,6 +440,7 @@ impl KeePassAccount {
         self.unlocked = Some(Unlocked {
             _session: session,
             key: sealed_key,
+            canary,
             copy: ReadCopy { bytes, transformed: sealed_transformed },
             entries,
             editable,
@@ -593,6 +604,14 @@ impl VaultAccount for KeePassAccount {
     #[cfg(test)]
     fn sealing_probe(&self) -> Option<SealedValue> {
         self.unlocked.as_ref().and_then(|unlocked| unlocked._session.seal(b"probe").ok())
+    }
+
+    fn sealer_failure(&self) -> Option<String> {
+        // Only a backend failure: an ended session is a lock, which is what is asked for.
+        match self.unlocked.as_ref()?.canary.unseal() {
+            Err(error @ SealError::Backend { .. }) => Some(error.to_string()),
+            _ => None,
+        }
     }
 
     fn derived_key(&self, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {

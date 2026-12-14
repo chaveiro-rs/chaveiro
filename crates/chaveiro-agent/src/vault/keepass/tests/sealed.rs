@@ -57,7 +57,7 @@ fn the_keys_of_a_read_are_sealed_in_its_session_and_a_lock_ends_it() {
 #[test]
 fn every_key_of_a_read_stops_opening_once_its_session_ends() {
     let (_scratch, mut account) = unlocked_fixture("sealed-ended");
-    let Unlocked { _session, key, copy, entries, editable, file, read_at } =
+    let Unlocked { _session, key, canary, copy, entries, editable, file, read_at } =
         account.unlocked.take().unwrap();
     drop(_session);
     assert_session_ended("composite key", &key.unseal().unwrap_err());
@@ -67,6 +67,7 @@ fn every_key_of_a_read_stops_opening_once_its_session_ends() {
     let orphaned = Unlocked {
         _session: SealingSession::start().unwrap(),
         key,
+        canary,
         copy,
         entries,
         editable,
@@ -218,6 +219,56 @@ fn a_key_change_whose_new_key_does_not_seal_locks_the_vault_and_says_why() {
     );
     sealer.refuse_sessions(false);
     account.unlock("another password").unwrap();
+}
+
+#[test]
+fn a_sealer_that_fails_while_unlocked_locks_the_vault_and_the_log_says_why() {
+    use std::sync::mpsc;
+
+    use crate::vault::{VaultChange, VaultService};
+
+    let scratch = Scratch::new("sealed-sealer-fails");
+    scratch.hold_fixture("kdbx4-aes-kdf-aes.kdbx");
+    let log = scratch.directory.join("agent.log");
+    diagnostics::log_to_file(&log).unwrap();
+    let sealer = FailingSealer::leaked();
+    let mut account = scratch.account().with_memory_sealer(sealer);
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+    assert_eq!(account.sealer_failure(), None, "(working sealer): expected no failure");
+    let (changed, changes) = mpsc::channel();
+    let service = VaultService::new(Box::new(account), changed);
+    let label = b"chaveiro test label";
+    assert!(service.derived_key(label).is_some(), "(working sealer): expected a derived key");
+
+    // CryptProtectMemory once its key is wiped, an AF_ALG request refused: nothing opens.
+    sealer.refuse_operations(true);
+    assert!(service.derived_key(label).is_none());
+    assert!(
+        !service.state().is_unlocked(),
+        "(derived key with a failing sealer): expected the vault locked"
+    );
+    assert!(
+        changes.try_iter().any(|change| change == VaultChange::Locked),
+        "(derived key with a failing sealer): expected the lock announced"
+    );
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains("(memory sealing): expected the unlocked vault's values to open")
+            && logged.contains(FAILING_SEALER),
+        "(log after the sealer failed): expected why the vault locked | received: {logged}"
+    );
+
+    // Unlocked again, a password check that cannot open the key locks it too.
+    sealer.refuse_operations(false);
+    service.prove_password(FIXTURE_PASSWORD).unwrap();
+    assert!(service.state().is_unlocked());
+    sealer.refuse_operations(true);
+    let error = service.prove_password(FIXTURE_PASSWORD).unwrap_err().to_string();
+    assert!(error.contains(FAILING_SEALER), "(password check): expected the sealer's error");
+    assert!(
+        !service.state().is_unlocked(),
+        "(password check with a failing sealer): expected the vault locked"
+    );
 }
 
 #[test]

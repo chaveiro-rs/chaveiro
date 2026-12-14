@@ -106,6 +106,10 @@ impl FailingSealer {
     fn refuse_sessions(&self, refuse: bool) {
         self.refuse_sessions.store(refuse, Ordering::Relaxed);
     }
+
+    fn refuse_operations(&self, refuse: bool) {
+        self.refuse_operations.store(refuse, Ordering::Relaxed);
+    }
 }
 
 fn refused_by_the_test(step: &'static str) -> SealError {
