@@ -244,7 +244,7 @@ puts an account on the device; a database needs no login.
 | `server` | required | Base URL of the server. `http` is accepted for a loopback address only. The agent opens the vault when it starts: after changing the server, restart it. |
 | `email` | none | The account `chaveiro vault login` logs in to when it names none. |
 | `lock_after` | `15m` | How long an unlocked vault may go unused before it locks: a duration, or `never`. A use is an unlock, a typed master password that was right, a signature with one of its keys, or a field `chaveiro vault get` printed. |
-| `relock_on` | `["screen-lock", "suspend", "logout"]` | Events that lock the vault: `screen-lock`, `suspend`, `logout`. Left out, the vault locks on all three (on macOS, on `screen-lock` and `suspend`); `relock_on = []` keeps it open through them, as long as none of its keys names an event either (see [Vault keys](#vault-keys)). Turning an event off is a loosening, asked first on a reload. On Windows, `screen-lock` also covers a Remote Desktop disconnect and switching to another user. On macOS, `screen-lock` also covers switching to another user or to the login window; a plain screen lock is seen through an undocumented system notification, so a macOS update could break it. There is no `logout` event on macOS. |
+| `relock_on` | `["screen-lock", "suspend", "logout"]` | Events that lock the vault: `screen-lock`, `suspend`, `logout`. Left out, the vault locks on all three (on macOS, on `screen-lock` and `suspend`); `relock_on = []` keeps it open through them, as long as none of its keys locks on an event either, and an organization's key always does (see [Vault keys](#vault-keys)). Turning an event off is a loosening, asked first on a reload. On Windows, `screen-lock` also covers a Remote Desktop disconnect and switching to another user. On macOS, `screen-lock` also covers switching to another user or to the login window; a plain screen lock is seen through an undocumented system notification, so a macOS update could break it. There is no `logout` event on macOS. |
 | `sync_interval` | `30m` | How often an unlocked vault is brought from the server again. At least `1m`. It also syncs after each unlock. |
 | `cli_gate` | `confirm` | What a secret field read by [`chaveiro vault get`](command-line.md#items) requires: `none`, `confirm` (one click in the dialog for each), or `master` (the master password each time). A locked vault asks for the master password whatever the gate. |
 | `quick_unlock_max_age` | `14d` | How long [quick unlock](security.md#quick-unlock) works after the master password was last typed, from `1h` to `90d`. Then quick unlock turns off until you turn it on again. |
@@ -353,7 +353,10 @@ unlocked, so `retain` does not keep it past a lock, and locking it means locking
 vault: an event in an item's `chaveiro.relock_on` locks the whole vault, as if
 `relock_on` of `[vault]` named it. A vault with `relock_on = []` therefore stays open
 through a screen lock only when each of its key items sets an empty `chaveiro.relock_on`
-as well.
+as well. An item an organization owns cannot: anyone holding the organization's key can
+write its fields, so it never loosens the default, and it always locks on the default
+events. While the vault serves an organization's SSH key, `relock_on = []` does not keep
+the vault open.
 
 While the vault is locked the agent knows the keys from a copy on disk that nothing
 vouches for. It lists them, and asks for the master password before the first signature;
