@@ -835,7 +835,16 @@ pub struct PromptResponse {
     pub decision: Decision,
     /// The passphrase or master password, when the request asked for one and the user
     /// approved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// The field is decoded from the raw JSON text, so a response with a secret needs a
+    /// `serde_json` deserializer that borrows its input, such as `from_slice` or
+    /// [`read_message`]: `serde_json` decodes an escaped string into a buffer of its own
+    /// and frees it unwiped.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_secret"
+    )]
     pub secret: Option<Secret>,
     /// The retention the user picked, one of the offered choices. Absent means the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -886,12 +895,102 @@ pub enum Verdict {
 
 /// A passphrase or password in transit.
 ///
-/// The buffer is wiped when the value is dropped, and `Debug` never prints it. JSON parsers
-/// and UI toolkits keep their own copies that this type cannot reach; a prompter limits
-/// their lifetime by exiting as soon as the daemon accepts the response.
+/// The buffer is wiped when the value is dropped, and `Debug` never prints it. UI toolkits
+/// keep their own copies that this type cannot reach; a prompter limits their lifetime by
+/// exiting as soon as the daemon accepts the response.
+///
+/// [`PromptResponse::secret`] is decoded from the line [`read_message`] wipes, straight into
+/// this value. A secret elsewhere (the signature of a quick unlock, which is base64 and
+/// has nothing to escape) goes through `serde_json`, whose buffer for an escaped string is
+/// freed unwiped.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Secret(String);
+
+/// Reads [`PromptResponse::secret`] through [`secret_from_json_string`].
+fn deserialize_optional_secret<'de, D>(deserializer: D) -> Result<Option<Secret>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<&'de serde_json::value::RawValue> = Deserialize::deserialize(deserializer)?;
+    raw.map(|raw| secret_from_json_string(raw.get()).map_err(serde::de::Error::custom)).transpose()
+}
+
+/// Decodes `raw`, the JSON text of a string with its quotes, into a [`Secret`].
+///
+/// `serde_json` decodes a string with an escape (`\"`, `\\`, `\uXXXX`) into a scratch
+/// buffer it frees without wiping. This decodes into the secret's own buffer instead, sized
+/// for the encoded text up front: decoding never makes text longer, so the buffer does not
+/// grow and leave a copy behind either.
+///
+/// # Errors
+///
+/// What is wrong with `raw` when it is not a JSON string. The message never holds `raw`.
+fn secret_from_json_string(raw: &str) -> Result<Secret, String> {
+    let Some(mut rest) = raw.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
+        return Err("(secret): expected a JSON string | received: another JSON value".to_owned());
+    };
+    // Wiped on every return, the failed ones included.
+    let mut secret = Secret(String::with_capacity(rest.len()));
+    while let Some(backslash) = rest.find('\\') {
+        let (plain, escape) = rest.split_at(backslash);
+        secret.0.push_str(plain);
+        let mut escaped = escape.chars().skip(1);
+        let (decoded, used) = match escaped.next() {
+            Some('"') => ('"', 2),
+            Some('\\') => ('\\', 2),
+            Some('/') => ('/', 2),
+            Some('b') => ('\u{8}', 2),
+            Some('f') => ('\u{c}', 2),
+            Some('n') => ('\n', 2),
+            Some('r') => ('\r', 2),
+            Some('t') => ('\t', 2),
+            Some('u') => decode_unicode_escape(escape)?,
+            _ => {
+                return Err("(secret): expected a JSON escape after \\ | received: another \
+                            character or the end"
+                    .to_owned());
+            }
+        };
+        secret.0.push(decoded);
+        rest = escape.get(used..).unwrap_or_default();
+    }
+    secret.0.push_str(rest);
+    Ok(secret)
+}
+
+/// Decodes the `\uXXXX` escape, or the `\uXXXX\uXXXX` surrogate pair, at the start of
+/// `escape`. Returns the character and how many bytes of `escape` it took.
+fn decode_unicode_escape(escape: &str) -> Result<(char, usize), String> {
+    const HIGH_SURROGATES: std::ops::Range<u32> = 0xD800..0xDC00;
+    const LOW_SURROGATES: std::ops::Range<u32> = 0xDC00..0xE000;
+    // The code unit of the `\uXXXX` that starts at `start`. `from_str_radix` would also
+    // take a sign, so the digits are checked first.
+    let unit_at = |start: usize| {
+        let digits = escape.get(start..)?.get(..6)?.strip_prefix("\\u")?;
+        digits.bytes().all(|byte| byte.is_ascii_hexdigit()).then_some(())?;
+        u32::from_str_radix(digits, 16).ok()
+    };
+    let Some(high) = unit_at(0) else {
+        return Err("(secret): expected \\u and four hex digits | received: fewer".to_owned());
+    };
+    if !HIGH_SURROGATES.contains(&high) {
+        // A lone low surrogate is no character.
+        return char::from_u32(high).map(|decoded| (decoded, 6)).ok_or_else(|| {
+            "(secret): expected a character in \\u | received: a lone low surrogate".to_owned()
+        });
+    }
+    let Some(low) = unit_at(6).filter(|low| LOW_SURROGATES.contains(low)) else {
+        return Err(
+            "(secret): expected a low surrogate after a high one | received: none".to_owned()
+        );
+    };
+    let code_point =
+        0x1_0000 + ((high - HIGH_SURROGATES.start) << 10) + (low - LOW_SURROGATES.start);
+    char::from_u32(code_point).map(|decoded| (decoded, 12)).ok_or_else(|| {
+        "(secret): expected a character in \\u | received: an invalid surrogate pair".to_owned()
+    })
+}
 
 impl Secret {
     /// Wraps `value`.
@@ -921,12 +1020,22 @@ impl fmt::Debug for Secret {
 
 /// Writes `message` as one JSON line and flushes.
 ///
-/// The serialized line is wiped after the write, since it may hold a [`Secret`].
+/// The serialized line is wiped after the write, since it may hold a [`Secret`]. Its buffer
+/// starts at [`MAX_LINE_LENGTH`] bytes, so a line the other side accepts never outgrows it
+/// and leaves a copy in a freed smaller one.
 pub fn write_message<T: Serialize>(sink: &mut impl Write, message: &T) -> io::Result<()> {
-    let mut line = Zeroizing::new(serde_json::to_vec(message).map_err(io::Error::other)?);
-    line.push(b'\n');
+    let line = serialize_line(message)?;
     sink.write_all(&line)?;
     sink.flush()
+}
+
+/// `message` as JSON and a `\n`, in a buffer wiped when it is dropped. See
+/// [`write_message`] for its size.
+fn serialize_line<T: Serialize>(message: &T) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut line = Zeroizing::new(Vec::with_capacity(MAX_LINE_LENGTH));
+    serde_json::to_writer(&mut *line, message).map_err(io::Error::other)?;
+    line.push(b'\n');
+    Ok(line)
 }
 
 /// Reads one JSON line and decodes it.
@@ -935,8 +1044,28 @@ pub fn write_message<T: Serialize>(sink: &mut impl Write, message: &T) -> io::Re
 /// line longer than [`MAX_LINE_LENGTH`], a line cut short by the end of the stream, or JSON
 /// of the wrong shape is an [`io::ErrorKind::InvalidData`] error that names what was
 /// expected. The raw line is wiped after decoding.
+///
+/// `source` keeps its own copy of the bytes it buffered: to leave none of a secret behind,
+/// it must wipe what it hands out, as `std::io::BufReader` does not.
 pub fn read_message<T: DeserializeOwned>(source: &mut impl BufRead) -> io::Result<Option<T>> {
-    let mut line = Zeroizing::new(Vec::new());
+    let Some(line) = read_line(source)? else { return Ok(None) };
+    serde_json::from_slice(&line).map(Some).map_err(|error| {
+        // serde_json errors name a line and column but never echo the input, so a secret
+        // in a malformed message does not leak into logs through this path.
+        invalid(format!(
+            "(prompt message): expected {} | received: {error}",
+            std::any::type_name::<T>().rsplit("::").next().unwrap_or("message")
+        ))
+    })
+}
+
+/// Reads one line, its `\n` included, into a buffer wiped when it is dropped.
+///
+/// The buffer holds [`MAX_LINE_LENGTH`] bytes from the start, so it never grows: a `Vec`
+/// that grows leaves its old allocation, with the start of the line, to the allocator
+/// unwiped.
+fn read_line(source: &mut impl BufRead) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let mut line = Zeroizing::new(Vec::with_capacity(MAX_LINE_LENGTH));
     loop {
         let available = source.fill_buf()?;
         if available.is_empty() {
@@ -960,17 +1089,9 @@ pub fn read_message<T: DeserializeOwned>(source: &mut impl BufRead) -> io::Resul
         line.extend_from_slice(available.get(..take).unwrap_or_default());
         source.consume(take);
         if newline.is_some() {
-            break;
+            return Ok(Some(line));
         }
     }
-    serde_json::from_slice(&line).map(Some).map_err(|error| {
-        // serde_json errors name a line and column but never echo the input, so a secret
-        // in a malformed message does not leak into logs through this path.
-        invalid(format!(
-            "(prompt message): expected {} | received: {error}",
-            std::any::type_name::<T>().rsplit("::").next().unwrap_or("message")
-        ))
-    })
 }
 
 fn invalid(message: String) -> io::Error {
@@ -1559,6 +1680,135 @@ mod tests {
             b"{\"id\":\"1\",\"decision\":\"approve\",\"secret\":\"hunter2\",\"retention\":5}\n";
         let error = read_message::<PromptResponse>(&mut Cursor::new(line.to_vec())).unwrap_err();
         assert!(!error.to_string().contains("hunter2"), "received: {error}");
+    }
+
+    /// A stream that hands out one byte per `fill_buf`, as a pipe may when the other side
+    /// writes slowly.
+    struct OneByteAtATime {
+        bytes: Vec<u8>,
+        position: usize,
+    }
+
+    impl io::Read for OneByteAtATime {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let available = self.fill_buf()?;
+            let count = available.len().min(out.len());
+            out[..count].copy_from_slice(&available[..count]);
+            self.consume(count);
+            Ok(count)
+        }
+    }
+
+    impl BufRead for OneByteAtATime {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            Ok(self.bytes.get(self.position..).unwrap_or_default().get(..1).unwrap_or_default())
+        }
+
+        fn consume(&mut self, amount: usize) {
+            self.position += amount;
+        }
+    }
+
+    #[test]
+    fn a_line_read_in_pieces_never_moves_to_a_larger_buffer() {
+        let text = format!("{{\"secret\":\"{}\"}}\n", "hunter2 ".repeat(500));
+        let mut source = OneByteAtATime { bytes: text.clone().into_bytes(), position: 0 };
+        let line = read_line(&mut source).unwrap().unwrap();
+        assert!(line.as_slice() == text.as_bytes(), "(line): expected the bytes sent");
+        assert_eq!(
+            line.capacity(),
+            MAX_LINE_LENGTH,
+            "(line buffer): expected the capacity it started with, so no earlier buffer was \
+             left unwiped | received: {}",
+            line.capacity()
+        );
+    }
+
+    #[test]
+    fn a_long_answer_is_serialized_without_moving_to_a_larger_buffer() {
+        let response = PromptResponse {
+            id: "1".into(),
+            decision: Decision::Approve,
+            secret: Some(Secret::new("correct horse ".repeat(1000))),
+            retention: None,
+            burst: false,
+            quick_unlock: None,
+        };
+        let line = serialize_line(&response).unwrap();
+        let mut expected = serde_json::to_vec(&response).unwrap();
+        expected.push(b'\n');
+        assert!(*line == expected, "(serialized line): expected the serde_json bytes and \\n");
+        assert_eq!(
+            line.capacity(),
+            MAX_LINE_LENGTH,
+            "(serialized line buffer): expected the capacity it started with, so no earlier \
+             buffer was left unwiped | received: {}",
+            line.capacity()
+        );
+    }
+
+    #[test]
+    fn a_secret_with_escapes_reads_back_as_it_was_written() {
+        let secrets =
+            ["plain", "quote \" and backslash \\", "new\nline\ttab\r\u{1}\u{1f}", "é ü 😀 /"];
+        for secret in secrets {
+            let response = PromptResponse {
+                id: "1".into(),
+                decision: Decision::Approve,
+                secret: Some(Secret::new(secret.to_owned())),
+                retention: None,
+                burst: false,
+                quick_unlock: None,
+            };
+            let mut stream = Vec::new();
+            write_message(&mut stream, &response).unwrap();
+            let read = read_message::<PromptResponse>(&mut Cursor::new(stream)).unwrap();
+            assert_eq!(read, Some(response), "(secret {secret:?}): expected it back unchanged");
+        }
+    }
+
+    #[test]
+    fn every_json_escape_in_a_secret_is_decoded() {
+        // Escapes serde_json does not write but another prompter may.
+        let encoded = r#""\/\b\féé😀A""#;
+        let secret = secret_from_json_string(encoded).unwrap();
+        assert_eq!(secret.expose(), "/\u{8}\u{c}éé😀A");
+        assert_eq!(secret.expose(), serde_json::from_str::<String>(encoded).unwrap());
+        assert!(
+            secret.0.capacity() <= encoded.len(),
+            "(decoded secret): expected the buffer sized up front, at most {} bytes | \
+             received: {}",
+            encoded.len(),
+            secret.0.capacity()
+        );
+    }
+
+    #[test]
+    fn a_broken_escape_in_a_secret_is_an_error() {
+        for encoded in [
+            r#""\udc00""#,
+            r#""\ud83d""#,
+            r#""\ud83dA""#,
+            r#""\u12""#,
+            r#""\u+123""#,
+            r#""\x""#,
+            r#""\""#,
+            "5",
+        ] {
+            let error = secret_from_json_string(encoded).map(|_| ()).unwrap_err();
+            assert!(
+                error.starts_with("(secret): expected "),
+                "(secret {encoded}): expected an error naming what was expected | received: \
+                 {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_null_secret_reads_as_none() {
+        let line = b"{\"id\":\"1\",\"decision\":\"deny\",\"secret\":null}\n";
+        let read = read_message::<PromptResponse>(&mut Cursor::new(line.to_vec())).unwrap();
+        assert_eq!(read.and_then(|response| response.secret), None);
     }
 
     #[test]

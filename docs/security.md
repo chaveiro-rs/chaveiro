@@ -438,6 +438,10 @@ Some copies remain out of reach:
     a memory dump taken after a vault read found the user key in that dead stack, and
     after a lock too, until this wipe. The thread that reads the dialog's answers, master
     passwords and passphrases included, wipes its stack the same way after each answer.
+    It reads them through a buffer that wipes each answer as it is consumed, into a line
+    buffer that never grows and is wiped after decoding. The secret is decoded from that
+    line straight into a value wiped when dropped, escapes included, so the JSON parser
+    keeps no copy of its own.
   - Argon2's lanes, for a Bitwarden-compatible account or a KeePass database, run on
     threads started for that one derivation, which wipe their stacks the same way before
     they go.

@@ -7,7 +7,7 @@
 //! the program the daemon itself started can approve a request.
 
 use std::borrow::Cow;
-use std::io::{self, BufReader, PipeReader, PipeWriter};
+use std::io::{self, PipeReader, PipeWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -21,6 +21,7 @@ use chaveiro_platform::capture;
 use chaveiro_platform::display::{self, DisplayEnvironment};
 use chaveiro_platform::process::{ChildProcess, ChildRequest, ChildStdio};
 use chaveiro_prompt_proto::{self as proto, PromptRequest, PromptResponse, Verdict};
+use chaveiro_proto::WipingBufReader;
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 
 use crate::diagnostics;
@@ -355,13 +356,17 @@ fn read_responses(stdout: PipeReader) -> Receiver<io::Result<PromptResponse>> {
 /// glibc keeps it for the next thread as it is. So `scrub` runs after every read, from the
 /// loop's frame, which leaves the decoding's frames in the wiped area, and the thread has
 /// the stack size a scrub needs.
+///
+/// The answers are buffered by a [`WipingBufReader`], which wipes each line as it is
+/// consumed and its whole buffer when the thread ends: a `BufReader` would free its buffer,
+/// with the last answers in it, unwiped.
 fn read_responses_scrubbing(
-    stdout: PipeReader,
+    stdout: impl Read + Send + 'static,
     scrub: impl Fn() + Send + 'static,
 ) -> Receiver<io::Result<PromptResponse>> {
     let (sender, receiver) = mpsc::channel();
     let reader = chaveiro_core::secret::scrubbing_thread("prompter-reader").spawn(move || {
-        let mut stdout = BufReader::new(stdout);
+        let mut stdout = WipingBufReader::new(stdout);
         loop {
             let read = proto::read_message::<PromptResponse>(&mut stdout);
             scrub();
@@ -1265,6 +1270,57 @@ mod tests {
             matches!(outcome, AskOutcome::Failed(_)),
             "(prompter of the user's choosing): expected it to see {GRAPHICS_VARIABLE} and \
              exit unanswered | received: {outcome:?}"
+        );
+    }
+
+    /// A prompter's output that sends `lines` and then ends, and notes, for every read the
+    /// answer reader makes, whether the buffer it reads into still holds `secret`.
+    struct SecretWatchingOutput {
+        lines: std::collections::VecDeque<Vec<u8>>,
+        secret: &'static [u8],
+        secret_seen_on_each_read: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Read for SecretWatchingOutput {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let holds_secret = buffer.windows(self.secret.len()).any(|bytes| bytes == self.secret);
+            self.secret_seen_on_each_read.lock().unwrap().push(holds_secret);
+            let Some(line) = self.lines.pop_front() else { return Ok(0) };
+            buffer[..line.len()].copy_from_slice(&line);
+            Ok(line.len())
+        }
+    }
+
+    #[test]
+    fn the_reader_wipes_an_answer_from_its_buffer_once_it_is_read() {
+        let answer = PromptResponse {
+            id: "42".into(),
+            decision: Decision::Approve,
+            secret: Some(proto::Secret::new("hunter2".to_owned())),
+            retention: None,
+            burst: false,
+            quick_unlock: None,
+        };
+        let mut line = Vec::new();
+        proto::write_message(&mut line, &answer).unwrap();
+        let secret_seen_on_each_read = Arc::new(Mutex::new(Vec::new()));
+        let output = SecretWatchingOutput {
+            lines: [line].into(),
+            secret: b"hunter2",
+            secret_seen_on_each_read: Arc::clone(&secret_seen_on_each_read),
+        };
+
+        let responses = read_responses_scrubbing(output, || {});
+        // The channel closes when the reader returns, after the read that found the end.
+        let answers: Vec<_> = responses.iter().map(Result::unwrap).collect();
+
+        assert_eq!(answers, [answer], "(answers through the reader): expected the one sent");
+        let seen = secret_seen_on_each_read.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            [false, false],
+            "(reader buffer on each read): expected the answer read into a clean buffer, and \
+             wiped from it before the next read | received: secret present = {seen:?}"
         );
     }
 

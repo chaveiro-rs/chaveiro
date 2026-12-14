@@ -12,7 +12,8 @@ categories = ["authentication", "encoding"]
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
+# `raw_value` lets a secret be decoded from the wiped line instead of serde_json's scratch buffer.
+serde_json = { workspace = true, features = ["raw_value"] }
 zeroize = { workspace = true }
 
 [lints]
