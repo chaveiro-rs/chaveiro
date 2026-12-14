@@ -1001,18 +1001,24 @@ Moved GitHub to the vault work (5d0e7c41). The original is in the trash of home 
 
 A move carries the name, every field of the item, its notes, custom fields, URIs, TOTP
 secret and favorite mark, and the folder of the same name in the other vault, which has
-to exist there. It leaves the item's earlier versions (the password history) and a KeePass
-entry's tags with the original, and an SSH key item goes in no folder; the dialog names
-what stays behind. It refuses, before the dialog: attachments, passkeys, the master
-password re-prompt, linked custom fields, what a KeePass database cannot store (a
+to exist there. The dialog names what stays with the original: the item's earlier
+versions (the password history), a KeePass entry's tags, expiry date and auto-type
+settings, a Bitwarden login's autofill on page load, the passphrase a KeePass SSH key
+entry keeps in its password (the key arrives decrypted, without one), and the folder of
+an SSH key item, which goes in none. It refuses, before the dialog: attachments,
+passkeys, the master password re-prompt, linked custom fields, a part the agent does not
+read for an edit (a TOTP KeePassXC or KeeWeb stored in their own strings, a user name,
+URI or TOTP on a KeePass SSH key entry), what a KeePass database cannot store (a
 favorite, a checkbox field, a URI match type), organization items and accounts at
 security version 2 or more, and an SSH key item a `[keys.<name>]` entry names. For that
 one, point the entry at the other vault after the move, or remove it, then move.
 
 When something fails half way, nothing is lost. If the new item cannot be written or
-does not read back as written, the original stays where it was; when the original cannot
-be trashed, the answer says the item is in both vaults, with both ids, and the
-`vault rm` that removes the original.
+does not read back as written, the original stays where it was; a write that got no
+answer says the other vault may hold a copy even so. Just before the trash the agent
+reads the original again, and keeps it when it changed meanwhile. When the original is
+kept that way or cannot be trashed, the answer says the item is in both vaults, with both
+ids.
 
 The password is never an option's value. `vault add` asks for it twice without echo,
 `--secrets-stdin` reads it from standard input with the other secrets (see below),

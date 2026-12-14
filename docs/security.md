@@ -1654,9 +1654,15 @@ What it does not cover:
   does all of it: no client holds the item's secrets on the way, and its own copies are
   wiped once written. It writes the target first and reads the new item back; only when
   it reads back as written does it trash the original, or delete it for good on a KeePass
-  database without a recycle bin, which the dialog says. A target write that fails or does
-  not read back leaves the original as it was; a trash that fails leaves the item in both
-  vaults, and the answer names both vaults and both ids. The original is never removed
+  database without a recycle bin, which the dialog says. The read-back goes through the
+  same reader as the first read, so before the dialog the agent also checks the item as
+  read against what its listing says it holds (TOTP, password, notes, user name, URIs,
+  custom fields) and refuses the move on any difference: a part the reader skips would be
+  lost and the read-back would not see it. A target write that fails or does not read back
+  leaves the original as it was, and one that got no answer says the target may hold a
+  copy. The original is read again just before the trash and kept when it changed; that,
+  or a trash that fails, leaves the item in both vaults, and the answer names both vaults
+  and both ids. The original is never removed
   before the target holds the item. One dialog asks for both writes, as strictly as the
   stricter vault's `cli_gate` (the master password, when asked for, is that vault's), and
   marks a target whose `cli_gate` asks less than the source's, with a warning, starting on
@@ -1665,11 +1671,14 @@ What it does not cover:
   move out again after you approve and refuses it if the item or either vault changed
   meanwhile. Refused before the dialog: a vault that is locked or not written, the same
   vault twice, an item the source would not write, what a move does not carry
-  (attachments, passkeys, the re-prompt, linked fields), what the target cannot store,
+  (attachments, passkeys, the re-prompt, linked fields, parts the edit reader skips), what
+  the target cannot store,
   a folder the target lacks, and an SSH key item a `[keys.<name>]` entry names, since the
   entry would then name an item that is gone and its policy would no longer apply. The
-  audit log records one `write` of the original, with its id, whose purpose reads
-  `move to "<vault>" as <new id>` and the names of the parts moved; never a value.
+  audit log records a `write` of the original, with its id, whose purpose reads
+  `move to "<vault>": started` before the target write and `move to "<vault>" as <new id>`
+  with the names of the parts moved at the end; never a value. Each record goes in the
+  log of both vaults.
 - `chaveiro ssh new` and `ssh import` save a new SSH key item, with the same approval as a
   login write. The dialog shows the key type, the fingerprint and every setting of the
   policy the key will be served with, defaults included, in words. A setting looser than
