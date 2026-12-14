@@ -381,6 +381,7 @@ pub(crate) fn unlock(
         quick_unlock_notice: notice,
         vault: state.vault_name_for_dialog(vault),
         unapproved_source: vault.service.unapproved_source(),
+        unapproved_source: vault.service.unapproved_source_for_unlock(),
     };
     let mut quick_unlocked = false;
     let outcome =
@@ -625,6 +626,7 @@ pub(crate) fn enable_quick_unlock(
         quick_unlock_notice: None,
         vault: state.vault_name_for_dialog(vault),
         unapproved_source: vault.service.unapproved_source(),
+        unapproved_source: vault.service.unapproved_source_for_unlock(),
     };
     let mut pending = Some(pending);
     let mut enabled = false;

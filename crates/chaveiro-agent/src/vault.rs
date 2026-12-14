@@ -1474,6 +1474,10 @@ struct SourceApproval {
     /// went through the warning. A source that becomes unapproved while the vault is open,
     /// as when a baseline fails its MAC, was unlocked without one: that is no first unlock.
     seen_locked: bool,
+    /// The unlock of this vault checks the baseline read at start, which names its source,
+    /// so the dialog of a local unlock does not warn (see
+    /// [`VaultService::unapproved_source_for_unlock`]).
+    unlock_checks_the_floor: bool,
 }
 
 impl fmt::Debug for VaultService {
@@ -2028,13 +2032,28 @@ impl VaultService {
         self.source_approval().notice.clone()
     }
 
+    /// As [`VaultService::unapproved_source`], for a dialog whose password unlocks the
+    /// vault from what the device holds and goes nowhere else. `None` while that unlock
+    /// checks the baseline read at start that names this source: a forged one is caught
+    /// before any secret leaves the device. A login, a database written or created, never
+    /// take this: their secret leaves first.
+    #[must_use]
+    pub fn unapproved_source_for_unlock(&self) -> Option<proto::UnapprovedVaultSource> {
+        let approval = self.source_approval();
+        approval.notice.clone().filter(|_| !approval.unlock_checks_the_floor)
+    }
+
     fn source_approval(&self) -> MutexGuard<'_, SourceApproval> {
         self.source_approval.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Sets what [`VaultService::unapproved_source`] says: the daemon follows the baseline
     /// of the configuration. `None` once the user approved the source.
-    pub(crate) fn set_unapproved_source(&self, notice: Option<proto::UnapprovedVaultSource>) {
+    pub(crate) fn set_unapproved_source(
+        &self,
+        notice: Option<proto::UnapprovedVaultSource>,
+        unlock_checks_the_floor: bool,
+    ) {
         // Read first: the state takes the account's lock, which comes before this one.
         let locked = !self.state().is_unlocked();
         let mut approval = self.source_approval();
@@ -2046,6 +2065,7 @@ impl VaultService {
             approval.seen_locked = true;
         }
         approval.notice = notice;
+        approval.unlock_checks_the_floor = unlock_checks_the_floor;
     }
 
     /// The unapproved source of an unlocked vault, the first time it is asked for since
@@ -2056,7 +2076,8 @@ impl VaultService {
             return None;
         }
         let mut approval = self.source_approval();
-        if approval.unlock_recorded || !approval.seen_locked {
+        // An unlock whose dialog did not warn is no unlock past the warning.
+        if approval.unlock_recorded || !approval.seen_locked || approval.unlock_checks_the_floor {
             return None;
         }
         let notice = approval.notice.clone()?;
@@ -2517,7 +2538,8 @@ impl KeySource for VaultKeySource {
     }
 
     fn unapproved_source(&self) -> Option<chaveiro_prompt_proto::UnapprovedVaultSource> {
-        self.service.unapproved_source()
+        // Asked only by the dialog that unlocks the vault for a key.
+        self.service.unapproved_source_for_unlock()
     }
 
     fn unlock(&self, secret: Option<&str>) -> Result<SecretBytes, UnlockError> {
@@ -4356,11 +4378,11 @@ pub(crate) mod tests {
         let (service, _changes) = service(FakeVaultAccount::locked());
         service.prove_password(MASTER_PASSWORD).unwrap();
         let notice = proto::UnapprovedVaultSource { source: "https://evil".into(), approved: None };
-        service.set_unapproved_source(Some(notice.clone()));
+        service.set_unapproved_source(Some(notice.clone()), false);
         assert_eq!(service.first_unapproved_unlock(), None, "(open before the warning)");
 
         service.lock("user");
-        service.set_unapproved_source(Some(notice.clone()));
+        service.set_unapproved_source(Some(notice.clone()), false);
         service.prove_password(MASTER_PASSWORD).unwrap();
         assert_eq!(service.first_unapproved_unlock(), Some(notice), "(unlocked through it)");
         assert_eq!(service.first_unapproved_unlock(), None, "(recorded once)");

@@ -452,6 +452,13 @@ fn a_baseline_written_past_the_warning_records_only_the_vaults_unlocked_through_
 
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let second = start_two(&sandbox, &dialog);
+    unlock(&second, None);
+    assert_eq!(
+        dialog.shown()[0].unapproved_source,
+        None,
+        "(default's unlock): expected no warning"
+    );
+    wait_until("the baseline verified", || second.state().baseline.has_verified());
     let default = second.state().vault_for(None).unwrap().service.unapproved_source();
     let work = second.state().vault_for(Some("work")).unwrap().service.unapproved_source();
     assert_eq!(default, None, "(default, unlocked past the warning): expected approved");
@@ -558,8 +565,10 @@ fn a_vault_unlocked_past_its_warning_later_is_recorded_too() {
     });
     stop(first);
 
-    let dialog = ScriptedDialog::answering(&[]);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let second = start_two(&sandbox, &dialog);
+    unlock(&second, None);
+    wait_until("the baseline verified", || second.state().baseline.has_verified());
     assert_eq!(
         second.state().vault_for(Some("work")).unwrap().service.unapproved_source(),
         None,
@@ -666,4 +675,152 @@ fn an_unlock_at_a_terminal_approves_no_source() {
         !daemon.state().baseline.trusts("default", source),
         "(after a terminal unlock): expected the source still untrusted"
     );
+}
+
+/// A default vault and a vault `work`, each on a server.
+fn two_servers(work: &str) -> String {
+    format!(
+        "\n[vaults.default]\nserver = \"https://vault.example.com\"\nemail = \"ana@example.com\"\n\n\
+         [vaults.work]\nserver = \"{work}\"\nemail = \"ana@example.com\"\n"
+    )
+}
+
+/// A daemon of [`two_servers`], with `default` and `work` as its accounts.
+fn start_servers(
+    sandbox: &Sandbox,
+    dialog: &ScriptedDialog,
+    default: FakeVaultAccount,
+    work: FakeVaultAccount,
+) -> Daemon {
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("default".into(), Box::new(default));
+    accounts.insert("work".into(), Box::new(work));
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+/// A sandbox of `config` whose baseline a program forged, naming `key_id`.
+fn forged(label: &str, config: &str, key_id: &str) -> Sandbox {
+    let sandbox = Sandbox::new(label, config);
+    let parsed: Config = config.parse().unwrap();
+    let path = sandbox.options.paths.config_baseline();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        sandbox.options.paths.config_baseline(),
+        crate::baseline::forged_baseline(&parsed, key_id),
+    )
+    .unwrap();
+    sandbox
+}
+
+/// Fourth review of #310, P1-1, scenario A: a forged baseline that claims the key of a
+/// vault the file added never gets checked, since only the default vault's unlock checks
+/// one; it silences no dialog of either vault.
+#[test]
+fn a_baseline_forged_with_the_second_vaults_key_warns() {
+    let config = two_servers("https://vault.attacker.example");
+    let sandbox = forged("source-forged-second", &config, "vault:https://vault.attacker.example");
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_servers(&sandbox, &dialog, account(), FakeVaultAccount::logged_out());
+    let work = daemon.state().vault_for(Some("work")).unwrap();
+    assert!(work.service.unapproved_source().is_some(), "(work's login): expected a warning");
+    assert!(work.service.unapproved_source_for_unlock().is_some(), "(work's unlock)");
+    unlock(&daemon, None);
+    assert!(
+        dialog.shown()[0].unapproved_source.is_some(),
+        "(default's unlock): expected a warning"
+    );
+    let status = call(&daemon, None, &Request::Status);
+    assert!(
+        format!("{status:?}").contains("chaveiro reload"),
+        "(status): expected a problem that says to reload | received: {status:?}"
+    );
+}
+
+/// Fourth review of #310, P1-1, scenario B: a forged baseline that claims a key file's key
+/// silences nothing either.
+#[test]
+fn a_baseline_forged_with_a_key_files_key_warns() {
+    let config = server_vault("https://vault.attacker.example");
+    let sandbox = forged("source-forged-key-file", &config, "key-file:SHA256:bogus");
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_one(&sandbox, &dialog);
+    unlock(&daemon, None);
+    assert!(dialog.shown()[0].unapproved_source.is_some(), "(unlock): expected a warning");
+}
+
+/// Fourth review of #310, P1-1, scenario C: a forged baseline that claims the key of the
+/// server it names is checked only by an unlock that server's account gives, which a
+/// login to it never reaches: the login dialog, whose password leaves the device, warns.
+/// The unlock from the cache does not: it checks the baseline before anything is sent.
+#[test]
+fn a_login_warns_while_the_baseline_is_not_checked() {
+    let config = server_vault("https://vault.attacker.example");
+    let sandbox = forged("source-forged-login", &config, "vault:https://vault.attacker.example");
+    let dialog =
+        ScriptedDialog::answering(&[DialogAnswer::Secret("not the password"), DialogAnswer::Deny]);
+    let logged_out =
+        FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let daemon = start_one_with(&sandbox, &dialog, logged_out);
+    let vault = daemon.state().vault_for(None).unwrap();
+    assert!(vault.service.unapproved_source_for_unlock().is_none(), "(a local unlock)");
+    let logged_in =
+        call(&daemon, None, &Request::VaultLogin { email: None, accept_kdf_change: false });
+    assert!(!matches!(logged_in, Response::Vault(_)), "(login): expected it to fail");
+    let shown = dialog.shown();
+    assert_eq!(shown[0].action, proto::Action::Login, "(first dialog): expected the login");
+    assert!(shown[0].unapproved_source.is_some(), "(login dialog): expected a warning");
+}
+
+/// Fourth review of #310, P2-1: the vault moved to another server while the agent was
+/// stopped, so the baseline waits for the old server's key, which never comes. Approving
+/// the warning trusts the source for the run but cannot be recorded; the next start warns
+/// again, and the status says to reload.
+#[test]
+fn an_approval_while_the_baseline_waits_for_a_lost_key_does_not_outlive_the_run() {
+    let sandbox =
+        after_a_first_session("source-lost-key", &server_vault("https://vault.example.com"), false);
+    sandbox.write_config(&server_vault("https://vault.example.net"));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let second = start_one(&sandbox, &dialog);
+    unlock(&second, None);
+    assert!(dialog.shown()[0].unapproved_source.is_some(), "(unlock): expected a warning");
+    assert_eq!(second.state().vault_for(None).unwrap().service.unapproved_source(), None);
+    let status = call(&second, None, &Request::Status);
+    assert!(
+        format!("{status:?}").contains("chaveiro reload"),
+        "(status): expected a problem that says to reload | received: {status:?}"
+    );
+    stop(second);
+
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let third = start_one(&sandbox, &dialog);
+    unlock(&third, None);
+    assert!(dialog.shown()[0].unapproved_source.is_some(), "(next start): expected a warning");
+}
+
+/// Fourth review of #310, P3-1 and P3-2: approving one vault's warning approves the vault
+/// that dialog unlocked, by name and source, and its warning is gone as soon as the unlock
+/// returns; the other vault stays warned. (The configuration refuses two vaults with one
+/// source, and no two sources read the same in the dialogs.)
+#[test]
+fn approving_one_vaults_warning_approves_that_vault_at_once() {
+    let sandbox = missing_baseline("source-approve-at-once", &two_vaults("~/work.kdbx"));
+    fs::create_dir_all(vault_cache_dir(&sandbox.options.paths.cache_dir, "work")).unwrap();
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_two(&sandbox, &dialog);
+    let state = daemon.state();
+    let (default, work) = (state.vault_for(None).unwrap(), state.vault_for(Some("work")).unwrap());
+    unlock(&daemon, None);
+    assert!(
+        dialog.shown()[0].unapproved_source.is_some(),
+        "(default's unlock): expected a warning"
+    );
+    // No wait: the approval refreshed the notices before the unlock returned.
+    assert_eq!(default.service.unapproved_source(), None, "(default): expected approved at once");
+    assert!(work.service.unapproved_source().is_some(), "(work): expected still warned");
 }

@@ -630,8 +630,19 @@ impl DaemonState {
     /// Called after each change of the baseline and each change of a vault.
     fn follow_source_approvals(&self) {
         let _one_at_a_time = self.source_approvals.lock().unwrap_or_else(PoisonError::into_inner);
+        let approved_warnings = self.baseline.take_approved_warnings();
         for vault in &self.vaults {
+            // A warned dialog the user approved approves the vault it unlocked, by its
+            // name and source: another vault shown in the same words stays warned.
+            if let Some(shown) = vault.service.unapproved_source()
+                && approved_warnings.contains(&shown.source)
+                && vault.service.state().is_unlocked()
+            {
+                self.baseline.approve_source(&vault.name, &vault.configured_source.identity());
+            }
             let unapproved = self.baseline.unapproved_source(&vault.name, &vault.configured_source);
+            let unlock_checks_the_floor = unapproved.is_some()
+                && self.baseline.unlock_checks_the_floor(&vault.name, &vault.configured_source);
             if self.baseline.is_first_run() {
                 diagnostics::debug(format_args!(
                     "vault {}: no baseline and no trace of an earlier run on this device, \
@@ -639,12 +650,10 @@ impl DaemonState {
                     vault.source
                 ));
             }
-            // What an approved warning in those words approves.
-            self.baseline.note_warning(&vault.name, &vault.configured_source, unapproved.as_ref());
             // The unlock is judged by the warning in force when it was made: approving that
             // warning may have trusted the source since.
             let unlocked_past = vault.service.first_unapproved_unlock();
-            vault.service.set_unapproved_source(unapproved);
+            vault.service.set_unapproved_source(unapproved, unlock_checks_the_floor);
             let Some(unapproved) = unlocked_past else { continue };
             let purpose = match &unapproved.approved {
                 Some(approved) => format!(
@@ -705,12 +714,15 @@ impl DaemonState {
     /// an unlock verifies the baseline.
     fn apply_at_start(&self, file: Config, text: Option<String>) {
         let entries = self.keys_of(&file).entries;
-        // The keys this run can produce: each vault's, and each key file's with a
-        // passphrase. A baseline that waits for another one can never be checked.
-        let expected_keys = self
-            .vaults
+        // The keys this run can produce: the key of the vault that seals the baseline, and
+        // each key file's with a passphrase. A baseline that waits for another one is never
+        // checked.
+        let checking_vault = self
+            .default_or_first_vault()
+            .map(|vault| (vault.name.clone(), MacKey::id_of_vault(&vault.source)));
+        let expected_keys = checking_vault
             .iter()
-            .map(|vault| format!("vault:{}", vault.source))
+            .map(|(_, key_id)| key_id.clone())
             .chain(
                 entries
                     .iter()
@@ -718,7 +730,7 @@ impl DaemonState {
                     .map(|entry| format!("key-file:{}", entry.public.fingerprint)),
             )
             .collect();
-        self.baseline.begin(&file, &entries, self.used_before_start, expected_keys);
+        self.baseline.begin(&file, &entries, self.used_before_start, expected_keys, checking_vault);
         self.baseline.set_held_back(self.baseline.is_loosened_by(&file, &entries));
         drop(entries);
         self.apply(self.baseline.hold_back_config(file), text, Serving::HeldToBaseline);
@@ -1738,6 +1750,14 @@ impl Daemon {
             baseline_keys: Mutex::new(baseline_keys),
             suspend_wait: OnceLock::new(),
         });
+        // An approved warned dialog approves the vault it unlocked, and every dialog's
+        // warning is refreshed at once, the ssh-sign path's included.
+        let approvals = Arc::downgrade(&state);
+        state.baseline.on_approved_warning(Box::new(move || {
+            if let Some(state) = approvals.upgrade() {
+                state.follow_source_approvals();
+            }
+        }));
         // Follows the unlocks apart from the threads that unlock: what the baseline asks
         // the user must not wait for a dialog that is open, and the dialog's unlock must
         // not wait for the answer. It does not keep the daemon alive.
