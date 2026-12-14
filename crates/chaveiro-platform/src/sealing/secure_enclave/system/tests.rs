@@ -275,9 +275,9 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Whether `haystack` holds `mask XOR masked` at some offset, compared byte by byte so the
-/// key itself is never put together in memory.
-fn holds_masked(haystack: &[u8], mask: &[u8], masked: &[u8]) -> bool {
+/// Where `haystack` holds `mask XOR masked`, if it does, compared byte by byte so the key
+/// itself is never put together in memory.
+fn find_masked(haystack: &[u8], mask: &[u8], masked: &[u8]) -> Option<usize> {
     let first = mask[0] ^ masked[0];
     let mut from = 0;
     while from + mask.len() <= haystack.len() {
@@ -286,28 +286,29 @@ fn holds_masked(haystack: &[u8], mask: &[u8], masked: &[u8]) -> bool {
             libc::memchr(haystack[from..].as_ptr().cast(), i32::from(first), haystack.len() - from)
         };
         if found.is_null() {
-            return false;
+            return None;
         }
         let at = from + (found as usize - haystack[from..].as_ptr() as usize);
         if at + mask.len() > haystack.len() {
-            return false;
+            return None;
         }
         if haystack[at..at + mask.len()]
             .iter()
             .zip(mask.iter().zip(masked))
             .all(|(byte, (mask, masked))| byte ^ mask == *masked)
         {
-            return true;
+            return Some(at);
         }
         from = at + 1;
     }
-    false
+    None
 }
 
-/// Whether this process's readable memory holds `mask XOR masked`, read region by region
-/// with `mach_vm_region` and `mach_vm_read_overwrite` on its own task. The window the
-/// regions are copied into is skipped: it only ever holds what was read before.
-fn own_memory_holds_masked(mask: &[u8], masked: &[u8]) -> bool {
+/// Where this process's readable memory holds `mask XOR masked`, if it does: the address,
+/// and the region's bounds and protection. Read region by region with `mach_vm_region` and
+/// `mach_vm_read_overwrite` on its own task. The window the regions are copied into is
+/// skipped: it only ever holds what was read before.
+fn find_masked_in_own_memory(mask: &[u8], masked: &[u8]) -> Option<String> {
     const WINDOW: u64 = 1 << 20;
     let overlap = mask.len() as u64 - 1;
     let mut window = vec![0u8; (WINDOW + overlap) as usize];
@@ -335,7 +336,7 @@ fn own_memory_holds_masked(mask: &[u8], masked: &[u8]) -> bool {
         };
         if result != 0 {
             // KERN_INVALID_ADDRESS: no region at or after `address`.
-            return false;
+            return None;
         }
         let end = address + size;
         if info[0] & VM_PROT_READ != 0 {
@@ -356,8 +357,15 @@ fn own_memory_holds_masked(mask: &[u8], masked: &[u8]) -> bool {
                             &raw mut read,
                         )
                     };
-                    if result == 0 && holds_masked(&window[..read as usize], mask, masked) {
-                        return true;
+                    let found = (result == 0)
+                        .then(|| find_masked(&window[..read as usize], mask, masked))
+                        .flatten();
+                    if let Some(at) = found {
+                        return Some(format!(
+                            "at {:#x}, in the region {address:#x}..{end:#x} (protection {})",
+                            offset + at as u64,
+                            info[0]
+                        ));
                     }
                 }
                 if chunk_end >= end {
@@ -372,12 +380,12 @@ fn own_memory_holds_masked(mask: &[u8], masked: &[u8]) -> bool {
 }
 
 #[test]
-fn holds_masked_finds_the_xor_of_the_shares_only() {
+fn find_masked_finds_the_xor_of_the_shares_only() {
     let mask = [0x0f, 0xf0, 0x55];
     let masked = [0x01 ^ 0x0f, 0x02 ^ 0xf0, 0x03 ^ 0x55];
-    assert!(holds_masked(&[9, 1, 1, 2, 3, 9], &mask, &masked), "(key at offset 2)");
-    assert!(!holds_masked(&[1, 2, 9, 1, 2], &mask, &masked), "(key never whole)");
-    assert!(!holds_masked(&[1, 2], &mask, &masked), "(haystack shorter than the key)");
+    assert_eq!(find_masked(&[9, 1, 1, 2, 3, 9], &mask, &masked), Some(2), "(key at offset 2)");
+    assert_eq!(find_masked(&[1, 2, 9, 1, 2], &mask, &masked), None, "(key never whole)");
+    assert_eq!(find_masked(&[1, 2], &mask, &masked), None, "(haystack shorter than the key)");
 }
 
 /// The child: puts the key together from the two shares and holds it in an enclave
@@ -404,6 +412,11 @@ fn memory_image_child() {
             let session =
                 super::super::WrappedSessionKey::wrap(Box::new(enclave_key), key.expose()).unwrap();
             drop(key);
+            // Where a copy is found says which step left it: the wrap or a seal and open.
+            if let Some(place) = find_masked_in_own_memory(&mask, &masked) {
+                println!("{CHILD_FOUND} true, after the wrap, {place}");
+                return;
+            }
             let nonce = [1; chaveiro_core::seal::SEAL_NONCE_LEN];
             let sealed = session.seal(&nonce, b"", b"in use").unwrap();
             assert_eq!(session.open(&nonce, b"", &sealed).unwrap().expose(), b"in use");
@@ -411,14 +424,16 @@ fn memory_image_child() {
         }
         _ => (None, Some(key)),
     };
-    let found = own_memory_holds_masked(&mask, &masked);
-    println!("{CHILD_FOUND} {found}");
+    match find_masked_in_own_memory(&mask, &masked) {
+        Some(place) => println!("{CHILD_FOUND} true, {place}"),
+        None => println!("{CHILD_FOUND} false"),
+    }
     drop(held);
 }
 
-/// Whether a child that holds a random key as `mode` says found the key's bytes in its own
-/// readable memory.
-fn key_in_child_memory(mode: &str) -> bool {
+/// Where a child that holds a random key as `mode` says it found the key's bytes in its own
+/// readable memory, if it did.
+fn key_in_child_memory(mode: &str) -> Option<String> {
     let mut mask = [0u8; SESSION_KEY_LEN];
     let mut masked = [0u8; SESSION_KEY_LEN];
     chaveiro_core::seal::random_bytes("test", &mut mask).unwrap();
@@ -438,9 +453,10 @@ fn key_in_child_memory(mode: &str) -> bool {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
-    match stdout.split(CHILD_FOUND).nth(1).map(|rest| rest.split_whitespace().next()) {
-        Some(Some("true")) => true,
-        Some(Some("false")) => false,
+    let report = stdout.split(CHILD_FOUND).nth(1).and_then(|rest| rest.lines().next());
+    match report.map(str::trim) {
+        Some(found) if found.starts_with("true") => Some(found.to_owned()),
+        Some("false") => None,
         other => panic!(
             "(child {mode}): expected \"{CHILD_FOUND} true|false\" | received: {other:?} in \
              {stdout}"
@@ -461,11 +477,12 @@ fn a_child_holding_an_enclave_session_has_no_copy_of_its_key_in_memory() {
         return;
     }
     assert!(
-        key_in_child_memory("in-process"),
+        key_in_child_memory("in-process").is_some(),
         "(control, a key held in the child's memory): expected the search to find it"
     );
-    assert!(
-        !key_in_child_memory("enclave"),
+    let found = key_in_child_memory("enclave");
+    assert_eq!(
+        found, None,
         "(a key held in an enclave session): expected no copy in the child's memory"
     );
 }
