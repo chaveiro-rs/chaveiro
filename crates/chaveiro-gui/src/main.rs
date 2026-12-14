@@ -75,6 +75,9 @@ mod headless_tests;
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // Before anything that can panic: the default hook would print the message, and with it
+    // whatever value the program was holding.
+    chaveiro_platform::panic_report::install();
     // Before the command line is read: `--help` and the usage after a refused argument speak
     // the language too. The daemon says which in the environment; without it, the system's.
     chaveiro_i18n::use_detected_language(None);

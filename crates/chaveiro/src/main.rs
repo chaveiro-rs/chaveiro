@@ -161,6 +161,9 @@ fn print(text: &str) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Before anything that can panic: the default hook would print the message, and with it
+    // whatever value the program was holding.
+    chaveiro_platform::panic_report::install();
     // First, so that `--help`, `--version` and a usage error come out in the language too.
     chaveiro::language::select_process_language();
     let command = match cli::parse(std::env::args_os().skip(1)) {

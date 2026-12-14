@@ -88,6 +88,9 @@ thread_local! {
 }
 
 fn main() -> ExitCode {
+    // Before anything that can panic: the default hook would print the message, and with it
+    // whatever value the program was holding.
+    chaveiro_platform::panic_report::install();
     match arguments::parse(std::env::args_os().skip(1)) {
         Ok(Invocation::Help) => {
             print!("{}", arguments::USAGE);
