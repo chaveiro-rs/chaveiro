@@ -15,7 +15,9 @@ use crate::keyfile::key_file_key;
 ///
 /// Wiped on drop. `Debug` prints no contents.
 pub struct CompositeKey {
-    digest: Zeroizing<[u8; 32]>,
+    // Boxed so that the digest has one place: a move copies the pointer, and the copy a
+    // move of the array would leave behind (in a channel, a job, a vector) is never wiped.
+    digest: Box<Zeroizing<[u8; 32]>>,
 }
 
 impl CompositeKey {
@@ -43,14 +45,14 @@ impl CompositeKey {
             let part = key_file_key(key_file)?;
             hasher.update(*part);
         }
-        Ok(Self { digest: Zeroizing::new(hasher.finalize().into()) })
+        Ok(Self { digest: Box::new(Zeroizing::new(hasher.finalize().into())) })
     }
 
     /// Rebuilds a composite key from the digest [`CompositeKey::expose_digest`] returned,
     /// for a caller that sealed it and unseals it to reopen the database.
     #[must_use]
     pub fn from_digest(digest: [u8; 32]) -> Self {
-        Self { digest: Zeroizing::new(digest) }
+        Self { digest: Box::new(Zeroizing::new(digest)) }
     }
 
     /// The 32-byte digest that goes into the KDF. Treat it as a password: seal it, and wipe
@@ -77,14 +79,15 @@ impl fmt::Debug for CompositeKey {
 ///
 /// Wiped on drop. `Debug` prints no contents.
 pub struct TransformedKey {
-    bytes: Zeroizing<[u8; 32]>,
+    // Boxed for the same reason as `CompositeKey::digest`.
+    bytes: Box<Zeroizing<[u8; 32]>>,
 }
 
 impl TransformedKey {
     /// Wraps 32 bytes returned earlier by [`TransformedKey::as_bytes`].
     #[must_use]
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self { bytes: Zeroizing::new(bytes) }
+        Self { bytes: Box::new(Zeroizing::new(bytes)) }
     }
 
     /// The key bytes, for sealing. Treat them as a password.
@@ -177,6 +180,21 @@ mod tests {
     fn transformed_key_round_trips_through_bytes() {
         let key = TransformedKey::from_bytes([7u8; 32]);
         assert_eq!(TransformedKey::from_bytes(*key.as_bytes()).as_bytes(), &[7u8; 32]);
+    }
+
+    #[test]
+    fn moving_a_key_leaves_its_bytes_where_they_were() {
+        let composite = CompositeKey::new(Some("pw"), None).unwrap();
+        let transformed = TransformedKey::from_bytes([7u8; 32]);
+        let (digest_at, bytes_at) =
+            (composite.expose_digest().as_ptr(), transformed.as_bytes().as_ptr());
+        // Into the heap and out again, as a job sent to another thread does.
+        let moved = *Box::new((composite, transformed));
+        assert_eq!(
+            (moved.0.expose_digest().as_ptr(), moved.1.as_bytes().as_ptr()),
+            (digest_at, bytes_at),
+            "(key bytes after a move): expected them at the address they were made at"
+        );
     }
 
     #[test]
