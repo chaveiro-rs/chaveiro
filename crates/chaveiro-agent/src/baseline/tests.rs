@@ -165,6 +165,39 @@ fn a_vault_the_baseline_does_not_know_loosens_it() {
     assert!(!both.is_loosened_by(&renamed, &[]), "(a vault dropped): expected no loosening");
 }
 
+/// #208: the baseline records what each vault reads, so a name it knows pointed at another
+/// database is a vault it does not know. A record from before the source was recorded
+/// serializes as it did, so its MAC holds, and matches any source.
+#[test]
+fn a_known_vault_name_pointed_at_another_source_loosens_the_baseline() {
+    let work = |path: &str| {
+        config_of(&format!(
+            "[vaults.default]\nserver = \"https://v\"\n\
+             [vaults.work]\nkind = \"keepass\"\npath = \"{path}\"\ncli_gate = \"master\"\n"
+        ))
+    };
+    let approved = Approved::of(&work("~/work.kdbx"), &[]);
+    let text = serde_json::to_string(&approved).unwrap();
+    assert!(
+        text.contains(r#""source":"keepass ~/work.kdbx""#),
+        "(record): expected the source of work | received: {text}"
+    );
+    assert!(!approved.is_loosened_by(&work("~/work.kdbx"), &[]), "(same source): expected none");
+    assert!(
+        approved.is_loosened_by(&work("~/other.kdbx"), &[]),
+        "(work on another database): expected a loosening"
+    );
+
+    let before_sources = r#"{"cli_gate":"master","lock_after":"15m","relock_on":[],"clipboard_clear":"30s","quick_unlock_max_age":"14d","quick_unlock_after_restart":false}"#;
+    let vault: ApprovedVault = serde_json::from_str(before_sources).unwrap();
+    assert_eq!(vault.source, None, "(record without a source): expected none");
+    assert_eq!(
+        serde_json::to_string(&vault).unwrap(),
+        before_sources,
+        "(record without a source): expected the same serialization"
+    );
+}
+
 #[test]
 fn what_one_run_records_the_next_start_verifies_with_the_same_key() {
     let directory = key_directory("baseline-roundtrip");
@@ -1348,6 +1381,61 @@ fn a_vault_unlock_authenticates_the_baseline_and_a_loosened_vault_setting_is_ask
         settings.iter().map(|change| change.setting.as_str()).collect::<Vec<_>>(),
         ["vault.cli_gate"]
     );
+}
+
+/// #208: a file that renames the `[vault]` the baseline approved to `[vaults.x]`, same
+/// database, and loosens every setting while the agent is down is served the defaults for
+/// x until the unlock, and the unlock asks about x as a vault added. Holding x to its own
+/// settings, and comparing against what was served, adopted the file with no dialog.
+#[test]
+fn a_vault_renamed_while_the_agent_was_down_is_held_and_asked_about_as_added() {
+    let config = format!("{HEADER}{VAULT_SECTION}cli_gate = \"master\"\n");
+    let sandbox = Sandbox::new("baseline-vault-renamed", &config);
+    let account =
+        || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start_with_vault(&sandbox, &dialog, account());
+    let unlocked = caller_response(&first, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
+    wait_until("the baseline to be written", || baseline_text(&sandbox).is_some());
+    stop(first);
+
+    sandbox.write_config(&format!(
+        "{HEADER}\n[vaults.x]\nserver = \"https://vault.example.com\"\ncli_gate = \"none\"\n\
+         lock_after = \"never\"\nrelock_on = []\n"
+    ));
+    let dialog =
+        ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Deny]);
+    let second = start_with_vault(&sandbox, &dialog, account());
+    assert_eq!(
+        second.state().vault_cli_gate("x"),
+        Gate::Confirm,
+        "(x before the unlock): expected the default, a vault the baseline does not know"
+    );
+
+    let unlocked = caller_response(&second, &Request::VaultUnlock);
+    assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
+    wait_until("the refusal to reach the status", || {
+        status_of(&second)
+            .configuration
+            .is_some_and(|standing| standing.detail.contains("not loaded"))
+    });
+    let shown = dialog.shown();
+    assert_eq!(
+        shown.len(),
+        2,
+        "(dialogs): expected the unlock then the reload | received: {shown:?}"
+    );
+    let proto::Action::ReloadConfiguration { settings, .. } = &shown[1].action else {
+        panic!("(second dialog): expected the reload | received: {:?}", shown[1].action);
+    };
+    let asked: Vec<&str> = settings.iter().map(|change| change.setting.as_str()).collect();
+    assert_eq!(
+        asked,
+        ["vaults.x", "vaults.x.cli_gate", "vaults.x.lock_after", "vaults.x.relock_on"],
+        "(settings asked about): expected x as added, compared with the defaults"
+    );
+    assert_eq!(second.state().vault_cli_gate("x"), Gate::Confirm, "(x refused): expected held");
 }
 
 #[test]

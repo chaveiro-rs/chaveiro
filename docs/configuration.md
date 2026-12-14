@@ -374,9 +374,10 @@ directory's `vaults/<name>`, and a vault renamed in the file is a new vault: log
 or turn quick unlock on again. The vaults are opened when the agent starts; one added,
 removed or pointed elsewhere takes a restart, and until then `chaveiro status` says so.
 
-A reload that adds a vault is a loosening, asked first like any other: a vault serves its
-SSH keys and takes a master password in the agent's dialogs. The record of what you
-approved keeps each vault's settings by name, and only the default vault, or the first one
+A reload that adds a vault, or points a name at another database or account, is a
+loosening, asked first like any other: a vault serves its SSH keys and takes a master
+password in the agent's dialogs. The record of what you approved keeps each vault's
+settings and source by name, and only the default vault, or the first one
 without it, authenticates that record.
 
 A `[keys.<name>]` entry with `source = "vault"` names its vault with `vault = "<name>"`.

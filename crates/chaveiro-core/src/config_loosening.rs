@@ -15,7 +15,7 @@
 //! |------------------------|------------------------------------------------------------|
 //! | `agent.burst`          | "allow this process" lasts longer                          |
 //! | `agent.allow_screen_capture` | it goes from `false` to `true`                     |
-//! | `vault`, `vaults.<name>` | the vault was not in the file before                     |
+//! | `vault`, `vaults.<name>` | the vault was not in the file before, or reads another source |
 //! | `….cli_gate`           | it asks for less, as a key's `gate` does                   |
 //! | `….lock_after`         | it is longer, or `never`                                   |
 //! | `….relock_on`          | an event is removed                                        |
@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
-use crate::config::{Config, VaultConfig, default_file_key_policy};
+use crate::config::{Config, VaultConfig, VaultSource, default_file_key_policy};
 use crate::duration::format_duration;
 use crate::policy::{Gate, KeyPolicy, RelockEvent};
 use crate::policy_change::{PolicyChange, policy_changes};
@@ -88,17 +88,34 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         let (before, after) = (old.vault(name), new.vault(name));
         // The table the file writes now, or the one it wrote for a vault it dropped.
         let Some(table) = after.or(before).map(|vault| vault.table.as_str()) else { continue };
-        if let (None, Some(added)) = (before, after) {
-            // A vault serves its SSH keys and takes a master password in the agent's
-            // dialogs: one the user did not approve is not taken in unasked.
-            let label = added.source.label().to_owned();
-            push_change(&mut changes, table.to_owned(), "none".to_owned(), label, true);
+        // A vault serves its SSH keys and takes a master password in the agent's dialogs:
+        // one the user did not approve is not taken in unasked, and neither is a name the
+        // user approved pointed at another database or account.
+        match (before, after) {
+            (None, Some(added)) => {
+                let to = source_text(&added.source);
+                push_change(&mut changes, table.to_owned(), "none".to_owned(), to, true);
+            }
+            (Some(before), Some(after)) if before.source.identity() != after.source.identity() => {
+                let (from, to) = (source_text(&before.source), source_text(&after.source));
+                push_change(&mut changes, table.to_owned(), from, to, true);
+            }
+            _ => {}
         }
         let before = before.map_or_else(VaultSettings::defaults, VaultSettings::of);
         let after = after.map_or_else(VaultSettings::defaults, VaultSettings::of);
         before.push_changes_to(&after, table, &mut changes);
     }
     changes
+}
+
+/// The source of a vault in a dialog row: the database path, or the server with the
+/// account the file names.
+fn source_text(source: &VaultSource) -> String {
+    match source.email() {
+        Some(email) => format!("{} ({email})", source.label()),
+        None => source.label().to_owned(),
+    }
 }
 
 /// Adds the change of `setting` to `changes`, when there is one.
@@ -254,6 +271,10 @@ pub struct SecuritySettings {
     pub allow_screen_capture: bool,
     /// The settings of each vault, by its name.
     pub vaults: BTreeMap<String, VaultSettings>,
+    /// What each vault reads, by its name, as [`VaultSource::identity`] writes it. A vault
+    /// of `vaults` that has none here matches any source: a baseline written before the
+    /// sources were recorded.
+    pub sources: BTreeMap<String, String>,
 }
 
 impl SecuritySettings {
@@ -268,12 +289,25 @@ impl SecuritySettings {
                 .iter()
                 .map(|vault| (vault.name.clone(), VaultSettings::of(vault)))
                 .collect(),
+            sources: config
+                .vaults
+                .iter()
+                .map(|vault| (vault.name.clone(), vault.source.identity()))
+                .collect(),
         }
     }
 
+    /// Whether these settings have the vault called `name`, reading what `source` names.
+    #[must_use]
+    pub fn knows_vault(&self, name: &str, source: Option<&str>) -> bool {
+        self.vaults.contains_key(name)
+            && self.sources.get(name).is_none_or(|known| Some(known.as_str()) == source)
+    }
+
     /// The settings no looser than `approved` or `wanted`, for the vaults of `wanted`. A
-    /// vault `approved` does not have keeps the settings `wanted` gives it:
-    /// [`SecuritySettings::adds_vaults`] tells whether there is one.
+    /// vault `approved` does not know, by name and source, is held to the defaults, as a
+    /// key the baseline does not know is: [`SecuritySettings::adds_vaults`] tells whether
+    /// there is one.
     #[must_use]
     pub fn stricter(approved: &Self, wanted: &Self) -> Self {
         Self {
@@ -283,20 +317,28 @@ impl SecuritySettings {
                 .vaults
                 .iter()
                 .map(|(name, settings)| {
-                    let held = approved.vaults.get(name).map_or_else(
-                        || settings.clone(),
+                    let known = approved
+                        .knows_vault(name, wanted.sources.get(name).map(String::as_str))
+                        .then(|| approved.vaults.get(name))
+                        .flatten();
+                    let held = known.map_or_else(
+                        || VaultSettings::stricter(&VaultSettings::defaults(), settings),
                         |approved| VaultSettings::stricter(approved, settings),
                     );
                     (name.clone(), held)
                 })
                 .collect(),
+            sources: wanted.sources.clone(),
         }
     }
 
-    /// Whether `wanted` has a vault that `approved` does not.
+    /// Whether `wanted` has a vault that `approved` does not know, by name and source.
     #[must_use]
     pub fn adds_vaults(approved: &Self, wanted: &Self) -> bool {
-        wanted.vaults.keys().any(|name| !approved.vaults.contains_key(name))
+        wanted
+            .vaults
+            .keys()
+            .any(|name| !approved.knows_vault(name, wanted.sources.get(name).map(String::as_str)))
     }
 
     /// `config` with these settings in place of its own. A vault these hold no settings
@@ -529,19 +571,62 @@ mod tests {
         );
     }
 
-    /// #208: a vault the approved settings do not have keeps its own settings, and is what
-    /// `adds_vaults` reports.
+    /// #208: a vault the approved settings do not have is held to the defaults, as a key the
+    /// baseline does not know is, and is what `adds_vaults` reports. Keeping its own
+    /// settings let a file rename `[vault]` to `[vaults.x]` with `cli_gate = "none"` and
+    /// have that served before anyone approved it.
     #[test]
-    fn a_vault_the_approved_settings_lack_is_reported_and_left_as_it_is() {
+    fn a_vault_the_approved_settings_lack_is_reported_and_held_to_the_defaults() {
         let approved = SecuritySettings::of(&config(VAULT));
         let wanted = SecuritySettings::of(&config(
             "[vaults.default]\nserver = \"https://vault.example.com\"\n\
-             [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\ncli_gate = \"none\"\n",
+             [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\ncli_gate = \"none\"\n\
+             lock_after = \"never\"\nrelock_on = []\n",
         ));
         assert!(SecuritySettings::adds_vaults(&approved, &wanted));
         assert!(!SecuritySettings::adds_vaults(&wanted, &approved));
         let merged = SecuritySettings::stricter(&approved, &wanted);
-        assert_eq!(merged.vaults["work"].cli_gate, Gate::None);
+        assert_eq!(
+            merged.vaults["work"],
+            VaultSettings::defaults(),
+            "(work): expected the defaults"
+        );
+    }
+
+    /// #208: a name the approved settings know, reading another source, is a vault they do
+    /// not know; a record without sources matches any.
+    #[test]
+    fn a_known_vault_name_on_another_source_is_an_added_vault() {
+        let work = |path: &str| {
+            format!("[vaults.work]\nkind = \"keepass\"\npath = \"{path}\"\ncli_gate = \"none\"\n")
+        };
+        let approved = SecuritySettings::of(&config(&work("~/work.kdbx")));
+        let wanted = SecuritySettings::of(&config(&work("~/other.kdbx")));
+        assert!(SecuritySettings::adds_vaults(&approved, &wanted));
+        assert_eq!(
+            SecuritySettings::stricter(&approved, &wanted).vaults["work"].cli_gate,
+            Gate::Confirm
+        );
+
+        let without_sources = SecuritySettings { sources: BTreeMap::new(), ..approved };
+        assert!(!SecuritySettings::adds_vaults(&without_sources, &wanted));
+
+        assert_eq!(
+            changes(&work("~/work.kdbx"), &work("~/other.kdbx")),
+            [row("vaults.work", "~/work.kdbx", "~/other.kdbx", true)]
+        );
+        let account = |email: &str| {
+            format!("[vault]\nserver = \"https://vault.example.com\"\nemail = \"{email}\"\n")
+        };
+        assert_eq!(
+            changes(&account("me@example.com"), &account("them@example.com")),
+            [row(
+                "vault",
+                "https://vault.example.com (me@example.com)",
+                "https://vault.example.com (them@example.com)",
+                true
+            )]
+        );
     }
 
     #[test]

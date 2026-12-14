@@ -85,10 +85,16 @@ impl Loosening {
                 })
             })
             .collect();
-        let mut settings: Vec<SettingChange> = setting_changes(&state.config_in_effect(), new)
-            .into_iter()
-            .filter(|change| change.loosens)
-            .collect();
+        // A vault served before anyone approved it, held to the defaults at a start, is
+        // not one the user approved: compared without it, it is asked about as added.
+        let mut in_effect = state.config_in_effect();
+        if let Some(approved) = state.baseline.approved_settings() {
+            in_effect
+                .vaults
+                .retain(|vault| approved.knows_vault(&vault.name, Some(&vault.source.identity())));
+        }
+        let mut settings: Vec<SettingChange> =
+            setting_changes(&in_effect, new).into_iter().filter(|change| change.loosens).collect();
         settings.extend(prompter_change(state, new));
         Self { keys, settings }
     }

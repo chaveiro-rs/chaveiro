@@ -320,11 +320,18 @@ struct ApprovedVault {
     clipboard_clear: String,
     quick_unlock_max_age: String,
     quick_unlock_after_restart: bool,
+    /// What the vault reads, as [`chaveiro_core::config::VaultSource::identity`] writes it,
+    /// so a name the user approved pointed at another database or account is a vault the
+    /// baseline does not know. Left out of a record written before it was recorded, which
+    /// serializes as it did and matches any source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 impl ApprovedVault {
-    fn of(settings: &VaultSettings) -> Self {
+    fn of(settings: &VaultSettings, source: Option<String>) -> Self {
         Self {
+            source,
             cli_gate: settings.cli_gate.to_string(),
             lock_after: settings.lock_after.map_or_else(|| "never".to_owned(), format_duration),
             relock_on: settings.relock_on.iter().map(ToString::to_string).collect(),
@@ -406,12 +413,15 @@ impl Approved {
                     .get(VaultConfig::DEFAULT_NAME)
                     .cloned()
                     .unwrap_or_else(VaultSettings::defaults),
+                settings.sources.get(VaultConfig::DEFAULT_NAME).cloned(),
             ),
             vaults: settings
                 .vaults
                 .iter()
                 .filter(|(name, _)| *name != VaultConfig::DEFAULT_NAME)
-                .map(|(name, vault)| (name.clone(), ApprovedVault::of(vault)))
+                .map(|(name, vault)| {
+                    (name.clone(), ApprovedVault::of(vault, settings.sources.get(name).cloned()))
+                })
                 .collect(),
         }
     }
@@ -421,14 +431,25 @@ impl Approved {
         let burst = parse_duration(&self.agent.burst)
             .map_err(|message| format!("(agent.burst): {message}"))?;
         let mut vaults = BTreeMap::new();
-        vaults.insert(VaultConfig::DEFAULT_NAME.to_owned(), self.vault.to_settings("vault")?);
-        for (name, vault) in &self.vaults {
-            vaults.insert(name.clone(), vault.to_settings(&format!("vaults.{name}"))?);
+        let mut sources = BTreeMap::new();
+        let named = self.vaults.iter().map(|(name, vault)| (name.as_str(), vault));
+        for (name, vault) in std::iter::once((VaultConfig::DEFAULT_NAME, &self.vault)).chain(named)
+        {
+            let table = if name == VaultConfig::DEFAULT_NAME {
+                "vault".to_owned()
+            } else {
+                format!("vaults.{name}")
+            };
+            vaults.insert(name.to_owned(), vault.to_settings(&table)?);
+            if let Some(source) = &vault.source {
+                sources.insert(name.to_owned(), source.clone());
+            }
         }
         Ok(SecuritySettings {
             burst,
             allow_screen_capture: self.agent.allow_screen_capture,
             vaults,
+            sources,
         })
     }
 
@@ -753,6 +774,12 @@ impl ConfigBaseline {
             return config;
         };
         SecuritySettings::stricter(&approved, &SecuritySettings::of(&config)).applied_to(config)
+    }
+
+    /// The settings outside the keys the configuration in force is held to. `None` without
+    /// a baseline, or with one whose settings do not parse.
+    pub(crate) fn approved_settings(&self) -> Option<SecuritySettings> {
+        self.inner().floor.as_ref().and_then(|floor| floor.settings().ok())
     }
 
     /// Holds each key file of `entries` to the policy the baseline records for it, or, for

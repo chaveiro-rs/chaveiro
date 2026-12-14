@@ -145,6 +145,19 @@ impl VaultSource {
         }
     }
 
+    /// What tells this source from another in a baseline of the configuration: its kind,
+    /// then the database path, or the server and the account email, as the file writes
+    /// them. Two vaults with the same name and another identity read different secrets.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        match self {
+            Self::Bitwarden { server, email } => {
+                format!("bitwarden {server} {}", email.as_deref().unwrap_or_default())
+            }
+            Self::KeePass { path, .. } => format!("keepass {path}"),
+        }
+    }
+
     /// The account email the configuration names, for a source that has accounts.
     #[must_use]
     pub fn email(&self) -> Option<&str> {

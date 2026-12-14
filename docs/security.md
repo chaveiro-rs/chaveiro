@@ -1120,7 +1120,8 @@ anything:
   its default: `relock_on` left out names every event, so writing `relock_on = []` is asked
   first. With [several vaults](configuration.md#several-vaults) each vault's settings are
   compared with those of the vault of the same name, and a vault the file adds loosens by
-  itself: it serves its SSH keys and takes a master password in the agent's dialogs.
+  itself: it serves its SSH keys and takes a master password in the agent's dialogs. So
+  does a name pointed at another database, or at another server or account.
 - When nothing loosens, the file loads as before, without a dialog and without a record.
 - When something does, one dialog lists every loosened key with its changes and every
   loosened setting, and starts on Cancel. It asks for one proof, whatever the number of
@@ -1152,7 +1153,8 @@ start only; approving it is what lets that start use it.
 A restart has no running configuration to compare the file with, so the agent keeps one: a
 baseline of what you last approved, in `config-baseline.json` in the state directory. It
 holds, for each key file served, its name, fingerprint and policy; the `[agent].burst` and
-each vault's settings a reload compares, by the vault's name; and `[agent].prompter`. It is written whenever the
+each vault's settings a reload compares and what the vault reads (its database path, or
+its server and account), by the vault's name; and `[agent].prompter`. It is written whenever the
 agent loads something you approved: a reload that loosened nothing or that you allowed, a
 policy edit from the window, and the first unlock of a start that found no baseline.
 
@@ -1176,9 +1178,10 @@ What a start does:
   `[vault]` times; a key's own `burst` is on only when every side whose gate asks has it
   on, so a file that turns the gate off does not take the approved burst away); a key the
   baseline does not know gets what an entry that sets only its path gets. A file that only
-  tightens is served as written. A vault the baseline does not know opens with the
-  settings the file gives it, and the file counts as loosening, so the unlock that checks
-  the baseline asks about it.
+  tightens is served as written. A vault the baseline does not know, by name or by what
+  it reads, is served with the stricter of the file and the defaults, and the file counts
+  as loosening, so the unlock that checks the baseline asks about it as a vault added.
+  Renaming `[vault]` to `[vaults.<name>]` makes such a vault.
 - A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
   until the baseline is verified and names it. Before that the baseline cannot be checked,
   so what it says about the prompter is not believed. A file that names another prompter
