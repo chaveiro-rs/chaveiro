@@ -669,7 +669,9 @@ fn an_item_that_changes_while_the_dialog_is_open_is_not_moved() {
 
 #[test]
 fn a_copy_that_loses_a_secret_or_its_totp_does_not_read_back() {
-    let cases: [(&str, fn(&mut EditableItem), &str); 2] = [
+    /// A label, what the server changes in the copy, and the part the error names.
+    type Case = (&'static str, fn(&mut EditableItem), &'static str);
+    let cases: [Case; 2] = [
         (
             "password",
             |item| {
