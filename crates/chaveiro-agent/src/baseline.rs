@@ -1123,6 +1123,11 @@ impl ConfigBaseline {
             })
         };
         let in_floor = floor.as_ref().and_then(named).flatten();
+        // The baseline read at start names this very source but is not checked yet: the
+        // dialogs say that, not that no configuration names it.
+        let unverified = inner.verified.is_none()
+            && matches!(inner.standing, Standing::Waiting { .. })
+            && in_floor.as_ref().is_some_and(|(same, _)| *same);
         // The words of what was approved: the verified baseline's, else the floor's.
         let approved = inner
             .verified
@@ -1132,7 +1137,7 @@ impl ConfigBaseline {
             .or(in_floor)
             .filter(|(same, _)| !same)
             .map(|(_, words)| words);
-        Some(proto::UnapprovedVaultSource { source: source_words(&identity), approved })
+        Some(proto::UnapprovedVaultSource { source: source_words(&identity), approved, unverified })
     }
 
     /// Takes `config` and the key files `entries` serve for it as what the user approved:

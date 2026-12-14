@@ -2230,6 +2230,14 @@ msgid "Change the vault"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Sync with {server}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Sync the vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Refuse {program}"
 msgstr ""
 

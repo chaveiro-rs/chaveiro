@@ -295,20 +295,37 @@ pub(crate) fn login_with_api_key(
         state.audit.record(AuditEvent {
             reason: Some(crate::daemon::UNAPPROVED_SOURCE_REASON.to_owned()),
             subject: Some(account).filter(|account| !account.is_empty()),
-            purpose: Some(format!(
-                "API key login refused: no configuration you approved names {}",
-                unapproved.source
-            )),
+            purpose: Some(if unapproved.unverified {
+                format!(
+                    "API key login refused: the configuration that names {} is not verified yet",
+                    unapproved.source
+                )
+            } else {
+                format!(
+                    "API key login refused: no configuration you approved names {}",
+                    unapproved.source
+                )
+            }),
             ..vault_event(AuditAction::Login, AuditOutcome::Refused, "", caller)
         });
         return Err(ControlError::new(
             ErrorCode::NotApproved,
-            format!(
-                "(vault login): expected a vault source a configuration you approved names | \
-                 received: {}. Run `chaveiro reload` to approve the file if you made the \
-                 change, then log in again.",
-                unapproved.source
-            ),
+            if unapproved.unverified {
+                format!(
+                    "(vault login): expected a vault source a verified configuration names | \
+                     received: {}, named by the configuration you approved, which no unlock \
+                     has checked since the agent started. Run `chaveiro reload` to approve the \
+                     file, then log in again.",
+                    unapproved.source
+                )
+            } else {
+                format!(
+                    "(vault login): expected a vault source a configuration you approved names \
+                     | received: {}. Run `chaveiro reload` to approve the file if you made the \
+                     change, then log in again.",
+                    unapproved.source
+                )
+            },
         )
         .with_reason(crate::daemon::UNAPPROVED_SOURCE_REASON));
     }

@@ -246,6 +246,7 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
         Some(proto::UnapprovedVaultSource {
             source: "https://evil (ana@example.com)".into(),
             approved: Some("https://v (ana@example.com)".into()),
+            unverified: false
         }),
         "(changed server): expected both"
     );
@@ -257,6 +258,7 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
         Some(proto::UnapprovedVaultSource {
             source: "~/other.kdbx".into(),
             approved: Some("~/work.kdbx".into()),
+            unverified: false
         }),
         "(changed path): expected both"
     );
@@ -265,7 +267,11 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
             "extra",
             &source_of("[vaults.extra]\nserver = \"https://v\"\n", "extra")
         ),
-        Some(proto::UnapprovedVaultSource { source: "https://v".into(), approved: None }),
+        Some(proto::UnapprovedVaultSource {
+            source: "https://v".into(),
+            approved: None,
+            unverified: false
+        }),
         "(a vault the baseline does not name): expected it new"
     );
 }
@@ -278,7 +284,11 @@ fn a_source_counts_as_approved_only_once_someone_approved_it() {
     let text = "[vault]\nserver = \"https://v\"\n";
     let config = config_of(text);
     let source = config.vault("default").unwrap().source.clone();
-    let new = Some(proto::UnapprovedVaultSource { source: "https://v".into(), approved: None });
+    let new = Some(proto::UnapprovedVaultSource {
+        source: "https://v".into(),
+        approved: None,
+        unverified: false,
+    });
 
     let file = Arc::new(MemoryBaselineFile::default());
     let audit = Arc::new(CollectedAudit::default());
@@ -306,7 +316,11 @@ fn a_source_counts_as_approved_only_once_someone_approved_it() {
 fn only_a_device_used_before_warns_when_the_baseline_is_missing() {
     let config = config_of("[vault]\nserver = \"https://v\"\n");
     let source = config.vault("default").unwrap().source.clone();
-    let new = Some(proto::UnapprovedVaultSource { source: "https://v".into(), approved: None });
+    let new = Some(proto::UnapprovedVaultSource {
+        source: "https://v".into(),
+        approved: None,
+        unverified: false,
+    });
     let audit = Arc::new(CollectedAudit::default());
 
     let fresh = baseline_over(&Arc::new(MemoryBaselineFile::default()), &audit, &config, true);

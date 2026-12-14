@@ -460,7 +460,11 @@ fn an_unapproved_vault_source_starts_the_keyboard_on_cancel() {
     let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
     let failures = in_each_language(|| {
         let mut failures = Vec::new();
-        for name in ["vault-login-changed-source.json", "keepass-change-key-new-source.json"] {
+        for name in [
+            "vault-login-changed-source.json",
+            "vault-login-unverified-source.json",
+            "keepass-change-key-new-source.json",
+        ] {
             for limit in [view::dialog_height_limit(None), view::dialog_height_limit(Some(0.0))] {
                 let place = format!("(request {name}, limit {limit} px) as it opens");
                 let (window, prompt_view) = match open_armed(&display, name, limit) {

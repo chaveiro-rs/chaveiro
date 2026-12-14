@@ -131,7 +131,7 @@ const fn kind_of(action: AuditAction) -> ActivityKind {
         // A vault item read or written.
         AuditAction::Reveal | AuditAction::Write => ActivityKind::Reveal,
         AuditAction::Unlock | AuditAction::Lock | AuditAction::Policy => ActivityKind::Lock,
-        AuditAction::Login | AuditAction::Logout => ActivityKind::Account,
+        AuditAction::Login | AuditAction::Logout | AuditAction::Sync => ActivityKind::Account,
         AuditAction::Mutate | AuditAction::Helper | AuditAction::Unknown => ActivityKind::Caution,
     }
 }

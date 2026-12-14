@@ -269,6 +269,8 @@ pub(crate) struct DaemonState {
     /// Something on the device showed an earlier run before this start opened anything
     /// (see [`device_used_before`]).
     used_before_start: bool,
+    /// The state itself, for work it hands to a thread of its own.
+    myself: OnceLock<std::sync::Weak<DaemonState>>,
     problems: Mutex<Vec<KeyProblem>>,
     pub(crate) started: SystemTime,
     started_at: Instant,
@@ -628,6 +630,10 @@ impl DaemonState {
     /// Tells each vault whether the baseline names its source, for the dialogs that take
     /// its secrets, and records the first unlock of a vault whose source it does not name.
     /// Called after each change of the baseline and each change of a vault.
+    fn myself(&self) -> Option<Arc<Self>> {
+        self.myself.get().and_then(std::sync::Weak::upgrade)
+    }
+
     fn follow_source_approvals(&self) {
         let _one_at_a_time = self.source_approvals.lock().unwrap_or_else(PoisonError::into_inner);
         let approved_warnings = self.baseline.take_approved_warnings();
@@ -654,6 +660,38 @@ impl DaemonState {
             // warning may have trusted the source since.
             let unlocked_past = vault.service.first_unapproved_unlock();
             vault.service.set_unapproved_source(unapproved, unlock_checks_the_floor);
+            if let Some(refused) = vault.service.first_network_refusal() {
+                let (action, what) = match refused {
+                    crate::vault::NetworkUse::Sync => (AuditAction::Sync, "sync"),
+                    crate::vault::NetworkUse::Write => (AuditAction::Write, "write"),
+                };
+                self.audit.record(AuditEvent {
+                    purpose: Some(format!(
+                        "{what} refused: {} reads a source the configuration baseline does not \
+                         name yet, so its session stays on the device",
+                        vault.source
+                    )),
+                    reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
+                    subject: Some(vault.source.clone()),
+                    vault: vault.audit_name(),
+                    ..AuditEvent::new(action, AuditOutcome::Refused)
+                });
+            }
+            // The baseline was verified, or the user approved the source, since a sync was
+            // held back: the first sync after a restart can come before the unlock's key
+            // checks the baseline. Apart from this thread, which may be a dialog's.
+            if vault.service.take_held_back_sync() {
+                let index = self.vaults.iter().position(|open| std::ptr::eq(open, vault));
+                if let (Some(index), Some(state)) = (index, self.myself()) {
+                    let _ = chaveiro_core::secret::scrubbing_thread("vault-held-sync").spawn(
+                        move || {
+                            if let Some(vault) = state.vaults.get(index) {
+                                commands::sync_unattended(vault);
+                            }
+                        },
+                    );
+                }
+            }
             let Some(unapproved) = unlocked_past else { continue };
             let purpose = match &unapproved.approved {
                 Some(approved) => format!(
@@ -717,9 +755,15 @@ impl DaemonState {
         // The keys this run can produce: the key of the vault that seals the baseline, and
         // each key file's with a passphrase. A baseline that waits for another one is never
         // checked.
-        let checking_vault = self
-            .default_or_first_vault()
-            .map(|vault| (vault.name.clone(), MacKey::id_of_vault(&vault.source)));
+        // Taken from the file, not from the vaults that opened: a default vault that failed
+        // to open still names the key the baseline waits for, and its own problem says why
+        // the unlock does not come.
+        let checking_vault = file
+            .vaults
+            .iter()
+            .find(|vault| vault.name == VaultConfig::DEFAULT_NAME)
+            .or_else(|| file.vaults.first())
+            .map(|vault| (vault.name.clone(), MacKey::id_of_vault(vault.source.label())));
         let expected_keys = checking_vault
             .iter()
             .map(|(_, key_id)| key_id.clone())
@@ -1749,7 +1793,9 @@ impl Daemon {
             baseline,
             baseline_keys: Mutex::new(baseline_keys),
             suspend_wait: OnceLock::new(),
+            myself: OnceLock::new(),
         });
+        let _ = state.myself.set(Arc::downgrade(&state));
         // An approved warned dialog approves the vault it unlocked, and every dialog's
         // warning is refreshed at once, the ssh-sign path's included.
         let approvals = Arc::downgrade(&state);

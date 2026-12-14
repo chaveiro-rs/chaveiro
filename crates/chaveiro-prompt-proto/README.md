@@ -102,6 +102,10 @@ names, is what it read there:
  "approved":"https://vault.example.com (ana@example.com)"}}
 ```
 
+`unverified: true`, with no `approved`, says the configuration the user approved does
+name this source, but the agent has not checked it since it started: a program could have
+written it. The field is left out when false.
+
 A prompter shows both before the password field, as a warning, and makes going on a
 deliberate step: the stock prompter starts on its refusing button and keeps its approving
 one off until the list was read. Unlike `quick-unlock`, every prompter gets the field. One

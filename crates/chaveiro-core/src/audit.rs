@@ -28,6 +28,9 @@ pub enum AuditAction {
     /// A write to the vault: a login item created, edited or moved to the trash. The
     /// purpose says which: `create`, `edit <fields>`, `trash`.
     Write,
+    /// A sync of the vault with its server. Recorded only when one is refused: the
+    /// vault's source is not approved, with the reason `unapproved-source`.
+    Sync,
     /// A program the agent starts, the dialog or the window, that the agent would not
     /// start or would not trust: it changed since the agent started, or another program was
     /// attached to it. The subject is the program's file name; the reason, `helper-changed`
@@ -53,6 +56,7 @@ impl AuditAction {
             Self::Mutate => "mutate",
             Self::Policy => "policy",
             Self::Write => "write",
+            Self::Sync => "sync",
             Self::Helper => "helper",
             Self::Unknown => "unknown",
         }
@@ -302,6 +306,7 @@ mod tests {
             AuditAction::Mutate,
             AuditAction::Policy,
             AuditAction::Write,
+            AuditAction::Sync,
             AuditAction::Helper,
             AuditAction::Unknown,
         ] {

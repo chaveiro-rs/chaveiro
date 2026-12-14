@@ -106,6 +106,9 @@ msgstr "O arquivo de configuração foi editado e faz estas chaves ou configura�
 msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
 msgstr "O arquivo de configuração agora aponta este cofre para outro lugar que não o que você aprovou, e quem fez isso pode estar esperando a sua senha. Continue somente se você mesmo fez essa mudança."
 
+msgid "The configuration you approved names this vault, but it has not been checked since the agent started, and a program could have written it. Go on only if you expected to type this password here."
+msgstr "A configuração que você aprovou cita este cofre, mas ela não foi conferida desde que o agente iniciou, e um programa pode tê-la escrito. Continue somente se você esperava digitar esta senha aqui."
+
 msgid "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
 msgstr "Nenhuma configuração que você aprovou cita este cofre, e quem o adicionou pode estar esperando a sua senha. Continue somente se você mesmo o adicionou."
 

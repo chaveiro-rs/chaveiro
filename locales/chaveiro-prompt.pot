@@ -136,6 +136,10 @@ msgid "The configuration file now points this vault elsewhere than you approved,
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The configuration you approved names this vault, but it has not been checked since the agent started, and a program could have written it. Go on only if you expected to type this password here."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
 msgstr ""
 

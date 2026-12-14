@@ -512,6 +512,8 @@ pub fn activity_title(event: &AuditEvent) -> String {
             _ => tr!("Edit {item}", item = item),
         },
         (AuditAction::Write, None) => tr!("Change the vault").to_owned(),
+        (AuditAction::Sync, Some(server)) => tr!("Sync with {server}", server = server),
+        (AuditAction::Sync, None) => tr!("Sync the vault").to_owned(),
         (AuditAction::Helper, Some(program)) => tr!("Refuse {program}", program = program),
         (AuditAction::Helper, None) => tr!("Refuse a helper program").to_owned(),
         // Written by a newer agent: what it did has no words here.
@@ -1323,6 +1325,16 @@ mod tests {
         assert_eq!(
             activity_title(&event_of(AuditAction::Write, AuditOutcome::Refused)),
             "Change the vault"
+        );
+        // A sync refused for a vault source that is not approved.
+        let sync = AuditEvent {
+            subject: Some("https://vault.example.com".into()),
+            ..event_of(AuditAction::Sync, AuditOutcome::Refused)
+        };
+        assert_eq!(activity_title(&sync), "Sync with https://vault.example.com");
+        assert_eq!(
+            activity_title(&event_of(AuditAction::Sync, AuditOutcome::Refused)),
+            "Sync the vault"
         );
         assert_eq!(
             purpose_words(Some("login ana"), Some("web1.example.com")).as_deref(),

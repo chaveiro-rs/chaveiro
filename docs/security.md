@@ -1311,8 +1311,15 @@ What a start does:
   baseline waits for that vault's key and names it with the source it reads. That unlock
   produces the key and checks the MAC before the password goes anywhere: unlocking a
   Bitwarden account from its cache uses no network, and a KeePass unlock reads the file.
-  A cache is bound to the server it logged in to: opened for another server, the account
-  reads as logged out, so no unlock, sync or token refresh sends its session there.
+  The session the cache holds stays on the device too: while the source is not trusted,
+  the agent sends nothing to the server, no sync, no token refresh and no write, and the
+  audit log records the first refusal of the run as a refused `sync` or `write` with the
+  reason `unapproved-source`. The server named in the cache index is no protection here, since
+  any program running as you can edit that file. A sync held back this way runs once the
+  baseline verifies or you approve the source.
+  While the baseline read at start names the source and is not checked yet, a login
+  dialog, and the refusal of an API key login, say exactly that rather than that no
+  configuration names the vault.
   Every dialog whose secret leaves the device warns until the MAC is checked: a login
   (password or API key), whose password hash goes to the server, a KeePass database
   created or given a new key, and a write that unlocks first. So does every dialog of any

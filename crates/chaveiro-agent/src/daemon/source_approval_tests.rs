@@ -90,13 +90,22 @@ fn stop(daemon: Daemon) {
     drop(daemon.wait());
 }
 
-/// The records of the first unlock of an unapproved source.
-fn unapproved_unlock_records(sandbox: &Sandbox) -> Vec<String> {
+/// The records whose reason is an unapproved source: first unlocks, refused API key
+/// logins, refused syncs.
+fn unapproved_source_records(sandbox: &Sandbox) -> Vec<String> {
     fs::read_to_string(sandbox.options.paths.audit_log())
         .unwrap_or_default()
         .lines()
         .filter(|line| line.contains(&format!(r#""reason":"{UNAPPROVED_SOURCE_REASON}""#)))
         .map(str::to_owned)
+        .collect()
+}
+
+/// The records of the first unlock of an unapproved source.
+fn unapproved_unlock_records(sandbox: &Sandbox) -> Vec<String> {
+    unapproved_source_records(sandbox)
+        .into_iter()
+        .filter(|line| line.contains(r#""action":"unlock""#))
         .collect()
 }
 
@@ -156,6 +165,7 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
     let expected = UnapprovedVaultSource {
         source: "https://vault.attacker.example (ana@example.com)".into(),
         approved: Some("https://vault.example.com (ana@example.com)".into()),
+        unverified: false,
     };
     let default = second.state().vault_for(None).unwrap();
     assert_eq!(
@@ -245,6 +255,7 @@ fn a_changed_keepass_path_names_both_in_the_unlock_dialog_and_is_recorded_once()
     let expected = Some(UnapprovedVaultSource {
         source: "~/other.kdbx".into(),
         approved: Some("~/work.kdbx".into()),
+        unverified: false,
     });
     // `vault keepass create` of the file work reads now warns as work's unlock does; of
     // another file, nothing.
@@ -307,7 +318,11 @@ fn a_vault_added_to_an_approved_file_is_called_new() {
     unlock(&second, Some("extra"));
     assert_eq!(
         dialog.shown()[2].unapproved_source,
-        Some(UnapprovedVaultSource { source: "~/extra.kdbx".into(), approved: None }),
+        Some(UnapprovedVaultSource {
+            source: "~/extra.kdbx".into(),
+            approved: None,
+            unverified: false
+        }),
         "(extra's unlock): expected it called new"
     );
 }
@@ -326,6 +341,7 @@ fn a_missing_baseline_warns_for_a_vault_used_before() {
         Some(UnapprovedVaultSource {
             source: "https://vault.example.com (ana@example.com)".into(),
             approved: None,
+            unverified: false
         }),
         "(no baseline, a cache directory): expected the vault called new"
     );
@@ -429,7 +445,7 @@ fn an_api_key_login_to_an_unapproved_source_sends_nothing() {
         panic!("(api key login): expected a refusal | received: {answer:?}");
     };
     assert_eq!(error.reason.as_deref(), Some(UNAPPROVED_SOURCE_REASON), "{error:?}");
-    let refusals: Vec<String> = unapproved_unlock_records(&sandbox)
+    let refusals: Vec<String> = unapproved_source_records(&sandbox)
         .into_iter()
         .filter(|line| line.contains(r#""action":"login","outcome":"refused""#))
         .collect();
@@ -464,7 +480,11 @@ fn a_baseline_written_past_the_warning_records_only_the_vaults_unlocked_through_
     assert_eq!(default, None, "(default, unlocked past the warning): expected approved");
     assert_eq!(
         work,
-        Some(UnapprovedVaultSource { source: "~/work.kdbx".into(), approved: None }),
+        Some(UnapprovedVaultSource {
+            source: "~/work.kdbx".into(),
+            approved: None,
+            unverified: false
+        }),
         "(work, never unlocked): expected it still new"
     );
 }
@@ -539,7 +559,8 @@ fn a_vault_added_beside_one_used_before_is_no_first_run() {
         daemon.state().vault_for(Some("evil")).unwrap().service.unapproved_source(),
         Some(UnapprovedVaultSource {
             source: "https://vault.attacker.example".into(),
-            approved: None
+            approved: None,
+            unverified: false
         }),
         "(evil, beside a vault used before): expected a warning"
     );
@@ -734,11 +755,28 @@ fn a_baseline_forged_with_the_second_vaults_key_warns() {
         dialog.shown()[0].unapproved_source.is_some(),
         "(default's unlock): expected a warning"
     );
-    let status = call(&daemon, None, &Request::Status);
-    assert!(
-        format!("{status:?}").contains("chaveiro reload"),
-        "(status): expected a problem that says to reload | received: {status:?}"
+    assert_eq!(
+        configuration_problem(&daemon).as_deref(),
+        Some(
+            "not verified: the baseline waits for the vault (vault:https://vault.attacker.example), \
+             which no vault or key file of this configuration unlocks, so it is never checked \
+             and what you approve is not recorded; run `chaveiro reload` to load what you \
+             approve"
+        ),
+        "(status): expected the problem of a baseline that waits for a key that never comes"
     );
+}
+
+/// The `configuration` problem of the status, if any.
+fn configuration_problem(daemon: &Daemon) -> Option<String> {
+    let Response::Status(status) = call(daemon, None, &Request::Status) else {
+        panic!("(status): expected a status");
+    };
+    status
+        .problems
+        .iter()
+        .find(|problem| problem.subject == "configuration")
+        .map(|problem| problem.message.clone())
 }
 
 /// Fourth review of #310, P1-1, scenario B: a forged baseline that claims a key file's key
@@ -823,4 +861,95 @@ fn approving_one_vaults_warning_approves_that_vault_at_once() {
     // No wait: the approval refreshed the notices before the unlock returned.
     assert_eq!(default.service.unapproved_source(), None, "(default): expected approved at once");
     assert!(work.service.unapproved_source().is_some(), "(work): expected still warned");
+}
+
+/// Fifth review of #310, P1: the cache index naming the server is a file any program can
+/// edit, so a vault unlocked through the exception (no warning, the baseline not checked
+/// yet) sends its session nowhere: no sync, no write, until the baseline is verified.
+/// Here it never is: the baseline is forged.
+#[test]
+fn nothing_goes_to_the_server_of_an_unchecked_source() {
+    let config = server_vault("https://vault.attacker.example");
+    let sandbox = forged("source-no-sync", &config, "vault:https://vault.attacker.example");
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let unlocked_from_cache = account();
+    let server = unlocked_from_cache.server();
+    let daemon = start_one_with(&sandbox, &dialog, unlocked_from_cache);
+    unlock(&daemon, None);
+    assert_eq!(dialog.shown()[0].unapproved_source, None, "(the exception): expected no warning");
+    let synced = call(&daemon, None, &Request::VaultSync);
+    assert!(
+        matches!(&synced, Response::Error(error) if error.message.contains("(vault server)")),
+        "(vault-sync): expected refused for the source | received: {synced:?}"
+    );
+    wait_until("the refusal recorded", || {
+        fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default().lines().any(
+            |line| {
+                line.contains(r#""action":"sync","outcome":"refused""#)
+                    && line.contains(r#""reason":"unapproved-source""#)
+            },
+        )
+    });
+    assert_eq!(server.syncs_started(), 0, "(server): expected no sync to reach it");
+}
+
+/// Fifth review of #310, P1: after a genuine restart the first sync can come before the
+/// unlock's key checks the baseline; it is held back, then made once the baseline verifies.
+#[test]
+fn a_sync_held_back_before_the_check_runs_once_the_baseline_verifies() {
+    let sandbox = after_a_first_session(
+        "source-held-sync",
+        &server_vault("https://vault.example.com"),
+        false,
+    );
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let unlocked = account();
+    let server = unlocked.server();
+    let daemon = start_one_with(&sandbox, &dialog, unlocked);
+    unlock(&daemon, None);
+    wait_until("the baseline verified", || daemon.state().baseline.has_verified());
+    wait_until("a sync after the check", || server.syncs_started() >= 1);
+    let vault = daemon.state().vault_for(None).unwrap();
+    assert_eq!(vault.service.unapproved_source(), None, "(verified): expected approved");
+}
+
+/// Fifth review of #310, P3-b: a default vault that fails to open still names the key the
+/// baseline waits for: its own problem says why no unlock comes, and the status does not
+/// add one that says to reload, which would not help.
+#[test]
+fn a_default_vault_that_fails_to_open_adds_no_reload_problem() {
+    let sandbox =
+        after_a_first_session("source-default-unopened", &two_vaults("~/work.kdbx"), true);
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("work".into(), Box::new(FakeVaultAccount::locked()));
+    let replacements = Replacements {
+        approver: Some(Box::new(ScriptedDialog::answering(&[]))),
+        named_vault_accounts: accounts,
+        unopenable_vaults: [("default".to_owned(), "the cache is unreadable".to_owned())].into(),
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    assert_eq!(configuration_problem(&daemon), None, "(status): expected no reload problem");
+}
+
+/// Fifth review of #310, P3-a: a logged-out vault the baseline read at start names, not
+/// checked yet, is not called one no configuration names in the login dialog.
+#[test]
+fn a_login_before_the_check_says_the_configuration_is_not_checked_yet() {
+    let sandbox = after_a_first_session(
+        "source-unverified",
+        &server_vault("https://vault.example.com"),
+        false,
+    );
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
+    let logged_out =
+        FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
+    let daemon = start_one_with(&sandbox, &dialog, logged_out);
+    let expected = UnapprovedVaultSource {
+        source: "https://vault.example.com (ana@example.com)".into(),
+        approved: None,
+        unverified: true,
+    };
+    let _ = call(&daemon, None, &Request::VaultLogin { email: None, accept_kdf_change: false });
+    assert_eq!(dialog.shown()[0].unapproved_source, Some(expected), "(login dialog)");
 }

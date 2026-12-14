@@ -188,6 +188,11 @@ pub struct UnapprovedVaultSource {
     /// configuration yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<String>,
+    /// The configuration read at start names this source, but it has not been checked yet:
+    /// an unlock checks it, and until then any program could have written it. With
+    /// `approved` absent; left out of the message when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unverified: bool,
 }
 
 /// What a [`QuickUnlock`] does.
@@ -1383,6 +1388,7 @@ mod tests {
             unapproved_source: Some(UnapprovedVaultSource {
                 source: "https://evil.example (ana@example.com)".into(),
                 approved: Some("https://vault.example.com (ana@example.com)".into()),
+                unverified: false,
             }),
             ..vault_unlock_with_hello()
         };
@@ -1397,7 +1403,11 @@ mod tests {
         let line = serde_json::to_string(&changed).unwrap();
         assert_eq!(serde_json::from_str::<PromptRequest>(&line).unwrap(), changed);
 
-        let new = UnapprovedVaultSource { source: "~/work.kdbx".into(), approved: None };
+        let new = UnapprovedVaultSource {
+            source: "~/work.kdbx".into(),
+            approved: None,
+            unverified: false,
+        };
         assert_eq!(
             serde_json::to_value(&new).unwrap(),
             serde_json::json!({ "source": "~/work.kdbx" })

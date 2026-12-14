@@ -1463,6 +1463,15 @@ pub struct VaultService {
     source_approval: Mutex<SourceApproval>,
 }
 
+/// What a vault sends its server, as [`VaultService::first_network_refusal`] names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NetworkUse {
+    /// A sync, with its token refresh.
+    Sync,
+    /// A write of an item, and the sync after it.
+    Write,
+}
+
 /// What [`VaultService::unapproved_source`] reads.
 #[derive(Debug, Default)]
 struct SourceApproval {
@@ -1478,6 +1487,13 @@ struct SourceApproval {
     /// so the dialog of a local unlock does not warn (see
     /// [`VaultService::unapproved_source_for_unlock`]).
     unlock_checks_the_floor: bool,
+    /// A sync or a write was refused for the unapproved source, and none was tried since:
+    /// one is due once the source is approved.
+    network_refused: bool,
+    /// What was refused first in the run, until the audit log has it.
+    unrecorded_refusal: Option<NetworkUse>,
+    /// The audit log has the first refusal of the run.
+    network_refusal_recorded: bool,
 }
 
 impl fmt::Debug for VaultService {
@@ -1643,6 +1659,9 @@ impl VaultService {
     }
 
     fn sync_once(&self) -> Result<(), SyncError> {
+        if let Some(refusal) = self.network_refusal(NetworkUse::Sync) {
+            return Err(SyncError::Unavailable(refusal));
+        }
         // Each guard is dropped at the end of its statement or block, so the fetch runs
         // unlocked.
         let fetch = {
@@ -1681,6 +1700,9 @@ impl VaultService {
     /// [`VaultService::write`], before a failure is looked into.
     fn write_once(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(refusal) = self.network_refusal(NetworkUse::Write) {
+            return Err(WriteError::Refused(refusal));
+        }
         let send = {
             let mut account = self.account();
             // Before the state: a source that never writes says so locked or unlocked.
@@ -2066,6 +2088,44 @@ impl VaultService {
         }
         approval.notice = notice;
         approval.unlock_checks_the_floor = unlock_checks_the_floor;
+    }
+
+    /// Why nothing may go to the server now: the source is not approved. Unchecked, the
+    /// cache index that names the server is a file any program running as the user can
+    /// edit, and the session it holds would go wherever the file points: so no sync, no
+    /// token refresh and no write until the baseline is verified or the user approves the
+    /// source in a dialog. `None` when the source is approved.
+    fn network_refusal(&self, refused: NetworkUse) -> Option<String> {
+        let mut approval = self.source_approval();
+        let refusal = format!(
+            "(vault server): expected a source the configuration you approved names before \
+             the session goes to it | received: {}, not approved yet; nothing was sent until \
+             an unlock verifies the configuration baseline or you approve the source",
+            approval.notice.as_ref()?.source
+        );
+        approval.network_refused = true;
+        if !approval.network_refusal_recorded {
+            approval.network_refusal_recorded = true;
+            approval.unrecorded_refusal = Some(refused);
+        }
+        Some(refusal)
+    }
+
+    /// What was refused first in the run for the unapproved source, once: the audit log
+    /// records it then.
+    pub(crate) fn first_network_refusal(&self) -> Option<NetworkUse> {
+        self.source_approval().unrecorded_refusal.take()
+    }
+
+    /// True when a sync was refused for the unapproved source and the source is approved
+    /// now: the sync it held back is due. Clears the note.
+    pub(crate) fn take_held_back_sync(&self) -> bool {
+        let mut approval = self.source_approval();
+        let due = approval.network_refused && approval.notice.is_none();
+        if due {
+            approval.network_refused = false;
+        }
+        due
     }
 
     /// The unapproved source of an unlocked vault, the first time it is asked for since
@@ -4377,7 +4437,11 @@ pub(crate) mod tests {
         // so no unlock went through the warning yet.
         let (service, _changes) = service(FakeVaultAccount::locked());
         service.prove_password(MASTER_PASSWORD).unwrap();
-        let notice = proto::UnapprovedVaultSource { source: "https://evil".into(), approved: None };
+        let notice = proto::UnapprovedVaultSource {
+            source: "https://evil".into(),
+            approved: None,
+            unverified: false,
+        };
         service.set_unapproved_source(Some(notice.clone()), false);
         assert_eq!(service.first_unapproved_unlock(), None, "(open before the warning)");
 

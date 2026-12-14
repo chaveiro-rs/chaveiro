@@ -309,14 +309,25 @@ fn reload_warning() -> &'static str {
 /// the sentence, a long server or path would push the field off a small screen.
 fn with_source_warning(unapproved: Option<&UnapprovedVaultSource>, other: String) -> String {
     let Some(unapproved) = unapproved else { return other };
-    let source =
-        if unapproved.approved.is_some() { changed_source_warning() } else { new_source_warning() };
+    let source = if unapproved.approved.is_some() {
+        changed_source_warning()
+    } else if unapproved.unverified {
+        unverified_source_warning()
+    } else {
+        new_source_warning()
+    };
     if other.is_empty() { source.to_owned() } else { format!("{source} {other}") }
 }
 
 fn changed_source_warning() -> &'static str {
     tr!(
         "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
+    )
+}
+
+fn unverified_source_warning() -> &'static str {
+    tr!(
+        "The configuration you approved names this vault, but it has not been checked since the agent started, and a program could have written it. Go on only if you expected to type this password here."
     )
 }
 
@@ -2079,6 +2090,7 @@ mod tests {
         let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
             source: "https://evil.example (ana@example.com)".into(),
             approved: Some("https://vault.example.com (ana@example.com)".into()),
+            unverified: false,
         })));
 
         assert_eq!(view.emblem, Emblem::Caution);
@@ -2111,11 +2123,31 @@ mod tests {
         assert_eq!(view.keyboard_hint(false), "Enter or Esc to cancel");
     }
 
+    /// Fifth review of #310, P3-a: a source the configuration read at start names, not
+    /// checked yet, is not called one no configuration names.
+    #[test]
+    fn an_unverified_vault_source_says_the_configuration_is_not_checked_yet() {
+        let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
+            source: "https://vault.example.com".into(),
+            approved: None,
+            unverified: true,
+        })));
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert_eq!(
+            view.warning,
+            "The configuration you approved names this vault, but it has not been checked since \
+             the agent started, and a program could have written it. Go on only if you expected \
+             to type this password here."
+        );
+        assert!(view.starts_on_deny(), "(unverified source): expected the keyboard on Cancel");
+    }
+
     #[test]
     fn a_new_vault_source_says_no_approved_configuration_names_it() {
         let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
             source: "~/work.kdbx".into(),
             approved: None,
+            unverified: false,
         })));
 
         assert_eq!(view.emblem, Emblem::Caution);
@@ -2141,6 +2173,7 @@ mod tests {
         let mut request = unapproved_vault_login(Some(UnapprovedVaultSource {
             source: "~/work.kdbx".into(),
             approved: None,
+            unverified: false,
         }));
         request.action = Action::Unlock;
         request.origin = Origin::Unknown;

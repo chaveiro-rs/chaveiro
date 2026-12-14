@@ -2195,6 +2195,7 @@ fn only_a_dialog_that_unlocks_the_vault_carries_its_unapproved_source() {
     let unapproved = proto::UnapprovedVaultSource {
         source: "https://vault.attacker.example (ana@example.com)".to_owned(),
         approved: Some("https://vault.example.com (ana@example.com)".to_owned()),
+        unverified: false,
     };
     hello.0.lock().unwrap().unapproved_source = Some(unapproved.clone());
     let (harness, unlocked) = serve_sealed_vault_key(
@@ -2491,8 +2492,11 @@ fn a_quick_unlock_answer_needs_no_password_and_a_failed_one_is_not_a_wrong_attem
 fn a_question_carries_its_unapproved_source_to_a_prompter_without_the_check() {
     let harness = Harness::new();
     harness.approver.script(Dialog::Answers(vec![Answer::secret("open sesame")]));
-    let unapproved =
-        proto::UnapprovedVaultSource { source: "~/work.kdbx".to_owned(), approved: None };
+    let unapproved = proto::UnapprovedVaultSource {
+        source: "~/work.kdbx".to_owned(),
+        approved: None,
+        unverified: false,
+    };
     let question =
         Question { unapproved_source: Some(unapproved.clone()), ..vault_unlock_question() };
 

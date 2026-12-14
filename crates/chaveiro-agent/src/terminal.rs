@@ -305,6 +305,14 @@ fn unapproved_source_lines(unapproved: &prompt::UnapprovedVaultSource) -> Vec<St
             ),
             "Type the secret only if you made this change yourself.".to_owned(),
         ],
+        None if unapproved.unverified => vec![
+            format!(
+                "Warning: this vault reads {}, as the configuration you approved says, but that \
+                 configuration has not been checked since the agent started.",
+                unapproved.source
+            ),
+            "Type the secret only if you expected to type it here.".to_owned(),
+        ],
         None => vec![
             format!(
                 "Warning: no configuration you approved names this vault, which reads {}.",
@@ -901,6 +909,7 @@ mod tests {
             unapproved_source: Some(prompt::UnapprovedVaultSource {
                 source: "/home/ana/other.kdbx".to_owned(),
                 approved: Some("/home/ana/vault.kdbx".to_owned()),
+                unverified: false,
             }),
             ..passphrase_request(10_000)
         };
@@ -923,6 +932,7 @@ mod tests {
             unapproved_source: Some(prompt::UnapprovedVaultSource {
                 source: "https://v".to_owned(),
                 approved: None,
+                unverified: false,
             }),
             ..passphrase_request(10_000)
         };

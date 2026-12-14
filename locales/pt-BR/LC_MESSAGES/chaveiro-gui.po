@@ -1692,6 +1692,12 @@ msgstr "Apagar {item} de vez"
 msgid "Change the vault"
 msgstr "Alterar o cofre"
 
+msgid "Sync with {server}"
+msgstr "Sincronizar com {server}"
+
+msgid "Sync the vault"
+msgstr "Sincronizar o cofre"
+
 msgid "Refuse {program}"
 msgstr "Recusar {program}"
 
