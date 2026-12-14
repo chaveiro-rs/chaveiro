@@ -65,9 +65,21 @@ impl ProtectedSessionKey {
         Ok(Self { state: Mutex::new(ProtectedKey { buffer: key, wiped: false }) })
     }
 
-    /// Runs `operation` with the key in the clear, and encrypts the key again before
-    /// returning.
+    /// Runs `operation` with the key in the clear, encrypts the key again before
+    /// returning, and wipes the stack the operation used: AES-GCM leaves its key schedule
+    /// there, which begins with the key itself. The Secure Enclave backend does the same.
+    #[inline(never)]
     fn with_key<T>(
+        &self,
+        operation: impl FnOnce(&[u8]) -> Result<T, SealError>,
+    ) -> Result<T, SealError> {
+        let result = self.with_key_in_the_clear(operation);
+        scrub_call_stack();
+        result
+    }
+
+    /// [`Self::with_key`] without the stack wipe.
+    fn with_key_in_the_clear<T>(
         &self,
         operation: impl FnOnce(&[u8]) -> Result<T, SealError>,
     ) -> Result<T, SealError> {
@@ -80,14 +92,40 @@ impl ProtectedSessionKey {
             });
         }
         unprotect(key.buffer.expose_mut())?;
-        let result = operation(key.buffer.expose());
-        if let Err(error) = protect(key.buffer.expose_mut()) {
-            // A key the system will not take back must not stay in the clear.
-            key.buffer.expose_mut().zeroize();
-            key.wiped = true;
-            return Err(error);
-        }
+        let mut clear = ReprotectOnUnwind { key: &mut key, reprotected: false };
+        let result = operation(clear.key.buffer.expose());
+        clear.reprotected = true;
+        clear.key.reprotect()?;
         result
+    }
+}
+
+impl ProtectedKey {
+    /// Encrypts the buffer again, or wipes it when the system refuses: a key the system will
+    /// not take back must not stay in the clear.
+    fn reprotect(&mut self) -> Result<(), SealError> {
+        protect(self.buffer.expose_mut()).inspect_err(|_| {
+            self.buffer.expose_mut().zeroize();
+            self.wiped = true;
+        })
+    }
+}
+
+/// A key decrypted for one operation. If the operation panics and unwinds (test and debug
+/// builds; releases abort), the drop encrypts the key again, or wipes it, so the poisoned
+/// lock does not guard a key in the clear.
+struct ReprotectOnUnwind<'a> {
+    key: &'a mut ProtectedKey,
+    /// Set once the caller reprotects the key itself, and reports the outcome.
+    reprotected: bool,
+}
+
+impl Drop for ReprotectOnUnwind<'_> {
+    fn drop(&mut self) {
+        if !self.reprotected {
+            // Nobody is left to report a failure to; `reprotect` wipes the key on one.
+            let _ = self.key.reprotect();
+        }
     }
 }
 
@@ -112,13 +150,10 @@ impl SessionKey for ProtectedSessionKey {
         self.with_key(|key| aes256_gcm_open(BACKEND, session, key, nonce, aad, sealed))
     }
 
-    /// One unprotect and one protect for the whole batch, and the stack the cipher used
-    /// wiped after: its key schedule starts with the key.
-    #[inline(never)]
+    /// One unprotect and one protect for the whole batch; [`ProtectedSessionKey::with_key`]
+    /// wipes the stack the cipher used after it.
     fn seal_batch(&self, aad: &[u8], values: &[BatchValue<'_>]) -> Result<Vec<Vec<u8>>, SealError> {
-        let sealed = self.with_key(|key| aes256_gcm_seal_batch(BACKEND, key, aad, values));
-        scrub_call_stack();
-        sealed
+        self.with_key(|key| aes256_gcm_seal_batch(BACKEND, key, aad, values))
     }
 }
 
@@ -212,6 +247,43 @@ mod tests {
             "(memory sealing, CryptProtectMemory): expected to size the session key | \
              received: 20 bytes, expected a multiple of 16"
         );
+    }
+
+    /// An operation that panics with the key in the clear leaves it encrypted again: the
+    /// buffer is not the clear key, and the session still seals and opens.
+    #[test]
+    fn a_panicking_operation_leaves_the_key_protected() {
+        let key = ProtectedSessionKey::generate().unwrap();
+        let mut clear_key = Vec::new();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            key.with_key(|clear| -> Result<(), SealError> {
+                clear_key = clear.to_vec();
+                panic!("an operation that panics with the key in the clear");
+            })
+        }));
+        assert!(unwound.is_err(), "(the operation): expected a panic | received: a return");
+        assert_eq!(clear_key.len(), SESSION_KEY_LEN, "(the key the operation saw)");
+
+        let state = key.state.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(!state.wiped, "(the key after the panic): expected protected | received: wiped");
+        assert_ne!(
+            state.buffer.expose(),
+            clear_key.as_slice(),
+            "(the buffer after the panic): expected the key encrypted | received: the clear key"
+        );
+        drop(state);
+        let sealed = key.seal(&[1; SEAL_NONCE_LEN], b"aad", b"after").unwrap();
+        assert_eq!(key.open(&[1; SEAL_NONCE_LEN], b"aad", &sealed).unwrap().expose(), b"after");
+    }
+
+    /// Where the system will not encrypt the key again on unwind, the guard wipes it.
+    #[test]
+    fn a_key_the_system_will_not_reprotect_is_wiped_on_unwind() {
+        // A buffer of part of a block, which `protect` refuses, stands in for a refusal.
+        let mut refused = ProtectedKey { buffer: SecretBytes::new(vec![0x5a; 20]), wiped: false };
+        drop(ReprotectOnUnwind { key: &mut refused, reprotected: false });
+        assert!(refused.wiped, "(a key protect refused): expected wiped | received: not wiped");
+        assert_eq!(refused.buffer.expose(), [0; 20], "(its buffer): expected zeroes");
     }
 
     #[test]
