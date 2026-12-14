@@ -17,6 +17,8 @@
 //! - `garbage`: write a line that is not a response
 //! - `expect-language:<tag>`: no answer; exit with status 2 unless the daemon passed this
 //!   language in `CHAVEIRO_LANGUAGE`
+//! - `expect-unset:<name>`: no answer; exit with status 2 if the variable `name` is in the
+//!   environment
 //!
 //! Each step may end in `+burst` to tick "allow this process", and `+retain=<value>` to
 //! pick a retention.
@@ -95,6 +97,13 @@ fn main() -> ExitCode {
             Some(("expect-language", tag)) => {
                 // Not an answer: a check on what the daemon passed in the environment.
                 if std::env::var("CHAVEIRO_LANGUAGE").is_ok_and(|language| language == tag) {
+                    continue;
+                }
+                return ExitCode::from(2);
+            }
+            Some(("expect-unset", name)) => {
+                // Not an answer: a check that the daemon kept a variable from the dialog.
+                if std::env::var_os(name).is_none() {
                     continue;
                 }
                 return ExitCode::from(2);

@@ -13,6 +13,7 @@ use chaveiro_agent::arguments::{self, Invocation};
 use chaveiro_agent::daemon::{self, Daemon, Options, Replacements, StartError, StopReason};
 use chaveiro_agent::{autostart_notice, check, diagnostics, hardening};
 use chaveiro_platform::console;
+use chaveiro_platform::environment::{self, LoaderStart};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::paths::Paths;
 use chaveiro_platform::system_log::{self, SystemLog};
@@ -47,6 +48,28 @@ fn open_system_log() -> Option<Box<dyn SystemLog>> {
     }
 }
 
+/// Logs what [`environment::start_without_loader_variables`] found, once the log is open.
+fn log_loader_start(start: LoaderStart) {
+    match start {
+        LoaderStart::Clean => {}
+        LoaderStart::StartedAgainWithout(removed) => diagnostics::info(format_args!(
+            "started again without {} in the environment: the loader loads code into the \
+             agent from them",
+            removed.join(", ")
+        )),
+        LoaderStart::PutBack(set) => diagnostics::warning(format_args!(
+            "({}): expected none after starting again without them | received: set again; \
+             the agent runs with them",
+            set.join(", ")
+        )),
+        LoaderStart::NotStartedAgain { variables, error } => diagnostics::warning(format_args!(
+            "({}): expected the agent to start again without them | received: {error}; \
+             the agent runs with them",
+            variables.join(", ")
+        )),
+    }
+}
+
 /// Prints what `--check` found on standard output and ends with its verdict.
 fn check(config_file: Option<PathBuf>) -> ExitCode {
     let explicit = config_file.is_some();
@@ -73,6 +96,10 @@ fn check(config_file: Option<PathBuf>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Before anything else: on Linux, a loader variable in the environment starts the agent
+    // again without it, so the library it names is not in the process that holds the keys.
+    // Nothing is read or held yet, and this does not return when it starts again.
+    let loader_start = environment::start_without_loader_variables();
     // Before anything that can panic: the default hook would print the message, and with it
     // whatever value the program was holding.
     chaveiro_platform::panic_report::install();
@@ -119,6 +146,7 @@ fn main() -> ExitCode {
     if let Err(error) = diagnostics::log_to_file(&paths.state_dir.join("agent.log")) {
         diagnostics::warning(format_args!("no log file: {error}"));
     }
+    log_loader_start(loader_start);
     // Before any key is read: the measures protect only what comes after them.
     hardening::harden_process();
     let Some(home) = std::env::home_dir() else {

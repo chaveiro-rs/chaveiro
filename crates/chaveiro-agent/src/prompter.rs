@@ -220,6 +220,12 @@ impl ProcessApprover {
             if let Some(file) = checked.take() {
                 request = request.executing_file(file);
             }
+            // The bundled dialog, where the master password is typed, gets the display, the
+            // session and the locale, and nothing else that could load code into it. A
+            // program of the user's choosing gets the whole environment it may rely on.
+            if self.bundled {
+                request = request.bundled_helper_environment();
+            }
             Ok((request, (input, output)))
         };
         // Either way the request, which holds the dialog's ends of the pipes, is gone when
@@ -1161,6 +1167,67 @@ mod tests {
             assert_eq!(outcome, AskOutcome::Answered, "(language {})", language.tag());
             assert_eq!(seen, [(Decision::Approve, None)], "(language {})", language.tag());
         }
+    }
+
+    /// Set in the copy of the test binary that plays an agent started with a graphics
+    /// variable in its environment.
+    #[cfg(unix)]
+    const GRAPHICS_VARIABLE_CHILD: &str = "CHAVEIRO_TEST_AGENT_WITH_GRAPHICS_VARIABLE";
+
+    /// A variable Mesa loads its drivers from, which the bundled dialog must not see.
+    #[cfg(unix)]
+    const GRAPHICS_VARIABLE: &str = "LIBGL_DRIVERS_PATH";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundled_dialog_does_not_see_a_graphics_variable_of_the_agent() {
+        if std::env::var_os(GRAPHICS_VARIABLE_CHILD).is_none() {
+            // The test runs again in a process whose environment has the variable: setting
+            // it in this one would reach every test that runs beside it.
+            let name = "a_bundled_dialog_does_not_see_a_graphics_variable_of_the_agent";
+            let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&format!("{module}::{name}"), "--exact", "--nocapture", "--test-threads=1"])
+                .env(GRAPHICS_VARIABLE_CHILD, "1")
+                .env(GRAPHICS_VARIABLE, "/tmp/chaveiro-test-graphics-drivers")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "(agent with {GRAPHICS_VARIABLE} set): expected its one test to pass | \
+                 received: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let script = format!("expect-unset:{GRAPHICS_VARIABLE},approve");
+        let program = || {
+            ProcessApprover::with_display(
+                scripted_prompter(),
+                Box::new(|| DisplayEnvironment::Inherited),
+            )
+        };
+        let (outcome, seen) =
+            ask_through(&program().bundled(), &script, 10_000, &|| false, |_| Verdict::Accepted);
+        assert_eq!(
+            outcome,
+            AskOutcome::Answered,
+            "(bundled dialog of an agent with {GRAPHICS_VARIABLE}): expected the dialog not \
+             to see it | received: {outcome:?}"
+        );
+        assert_eq!(seen, [(Decision::Approve, None)]);
+
+        // A prompter of the user's choosing keeps the whole environment, this one included.
+        let (outcome, _) =
+            ask_through(&program(), &script, 10_000, &|| false, |_| Verdict::Accepted);
+        assert!(
+            matches!(outcome, AskOutcome::Failed(_)),
+            "(prompter of the user's choosing): expected it to see {GRAPHICS_VARIABLE} and \
+             exit unanswered | received: {outcome:?}"
+        );
     }
 
     #[test]

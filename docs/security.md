@@ -408,6 +408,27 @@ Some copies remain out of reach:
   start gains no privileges from a set-user-ID bit or file capabilities. `chaveiro status`
   counts it with the other measures (`no_new_privileges` in `--json`), and lists a failure
   as a problem.
+- On Linux the loader reads a few variables before the agent's `main` and loads code from
+  them: `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`, `LD_ORIGIN_PATH`, `GCONV_PATH` and
+  `GLIBC_TUNABLES`. When one is set, the agent starts itself again from `/proc/self/exe`,
+  with the same process id and arguments and without them, and logs which ones it removed.
+  Nothing is read or held before that. The library still ran in the first start, where it
+  can do whatever a program of yours can; it just has no place in the process that holds
+  the keys. If a variable comes back in the second start, the agent logs it and runs with
+  it rather than start a third time.
+- The bundled dialog and window start with an allow-list of the agent's environment: the
+  display and session (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_*`,
+  `DBUS_SESSION_BUS_ADDRESS`, `WSL*`), the locale (`LANG`, `LANGUAGE`, `LC_*`), `HOME`,
+  `USER`, `TMPDIR`, `TZ`, a few keyboard, cursor and scale settings, and chaveiro's own
+  `CHAVEIRO_*`. Graphics variables such as `LIBGL_DRIVERS_PATH`, `VK_ICD_FILENAMES` and
+  `__EGL_VENDOR_LIBRARY_FILENAMES` load code into the process where the master password is
+  typed, and they do not reach it; neither does `PATH`. macOS uses the same list (`DYLD_*`
+  is left to the hardened runtime). A prompter you name in `agent.prompter` keeps the whole
+  environment. Windows has no loader variables and passes the environment as it is.
+- What that leaves open: a program that can set the agent's environment
+  (`environment.d`, a shell profile, `systemctl --user set-environment`) can usually
+  rewrite the autostart entry or the agent itself too, and then runs what it likes at your
+  next login. The measures above close the environment route alone.
 - macOS (built and tested in CI, packaged as an app bundle signed ad hoc, or with a
   Developer ID when the release has the Apple secrets): the agent
   identifies its peer with

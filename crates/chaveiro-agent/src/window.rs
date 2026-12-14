@@ -144,9 +144,12 @@ impl WindowLauncher for ProgramWindowLauncher {
             ));
         }
         // Null streams, and no console window on Windows. A daemon that started before the
-        // graphical session tells the window where it is.
+        // graphical session tells the window where it is. Of the daemon's environment the
+        // window keeps the display, the session and the locale, and nothing else that could
+        // load code into it.
         let mut request = ChildRequest::new(&self.program)
             .args(start.arguments())
+            .bundled_helper_environment()
             .envs(environment.variables().iter().map(|(name, value)| (name, value)))
             .envs([(LANGUAGE_VARIABLE, self.language.get().tag())]);
         if let Some(checked) = checked {
