@@ -83,5 +83,8 @@ person at the screen, so check them once on a Mac with the first signed build:
   opening the downloaded `.dmg` in a browser-quarantined state.
 - **Screen capture.** With an approval dialog open and a password revealed in the window,
   `screencapture -x /tmp/shot.png` and a screen share in another app show neither of them.
-  With `allow_screen_capture = true` under `[agent]`, approved and reloaded, the next dialog
-  and a window opened after it show up in both.
+  On macOS 15 and later, also record the screen with a recorder built on ScreenCaptureKit,
+  such as OBS Studio's "macOS Screen Capture" source: macOS 15 is reported to ignore a
+  `sharingType` of none on some of its paths. Record in `docs/security.md` what it shows.
+  With `allow_screen_capture = true` under `[agent]`, approved and reloaded, the next
+  dialog and a window opened after it show up in all of them.

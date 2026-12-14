@@ -56,10 +56,12 @@ What it can still do:
   `sharingType` of none on macOS. That keeps a revealed password and the question out of a
   shared screen or a screenshot tool's capture, not out of reach of a program that reads
   the keyboard or the accessibility tree. Only the window's own process can change the
-  setting. X11 and Wayland have no such request: any X11 client can read the
-  screen, and a Wayland screencast is the portal's to allow. `allow_screen_capture` under
-  `[agent]` turns the exclusion off; turning it on is
-  [asked about first](#reloading-the-configuration).
+  setting. Known limit: macOS 15 is reported to ignore a `sharingType` of none in some
+  ScreenCaptureKit capture paths, and no ScreenCaptureKit recorder has been checked against
+  these windows yet, so on macOS 15 and later a recorder may still capture them. X11 and
+  Wayland have no such request: any X11 client can read the screen, and a Wayland
+  screencast is the portal's to allow. `allow_screen_capture` under `[agent]` turns the
+  exclusion off; turning it on is [asked about first](#reloading-the-configuration).
 - Rewrite the autostart entry or the agent's program in a place you can write, so that the
   next start runs something else ([Installing the programs where you cannot read them](#installing-the-programs-where-you-cannot-read-them)).
 
