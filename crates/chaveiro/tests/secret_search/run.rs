@@ -36,22 +36,20 @@ const AGENT_UNIQUE_VARIABLE: &str = "CHAVEIRO_TEST_SECRET_SEARCH_AGENT_UNIQUE";
 /// The longest a command, the agent's start or its stop may take.
 const DEADLINE: Duration = Duration::from_secs(60);
 
-/// A directory a place is under.
-#[derive(Debug, Clone, Copy)]
-enum Directory {
-    State,
-    Cache,
-    Config,
-}
-
 /// Where the search looks once the run is over.
 #[derive(Debug, Clone, Copy)]
 enum SearchedPlace {
-    /// A file that must exist, so that one renamed or moved fails here instead of passing
-    /// unsearched.
-    File(Directory, &'static str),
-    /// Every file under the directory.
-    Tree(Directory),
+    /// A file of the state directory that must exist, so that one renamed or moved fails
+    /// here instead of passing unsearched. [`Self::Sandbox`] searches it.
+    StateFile(&'static str),
+    /// Every file of the sandbox but those under [`UNSEARCHED_SANDBOX_DIRECTORIES`]: the
+    /// state, cache, configuration and runtime directories, the home directory, and any
+    /// other directory the run made.
+    Sandbox,
+    /// The entries the agent kept in the system's credential store (Credential Manager, the
+    /// Keychain; on Linux the files, which [`Self::Sandbox`] holds too), read before the
+    /// run's `Drop` deletes them.
+    CredentialStore,
     /// The agent's standard output and error.
     AgentOutput,
     /// The standard output and error of every command, but for the values a command was
@@ -61,14 +59,29 @@ enum SearchedPlace {
 
 /// Every place the search looks in. A new output file is one more line.
 const SEARCHED_PLACES: &[SearchedPlace] = &[
-    SearchedPlace::File(Directory::State, "agent.log"),
-    SearchedPlace::File(Directory::State, "audit.jsonl"),
-    SearchedPlace::Tree(Directory::State),
-    SearchedPlace::Tree(Directory::Cache),
-    SearchedPlace::Tree(Directory::Config),
+    SearchedPlace::StateFile("agent.log"),
+    SearchedPlace::StateFile("audit.jsonl"),
+    SearchedPlace::Sandbox,
+    SearchedPlace::CredentialStore,
     SearchedPlace::AgentOutput,
     SearchedPlace::CommandOutputs,
 ];
+
+/// The sandbox directories the search skips: what the run starts from (the database, the
+/// key file) and the file the dialog types from, which hold the secrets on purpose.
+const UNSEARCHED_SANDBOX_DIRECTORIES: &[&str] = &["inputs", "dialog"];
+
+/// Where a file of the sandbox is named in a finding: `sandbox/` and its path in it.
+const SANDBOX_PLACE: &str = "sandbox";
+
+/// Where an entry of the credential store is named in a finding: this and its name.
+const CREDENTIAL_STORE_PLACE: &str = "credential store";
+
+/// The names the agent keeps entries under in the credential store (see the account code
+/// of `chaveiro-vault`). The stores have no listing on every system, so they are read by
+/// name; a new entry is one more name here.
+const CREDENTIAL_NAMES: &[&str] =
+    &["session", "api-key", "remember-device", "quick-unlock", "quick-unlock-proof"];
 
 /// A user who approves every dialog and, when one asks for a secret, types the line in a
 /// file of the run: the test changes it to type a wrong master password.
@@ -398,12 +411,16 @@ impl SecretSearchRun {
             .count()
     }
 
-    fn directory_of(&self, directory: Directory) -> (&'static str, &Path) {
-        match directory {
-            Directory::State => ("state dir", &self.paths.state_dir),
-            Directory::Cache => ("cache dir", &self.paths.cache_dir),
-            Directory::Config => ("config dir", &self.paths.config_dir),
-        }
+    /// The entry the agent kept under `name` in the run's credential store, if any. The
+    /// store is the one the agent picked: Credential Manager or the Keychain under the
+    /// run's test namespace, files under the sandbox's state directory on Linux.
+    pub(crate) fn stored_credential(&self, name: &str) -> Option<Vec<u8>> {
+        let store =
+            credentials::default_store(&self.paths.state_dir, &self.paths.credential_namespace);
+        let entry = store.get(name).unwrap_or_else(|error| {
+            panic!("(credential store entry {name}): expected it readable | received: {error}")
+        });
+        entry.map(|secret| secret.expose().to_vec())
     }
 
     /// Searches every place of [`SEARCHED_PLACES`] for `secrets`, once the agent stopped.
@@ -420,17 +437,24 @@ impl SecretSearchRun {
         let mut missing = Vec::new();
         for place in SEARCHED_PLACES {
             match *place {
-                SearchedPlace::File(directory, name) => {
-                    let (label, root) = self.directory_of(directory);
-                    match fs::read(root.join(name)) {
-                        Ok(bytes) => places.push((format!("{label}/{name}"), bytes, Vec::new())),
-                        Err(error) => missing.push(format!("{label}/{name}: {error}")),
+                SearchedPlace::StateFile(name) => {
+                    if let Err(error) = fs::metadata(self.paths.state_dir.join(name)) {
+                        missing.push(format!("state dir/{name}: {error}"));
                     }
                 }
-                SearchedPlace::Tree(directory) => {
-                    let (label, root) = self.directory_of(directory);
-                    for (relative, bytes) in files_under(root) {
-                        places.push((format!("{label}/{relative}"), bytes, Vec::new()));
+                SearchedPlace::Sandbox => {
+                    for (relative, bytes) in
+                        files_under_except(&self.directory, UNSEARCHED_SANDBOX_DIRECTORIES)
+                    {
+                        places.push((format!("{SANDBOX_PLACE}/{relative}"), bytes, Vec::new()));
+                    }
+                }
+                SearchedPlace::CredentialStore => {
+                    for name in CREDENTIAL_NAMES {
+                        if let Some(bytes) = self.stored_credential(name) {
+                            let place = format!("{CREDENTIAL_STORE_PLACE}/{name}");
+                            places.push((place, bytes, Vec::new()));
+                        }
                     }
                 }
                 SearchedPlace::AgentOutput => {
@@ -477,15 +501,21 @@ impl SecretSearchRun {
     }
 }
 
-/// Every regular file under `root`, by its path relative to it with `/` between the parts.
-/// A directory that does not exist has none.
-fn files_under(root: &Path) -> Vec<(String, Vec<u8>)> {
+/// Every regular file under `root`, by its path relative to it with `/` between the parts,
+/// but those under the directories of `root` named in `skipped`. A directory that does not
+/// exist has none. Sockets and other special files are no regular files.
+fn files_under_except(root: &Path, skipped: &[&str]) -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
         let Ok(entries) = fs::read_dir(&directory) else { continue };
         for entry in entries.map(Result::unwrap) {
             let kind = entry.file_type().unwrap();
+            let skipped_here = directory == root
+                && skipped.iter().any(|name| entry.file_name() == std::ffi::OsStr::new(name));
+            if kind.is_dir() && skipped_here {
+                continue;
+            }
             if kind.is_dir() {
                 pending.push(entry.path());
             } else if kind.is_file() {
@@ -522,18 +552,80 @@ mod tests {
             std::env::temp_dir().join(format!("chaveiro-files-under-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("vault").join("deep")).unwrap();
+        fs::create_dir_all(root.join("inputs")).unwrap();
+        fs::create_dir_all(root.join("vault").join("inputs")).unwrap();
         fs::write(root.join("agent.log"), "a").unwrap();
         fs::write(root.join("vault").join("deep").join("index.json"), "b").unwrap();
-        let listed = files_under(&root);
-        let missing = files_under(&root.join("absent"));
+        fs::write(root.join("inputs").join("work.kdbx"), "c").unwrap();
+        fs::write(root.join("vault").join("inputs").join("nested"), "d").unwrap();
+        let listed = files_under_except(&root, &["inputs"]);
+        let missing = files_under_except(&root.join("absent"), &[]);
         let _ = fs::remove_dir_all(&root);
+        // Only the top-level `inputs` is skipped: a directory of that name deeper down is
+        // something the run made.
         assert_eq!(
             listed,
             [
                 ("agent.log".to_owned(), b"a".to_vec()),
-                ("vault/deep/index.json".to_owned(), b"b".to_vec())
+                ("vault/deep/index.json".to_owned(), b"b".to_vec()),
+                ("vault/inputs/nested".to_owned(), b"d".to_vec()),
             ]
         );
         assert_eq!(missing, []);
+    }
+
+    /// A secret the run left in the runtime or the home directory is found, and one in
+    /// what the run starts from is not. The search used to cover the state, cache and
+    /// configuration directories only.
+    #[test]
+    fn the_search_covers_the_runtime_and_home_directories_and_skips_the_inputs() {
+        const VALUE: &str = "planted-secret-Rk4vN8qZ2m";
+        let mut run = SecretSearchRun::new("sandbox-coverage", "");
+        fs::create_dir_all(&run.paths.state_dir).unwrap();
+        for log in ["agent.log", "audit.jsonl"] {
+            fs::write(run.paths.state_dir.join(log), "").unwrap();
+        }
+        fs::create_dir_all(run.directory.join("run")).unwrap();
+        fs::write(run.directory.join("run").join("leftover"), VALUE).unwrap();
+        fs::write(run.directory.join("home").join(".history"), VALUE).unwrap();
+        fs::write(run.outside_the_search("database"), VALUE).unwrap();
+        run.dialog_types(VALUE);
+        run.agent_output = Some((Vec::new(), Vec::new()));
+        let places: BTreeSet<String> = run
+            .search(&[KnownSecret::new("planted", VALUE)], &[])
+            .into_iter()
+            .map(|finding| finding.place)
+            .collect();
+        assert_eq!(
+            places,
+            BTreeSet::from(["sandbox/home/.history".to_owned(), "sandbox/run/leftover".to_owned()]),
+            "(places of the planted value): expected the runtime and home directories only"
+        );
+    }
+
+    /// An entry of the credential store is searched, under its name, before the run's
+    /// `Drop` deletes it.
+    #[test]
+    fn the_search_reads_the_credential_store_entries() {
+        const VALUE: &str = "planted-token-Wc5tH9xL3p";
+        let mut run = SecretSearchRun::new("store-coverage", "");
+        fs::create_dir_all(&run.paths.state_dir).unwrap();
+        for log in ["agent.log", "audit.jsonl"] {
+            fs::write(run.paths.state_dir.join(log), "").unwrap();
+        }
+        let store =
+            credentials::default_store(&run.paths.state_dir, &run.paths.credential_namespace);
+        store.set("session", VALUE.as_bytes()).unwrap();
+        run.agent_output = Some((Vec::new(), Vec::new()));
+        let places: BTreeSet<String> = run
+            .search(&[KnownSecret::new("planted", VALUE)], &[])
+            .into_iter()
+            .map(|finding| finding.place)
+            .collect();
+        assert!(
+            places.contains("credential store/session"),
+            "(places of the planted value): expected credential store/session | received: \
+             {places:?}"
+        );
     }
 }

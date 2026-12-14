@@ -4,9 +4,10 @@
 //! secrets: unlock (and log in, for an account), sync, read and edit an item, import and sign
 //! with an SSH key, fail an unlock with a wrong master password, lock. Then every place the
 //! run wrote to is searched for each secret, as it is and encoded (see `search`): the
-//! agent's log and audit log, its state, cache and configuration directories, its standard
-//! output and error, and those of every command, but for a value the command was asked to
-//! print.
+//! agent's log and audit log, every file of the sandbox but the run's inputs (the state,
+//! cache, configuration, runtime and home directories), the entries the agent kept in the
+//! credential store, its standard output and error, and those of every command, but for a
+//! value the command was asked to print.
 //!
 //! The KeePass run needs nothing outside the test and runs everywhere. The Vaultwarden run
 //! needs `CHAVEIRO_TEST_VAULTWARDEN_URL`, as the other tests against a real server do (see
@@ -287,10 +288,11 @@ fn a_vaultwarden_run_writes_no_secret_where_it_was_not_asked_to() {
         KnownSecret::new(API_KEY, client_secret.as_str()),
         ssh_key_secret(),
     ];
-    // Where no system store is used (Linux without a Secret Service, and every test run
-    // there), the session and the API key are files under the state directory, as
-    // docs/security.md says: that file is where the key is meant to be.
-    let kept_on_purpose = [(API_KEY, "state dir/credentials/")];
+    // The API key is kept in the credential store, as docs/security.md says: Credential
+    // Manager or the Keychain, and where no system store is used (Linux without a Secret
+    // Service, and every test run there) a file under the state directory.
+    let kept_on_purpose =
+        [(API_KEY, "credential store/api-key"), (API_KEY, "sandbox/state/credentials/api-key")];
     assert_no_finding(&run.search(&secrets, &kept_on_purpose));
 }
 
