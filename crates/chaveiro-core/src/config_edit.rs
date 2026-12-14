@@ -441,12 +441,14 @@ gate = "passphrase"
     #[test]
     fn a_setting_the_entry_did_not_write_is_added_at_its_end() {
         let received = edit_file_key(COMMENTED, "git-signing", |policy| {
-            policy.relock_on = BTreeSet::from([RelockEvent::ScreenLock, RelockEvent::Suspend]);
+            // Not the default on any system: screen-lock and suspend are the whole default
+            // on macOS, which reports no logout.
+            policy.relock_on = BTreeSet::from([RelockEvent::Suspend]);
             policy.burst = false;
         });
         let expected = COMMENTED.replace(
             "origins = [ \"local\" ]\n",
-            "origins = [ \"local\" ]\nrelock_on = [\"screen-lock\", \"suspend\"]\nburst = false\n",
+            "origins = [ \"local\" ]\nrelock_on = [\"suspend\"]\nburst = false\n",
         );
         assert_text("added settings", &received, &expected);
     }
