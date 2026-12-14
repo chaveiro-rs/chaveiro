@@ -975,6 +975,47 @@ fn the_search_box_holds_what_filters_the_list_after_a_section_switch_in_one_lang
     );
 }
 
+/// The password of the login form says when it has the keyboard, and the fields around it
+/// do not: Tab walks the form, and the reports come only on reaching the password and on
+/// leaving it.
+#[test]
+fn the_login_password_reports_the_keyboard_and_the_other_fields_do_not() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let window = unlocked_vault_window(&display);
+    let actions = window.window.global::<Actions>();
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    actions.on_secret_typing({
+        let reports = Rc::clone(&reports);
+        move |focused| reports.borrow_mut().push(focused)
+    });
+    actions.invoke_new_login();
+    window
+        .settle("new login form", |app| app.get_form_open() && !app.get_form_editing())
+        .unwrap_or_else(|error| panic!("{error}"));
+    // Past the password and on; the form has fewer stops than this.
+    for _ in 0..12 {
+        window.press(slint::platform::Key::Tab);
+        if reports.borrow().contains(&false) {
+            break;
+        }
+    }
+    let reports = reports.borrow().clone();
+    assert_eq!(
+        reports.first().copied(),
+        Some(true),
+        "(Tab onto the password): expected true first | received: {reports:?}"
+    );
+    assert_eq!(
+        reports.last().copied(),
+        Some(false),
+        "(Tab past the password): expected false last | received: {reports:?}"
+    );
+    assert!(
+        reports[1..reports.len() - 1].iter().all(|&focused| focused),
+        "(while on the password): expected only beats | received: {reports:?}"
+    );
+}
+
 /// A one-time code on screen moves once a second, when its seconds change, and is still in
 /// between: the easing of the bar under the number has settled within 300 ms of each tick.
 /// A 900 ms easing, as the bar once had, keeps an animation running for nine tenths of every

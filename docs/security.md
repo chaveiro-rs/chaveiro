@@ -281,6 +281,20 @@ of a sentence has to stop typing before a key answers. A pause of that length fo
 clicks nothing, and asks for the foreground. It never changes the system's foreground
 lock time-out.
 
+On macOS, while the password field of the dialog, or a password, passphrase or hidden
+field of the window, has the keyboard, the program turns on secure event input
+(`EnableSecureEventInput`): other programs' event taps, the way a key logger running as you
+reads the keyboard, get nothing of what is typed. It goes off when the field loses the
+keyboard, when the window stops being the active one, and when the dialog closes, whether
+it was answered, refused or timed out. A field that goes away while it has the keyboard (a
+form that closes, the dialog switching to Windows Hello) is noticed within a second. macOS
+turns it off for a process that ends. Each program keeps the system's count balanced, one
+disable for every enable, so it never leaves secure input on for the rest of the session.
+While it is on, tools that watch the keyboard, such as text expanders and global
+shortcuts, see nothing. It does not stop a program with
+accessibility access from reading the window's contents. Windows and Linux have no such
+switch.
+
 ### After you say no
 
 One dialog is open at a time, and every other request waits behind it. A program that asks

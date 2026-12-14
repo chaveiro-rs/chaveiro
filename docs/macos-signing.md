@@ -60,7 +60,7 @@ The `macos-bundle` job runs steps 1 to 3 with a self-signed certificate named li
 Developer ID one and a stand-in profile: the import, the signing, the entitlements, the
 image. The decisions in the code (which keychain, which autostart mechanism, how a status
 reads) are unit tests against fakes. These things cannot run without the account or a
-person at the screen, so check them once on a Mac with the first signed build:
+person at the screen and keyboard, so check them once on a Mac with the first signed build:
 
 - **Launch.** Every program starts from the signed bundle. Reports on Developer ID builds
   say macOS honours an embedded profile for the bundle's main executable only, and kills a
@@ -88,3 +88,10 @@ person at the screen, so check them once on a Mac with the first signed build:
   `sharingType` of none on some of its paths. Record in `docs/security.md` what it shows.
   With `allow_screen_capture = true` under `[agent]`, approved and reloaded, the next
   dialog and a window opened after it show up in all of them.
+- **Secure input.** With a dialog's password field focused,
+  `ioreg -l -w 0 | grep kCGSSessionSecureInputPID` names the dialog's PID; click another
+  app, then Deny, and it names none. The same goes for the window's password field in a
+  login form and the passphrase of a key file, and for a login form saved with `Enter` in
+  its password field, which closes the form under the focused field (gone within a
+  second). Quitting the window from the
+  tray with a password field focused leaves none behind.

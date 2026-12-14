@@ -13,6 +13,8 @@ import { FlatButton, Icons } from "widgets.slint";
 // A one-line input of a form: Enter saves, and the keyboard's arrival scrolls it into
 // sight.
 export component FormLine inherits LineEdit {
+    // A password, a passphrase or another value typed blind: see `Actions.secret-typing`.
+    in property <bool> secret;
     horizontal-stretch: 1;
     // Below the stock minimum, so two inputs and a button fit one row at 800 px.
     min-width: 64px;
@@ -22,6 +24,18 @@ export component FormLine inherits LineEdit {
     changed has-focus => {
         if (self.has-focus) {
             self.ensure-visible(ScrollBehavior.instant);
+        }
+        if (root.secret) {
+            Actions.secret-typing(self.has-focus);
+        }
+    }
+
+    // Not an item: the layout does not see it.
+    Timer {
+        interval: 250ms;
+        running: root.secret && root.has-focus;
+        triggered => {
+            Actions.secret-typing(true);
         }
     }
 }
@@ -138,6 +152,7 @@ component CustomLine inherits VerticalLayout {
             enabled: root.enabled && !root.field.read-only;
             placeholder-text: root.field.placeholder;
             input-type: root.field.hidden ? InputType.password : InputType.text;
+            secret: root.field.hidden;
             accessible-label: root.field.name == "" ? @tr("Value of custom field {}", root.index + 1) : @tr("Value of {}", root.field.name);
             edited(text) => {
                 Actions.form-text("custom-value", root.index, text);

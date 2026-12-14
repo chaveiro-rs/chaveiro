@@ -594,6 +594,35 @@ fn turning_quick_unlock_on_opens_on_the_password_field() {
     );
 }
 
+#[test]
+fn the_password_field_reports_when_it_gains_and_loses_the_keyboard() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "vault-enable-quick-unlock.json";
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    window.on_secret_typing({
+        let reports = Rc::clone(&reports);
+        move |focused| reports.borrow_mut().push(focused)
+    });
+    // The window going to the background takes the keyboard from the field, and coming
+    // back gives it back: secure input follows both.
+    for active in [false, true] {
+        window
+            .window()
+            .dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(active))
+            .unwrap_or_else(|error| panic!("(active {active}): expected it delivered: {error}"));
+        redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    }
+    let reports = reports.borrow().clone();
+    assert_eq!(
+        reports,
+        [false, true],
+        "(request {name}, window deactivated then activated): expected the field to report \
+         false, then true | received: {reports:?}"
+    );
+}
+
 /// Waits up to five seconds for `condition`, which a Windows Hello thread makes true.
 fn wait_for(condition: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);

@@ -5,6 +5,7 @@
 // A dialog has no use for a console window; the daemon reads its pipes either way.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::path::Path;
@@ -18,6 +19,7 @@ use chaveiro_peercred::ProcessInfo;
 use chaveiro_platform::hello;
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::screen;
+use chaveiro_platform::secure_input::SecureInput;
 use chaveiro_prompt::arguments::{self, Invocation};
 use chaveiro_prompt::attention;
 use chaveiro_prompt::deadline::Deadline;
@@ -58,6 +60,10 @@ use ui::PromptWindow;
 
 mod banner_window;
 use banner_window::{Banner, Desktop, FOLLOW_EVERY, Follow, SETTLE_LOOKS, SystemDesktop, Words};
+
+// The window's: both turn macOS secure event input on for their secret fields alike.
+#[path = "../../chaveiro-gui/src/secret_typing.rs"]
+mod secret_typing;
 
 // The display is chaveiro-gui's: both windows render headless the same way.
 #[cfg(test)]
@@ -260,8 +266,15 @@ fn ask(request_file: Option<&Path>) -> Result<(), String> {
         listen_for_verdicts(&dialog)?;
     }
 
+    // macOS secure event input while the password field has the keyboard.
+    let secure_input = Rc::new(RefCell::new(SecureInput::default()));
+    window.on_secret_typing(secret_typing::secret_typing_handler(&secure_input));
+    let _gone_field_watch = secret_typing::watch_for_gone_fields(&secure_input);
+
     let ran =
         window.run().map_err(|error| format!("(window): expected it to run | received: {error}"));
+    // The dialog is answered or gone: the keyboard is the other programs' again.
+    secure_input.borrow_mut().release();
     // However the event loop ended, Windows is asked to close Windows Hello's prompt, a
     // best effort (issue 92).
     dialog.abandon_check();

@@ -19,6 +19,8 @@ import { FlatButton, Icons, Tones } from "widgets.slint";
 // A one-line input of the form: Enter creates the key. The keys pane leaves Page Up,
 // Page Down, Home and End to it while it has the keyboard.
 component KeyLine inherits LineEdit {
+    // The passphrase: see `Actions.secret-typing`.
+    in property <bool> secret;
     horizontal-stretch: 1;
     min-width: 64px;
     accepted => {
@@ -28,6 +30,18 @@ component KeyLine inherits LineEdit {
         EditorKeys.typing = self.has-focus;
         if (self.has-focus) {
             self.ensure-visible(ScrollBehavior.instant);
+        }
+        if (root.secret) {
+            Actions.secret-typing(self.has-focus);
+        }
+    }
+
+    // Not an item: the layout does not see it.
+    Timer {
+        interval: 250ms;
+        running: root.secret && root.has-focus;
+        triggered => {
+            Actions.secret-typing(true);
         }
     }
 }
@@ -158,6 +172,7 @@ export component NewKeyForm inherits VerticalLayout {
             text <=> App.newkey-passphrase;
             enabled: root.open-for-edits;
             input-type: InputType.password;
+            secret: true;
             placeholder-text: @tr("passphrase" => "None");
             accessible-label: @tr("Passphrase of the key file");
             edited(text) => {

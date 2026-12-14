@@ -38,6 +38,7 @@
 //! - [`screen`]: where a dialog belongs on the monitor the user is working on.
 //! - [`capture`]: whether screenshots and screen sharing may capture the dialog and the
 //!   window.
+//! - [`secure_input`]: macOS secure event input while a secret field has the keyboard.
 //! - [`system_log`]: the journal and the Application event log, where the agent mirrors its
 //!   audit entries out of reach of the user's programs.
 //! - [`hello`]: Windows Hello, whose signature of a challenge is the key of quick unlock.
@@ -74,6 +75,7 @@ pub mod process_tracing;
 pub mod safe_replace;
 pub mod screen;
 pub mod sealing;
+pub mod secure_input;
 pub mod standard_input;
 pub mod system_log;
 pub mod terminal;

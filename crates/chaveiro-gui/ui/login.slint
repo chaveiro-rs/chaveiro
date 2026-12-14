@@ -34,6 +34,8 @@ export component SecretLine inherits HorizontalLayout {
         text <=> root.text;
         placeholder-text: root.placeholder;
         input-type: root.hidden ? InputType.password : InputType.text;
+        // Shown or not, what is typed here is a secret.
+        secret: true;
         enabled: root.enabled;
         accessible-label: root.label;
         edited(text) => {
