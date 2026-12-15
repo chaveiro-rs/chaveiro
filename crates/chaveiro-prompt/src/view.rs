@@ -309,6 +309,12 @@ fn delete_folder_for_good_warning() -> &'static str {
     )
 }
 
+fn empty_trash_warning() -> &'static str {
+    tr!(
+        "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
+    )
+}
+
 fn move_deletes_warning() -> &'static str {
     tr!(
         "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
@@ -411,6 +417,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         request.action,
         Action::DeleteItem
             | Action::DeleteFolder { .. }
+            | Action::EmptyTrash { .. }
             | Action::MoveItem { deletes_for_good: true, .. }
     );
     // A password typed for a source the user did not approve may go to whoever chose it.
@@ -480,6 +487,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         | Action::TrashFolder { .. }
         | Action::DeleteFolder { .. }
         | Action::RestoreFolder { .. } => folder_facts(&request.action, &request.subject),
+        Action::EmptyTrash { items, folders } => empty_trash_facts(*items, *folders),
         _ => Vec::new(),
     };
     // Beside several vaults the daemon names the one meant: first, since the rest of the
@@ -555,6 +563,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             }
             Action::TrashItem | Action::TrashFolder { .. } => tr!("Move to trash"),
             Action::DeleteItem | Action::DeleteFolder { .. } => tr!("Delete for good"),
+            Action::EmptyTrash { .. } => tr!("Empty for good"),
             Action::RestoreItem | Action::RestoreSshKey { .. } | Action::RestoreFolder { .. } => {
                 tr!("Restore")
             }
@@ -813,7 +822,22 @@ fn headline(action: &Action, subject: &Subject) -> String {
             }
             _ => tr!("Restore a folder from the trash?").into(),
         },
+        Action::EmptyTrash { .. } => match subject {
+            Subject::Database { path } => {
+                tr!("Empty the recycle bin of {name} for good?", name = file_name_of(path))
+            }
+            _ => tr!("Empty the recycle bin for good?").into(),
+        },
     }
+}
+
+/// The lines of emptying the recycle bin: what goes, which is the cost of the write, so each
+/// reads as one.
+fn empty_trash_facts(items: u32, folders: u32) -> Vec<Fact> {
+    vec![
+        Fact { label: tr!("Items deleted"), value: items.to_string(), caution: true },
+        Fact { label: tr!("Folders deleted"), value: folders.to_string(), caution: true },
+    ]
 }
 
 /// The lines of a folder write: the folder, then what is done to it or what it holds.
@@ -1802,6 +1826,8 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         Some(delete_for_good_warning())
     } else if matches!(action, Action::DeleteFolder { .. }) {
         Some(delete_folder_for_good_warning())
+    } else if matches!(action, Action::EmptyTrash { .. }) {
+        Some(empty_trash_warning())
     } else if let Action::MoveItem { deletes_for_good, looser, .. } = action {
         let words = [
             deletes_for_good.then_some(move_deletes_warning()),
@@ -1876,6 +1902,11 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
         Ask::MasterPassword => Some(match &request.subject {
             Subject::Vault { account, .. } => {
                 tr!("Master password for {account}", account = account)
+            }
+            // The password of the database as it is, as for a key change, unless the dialog
+            // is about its contents.
+            Subject::Database { .. } if matches!(request.action, Action::EmptyTrash { .. }) => {
+                tr!("Master password").to_owned()
             }
             Subject::Database { .. } => tr!("Current master password").to_owned(),
             Subject::SshKey { .. }
@@ -3051,6 +3082,46 @@ mod tests {
         assert_eq!(folder_lines(&view)[1], ("Holds", "4 items", true));
         assert_eq!(view.emblem, Emblem::Caution);
         assert!(view.starts_on_deny(), "(delete for good): expected the keyboard on deny");
+    }
+
+    fn empty_trash_request(ask: Ask) -> PromptRequest {
+        PromptRequest {
+            subject: Subject::Database { path: "~/vaults/home.kdbx".into() },
+            ..vault_write_request(ask, Action::EmptyTrash { items: 4, folders: 1 })
+        }
+    }
+
+    #[test]
+    fn emptying_the_trash_counts_the_items_and_folders_and_is_read_before_it_is_approved() {
+        let view = describe(&empty_trash_request(Ask::Confirm));
+
+        assert_eq!(view.headline, "Empty the recycle bin of home.kdbx for good?");
+        assert_eq!(view.subject, "~/vaults/home.kdbx");
+        assert_eq!((view.approve_label, view.decline_label), ("Empty for good", "Deny"));
+        let counts: Vec<_> = view
+            .facts
+            .iter()
+            .take_while(|fact| fact.label != "From")
+            .map(|fact| (fact.label, fact.value.as_str(), fact.caution))
+            .collect();
+        assert_eq!(counts, [("Items deleted", "4", true), ("Folders deleted", "1", true)]);
+        assert_eq!(view.warning, empty_trash_warning());
+        assert!(view.warning.contains("cannot be restored"), "received: {}", view.warning);
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert!(view.starts_on_deny(), "(empty the trash): expected the keyboard on deny");
+    }
+
+    #[test]
+    fn emptying_the_trash_without_a_database_still_says_what_it_does_and_asks_plainly() {
+        let nameless = PromptRequest {
+            subject: Subject::Vault { account: "ana@example.com".into(), server: "x".into() },
+            ..empty_trash_request(Ask::MasterPassword)
+        };
+        assert_eq!(describe(&nameless).headline, "Empty the recycle bin for good?");
+
+        let view = describe(&empty_trash_request(Ask::MasterPassword));
+
+        assert_eq!(view.secret_label.as_deref(), Some("Master password"));
     }
 
     #[test]

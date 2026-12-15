@@ -297,6 +297,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultFolderMove { .. }
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
+            | Command::VaultTrashEmpty { .. }
             | Command::SshNew { .. }
             | Command::SshImport { .. }
             | Command::VaultKeepassCreate { .. }
@@ -1190,11 +1191,25 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Command::VaultFolderMove { json, .. } => ("vault folder move", *json),
         Command::VaultFolderRemove { json, .. } => ("vault folder remove", *json),
         Command::VaultFolderRestore { json, .. } => ("vault folder restore", *json),
+        Command::VaultTrashEmpty { json } => ("vault trash empty", *json),
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
     if let Command::VaultMove { item, to, .. } = command {
         return move_in_vault(client, item, to, json, notice, terminal);
+    }
+    if let Command::VaultTrashEmpty { .. } = command {
+        // An agent older than this command answers unknown-request before any dialog.
+        if the_dialog_asks(client, terminal.is_some())? {
+            notice(write_notice());
+        }
+        return match send(client, &Request::VaultTrashEmpty, terminal)? {
+            Response::VaultTrashEmptied(answer) if json => Ok(Zeroizing::new(pretty_json(&answer))),
+            Response::VaultTrashEmptied(answer) => {
+                Ok(Zeroizing::new(render::vault_trash_emptied(&answer)))
+            }
+            _ => Err(Failure::UnexpectedAnswer { request: "vault-trash-empty" }),
+        };
     }
     if let Some((request, change)) = folder_request(command) {
         // An agent older than the folder commands answers unknown-request before any dialog.
@@ -1542,6 +1557,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultFolderMove { .. }
         | Command::VaultFolderRemove { .. }
         | Command::VaultFolderRestore { .. }
+        | Command::VaultTrashEmpty { .. }
         | Command::SshNew { .. }
         | Command::SshImport { .. }
         | Command::VaultGenerate { .. } => {
@@ -2092,6 +2108,56 @@ mod tests {
             );
             assert!(prompts.is_empty(), "({command:?}): expected nothing typed | {prompts:?}");
         }
+    }
+
+    #[test]
+    fn emptying_the_trash_sends_its_request_and_says_what_went_for_good() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let emptied = |sync_problem: Option<&str>| {
+            Response::VaultTrashEmptied(chaveiro_proto::VaultTrashEmptied {
+                items: 3,
+                folders: 1,
+                sync_problem: sync_problem.map(str::to_owned),
+            })
+        };
+        let empty = Command::VaultTrashEmpty { json: false };
+        let (sent, prompts, result) = write_typing(&empty, &[], &[unlocked.clone(), emptied(None)]);
+        assert_eq!(
+            result.unwrap(),
+            "Emptied the recycle bin: deleted 3 items and 1 folder for good; nothing can \
+             restore them.\n"
+        );
+        assert!(
+            sent.ends_with("{\"version\":1,\"request\":\"vault-trash-empty\"}\n"),
+            "(request): expected vault-trash-empty | received: {sent}"
+        );
+        assert!(prompts.is_empty(), "(typed): expected nothing | received: {prompts:?}");
+
+        let json = Command::VaultTrashEmpty { json: true };
+        let (_, _, result) =
+            write_typing(&json, &[], &[unlocked.clone(), emptied(Some("offline"))]);
+        let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+        assert_eq!(
+            printed,
+            serde_json::json!({"items": 3, "folders": 1, "sync_problem": "offline"})
+        );
+
+        // A locked vault sends nothing but the status.
+        let locked = Response::Vault(sample_vault(VaultState::Locked));
+        let (sent, _, result) = write_typing(&empty, &[], &[locked]);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "(vault trash empty): expected an unlocked vault | received: locked; `chaveiro \
+             vault unlock` first"
+        );
+        assert_eq!(sent.lines().count(), 1, "(locked): expected only the status asked: {sent}");
+
+        // A database that is only read refuses before the dialog.
+        let (result, sent, notices, asked) =
+            converse_write(&empty, &[database(VaultState::Unlocked)]);
+        assert_eq!(result.unwrap_err().to_string(), NOT_WRITTEN_TO);
+        assert!(notices.is_empty() && asked.is_empty(), "received: {notices:?} {asked:?}");
+        assert_eq!(sent.lines().count(), 1, "received: {sent}");
     }
 
     #[test]

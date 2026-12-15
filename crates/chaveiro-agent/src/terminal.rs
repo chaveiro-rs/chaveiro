@@ -237,6 +237,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::DeleteFolder { .. } => TerminalAction::Delete,
         prompt::Action::RestoreFolder { .. } => TerminalAction::Restore,
         prompt::Action::RenameFolder { .. } => TerminalAction::Rename,
+        prompt::Action::EmptyTrash { .. } => TerminalAction::EmptyTrash,
         prompt::Action::SshLogin { .. }
         | prompt::Action::SshSignature { .. }
         | prompt::Action::SshUnrecognized => TerminalAction::Other,
@@ -311,6 +312,10 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         | prompt::Action::TrashFolder { .. }
         | prompt::Action::DeleteFolder { .. }
         | prompt::Action::RestoreFolder { .. } => folder_lines(&request.action),
+        prompt::Action::EmptyTrash { items, folders } => vec![
+            format!("The recycle bin holds {items} item(s) and {folders} folder(s)."),
+            "All of it is deleted for good: nothing can restore it afterwards.".to_owned(),
+        ],
         _ => Vec::new(),
     };
     // Present only beside several vaults: the daemon names the vault by the dialog's rule.
@@ -902,6 +907,32 @@ mod tests {
             );
         }
         assert!(folder_lines(&prompt::Action::TrashItem).is_empty());
+    }
+
+    #[test]
+    fn emptying_the_trash_asks_the_terminal_naming_the_database_and_what_goes_for_good() {
+        let request = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::EmptyTrash { items: 4, folders: 1 },
+            subject: prompt::Subject::Database { path: "~/vault.kdbx".to_owned() },
+            ..passphrase_request(10_000)
+        };
+
+        let ask = terminal_ask(&request).unwrap();
+
+        assert_eq!(
+            (ask.ask, ask.action, ask.subject, ask.details),
+            (
+                TerminalSecret::MasterPassword,
+                TerminalAction::EmptyTrash,
+                TerminalSubject::Database { path: "~/vault.kdbx".to_owned() },
+                vec![
+                    "The recycle bin holds 4 item(s) and 1 folder(s).".to_owned(),
+                    "All of it is deleted for good: nothing can restore it afterwards.".to_owned(),
+                ]
+            ),
+            "(terminal ask for emptying the trash)"
+        );
     }
 
     #[test]

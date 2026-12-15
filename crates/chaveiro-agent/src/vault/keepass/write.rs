@@ -215,6 +215,18 @@ impl VaultWriting for KeePassAccount {
         self.start_planned(planned, item_id)
     }
 
+    fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
+        if self.unlocked.is_none() {
+            return Err(WriteError::NotUnlocked(
+                "(vault trash): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        }
+        // The bin is looked up in whichever file the write lands in, so nothing of it is
+        // planned here: the editor empties the bin it finds, and refuses when another
+        // program changed what is in it since the file was read.
+        self.start_planned(Planned { change: Change::EmptyRecycleBin, place: None }, String::new())
+    }
+
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
         let Some(unlocked) = &self.unlocked else {
             return Err(WriteError::NotUnlocked(

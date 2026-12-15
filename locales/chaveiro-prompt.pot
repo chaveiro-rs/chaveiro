@@ -132,6 +132,10 @@ msgid "This database has its recycle bin turned off, so the folder and every ite
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
 msgstr ""
 
@@ -225,6 +229,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Delete for good"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Empty for good"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -465,6 +473,22 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Restore a folder from the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Empty the recycle bin of {name} for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Empty the recycle bin for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Items deleted"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Folders deleted"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1190,11 +1214,11 @@ msgid "Master password for {account}"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "Current master password"
+msgid "Master password"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "Master password"
+msgid "Current master password"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

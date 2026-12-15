@@ -44,6 +44,7 @@ use crate::keys::{KeyProblem, LoadedKeys};
 pub(crate) mod approve_source;
 pub mod client;
 pub(crate) mod commands;
+pub(crate) mod empty_trash;
 pub(crate) mod folders;
 pub(crate) mod items;
 pub mod keepass;
@@ -503,6 +504,16 @@ fn no_folder_writes() -> WriteError {
     )
 }
 
+/// Why a vault that cannot delete its trash for good from here, which is every vault but a
+/// KeePass database, refuses to.
+fn no_trash_emptying() -> WriteError {
+    WriteError::Refused(
+        "(vault trash): expected a KeePass database, whose recycle bin is emptied from here | \
+         received: a vault whose trash is not emptied from here"
+            .to_owned(),
+    )
+}
+
 /// The key change of `account`, or why it has none.
 fn key_changing(account: &mut dyn VaultAccount) -> Result<&mut dyn VaultKeyChanging, WriteError> {
     if let Some(reason) = account.write_unavailable() {
@@ -943,6 +954,8 @@ pub enum PlannedWrite<'a> {
     },
     /// Change a folder.
     Folder(FolderWrite<'a>),
+    /// Delete everything in the trash for good.
+    EmptyTrash,
 }
 
 /// A folder of a vault that keeps its items in folders, as [`VaultWriting::folders`] lists
@@ -1344,6 +1357,19 @@ pub trait VaultWriting {
     fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
         let _ = write;
         Err(no_folder_writes())
+    }
+
+    /// Like [`VaultWriting::start_write`], for deleting everything in the trash for good,
+    /// recording each deletion so that another client of the file does not bring it back.
+    /// The trash as the file holds it when the write lands is what goes, unless another
+    /// program changed it since it was read, which refuses the write by the rule of
+    /// [`VaultWriting::start_write`].
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that cannot delete for good from here (the
+    /// default), and those of [`VaultWriting::start_write`].
+    fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
+        Err(no_trash_emptying())
     }
 
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
@@ -1971,6 +1997,7 @@ impl VaultService {
                 PlannedWrite::Trash { id } => writer.start_write(VaultWrite::Trash { id })?,
                 PlannedWrite::Restore { id } => writer.start_write(VaultWrite::Restore { id })?,
                 PlannedWrite::Folder(folder) => writer.start_folder_write(*folder)?,
+                PlannedWrite::EmptyTrash => writer.start_empty_trash()?,
             }
         };
         let sent = send();

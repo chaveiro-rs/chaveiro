@@ -974,6 +974,8 @@ mod write;
 
 mod folders;
 
+mod trash;
+
 pub(crate) mod rekey;
 
 mod sealed;

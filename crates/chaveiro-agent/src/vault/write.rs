@@ -4273,6 +4273,35 @@ mod tests {
         }
 
         #[test]
+        fn a_bitwarden_vault_refuses_to_empty_its_trash_and_says_where_that_is_done() {
+            let running = Running::start("trash-empty-bitwarden", "", unlocked_account(), &[]);
+
+            let Response::Error(error) = running.call(&Request::VaultTrashEmpty) else {
+                panic!("(vault-trash-empty): expected a refusal");
+            };
+
+            assert!(
+                error.message.contains(
+                    "expected a KeePass database, whose recycle bin is emptied from here | \
+                     received: vault"
+                ) && error
+                    .message
+                    .contains("a Bitwarden account; its trash is emptied in the web vault"),
+                "(message): received: {}",
+                error.message
+            );
+            assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
+            assert_eq!(running.server.writes(), Vec::<String>::new());
+            let audit = running.writes_audited();
+            assert!(
+                audit.len() == 1
+                    && audit[0].contains(r#""outcome":"refused""#)
+                    && audit[0].contains(r#""reason":"not-a-keepass-database""#),
+                "(audit): received: {audit:?}"
+            );
+        }
+
+        #[test]
         fn a_trash_rebuilds_the_key_list_from_the_sync_after_it() {
             let running =
                 Running::start("write-trash", "", unlocked_account(), &[DialogAnswer::Approve]);

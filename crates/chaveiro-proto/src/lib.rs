@@ -500,6 +500,17 @@ pub enum Request {
     ///
     /// A daemon older than this request answers [`ErrorCode::UnknownRequest`].
     VaultApproveSource,
+    /// Deletes everything in the recycle bin of the KeePass database for good, recording a
+    /// deleted object for each item and folder so that a client syncing the file does not
+    /// bring them back. The vault has to be unlocked. The dialog says how many items and
+    /// folders go, and starts on the answer that keeps them; the answer is
+    /// [`Response::VaultTrashEmptied`]. An empty bin is refused before the dialog, and so
+    /// is an account on a server: its client has no way to delete for good.
+    ///
+    /// A daemon older than this request answers [`ErrorCode::UnknownRequest`], so a client
+    /// offers it only to a daemon whose [`DaemonStatus::capabilities`] list
+    /// `vault-trash-empty`.
+    VaultTrashEmpty,
     /// Locks every key and ends the daemon.
     Stop,
     /// Turns the connection into a subscription: after [`Response::Watching`] the daemon
@@ -566,6 +577,7 @@ impl Request {
             Self::VaultFolderRemove { .. } => "vault-folder-remove",
             Self::VaultFolderRestore { .. } => "vault-folder-restore",
             Self::VaultApproveSource => "vault-approve-source",
+            Self::VaultTrashEmpty => "vault-trash-empty",
             Self::Stop => "stop",
             Self::Watch => "watch",
             Self::OpenWindow => "open-window",
@@ -635,6 +647,7 @@ impl Request {
             | Self::VaultFolderRestore { .. }
             // A password typed at a terminal, then a key derivation.
             | Self::VaultApproveSource
+            | Self::VaultTrashEmpty
             // A dialog, then a key derivation and a write to disk.
             | Self::VaultKeepassCreate { .. }
             | Self::VaultKeepassChangeKey { .. } => AnswerWait::OnPerson,
@@ -761,6 +774,8 @@ pub enum Response {
     /// [`Request::VaultFolderRemove`] and [`Request::VaultFolderRestore`]: the file holds the
     /// change.
     VaultFolderWritten(VaultFolderWritten),
+    /// Answer to [`Request::VaultTrashEmpty`]: the recycle bin is empty in the file.
+    VaultTrashEmptied(VaultTrashEmptied),
     /// Answer to [`Request::VaultQuickUnlockStatus`], [`Request::VaultQuickUnlockEnable`]
     /// and [`Request::VaultQuickUnlockDisable`].
     VaultQuickUnlock(VaultQuickUnlock),
@@ -2335,6 +2350,19 @@ pub struct VaultFolderWritten {
     pub sync_problem: Option<String>,
 }
 
+/// Answer to [`Request::VaultTrashEmpty`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultTrashEmptied {
+    /// How many items were deleted, those in the folders of the bin included.
+    pub items: u32,
+    /// How many folders were deleted, those in the folders of the bin included.
+    pub folders: u32,
+    /// Why the vault on this device does not show the write yet, as for
+    /// [`VaultWritten::sync_problem`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_problem: Option<String>,
+}
+
 /// An SSH key item to create, for [`Request::VaultCreateSshKey`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultNewSshKey {
@@ -2942,6 +2970,10 @@ pub enum TerminalAction {
     /// in the subject. A client older than it reads [`TerminalAction::Other`], and shows the
     /// details above a plain master password prompt.
     ApproveSource,
+    /// Delete everything in the recycle bin of the KeePass database in the subject, for
+    /// good; the ask's details say how much. A client older than it reads
+    /// [`TerminalAction::Other`].
+    EmptyTrash,
     /// An action from a newer daemon.
     #[serde(other)]
     Other,
@@ -3355,7 +3387,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 49] = [
+const KNOWN_REQUESTS: [&str; 50] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -3401,6 +3433,7 @@ const KNOWN_REQUESTS: [&str; 49] = [
     "vault-folder-remove",
     "vault-folder-restore",
     "vault-approve-source",
+    "vault-trash-empty",
     "stop",
     "watch",
     "open-window",
@@ -3910,6 +3943,7 @@ mod tests {
             Request::VaultFolderRemove { folder: "Work/Bank".into() },
             Request::VaultFolderRestore { folder: "Bank".into() },
             Request::VaultApproveSource,
+            Request::VaultTrashEmpty,
             Request::Stop,
             Request::Watch,
             Request::OpenWindow,
@@ -3991,6 +4025,33 @@ mod tests {
             })),
             "{\"response\":\"vault-folder-written\",\"folder\":\"Work/Bank\",\"items\":2,\
              \"deleted_for_good\":true}\n"
+        );
+    }
+
+    #[test]
+    fn emptying_the_trash_and_its_answer_have_a_stable_wire_form() {
+        assert_eq!(
+            request_line(&Request::VaultTrashEmpty),
+            "{\"version\":1,\"request\":\"vault-trash-empty\"}\n"
+        );
+        assert_eq!(
+            Request::VaultTrashEmpty.answer_wait(),
+            AnswerWait::OnPerson,
+            "(empty the trash): expected a wait on the person, as for the other writes"
+        );
+        let mut line = Vec::new();
+        write_response(
+            &mut line,
+            &Response::VaultTrashEmptied(VaultTrashEmptied {
+                items: 4,
+                folders: 1,
+                sync_problem: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "{\"response\":\"vault-trash-emptied\",\"items\":4,\"folders\":1}\n"
         );
     }
 
@@ -5965,6 +6026,16 @@ mod tests {
                 deleted_for_good: true,
                 sync_problem: Some("the file changed on disk".into()),
             }),
+            Response::VaultTrashEmptied(VaultTrashEmptied {
+                items: 4,
+                folders: 1,
+                sync_problem: None,
+            }),
+            Response::VaultTrashEmptied(VaultTrashEmptied {
+                items: 0,
+                folders: 2,
+                sync_problem: Some("the file changed on disk".into()),
+            }),
             Response::KeepassCreated(KeepassCreated {
                 path: "/home/ana/vault.kdbx".into(),
                 key_file: Some("/home/ana/vault.keyx".into()),
@@ -6361,6 +6432,7 @@ mod tests {
                 | "vault-folder-remove"
                 | "vault-folder-restore"
                 | "vault-approve-source"
+                | "vault-trash-empty"
                 | "vault-keepass-create"
                 | "vault-keepass-change-key" => AnswerWait::OnPerson,
                 "vault-items" | "vault-trashed" | "vault-get" | "vault-folders" => {

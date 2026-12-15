@@ -51,7 +51,7 @@ use crate::terminal::{Connection, ConnectionTerminal};
 use crate::vault::approve_source;
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
-use crate::vault::{commands, folders, items, login, move_item, write as vault_write};
+use crate::vault::{commands, empty_trash, folders, items, login, move_item, write as vault_write};
 
 /// Control connections served at once: a GUI, a few CLI calls, and room to spare.
 const MAX_CONNECTIONS: usize = 16;
@@ -329,6 +329,10 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         Request::VaultFolderRestore { folder } => {
             folder_written_or_error(folders::restore(state, caller, folder))
         }
+        Request::VaultTrashEmpty => match empty_trash::empty(state, caller) {
+            Ok(emptied) => Response::VaultTrashEmptied(emptied),
+            Err(error) => Response::Error(error),
+        },
         Request::Reload => reload_approval::reload(state, caller),
         Request::Settings => settings_edit::settings(state),
         Request::SettingsSet { settings } => settings_edit::set_settings(state, caller, settings),

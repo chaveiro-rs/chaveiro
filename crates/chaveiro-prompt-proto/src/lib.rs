@@ -336,8 +336,8 @@ pub enum Subject {
         /// Item name.
         item: String,
     },
-    /// A KeePass database file, for an [`Action::CreateDatabase`] or an
-    /// [`Action::ChangeMasterKey`].
+    /// A KeePass database file, for an [`Action::CreateDatabase`], an
+    /// [`Action::ChangeMasterKey`] or an [`Action::EmptyTrash`].
     ///
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this subject fails to read the request, which counts as a denial.
@@ -670,6 +670,19 @@ pub enum Action {
     RestoreFolder {
         /// How many items the folder and the folders under it hold.
         items: u32,
+    },
+    /// Delete everything in the recycle bin of the KeePass database in the subject, for
+    /// good: nothing can restore it afterwards. The prompter should say plainly how many
+    /// items and folders go, and mark the request as destructive, as for
+    /// [`Action::DeleteItem`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    EmptyTrash {
+        /// How many items the bin holds, those in its folders included.
+        items: u32,
+        /// How many folders the bin holds, those in its folders included.
+        folders: u32,
     },
 }
 
@@ -2274,6 +2287,10 @@ mod tests {
             (
                 Action::RestoreFolder { items: 2 },
                 serde_json::json!({ "type": "restore-folder", "items": 2 }),
+            ),
+            (
+                Action::EmptyTrash { items: 4, folders: 1 },
+                serde_json::json!({ "type": "empty-trash", "items": 4, "folders": 1 }),
             ),
         ] {
             assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");

@@ -140,6 +140,11 @@ pub fn usage() -> String {
             "  vault folder restore <folder>",
             tr!("Bring a folder back from the recycle bin; the agent asks first"),
         ),
+        (
+            "  vault trash empty",
+            tr!("Delete everything in a KeePass database's recycle bin for good; the\n\
+                 agent asks first, saying how many items and folders go"),
+        ),
         ("  vault generate", tr!("Print a new random password; needs no agent")),
         (
             "  vault login [<email>]",
@@ -196,8 +201,8 @@ pub fn usage() -> String {
     out.push_str("\n\n");
     out.push_str(tr!(
         "A KeePass database has no account to log in to, so vault login and logout do not\n\
-         apply. vault add, edit, rm, restore, folder rename, move, remove and restore, ssh\n\
-         new and ssh import write to the file. The agent reads it again by itself when it\n\
+         apply. vault add, edit, rm, restore, folder rename, move, remove and restore, trash\n\
+         empty, ssh new and ssh import write to the file. The agent reads it again by itself when it\n\
          changes, and a save that meets another program's save keeps both or says why it\n\
          cannot."
     ));
@@ -216,7 +221,7 @@ pub fn usage() -> String {
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
                  vault, vault quick-unlock, vault list, vault get, vault add,\n\
                  vault edit, vault rm, vault move, vault restore, vault folder,\n\
-                 vault keepass, log)"),
+                 vault trash empty, vault keepass, log)"),
         ),
         (
             "      --yes",
@@ -629,6 +634,11 @@ pub enum Command {
     VaultFolderRestore {
         /// The folder's path below the recycle bin, or its id.
         folder: String,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault trash empty`.
+    VaultTrashEmpty {
         /// Print JSON.
         json: bool,
     },
@@ -1123,6 +1133,7 @@ fn command_words(words: &[String]) -> (String, usize) {
             "rm",
             "restore",
             "folder",
+            "trash",
             "generate",
             "login",
             "logout",
@@ -1137,6 +1148,7 @@ fn command_words(words: &[String]) -> (String, usize) {
         // The groups of three words.
         (Some("keepass"), Some("create" | "change-key"))
         | (Some("folder"), Some("list" | "rename" | "move" | "remove" | "restore"))
+        | (Some("trash"), Some("empty"))
             if words.first().is_some_and(|word| word == "vault") =>
         {
             3
@@ -1165,6 +1177,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "vault folder" => {
             Some("list, rename <folder> <name>, move <folder>, remove <folder> or restore <folder>")
         }
+        "vault trash" => Some("empty"),
         "vault folder rename" => Some("one folder and its new name"),
         "vault folder move" | "vault folder remove" | "vault folder restore" => Some("one folder"),
         "vault keepass create" => Some("one database file"),
@@ -2075,13 +2088,15 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultFolderMove { .. }
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
+            | Command::VaultTrashEmpty { .. }
             | Command::VaultKeepassChangeKey { .. }
     )
 }
 
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
 const VAULT_COMMANDS: &str = "vault, vault status, unlock, lock, login, logout, sync, \
-     approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, keepass change-key, ssh new \
+     approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, trash empty, \
+     keepass change-key, ssh new \
      or ssh import";
 
 /// Parses the arguments after the program name into the command alone; see
@@ -2379,6 +2394,7 @@ pub fn parse_invocation(
         ["vault", "folder", "restore", folder] => {
             Command::VaultFolderRestore { folder: (*folder).to_owned(), json }
         }
+        ["vault", "trash", "empty"] => Command::VaultTrashEmpty { json },
         ["gui"] => Command::Gui,
         ["log"] => Command::Log { lines: lines.unwrap_or(DEFAULT_LOG_LINES), json },
         ["reload"] => Command::Reload,
@@ -2415,6 +2431,7 @@ pub fn parse_invocation(
             | Command::VaultFolderMove { .. }
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
+            | Command::VaultTrashEmpty { .. }
             | Command::VaultKeepassCreate { .. }
             | Command::VaultKeepassChangeKey { .. }
             | Command::Log { .. }
@@ -2424,7 +2441,7 @@ pub fn parse_invocation(
             "--json",
             "status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, \
              vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, \
-             vault keepass or log",
+             vault trash empty, vault keepass or log",
             &words,
         ));
     }
@@ -2957,11 +2974,11 @@ mod tests {
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_all(&["stop", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault keepass or log | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault keepass or log | received: it with stop"
         );
         assert_eq!(
             parse_all(&["vault", "unlock", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault keepass or log | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault keepass or log | received: it with vault unlock"
         );
         assert_eq!(
             parse_all(&["status", "--public"]).unwrap_err(),
@@ -3036,6 +3053,7 @@ mod tests {
             "vault folder move <folder>",
             "vault folder remove <folder>",
             "vault folder restore <folder>",
+            "vault trash empty",
             "--into <folder>",
             "--top-level",
             "--trash",
@@ -3525,6 +3543,38 @@ mod tests {
         assert!(
             parse_all(&["vault", "move", "GitHub", "--to="]).unwrap_err().starts_with("(--to)")
         );
+    }
+
+    #[test]
+    fn emptying_the_trash_is_recognized_and_refuses_what_it_cannot_take() {
+        assert_eq!(
+            parse_all(&["vault", "trash", "empty"]),
+            Ok(Command::VaultTrashEmpty { json: false })
+        );
+        assert_eq!(
+            parse_all(&["vault", "trash", "empty", "--json"]),
+            Ok(Command::VaultTrashEmpty { json: true })
+        );
+        // It writes to a vault, so `--vault` names it.
+        let invocation =
+            parse_invocation(["vault", "trash", "empty", "--vault", "home"].map(OsString::from))
+                .unwrap();
+        assert_eq!(invocation.vault.as_deref(), Some("home"));
+        for (words, error) in [
+            (&["vault", "trash"][..], "(vault trash): expected empty | received: none"),
+            (
+                &["vault", "trash", "empty", "Old"][..],
+                "(vault trash empty): expected nothing after it | received: 1 more argument; \
+                 options that carry a value take it as --option=value",
+            ),
+            (
+                &["vault", "trash", "empty", "--trash"][..],
+                "(--trash): expected it with vault list or vault folder list | received: it with \
+                 vault trash empty",
+            ),
+        ] {
+            assert_eq!(parse_all(words).unwrap_err(), error, "({words:?})");
+        }
     }
 
     #[test]

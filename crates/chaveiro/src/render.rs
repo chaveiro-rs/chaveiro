@@ -19,8 +19,8 @@ use chaveiro_proto::{
     KeepassCreated, KeepassKeyChanged, MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey,
     SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten,
     VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow,
-    VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultWritten,
-    local_time_words, parse_rfc3339_utc, utc_time_words,
+    VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
+    VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -800,6 +800,34 @@ pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -
             now_at = now_at
         ),
     };
+    text.push('\n');
+    if let Some(problem) = &answer.sync_problem {
+        text.push_str(&tr!(
+            "The server has it, but this device does not show it yet: {problem}. \
+             `chaveiro vault sync` brings it.\n",
+            problem = problem
+        ));
+    }
+    text
+}
+
+/// `chaveiro vault trash empty`: what was deleted for good.
+#[must_use]
+pub fn vault_trash_emptied(answer: &VaultTrashEmptied) -> String {
+    let items =
+        trn!("{count} item", "{count} items", u64::from(answer.items), count = answer.items);
+    let folders = trn!(
+        "{count} folder",
+        "{count} folders",
+        u64::from(answer.folders),
+        count = answer.folders
+    );
+    let mut text = tr!(
+        "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore \
+         them.",
+        items = items,
+        folders = folders
+    );
     text.push('\n');
     if let Some(problem) = &answer.sync_problem {
         text.push_str(&tr!(
@@ -3228,6 +3256,40 @@ mod tests {
             portuguese.starts_with("PASTA") && portuguese.contains("Work/Servers"),
             "(folder table, pt-BR): expected the translated header and the paths | \
              received: {portuguese}"
+        );
+    }
+
+    #[test]
+    fn a_trash_emptied_answer_counts_what_went_in_each_language() {
+        let answer = |items, folders| VaultTrashEmptied { items, folders, sync_problem: None };
+        assert_eq!(
+            vault_trash_emptied(&answer(1, 1)),
+            "Emptied the recycle bin: deleted 1 item and 1 folder for good; nothing can \
+             restore them.\n"
+        );
+        assert_eq!(
+            vault_trash_emptied(&answer(4, 0)),
+            "Emptied the recycle bin: deleted 4 items and 0 folders for good; nothing can \
+             restore them.\n"
+        );
+        let offline =
+            VaultTrashEmptied { items: 2, folders: 0, sync_problem: Some("offline".into()) };
+        assert!(
+            vault_trash_emptied(&offline).ends_with(
+                "The server has it, but this device does not show it yet: offline. \
+                 `chaveiro vault sync` brings it.\n"
+            ),
+            "(sync problem): expected it named"
+        );
+        let portuguese =
+            rendered_in(Language::BrazilianPortuguese, || vault_trash_emptied(&answer(1, 3)));
+        assert!(
+            portuguese.contains("ixeira")
+                && portuguese.contains("1 item")
+                && portuguese.contains("3 pastas")
+                && portuguese != vault_trash_emptied(&answer(1, 3)),
+            "(pt-BR): expected a translation that counts 1 item and 3 pastas | received: \
+             {portuguese}"
         );
     }
 

@@ -436,7 +436,8 @@ fn main() -> ExitCode {
         | Command::VaultFolderRename { .. }
         | Command::VaultFolderMove { .. }
         | Command::VaultFolderRemove { .. }
-        | Command::VaultFolderRestore { .. } => run::write_to_vault(
+        | Command::VaultFolderRestore { .. }
+        | Command::VaultTrashEmpty { .. } => run::write_to_vault(
             &command,
             &mut client,
             &mut |source, item| match secrets_from_stdin.borrow_mut().as_mut() {

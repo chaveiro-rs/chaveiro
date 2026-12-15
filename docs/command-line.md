@@ -174,6 +174,7 @@ chaveiro vault folder remove <folder>
                              Move a folder and what it holds to the recycle bin
 chaveiro vault folder restore <folder>
                              Bring a folder back from the recycle bin
+chaveiro vault trash empty   Delete everything in a KeePass database's recycle bin for good
 chaveiro vault generate      Print a new random password; needs no agent
 chaveiro vault login [<email>]
                              Log in on this device; the agent asks for the master password
@@ -205,11 +206,11 @@ chaveiro autostart disable   Stop starting it at login (a running agent keeps ru
 
 A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout` and
 `sync` do not apply to it. `add`, `edit`, `rm`, `restore`, `folder rename`, `folder move`,
-`folder remove`, `folder restore`, `ssh new` and `ssh import` write to the file.
+`folder remove`, `folder restore`, `trash empty`, `ssh new` and `ssh import` write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
 `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
-`vault folder`, `vault keepass create`, `vault keepass change-key` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
+`vault folder`, `vault trash empty`, `vault keepass create`, `vault keepass change-key` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
@@ -717,7 +718,7 @@ What the first ones do there:
   writable and run the command again. A KDBX 3.1 file is written as KDBX 3.1, with the
   attachments it keeps in its XML, and never turned into KDBX 4.
 - Not done here: making a group on its own (a group is made only when an entry's folder
-  path needs it), emptying the recycle bin, restoring an entry from its history, and
+  path needs it), restoring an entry from its history, and
   changing the key derivation, cipher, compression or recycle bin setting. Do those in
   KeePassXC or KeePass 2; the agent reads the file again after they save.
 
@@ -811,6 +812,32 @@ An agent older than the folder commands answers that it does not know the reques
 before it opens a dialog; restarting it fixes that. `status --json` lists
 `vault-folders`, `vault-folder-rename`, `vault-folder-move`, `vault-folder-remove` and
 `vault-folder-restore` under `capabilities`.
+
+#### Emptying the recycle bin
+`vault trash empty` deletes everything in the recycle bin of a KeePass database for good:
+the entries and groups in it, and what they hold. The group that is the bin stays, empty.
+The agent's dialog opens first and says how many items and how many folders go, for good,
+with no way to bring them back. It starts on Deny, and the master password is asked as for
+any write where the vault's CLI gate says so. The file records each deletion, as KeePassXC
+does when it empties its bin, so a program that syncs the file deletes them too instead of
+bringing them back. The answer names the same two counts.
+
+```
+$ chaveiro vault trash empty
+Emptied the recycle bin: deleted 3 items and 1 folder for good; nothing can restore them.
+```
+
+- A bin with nothing in it, or a database without a recycle bin, is refused before any
+  dialog: `nothing-to-empty`.
+- The write meets another program's save as [every write does](security.md#saving-a-keepass-database),
+  and stops, writing nothing, when entries or groups were moved to the bin or changed in
+  it after the file was read: look at the bin again, then empty it.
+- It is recorded in the audit log as a write with the purpose `empty trash`, naming the
+  database and no item.
+- A Bitwarden account has no such command: the client has no delete for good, and its
+  trash is emptied in the web vault. The agent refuses with `not-a-keepass-database`.
+  An agent older than the command answers that it does not know the request; `status --json`
+  lists `vault-trash-empty` under `capabilities`.
 
 #### A new database or a new master key
 
