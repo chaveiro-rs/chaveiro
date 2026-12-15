@@ -5,7 +5,8 @@ TOTP codes (RFC 6238) from what password managers store: a base32 secret, an
 
 Parsing is lenient the way the Bitwarden and KeePassXC clients are. Base32 ignores case,
 padding and characters outside the alphabet; URI parameters that do not parse fall back to
-SHA-1, 6 digits and 30 seconds.
+SHA-1, 6 digits and 30 seconds. KeePassXC's spelling of Steam, an `otpauth://` URI with
+`encoder=steam`, is read too.
 
 No clock and no I/O: the caller passes the Unix time. The secret and each code are wiped
 when dropped.

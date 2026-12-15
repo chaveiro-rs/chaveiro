@@ -175,6 +175,110 @@ fn a_login_added_through_the_account_reads_back_with_every_field_from_a_fresh_ac
     }
 }
 
+/// 2023-11-14T22:13:20Z: the instant the codes of a TOTP are compared at.
+const CODE_TIME: u64 = 1_700_000_000;
+
+const BARE_SEED: &str = "JBSWY3DPEHPK3PXP";
+const STEAM_SEED: &str = "HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ";
+
+/// The code `value` gives at [`CODE_TIME`] for Bitwarden, whose readings of a TOTP value
+/// `chaveiro-totp` follows.
+fn bitwarden_code(value: &str) -> String {
+    let totp = chaveiro_totp::Totp::parse(value).unwrap();
+    totp.generate(CODE_TIME).as_str().to_owned()
+}
+
+#[test]
+fn a_totp_written_in_any_bitwarden_form_is_stored_the_way_keepassxc_reads_it_and_gives_the_same_codes()
+ {
+    let scratch = Scratch::new("write-totp-forms");
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), Vec::new()));
+    let mut account = reopened(&scratch);
+    let uri = "otpauth://totp/Mail:bob?secret=JBSWY3DPEHPK3PXP&issuer=Mail&digits=8&period=60";
+    let steam = format!("steam://{STEAM_SEED}");
+    let cases = [
+        // (item name, Bitwarden's value, the `otp` string, what an edit reads back)
+        (
+            "bare",
+            BARE_SEED.to_owned(),
+            format!("otpauth://totp/bare?secret={BARE_SEED}"),
+            format!("otpauth://totp/bare?secret={BARE_SEED}"),
+        ),
+        (
+            "spaced & lower",
+            "jbsw y3dp ehpk 3pxp".to_owned(),
+            format!("otpauth://totp/spaced%20%26%20lower?secret={BARE_SEED}"),
+            format!("otpauth://totp/spaced%20%26%20lower?secret={BARE_SEED}"),
+        ),
+        (
+            "steam",
+            steam.clone(),
+            format!("otpauth://totp/steam?secret={STEAM_SEED}&period=30&digits=5&encoder=steam"),
+            steam.clone(),
+        ),
+        ("uri", uri.to_owned(), uri.to_owned(), uri.to_owned()),
+    ];
+    let mut ids = Vec::new();
+    for (name, value, _, _) in &cases {
+        let mut login = a_login(name);
+        login.totp = secret(value);
+        ids.push(run_ok(&mut account, VaultWrite::CreateLogin(&login)).item_id);
+    }
+
+    let account = reopened(&scratch);
+    for ((name, value, otp, read_back), id) in cases.iter().zip(&ids) {
+        assert_eq!(string_of(&account, id, "otp").as_deref(), Some(otp.as_str()), "({name}): otp");
+        let code = account.reveal(id, SecretField::Totp, CODE_TIME).unwrap().unwrap();
+        assert_eq!(code.value.as_str(), bitwarden_code(value), "({name}): code at {CODE_TIME}");
+        // A second write of the item as it was read changes nothing.
+        let read = editable_login(&account, id);
+        assert_eq!(read.totp.as_deref().map(String::as_str), Some(read_back.as_str()), "({name})");
+        assert_eq!(
+            bitwarden_code(read.totp.as_deref().unwrap()),
+            bitwarden_code(value),
+            "({name}): the code of the value read back"
+        );
+    }
+}
+
+#[test]
+fn an_edit_that_leaves_the_totp_alone_keeps_the_otp_string_and_one_that_changes_it_converts_it() {
+    let scratch = Scratch::new("write-totp-edit");
+    let steam_uri = format!(
+        "otpauth://totp/Steam:me?secret={STEAM_SEED}&period=30&digits=5&issuer=Steam&encoder=steam"
+    );
+    let mut entry = TestEntry::login(1, "game", "me", "pw");
+    entry.fields.push(field("otp", &steam_uri, true));
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), vec![entry]));
+    let mut account = reopened(&scratch);
+    let id = item_named(&account.items().unwrap(), "game").id.clone();
+
+    // KeePassXC's Steam URI is Bitwarden's `steam://`, which Bitwarden could not read as a URI.
+    let mut login = editable_login(&account, &id);
+    assert_eq!(login.totp.as_deref().map(String::as_str), Some(&*format!("steam://{STEAM_SEED}")));
+    login.password = secret("pw-2");
+    run_ok(&mut account, VaultWrite::UpdateLogin { id: &id, item: &login });
+    let account_after = reopened(&scratch);
+    assert_eq!(
+        string_of(&account_after, &id, "otp").as_deref(),
+        Some(steam_uri.as_str()),
+        "(otp after an edit of the password): expected the string as KeePassXC wrote it"
+    );
+
+    // A new value is converted as a new login's is.
+    let mut account = account_after;
+    let mut login = editable_login(&account, &id);
+    login.totp = secret(BARE_SEED);
+    run_ok(&mut account, VaultWrite::UpdateLogin { id: &id, item: &login });
+    let account = reopened(&scratch);
+    assert_eq!(
+        string_of(&account, &id, "otp").as_deref(),
+        Some(format!("otpauth://totp/game?secret={BARE_SEED}").as_str())
+    );
+    let code = account.reveal(&id, SecretField::Totp, CODE_TIME).unwrap().unwrap();
+    assert_eq!(code.value.as_str(), bitwarden_code(BARE_SEED));
+}
+
 #[test]
 fn a_secure_note_is_added_as_an_entry_with_a_title_and_notes() {
     let scratch = Scratch::new("write-note");

@@ -326,6 +326,13 @@ What the entries are to the agent:
   fields, hidden when the database protects them.
 - A TOTP code comes from an `otp` string (KeePassXC), from `TimeOtp-Secret-Base32` and its
   companions (KeePass 2), or from `TOTP Seed` and `TOTP Settings`. The seed is never shown.
+  Steam's codes are read from an `otp` URI with `encoder=steam` or from `TOTP Settings`
+  set to `30;S`, as KeePassXC writes them.
+- A one-time code written to an entry is stored as KeePassXC reads it. A bare base32 seed
+  becomes `otpauth://totp/<item name>?secret=<seed>`, with spaces, case and characters
+  outside the alphabet dropped as Bitwarden does, and `steam://<seed>` becomes an
+  `otpauth://` URI with `encoder=steam`. An `otpauth://` URI is stored as it is. Read
+  back for an edit or a move, KeePassXC's Steam URI is `steam://<seed>` again.
 - An entry is an SSH key when it has the SSH agent settings of KeePassXC or KeeAgent, with
   the key allowed for use and stored as an attachment in OpenSSH format. A passphrase of
   the key is the entry's password, as in those clients. A key kept in a file outside the

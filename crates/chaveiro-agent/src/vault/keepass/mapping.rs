@@ -7,7 +7,7 @@
 //! | name, user name, password, notes   | `Title`, `UserName`, `Password`, `Notes`               |
 //! | the first URI                      | `URL`                                                  |
 //! | the other URIs                     | `KP2A_URL`, `KP2A_URL_1`, ... as KeePassXC keeps them  |
-//! | the one-time password              | `otp`, protected                                       |
+//! | the one-time password              | `otp`, protected, an `otpauth://` URI (see `otp`)      |
 //! | a shown or hidden custom field     | a string, unprotected or protected                     |
 //! | an SSH key                         | the private key and `KeeAgent.settings` attachments    |
 //! | a card or an identity              | named strings and a `chaveiro.type` marker (`typed`)   |
@@ -28,6 +28,7 @@ use chaveiro_vault::model::{CustomField, CustomValue, LoginItem, LoginUri, NoteI
 use zeroize::Zeroizing;
 
 use super::entries::{OTP_FIELD, STANDARD_FIELDS, custom_fields, is_extra_url, is_totp_field};
+use super::otp::{bitwarden_totp_of, keepass_otp_of};
 use crate::vault::WriteError;
 
 /// The string a login's one-time password is kept in.
@@ -120,7 +121,7 @@ pub(super) fn login_of(entry: &Entry) -> LoginItem {
         notes: secret_of(entry, "Notes"),
         username: entry.username().and_then(non_empty).map(str::to_owned),
         password: secret_of(entry, "Password"),
-        totp: secret_of(entry, OTP),
+        totp: secret_of(entry, OTP).map(|otp| bitwarden_totp_of(&otp)),
         uris: uris_of(entry),
         fields: fields_of(entry),
         favorite: false,
@@ -244,7 +245,8 @@ pub(super) fn new_login(uuid: Uuid, item: &LoginItem) -> Result<NewEntry, WriteE
     fields.extend(url_strings(&item.uris));
     fields.push(NewField::new("Notes", item.notes.as_deref().map_or("", String::as_str)));
     if let Some(totp) = item.totp.as_deref().filter(|totp| !totp.is_empty()) {
-        fields.push(NewField::new(OTP, totp.as_str()).protected(true));
+        let otp = keepass_otp_of(totp, &item.name);
+        fields.push(NewField::new(OTP, otp.as_str()).protected(true));
     }
     fields.extend(custom);
     Ok(entry_of(uuid, fields, Vec::new()))
@@ -418,7 +420,8 @@ pub(super) fn login_edit(
     match (secret_text(old.totp.as_ref()), secret_text(new.totp.as_ref())) {
         (before, after) if before == after => {}
         (_, Some(after)) if !after.is_empty() => {
-            edit.set_fields.push(NewField::new(OTP, after).protected(true));
+            let otp = keepass_otp_of(after, &new.name);
+            edit.set_fields.push(NewField::new(OTP, otp.as_str()).protected(true));
         }
         _ => edit.remove_fields.push(OTP.to_owned()),
     }
