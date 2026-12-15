@@ -1157,14 +1157,19 @@ the agent read the device (below). The recipe at the end of this section reports
 - Each device is asked in turn whether it holds the key, and the first that does is asked
   for the signature, with the same request, the same 30 s touch, the same cancel and the
   same PIN dialog as [on Linux](#security-keys-on-linux). One request is served at a time.
-- One thread owns the manager and its run loop; everything that touches an IOKit object
-  runs there, and the agent's other threads give it jobs and wait for the answer with a
-  timeout. The thread starts with the first security key entry the agent loads and ends
-  with the agent. Input reports go from IOKit's callback into a queue of at most 64
-  reports (the oldest is dropped when it is full), which the read waits on with a
+- One thread owns the manager and its run loop. It attaches IOKit's callbacks to a device
+  and takes them down again, and nothing else does, so a callback is never running while
+  what it points to is freed. The agent's other threads give it jobs and wait for the
+  answer with a timeout. The thread starts with the first security key entry the agent
+  loads and ends with the agent. Input reports go from IOKit's callback into a queue of at
+  most 64 reports (the oldest is dropped when it is full), which the read waits on with a
   timeout. A key that is unplugged ends the waiting read with an error, which is
-  `device-missing`. A write waits for IOKit to say the key took the report, for a bounded time,
-  so a key that never answers cannot hold a request past its time.
+  `device-missing`. If IOKit reports a failed read, the next request attaches the key
+  again instead of refusing it until it is plugged in again.
+- A write is the one call that blocks (`IOHIDDeviceSetReport`, as in `libfido2` and
+  `hidapi`), so it runs on a second thread. A key that never answers cannot stop the run
+  loop, and the request gives up at its time; IOKit's own call is not interrupted, so a
+  write behind one that is stuck is turned away with an error saying so.
 - The manager opens the FIDO devices in shared mode while the agent runs, so a browser or
   another program can use the key at the same time. A program that has the key open sees
   the reports the agent exchanges; they hold no secret (see Linux above).
@@ -1181,8 +1186,10 @@ above that has not been checked. When it does, the security key entry is reporte
 ```
 
 Allow `chaveiro-agent` there and reload the configuration or restart the agent: a manager
-that did not start is tried again when the next security key entry is loaded. A device the
-agent may not open once the manager runs is `device-failed` with the same advice.
+that did not start is tried again when the next security key entry is loaded. The manager
+opens every matching device when it starts, so this is where a refusal shows; a device that
+fails later (a read or a write that IOKit reports as failed) is `device-failed` with
+IOKit's error code and name.
 
 ### Trying a security key on macOS
 
