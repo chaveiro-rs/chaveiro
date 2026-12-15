@@ -1342,7 +1342,8 @@ answer says the item is in the other vault only. A second move of an item is ref
 while the first runs.
 
 The reasons a refused or failed move gives: `same-vault`, `no-vault`, `not-carried`,
-`not-storable`, `named-by-entry`, `invalid-folder`, `move-in-progress`,
+`not-storable`, `named-by-entry`, `invalid-folder`, `ambiguous-folder` (the item's folder
+name is shared by two folders of the other vault), `move-in-progress`,
 `changed-while-asked`, `target-unanswered` (the other vault may hold a copy),
 `read-back-mismatch`, `source-changed`, `source-gone` and `source-not-removed`.
 
@@ -1379,7 +1380,12 @@ logins only, and each kind has its own:
 
 `--folder` names a folder of the account by its exact name, as the web vault shows it; a
 name the account has no folder for is refused before the dialog, so make the folder in the
-web vault first. For a [KeePass database](#a-keepass-database) the folder is a group path.
+web vault first. Bitwarden lets several folders share a name, and the server's order
+would decide which one the item lands in, so a name two or more folders have is refused
+too, before the dialog, with the reason `ambiguous-folder` and how many folders have the
+name; rename all but one in the web vault, then run the command again. The same goes for
+the folder a move looks for in the other vault. For a [KeePass database](#a-keepass-database)
+the folder is a group path.
 The dialog shows the folder the item goes to. An agent that does not list `vault-folder`
 in its capabilities would save the item where it was, so the command refuses to send a
 folder to it, before anything is typed.
@@ -1515,8 +1521,9 @@ the output says so, and says why in any other case the key is not served.
 
 `--folder <folder>` puts the key in a folder, named as `vault add --folder` does: the exact
 name of a folder of the account, or a group path in a
-[KeePass database](#a-keepass-database). A folder the account lacks is refused before the
-dialog, which shows the folder otherwise. Without it the key goes in no folder. An agent
+[KeePass database](#a-keepass-database). A folder the account lacks, or a name two or more
+of its folders share (`ambiguous-folder`, naming how many), is refused before the dialog,
+which shows the folder otherwise. Without it the key goes in no folder. An agent
 that does not list `vault-new-key-folder` in its capabilities would save the key in no
 folder, so the command refuses to send a folder to it, before a key file is read or a
 passphrase asked. `--no-folder` is not taken: a new key has no folder to leave.

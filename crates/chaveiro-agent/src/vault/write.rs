@@ -1302,7 +1302,7 @@ fn new_key_folder(vault: &OpenVault, asked: Option<&str>) -> Result<Option<Chose
             .service
             .folder(name)
             .map(Some)
-            .map_err(|error| Refusal::new("invalid-folder", error.to_string())),
+            .map_err(|error| Refusal::new(folder_reason(&error), error.to_string())),
     }
 }
 
@@ -1974,7 +1974,17 @@ fn chosen_folder(
             .service
             .folder(name)
             .map(|folder| Some(Some(folder)))
-            .map_err(|error| Refusal::new("invalid-folder", error.to_string())),
+            .map_err(|error| Refusal::new(folder_reason(&error), error.to_string())),
+    }
+}
+
+/// Why the vault would not name a folder: `ambiguous-folder` for a name more than one
+/// folder has, so a script can tell it from a name no folder has, and `invalid-folder` for
+/// the rest. Shared by every write that resolves a folder by name.
+pub(super) const fn folder_reason(error: &WriteError) -> &'static str {
+    match error {
+        WriteError::AmbiguousFolder(_) => "ambiguous-folder",
+        _ => "invalid-folder",
     }
 }
 
@@ -2384,6 +2394,9 @@ pub(super) fn write_failure(
             ),
         ),
         WriteError::Refused(reason) => ("refused", failed(format!("({operation}): {reason}"))),
+        WriteError::AmbiguousFolder(reason) => {
+            ("ambiguous-folder", failed(format!("({operation}): {reason}")))
+        }
         WriteError::LoginRequired(reason) => (
             "login-required",
             failed(format!(
@@ -4792,6 +4805,74 @@ mod tests {
             assert_eq!(sent.folder_id.as_deref(), Some("Home"), "(new note): folder id");
         }
 
+        /// #385: Bitwarden lets two folders share a name, and a write that takes the first
+        /// can put the item where the user did not mean. Every write that names a folder
+        /// (`vault add --folder`, `vault edit --folder`) is refused, before any dialog.
+        #[test]
+        fn a_write_naming_a_folder_two_share_is_refused_before_a_dialog_for_every_item_kind() {
+            let stored =
+                EditableItem::Note(NoteItem { name: "Wifi".into(), ..NoteItem::default() });
+            let running = Running::start(
+                "write-ambiguous-folder",
+                "",
+                unlocked_account()
+                    .with_content("note-1", &stored)
+                    .with_folders(&["Work", "Home", "Work"]),
+                &[DialogAnswer::Approve],
+            );
+            let expected_message = "(folder \"Work\"): expected a name that one folder has | \
+                                    received: 2 folders with it";
+            let note_edit = Request::VaultEditNote {
+                item: "Wifi".into(),
+                changes: VaultNoteChanges {
+                    folder: Some("Work".into()),
+                    ..VaultNoteChanges::default()
+                },
+            };
+            let note_create = Request::VaultCreateNote {
+                note: VaultNote {
+                    name: "Router".into(),
+                    folder: Some("Work".into()),
+                    ..VaultNote::default()
+                },
+            };
+            let login_create = Request::VaultCreateLogin {
+                login: VaultLogin {
+                    name: "Mail".into(),
+                    folder: Some("Work".into()),
+                    ..VaultLogin::default()
+                },
+            };
+            for (what, request) in [
+                ("vault edit --folder", note_edit),
+                ("vault add (note) --folder", note_create),
+                ("vault add (login) --folder", login_create),
+            ] {
+                let error = refused(running.call(&request), ErrorCode::Failed, "ambiguous-folder");
+                assert!(
+                    error.message.contains(expected_message),
+                    "({what}): expected a message containing {expected_message:?} | received: \
+                     {:?}",
+                    error.message
+                );
+            }
+            assert_eq!(running.dialog.shown().len(), 0, "(refused writes): expected no dialog");
+            assert!(
+                running.server.written_item("note-1").is_none(),
+                "(refused edit): expected nothing written"
+            );
+
+            // The name only one folder has is still taken.
+            let home = Request::VaultEditNote {
+                item: "Wifi".into(),
+                changes: VaultNoteChanges {
+                    folder: Some("Home".into()),
+                    ..VaultNoteChanges::default()
+                },
+            };
+            written(running.call(&home));
+        }
+
         #[test]
         fn custom_fields_of_an_identity_are_set_reordered_and_audited_by_name_only() {
             let stored = EditableItem::Identity(Box::new(IdentityItem {
@@ -5256,8 +5337,10 @@ mod tests {
             (folder.clone(), written.folder_id)
         }
 
+        /// #385: the first of two folders of one name is no answer, for a generated key
+        /// (`ssh new --folder`) and an imported one (`ssh import --folder`) alike.
         #[test]
-        fn a_new_key_in_a_folder_two_folders_are_named_goes_in_the_first() {
+        fn a_new_key_in_a_folder_two_folders_have_is_refused_before_the_dialog() {
             let running = Running::start(
                 "ssh-new-folder-twice",
                 "",
@@ -5266,17 +5349,24 @@ mod tests {
                 &[DialogAnswer::Approve],
             );
 
-            let (shown, written) = created_in_no_folder(
-                &running,
-                new_ssh_key_in("laptop", generate_ed25519(), "Servers"),
-            );
-
-            assert_eq!(shown.as_deref(), Some("Servers"), "(dialog folder)");
-            assert_eq!(
-                written.as_deref(),
-                Some("folder-1"),
-                "(two folders of one name): expected the first, as vault add takes it"
-            );
+            for (what, material) in
+                [("ssh new", generate_ed25519()), ("ssh import", import("id_ed25519_plain_second"))]
+            {
+                let error = refused(
+                    running.call(&new_ssh_key_in("laptop", material, "Servers")),
+                    ErrorCode::Failed,
+                    "ambiguous-folder",
+                );
+                assert!(
+                    error.message.contains(
+                        "(folder \"Servers\"): expected a name that one folder has | received: \
+                         2 folders with it"
+                    ),
+                    "({what} --folder): expected the folder and the count | received: {error:?}"
+                );
+            }
+            assert!(running.dialog.shown().is_empty(), "(ambiguous folder): expected no dialog");
+            assert_eq!(running.server.writes(), Vec::<String>::new(), "(ambiguous folder)");
         }
 
         #[test]

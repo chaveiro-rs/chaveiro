@@ -47,8 +47,8 @@ use zeroize::Zeroizing;
 use super::commands::{audit_outcome_of, judge_master_password, not_answered, vault_event};
 use super::items::{Refusal, find_item, shown_name};
 use super::write::{
-    WRITTEN_TYPES, check_unlocked, expiry, named, number_change_of, person_name, refusal_of,
-    write_failure, write_question,
+    WRITTEN_TYPES, check_unlocked, expiry, folder_reason, named, number_change_of, person_name,
+    refusal_of, write_failure, write_question,
 };
 use super::{
     CheckedTrashError, EditableItem, PlannedWrite, VaultItem, VaultSshKey, VaultWrite, WriteError,
@@ -611,15 +611,21 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
             // there by its name, or the item goes in none.
             let folder = match &found.folder {
                 Some(folder) => Some(target.service.folder(folder).map_err(|error| {
-                    Refusal::new(
-                        "invalid-folder",
+                    let reason = folder_reason(&error);
+                    // A name two of the target's folders share is told apart from one it
+                    // has none of, as every write that names a folder does. The error of the
+                    // first already says what to rename, so it needs no advice of its own.
+                    let message = if matches!(error, WriteError::AmbiguousFolder(_)) {
+                        format!("({OPERATION} {name:?} to vault {:?}): {error}", target.name)
+                    } else {
                         format!(
                             "({OPERATION} {name:?}): expected a folder {folder:?} vault {:?} \
                              can hold | received: {error}; make it there, or take the item out \
                              of the folder first",
                             target.name
-                        ),
-                    )
+                        )
+                    };
+                    Refusal::new(reason, message)
                 })?),
                 None => None,
             };

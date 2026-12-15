@@ -270,10 +270,20 @@ fn folder_name(folder_id: Option<&str>, folders: &[Folder]) -> Option<String> {
 }
 
 /// The folder of `folders` called `name`, as a write names one. The account has no way to
-/// make a folder here, so a name none has is refused with the names there are; the first of
-/// two folders of one name is taken.
+/// make a folder here, so a name none has is refused with the names there are. Bitwarden
+/// lets several folders share a name and the server's order decides which comes first, so
+/// a name more than one has is refused too, with how many.
 fn folder_named(name: &str, folders: &[Folder]) -> Result<ChosenFolder, WriteError> {
-    if let Some(folder) = folders.iter().find(|folder| folder.name == name) {
+    let mut named = folders.iter().filter(|folder| folder.name == name);
+    if let Some(folder) = named.next() {
+        let others = named.count();
+        if others > 0 {
+            return Err(WriteError::AmbiguousFolder(format!(
+                "(folder {name:?}): expected a name that one folder has | received: {} folders \
+                 with it; rename all but one in the web vault first",
+                others + 1
+            )));
+        }
         return Ok(ChosenFolder { id: folder.id.clone(), name: folder.name.clone() });
     }
     let known: Vec<String> = folders
@@ -1033,16 +1043,15 @@ mod tests {
         let folders = [
             Folder { id: "folder-1".into(), name: "Work".into() },
             Folder { id: "folder-2".into(), name: String::new() },
-            Folder { id: "folder-3".into(), name: "Work".into() },
+            Folder { id: "folder-3".into(), name: "Home".into() },
         ];
         assert_eq!(
             folder_named("Work", &folders).unwrap(),
             ChosenFolder { id: "folder-1".into(), name: "Work".into() },
-            "(two folders of one name): expected the first"
         );
         match folder_named("work", &folders) {
             Err(WriteError::Refused(reason)) => assert!(
-                reason.contains(r#"expected one of the vault's folders, "Work" | "Work""#)
+                reason.contains(r#"expected one of the vault's folders, "Work" | "Home""#)
                     && reason.contains("make the folder in the web vault"),
                 "(folder \"work\"): received {reason}"
             ),
@@ -1054,6 +1063,61 @@ mod tests {
             }
             other => panic!("(no folders): expected a refusal | received: {other:?}"),
         }
+    }
+
+    /// Bitwarden folders as the server lists them when two share the name "Work" and a
+    /// third, whose name did not decrypt, has none (#385).
+    fn folders_two_of_which_share_a_name() -> [Folder; 4] {
+        [
+            Folder { id: "folder-1".into(), name: "Work".into() },
+            Folder { id: "folder-2".into(), name: String::new() },
+            Folder { id: "folder-3".into(), name: "Work".into() },
+            Folder { id: "folder-4".into(), name: "Home".into() },
+        ]
+    }
+
+    #[test]
+    fn a_name_two_folders_share_is_refused_with_how_many_have_it() {
+        let folders = folders_two_of_which_share_a_name();
+        match folder_named("Work", &folders) {
+            Err(WriteError::AmbiguousFolder(reason)) => assert_eq!(
+                reason,
+                "(folder \"Work\"): expected a name that one folder has | received: 2 folders \
+                 with it; rename all but one in the web vault first"
+            ),
+            other => panic!(
+                "(folder \"Work\"): expected an ambiguous-folder refusal naming 2 | received: \
+                 {other:?}"
+            ),
+        }
+        // The order the server lists them in does not decide: a reversed list refuses too.
+        let mut reversed = folders;
+        reversed.reverse();
+        assert!(
+            matches!(folder_named("Work", &reversed), Err(WriteError::AmbiguousFolder(_))),
+            "(reversed list): expected an ambiguous-folder refusal"
+        );
+    }
+
+    #[test]
+    fn a_name_three_folders_share_is_refused_with_three() {
+        let mut folders = folders_two_of_which_share_a_name().to_vec();
+        folders.push(Folder { id: "folder-5".into(), name: "Work".into() });
+        match folder_named("Work", &folders) {
+            Err(WriteError::AmbiguousFolder(reason)) => {
+                assert!(reason.contains("received: 3 folders with it"), "(three): {reason}");
+            }
+            other => panic!("(three): expected an ambiguous-folder refusal | received: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_name_one_folder_has_is_taken_beside_folders_that_share_another() {
+        let folders = folders_two_of_which_share_a_name();
+        assert_eq!(
+            folder_named("Home", &folders).unwrap(),
+            ChosenFolder { id: "folder-4".into(), name: "Home".into() },
+        );
     }
 
     #[test]

@@ -685,6 +685,7 @@ fn move_failure_words(
         | "not-storable"
         | "named-by-entry"
         | "invalid-folder"
+        | "ambiguous-folder"
         | "changed-while-asked"
         | "move-in-progress"
         | "no-vault" => (
@@ -873,6 +874,16 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
                 | "nothing-to-empty",
             ),
         ) if kind.is_database_write() => (
+            Tone::Caution,
+            tr!(
+                "{not_done}: nothing changed.\n{message}",
+                not_done = not_done,
+                message = refusal.message
+            ),
+        ),
+        // An item written into a folder of the account (a save or a new key that names one):
+        // two folders share the name, so nothing was written and the message says how many.
+        (_, Some("ambiguous-folder")) => (
             Tone::Caution,
             tr!(
                 "{not_done}: nothing changed.\n{message}",
@@ -1123,6 +1134,40 @@ mod tests {
                 "({kind:?}, {error:?}): expected {tone:?} with {words:?} | received: {got_tone:?}, {text:?}"
             );
         }
+    }
+
+    /// #385: a folder name that two folders of the account share reads as nothing written,
+    /// with the agent's message (it names the count), whichever write asked for it.
+    #[test]
+    fn a_folder_name_two_folders_share_is_a_caution_that_shows_the_count() {
+        let message = "(vault edit \"Acme\"): (folder \"Work\"): expected a name that one folder \
+                       has | received: 2 folders with it; rename all but one in the web vault \
+                       first";
+        let error = DaemonError::Refused(
+            ControlError::new(ErrorCode::Failed, message).with_reason("ambiguous-folder"),
+        );
+        for (kind, not_done) in [
+            (WriteKind::Save, "Not saved"),
+            (WriteKind::NewKey, "Not created"),
+            (WriteKind::Move, "Not moved"),
+        ] {
+            let (tone, text) = write_failure_words(kind, &error);
+            assert!(
+                tone == Tone::Caution
+                    && text.starts_with(&format!("{not_done}: nothing changed."))
+                    && text.contains("received: 2 folders with it"),
+                "({kind:?}): expected a caution that says nothing changed and shows the count | \
+                 received: {tone:?}, {text:?}"
+            );
+        }
+        let (tone, text) = move_to_failure_words("work", &error);
+        assert!(
+            tone == Tone::Caution
+                && text.starts_with("Not moved: nothing changed.")
+                && text.contains("received: 2 folders with it"),
+            "(move to work): expected a caution that says nothing changed and shows the count | \
+             received: {tone:?}, {text:?}"
+        );
     }
 
     #[test]
