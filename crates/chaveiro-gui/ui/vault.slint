@@ -716,6 +716,16 @@ component QuickUnlockToggle inherits FlatButton {
 }
 
 // The quick unlock toggle alone in a window, at its top left, for the tests that hover it.
+export component MoveToMenuProbe inherits Window {
+    MoveToMenu {
+        x: 0;
+        y: 0;
+        width: 160px;
+        height: 32px;
+        show-label: true;
+    }
+}
+
 export component QuickUnlockToggleProbe inherits Window {
     in property <bool> show-label: true;
     QuickUnlockToggle {

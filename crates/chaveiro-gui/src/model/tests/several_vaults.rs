@@ -612,8 +612,10 @@ fn a_move_names_both_vaults_and_takes_the_item_off_the_list() {
     );
     let notice = model.view(now).vault.notice.map(|(_, text)| text).unwrap_or_default();
     assert!(
-        notice.contains(&selected) && notice.contains("home"),
-        "(notice): expected the item and the vault | received: {notice}"
+        notice.contains(&selected)
+            && notice.contains("to home")
+            && (notice.contains("of work") || notice.contains("in work")),
+        "(notice): expected the item, the target and the source named | received: {notice}"
     );
     assert!(
         !listed(&model).iter().any(|(vault, name)| vault == "work" && *name == selected),
@@ -649,5 +651,46 @@ fn a_move_left_in_both_vaults_says_so_and_a_refusal_says_why() {
         );
         assert_eq!(shown_tone, tone, "({reason})");
         assert!(!model.view(now).vault.writes.waiting, "({reason}): expected the wait over");
+    }
+}
+
+#[test]
+fn a_move_that_fails_at_the_target_names_it_and_says_what_to_do_there() {
+    let locked = ControlError::new(ErrorCode::VaultLocked, "(vault home): locked".to_owned())
+        .with_reason("vault-locked");
+    let unanswered = ControlError::new(ErrorCode::Failed, "(vault move): no answer".to_owned())
+        .with_reason("unavailable");
+    let cases = [
+        (
+            "target locked",
+            DaemonError::Refused(locked),
+            Tone::Caution,
+            "home or the item's own vault is locked",
+        ),
+        (
+            "no answer",
+            DaemonError::Refused(unanswered),
+            Tone::Danger,
+            "The copy may be in home even so: sync that vault",
+        ),
+        (
+            "answer lost",
+            DaemonError::NoAnswer("(vault-move): no answer within 30 s".to_owned()),
+            Tone::Danger,
+            "The other vault, home, may hold a copy even so: sync it",
+        ),
+    ];
+    for (case, error, tone, expected) in cases {
+        let (_daemon, mut model, now) = both_unlocked_with_a_selection();
+        let effects = model.move_selected_to("home");
+        let [Effect::Run(job)] = effects.as_slice() else {
+            panic!("({case}): expected one job | received: {effects:?}");
+        };
+        let outcome = Err(error);
+        model.apply(Event::Finished { vault: Some("work".into()), job: job.clone(), outcome }, now);
+        let (shown_tone, text) =
+            model.view(now).vault.notice.unwrap_or_else(|| panic!("({case}): expected a notice"));
+        assert!(text.contains(expected), "({case}): expected {expected:?} | received: {text}");
+        assert_eq!(shown_tone, tone, "({case})");
     }
 }

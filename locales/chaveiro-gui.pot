@@ -1136,11 +1136,11 @@ msgid "Moved {item} to {to}, but this device shows the change only after the nex
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
-msgid "Moved {item} to {to}; the original was deleted for good."
+msgid "Moved {item} to {to}; the original in {from} was deleted for good."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
-msgid "Moved {item} to {to}; the original is in this vault's trash."
+msgid "Moved {item} to {to}; the original is in the trash of {from}."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -2542,6 +2542,26 @@ msgid "{not_done}: nothing changed.\n{message}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Not moved"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "{not_done}, as far as this window knows: {problem} The other vault, {to}, may hold a copy even so: sync it and look there before you try again."
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "move it to the other vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "{not_done}: {to} or the item's own vault is locked. Unlock it, then try again.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "{not_done}: a vault did not answer. The copy may be in {to} even so: sync that vault and look there before you try again.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Not saved"
 msgstr ""
 
@@ -2559,10 +2579,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "Not created"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "Not moved"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
@@ -2595,10 +2611,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "create the key"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "move it to the other vault"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

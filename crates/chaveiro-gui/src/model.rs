@@ -2413,7 +2413,10 @@ impl AppModel {
                         _ => {}
                     }
                 }
-                let (tone, text) = words::write_failure_words(kind, &error);
+                let (tone, text) = match what {
+                    ItemWrite::MoveTo { to, .. } => words::move_to_failure_words(to, &error),
+                    _ => words::write_failure_words(kind, &error),
+                };
                 self.write_failed(kind, ours, tone, text);
             }
         }
@@ -2455,7 +2458,7 @@ impl AppModel {
 
     /// What the vault line says after a move went through.
     fn moved_notice(moved: &VaultMoved, now: Instant) -> Notice {
-        let (item, to) = (&moved.item, &moved.to);
+        let (item, from, to) = (&moved.item, &moved.from, &moved.to);
         if let Some(problem) = &moved.sync_problem {
             return Notice::lasting(
                 Tone::Caution,
@@ -2469,11 +2472,17 @@ impl AppModel {
             );
         }
         let text = if moved.deleted_for_good {
-            tr!("Moved {item} to {to}; the original was deleted for good.", item = item, to = to)
+            tr!(
+                "Moved {item} to {to}; the original in {from} was deleted for good.",
+                item = item,
+                from = from,
+                to = to
+            )
         } else {
             tr!(
-                "Moved {item} to {to}; the original is in this vault's trash.",
+                "Moved {item} to {to}; the original is in the trash of {from}.",
                 item = item,
+                from = from,
                 to = to
             )
         };

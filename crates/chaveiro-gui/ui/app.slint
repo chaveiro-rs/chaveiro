@@ -8,7 +8,7 @@ import { Palette } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, Section, Screen, Tone } from "globals.slint";
 import { PaneDivider, Badge, Dot, FlatButton, Icons, StatePanel, Tones } from "widgets.slint";
-import { ListFooterProbe, QuickUnlockToggleProbe, UiState, VaultPane } from "vault.slint";
+import { ListFooterProbe, MoveToMenuProbe, QuickUnlockToggleProbe, UiState, VaultPane } from "vault.slint";
 import { KeysPane } from "keys.slint";
 import { ActivityPane } from "activity.slint";
 import { SettingsPane } from "settings.slint";
@@ -16,8 +16,9 @@ import { TrayIcon } from "tray.slint";
 import { CustomLineProbe } from "form.slint";
 
 // `CustomLineProbe` is exported for the tests that measure a custom field's row on its own,
-// `QuickUnlockToggleProbe` for those that hover the toggle.
-export { Actions, App, UiState, TrayIcon, CustomLineProbe, ListFooterProbe, QuickUnlockToggleProbe }
+// `QuickUnlockToggleProbe` for those that hover the toggle, `MoveToMenuProbe` for those that
+// open the Move to menu and choose in it.
+export { Actions, App, UiState, TrayIcon, CustomLineProbe, ListFooterProbe, MoveToMenuProbe, QuickUnlockToggleProbe }
 
 component NavItem inherits Rectangle {
     in property <image> icon;

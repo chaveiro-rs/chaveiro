@@ -638,6 +638,51 @@ fn move_failure_words(
     })
 }
 
+/// What a move to vault `to` that did not go through means: [`write_failure_words`], with
+/// the target named where the user has something to do there.
+#[must_use]
+pub fn move_to_failure_words(to: &str, error: &DaemonError) -> (Tone, String) {
+    let not_done = tr!("Not moved");
+    let DaemonError::Refused(refusal) = error else {
+        // The answer was lost: the agent may have written the copy before that.
+        return (
+            Tone::Danger,
+            tr!(
+                "{not_done}, as far as this window knows: {problem} The other vault, {to}, may hold a \
+                 copy even so: sync it and look there before you try again.",
+                not_done = not_done,
+                problem = refusal_words(tr!("move it to the other vault"), error),
+                to = to
+            ),
+        );
+    };
+    let message = &refusal.message;
+    match (refusal.code, refusal.reason.as_deref()) {
+        (ErrorCode::VaultLocked, _) | (_, Some("vault-locked")) => (
+            Tone::Caution,
+            tr!(
+                "{not_done}: {to} or the item's own vault is locked. Unlock it, then try again.\n\
+                 {message}",
+                not_done = not_done,
+                to = to,
+                message = message
+            ),
+        ),
+        // A vault did not answer. If it was the write of the copy, the copy may be there.
+        (_, Some("unavailable")) => (
+            Tone::Danger,
+            tr!(
+                "{not_done}: a vault did not answer. The copy may be in {to} even so: sync that \
+                 vault and look there before you try again.\n{message}",
+                not_done = not_done,
+                to = to,
+                message = message
+            ),
+        ),
+        _ => write_failure_words(WriteKind::Move, error),
+    }
+}
+
 /// What a write that did not go through means, and what to do: the tone to show it in and
 /// the words. A denial in the dialog is the user's own answer, so it reads as neutral.
 #[must_use]

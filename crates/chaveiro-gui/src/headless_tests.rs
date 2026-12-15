@@ -2055,6 +2055,72 @@ fn the_quick_unlock_hint_shows_on_hover_whether_the_toggle_is_labelled_or_not() 
     }
 }
 
+/// The Move to menu alone: a click opens it, the arrows move through the vaults, Enter
+/// sends the one chosen and Escape closes it with nothing sent.
+#[test]
+fn the_move_to_menu_opens_on_a_click_and_chooses_with_the_keyboard() {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    display.forget_windows();
+    let probe =
+        ui::MoveToMenuProbe::new().unwrap_or_else(|error| panic!("(move to probe): {error}"));
+    let app = probe.global::<App>();
+    let targets: Vec<SharedString> = ["work", "home", "archive"].map(SharedString::from).to_vec();
+    app.set_move_targets(ModelRc::new(VecModel::from(targets)));
+    app.set_detail_name("GitHub".into());
+    let chosen = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sent = Rc::clone(&chosen);
+    probe.global::<Actions>().on_move_item(move |to| sent.borrow_mut().push(to.to_string()));
+    probe.show().unwrap_or_else(|error| panic!("(move to probe): {error}"));
+    let (width, height) = (420, 240);
+    let render = |place: &str| {
+        display.render(width, height).unwrap_or_else(|error| panic!("({place}): {error}"))
+    };
+    let closed = render("closed").fingerprint;
+    let click = || {
+        let position = slint::LogicalPosition::new(14.0, 16.0);
+        let button = PointerEventButton::Left;
+        probe.window().dispatch_event(WindowEvent::PointerMoved { position });
+        probe.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+        probe.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        slint::platform::update_timers_and_animations();
+    };
+    let press = |key: Key| {
+        let text: SharedString = key.into();
+        probe.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        probe.window().dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    };
+
+    click();
+    let open = render("open").fingerprint;
+    assert_ne!(open, closed, "(move to): expected the menu drawn after a click");
+    // Down twice reaches archive, Up comes back to home.
+    for key in [Key::DownArrow, Key::DownArrow, Key::UpArrow, Key::Return] {
+        press(key);
+    }
+    assert_eq!(*chosen.borrow(), ["home"], "(arrows, then Enter): expected home sent");
+    assert_eq!(render("chosen").fingerprint, closed, "(after Enter): expected the menu closed");
+
+    click();
+    let open_again = render("open again").fingerprint;
+    assert_ne!(open_again, closed, "(second click): expected the menu");
+    press(Key::Escape);
+    assert_eq!(*chosen.borrow(), ["home"], "(Escape): expected nothing more sent");
+    // Escape gives the focus back to the button, so the picture is not the first one.
+    assert_ne!(
+        render("escaped").fingerprint,
+        open_again,
+        "(after Escape): expected the menu closed"
+    );
+    let logged = display.take_log();
+    assert!(
+        logged.is_empty(),
+        "(move to menu): expected Slint to log nothing | received: {logged:?}"
+    );
+}
+
 /// What a KeePass database cannot do, as the requests that would ask for it.
 const DATABASE_REFUSES: [&str; 14] = [
     "vault-login",
