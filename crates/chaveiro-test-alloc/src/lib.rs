@@ -160,25 +160,50 @@ pub fn assert_no_unwiped_copy(what: &str) {
     );
 }
 
-/// Which of `needles` the `size` bytes at `block` hold: bit `i` for `needles[i]`.
+/// Whether the `size` bytes at `block` hold `needle` anywhere. An empty needle is never
+/// held. For an allocator of its own that looks at blocks as [`SecretScanningAllocator`]
+/// does.
 ///
 /// Each byte is read with a volatile read. A block just handed out, and the spare capacity
 /// of one about to be freed, hold bytes nobody wrote, and the compiler may assume anything
 /// of those when it sees where the block came from (`malloc`, inlined into the allocator).
 /// Allocates nothing.
-fn needles_in(needles: &[Needle], block: *const u8, size: usize) -> u16 {
+///
+/// # Safety
+/// `block` is valid for reads of `size` bytes, written or not.
+pub unsafe fn block_holds(block: *const u8, size: usize, needle: &[u8]) -> bool {
     // `wrapping_add` stays in the block: every `at` below is less than `size`.
-    // SAFETY: callers pass a block of `size` bytes they may read.
+    // SAFETY: the caller hands over a block of `size` bytes it may read.
     let byte_at = |at: usize| unsafe { std::ptr::read_volatile(block.wrapping_add(at)) };
+    let Some((&first, rest)) = needle.split_first() else { return false };
+    let Some(last_start) = size.checked_sub(needle.len()) else { return false };
+    (0..=last_start).any(|start| {
+        byte_at(start) == first
+            && rest.iter().zip(start + 1..).all(|(&expected, at)| byte_at(at) == expected)
+    })
+}
+
+/// Zeroes the `size` bytes at `block` with volatile writes, which the compiler keeps even
+/// right before the block is freed. For an allocator of its own that wipes blocks as
+/// [`SecretScanningAllocator`] does.
+///
+/// # Safety
+/// `block` is valid for writes of `size` bytes, written or not.
+pub unsafe fn wipe_block(block: *mut u8, size: usize) {
+    // SAFETY: the caller hands over `size` writable bytes, and `MaybeUninit` takes any of
+    // them, written or not.
+    unsafe { std::slice::from_raw_parts_mut(block.cast::<MaybeUninit<u8>>(), size) }.zeroize();
+}
+
+/// Which of `needles` the `size` bytes at `block` hold: bit `i` for `needles[i]`.
+///
+/// # Safety
+/// As [`block_holds`].
+unsafe fn needles_in(needles: &[Needle], block: *const u8, size: usize) -> u16 {
     let mut found = 0_u16;
     for (index, needle) in needles.iter().enumerate().take(MAX_NEEDLES) {
-        let Some((&first, rest)) = needle.bytes.split_first() else { continue };
-        let Some(last_start) = size.checked_sub(needle.bytes.len()) else { continue };
-        let holds = (0..=last_start).any(|start| {
-            byte_at(start) == first
-                && rest.iter().zip(start + 1..).all(|(&expected, at)| byte_at(at) == expected)
-        });
-        if holds {
+        // SAFETY: the caller's contract is `block_holds`'s.
+        if unsafe { block_holds(block, size, &needle.bytes) } {
             found |= 1 << index;
         }
     }
@@ -199,7 +224,8 @@ unsafe impl GlobalAlloc for SecretScanningAllocator {
         let block = unsafe { System.alloc(layout) };
         if !block.is_null()
             && let Some(needles) = NEEDLES.get()
-            && needles_in(needles, block, layout.size()) != 0
+            // SAFETY: `System` just handed over `layout.size()` bytes at `block`.
+            && unsafe { needles_in(needles, block, layout.size()) } != 0
         {
             STALE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
         }
@@ -210,17 +236,16 @@ unsafe impl GlobalAlloc for SecretScanningAllocator {
         if WATCHING.load(Ordering::Relaxed)
             && let Some(needles) = NEEDLES.get()
         {
-            let found = needles_in(needles, block, layout.size());
+            // SAFETY: `block` holds `layout.size()` bytes the caller hands over to be freed.
+            let found = unsafe { needles_in(needles, block, layout.size()) };
             for (index, count) in UNWIPED_FREES.iter().enumerate() {
                 if found & (1 << index) != 0 {
                     count.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
-        // SAFETY: `block` holds `layout.size()` bytes the caller hands over to be freed, and
-        // `MaybeUninit` takes any of them, written or not.
-        unsafe { std::slice::from_raw_parts_mut(block.cast::<MaybeUninit<u8>>(), layout.size()) }
-            .zeroize();
+        // SAFETY: as above, the caller hands these bytes over to be freed.
+        unsafe { wipe_block(block, layout.size()) };
         // SAFETY: the caller's contract for `dealloc` is `System`'s.
         unsafe { System.dealloc(block, layout) }
     }
@@ -234,21 +259,47 @@ mod tests {
         vec![Needle::new("first", *b"needle one"), Needle::new("second", *b"needle two")]
     }
 
+    /// `needles_in` over all of `bytes`.
+    fn needles_in_bytes(needles: &[Needle], bytes: &[u8]) -> u16 {
+        // SAFETY: `bytes` is a live slice of `bytes.len()` bytes.
+        unsafe { needles_in(needles, bytes.as_ptr(), bytes.len()) }
+    }
+
+    /// `block_holds` over all of `bytes`.
+    fn bytes_hold(bytes: &[u8], needle: &[u8]) -> bool {
+        // SAFETY: `bytes` is a live slice of `bytes.len()` bytes.
+        unsafe { block_holds(bytes.as_ptr(), bytes.len(), needle) }
+    }
+
     #[test]
     fn a_scan_finds_each_needle_anywhere_in_the_block_and_nothing_else() {
         let needles = needles();
-        let block = *b"..needle two....needle one";
-        assert_eq!(needles_in(&needles, block.as_ptr(), block.len()), 0b11);
-        let at_the_end = *b"xxneedle one";
-        assert_eq!(needles_in(&needles, at_the_end.as_ptr(), at_the_end.len()), 0b01);
-        let cut_short = *b"needle on";
-        let found = needles_in(&needles, cut_short.as_ptr(), cut_short.len());
+        assert_eq!(needles_in_bytes(&needles, b"..needle two....needle one"), 0b11);
+        assert_eq!(needles_in_bytes(&needles, b"xxneedle one"), 0b01);
+        let found = needles_in_bytes(&needles, b"needle on");
         assert_eq!(
             found, 0,
             "(a block shorter than the needle): expected no match | received: {found:#b}"
         );
-        let almost = *b"needle onX needle twX";
-        let found = needles_in(&needles, almost.as_ptr(), almost.len());
+        let found = needles_in_bytes(&needles, b"needle onX needle twX");
         assert_eq!(found, 0, "(near misses): expected no match | received: {found:#b}");
+    }
+
+    #[test]
+    fn an_empty_needle_is_never_held() {
+        assert!(bytes_hold(b"needle", b"needle"), "(whole block): expected a match");
+        assert!(!bytes_hold(b"needle", b""), "(empty needle): expected no match");
+        assert!(!bytes_hold(b"", b"n"), "(empty block): expected no match");
+    }
+
+    #[test]
+    fn a_wiped_block_is_all_zeros() {
+        let mut block = *b"a secret in a block";
+        // SAFETY: `block` is a live array of `block.len()` writable bytes.
+        unsafe { wipe_block(block.as_mut_ptr(), block.len()) };
+        assert!(
+            block.iter().all(|&byte| byte == 0),
+            "(wiped block): expected zeros | received: {block:?}"
+        );
     }
 }
