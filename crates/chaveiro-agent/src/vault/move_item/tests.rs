@@ -26,6 +26,8 @@ use crate::vault::keepass::{KeePassAccount, KeePassLocation};
 use crate::vault::tests::{FakeVaultAccount, FakeVaultServer, MASTER_PASSWORD, fixture};
 use crate::vault::{EditableItem, ItemExtras, VaultAccount, VaultWriting, WriteError};
 
+mod merging;
+
 /// Two vaults that ask a click before a write, and a third, `open`, that asks nothing.
 const VAULTS: &str = "
 [vaults.home]
@@ -155,7 +157,15 @@ impl Moving {
 
     /// Moves `item` of `from` to `to`.
     fn move_item(&self, from: &str, item: &str, to: &str) -> Response {
-        self.call(from, &Request::VaultMove { item: item.to_owned(), to: to.to_owned() })
+        self.call(
+            from,
+            &Request::VaultMove {
+                item: item.to_owned(),
+                to: to.to_owned(),
+                into: None,
+                picks: Vec::new(),
+            },
+        )
     }
 
     fn call(&self, vault: &str, request: &Request) -> Response {
@@ -229,12 +239,13 @@ fn a_login_moves_with_every_part_and_the_original_goes_to_the_trash() {
 
     let shown = moving.shown();
     assert_eq!(shown.len(), 1, "(dialogs): expected one for the whole move");
-    let prompt::Action::MoveItem { from, to, changes, left_behind, deletes_for_good, looser } =
+    let prompt::Action::MoveItem { from, to, into, changes, left_behind, deletes_for_good, looser } =
         &shown[0].action
     else {
         panic!("(dialog): expected a move | received: {:?}", shown[0].action);
     };
     assert_eq!((from.as_str(), to.as_str()), ("home", "work"));
+    assert_eq!(into, &None, "(dialog): expected a new item, not a merge");
     assert!(left_behind.is_empty() && !deletes_for_good && !looser);
     let words = format!("{changes:?}");
     for expected in ["octo", "https://github.com", "password", "TOTP", "notes", "hidden field pin"]

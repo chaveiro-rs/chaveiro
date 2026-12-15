@@ -827,6 +827,56 @@ msgctxt "changed field"
 msgid "custom field order"
 msgstr "ordem dos campos personalizados"
 
+msgid "(name could not be read)"
+msgstr "(não foi possível ler o nome)"
+
+msgid "{to} holds no secure notes to merge into."
+msgstr "{to} não tem notas seguras para mesclar."
+
+msgid "{to} holds no logins to merge into."
+msgstr "{to} não tem logins para mesclar."
+
+msgid "Pick which value stays for {count} more field."
+msgid_plural "Pick which value stays for {count} more fields."
+msgstr[0] "Escolha qual valor fica em mais {count} campo."
+msgstr[1] "Escolha qual valor fica em mais {count} campos."
+
+msgid "The original leaves its vault once the merged item reads back as written."
+msgstr "O original sai do cofre dele depois que o item mesclado for lido de volta como foi gravado."
+
+msgid "differs"
+msgstr "difere"
+
+msgid "same"
+msgstr "igual"
+
+msgid "Stays as it is."
+msgstr "Fica como está."
+
+msgid "only in the item you move"
+msgstr "só no item que você move"
+
+msgid "Comes over into the target."
+msgstr "Passa para o item de destino."
+
+msgid "only in the target"
+msgstr "só no item de destino"
+
+msgid "Stays in the target."
+msgstr "Fica no item de destino."
+
+msgid "in neither"
+msgstr "em nenhum dos dois"
+
+msgid "One-time password (TOTP)"
+msgstr "Senha de uso único (TOTP)"
+
+msgid "URL {number}"
+msgstr "URL {number}"
+
+msgid "Field {name}"
+msgstr "Campo {name}"
+
 msgid "This agent is older than the window and cannot change the vault. Restart it with the new version to create and edit logins here."
 msgstr "Este agente é mais antigo que a janela e não pode alterar o cofre. Reinicie-o com a nova versão para criar e editar logins aqui."
 
@@ -952,6 +1002,9 @@ msgstr "Retirado: o diálogo fecha e nada é salvo. Se ele foi aprovado um insta
 msgid "Withdrawn: nothing restored."
 msgstr "Retirado: nada foi restaurado."
 
+msgid "Withdrawn: nothing merged."
+msgstr "Retirado: nada foi mesclado."
+
 msgid "Withdrawn: nothing deleted."
 msgstr "Retirado: nada foi apagado."
 
@@ -1051,6 +1104,15 @@ msgstr "{item} movido para {to}; o original em {from} foi excluído de vez."
 msgid "Moved {item} to {to}; the original is in the trash of {from}."
 msgstr "{item} movido para {to}; o original está na lixeira de {from}."
 
+msgid "Merged {item} into {into} in {to}, but this device shows the change only after the next sync: {problem}"
+msgstr "{item} mesclado em {into}, em {to}, mas este dispositivo só mostra a mudança após a próxima sincronização: {problem}"
+
+msgid "Merged {item} into {into} in {to}; the original in {from} was deleted for good."
+msgstr "{item} mesclado em {into}, em {to}; o original em {from} foi excluído de vez."
+
+msgid "Merged {item} into {into} in {to}; the original is in the trash of {from}."
+msgstr "{item} mesclado em {into}, em {to}; o original está na lixeira de {from}."
+
 msgid "Type the master password in the chaveiro dialog to restore version {number} of {item}…"
 msgstr "Digite a senha mestra no diálogo do chaveiro para restaurar a versão {number} de {item}…"
 
@@ -1065,6 +1127,9 @@ msgstr "Aprove no diálogo do chaveiro para esvaziar a lixeira de vez…"
 
 msgid "the item"
 msgstr "o item"
+
+msgid "Answer the chaveiro dialog to merge {name} into {into} in {to}…"
+msgstr "Responda à janela do chaveiro para mesclar {name} em {into}, em {to}…"
 
 msgid "Answer the chaveiro dialog to move {name} to {to}…"
 msgstr "Responda à janela do chaveiro para mover {name} para {to}…"
@@ -1348,9 +1413,6 @@ msgstr "recarga falhou"
 
 msgid "sync failed"
 msgstr "sincronização falhou"
-
-msgid "(name could not be read)"
-msgstr "(não foi possível ler o nome)"
 
 msgid "Checking again every few seconds"
 msgstr "Verificando de novo a cada poucos segundos"
@@ -2165,6 +2227,15 @@ msgstr "{not_done}: {to} ou o cofre do próprio item está bloqueado. Desbloquei
 msgid "{not_done}: {to} did not answer the write of the copy. The copy may be there even so: sync that vault and look there before you try again.\n{message}"
 msgstr "{not_done}: {to} não respondeu à gravação da cópia. A cópia pode estar lá mesmo assim: sincronize esse cofre e procure lá antes de tentar de novo.\n{message}"
 
+msgid "Not merged: the item or the one in {to} changed since they were compared. Nothing changed; the comparison is read again, so pick again.\n{message}"
+msgstr "Não mesclado: o item ou o de {to} mudou desde a comparação. Nada foi alterado; a comparação é lida de novo, então escolha outra vez.\n{message}"
+
+msgid "Not merged: the picks do not match the fields that differ now. Nothing changed; the comparison is read again, so pick again.\n{message}"
+msgstr "Não mesclado: as escolhas não correspondem aos campos que diferem agora. Nada foi alterado; a comparação é lida de novo, então escolha outra vez.\n{message}"
+
+msgid "Not merged: only a login merges into a login and a secure note into a secure note, and neither item may hold two fields of one name. Nothing changed.\n{message}"
+msgstr "Não mesclado: só um login se mescla com um login e uma nota segura com uma nota segura, e nenhum dos itens pode ter dois campos com o mesmo nome. Nada foi alterado.\n{message}"
+
 msgid "Not saved"
 msgstr "Não salvo"
 
@@ -2660,6 +2731,45 @@ msgstr "NOTAS"
 msgid "Remove the notes"
 msgstr "Remover as notas"
 
+msgid "Moved item"
+msgstr "Item movido"
+
+msgid "Target"
+msgstr "Destino"
+
+msgid "Both"
+msgstr "Ambos"
+
+msgid "Merge {} into an item of {}"
+msgstr "Mesclar {} em um item de {}"
+
+msgid "Pick the item of {} that takes the fields of {}. Nothing is read from either item yet."
+msgstr "Escolha o item de {} que recebe os campos de {}. Nada foi lido de nenhum dos itens ainda."
+
+msgid "{} goes into {} in {}. Each field shows where it is and whether the two differ, never what it holds."
+msgstr "{} entra em {}, em {}. Cada campo mostra onde está e se os dois diferem, nunca o que contém."
+
+msgid "Comparing the two items…"
+msgstr "Comparando os dois itens…"
+
+msgid "Reading the items of {}…"
+msgstr "Lendo os itens de {}…"
+
+msgid "Items of {} to merge into"
+msgstr "Itens de {} para mesclar"
+
+msgid "Fields of the two items"
+msgstr "Campos dos dois itens"
+
+msgid "Back"
+msgstr "Voltar"
+
+msgid "Compare"
+msgstr "Comparar"
+
+msgid "Merge"
+msgstr "Mesclar"
+
 msgid "AUTHORIZED_KEYS LINE"
 msgstr "LINHA DO AUTHORIZED_KEYS"
 
@@ -2813,6 +2923,15 @@ msgstr "Mover {} para outro cofre"
 
 msgid "Move to vault"
 msgstr "Mover para o cofre"
+
+msgid "Move to {}"
+msgstr "Mover para {}"
+
+msgid "As a new item"
+msgstr "Como um item novo"
+
+msgid "Into an item…"
+msgstr "Em um item…"
 
 msgid "{} · {}"
 msgstr "{} · {}"

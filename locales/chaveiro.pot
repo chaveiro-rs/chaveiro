@@ -112,7 +112,7 @@ msgid "Move an item to the trash"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back"
+msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back. With --into, merge it\ninto an item there instead"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -256,7 +256,11 @@ msgid "List the items in the trash (vault list), or the folders in the\nrecycle 
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "The folder a moved folder goes into (vault folder move)"
+msgid "The folder a moved folder goes into (vault folder move), or the item\nof the other vault a moved item merges into (vault move)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "What a merge keeps of a field the two items hold differently: source,\ntarget or both; repeats, one per field (vault move --into)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -1207,6 +1211,10 @@ msgstr[1] ""
 
 #: crates/chaveiro/src/render.rs
 msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Merged {item} into the item {to_id} of the vault {to}."
 msgstr ""
 
 #: crates/chaveiro/src/render.rs

@@ -244,6 +244,73 @@ pub struct VaultView {
     pub folders: FoldersView,
     /// The history panel of a KeePass entry.
     pub history: HistoryView,
+    /// The panel that merges the selected item into an item of another vault.
+    pub merge: MergeView,
+}
+
+/// One item of the target vault the moved item may merge into, in the picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCandidateView {
+    /// The item's name.
+    pub name: String,
+    /// Its second line: a login's user name.
+    pub subtitle: String,
+}
+
+/// One field of the merge view. Words only: no value of either item reaches the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRowView {
+    /// The field's name: "Password", "Field Pin".
+    pub field: String,
+    /// What the two items hold: "differs", "same", or which one holds it alone.
+    pub state: String,
+    /// What the merge does with a field that needs no pick; empty for one that does.
+    pub outcome: String,
+    /// The two items hold the field with different values: it takes a pick.
+    pub conflict: bool,
+    /// The pick: 0 the moved item's, 1 the target's, 2 both; -1 none yet, and for a field
+    /// that takes none.
+    pub pick: i32,
+}
+
+/// The panel that merges the selected item into an item of another vault, in two steps:
+/// the picker of the target vault's items, then the comparison with a pick for each field
+/// the two hold differently. Field names and words only: no value reaches the window.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MergeView {
+    /// "Into an item…" is a choice of the Move to menu: the agent compares items, and the
+    /// selected item is a login or a secure note.
+    pub offered: bool,
+    /// The panel is on screen, in the detail's place.
+    pub open: bool,
+    /// The second step: the comparison. Otherwise the picker.
+    pub comparing: bool,
+    /// The name of the item that moves.
+    pub item_name: String,
+    /// The vault it goes to.
+    pub to: String,
+    /// What is being read: the items of the target vault, or the comparison.
+    pub loading: bool,
+    /// Why the comparison or the merge did not go through; empty when it did.
+    pub problem: String,
+    /// How to read the problem: a denial in the dialog is neutral, a failed merge is not.
+    pub problem_tone: Tone,
+    /// What the empty picker says; empty when it lists items.
+    pub empty_text: String,
+    /// The items of the target vault it may merge into, the one of the same name first.
+    pub candidates: Vec<MergeCandidateView>,
+    /// The item selected in the picker.
+    pub selected: Option<usize>,
+    /// The comparison of the selected item may be read.
+    pub can_compare: bool,
+    /// The name of the item it merges into, in the second step.
+    pub target_name: String,
+    /// The fields of both items.
+    pub rows: Vec<MergeRowView>,
+    /// What stops Merge, or says what it does; empty in the picker.
+    pub merge_note: String,
+    /// Merge may be sent.
+    pub can_merge: bool,
 }
 
 /// One earlier version in the history panel.

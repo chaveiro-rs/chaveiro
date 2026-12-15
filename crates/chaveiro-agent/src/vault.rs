@@ -976,6 +976,17 @@ pub enum PlannedWrite<'a> {
         /// The change, applied to the item's content.
         change: &'a dyn Fn(EditableItem) -> Result<EditableItem, WriteError>,
     },
+    /// As [`PlannedWrite::Edit`] for a login, and the history of item `id` gets
+    /// `earlier_password` as a password the item once held: the one a merge of another login
+    /// into it did not keep.
+    EditWithEarlierPassword {
+        /// The item.
+        id: &'a str,
+        /// The change, applied to the item's content; it returns a login.
+        change: &'a dyn Fn(EditableItem) -> Result<EditableItem, WriteError>,
+        /// The password to put in the history.
+        earlier_password: &'a str,
+    },
     /// Create this SSH key item.
     CreateSshKey(&'a SshKeyItem),
     /// Move item `id` to the trash.
@@ -1423,9 +1434,10 @@ pub trait VaultWriting {
     /// so it refuses or names it before the user approves. Needs an unlocked vault.
     fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError>;
 
-    /// Refuses, without writing anything, a create this vault would refuse or would store
-    /// less of than it was given: what a move checks before the user is asked. The default
-    /// takes everything, for a vault that stores every part of an [`EditableItem`].
+    /// Refuses, without writing anything, a create or an update this vault would refuse or
+    /// would store less of than it was given: what a move or a merge checks before the user
+    /// is asked. The default takes everything, for a vault that stores every part of an
+    /// [`EditableItem`].
     ///
     /// # Errors
     /// [`WriteError::Refused`] in `expected | received` words.
@@ -1434,10 +1446,10 @@ pub trait VaultWriting {
         Ok(())
     }
 
-    /// The strings of a create, by name, that this vault would read as field references
-    /// and resolve, so the item would show another entry's values in their place: what a
-    /// move into a KeePass database refuses. The default is none, for a vault that keeps
-    /// text as it is given.
+    /// The strings of a create, or of an update the write changes, by name, that this vault
+    /// would read as field references and resolve, so the item would show another entry's
+    /// values in their place: what a move into a KeePass database refuses. The default is
+    /// none, for a vault that keeps text as it is given.
     ///
     /// # Errors
     /// [`WriteError::Refused`] for a create this vault cannot plan.
@@ -2155,7 +2167,9 @@ impl VaultService {
             }
             // The user approved a write to an item the device listed; a trash or a sync
             // since may have taken it away.
-            if let PlannedWrite::Edit { id, .. } | PlannedWrite::Trash { id } = plan
+            if let PlannedWrite::Edit { id, .. }
+            | PlannedWrite::EditWithEarlierPassword { id, .. }
+            | PlannedWrite::Trash { id } = plan
                 && !account.items().is_ok_and(|items| items.iter().any(|item| item.id == *id))
             {
                 return Err(WriteError::ItemMissing(format!(
@@ -2189,6 +2203,25 @@ impl VaultService {
                     // is all the network half takes.
                     let edited = change(current)?;
                     writer.start_write(edited.update(id))?
+                }
+                PlannedWrite::EditWithEarlierPassword { id, change, earlier_password } => {
+                    let current = writer.editable_item(id).map_err(|error| match error {
+                        VaultError::WrongPassword => WriteError::Unavailable(error.to_string()),
+                        VaultError::Unavailable(reason) => WriteError::Refused(reason),
+                    })?;
+                    let edited = change(current)?;
+                    let EditableItem::Login(login) = &edited else {
+                        return Err(WriteError::Refused(format!(
+                            "(vault item {id}): expected a login to record a password in | \
+                             received: a {:?}",
+                            edited.item_type()
+                        )));
+                    };
+                    writer.start_write(VaultWrite::UpdateLoginWithEarlierPassword {
+                        id,
+                        item: login,
+                        earlier_password,
+                    })?
                 }
                 PlannedWrite::Trash { id } => writer.start_write(VaultWrite::Trash { id })?,
                 PlannedWrite::Restore { id } => writer.start_write(VaultWrite::Restore { id })?,
@@ -3818,6 +3851,9 @@ pub(crate) mod tests {
         /// The contents of the items the server took, by id, secrets included, so a test
         /// can see what was sent.
         written_items: Mutex<BTreeMap<String, EditableItem>>,
+        /// The passwords the writes asked to remember in the history of an item, by id, in
+        /// the order they were sent.
+        earlier_passwords: Mutex<BTreeMap<String, Vec<String>>>,
         /// The SSH key items the server took, by id, private keys included.
         written_ssh_keys: Mutex<BTreeMap<String, SshKeyItem>>,
     }
@@ -3963,6 +3999,11 @@ pub(crate) mod tests {
                 Some(EditableItem::Login(login)) => Some(login),
                 _ => None,
             }
+        }
+
+        /// The passwords the writes asked to remember in the history of item `id`.
+        pub(crate) fn earlier_passwords_of(&self, id: &str) -> Vec<String> {
+            self.earlier_passwords.lock().unwrap().get(id).cloned().unwrap_or_default()
         }
 
         /// The content of item `id` as the latest write sent it.
@@ -4919,6 +4960,11 @@ pub(crate) mod tests {
                 VaultWrite::UpdateLogin { id, item } if known(id, ItemType::Login) => {
                     save(Some(id), EditableItem::Login(item.clone()))
                 }
+                VaultWrite::UpdateLoginWithEarlierPassword { id, item, .. }
+                    if known(id, ItemType::Login) =>
+                {
+                    save(Some(id), EditableItem::Login(item.clone()))
+                }
                 VaultWrite::UpdateNote { id, item } if known(id, ItemType::SecureNote) => {
                     save(Some(id), EditableItem::Note(item.clone()))
                 }
@@ -4936,6 +4982,7 @@ pub(crate) mod tests {
                 }
                 // As the real account does, an SSH key item edit is refused.
                 VaultWrite::UpdateLogin { id, .. }
+                | VaultWrite::UpdateLoginWithEarlierPassword { id, .. }
                 | VaultWrite::UpdateNote { id, .. }
                 | VaultWrite::UpdateCard { id, .. }
                 | VaultWrite::UpdateIdentity { id, .. }
@@ -4948,6 +4995,12 @@ pub(crate) mod tests {
                     )));
                 }
             };
+            let earlier_password = match write {
+                VaultWrite::UpdateLoginWithEarlierPassword { id, earlier_password, .. } => {
+                    Some((id.to_owned(), earlier_password.to_owned()))
+                }
+                _ => None,
+            };
             let generation = self.generation;
             let server = Arc::clone(&self.server);
             server.started.fetch_add(1, Ordering::Relaxed);
@@ -4959,6 +5012,9 @@ pub(crate) mod tests {
                         written: Err(failure),
                         fetched: None,
                     });
+                }
+                if let Some((id, earlier)) = earlier_password {
+                    server.earlier_passwords.lock().unwrap().entry(id).or_default().push(earlier);
                 }
                 let mut writes = server.writes.lock().unwrap();
                 let item_id = match &request {

@@ -97,6 +97,17 @@ pub enum VaultWrite<'a> {
         /// Its new content.
         item: &'a LoginItem,
     },
+    /// As [`VaultWrite::UpdateLogin`], and `earlier_password` goes to the front of the
+    /// password history as well, as if the item had held it: the password a merge of another
+    /// login into this one did not keep. An empty one is not recorded.
+    UpdateLoginWithEarlierPassword {
+        /// The item.
+        id: &'a str,
+        /// Its new content.
+        item: &'a LoginItem,
+        /// The password to put in the history.
+        earlier_password: &'a str,
+    },
     /// Create a personal secure note.
     CreateNote(&'a NoteItem),
     /// Replace the content of secure note `id` with `item`, as [`VaultWrite::UpdateLogin`]
@@ -491,16 +502,27 @@ fn prepare(
             prepare_create(vault, user_id, &new, rng, |key, rng| encrypt_ssh_key(item, key, rng))
         }
         VaultWrite::UpdateLogin { id, item } => {
-            prepare_update(vault, user_id, id, Content::Login(item), now, rng)
+            prepare_update(vault, user_id, id, Content::Login(item), None, now, rng)
+        }
+        VaultWrite::UpdateLoginWithEarlierPassword { id, item, earlier_password } => {
+            prepare_update(
+                vault,
+                user_id,
+                id,
+                Content::Login(item),
+                Some(earlier_password),
+                now,
+                rng,
+            )
         }
         VaultWrite::UpdateNote { id, item } => {
-            prepare_update(vault, user_id, id, Content::Note(item), now, rng)
+            prepare_update(vault, user_id, id, Content::Note(item), None, now, rng)
         }
         VaultWrite::UpdateCard { id, item } => {
-            prepare_update(vault, user_id, id, Content::Card(item), now, rng)
+            prepare_update(vault, user_id, id, Content::Card(item), None, now, rng)
         }
         VaultWrite::UpdateIdentity { id, item } => {
-            prepare_update(vault, user_id, id, Content::Identity(item), now, rng)
+            prepare_update(vault, user_id, id, Content::Identity(item), None, now, rng)
         }
         // The same refusal `check_editable` gives an SSH key item, before any dialog.
         VaultWrite::UpdateSshKey { id, .. } => {
@@ -653,6 +675,7 @@ fn prepare_update(
     user_id: &str,
     id: &str,
     content: Content<'_>,
+    earlier_password: Option<&str>,
     now: u64,
     rng: &mut impl rand_core::CryptoRng,
 ) -> Result<PreparedWrite, AccountError> {
@@ -688,7 +711,7 @@ fn prepare_update(
     };
     let now = timestamp(now);
     let (history, password_changed) =
-        password_history(raw, new_password, content.fields(), &key, &now, rng)?;
+        password_history(raw, new_password, earlier_password, content.fields(), &key, &now, rng)?;
     if password_changed {
         data.insert("passwordRevisionDate".into(), Value::String(now));
     }
@@ -856,10 +879,13 @@ const PASSWORD_HISTORY_LIMIT: usize = 5;
 /// `updateModelfromExistingCipher`): `new_password` is `None` for another type, and
 /// `Some` of the login's new password. Also returns whether the password changed, which
 /// sets `login.passwordRevisionDate`. Old values are decrypted under `key` into zeroizing
-/// strings, and every new entry is encrypted under it.
+/// strings, and every new entry is encrypted under it. `earlier_password`, a password the item
+/// never held that the write wants remembered (a merge), goes in the same way; it is not a
+/// change of the password.
 fn password_history(
     raw: &Value,
     new_password: Option<Option<&str>>,
+    earlier_password: Option<&str>,
     new_fields: &[CustomField],
     key: &SymmetricKey,
     now: &str,
@@ -879,6 +905,9 @@ fn password_history(
         }
     };
 
+    if let Some(earlier) = earlier_password.filter(|earlier| !earlier.is_empty()) {
+        push(earlier, &mut history)?;
+    }
     let mut password_changed = false;
     if let Some(new) = new_password {
         let stored_login = raw.get("login");

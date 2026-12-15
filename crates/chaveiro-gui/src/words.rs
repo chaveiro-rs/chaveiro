@@ -750,6 +750,54 @@ pub fn move_to_failure_words(to: &str, error: &DaemonError) -> (Tone, String) {
     }
 }
 
+/// What a merge into an item of vault `to`, or the comparison that comes before it, that
+/// did not go through means: the reasons only a merge gives, each named, then
+/// [`move_to_failure_words`] for the ones a move gives too.
+#[must_use]
+pub fn merge_failure_words(to: &str, error: &DaemonError) -> (Tone, String) {
+    if let DaemonError::Refused(refusal) = error {
+        let message = &refusal.message;
+        match refusal.reason.as_deref() {
+            // An item changed after the comparison: the picks were made against old contents.
+            Some("conflict") => {
+                return (
+                    Tone::Caution,
+                    tr!(
+                        "Not merged: the item or the one in {to} changed since they were \
+                         compared. Nothing changed; the comparison is read again, so pick again.\n\
+                         {message}",
+                        to = to,
+                        message = message
+                    ),
+                );
+            }
+            Some("invalid-pick") => {
+                return (
+                    Tone::Caution,
+                    tr!(
+                        "Not merged: the picks do not match the fields that differ now. Nothing \
+                         changed; the comparison is read again, so pick again.\n{message}",
+                        message = message
+                    ),
+                );
+            }
+            Some("not-mergeable") => {
+                return (
+                    Tone::Caution,
+                    tr!(
+                        "Not merged: only a login merges into a login and a secure note into a \
+                         secure note, and neither item may hold two fields of one name. Nothing \
+                         changed.\n{message}",
+                        message = message
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+    move_to_failure_words(to, error)
+}
+
 /// What a write that did not go through means, and what to do: the tone to show it in and
 /// the words. A denial in the dialog is the user's own answer, so it reads as neutral.
 #[must_use]
@@ -1168,6 +1216,37 @@ mod tests {
                 && text.contains("received: 2 folders with it"),
             "(move to work): expected a caution that says nothing changed and shows the count | \
              received: {tone:?}, {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_merge_that_did_not_go_through_names_the_reason_only_a_merge_gives() {
+        let refused = |reason: &str| {
+            DaemonError::Refused(
+                ControlError::new(ErrorCode::Failed, "(vault move \"GitHub\"): the agent's words")
+                    .with_reason(reason),
+            )
+        };
+        for (reason, says) in [
+            ("conflict", "changed since they were compared"),
+            ("invalid-pick", "picks do not match the fields that differ now"),
+            ("not-mergeable", "only a login merges into a login"),
+        ] {
+            let (tone, text) = merge_failure_words("work", &refused(reason));
+            assert!(
+                tone == Tone::Caution
+                    && text.starts_with("Not merged:")
+                    && text.contains(says)
+                    && text.contains("the agent's words"),
+                "(merge refused as {reason}): expected a caution that says {says:?} and carries \
+                 the agent's message | received: {tone:?}, {text:?}"
+            );
+        }
+        // A reason a move gives too reads as the move's words, naming the target.
+        let (tone, text) = merge_failure_words("work", &refused("target-unanswered"));
+        assert!(
+            tone == Tone::Danger && text.contains("work did not answer the write of the copy"),
+            "(target-unanswered): expected the move's words | received: {tone:?}, {text:?}"
         );
     }
 

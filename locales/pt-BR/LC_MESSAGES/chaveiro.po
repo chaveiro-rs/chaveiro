@@ -86,8 +86,8 @@ msgstr "Altera os campos informados e mantém o resto; pede como vault add.\nUm 
 msgid "Move an item to the trash"
 msgstr "Move um item para a lixeira"
 
-msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back"
-msgstr "Move um item para outro cofre, com uma aprovação; o original vai\npara a lixeira do cofre dele depois que a cópia é conferida"
+msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back. With --into, merge it\ninto an item there instead"
+msgstr "Move um item para outro cofre, com uma aprovação; o original vai\npara a lixeira do cofre dele depois que a cópia é conferida. Com --into,\nmescla o item em um item de lá"
 
 msgid "Bring an item back from the trash; asks as vault add"
 msgstr "Restaura um item da lixeira; pede como vault add"
@@ -194,8 +194,11 @@ msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenab
 msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
 msgstr "Lista os itens da lixeira (vault list), ou as pastas da\nlixeira (vault folder list)"
 
-msgid "The folder a moved folder goes into (vault folder move)"
-msgstr "A pasta para dentro da qual vai a pasta movida (vault folder move)"
+msgid "The folder a moved folder goes into (vault folder move), or the item\nof the other vault a moved item merges into (vault move)"
+msgstr "A pasta para dentro da qual vai a pasta movida (vault folder move),\nou o item do outro cofre em que o item movido é mesclado (vault move)"
+
+msgid "What a merge keeps of a field the two items hold differently: source,\ntarget or both; repeats, one per field (vault move --into)"
+msgstr "O que a mesclagem mantém de um campo em que os dois itens diferem:\nsource (o de origem), target (o de destino) ou both (os dois); repete,\num por campo (vault move --into)"
 
 msgid "Move the folder to the top level, out of any folder (vault folder move)"
 msgstr "Move a pasta para o nível superior, para fora de qualquer pasta (vault folder move)"
@@ -923,6 +926,9 @@ msgstr[1] "{count} pastas"
 
 msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
 msgstr "Lixeira esvaziada. Excluído de vez: {items} e {folders}; nada pode restaurá-los."
+
+msgid "Merged {item} into the item {to_id} of the vault {to}."
+msgstr "{item} mesclado no item {to_id} do cofre {to}."
 
 msgid "Moved {item} to the vault {to} ({to_id})."
 msgstr "{item} movido para o cofre {to} ({to_id})."

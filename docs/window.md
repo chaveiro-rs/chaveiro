@@ -295,6 +295,54 @@ The form keeps typed secrets in memory that is wiped when it closes, and clears 
 the window's fields then. Closing the form, locking the vault and hiding the window in the
 tray all close it, unless its dialog is up.
 
+#### Merging into an item of the other vault
+
+Where the selected item is a login or a secure note and the agent lists
+`vault-merge-preview`, choosing a vault in **Move to** opens a second step with two lines:
+**As a new item**, which moves as described above, and **Into an item…**, which merges the
+item into one the vault already holds, as
+[`chaveiro vault move --into`](command-line.md#merging-into-an-item-of-the-other-vault)
+does. The window checks the capability before it sends `into` or any pick: an agent without
+it would move the item as a new one and ignore the target, so with such an agent the menu
+has no second step and Move to works as before. `Escape` goes back from the second step to
+the vaults, and closes the menu from the first.
+
+**Into an item…** replaces the detail with the merge panel. Its first step lists the other
+vault's items of the same type (logins for a login, secure notes for a secure note), the
+one with the same name first and selected. `Up` and `Down` move the selection, `Enter` or
+**Compare** reads the comparison with it, and `Escape` or **Close** closes the panel. The
+list comes from the items the window already holds for that vault, so it asks the agent
+nothing.
+
+The second step has a row for each field either item holds: the user name, the password,
+the one-time password (TOTP), the notes, each URL and each custom field. A row says where
+the field is: in both, only in the item you move (it comes over into the target), or only
+in the target (it stays). Where both hold it, the row says "same" or "differs". The window
+never shows, and the agent's comparison never carries, the value of any field: a password
+is not read to compare it. A row that differs takes a pick of **Moved item**, **Target** or
+**Both**, with the meaning the table of the command line gives. **Target** keeps the
+password the moved item loses in the target's history, and its TOTP secret or hidden
+fields as hidden fields of the target; its user name, notes, text fields and checkboxes
+are left out, and the agent's dialog lists each by name under "Not moved". **Tab** moves
+through the picks and `Space` chooses one. **Back** or `Escape` returns to the list, for another item.
+
+**Merge** stays off while a field that differs has no pick, and the note under the rows
+says how many remain. When it is on, it sends the move with the target and exactly the
+picks made. The agent asks in its own dialog, naming the item it merges into and what
+changes in it; the footer says so, and **Withdraw** (or `Escape`) hangs up and closes that
+dialog. Afterward the original is in its vault's trash (or deleted for good where there is
+none), the notice names both items, and the panel closes. A merge that is refused leaves the
+panel open and says why, naming the cause:
+
+- `conflict`: an item changed since the comparison. Nothing changed; the window reads the
+  comparison again and drops the picks, so pick again.
+- `invalid-pick`: the picks no longer match the fields that differ. Same handling.
+- `not-mergeable`: only a login merges into a login and a secure note into a secure note,
+  and neither item may hold two fields of one name, or one already named like a value the
+  picks set aside (`password (from home)` for a pick of **Both** on the password).
+
+Any other refusal is worded as for a move to a new item.
+
 ### Notes, cards and identities
 
 The arrow beside **New login** (`Ctrl+Shift+N`) opens a menu: Login, Secure note, Card and

@@ -190,6 +190,12 @@ pub struct EntryEdit {
     pub remove_attachments: Vec<String>,
     /// The tags to hold, when they change.
     pub tags: Option<Vec<String>>,
+    /// Passwords to put in the entry's history without ever having been its password, each as
+    /// a history item that is the entry as it was before the edit with that `Password`. The
+    /// values are those of [`NewField`]s of key `Password`. They go in before the entry's own
+    /// state, so the newest item is still the entry as it was. A merge of another entry into
+    /// this one records the password it did not keep this way.
+    pub earlier_passwords: Vec<NewField>,
 }
 
 /// A change to a database.
@@ -1064,7 +1070,8 @@ impl Editor {
         if let Some(tags) = &edit.tags {
             entry.set_child_text("Tags", &tags.join(";"));
         }
-        if self.content_of(&entry) == content_before {
+        let content_changed = self.content_of(&entry) != content_before;
+        if !content_changed && edit.earlier_passwords.is_empty() {
             // Nothing the entry holds differs: no history item, no new time.
             self.pool.truncate(pool_start);
             return Ok(Applied::Unchanged);
@@ -1074,7 +1081,17 @@ impl Editor {
         old.remove_children("History");
         let mut history =
             entry.child("History").cloned().unwrap_or_else(|| Element::new("History"));
-        history.push(old);
+        // The passwords the entry never held, older than the state before the edit.
+        for earlier in &edit.earlier_passwords {
+            let mut item = old.clone();
+            set_string(&mut item, earlier, self.default_protection("Password"));
+            history.push(item);
+        }
+        // An edit that changed nothing else has no state of its own to add: it would equal
+        // the entry.
+        if content_changed {
+            history.push(old);
+        }
         self.trim_history(&mut history);
         entry.remove_children("History");
         entry.push(history);

@@ -633,13 +633,20 @@ pub enum Action {
     /// as a new item into `to`, reads it back, then moves the original to the trash of
     /// `from`. One approval covers both writes.
     ///
+    /// With `into`, it merges into that item of `to` instead: `changes` then lists what the
+    /// target item gains or changes, by name and never by value.
+    ///
     /// Added in version 1 of the contract without a change of number: a prompter older
-    /// than this action fails to read the request, which counts as a denial.
+    /// than this action, or than `into`, fails to read the request, which counts as a denial:
+    /// it never shows a merge as a move to a new item.
     MoveItem {
         /// The vault the item leaves, by its name in the configuration.
         from: String,
         /// The vault it goes to.
         to: String,
+        /// The item of `to` the move merges into, by its name; absent for a new item.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
         /// What the new item holds, as for a new item of [`Action::SaveLogin`]: values only
         /// where they are not secret.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -849,6 +856,13 @@ pub enum LeftBehind {
     Protection {
         /// The string: `Title`, `UserName`, `URL` or `Notes`.
         string: String,
+    },
+    /// A value of the item that moves which a merge leaves out because the user kept the one
+    /// of the item it merges into. Only its name travels, never the value.
+    LeftOut {
+        /// What is left out, as the dialog words a field it knows: `user name`, `notes`,
+        /// `field “team”` (a custom name, shown as the user wrote it).
+        what: String,
     },
 }
 
@@ -2361,6 +2375,7 @@ mod tests {
         let moved = Action::MoveItem {
             from: "home".into(),
             to: "work".into(),
+            into: None,
             changes: vec![LoginChange::Named { what: "password".into() }],
             left_behind: vec![
                 LeftBehind::History { count: 3 },
@@ -2389,6 +2404,7 @@ mod tests {
         let plain = Action::MoveItem {
             from: "home".into(),
             to: "work".into(),
+            into: None,
             changes: Vec::new(),
             left_behind: Vec::new(),
             deletes_for_good: false,
@@ -2398,6 +2414,29 @@ mod tests {
             serde_json::to_value(&plain).unwrap(),
             serde_json::json!({ "type": "move-item", "from": "home", "to": "work" })
         );
+    }
+
+    #[test]
+    fn a_merge_names_the_item_it_goes_into_on_the_wire() {
+        let merge = Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("GitHub".into()),
+            changes: vec![LoginChange::Named { what: "password".into() }],
+            left_behind: Vec::new(),
+            deletes_for_good: false,
+            looser: false,
+        };
+        let json = serde_json::to_value(&merge).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "move-item", "from": "home", "to": "work", "into": "GitHub",
+                "changes": [{ "change": "named", "what": "password" }],
+            }),
+            "(merge action): expected the target item next to the vaults"
+        );
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), merge);
     }
 
     #[test]

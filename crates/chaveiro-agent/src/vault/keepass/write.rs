@@ -38,7 +38,7 @@ use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
     Applied, Argon2Variant, Change, Cipher, CompositeKey, Compression, Context, Difference,
     EditError, Editor, EntryEdit, GroupEdit, GroupSummary, Header, KdbxError, Kdf, NewEntry,
-    NewGroup, ParseLimits, Saved, SettingsEdit, Uuid,
+    NewField, NewGroup, ParseLimits, Saved, SettingsEdit, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
@@ -122,9 +122,9 @@ impl VaultWriting for KeePassAccount {
         })
     }
 
-    /// Plans the create as a write would, against the entries and groups as read, and
-    /// refuses a URI with a match type, which an entry has no place for: the mapping keeps
-    /// the address alone.
+    /// Plans the create, or the update of an entry, as a write would, against the entries and
+    /// groups as read, and refuses a URI with a match type, which an entry has no place for:
+    /// the mapping keeps the address alone.
     fn check_create(&self, write: VaultWrite<'_>) -> Result<(), WriteError> {
         let Some(unlocked) = &self.unlocked else {
             return Err(WriteError::NotUnlocked(
@@ -133,7 +133,9 @@ impl VaultWriting for KeePassAccount {
         };
         let editable =
             unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
-        if let VaultWrite::CreateLogin(login) = write
+        if let VaultWrite::CreateLogin(login)
+        | VaultWrite::UpdateLogin { item: login, .. }
+        | VaultWrite::UpdateLoginWithEarlierPassword { item: login, .. } = write
             && let Some(uri) = login.uris.iter().find(|uri| uri.match_type.is_some())
         {
             return Err(refused(
@@ -156,15 +158,22 @@ impl VaultWriting for KeePassAccount {
             ));
         };
         let (planned, _) = plan(&unlocked.entries, write)?;
-        let Change::Add(entry) = &planned.change else {
-            return Ok(Vec::new());
-        };
-        Ok(entry
-            .fields
-            .iter()
-            .filter(|field| field_references(&field.value).next().is_some())
-            .map(|field| field.key.clone())
-            .collect())
+        Ok(match &planned.change {
+            Change::Add(entry) => entry
+                .fields
+                .iter()
+                .filter(|field| field_references(&field.value).next().is_some())
+                .map(|field| field.key.clone())
+                .collect(),
+            // An update: only the strings it writes are the caller's to vouch for.
+            Change::Edit { edit, .. } => edit
+                .set_fields
+                .iter()
+                .filter(|field| field_references(&field.value).next().is_some())
+                .map(|field| field.key.clone())
+                .collect(),
+            _ => Vec::new(),
+        })
     }
 
     fn trash_deletes_for_good(&self) -> bool {
@@ -744,6 +753,7 @@ fn is_empty_edit(edit: &EntryEdit) -> bool {
         && edit.set_attachments.is_empty()
         && edit.remove_attachments.is_empty()
         && edit.tags.is_none()
+        && edit.earlier_passwords.is_empty()
 }
 
 /// Applies `changes` in turn; changed when any of them changed something.
@@ -835,12 +845,19 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         VaultWrite::CreateSshKey(item) => {
             created(new_ssh_key(random_uuid()?, item)?, item.folder_id.as_deref())?
         }
-        VaultWrite::UpdateLogin { id, item } => {
+        VaultWrite::UpdateLogin { id, item }
+        | VaultWrite::UpdateLoginWithEarlierPassword { id, item, .. } => {
             let (item_type, entry) = editable(entries, id)?;
             let entry = &entry;
             expect_type(id, item_type, ItemType::Login)?;
             let old = login_of(entry);
-            let edit = login_edit(entry, &old, item)?;
+            let mut edit = login_edit(entry, &old, item)?;
+            // A password the entry never held: one history item of its own.
+            if let VaultWrite::UpdateLoginWithEarlierPassword { earlier_password, .. } = write
+                && !earlier_password.is_empty()
+            {
+                edit.earlier_passwords = vec![NewField::new("Password", earlier_password)];
+            }
             edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
         VaultWrite::UpdateNote { id, item } => {

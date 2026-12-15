@@ -239,11 +239,11 @@ msgstr ""
 msgid "{error}; if the agent hangs, `chaveiro stop --force` ends it"
 msgstr ""
 
-#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/ui/login.slint
+#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs crates/chaveiro-gui/ui/login.slint
 msgid "User name"
 msgstr ""
 
-#: crates/chaveiro-gui/src/fields.rs
+#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Password"
 msgstr ""
 
@@ -255,7 +255,7 @@ msgstr ""
 msgid "Website"
 msgstr ""
 
-#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/ui/login.slint
+#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs crates/chaveiro-gui/ui/login.slint
 msgid "Notes"
 msgstr ""
 
@@ -1077,6 +1077,72 @@ msgctxt "changed field"
 msgid "custom field order"
 msgstr ""
 
+#: crates/chaveiro-gui/src/merge_panel.rs crates/chaveiro-gui/src/model.rs
+msgid "(name could not be read)"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "{to} holds no secure notes to merge into."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "{to} holds no logins to merge into."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "Pick which value stays for {count} more field."
+msgid_plural "Pick which value stays for {count} more fields."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "The original leaves its vault once the merged item reads back as written."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "differs"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "same"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "Stays as it is."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "only in the item you move"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "Comes over into the target."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "only in the target"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "Stays in the target."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "in neither"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "One-time password (TOTP)"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "URL {number}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "Field {name}"
+msgstr ""
+
 #: crates/chaveiro-gui/src/model.rs
 msgid "This agent is older than the window and cannot change the vault. Restart it with the new version to create and edit logins here."
 msgstr ""
@@ -1244,6 +1310,10 @@ msgid "Withdrawn: nothing restored."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Withdrawn: nothing merged."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Withdrawn: nothing deleted."
 msgstr ""
 
@@ -1374,6 +1444,18 @@ msgid "Moved {item} to {to}; the original is in the trash of {from}."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Merged {item} into {into} in {to}, but this device shows the change only after the next sync: {problem}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Merged {item} into {into} in {to}; the original in {from} was deleted for good."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Merged {item} into {into} in {to}; the original is in the trash of {from}."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Type the master password in the chaveiro dialog to restore version {number} of {item}…"
 msgstr ""
 
@@ -1391,6 +1473,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "the item"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Answer the chaveiro dialog to merge {name} into {into} in {to}…"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -1766,10 +1852,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "sync failed"
-msgstr ""
-
-#: crates/chaveiro-gui/src/model.rs
-msgid "(name could not be read)"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -2856,6 +2938,18 @@ msgid "{not_done}: {to} did not answer the write of the copy. The copy may be th
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Not merged: the item or the one in {to} changed since they were compared. Nothing changed; the comparison is read again, so pick again.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Not merged: the picks do not match the fields that differ now. Nothing changed; the comparison is read again, so pick again.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Not merged: only a login merges into a login and a secure note into a secure note, and neither item may hold two fields of one name. Nothing changed.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Not saved"
 msgstr ""
 
@@ -3039,7 +3133,7 @@ msgstr ""
 msgid "{}: {}"
 msgstr ""
 
-#: crates/chaveiro-gui/ui/activity.slint crates/chaveiro-gui/ui/folders.slint crates/chaveiro-gui/ui/history.slint crates/chaveiro-gui/ui/newkey.slint
+#: crates/chaveiro-gui/ui/activity.slint crates/chaveiro-gui/ui/folders.slint crates/chaveiro-gui/ui/history.slint crates/chaveiro-gui/ui/merge.slint crates/chaveiro-gui/ui/newkey.slint
 msgid "Close"
 msgstr ""
 
@@ -3513,6 +3607,58 @@ msgstr ""
 msgid "Remove the notes"
 msgstr ""
 
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Moved item"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Target"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Both"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Merge {} into an item of {}"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Pick the item of {} that takes the fields of {}. Nothing is read from either item yet."
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "{} goes into {} in {}. Each field shows where it is and whether the two differ, never what it holds."
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Comparing the two items…"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Reading the items of {}…"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Items of {} to merge into"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Fields of the two items"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Back"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Compare"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/merge.slint
+msgid "Merge"
+msgstr ""
+
 #: crates/chaveiro-gui/ui/newkey.slint
 msgid "AUTHORIZED_KEYS LINE"
 msgstr ""
@@ -3716,6 +3862,18 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Move to vault"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Move to {}"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "As a new item"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Into an item…"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

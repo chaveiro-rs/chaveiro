@@ -19,7 +19,8 @@ use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, QUICK_ANSWER_WAIT, Request,
     Response, SecretText, SettingEdit, SshKey, SshKeyMaterial, SshKeyPolicy, VaultCard,
     VaultCardChanges, VaultIdentity, VaultIdentityChanges, VaultLogin, VaultLoginChanges,
-    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
+    VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges,
+    VaultSshKeyPolicy,
 };
 
 use crate::activity::REQUESTED_RECORDS;
@@ -142,6 +143,16 @@ pub enum Job {
         /// The item's full id.
         item_id: String,
     },
+    /// The fields of an item and of an item of another vault it would merge into, and where
+    /// they differ, never a value. The agent opens no dialog for it.
+    FetchMergePreview {
+        /// The item that moves, by its full id, in the vault the job is for.
+        item_id: String,
+        /// The vault the item would go to, by its name in the configuration.
+        to: String,
+        /// The full id of the item of `to` it would merge into.
+        into: String,
+    },
     /// Brings an earlier version of a KeePass entry back; the daemon asks in its dialog
     /// first.
     WriteHistory {
@@ -236,6 +247,19 @@ pub enum ItemWrite {
         item_id: String,
         /// The vault it goes to, by its name in the configuration.
         to: String,
+    },
+    /// Moves the item of this id into the item `into` of the vault `to`, as `picks` decide
+    /// the fields the two hold differently. Like [`ItemWrite::MoveTo`], the agent reads and
+    /// writes the secrets: a pick names a field and a side, never a value.
+    MergeInto {
+        /// The item's full id.
+        item_id: String,
+        /// The vault it goes to, by its name in the configuration.
+        to: String,
+        /// The full id of the item of `to` it merges into.
+        into: String,
+        /// One pick for each field of the comparison that differs, no more and no fewer.
+        picks: Vec<VaultMergePick>,
     },
 }
 
@@ -376,9 +400,18 @@ impl ItemWrite {
             }
             Self::Trash { item_id } => Request::VaultTrash { item: item_id.clone() },
             Self::Restore { item_id } => Request::VaultRestore { item: item_id.clone() },
-            Self::MoveTo { item_id, to } => {
-                Request::VaultMove { item: item_id.clone(), to: to.clone() }
-            }
+            Self::MoveTo { item_id, to } => Request::VaultMove {
+                item: item_id.clone(),
+                to: to.clone(),
+                into: None,
+                picks: Vec::new(),
+            },
+            Self::MergeInto { item_id, to, into, picks } => Request::VaultMove {
+                item: item_id.clone(),
+                to: to.clone(),
+                into: Some(into.clone()),
+                picks: picks.clone(),
+            },
         }
     }
 
@@ -391,7 +424,8 @@ impl ItemWrite {
             | Self::EditTyped { item_id, .. }
             | Self::Trash { item_id }
             | Self::Restore { item_id }
-            | Self::MoveTo { item_id, .. } => Some(item_id),
+            | Self::MoveTo { item_id, .. }
+            | Self::MergeInto { item_id, .. } => Some(item_id),
         }
     }
 }
@@ -449,6 +483,11 @@ impl Job {
             Self::FetchHistory { item_id } => {
                 Request::VaultHistory { item: item_id.clone(), prompt: false }
             }
+            Self::FetchMergePreview { item_id, to, into } => Request::VaultMergePreview {
+                item: item_id.clone(),
+                to: to.clone(),
+                into: into.clone(),
+            },
             Self::WriteHistory { item_id, number, .. } => {
                 Request::VaultHistoryRestore { item: item_id.clone(), number: *number }
             }
@@ -479,6 +518,7 @@ impl Job {
             | Self::FetchFolders
             | Self::WriteFolder { .. }
             | Self::FetchHistory { .. }
+            | Self::FetchMergePreview { .. }
             | Self::WriteHistory { .. }
             | Self::EmptyTrash { .. }
             | Self::CreateSshKey { .. } => true,
@@ -1326,6 +1366,7 @@ mod tests {
         );
         for job in [
             Job::FetchHistory { item_id: "1".into() },
+            Job::FetchMergePreview { item_id: "1".into(), to: "home".into(), into: "2".into() },
             Job::WriteHistory { write: 3, item_id: "1".into(), number: 1 },
             Job::EmptyTrash { write: 4 },
         ] {
@@ -1735,6 +1776,22 @@ mod tests {
             (Job::FetchFolders, "vault-folders"),
             (Job::FetchHistory { item_id: "1".into() }, "vault-history"),
             (
+                Job::FetchMergePreview { item_id: "1".into(), to: "home".into(), into: "2".into() },
+                "vault-merge-preview",
+            ),
+            (
+                Job::WriteItem {
+                    write: 11,
+                    what: ItemWrite::MergeInto {
+                        item_id: "1".into(),
+                        to: "home".into(),
+                        into: "2".into(),
+                        picks: Vec::new(),
+                    },
+                },
+                "vault-move",
+            ),
+            (
                 Job::WriteHistory { write: 9, item_id: "1".into(), number: 2 },
                 "vault-history-restore",
             ),
@@ -1792,6 +1849,7 @@ mod tests {
                     || name == "vault-restore"
                     || name.starts_with("vault-folder-")
                     || name == "vault-history-restore"
+                    || name == "vault-move"
                     || name == "vault-trash-empty",
                 "(job {name}): expected only writes to be withdrawable"
             );

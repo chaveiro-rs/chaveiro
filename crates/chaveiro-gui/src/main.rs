@@ -41,7 +41,7 @@ use chaveiro_gui::settings_page::{
 use chaveiro_gui::tray::{self, TrayPresence};
 use chaveiro_gui::view::{
     self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, FoldersView, HistoryView,
-    Tone, VaultScreen, View,
+    MergeView, Tone, VaultScreen, View,
 };
 use chaveiro_gui::worker::{self, Event, EventSink, FieldPurpose, Job, Poller, Watcher};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
@@ -418,6 +418,47 @@ fn connect_login_actions(actions: &Actions<'_>) {
     actions.on_history_restore(|| {
         with_shell(|shell| shell.update(|model, _| model.restore_history_version()));
     });
+    actions.on_merge_open(|to| {
+        with_shell(|shell| shell.update(|model, _| model.open_merge(to.as_str())));
+    });
+    actions.on_merge_close(|| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.close_merge();
+                Vec::new()
+            })
+        });
+    });
+    actions.on_merge_select(|index| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.select_merge_target(usize::try_from(index).unwrap_or(usize::MAX));
+                Vec::new()
+            })
+        });
+    });
+    actions.on_merge_compare(|| with_shell(|shell| shell.update(|model, _| model.compare_merge())));
+    actions.on_merge_back(|| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.back_to_merge_picker();
+                Vec::new()
+            })
+        });
+    });
+    actions.on_merge_pick(|row, keep| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.pick_merge(
+                    usize::try_from(row).unwrap_or(usize::MAX),
+                    usize::try_from(keep).unwrap_or(usize::MAX),
+                );
+                Vec::new()
+            })
+        });
+    });
+    actions
+        .on_merge_confirm(|| with_shell(|shell| shell.update(|model, _| model.merge_selected())));
     actions.on_empty_trash(|| with_shell(|shell| shell.update(|model, _| model.empty_trash())));
     // The name and the favorite belong to whichever form is open.
     actions.on_form_text(move |what, index, text| {
@@ -794,6 +835,8 @@ struct Shell {
     folders: FolderRows,
     /// The list of the history panel, kept for the same reason.
     history: HistoryRows,
+    /// The lists of the merge panel, kept for the same reason.
+    merge: MergeRows,
     /// The window was closed; the process waits for the clipboard to be cleared.
     closing: Cell<bool>,
     /// Whether the window has a tray icon, and so whether closing hides it there.
@@ -852,6 +895,7 @@ impl Shell {
             settings: SettingsRows::default(),
             folders: FolderRows::default(),
             history: HistoryRows::default(),
+            merge: MergeRows::default(),
             closing: Cell::new(false),
             presence: Cell::new(TrayPresence::Off),
             tray: RefCell::new(None),
@@ -974,6 +1018,7 @@ impl Shell {
         self.settings.attach(&app);
         self.folders.attach(&app);
         self.history.attach(&app);
+        self.merge.attach(&app);
     }
 
     /// Runs `change` on the model, carries out what it asks for, and shows the result.
@@ -1362,6 +1407,7 @@ impl Shell {
         app.set_write_wait_text(writes.wait_text.as_str().into());
         self.folders.show(&app, &vault.folders);
         self.history.show(&app, &vault.history);
+        self.merge.show(&app, &vault.merge);
         app.set_trash_empty_offered(writes.empty_trash_offered);
         app.set_can_empty_trash(writes.can_empty_trash);
         app.set_trash_emptying(writes.emptying);
@@ -1915,6 +1961,65 @@ impl HistoryRows {
         app.set_history_restore_offered(view.restore_offered);
         app.set_history_can_restore(view.can_restore);
         app.set_history_restore_note(view.restore_note.as_str().into());
+    }
+}
+
+/// The picker and the comparison of the merge panel, kept from one frame to the next so that
+/// the picker keeps its scroll.
+#[derive(Default)]
+struct MergeRows {
+    candidates: Rc<VecModel<ui::MergeCandidate>>,
+    rows: Rc<VecModel<ui::MergeRow>>,
+}
+
+impl MergeRows {
+    fn attach(&self, app: &App<'_>) {
+        app.set_merge_candidates(ModelRc::from(
+            Rc::clone(&self.candidates) as Rc<dyn Model<Data = ui::MergeCandidate>>
+        ));
+        app.set_merge_rows(ModelRc::from(
+            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::MergeRow>>
+        ));
+    }
+
+    fn show(&self, app: &App<'_>, view: &MergeView) {
+        app.set_merge_offered(view.offered);
+        app.set_merge_open(view.open);
+        app.set_merge_comparing(view.comparing);
+        app.set_merge_item_name(view.item_name.as_str().into());
+        app.set_merge_to(view.to.as_str().into());
+        app.set_merge_loading(view.loading);
+        app.set_merge_problem(view.problem.as_str().into());
+        app.set_merge_problem_tone(tone(view.problem_tone));
+        app.set_merge_empty_text(view.empty_text.as_str().into());
+        sync_rows(
+            &self.candidates,
+            view.candidates
+                .iter()
+                .map(|candidate| ui::MergeCandidate {
+                    name: candidate.name.as_str().into(),
+                    subtitle: candidate.subtitle.as_str().into(),
+                })
+                .collect(),
+        );
+        app.set_merge_selected(view.selected.map_or(-1, count));
+        app.set_merge_can_compare(view.can_compare);
+        app.set_merge_target_name(view.target_name.as_str().into());
+        sync_rows(
+            &self.rows,
+            view.rows
+                .iter()
+                .map(|row| ui::MergeRow {
+                    field: row.field.as_str().into(),
+                    state: row.state.as_str().into(),
+                    outcome: row.outcome.as_str().into(),
+                    conflict: row.conflict,
+                    pick: row.pick,
+                })
+                .collect(),
+        );
+        app.set_merge_note(view.merge_note.as_str().into());
+        app.set_merge_can_merge(view.can_merge);
     }
 }
 

@@ -60,6 +60,7 @@ pub mod history_panel;
 pub mod item_editor;
 pub mod key_creator;
 pub mod login_editor;
+pub mod merge_panel;
 pub mod minimized;
 pub mod model;
 pub mod offers;

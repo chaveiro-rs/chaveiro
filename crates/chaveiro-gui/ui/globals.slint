@@ -220,6 +220,27 @@ export struct HistoryRow {
     differs: string,
 }
 
+// One item of the target vault, in the picker of the merge panel.
+export struct MergeCandidate {
+    name: string,
+    // A login's user name.
+    subtitle: string,
+}
+
+// One field of the comparison in the merge panel. Words only: no value of either item.
+export struct MergeRow {
+    // "Password".
+    field: string,
+    // "differs", "same", or which item holds it alone.
+    state: string,
+    // What the merge does with a field that takes no pick.
+    outcome: string,
+    // The two items hold different values: the field takes a pick.
+    conflict: bool,
+    // 0 the moved item's, 1 the target's, 2 both; -1 none yet.
+    pick: int,
+}
+
 export global App {
     // Zero follows the window. Keep manual widths across section changes.
     in-out property <length> sidebar-size;
@@ -368,6 +389,28 @@ export global App {
     in property <bool> history-restore-offered;
     in property <bool> history-can-restore;
     in property <string> history-restore-note;
+
+    // The merge panel, in the detail's place while it is open: the moved item goes into an
+    // item of another vault. `merge-offered` puts "Into an item…" in the Move to menu, and
+    // only an agent that compares items offers it. Field names and words only: no value of
+    // either item reaches the window.
+    in property <bool> merge-offered;
+    in property <bool> merge-open;
+    // The second step, the comparison; otherwise the picker.
+    in property <bool> merge-comparing;
+    in property <string> merge-item-name;
+    in property <string> merge-to;
+    in property <bool> merge-loading;
+    in property <string> merge-problem;
+    in property <Tone> merge-problem-tone;
+    in property <string> merge-empty-text;
+    in property <[MergeCandidate]> merge-candidates;
+    in property <int> merge-selected: -1;
+    in property <bool> merge-can-compare;
+    in property <string> merge-target-name;
+    in property <[MergeRow]> merge-rows;
+    in property <string> merge-note;
+    in property <bool> merge-can-merge;
 
     // "Empty the recycle bin", in the toolbar while the trash is shown: offered where the
     // agent deletes for good, enabled when nothing waits, and replaced by Withdraw while its
@@ -607,6 +650,17 @@ export global Actions {
     callback history-open(bool);
     callback history-select(int);
     callback history-restore();
+    // The merge panel: open it for the vault of this name, close it, select the item at an
+    // index of `App.merge-candidates`, read the comparison with it, go back to the picker,
+    // pick for the row at an index of `App.merge-rows` (0 the moved item's, 1 the target's,
+    // 2 both), and send the merge.
+    callback merge-open(string);
+    callback merge-close();
+    callback merge-select(int);
+    callback merge-compare();
+    callback merge-back();
+    callback merge-pick(int, int);
+    callback merge-confirm();
     // Deletes everything in the recycle bin for good, after the agent's dialog.
     callback empty-trash();
     // Lists the trash (true) or the vault's items (false).

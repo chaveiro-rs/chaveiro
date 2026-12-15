@@ -315,10 +315,18 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             Ok(approved) => Response::VaultSourceApproved(approved),
             Err(error) => Response::Error(error),
         },
-        Request::VaultMove { item, to } => match move_item::move_item(state, caller, item, to) {
-            Ok(moved) => Response::VaultMoved(moved),
-            Err(error) => Response::Error(error),
-        },
+        Request::VaultMove { item, to, into, picks } => {
+            match move_item::move_item(state, caller, item, to, into.as_deref(), picks) {
+                Ok(moved) => Response::VaultMoved(moved),
+                Err(error) => Response::Error(error),
+            }
+        }
+        Request::VaultMergePreview { item, to, into } => {
+            match move_item::merge_preview(state, caller, item, to, into) {
+                Ok(preview) => Response::VaultMergePreview(preview),
+                Err(error) => Response::Error(error),
+            }
+        }
         Request::VaultFolders { prompt } => match folders::list(state, caller, *prompt) {
             Ok(folders) => Response::VaultFolders { folders },
             Err(error) => Response::Error(error),

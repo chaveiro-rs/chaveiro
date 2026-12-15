@@ -11,6 +11,7 @@ import { LoginForm } from "login.slint";
 import { ItemForm } from "item.slint";
 import { FoldersPanel } from "folders.slint";
 import { HistoryPanel } from "history.slint";
+import { MergePanel } from "merge.slint";
 
 // State the window's parts share without the host: requests to put the keyboard in the
 // search field, with text typed elsewhere to add to it, and to open the New menu.
@@ -315,16 +316,84 @@ component FieldLine inherits Rectangle {
     }
 }
 
+// One line of the Move to menu: a vault, or what to do in the vault chosen.
+component MoveToLine inherits Rectangle {
+    in property <string> label;
+    in property <bool> current;
+    callback chosen();
+
+    height: 30px;
+    border-radius: 4px;
+    background: root.current || touch.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-item-selected: root.current;
+    accessible-action-default => {
+        root.chosen();
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: Theme.text;
+            font-size: Theme.secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.chosen();
+        }
+    }
+}
+
 // "Move to", and the menu of the vaults the selected item may go to. The agent asks in its
-// dialog and does the move: the window sends the item's id and the vault's name.
+// dialog and does the move: the window sends the item's id and the vault's name. Where the
+// agent can compare items (`App.merge-offered`), choosing a vault leads to a second step: "As
+// a new item" moves it as before, "Into an item…" opens the merge panel.
 component MoveToMenu inherits VerticalLayout {
     in property <bool> show-label;
+    // The vault chosen in the first step, while the menu is on the second; empty on the first.
+    property <string> chosen-vault;
+    // The line the keyboard is on.
+    property <int> line-current: 0;
+    // How many lines the step shows, for the arrows to wrap at.
+    property <int> line-count: root.chosen-vault == "" ? App.move-targets.length : 2;
     alignment: center;
 
-    // Sends the move to the vault at `index`, and closes the menu.
+    // Takes the line at `index` of the step the menu is on.
     function choose(index: int) {
-        move-menu.close();
-        Actions.move-item(App.move-targets[index]);
+        if (root.chosen-vault == "") {
+            if (App.merge-offered) {
+                root.chosen-vault = App.move-targets[index];
+                root.line-current = 0;
+            } else {
+                move-menu.close();
+                Actions.move-item(App.move-targets[index]);
+            }
+        } else if (index == 0) {
+            move-menu.close();
+            Actions.move-item(root.chosen-vault);
+        } else {
+            move-menu.close();
+            Actions.merge-open(root.chosen-vault);
+        }
+    }
+
+    // Back to the vaults from the second step. False on the first, which closes the menu.
+    function step-back() -> bool {
+        if (root.chosen-vault == "") {
+            return false;
+        }
+        root.chosen-vault = "";
+        root.line-current = 0;
+        return true;
     }
 
     Rectangle {
@@ -334,6 +403,8 @@ component MoveToMenu inherits VerticalLayout {
             show-label: root.show-label;
             spoken: @tr("Move {} to another vault", App.detail-name);
             clicked => {
+                root.chosen-vault = "";
+                root.line-current = 0;
                 move-menu.show();
             }
         }
@@ -354,21 +425,24 @@ component MoveToMenu inherits VerticalLayout {
             }
 
             move-keys := FocusScope {
-                property <int> current: 0;
                 init => {
                     self.focus();
                 }
                 key-pressed(event) => {
                     if (event.text == Key.DownArrow) {
-                        self.current = Math.mod(self.current + 1, App.move-targets.length);
+                        root.line-current = Math.mod(root.line-current + 1, root.line-count);
                         return accept;
                     }
                     if (event.text == Key.UpArrow) {
-                        self.current = Math.mod(self.current - 1 + App.move-targets.length, App.move-targets.length);
+                        root.line-current = Math.mod(root.line-current - 1 + root.line-count, root.line-count);
                         return accept;
                     }
                     if (event.text == Key.Return || event.text == " ") {
-                        root.choose(self.current);
+                        root.choose(root.line-current);
+                        return accept;
+                    }
+                    // Escape goes back from the second step to the vaults, then closes.
+                    if (event.text == Key.Escape && root.step-back()) {
                         return accept;
                     }
                     if (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab) {
@@ -383,36 +457,47 @@ component MoveToMenu inherits VerticalLayout {
                     padding: 4px;
                     spacing: 2px;
                     accessible-role: AccessibleRole.list;
-                    accessible-label: @tr("Move to vault");
+                    accessible-label: root.chosen-vault == "" ? @tr("Move to vault") : @tr("Move to {}", root.chosen-vault);
 
-                    for target[index] in App.move-targets: Rectangle {
-                        height: 30px;
-                        border-radius: 4px;
-                        background: index == move-keys.current || target-touch.has-hover ? Theme.hover : transparent;
-                        accessible-role: list-item;
-                        accessible-label: target;
-                        accessible-item-selected: index == move-keys.current;
-                        accessible-action-default => {
-                            root.choose(index);
+                    if root.chosen-vault == "": VerticalLayout {
+                        spacing: 2px;
+                        for target[index] in App.move-targets: MoveToLine {
+                            label: target;
+                            current: index == root.line-current;
+                            chosen => {
+                                root.choose(index);
+                            }
                         }
+                    }
 
+                    // The second step: the vault is chosen, and the item goes there as a new
+                    // item or into one of its items.
+                    if root.chosen-vault != "": VerticalLayout {
+                        spacing: 2px;
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
                             Text {
-                                horizontal-stretch: 1;
-                                text: target;
-                                color: Theme.text;
-                                font-size: Theme.secondary;
-                                vertical-alignment: center;
+                                text: root.chosen-vault;
+                                color: Theme.muted;
+                                font-size: Theme.caption;
+                                font-weight: 600;
                                 overflow: elide;
+                                accessible-role: none;
                             }
                         }
-
-                        target-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.choose(index);
+                        MoveToLine {
+                            label: @tr("As a new item");
+                            current: root.line-current == 0;
+                            chosen => {
+                                root.choose(0);
+                            }
+                        }
+                        MoveToLine {
+                            label: @tr("Into an item…");
+                            current: root.line-current == 1;
+                            chosen => {
+                                root.choose(1);
                             }
                         }
                     }
@@ -942,6 +1027,7 @@ component UnlockedVault inherits VerticalLayout {
     property <bool> form-open: App.form-open;
     property <bool> folders-open: App.folders-open;
     property <bool> history-open: App.history-open;
+    property <bool> merge-open: App.merge-open;
     // The footer's counts: all the items, or how many of them the search leaves. The
     // plural follows the total, as "2 of 1" cannot happen.
     property <string> item-counts: App.visible-count == App.item-count ? @tr("{n} item" | "{n} items" % App.item-count) : @tr("{} of {n} item" | "{} of {n} items" % App.item-count, App.visible-count);
@@ -963,6 +1049,12 @@ component UnlockedVault inherits VerticalLayout {
 
     changed history-open => {
         if (!root.history-open) {
+            search.focus();
+        }
+    }
+
+    changed merge-open => {
+        if (!root.merge-open) {
             search.focus();
         }
     }
@@ -1228,7 +1320,7 @@ component UnlockedVault inherits VerticalLayout {
             detail := DetailPane {
                 width: parent.width;
                 height: parent.height;
-                visible: App.has-detail && !App.form-open && !App.folders-open && !App.history-open;
+                visible: App.has-detail && !App.form-open && !App.folders-open && !App.history-open && !App.merge-open;
                 back => {
                     search.focus();
                 }
@@ -1241,6 +1333,11 @@ component UnlockedVault inherits VerticalLayout {
             }
 
             if App.history-open: HistoryPanel {
+                width: parent.width;
+                height: parent.height;
+            }
+
+            if App.merge-open: MergePanel {
                 width: parent.width;
                 height: parent.height;
             }

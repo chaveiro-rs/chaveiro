@@ -19,8 +19,8 @@ use chaveiro_i18n::{tr, trn};
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, Response, SecretText, SshKey,
     SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultFolderWritten,
-    VaultHistoryWritten, VaultItem, VaultItemType, VaultMoved, VaultQuickUnlock, VaultRow,
-    VaultState, VaultStatus, VaultTrashEmptied, VaultWritten, capability,
+    VaultHistoryWritten, VaultItem, VaultItemType, VaultMergeKeep, VaultMoved, VaultQuickUnlock,
+    VaultRow, VaultState, VaultStatus, VaultTrashEmptied, VaultWritten, capability,
 };
 
 use crate::activity::{ActivityFilter, ActivityLog};
@@ -33,13 +33,14 @@ use crate::history_panel::{HistoryGates, HistoryPanel, HistoryWriting};
 use crate::item_editor::{ItemEdit, ItemEditor, ItemKind};
 use crate::key_creator::{KeyCreator, NewKeyEdit};
 use crate::login_editor::{LoginEdit, LoginEditor};
+use crate::merge_panel::{MergeCandidate, MergeGates, MergePanel, MergeSource, candidates_for};
 use crate::offers::{VaultOffers, source_line};
 use crate::policy_editor::{EditorPhase, PolicyEdit, PolicyEditor};
 use crate::settings_page::{SettingsInput, SettingsPage};
 use crate::view::{
     ActivityRowView, ConnectionView, DetailView, FieldView, FooterLine, FooterView, KeyView,
-    KeysView, QuickUnlockView, Tone, TrayView, VaultEntryView, VaultScreen, VaultView, View,
-    WritesView,
+    KeysView, MergeView, QuickUnlockView, Tone, TrayView, VaultEntryView, VaultScreen, VaultView,
+    View, WritesView,
 };
 use crate::words::{self, WriteKind};
 use crate::worker::{Event, FieldPurpose, FolderWrite, ItemWrite, Job, NewKeySource};
@@ -278,6 +279,8 @@ struct Moving {
     for_good: bool,
     /// The vault the item moves to, for a move to another vault.
     to: Option<String>,
+    /// The name of the item of `to` this one merges into, for a merge.
+    into: Option<String>,
 }
 
 /// The trash, while the list shows it in place of the vault's items.
@@ -444,6 +447,9 @@ pub struct AppModel {
     folder_panel: FolderPanel,
     /// The history panel of a KeePass entry, and the restore whose dialog is up.
     history_panel: HistoryPanel,
+    /// The panel that merges the selected item into an item of another vault. Its write is
+    /// the `moving` record, with the item it merges into named.
+    merge_panel: MergePanel,
     /// The write of "Empty the recycle bin" whose dialog is up.
     emptying: Option<u64>,
     /// The item to select once the list is read again: the one just saved.
@@ -516,6 +522,7 @@ impl AppModel {
             moving: None,
             folder_panel: FolderPanel::default(),
             history_panel: HistoryPanel::default(),
+            merge_panel: MergePanel::default(),
             emptying: None,
             select_after_fetch: None,
             activity: ActivityLog::default(),
@@ -896,7 +903,8 @@ impl AppModel {
             Job::GetField { .. }
             | Job::FetchTrash
             | Job::FetchFolders
-            | Job::FetchHistory { .. } => Vec::new(),
+            | Job::FetchHistory { .. }
+            | Job::FetchMergePreview { .. } => Vec::new(),
             // Switching vaults waits for these, so they end here only if the vault went
             // away meanwhile: the notice they leave is still the user's to read.
             _ => self.finished(job, outcome, now),
@@ -1028,6 +1036,7 @@ impl AppModel {
         self.close_idle_key_creator();
         self.folder_panel.forget();
         self.history_panel.forget();
+        self.merge_panel.close();
         self.emptying = None;
         self.select_after_fetch = None;
     }
@@ -1105,6 +1114,10 @@ impl AppModel {
             }
             Job::FetchHistory { item_id } => {
                 self.history_arrived(&item_id, outcome);
+                Vec::new()
+            }
+            Job::FetchMergePreview { item_id, to, into } => {
+                self.merge_preview_arrived(&item_id, &to, &into, outcome);
                 Vec::new()
             }
             Job::WriteHistory { write, item_id, number } => {
@@ -1945,6 +1958,7 @@ impl AppModel {
         if self.can_open_new() {
             self.folder_panel.close();
             self.history_panel.close();
+            self.close_merge();
             self.login_editor = Some(
                 LoginEditor::new_login()
                     .taking_kinds(self.takes_kinds())
@@ -1959,6 +1973,7 @@ impl AppModel {
         if self.can_open_new() && self.creates(kind) {
             self.folder_panel.close();
             self.history_panel.close();
+            self.close_merge();
             self.item_editor = Some(
                 ItemEditor::new_item(kind)
                     .taking_kinds(self.takes_kinds())
@@ -1996,6 +2011,7 @@ impl AppModel {
         if self.form_open() {
             self.folder_panel.close();
             self.history_panel.close();
+            self.close_merge();
         }
     }
 
@@ -2157,6 +2173,8 @@ impl AppModel {
         if let Some(moving) = self.moving.take() {
             let text = if moving.restore {
                 tr!("Withdrawn: nothing restored.")
+            } else if moving.into.is_some() {
+                tr!("Withdrawn: nothing merged.")
             } else if moving.for_good {
                 tr!("Withdrawn: nothing deleted.")
             } else {
@@ -2220,6 +2238,7 @@ impl AppModel {
             // The trash lists items, not folders: the panels are for the vault's own items.
             self.folder_panel.close();
             self.history_panel.close();
+            self.close_merge();
             let vault = std::mem::take(&mut self.catalog);
             let vault_selected = self.selected.take();
             self.trash = Some(TrashListing {
@@ -2297,6 +2316,7 @@ impl AppModel {
             restore: true,
             for_good: false,
             to: None,
+            into: None,
         });
         self.vault_notice = None;
         vec![Effect::Run(Job::WriteItem { write, what: ItemWrite::Restore { item_id } })]
@@ -2313,11 +2333,7 @@ impl AppModel {
             return Vec::new();
         }
         let item_id = item.id.clone();
-        let then_select = self.selected_position().and_then(|position| {
-            let next = self.visible.get(position + 1);
-            let before = position.checked_sub(1).and_then(|before| self.visible.get(before));
-            next.or(before).and_then(|index| self.catalog.get(*index)).map(|item| item.id.clone())
-        });
+        let then_select = self.select_after_leaving();
         let write = self.next_request();
         self.moving = Some(Moving {
             write,
@@ -2326,6 +2342,7 @@ impl AppModel {
             restore: false,
             for_good: self.trash_deletes_for_good(),
             to: None,
+            into: None,
         });
         self.vault_notice = None;
         vec![Effect::Run(Job::WriteItem { write, what: ItemWrite::Trash { item_id } })]
@@ -2369,11 +2386,7 @@ impl AppModel {
             return Vec::new();
         }
         let item_id = item.id.clone();
-        let then_select = self.selected_position().and_then(|position| {
-            let next = self.visible.get(position + 1);
-            let before = position.checked_sub(1).and_then(|before| self.visible.get(before));
-            next.or(before).and_then(|index| self.catalog.get(*index)).map(|item| item.id.clone())
-        });
+        let then_select = self.select_after_leaving();
         let write = self.next_request();
         self.moving = Some(Moving {
             write,
@@ -2382,10 +2395,225 @@ impl AppModel {
             restore: false,
             for_good: self.trash_deletes_for_good(),
             to: Some(to.to_owned()),
+            into: None,
         });
         self.vault_notice = None;
         let what = ItemWrite::MoveTo { item_id, to: to.to_owned() };
         vec![Effect::Run(Job::WriteItem { write, what })]
+    }
+
+    // Merging into an item of another vault.
+
+    /// The item the selection moves to once the selected item has left the list: the next
+    /// one, or the one before it at the end.
+    fn select_after_leaving(&self) -> Option<String> {
+        self.selected_position().and_then(|position| {
+            let next = self.visible.get(position + 1);
+            let before = position.checked_sub(1).and_then(|before| self.visible.get(before));
+            next.or(before).and_then(|index| self.catalog.get(*index)).map(|item| item.id.clone())
+        })
+    }
+
+    /// The selected item may be merged into an item of another vault: the agent compares
+    /// items and merges them, and the item is a login or a secure note, the two kinds that
+    /// merge. A client must check the capability first: an agent without it would move the
+    /// item as a new one and ignore the item to merge into.
+    fn merge_selectable(&self) -> bool {
+        self.capable("vault-merge-preview") == Some(true)
+            && self.selected_item().is_some_and(|item| {
+                matches!(item.item_type, VaultItemType::Login | VaultItemType::SecureNote)
+            })
+    }
+
+    /// A merge may be sent now: the vault is open on its own items and takes writes, no
+    /// form is open and nothing waits for a dialog.
+    fn merge_free(&self) -> bool {
+        self.unlocked()
+            && self.trash.is_none()
+            && self.capable("vault-merge-preview") == Some(true)
+            && self.write_block(None, false).is_none()
+            && !self.write_waiting()
+            && !self.form_open()
+    }
+
+    /// The merge's dialog is up.
+    fn merge_writing(&self) -> bool {
+        self.moving.as_ref().is_some_and(|moving| moving.into.is_some())
+    }
+
+    /// The items of the target vault the picker lists: those of the type of the item that
+    /// moves, the one of the same name first. Read from the items the window keeps of the
+    /// other unlocked vaults.
+    fn merge_candidates(&self) -> Vec<MergeCandidate> {
+        let (Some(source), Some(to)) = (self.merge_panel.source(), self.merge_panel.target_vault())
+        else {
+            return Vec::new();
+        };
+        self.candidates_in(to, source)
+    }
+
+    /// The items of vault `to` that `source` may merge into.
+    fn candidates_in(&self, to: &str, source: &MergeSource) -> Vec<MergeCandidate> {
+        self.others
+            .iter()
+            .find(|other| other.name == to)
+            .map(|other| candidates_for(other.catalog.items(), source))
+            .unwrap_or_default()
+    }
+
+    /// Opens the panel that merges the selected item into an item of the vault `to`, in the
+    /// detail's place. The picker lists that vault's items, the one of the same name
+    /// selected. Nothing happens unless the agent compares items (see
+    /// `merge_selectable`) and the item may move to `to`.
+    pub fn open_merge(&mut self, to: &str) -> Vec<Effect> {
+        if self.write_waiting()
+            || self.form_open()
+            || self.merge_panel.is_open()
+            || !self.merge_selectable()
+            || !self.move_targets().iter().any(|target| target == to)
+        {
+            return Vec::new();
+        }
+        let Some(item) = self.selected_item() else { return Vec::new() };
+        if self.write_block(Some(item), true).is_some() {
+            return Vec::new();
+        }
+        let source = MergeSource {
+            id: item.id.clone(),
+            name: display_name(item),
+            item_type: item.item_type,
+        };
+        // One panel takes the detail's place at a time.
+        self.close_folders();
+        self.close_history();
+        self.merge_panel.open(source, to);
+        self.vault_notice = None;
+        Vec::new()
+    }
+
+    /// Closes the merge panel, unless its merge waits for the dialog: that one is
+    /// withdrawn first.
+    pub fn close_merge(&mut self) {
+        if !self.merge_writing() {
+            self.merge_panel.close();
+        }
+    }
+
+    /// Selects the item at `index` of the picker's list.
+    pub fn select_merge_target(&mut self, index: usize) {
+        let candidates = self.merge_candidates();
+        self.merge_panel.select(index, &candidates);
+    }
+
+    /// Reads the comparison of the item that moves with the item selected in the picker.
+    /// The agent opens no dialog for it.
+    pub fn compare_merge(&mut self) -> Vec<Effect> {
+        if !self.merge_free() {
+            return Vec::new();
+        }
+        let candidates = self.merge_candidates();
+        let Some(into) = self.merge_panel.compare(&candidates) else { return Vec::new() };
+        self.merge_comparison_job(into).into_iter().collect()
+    }
+
+    /// The read of the comparison of the item that moves with the item `into`.
+    fn merge_comparison_job(&self, into: String) -> Option<Effect> {
+        let item_id = self.merge_panel.source()?.id.clone();
+        let to = self.merge_panel.target_vault()?.to_owned();
+        Some(Effect::Run(Job::FetchMergePreview { item_id, to, into }))
+    }
+
+    /// Back from the comparison to the picker.
+    pub fn back_to_merge_picker(&mut self) {
+        if !self.merge_writing() {
+            self.merge_panel.back();
+        }
+    }
+
+    /// Picks which value stays in row `row` of the comparison: 0 the moved item's, 1 the
+    /// target's, 2 both.
+    pub fn pick_merge(&mut self, row: usize, keep: usize) {
+        let keep = match keep {
+            0 => VaultMergeKeep::Source,
+            1 => VaultMergeKeep::Target,
+            2 => VaultMergeKeep::Both,
+            _ => return,
+        };
+        if !self.merge_writing() {
+            self.merge_panel.pick(row, keep);
+        }
+    }
+
+    /// Sends the merge with the picks made. The daemon's dialog names the item it merges
+    /// into and what changes in it, and is the confirmation: the window asks nothing of its
+    /// own. Nothing is sent while a field that differs still has no pick.
+    pub fn merge_selected(&mut self) -> Vec<Effect> {
+        if !self.merge_free() {
+            return Vec::new();
+        }
+        let (Some(source), Some(to), Some(into), Some(into_name), Some(picks)) = (
+            self.merge_panel.source().cloned(),
+            self.merge_panel.target_vault().map(str::to_owned),
+            self.merge_panel.target_id().map(str::to_owned),
+            self.merge_panel.target_name().map(str::to_owned),
+            self.merge_panel.settled(),
+        ) else {
+            return Vec::new();
+        };
+        if self.catalog.position_of(&source.id).is_none() || !self.move_targets().contains(&to) {
+            return Vec::new();
+        }
+        let write = self.next_request();
+        self.moving = Some(Moving {
+            write,
+            item_id: source.id.clone(),
+            then_select: self.select_after_leaving(),
+            restore: false,
+            for_good: self.trash_deletes_for_good(),
+            to: Some(to.clone()),
+            into: Some(into_name),
+        });
+        self.merge_panel.sending();
+        self.vault_notice = None;
+        let what = ItemWrite::MergeInto { item_id: source.id, to, into, picks };
+        vec![Effect::Run(Job::WriteItem { write, what })]
+    }
+
+    /// The answer to the read of a comparison. An answer about another pair of items than
+    /// the panel shows, or for a panel closed meanwhile, is not the panel's.
+    fn merge_preview_arrived(
+        &mut self,
+        item_id: &str,
+        to: &str,
+        into: &str,
+        outcome: Result<Response, DaemonError>,
+    ) {
+        if self.merge_panel.source().map(|source| source.id.as_str()) != Some(item_id) {
+            return;
+        }
+        self.merge_panel.arrived(
+            into,
+            match outcome {
+                Ok(Response::VaultMergePreview(preview)) => Ok(preview),
+                Ok(_) => Err((Tone::Danger, answered_otherwise_words().to_owned())),
+                Err(error) => Err(words::merge_failure_words(to, &error)),
+            },
+        );
+    }
+
+    /// The merge's dialog was answered with a failure `reason`: what the panel shows is
+    /// old, so the comparison is read again, with the picks gone. Returns that read.
+    fn merge_read_again(&mut self, reason: Option<&str>) -> Vec<Effect> {
+        if !matches!(reason, Some("conflict" | "invalid-pick" | "item-missing" | "unknown-item"))
+            || !self.merge_panel.is_comparing()
+        {
+            return Vec::new();
+        }
+        let Some(into) = self.merge_panel.target_id().map(str::to_owned) else {
+            return Vec::new();
+        };
+        self.merge_panel.reading();
+        self.merge_comparison_job(into).into_iter().collect()
     }
 
     // The folders of a KeePass database.
@@ -2461,6 +2689,7 @@ impl AppModel {
         if self.folder_panel.writing().is_none() {
             self.folder_panel.close();
         }
+        self.close_merge();
         self.history_panel.open(&id, &name);
         self.vault_notice = None;
         vec![Effect::Run(Job::FetchHistory { item_id: id })]
@@ -2730,6 +2959,7 @@ impl AppModel {
         };
         // One panel takes the detail's place at a time.
         self.close_history();
+        self.close_merge();
         self.folder_panel.open(filtered.as_deref());
         self.vault_notice = None;
         vec![Effect::Run(Job::FetchFolders)]
@@ -2984,7 +3214,7 @@ impl AppModel {
             ItemWrite::Trash { .. } if asked_to_delete => WriteKind::Delete,
             ItemWrite::Trash { .. } => WriteKind::Trash,
             ItemWrite::Restore { .. } => WriteKind::Restore,
-            ItemWrite::MoveTo { .. } => WriteKind::Move,
+            ItemWrite::MoveTo { .. } | ItemWrite::MergeInto { .. } => WriteKind::Move,
             _ => WriteKind::Save,
         };
         let item_id = what.item_id();
@@ -3008,7 +3238,15 @@ impl AppModel {
                     self.select_id(then_select);
                     self.refilter();
                 }
-                self.vault_notice = Some(Self::moved_notice(&moved, now));
+                self.vault_notice = Some(if moved.merged {
+                    Self::merged_notice(&moved, self.merge_panel.target_name(), now)
+                } else {
+                    Self::moved_notice(&moved, now)
+                });
+                // The item has left: the panel has nothing left to show.
+                if matches!(what, ItemWrite::MergeInto { .. }) {
+                    self.merge_panel.close();
+                }
             }
             Ok(Response::VaultWritten(written)) => {
                 effects.extend(self.fetch_items_now());
@@ -3065,11 +3303,25 @@ impl AppModel {
                         _ => {}
                     }
                 }
-                let (tone, text) = match what {
-                    ItemWrite::MoveTo { to, .. } => words::move_to_failure_words(to, &error),
-                    _ => words::write_failure_words(kind, &error),
-                };
-                self.write_failed(kind, ours, tone, text);
+                if let ItemWrite::MergeInto { to, .. } = what {
+                    // The panel is on screen with the merge: it says why in its own place,
+                    // and reads the comparison again when what it showed is old.
+                    if ours {
+                        let reason = match &error {
+                            DaemonError::Refused(refusal) => refusal.reason.as_deref(),
+                            _ => None,
+                        };
+                        effects.extend(self.merge_read_again(reason));
+                        let (tone, text) = words::merge_failure_words(to, &error);
+                        self.merge_panel.failed(tone, text);
+                    }
+                } else {
+                    let (tone, text) = match what {
+                        ItemWrite::MoveTo { to, .. } => words::move_to_failure_words(to, &error),
+                        _ => words::write_failure_words(kind, &error),
+                    };
+                    self.write_failed(kind, ours, tone, text);
+                }
             }
         }
         effects
@@ -3141,6 +3393,44 @@ impl AppModel {
         Notice::passing(Tone::Good, text, now)
     }
 
+    /// What the vault line says after a merge went through. `into` names the item it merged
+    /// into, when the window still knows it.
+    fn merged_notice(moved: &VaultMoved, into: Option<&str>, now: Instant) -> Notice {
+        let (item, from, to) = (&moved.item, &moved.from, &moved.to);
+        let into = into.unwrap_or(item);
+        if let Some(problem) = &moved.sync_problem {
+            return Notice::lasting(
+                Tone::Caution,
+                tr!(
+                    "Merged {item} into {into} in {to}, but this device shows the change only \
+                     after the next sync: {problem}",
+                    item = item,
+                    into = into,
+                    to = to,
+                    problem = problem
+                ),
+            );
+        }
+        let text = if moved.deleted_for_good {
+            tr!(
+                "Merged {item} into {into} in {to}; the original in {from} was deleted for good.",
+                item = item,
+                into = into,
+                from = from,
+                to = to
+            )
+        } else {
+            tr!(
+                "Merged {item} into {into} in {to}; the original is in the trash of {from}.",
+                item = item,
+                into = into,
+                from = from,
+                to = to
+            )
+        };
+        Notice::passing(Tone::Good, text, now)
+    }
+
     fn write_failed(&mut self, kind: WriteKind, ours: bool, tone: Tone, text: String) {
         if !ours {
             return;
@@ -3184,6 +3474,19 @@ impl AppModel {
         }
         // One whole sentence for each answer and action, so no language has to glue pieces.
         match &self.moving {
+            Some(Moving { item_id, to: Some(to), into: Some(into), .. }) => {
+                let name = self
+                    .catalog
+                    .position_of(item_id)
+                    .and_then(|index| self.catalog.get(index))
+                    .map_or_else(|| tr!("the item").to_owned(), display_name);
+                tr!(
+                    "Answer the chaveiro dialog to merge {name} into {into} in {to}…",
+                    name = name,
+                    into = into,
+                    to = to
+                )
+            }
             Some(Moving { item_id, to: Some(to), .. }) => {
                 let name = self
                     .catalog
@@ -3858,6 +4161,7 @@ impl AppModel {
             // stays, for its Withdraw.
             self.close_folders();
             self.close_history();
+            self.close_merge();
             return Vec::new();
         }
         let Some((vault, id)) = self.other_item_at(index - self.catalog.len()) else {
@@ -4578,6 +4882,8 @@ impl AppModel {
         if self.restores() {
             folder_choices.push(tr!("Trash").to_owned());
         }
+        let writes = self.writes_view();
+        let merge = self.merge_view(&writes);
         VaultView {
             screen,
             heading,
@@ -4618,7 +4924,7 @@ impl AppModel {
             trash_shown: self.trash.is_some(),
             trash_offered: self.restores(),
             detail: self.detail_view(now),
-            writes: self.writes_view(),
+            writes,
             editor: self.login_editor.as_ref().map(LoginEditor::view),
             item_editor: self.item_editor.as_ref().map(ItemEditor::view),
             quick_unlock: self.quick_unlock_view(),
@@ -4627,7 +4933,21 @@ impl AppModel {
             search_elsewhere: self.vault_to_search_from().is_some(),
             folders: self.folder_panel.view(&self.folder_gates()),
             history: self.history_panel.view(self.history_gates()),
+            merge,
         }
+    }
+
+    /// What the merge panel shows. "Into an item…" is offered where "Move to" is, for an
+    /// item that merges, when the agent compares items.
+    fn merge_view(&self, writes: &WritesView) -> MergeView {
+        let gates = MergeGates {
+            offered: !writes.move_targets.is_empty() && self.merge_selectable(),
+            free: self.merge_free(),
+            reading_target: self.merge_panel.target_vault().is_some_and(|to| {
+                !self.others.iter().any(|other| other.name == to && other.fetched)
+            }),
+        };
+        self.merge_panel.view(&self.merge_candidates(), gates)
     }
 
     /// The sidebar's entries, one per vault, beside several; none with one.

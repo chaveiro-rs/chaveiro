@@ -10,7 +10,7 @@ use crate::view::VaultEntryView;
 use super::*;
 
 /// The fixture `name` with dialogs answered at once.
-fn quick_fixture(name: &str) -> FixtureDaemon {
+pub(super) fn quick_fixture(name: &str) -> FixtureDaemon {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name);
     FixtureDaemon::with_scenario(&directory, |scenario| {
         scenario.dialog_ms = 0;
@@ -31,7 +31,7 @@ fn work_and_home() -> SeveralVaultsDaemon {
 
 /// Carries out `effects` as the window's shell would: a job about a vault names the vault
 /// the model gives it, and a poll is a poll of `daemon`.
-fn settle_vaults(
+pub(super) fn settle_vaults(
     model: &mut AppModel,
     daemon: &SeveralVaultsDaemon,
     effects: Vec<Effect>,
@@ -59,7 +59,7 @@ fn settle_vaults(
 }
 
 /// A model polled over `daemon`, with every read it asks for answered.
-fn polled_model(daemon: &SeveralVaultsDaemon) -> (AppModel, Instant) {
+pub(super) fn polled_model(daemon: &SeveralVaultsDaemon) -> (AppModel, Instant) {
     let (mut model, _, now) = new_model();
     let effects = model.apply(poll_once(daemon), now);
     settle_vaults(&mut model, daemon, effects, now);
@@ -72,7 +72,7 @@ fn entries(model: &AppModel, now: Instant) -> Vec<(String, bool, bool)> {
 }
 
 /// The names of the listed rows with the vault of each, as the window shows them.
-fn listed(model: &AppModel) -> Vec<(String, String)> {
+pub(super) fn listed(model: &AppModel) -> Vec<(String, String)> {
     let rows: Vec<_> = model.listed_items().collect();
     model
         .visible()
