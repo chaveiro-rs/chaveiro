@@ -4,7 +4,8 @@
 
 use std::fmt;
 
-use chaveiro_core::server_host::{self, HostFault};
+use chaveiro_core::server_host::HostFault;
+use chaveiro_core::server_url_shape::split_server_url;
 
 use super::ApiError;
 
@@ -29,47 +30,21 @@ impl ServerUrl {
             reason,
             received: text.chars().take(200).collect(),
         };
-        if text.chars().any(|character| character.is_whitespace() || character.is_control()) {
-            return Err(invalid("no spaces or control characters"));
-        }
-        let (scheme, rest) = text.split_once("://").ok_or(invalid("a scheme"))?;
-        let rest = rest.trim_end_matches('/');
-        let trimmed = text.get(..scheme.len() + 3 + rest.len()).unwrap_or(text);
-        if rest.contains(['?', '#']) {
-            return Err(invalid("no query or fragment"));
-        }
-        let authority = rest.split('/').next().unwrap_or_default();
-        // Parsers disagree on which `@` ends the credentials; that disagreement is how
-        // `http://localhost@evil.example` passes a loopback check, so any `@` is refused.
-        if authority.contains('@') {
-            return Err(invalid("no credentials in the URL"));
-        }
-        // An IPv6 literal keeps its brackets, and nothing but a port may follow it:
-        // `[::1]evil.example` is no loopback host. The configuration runs the same split.
-        let host =
-            server_host::authority_host(authority).map_err(|fault| invalid(fault.expected()))?;
-        if host.is_empty() {
-            return Err(invalid("a host"));
-        }
-        // A host that is not a host (`%`, `\`, a control), or an IPv4 address a parser reads
-        // another way than it is written (`127.1`, `2130706433`, `0x7f.1`), is refused
-        // before any other check, so the dialog never shows a name or number the resolver
-        // takes for another. The configuration runs the same check.
-        if let Some(fault) = server_host::host_fault(host) {
-            return Err(invalid(fault.expected()));
-        }
+        // One function takes the URL apart and checks it, for the configuration too: the
+        // characters, the scheme (any case, kept in lower case), the query and fragment, the
+        // credentials, the host (no `%` or `\`, no IPv4 shorthand such as `127.1`, no text
+        // after an IPv6 literal) and plain http for a loopback host as written only.
+        let shape = split_server_url(text).map_err(|fault| invalid(fault.expected()))?;
         // An internationalized name is reached by its ASCII form (`xn--…`), the form the
-        // dialogs show: the base keeps that form, so every check below and every request
-        // sees the name the resolver looks up.
-        if !host.is_ascii() {
-            // Plain http is for a loopback host as written, never for a look-alike of one.
-            if scheme.eq_ignore_ascii_case("http") {
-                return Err(invalid("https (http only for a loopback host)"));
-            }
-            let ascii = chaveiro_core::source_words::ascii_host(host)
+        // dialogs show: the base keeps that form, so every request sees the name the
+        // resolver looks up.
+        if !shape.host.is_ascii() {
+            let ascii = chaveiro_core::source_words::ascii_host(shape.host)
                 .ok_or(invalid(HostFault::NotAHost.expected()))?;
             // The host opens the authority, right after `<scheme>://`.
-            let after_host = trimmed.get(scheme.len() + 3 + host.len()..).unwrap_or_default();
+            let scheme = shape.scheme.as_str();
+            let after_host =
+                shape.base.get(scheme.len() + 3 + shape.host.len()..).unwrap_or_default();
             let rebuilt = format!("{scheme}://{ascii}{after_host}");
             // The same checks on the ASCII form, reported against what was written.
             return Self::parse(&rebuilt).map_err(|error| match error {
@@ -77,13 +52,7 @@ impl ServerUrl {
                 other => other,
             });
         }
-        match scheme.to_ascii_lowercase().as_str() {
-            "https" => {}
-            "http" if server_host::is_loopback_host(host) => {}
-            "http" => return Err(invalid("https (http only for a loopback host)")),
-            _ => return Err(invalid("an https:// URL")),
-        }
-        Ok(Self { base: trimmed.to_owned() })
+        Ok(Self { base: shape.base })
     }
 
     /// The URL as text, without a trailing slash.
@@ -122,6 +91,8 @@ impl fmt::Display for ServerUrl {
 
 #[cfg(test)]
 mod tests {
+    use chaveiro_core::server_host;
+
     use super::*;
 
     #[test]
@@ -136,6 +107,11 @@ mod tests {
             // (U+0430) is not a Latin `a`.
             ("https://B\u{fc}cher.example:8443/vw/", "https://xn--bcher-kva.example:8443/vw"),
             ("https://v\u{430}ult.example.com", "https://xn--vult-53d.example.com"),
+            // The scheme is read without regard to case and kept in lower case.
+            ("HTTPS://vault.example.com", "https://vault.example.com"),
+            ("Https://vault.example.com:8443/Base/", "https://vault.example.com:8443/Base"),
+            ("HTTP://localhost:8222", "http://localhost:8222"),
+            ("HTTPS://B\u{fc}cher.example", "https://xn--bcher-kva.example"),
         ] {
             let url = ServerUrl::parse(input).unwrap();
             assert_eq!(url.as_str(), expected, "input {input}");
@@ -390,5 +366,67 @@ mod tests {
             assert_ne!(reached, dropped, "(host {host:?}): expected the joiner to count");
             assert_eq!(server_words(&text, Fit::Whole), reached.authority());
         }
+    }
+
+    /// Issue #353: the configuration and the client give one verdict for the scheme's case,
+    /// the query and fragment, and the whitespace of a server URL, and store the same text.
+    /// A mixed-case host is in the table too: both take `localhost` in any case for http.
+    #[test]
+    fn the_configuration_and_the_client_agree_on_scheme_query_and_whitespace() {
+        use chaveiro_core::config::Config;
+        let servers = [
+            "https://vault.example.com",
+            "HTTPS://vault.example.com",
+            "Https://vault.example.com:8443/vw/",
+            "http://localhost:8222",
+            "HTTP://localhost:8222",
+            "hTTp://127.0.0.1",
+            "http://LOCALHOST",
+            "HTTP://LocalHost:8222/vw",
+            "http://LOCALHOST.example.com",
+            "http://vault.example.com",
+            "HTTP://vault.example.com",
+            "ftp://vault.example.com",
+            "FTP://localhost",
+            "vault.example.com",
+            "https://",
+            "https://vault.example.com?x",
+            "https://vault.example.com/?x=1",
+            "HTTPS://vault.example.com/?x=1",
+            "https://vault.example.com#x",
+            "https://vault.example.com/p#x",
+            "http://localhost/?x",
+            "https://vault.example.com/a b",
+            "https://vault.example.com ",
+            " https://vault.example.com",
+            "https://vault.example.com/a\u{a0}b",
+            "HTTPS://vault.example.com/a b",
+        ];
+        let mut taken = 0;
+        for server in servers {
+            let in_file = format!("[vault]\nserver = '{server}'\n").parse::<Config>();
+            let in_client = ServerUrl::parse(server);
+            assert_eq!(
+                in_file.is_ok(),
+                in_client.is_ok(),
+                "(server {server:?}): expected one verdict | received: the file {:?}, the client {:?}",
+                in_file.as_ref().err(),
+                in_client.as_ref().err()
+            );
+            if let (Ok(config), Ok(url)) = (in_file, in_client) {
+                taken += 1;
+                let stored = config.vaults.first().map(|vault| vault.source.label());
+                assert_eq!(
+                    stored,
+                    Some(url.as_str()),
+                    "(server {server:?}): expected the file and the client to hold one text"
+                );
+                assert!(
+                    url.as_str().starts_with("http"),
+                    "(server {server:?}): expected a lower-case scheme | received: {url}"
+                );
+            }
+        }
+        assert_eq!(taken, 8, "(servers taken): expected 8 | received: {taken}");
     }
 }
