@@ -39,7 +39,7 @@ jobs:
       # The window's tests turn on its `fixtures` feature, so the step above checks the
       # window with it. This one checks the window as released, without it.
       - run: cargo clippy -p chaveiro-gui --locked -- -D warnings
-      - run: cargo doc --workspace --no-deps --locked
+      - run: cargo doc --workspace --no-deps --locked --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings
       # Fails when locales/*.pot is out of date with the tr!/@tr text in the code, or a
@@ -96,6 +96,12 @@ jobs:
           CHAVEIRO_TEST_GLOBAL_HOOKS: "1"
       # nextest does not run doctests.
       - run: cargo test --workspace --doc --locked
+      # Code behind cfg(windows) and cfg(target_os = "macos") is documented only on its own system.
+      - name: docs of private items
+        if: runner.os != 'Linux'
+        run: cargo doc --workspace --no-deps --locked --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
       # The lint job runs on Linux, so code behind cfg(target_os = "macos") is linted here,
       # on a runner with the SDK, rather than in a macOS lint job of its own. The check
       # builds of the dependencies go into this job's cache with the rest.
