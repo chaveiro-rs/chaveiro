@@ -21,6 +21,7 @@ use crate::duration::parse_duration;
 use crate::policy::{
     Gate, KeyPolicy, OriginRule, PolicyOverride, PromptMode, RelockEvent, Retention,
 };
+use crate::server_url_shape::{ServerUrlFault, split_server_url};
 
 /// A validated configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -856,37 +857,26 @@ fn validate_vault(name: &str, table: &str, raw: RawVault, problems: &mut Problem
 /// Checks the server URL. Plain `http` is accepted only for a loopback host: anywhere else
 /// it would send the master password hash in the clear.
 fn validate_server(server: &str) -> Result<String, String> {
-    let invalid = || {
-        format!("expected https://<host> (http only for a loopback host) | received: {server:?}")
-    };
-    let trimmed = server.trim_end_matches('/');
-    let (scheme, rest) = trimmed.split_once("://").ok_or_else(invalid)?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // Credentials in the URL are refused outright: parsers disagree on which `@` ends
-    // them, and that disagreement is how `http://localhost@evil.example` passes a
-    // loopback check.
-    if authority.contains('@') {
-        return Err(invalid());
-    }
-    // Strip the port. An IPv6 literal keeps its brackets, and nothing but a port may
-    // follow it: `[::1]evil.example` is no loopback host.
-    let host = crate::server_host::authority_host(authority)
-        .map_err(|fault| format!("expected {} | received: {server:?}", fault.expected()))?;
-    if host.is_empty() {
-        return Err(invalid());
-    }
-    // An internationalized name is taken: the vault client connects to its ASCII form, and
-    // the dialogs show that form (`xn--…`), so a look-alike letter from another script
-    // does not pass for the server the user approved. One with no ASCII form, a character
-    // a URL host cannot hold or an IPv4 shorthand (`127.1`) is no host. The vault client
-    // runs the same check, so a server this accepts is one it connects to.
-    if let Some(fault) = crate::server_host::host_fault(host) {
-        return Err(format!("expected {} | received: {server:?}", fault.expected()));
-    }
-    match scheme {
-        "https" => Ok(trimmed.to_owned()),
-        "http" if crate::server_host::is_loopback_host(host) => Ok(trimmed.to_owned()),
-        _ => Err(invalid()),
+    // The vault client takes the URL apart through the same function, so a server this
+    // accepts is one it connects to. The scheme is read without regard to case and stored
+    // in lower case. An internationalized name is taken: the client connects to its ASCII
+    // form, and the dialogs show that form (`xn--…`), so a look-alike letter from another
+    // script does not pass for the server the user approved.
+    match split_server_url(server) {
+        Ok(shape) => Ok(shape.base),
+        // These say what a server URL looks like, which tells the user more than the
+        // reason does.
+        Err(
+            ServerUrlFault::NoScheme
+            | ServerUrlFault::UnsupportedScheme
+            | ServerUrlFault::Credentials
+            | ServerUrlFault::EmptyHost
+            | ServerUrlFault::HttpNeedsLoopback,
+        ) => Err(format!(
+            "expected https://<host> (http only for a loopback host) | received: {server:?}"
+        )),
+        // Each of these names its own reason.
+        Err(fault) => Err(format!("expected {} | received: {server:?}", fault.expected())),
     }
 }
 
@@ -1563,6 +1553,42 @@ prompt = "tty"
         for server in ["http://127.0.0.2:8222", "http://LOCALHOST:8222", "https://127.0.0.1"] {
             let config: Config = format!("[vault]\nserver = \"{server}\"\n").parse().unwrap();
             assert_eq!(config.vaults.len(), 1, "(server {server:?}): expected it taken");
+        }
+    }
+
+    /// Issue #353: the scheme is read without regard to case and stored in lower case, and
+    /// a query, a fragment or whitespace is refused, as the vault client refuses them.
+    #[test]
+    fn server_url_scheme_case_query_fragment_and_whitespace() {
+        for (server, stored) in [
+            ("HTTPS://vault.example.com", "https://vault.example.com"),
+            ("Https://vault.example.com:8443/vw/", "https://vault.example.com:8443/vw"),
+            ("HTTP://localhost:8222", "http://localhost:8222"),
+        ] {
+            let config: Config = format!("[vault]\nserver = \"{server}\"\n").parse().unwrap();
+            assert_eq!(config.vaults.into_iter().next().unwrap().source.label(), stored);
+        }
+        for (server, expected) in [
+            ("https://vault.example.com?x=1", "no query or fragment"),
+            ("https://vault.example.com/p?x", "no query or fragment"),
+            ("HTTPS://vault.example.com#x", "no query or fragment"),
+            ("https://vault.example.com/a b", "no spaces or control characters"),
+            ("https://vault.example.com ", "no spaces or control characters"),
+            (" https://vault.example.com", "no spaces or control characters"),
+        ] {
+            assert_eq!(
+                errors(&format!("[vault]\nserver = '{server}'\n")),
+                [format!("(vault.server): expected {expected} | received: {server:?}")]
+            );
+        }
+        // Still refused for the same reason as before, in any case.
+        for server in ["HTTP://vault.example.com", "FTP://localhost"] {
+            assert_eq!(
+                errors(&format!("[vault]\nserver = \"{server}\"\n")),
+                [format!(
+                    "(vault.server): expected https://<host> (http only for a loopback host) | received: {server:?}"
+                )]
+            );
         }
     }
 
