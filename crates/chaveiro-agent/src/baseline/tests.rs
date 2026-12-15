@@ -733,6 +733,74 @@ fn a_master_key_change_of_the_account_the_held_key_came_from_seals_it_again() {
     assert_eq!(next.offer(account_key("ana@example.com", 8)), Offer::Verified, "(next start)");
 }
 
+/// Re-review of #378: a record from before sources were recorded names the server alone,
+/// which vouches for no account of it.
+#[test]
+fn a_record_from_before_sources_vouches_for_no_account_of_its_server() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let mut record = parse(&file.text().unwrap()).unwrap().approved;
+    record.vault.as_mut().expect("(record): expected the default vault").source = None;
+    let old = MemoryBaselineFile::holding(&seal(&mac_key(DEFAULT_KEY_ID, 7), &record).unwrap());
+    let next = next_start_checking_the_default_vault(&old, ANA_VAULT);
+    assert_eq!(next.offer(account_key("ana@example.com", 7)), Offer::Verified, "(start)");
+
+    assert_eq!(
+        next.offer(account_key("mallory@example.com", 9)),
+        Offer::Nothing,
+        "(another account of the server): expected it dropped"
+    );
+    assert_eq!(
+        next.offer(account_key("ana@example.com", 8)),
+        Offer::Recorded,
+        "(the same account, new master key): expected it to reseal"
+    );
+}
+
+/// Re-review of #378: emails compare as the KDF takes them, trimmed and in lowercase, so a
+/// session that spells the email another way is the same account.
+#[test]
+fn an_email_in_another_case_is_the_same_account() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let next = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(next.offer(account_key("Ana@Example.com", 7)), Offer::Verified, "(start)");
+    assert_eq!(
+        next.offer(account_key("ana@example.com ", 8)),
+        Offer::Recorded,
+        "(same account, spelled another way, new master key)"
+    );
+    // And a session that spells the baseline's account another way is that account.
+    let again = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(again.offer(account_key("ana@example.com", 8)), Offer::Verified, "(next start)");
+    assert_eq!(
+        again.offer(account_key("ANA@EXAMPLE.COM", 9)),
+        Offer::Recorded,
+        "(named by the baseline in another case)"
+    );
+}
+
+/// Re-review of #378: an approval of another vault's source says nothing of this one's
+/// account.
+#[test]
+fn the_approval_of_another_vaults_source_does_not_vouch_for_this_vaults_account() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let next = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(next.offer(account_key("ana@example.com", 7)), Offer::Verified, "(start)");
+    let mallory = "bitwarden https://v mallory@example.com";
+
+    next.approve_source("work", mallory);
+    assert_eq!(
+        next.offer(account_key("mallory@example.com", 9)),
+        Offer::Nothing,
+        "(approved for `work` only)"
+    );
+    next.approve_source("default", mallory);
+    assert_eq!(
+        next.offer(account_key("mallory@example.com", 9)),
+        Offer::Recorded,
+        "(approved for the vault the key is of)"
+    );
+}
+
 /// Review of #378: an empty email matches whoever logs in, so it never vouches for a key.
 #[test]
 fn a_key_of_an_account_with_no_email_never_seals_the_baseline_again() {
@@ -773,6 +841,11 @@ fn the_account_of_a_session_is_the_one_it_holds_and_not_the_one_the_file_names()
         account_identity(&unnamed, "mallory@example.com").as_deref(),
         Some("bitwarden https://v mallory@example.com"),
         "(a file with no email)"
+    );
+    assert_eq!(
+        account_identity(&unnamed, "  Mallory@Example.com ").as_deref(),
+        Some("bitwarden https://v mallory@example.com"),
+        "(an email as the server spells it): expected it trimmed and in lowercase"
     );
     assert_eq!(account_identity(&named, " "), None, "(a session with no email)");
     assert_eq!(

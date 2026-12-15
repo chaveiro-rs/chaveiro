@@ -969,7 +969,11 @@ fn trusts(inner: &Inner, name: &str, identity: Option<&str>, label: Option<&str>
 /// or the database alone, so a different key under it may come from another account: only
 /// one the baseline names, or the user approved in a dialog, may seal it again. A key that
 /// names no account never may, short of a first run, which approved nothing yet.
-fn account_may_reseal(inner: &Inner, identity: Option<&str>) -> bool {
+///
+/// Only what concerns the vault whose key this is counts: its name is the one the start
+/// expects that key from (see `checking_vault`), and a key that no vault is expected to
+/// produce is vouched for by nothing. Emails compare as [`normalised_email`] writes them.
+fn account_may_reseal(inner: &Inner, key_id: &str, identity: Option<&str>) -> bool {
     if inner.first_run {
         return true;
     }
@@ -977,20 +981,58 @@ fn account_may_reseal(inner: &Inner, identity: Option<&str>) -> bool {
     let Some(identity) = identity.filter(|identity| names_an_account(identity)) else {
         return false;
     };
-    if inner.approved_sources.iter().any(|(_, approved)| approved == identity) {
+    let Some(name) = inner
+        .checking_vault
+        .as_ref()
+        .filter(|(_, expected_id)| expected_id == key_id)
+        .map(|(name, _)| name)
+    else {
+        return false;
+    };
+    let identity = normalised_identity(identity);
+    if inner
+        .approved_sources
+        .iter()
+        .any(|(vault, approved)| vault == name && normalised_identity(approved) == identity)
+    {
         return true;
     }
     let Some(verified) = &inner.verified else { return false };
-    verified.sources.values().any(|known| known == identity)
-        // A record from before sources were recorded names the label alone.
-        || verified.labels.values().any(|known| label_of_identity(identity) == Some(known))
+    // A record from before sources were recorded names the server (or the path) alone, which
+    // says nothing of the account: it vouches for no Bitwarden account. A database has none.
+    match verified.sources.get(name) {
+        Some(known) => normalised_identity(known) == identity,
+        None => {
+            identity.starts_with("keepass ")
+                && verified
+                    .labels
+                    .get(name)
+                    .is_some_and(|known| label_of_identity(&identity) == Some(known.as_str()))
+        }
+    }
+}
+
+/// An email as the account compares it, as the KDF takes it as a salt: trimmed and in
+/// lowercase. Only that: the workspace has no Unicode normalization, so two spellings of
+/// one character stay two accounts, which errs towards refusing a reseal.
+fn normalised_email(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+/// `identity` with the email of a Bitwarden account in the form of [`normalised_email`], so
+/// two spellings of one account compare equal; anything else as it is.
+fn normalised_identity(identity: &str) -> String {
+    match identity.strip_prefix("bitwarden ").and_then(|rest| rest.split_once(' ')) {
+        Some((server, email)) => format!("bitwarden {server} {}", normalised_email(email)),
+        None => identity.to_owned(),
+    }
 }
 
 /// Whether `identity`, as [`VaultSource::identity`] writes it, names an account: a
 /// Bitwarden source with an empty email names none.
 fn names_an_account(identity: &str) -> bool {
     match identity.strip_prefix("bitwarden ") {
-        Some(rest) => rest.rsplit(' ').next().is_some_and(|email| !email.is_empty()),
+        Some(rest) => rest.split_once(' ').is_some_and(|(_, email)| !email.trim().is_empty()),
         None => true,
     }
 }
@@ -1002,13 +1044,13 @@ fn names_an_account(identity: &str) -> bool {
 pub(crate) fn account_identity(source: &VaultSource, actual_email: &str) -> Option<String> {
     match source {
         VaultSource::Bitwarden { server, email } => {
-            let actual = actual_email.trim();
+            let actual = normalised_email(actual_email);
             if actual.is_empty() {
                 return None;
             }
-            // The file's own words when it names the same account, so it reads as what
-            // the baseline records.
-            if email.as_deref().is_some_and(|named| named.eq_ignore_ascii_case(actual)) {
+            // Compared as normalised, so the file's `Ana@x` and the server's `ana@x` are one
+            // account; the identity keeps the file's words when it names that account.
+            if email.as_deref().is_some_and(|named| normalised_email(named) == actual) {
                 return Some(source.identity());
             }
             Some(format!("bitwarden {server} {actual}"))
@@ -1541,9 +1583,12 @@ impl ConfigBaseline {
         // baseline names or the user approved.
         let same_account = rekeyed
             && key.account.as_deref().is_some_and(names_an_account)
-            && inner.keys.get(&id).is_some_and(|held| held.account == key.account);
+            && inner.keys.get(&id).is_some_and(|held| {
+                held.account.as_deref().map(normalised_identity)
+                    == key.account.as_deref().map(normalised_identity)
+            });
         // Whatever the standing: a key kept here would sign the next write.
-        if rekeyed && !same_account && !account_may_reseal(&inner, key.account.as_deref()) {
+        if rekeyed && !same_account && !account_may_reseal(&inner, &id, key.account.as_deref()) {
             return Offer::Nothing;
         }
         inner.keys.insert(id.clone(), key);
