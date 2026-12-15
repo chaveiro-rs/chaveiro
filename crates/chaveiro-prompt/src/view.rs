@@ -12,8 +12,9 @@ use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
-    Action, Ask, CodeSource, ItemKind, KeyPolicyChanges, KeySource, LoginCertificate, LoginChange,
-    Origin, PolicyChange, PolicySetting, Process, PromptRequest, Subject, UnapprovedVaultSource,
+    Action, Ask, CodeSource, ItemKind, KeyPolicyChanges, KeySource, LeftBehind, LoginCertificate,
+    LoginChange, Origin, PolicyChange, PolicySetting, Process, PromptRequest, Subject,
+    UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -297,6 +298,18 @@ fn delete_for_good_warning() -> &'static str {
     )
 }
 
+fn move_deletes_warning() -> &'static str {
+    tr!(
+        "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
+    )
+}
+
+fn looser_move_warning() -> &'static str {
+    tr!(
+        "The vault the item goes to asks less before it releases a secret than the one it leaves. Move it only if you meant to."
+    )
+}
+
 fn reload_warning() -> &'static str {
     tr!(
         "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
@@ -376,10 +389,15 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         Action::SaveItem { changes, .. } => {
             changes.iter().any(|change| matches!(change, LoginChange::Policy { loosens: true, .. }))
         }
+        // The item ends up in a vault that guards it less.
+        Action::MoveItem { looser, .. } => *looser,
         _ => false,
     };
     // Nothing brings a deleted item back: the dialog is read first, as one that loosens.
-    let deletes_for_good = matches!(request.action, Action::DeleteItem);
+    let deletes_for_good = matches!(
+        request.action,
+        Action::DeleteItem | Action::MoveItem { deletes_for_good: true, .. }
+    );
     // A password typed for a source the user did not approve may go to whoever chose it.
     let source_unapproved = request.unapproved_source.is_some();
     let emblem =
@@ -421,6 +439,9 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         }
         Action::CreateDatabase { .. } | Action::ChangeMasterKey { .. } => {
             database_facts(&request.action)
+        }
+        Action::MoveItem { from, to, changes, left_behind, looser, .. } => {
+            move_facts(from, to, *looser, changes, left_behind)
         }
         _ => Vec::new(),
     };
@@ -499,6 +520,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::EnableQuickUnlock { .. } => tr!("Turn on"),
             Action::CreateDatabase { .. } => tr!("Create"),
             Action::ChangeMasterKey { .. } => tr!("Change key"),
+            Action::MoveItem { .. } => tr!("Move"),
         },
         decline_label: decline_label(&request.action),
         offers_hello: request
@@ -685,7 +707,75 @@ fn headline(action: &Action, subject: &Subject) -> String {
             }
             _ => tr!("Change the master key of the database?").into(),
         },
+        Action::MoveItem { to, .. } => match subject {
+            Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
+                tr!("Move \u{201c}{item}\u{201d} to the vault {vault}?", item = item, vault = to)
+            }
+            Subject::SshKey { .. }
+            | Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. } => tr!("Move an item to the vault {vault}?", vault = to),
+        },
     }
+}
+
+/// The lines of a move: the vault the item leaves and the one it goes to, marked when that
+/// one asks less, then what the new item holds, then what stays behind with the original.
+fn move_facts(
+    from: &str,
+    to: &str,
+    looser: bool,
+    changes: &[LoginChange],
+    left_behind: &[LeftBehind],
+) -> Vec<Fact> {
+    let mut facts = vec![
+        Fact { label: tr!("From vault"), value: from.to_owned(), caution: false },
+        Fact { label: tr!("To vault"), value: to.to_owned(), caution: looser },
+    ];
+    facts.extend(login_change_facts(changes));
+    for part in left_behind {
+        let value = match part {
+            LeftBehind::History { count } => trn!(
+                "{count} earlier version",
+                "{count} earlier versions",
+                u64::from(*count),
+                count = count
+            ),
+            LeftBehind::Tags { count } => {
+                trn!("{count} tag", "{count} tags", u64::from(*count), count = count)
+            }
+            LeftBehind::Folder { folder } => {
+                tr!("the folder {folder}; the new item is in none", folder = folder)
+            }
+            LeftBehind::Passphrase => {
+                tr!("the key's passphrase; the key arrives without one").to_owned()
+            }
+            LeftBehind::Expiry => tr!("the expiry date").to_owned(),
+            LeftBehind::AutoType => tr!("the auto-type settings").to_owned(),
+            LeftBehind::AutofillOnPageLoad => tr!("autofill on page load").to_owned(),
+            LeftBehind::PasswordDate => {
+                tr!("when the password last changed; the new item dates none").to_owned()
+            }
+            LeftBehind::Icon => tr!("the icon").to_owned(),
+            LeftBehind::References { count } => trn!(
+                "{count} entry that refers to this one; it will point at the original in the trash",
+                "{count} entries that refer to this one; they will point at the original in the trash",
+                u64::from(*count),
+                count = count
+            ),
+            LeftBehind::Colours => tr!("the colours").to_owned(),
+            LeftBehind::PluginData => tr!("the data plugins keep on the entry").to_owned(),
+            LeftBehind::QualityCheckOff => {
+                tr!("the password quality check, turned off; the new entry has it on").to_owned()
+            }
+            LeftBehind::Protection { string } => tr!(
+                "the protection of {string}; the new entry keeps it unprotected",
+                string = string
+            ),
+        };
+        facts.push(Fact { label: tr!("Not moved"), value, caution: true });
+    }
+    facts
 }
 
 /// What the error line says while the two fields of a new password differ.
@@ -1569,6 +1659,13 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
             .join(" ");
     } else if matches!(action, Action::DeleteItem) {
         Some(delete_for_good_warning())
+    } else if let Action::MoveItem { deletes_for_good, looser, .. } = action {
+        let words = [
+            deletes_for_good.then_some(move_deletes_warning()),
+            looser.then_some(looser_move_warning()),
+            about_origin,
+        ];
+        return words.into_iter().flatten().collect::<Vec<_>>().join(" ");
     } else if matches!(action, Action::SaveSshKey { .. }) {
         loosening.then_some(loose_new_key_warning())
     } else if matches!(action, Action::RestoreSshKey { .. }) {
@@ -2628,6 +2725,54 @@ mod tests {
         nameless.subject =
             Subject::Vault { account: "ana@example.com".into(), server: "vault.example".into() };
         assert_eq!(describe(&nameless).headline, "Delete an item for good?");
+    }
+
+    #[test]
+    fn a_move_names_both_vaults_what_moves_and_what_stays() {
+        let action = |deletes_for_good, looser| Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            changes: vec![
+                LoginChange::Username { username: Some("octo".into()) },
+                LoginChange::Named { what: "password".into() },
+            ],
+            left_behind: vec![LeftBehind::History { count: 2 }],
+            deletes_for_good,
+            looser,
+        };
+        let view = describe(&vault_write_request(Ask::Confirm, action(false, false)));
+        assert_eq!(view.headline, "Move \u{201c}GitHub\u{201d} to the vault work?");
+        assert_eq!((view.approve_label, view.decline_label), ("Move", "Deny"));
+        let facts: Vec<(&str, &str, bool)> = view
+            .facts
+            .iter()
+            .map(|fact| (fact.label, fact.value.as_str(), fact.caution))
+            .take(3)
+            .collect();
+        assert_eq!(facts[..2], [("From vault", "home", false), ("To vault", "work", false)]);
+        assert!(
+            view.facts.iter().any(|fact| fact.label == "Not moved"
+                && fact.value == "2 earlier versions"
+                && fact.caution),
+            "(move): expected the history left behind | received: {:?}",
+            view.facts
+        );
+        assert_eq!((view.emblem, view.warning.as_str()), (Emblem::Vault, ""));
+
+        let risky = describe(&vault_write_request(Ask::Confirm, action(true, true)));
+        assert!(
+            risky.facts.iter().any(|fact| fact.label == "To vault" && fact.caution),
+            "(looser move): expected the target marked | received: {:?}",
+            risky.facts
+        );
+        assert!(
+            risky.warning.starts_with(move_deletes_warning())
+                && risky.warning.contains(looser_move_warning()),
+            "(move): expected both warnings | received: {}",
+            risky.warning
+        );
+        assert_eq!(risky.emblem, Emblem::Caution);
+        assert!(risky.starts_on_deny(), "(risky move): expected the keyboard on deny");
     }
 
     #[test]

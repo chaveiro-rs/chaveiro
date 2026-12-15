@@ -26,8 +26,8 @@ use chaveiro_vault::model::{
 use zeroize::Zeroizing;
 
 use super::{
-    ApiKeyUnlock, ChosenFolder, CodeRequest, EditableItem, FetchedLogin, FetchedVault, LoginCode,
-    LoginError, LoginStep, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
+    ApiKeyUnlock, ChosenFolder, CodeRequest, EditableItem, FetchedLogin, FetchedVault, ItemExtras,
+    LoginCode, LoginError, LoginStep, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
     QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SyncError, VaultAccount,
     VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState,
     VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError, WriteSend,
@@ -358,6 +358,8 @@ fn editable_content(vault: &Vault, item_id: &str) -> Result<EditableItem, ModelE
         Some(ItemType::SecureNote) => EditableItem::Note(vault.note_item(item_id)?),
         Some(ItemType::Card) => EditableItem::Card(vault.card_item(item_id)?),
         Some(ItemType::Identity) => EditableItem::Identity(Box::new(vault.identity_item(item_id)?)),
+        // What a move carries beside the key. An edit of it is refused before this is read.
+        Some(ItemType::SshKey) => EditableItem::SshKey(vault.ssh_key_parts(item_id)?),
         // A login, and anything else, whose refusal reading it as a login names.
         _ => EditableItem::Login(vault.login_item(item_id)?),
     })
@@ -647,10 +649,40 @@ impl VaultSync for ClientAccount {
     }
 }
 
+/// What a move needs to know of an item beyond its content, from what the vault model
+/// counts: a key the model does not read is not carried, and a dated password stays with
+/// the original, since a create dates none.
+fn move_extras(extras: chaveiro_vault::model::ItemExtras) -> ItemExtras {
+    let settings = if extras.password_revision_date {
+        vec![chaveiro_prompt_proto::LeftBehind::PasswordDate]
+    } else {
+        vec![]
+    };
+    ItemExtras {
+        attachments: extras.attachments,
+        passkeys: extras.passkeys,
+        reprompt: extras.reprompt,
+        history: extras.password_history,
+        autofill_on_page_load: extras.autofill_on_page_load,
+        revision: extras.revision_date,
+        uncarried: extras.unmodelled.iter().map(|key| format!("the key {key}")).collect(),
+        settings,
+        ..ItemExtras::default()
+    }
+}
+
 impl VaultWriting for ClientAccount {
     fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError> {
         let vault = self.account.vault().ok_or_else(|| locked("vault item"))?;
         editable_content(vault, item_id).map_err(|error| VaultError::Unavailable(error.to_string()))
+    }
+
+    fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
+        let vault = self.account.vault().ok_or_else(|| locked("vault item"))?;
+        let extras = vault
+            .item_extras(item_id)
+            .map_err(|error| VaultError::Unavailable(error.to_string()))?;
+        Ok(move_extras(extras))
     }
 
     fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
@@ -940,6 +972,40 @@ mod tests {
 
     fn stored(tokens: &CredentialTokenStore, name: &str) -> Option<Vec<u8>> {
         tokens.get(name).unwrap().map(|value| value.to_vec())
+    }
+
+    #[test]
+    fn a_key_the_model_does_not_read_is_not_carried_and_a_dated_password_stays_behind() {
+        // The item as the server sends it, read by the vault model as the client's own
+        // `item_extras` reads it.
+        let raw = serde_json::json!({
+            "id": "login",
+            "type": 1,
+            "name": "2.name|iv|mac",
+            "login": {
+                "username": "2.user|iv|mac",
+                "passwordRevisionDate": "2026-11-01T10:00:00.000Z",
+                "someNewField": "kept by a newer client",
+            },
+        });
+        let extras = move_extras(chaveiro_vault::model::ItemExtras::of_raw(&raw));
+        assert_eq!(
+            extras.uncarried,
+            ["the key login.someNewField"],
+            "(login with a key the model does not read): expected it named as not carried"
+        );
+        assert_eq!(
+            extras.settings,
+            [chaveiro_prompt_proto::LeftBehind::PasswordDate],
+            "(login with a passwordRevisionDate): expected the date left behind"
+        );
+        let plain = move_extras(chaveiro_vault::model::ItemExtras::of_raw(
+            &serde_json::json!({"id": "note", "type": 2, "secureNote": {"type": 0}}),
+        ));
+        assert!(
+            plain.uncarried.is_empty() && plain.settings.is_empty(),
+            "(a plain note): expected nothing uncarried or left behind | received: {plain:?}"
+        );
     }
 
     #[test]

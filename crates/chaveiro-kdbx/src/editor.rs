@@ -411,6 +411,16 @@ pub(crate) fn kdf_dictionary_of(header: &Header) -> Result<VariantDictionary, Kd
     }
 }
 
+/// Settings of an entry the agent's items do not carry: [`Editor::settings_of`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntrySettings {
+    /// The entry expires on a date.
+    pub expires: bool,
+    /// The entry's auto-type differs from what a new entry gets: turned off, another
+    /// sequence or obfuscation, or window associations.
+    pub auto_type_customized: bool,
+}
+
 impl Editor {
     /// Reads `bytes`, opened with `header` and `key`, for editing. KDBX 3.1 and 4 both open;
     /// attachments are read wherever the file keeps them (the KDBX 4 inner header, KDBX 3
@@ -1239,6 +1249,61 @@ impl Editor {
             walk(root, &mut out);
         }
         out
+    }
+
+    /// The expiry and auto-type settings of entry `uuid`; the defaults for an entry that
+    /// is not there.
+    #[must_use]
+    pub fn settings_of(&self, uuid: Uuid) -> EntrySettings {
+        let Some(entry) = self.entry(uuid) else { return EntrySettings::default() };
+        let is_true =
+            |text: Option<String>| text.is_some_and(|text| text.eq_ignore_ascii_case("true"));
+        let expires = is_true(entry.child("Times").and_then(|times| times.child_text("Expires")));
+        // The settings a new entry is written with (see `add_entry`) are the defaults.
+        let auto_type_customized = entry.child("AutoType").is_some_and(|auto_type| {
+            let text = |name: &str| auto_type.child_text(name).unwrap_or_default();
+            !text("Enabled").eq_ignore_ascii_case("true")
+                || !matches!(text("DataTransferObfuscation").as_str(), "" | "0")
+                || !text("DefaultSequence").is_empty()
+                || auto_type.elements().any(|child| child.name == "Association")
+        });
+        EntrySettings { expires, auto_type_customized }
+    }
+
+    /// The elements of entry `uuid` that hold something a new entry does not, by element
+    /// name, in document order: an icon, colours, an override URL, plugin data, a quality
+    /// check turned off, and any element this crate does not know. The strings, the
+    /// attachments, the tags, the times, the auto-type and the history are left out: other
+    /// calls report them. Empty for an entry that is not there.
+    #[must_use]
+    pub fn customized_elements(&self, uuid: Uuid) -> Vec<String> {
+        let Some(entry) = self.entry(uuid) else { return Vec::new() };
+        let nil_uuid = uuid_text(Uuid::from_bytes([0; 16]));
+        entry
+            .elements()
+            .filter(|child| {
+                let text = child.text();
+                let text = text.trim();
+                match child.name.as_str() {
+                    // Reported elsewhere, or what every entry has.
+                    "UUID"
+                    | "String"
+                    | "Binary"
+                    | "Tags"
+                    | "Times"
+                    | "AutoType"
+                    | "History"
+                    | "PreviousParentGroup" => false,
+                    "IconID" => !matches!(text, "" | "0"),
+                    "CustomIconUUID" => !text.is_empty() && text != nil_uuid,
+                    "ForegroundColor" | "BackgroundColor" | "OverrideURL" => !text.is_empty(),
+                    "CustomData" => child.elements().next().is_some(),
+                    "QualityCheck" => !text.eq_ignore_ascii_case("true"),
+                    _ => true,
+                }
+            })
+            .map(|child| child.name.clone())
+            .collect()
     }
 
     /// The history of entry `uuid`, oldest first, as the titles and modification times of its

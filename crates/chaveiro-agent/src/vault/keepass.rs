@@ -67,6 +67,7 @@ pub use self::create::{
 mod create;
 mod entries;
 mod mapping;
+mod move_check;
 mod quick;
 mod rekey;
 mod remembered;

@@ -335,6 +335,31 @@ impl Vault {
         self.editable_content(id)
     }
 
+    /// The name, notes, custom fields, favorite flag and folder of SSH key item `id`, as a
+    /// [`NoteItem`]: what a move to another vault carries beside the key, which
+    /// [`Vault::reveal`] gives with [`SecretField::SshPrivateKey`].
+    ///
+    /// # Errors
+    /// As [`Vault::login_item`], for an SSH key item.
+    pub fn ssh_key_parts(&self, id: &str) -> Result<NoteItem, VaultError> {
+        self.editable_content::<SshKeyParts>(id).map(|parts| parts.0)
+    }
+
+    /// What item `id` holds that [`Vault::login_item`] and the other readers leave out:
+    /// attachments, passkeys, the password history and the master password re-prompt. A
+    /// move to another vault carries none of them, so it has to know they are there.
+    ///
+    /// # Errors
+    /// [`VaultError::ItemNotFound`].
+    pub fn item_extras(&self, id: &str) -> Result<ItemExtras, VaultError> {
+        let item = self
+            .items
+            .iter()
+            .find(|item| item.summary.id == id)
+            .ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        Ok(ItemExtras::of_raw(&item.raw))
+    }
+
     /// The content of item `id`, of the type `T` is, as an update takes it.
     fn editable_content<T: EditableContent>(&self, id: &str) -> Result<T, VaultError> {
         let item = self
@@ -603,6 +628,190 @@ impl EditableContent for NoteItem {
     fn place(&mut self, favorite: bool, folder_id: Option<String>) {
         self.favorite = favorite;
         self.folder_id = folder_id;
+    }
+}
+
+/// The parts of an SSH key item a note also has: [`Vault::ssh_key_parts`].
+struct SshKeyParts(NoteItem);
+
+impl EditableContent for SshKeyParts {
+    const ITEM_TYPE: ItemType = ItemType::SshKey;
+    const WORDS: &'static str = "an SSH key";
+
+    fn from_view<S: FieldText>(view: &View<'_, S>, key: &SymmetricKey) -> Result<Self, String> {
+        NoteItem::from_view(view, key).map(Self)
+    }
+
+    fn place(&mut self, favorite: bool, folder_id: Option<String>) {
+        self.0.place(favorite, folder_id);
+    }
+}
+
+/// What an item holds outside the content this client reads and writes: [`Vault::item_extras`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemExtras {
+    /// How many files are attached.
+    pub attachments: usize,
+    /// How many passkeys a login holds.
+    pub passkeys: usize,
+    /// How many earlier passwords the history keeps.
+    pub password_history: usize,
+    /// Whether the item asks for the master password again before it shows a secret.
+    pub reprompt: bool,
+    /// Whether a login fills itself in when its page loads.
+    pub autofill_on_page_load: bool,
+    /// When the server last saw the item change, as it dates it (`revisionDate`).
+    pub revision_date: Option<String>,
+    /// Whether a login dates its password's last change (`passwordRevisionDate`). A create
+    /// sets no such date, so a new item made from what the client reads goes without it.
+    pub password_revision_date: bool,
+    /// Keys of the item that hold a value this client neither models nor counts above, as
+    /// paths such as `archivedDate` or `login.someNewField`. A new item made from what the
+    /// client reads would go without them.
+    pub unmodelled: Vec<String>,
+}
+
+/// The keys of an item, at its top level, that this client reads, counts or knows as the
+/// server's own bookkeeping. The type objects are listed in [`TYPE_KEYS`].
+const ITEM_KEYS: [&str; 24] = [
+    "id",
+    "organizationId",
+    "folderId",
+    "type",
+    "name",
+    "notes",
+    "favorite",
+    "fields",
+    "attachments",
+    "passwordHistory",
+    "reprompt",
+    "key",
+    "revisionDate",
+    "creationDate",
+    "deletedDate",
+    "collectionIds",
+    "edit",
+    "viewPassword",
+    "organizationUseTotp",
+    "permissions",
+    "object",
+    "data",
+    "encryptedFor",
+    "userId",
+];
+
+/// Each type object, with the keys this client reads or counts in it.
+const TYPE_KEYS: [(&str, &[&str]); 5] = [
+    (
+        "login",
+        &[
+            "username",
+            "password",
+            "totp",
+            "uris",
+            "uri",
+            "passwordRevisionDate",
+            "fido2Credentials",
+            "autofillOnPageLoad",
+        ],
+    ),
+    ("card", &["cardholderName", "brand", "number", "expMonth", "expYear", "code"]),
+    (
+        "identity",
+        &[
+            "title",
+            "firstName",
+            "middleName",
+            "lastName",
+            "address1",
+            "address2",
+            "address3",
+            "city",
+            "state",
+            "postalCode",
+            "country",
+            "company",
+            "email",
+            "phone",
+            "ssn",
+            "username",
+            "passportNumber",
+            "licenseNumber",
+        ],
+    ),
+    ("secureNote", &["type"]),
+    ("sshKey", &["privateKey", "publicKey", "keyFingerprint"]),
+];
+
+/// The keys of one URI of a login, and of one custom field.
+const URI_KEYS: [&str; 3] = ["uri", "match", "uriChecksum"];
+const FIELD_KEYS: [&str; 4] = ["name", "value", "type", "linkedId"];
+
+/// Whether `value` holds nothing: null, `false`, an empty string, list or object.
+fn holds_nothing(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(list) => list.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
+/// The keys of object `value`, at `path`, that are not in `known` and hold something.
+fn unmodelled_keys(value: Option<&Value>, path: &str, known: &[&str], out: &mut Vec<String>) {
+    let Some(Value::Object(map)) = value else { return };
+    for (key, held) in map {
+        if !known.contains(&key.as_str()) && !holds_nothing(held) {
+            out.push(if path.is_empty() { key.clone() } else { format!("{path}.{key}") });
+        }
+    }
+}
+
+/// Every key of item `raw` this client does not model: [`ItemExtras::unmodelled`].
+fn unmodelled_of(raw: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut top: Vec<&str> = ITEM_KEYS.to_vec();
+    top.extend(TYPE_KEYS.iter().map(|(name, _)| *name));
+    unmodelled_keys(Some(raw), "", &top, &mut out);
+    for (name, known) in TYPE_KEYS {
+        unmodelled_keys(raw.get(name), name, known, &mut out);
+    }
+    let each = |list: Option<&Value>| list.and_then(Value::as_array).cloned().unwrap_or_default();
+    for (index, uri) in
+        each(raw.get("login").and_then(|login| login.get("uris"))).iter().enumerate()
+    {
+        unmodelled_keys(Some(uri), &format!("login.uris[{index}]"), &URI_KEYS, &mut out);
+    }
+    for (index, field) in each(raw.get("fields")).iter().enumerate() {
+        unmodelled_keys(Some(field), &format!("fields[{index}]"), &FIELD_KEYS, &mut out);
+    }
+    out
+}
+
+impl ItemExtras {
+    /// Read from the item as the server sent it, keys in camelCase. Counted only: nothing
+    /// is decrypted.
+    #[must_use]
+    pub fn of_raw(raw: &Value) -> Self {
+        let count = |value: Option<&Value>| value.and_then(Value::as_array).map_or(0, Vec::len);
+        Self {
+            attachments: count(raw.get("attachments")),
+            passkeys: count(raw.get("login").and_then(|login| login.get("fido2Credentials"))),
+            password_history: count(raw.get("passwordHistory")),
+            reprompt: raw.get("reprompt").and_then(Value::as_u64).is_some_and(|value| value != 0),
+            autofill_on_page_load: raw
+                .get("login")
+                .and_then(|login| login.get("autofillOnPageLoad"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            revision_date: raw.get("revisionDate").and_then(Value::as_str).map(str::to_owned),
+            password_revision_date: raw
+                .get("login")
+                .and_then(|login| login.get("passwordRevisionDate"))
+                .is_some_and(|date| !holds_nothing(date)),
+            unmodelled: unmodelled_of(raw),
+        }
     }
 }
 

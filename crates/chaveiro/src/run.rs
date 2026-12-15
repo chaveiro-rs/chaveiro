@@ -290,6 +290,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultAddItem { .. }
             | Command::VaultEditItem { .. }
             | Command::VaultRm { .. }
+            | Command::VaultMove { .. }
             | Command::VaultRestore { .. }
             | Command::SshNew { .. }
             | Command::SshImport { .. }
@@ -1161,10 +1162,14 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Command::VaultAddItem { json, .. } => ("vault add", *json),
         Command::VaultEditItem { json, .. } => ("vault edit", *json),
         Command::VaultRm { json, .. } => ("vault rm", *json),
+        Command::VaultMove { json, .. } => ("vault move", *json),
         Command::VaultRestore { json, .. } => ("vault restore", *json),
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
+    if let Command::VaultMove { item, to, .. } = command {
+        return move_in_vault(client, item, to, json, notice, terminal);
+    }
     let orders_fields = match command {
         Command::VaultEdit { changes, .. } => changes.field_order.is_some(),
         Command::VaultEditItem { changes, .. } => changes.field_order().is_some(),
@@ -1243,6 +1248,38 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Response::VaultWritten(answer) => {
             Ok(Zeroizing::new(render::vault_written(written, &answer, generated)))
         }
+        _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
+    }
+}
+
+/// `chaveiro vault move`: refused before anything is sent when the agent does not list
+/// `vault-move`, then asked of the daemon, which moves the item and asks the user.
+fn move_in_vault<S: Read + Write + Sync>(
+    client: &mut Client<S>,
+    item: &str,
+    to: &str,
+    json: bool,
+    notice: &mut dyn FnMut(&str),
+    terminal: Option<TerminalAnswerer<'_, S>>,
+) -> Result<Zeroizing<String>, Failure> {
+    let Response::Status(status) = client.call(&Request::Status)? else {
+        return Err(Failure::UnexpectedAnswer { request: "status" });
+    };
+    if !status.capabilities.unwrap_or_default().iter().any(|name| name == "vault-move") {
+        return Err(Failure::OlderAgent(ControlError::new(
+            ErrorCode::UnknownRequest,
+            "(vault move): expected an agent that lists vault-move | received: one that does \
+             not, older than the move between vaults; nothing was sent"
+                .to_owned(),
+        )));
+    }
+    if the_dialog_asks(client, terminal.is_some())? {
+        notice(write_notice());
+    }
+    let request = Request::VaultMove { item: item.to_owned(), to: to.to_owned() };
+    match send(client, &request, terminal)? {
+        Response::VaultMoved(answer) if json => Ok(Zeroizing::new(pretty_json(&answer))),
+        Response::VaultMoved(answer) => Ok(Zeroizing::new(render::vault_moved(&answer))),
         _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
     }
 }
@@ -1430,6 +1467,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultAddItem { .. }
         | Command::VaultEditItem { .. }
         | Command::VaultRm { .. }
+        | Command::VaultMove { .. }
         | Command::VaultRestore { .. }
         | Command::SshNew { .. }
         | Command::SshImport { .. }

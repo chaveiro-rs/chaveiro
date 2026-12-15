@@ -388,6 +388,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_false")]
         keep_password: bool,
     },
+    /// Moves an item of the vault the request names (see [`Client::name_vault`]) to the
+    /// vault `to`, as a new item there. Both vaults have to be unlocked and written. The
+    /// daemon reads the item, its secrets included, and writes it itself: no client ever
+    /// holds them. One dialog asks for the whole move, as strictly as the stricter vault's
+    /// `cli_gate` wants, and names both vaults. The daemon then writes the new item, reads it
+    /// back, and only once it reads back as written moves the original to the trash of its
+    /// vault (or deletes it, from a KeePass database without a recycle bin, as the dialog
+    /// says). A failure after the new item is written leaves the item in both vaults, and the
+    /// error says so and names both. Answered with [`Response::VaultMoved`].
+    ///
+    /// What the target cannot hold as it is (attachments, passkeys, a checkbox field in a
+    /// KeePass database) is refused before the dialog. A daemon older than this request
+    /// answers [`ErrorCode::UnknownRequest`], so a client offers a move only to a daemon
+    /// whose [`DaemonStatus::capabilities`] list `vault-move`.
+    VaultMove {
+        /// The item, named as [`Request::VaultGet`] names one.
+        item: String,
+        /// The vault it goes to, by its name in the configuration.
+        to: String,
+    },
     /// Locks every key and ends the daemon.
     Stop,
     /// Turns the connection into a subscription: after [`Response::Watching`] the daemon
@@ -445,6 +465,7 @@ impl Request {
             Self::VaultGeneratePassword { .. } => "vault-generate-password",
             Self::VaultKeepassCreate { .. } => "vault-keepass-create",
             Self::VaultKeepassChangeKey { .. } => "vault-keepass-change-key",
+            Self::VaultMove { .. } => "vault-move",
             Self::Stop => "stop",
             Self::Watch => "watch",
             Self::OpenWindow => "open-window",
@@ -503,6 +524,7 @@ impl Request {
             | Self::VaultCreateIdentity { .. }
             | Self::VaultEditIdentity { .. }
             | Self::VaultRestore { .. }
+            | Self::VaultMove { .. }
             // A dialog, then a key derivation and a write to disk.
             | Self::VaultKeepassCreate { .. }
             | Self::VaultKeepassChangeKey { .. } => AnswerWait::OnPerson,
@@ -598,6 +620,9 @@ pub enum Response {
     VaultWritten(VaultWritten),
     /// Answer to [`Request::VaultCreateSshKey`]: the server took the item.
     VaultSshKeyCreated(VaultSshKeyCreated),
+    /// Answer to [`Request::VaultMove`]: the item is in the other vault, and the original
+    /// left its own.
+    VaultMoved(VaultMoved),
     /// Answer to [`Request::VaultQuickUnlockStatus`], [`Request::VaultQuickUnlockEnable`]
     /// and [`Request::VaultQuickUnlockDisable`].
     VaultQuickUnlock(VaultQuickUnlock),
@@ -2014,6 +2039,29 @@ pub struct VaultWritten {
     pub deleted_for_good: bool,
 }
 
+/// Answer to [`Request::VaultMove`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultMoved {
+    /// The item's name.
+    pub item: String,
+    /// The vault it left, by its name in the configuration.
+    pub from: String,
+    /// The original's id in `from`, now in its trash.
+    pub from_id: String,
+    /// The vault it is in now.
+    pub to: String,
+    /// The new item's id in `to`.
+    pub to_id: String,
+    /// The original was deleted for good: `from` has no trash (a KeePass database with its
+    /// recycle bin off).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deleted_for_good: bool,
+    /// Why one of the two vaults on this device does not show its write yet: the sync after
+    /// it did not go through. The writes stand on the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_problem: Option<String>,
+}
+
 /// An SSH key item to create, for [`Request::VaultCreateSshKey`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultNewSshKey {
@@ -2576,6 +2624,9 @@ pub enum TerminalAction {
     /// Change the master key of the KeePass database in the subject. A client older than
     /// it reads [`TerminalAction::Other`].
     ChangeKey,
+    /// Move the item in the subject to another vault; the ask's details name both vaults.
+    /// A client older than it reads [`TerminalAction::Other`].
+    Move,
     /// An action from a newer daemon.
     #[serde(other)]
     Other,
@@ -2963,7 +3014,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 40] = [
+const KNOWN_REQUESTS: [&str; 41] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -3000,6 +3051,7 @@ const KNOWN_REQUESTS: [&str; 40] = [
     "vault-generate-password",
     "vault-keepass-create",
     "vault-keepass-change-key",
+    "vault-move",
     "stop",
     "watch",
     "open-window",
@@ -3472,11 +3524,41 @@ mod tests {
                 remove_key_file: true,
                 keep_password: false,
             },
+            Request::VaultMove { item: "GitHub".into(), to: "work".into() },
             Request::Stop,
             Request::Watch,
             Request::OpenWindow,
             Request::ReplaceWindow,
         ]
+    }
+
+    #[test]
+    fn a_move_and_its_answer_have_a_stable_wire_form() {
+        assert_eq!(
+            request_line(&Request::VaultMove { item: "GitHub".into(), to: "work".into() }),
+            "{\"version\":1,\"request\":\"vault-move\",\"item\":\"GitHub\",\"to\":\"work\"}\n"
+        );
+        assert_eq!(
+            Request::VaultMove { item: String::new(), to: String::new() }.answer_wait(),
+            AnswerWait::OnPerson,
+            "(move): expected a wait on the person, as for the other writes"
+        );
+        let moved = Response::VaultMoved(VaultMoved {
+            item: "GitHub".into(),
+            from: "home".into(),
+            from_id: "a1".into(),
+            to: "work".into(),
+            to_id: "b2".into(),
+            deleted_for_good: false,
+            sync_problem: None,
+        });
+        let mut line = Vec::new();
+        write_response(&mut line, &moved).unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "{\"response\":\"vault-moved\",\"item\":\"GitHub\",\"from\":\"home\",\"from_id\":\"a1\",\
+             \"to\":\"work\",\"to_id\":\"b2\"}\n"
+        );
     }
 
     #[test]
@@ -5729,6 +5811,7 @@ mod tests {
                 | "vault-create-identity"
                 | "vault-edit-identity"
                 | "vault-restore"
+                | "vault-move"
                 | "vault-keepass-create"
                 | "vault-keepass-change-key" => AnswerWait::OnPerson,
                 "vault-items" | "vault-trashed" | "vault-get" => {

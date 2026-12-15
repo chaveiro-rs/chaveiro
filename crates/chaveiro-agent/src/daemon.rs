@@ -299,6 +299,9 @@ pub(crate) struct DaemonState {
     /// Whether a suspend waits for the session event's lock, read from the session monitor
     /// the [`Daemon`] owns. Unset when the monitor did not start.
     pub(crate) suspend_wait: OnceLock<SuspendWaitReader>,
+    /// The items a `vault-move` is moving, as (vault, item id): a second move of one is
+    /// refused while the first runs.
+    pub(crate) moves_in_progress: Mutex<Vec<(String, String)>>,
 }
 
 /// What a key list is built to do with the baseline.
@@ -1797,6 +1800,7 @@ impl Daemon {
             baseline_keys: Mutex::new(baseline_keys),
             suspend_wait: OnceLock::new(),
             myself: OnceLock::new(),
+            moves_in_progress: Mutex::new(Vec::new()),
         });
         let _ = state.myself.set(Arc::downgrade(&state));
         // A refused sync or write is recorded as it is refused.

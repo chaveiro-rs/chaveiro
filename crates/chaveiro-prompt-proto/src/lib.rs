@@ -546,6 +546,91 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "is_false")]
         remove_key_file: bool,
     },
+    /// Move the item in the subject from vault `from` to vault `to`: the daemon writes it
+    /// as a new item into `to`, reads it back, then moves the original to the trash of
+    /// `from`. One approval covers both writes.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    MoveItem {
+        /// The vault the item leaves, by its name in the configuration.
+        from: String,
+        /// The vault it goes to.
+        to: String,
+        /// What the new item holds, as for a new item of [`Action::SaveLogin`]: values only
+        /// where they are not secret.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<LoginChange>,
+        /// What stays behind with the original, in the trash of `from`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_behind: Vec<LeftBehind>,
+        /// `from` has no trash (a KeePass database with its recycle bin off): the original
+        /// is deleted for good once the copy reads back. The prompter should say so and mark
+        /// the request as destructive.
+        #[serde(default, skip_serializing_if = "is_false")]
+        deletes_for_good: bool,
+        /// `to` asks less before it releases a secret than `from` does (its `cli_gate`): the
+        /// item ends up less guarded. The prompter should mark it, as a loosening.
+        #[serde(default, skip_serializing_if = "is_false")]
+        looser: bool,
+    },
+}
+
+/// Something of an item an [`Action::MoveItem`] does not carry to the other vault. It stays
+/// with the original.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "kebab-case",
+    deny_unknown_fields
+)]
+pub enum LeftBehind {
+    /// Earlier versions: an account's password history, a KeePass entry's history.
+    History {
+        /// How many.
+        count: u32,
+    },
+    /// Tags of a KeePass entry.
+    Tags {
+        /// How many.
+        count: u32,
+    },
+    /// The folder of an SSH key item: a new one goes in no folder.
+    Folder {
+        /// The folder's name, or a KeePass group path.
+        folder: String,
+    },
+    /// The passphrase a KeePass SSH key entry keeps in its password: the key arrives
+    /// without one.
+    Passphrase,
+    /// The date a KeePass entry expires on.
+    Expiry,
+    /// A KeePass entry's own auto-type settings: the new entry has the defaults.
+    AutoType,
+    /// A Bitwarden login's autofill on page load.
+    AutofillOnPageLoad,
+    /// When a Bitwarden login's password last changed: the new item dates none.
+    PasswordDate,
+    /// A KeePass entry's icon or custom icon.
+    Icon,
+    /// A KeePass entry's text or background colour.
+    Colours,
+    /// Data plugins keep on a KeePass entry (`CustomData`).
+    PluginData,
+    /// A KeePass entry's password quality check, turned off.
+    QualityCheckOff,
+    /// Field references other KeePass entries hold to the entry: they point at the
+    /// original in the trash once it moves.
+    References {
+        /// How many entries hold one.
+        count: u32,
+    },
+    /// The protected flag of a KeePass standard string: the new entry keeps it unprotected.
+    Protection {
+        /// The string: `Title`, `UserName`, `URL` or `Notes`.
+        string: String,
+    },
 }
 
 /// The SSH user certificate an [`Action::SshLogin`] presents. The daemon has not verified
@@ -1980,6 +2065,50 @@ mod tests {
             "(delete action): expected the kebab-case wire name"
         );
         assert_eq!(serde_json::from_value::<Action>(deleted).unwrap(), Action::DeleteItem);
+    }
+
+    #[test]
+    fn a_move_has_a_stable_wire_form_that_leaves_out_what_is_unset() {
+        let moved = Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            changes: vec![LoginChange::Named { what: "password".into() }],
+            left_behind: vec![
+                LeftBehind::History { count: 3 },
+                LeftBehind::Tags { count: 1 },
+                LeftBehind::Folder { folder: "Servers".into() },
+            ],
+            deletes_for_good: true,
+            looser: true,
+        };
+        let json = serde_json::to_value(&moved).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "move-item", "from": "home", "to": "work",
+                "changes": [{ "change": "named", "what": "password" }],
+                "left-behind": [
+                    { "type": "history", "count": 3 },
+                    { "type": "tags", "count": 1 },
+                    { "type": "folder", "folder": "Servers" },
+                ],
+                "deletes-for-good": true, "looser": true,
+            }),
+            "(move action): expected kebab-case names"
+        );
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), moved);
+        let plain = Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            changes: Vec::new(),
+            left_behind: Vec::new(),
+            deletes_for_good: false,
+            looser: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::json!({ "type": "move-item", "from": "home", "to": "work" })
+        );
     }
 
     #[test]

@@ -156,6 +156,9 @@ chaveiro vault add <name>    Save a new login, or with --type a note, card or id
                              the agent asks you to approve it
 chaveiro vault edit <item>   Change the fields given and keep the rest
 chaveiro vault rm <item>     Move an item to the trash
+chaveiro vault move <item> --to <vault>
+                             Move an item to another vault, approved once; the original
+                             goes to its vault's trash once the copy reads back
 chaveiro vault restore <item>
                              Bring an item back from the trash
 chaveiro vault generate      Print a new random password; needs no agent
@@ -192,7 +195,7 @@ A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout
 write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
-`vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault restore`,
+`vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
 `vault keepass create`, `vault keepass change-key` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
@@ -978,6 +981,73 @@ $ chaveiro vault rm 0b9c1a6e
 Approve the change in the chaveiro dialog.
 Deleted GitHub (0b9c1a6e) for good; it cannot be restored.
 ```
+
+#### Moving an item to another vault
+
+`chaveiro vault move <item> --to <vault>` moves an item of the vault `--vault` names (or
+the default one) into another vault of the configuration, Bitwarden or KeePass either
+way. Both vaults must be unlocked. The agent reads the item, secrets included, writes it
+into the other vault as a new item, reads it back, and only then moves the original to
+its vault's trash, or deletes it for good on a KeePass database without a recycle bin.
+One dialog asks for the whole move, naming both vaults, the item and what it holds, with
+secrets named only. It asks as the stricter vault's `cli_gate` wants a write asked, and
+marks a target that asks less than the source.
+
+```console
+$ chaveiro vault move GitHub --vault home --to work
+Approve the change in the chaveiro dialog.
+Moved GitHub to the vault work (5d0e7c41). The original is in the trash of home (0b9c1a6e).
+```
+
+A move carries the name, every field of the item, its notes, custom fields, URIs, TOTP
+secret and favorite mark, and the folder of the same name in the other vault, which has
+to exist there. The dialog names what stays with the original: the item's earlier
+versions (the password history), a KeePass entry's tags, expiry date and auto-type
+settings, icon, colours and plugin data, a protected flag on its title, user name, URL or
+notes, its password quality check turned off, a Bitwarden login's autofill on page load
+and the date its password last changed, the passphrase a KeePass SSH key entry keeps in its password (the key arrives decrypted,
+without one), and the folder of an SSH key item, which goes in none. It refuses, before
+the dialog: attachments, passkeys (a KeePassXC `KPEX_PASSKEY_*` string too), the master
+password re-prompt, linked custom fields, and organization items and accounts at
+security version 2 or more. It also refuses what a KeePass database cannot store (a
+favorite, a checkbox field, a URI match type), and an SSH key item a `[keys.<name>]`
+entry names. For that one, point the entry at the other vault after the move, or remove
+it, then move.
+
+A KeePass entry moves only when the agent knows every part of it. Each string and setting
+is checked against what the agent reads for the entry's type. Anything else that holds a
+value refuses the move, by name. Examples: a TOTP that KeePass 2 or an older plugin
+stored in its own strings, a password, URL or TOTP on a card or an identity, a user name
+on a card or a note, an override URL, a string that appears twice, a field reference
+(`{REF:...}`), KeeAgent settings other than the ones a new key entry gets (destination
+constraints and the temporary-file option included), a password on an SSH key entry whose
+key has no passphrase, and settings the agent does not know. When other entries refer to
+the moved one, by its UUID or by a search (`{REF:P@T:Bank}` looks for "Bank" in the
+titles) that its strings match, the dialog says their references will point at the
+original in the recycle bin; a database without one refuses the move instead. A move into
+a KeePass database refuses text that holds `{REF:`, from any vault, since KeePass would
+show another entry's value in its place.
+
+A Bitwarden item moves only when the agent models every key it holds: a key a newer
+client added (inside `login`, `card`, `identity` or `sshKey`, or at the top level, such
+as `archivedDate` on an archived item) refuses the move, by name.
+
+When something fails half way, nothing is lost. If the new item cannot be written or
+does not read back as written, the original stays where it was; a write that got no
+answer says the other vault may hold a copy even so. Just before the trash the agent
+syncs the source vault and reads the original again, and keeps it when it changed
+meanwhile: in a part the agent reads, or, in a Bitwarden vault, in its revision date. No
+other write of the agent to that vault runs between that check and the trash. The trash
+also has to go where the dialog said, and with what it said stays behind. When the
+original is kept that way or cannot be trashed, the answer says the item is in both
+vaults, with both ids. When it is already gone (another move or a trash elsewhere), the
+answer says the item is in the other vault only. A second move of an item is refused
+while the first runs.
+
+The reasons a refused or failed move gives: `same-vault`, `no-vault`, `not-carried`,
+`not-storable`, `named-by-entry`, `invalid-folder`, `move-in-progress`,
+`changed-while-asked`, `target-unanswered` (the other vault may hold a copy),
+`read-back-mismatch`, `source-changed`, `source-gone` and `source-not-removed`.
 
 The password is never an option's value. `vault add` asks for it twice without echo,
 `--secrets-stdin` reads it from standard input with the other secrets (see below),

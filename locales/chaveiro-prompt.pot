@@ -128,6 +128,14 @@ msgid "This database has its recycle bin turned off, so the item is deleted for 
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The vault the item goes to asks less before it releases a secret than the one it leaves. Move it only if you meant to."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
 msgstr ""
 
@@ -221,6 +229,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Change key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Move"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -377,6 +389,88 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Change the master key of the database?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Move “{item}” to the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Move an item to the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "From vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "To vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{count} earlier version"
+msgid_plural "{count} earlier versions"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{count} tag"
+msgid_plural "{count} tags"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the folder {folder}; the new item is in none"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the key's passphrase; the key arrives without one"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the expiry date"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the auto-type settings"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "autofill on page load"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "when the password last changed; the new item dates none"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the icon"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{count} entry that refers to this one; it will point at the original in the trash"
+msgid_plural "{count} entries that refer to this one; they will point at the original in the trash"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the colours"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the data plugins keep on the entry"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the password quality check, turned off; the new entry has it on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the protection of {string}; the new entry keeps it unprotected"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Not moved"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

@@ -39,8 +39,8 @@ use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::synced_policy::{is_certificate_setting, policy_setting, ssh_key_policy};
 use chaveiro_core::vault_item::{FieldKind, FieldSummary, ItemType, SecretField};
 use chaveiro_kdbx::{
-    Attachment, Database, Entry, Field, KeeAgentLocation, SecretBytes as KdbxSecretBytes,
-    SecretString,
+    Attachment, Database, Entry, Field, KEEAGENT_SETTINGS_ATTACHMENT, KeeAgentLocation,
+    KeeAgentSettings, SecretBytes as KdbxSecretBytes, SecretString,
 };
 use chaveiro_ssh::key::{
     UnlockError, inspect_private_key_text, private_key_text_without_passphrase,
@@ -77,6 +77,17 @@ const TIME_OTP_SECRET_BASE32: &str = "TimeOtp-Secret-Base32";
 const LEGACY_TOTP_SEED: &str = "TOTP Seed";
 const LEGACY_TOTP_SETTINGS: &str = "TOTP Settings";
 
+/// What a move needs to know of an entry's SSH key, read when the entry is listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct KeyFacts {
+    /// The private key has a passphrase of its own: the entry's password is that, and no
+    /// secret of its own.
+    pub(super) encrypted: bool,
+    /// The KeeAgent settings that differ from those a new key entry is written with, by
+    /// their KeeAgent names.
+    pub(super) settings: Vec<String>,
+}
+
 /// The SSH key of one entry, as its KeeAgent settings name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryKey {
@@ -92,6 +103,8 @@ enum EntryKey {
         policy: KeyPolicy,
         /// The entry's `chaveiro.certificate` string.
         certificate: Option<String>,
+        /// What a move asks of the key: see [`KeyFacts`].
+        facts: KeyFacts,
     },
     /// The settings name a key that cannot be served, and why.
     Unusable {
@@ -382,6 +395,25 @@ impl ReadEntries {
             .collect()
     }
 
+    /// How many other entries, the recycle bin's and the histories' aside, hold a KeePass
+    /// field reference that may resolve to item `item_id`, as [`refers_to`] reads them.
+    /// Each one's strings, and the item's own, are opened and wiped in turn.
+    pub(super) fn references_to(&self, item_id: &str) -> Result<usize, VaultError> {
+        let index = self.index(item_id)?;
+        let moved = self.held(index)?.opened(|_, _| true, |_| false)?;
+        let mut count = 0;
+        for (other, held) in self.entries.iter().enumerate() {
+            if other == index || held.shape.in_recycle_bin {
+                continue;
+            }
+            let entry = held.opened(|_, _| true, |_| false)?;
+            if entry.fields.iter().any(|field| refers_to(field.value.expose(), item_id, &moved)) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     /// The type of item `item_id` as the listing gives it, and the entry with its strings
     /// opened, for a change to it.
     pub(super) fn typed_entry(&self, item_id: &str) -> Result<(ItemType, Entry), VaultError> {
@@ -504,6 +536,37 @@ impl ReadEntries {
         self.held(self.index(item_id)?)?.opened(|_, _| true, |_| true)
     }
 
+    /// How many attachments and tags entry `item_id` has, from its shape: nothing is
+    /// opened. The attachment that holds a usable SSH key and its `KeeAgent.settings` are
+    /// the key, not attachments of their own, and are not counted.
+    /// What a move needs to know of the SSH key of item `item_id`; `None` for an entry
+    /// whose key the agent does not serve.
+    pub(super) fn key_facts(&self, item_id: &str) -> Result<Option<KeyFacts>, VaultError> {
+        let index = self.index(item_id)?;
+        Ok(match self.keys.get(&index) {
+            Some(EntryKey::Usable { facts, .. }) => Some(facts.clone()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn attachments_and_tags(&self, item_id: &str) -> Result<(usize, usize), VaultError> {
+        let index = self.index(item_id)?;
+        let shape = &self.held(index)?.shape;
+        let key_attachment = match self.keys.get(&index) {
+            Some(EntryKey::Usable { attachment, .. }) => Some(attachment.as_str()),
+            _ => None,
+        };
+        let attachments = shape
+            .attachments
+            .iter()
+            .filter(|held| {
+                Some(held.name.as_str()) != key_attachment
+                    && (key_attachment.is_none() || held.name != KEEAGENT_SETTINGS_ATTACHMENT)
+            })
+            .count();
+        Ok((attachments, shape.tags.len()))
+    }
+
     /// Where entry `item_id` is among the entries, or why it is not there.
     pub(super) fn index(&self, item_id: &str) -> Result<usize, VaultError> {
         self.by_id.get(item_id).copied().ok_or_else(|| {
@@ -529,6 +592,75 @@ impl ReadEntries {
             (entry.in_recycle_bin == trashed).then_some((entry, key))
         })
     }
+}
+
+/// The field references in `text`, `{REF:` up to the next `}`, without the braces, in any
+/// case. Compared in place: a string that may be a secret is not copied.
+pub(super) fn field_references(text: &str) -> impl Iterator<Item = &[u8]> {
+    const START: &[u8] = b"{ref:";
+    let bytes = text.as_bytes();
+    (0..bytes.len()).filter_map(move |start| {
+        let rest = bytes.get(start..)?;
+        if !rest.get(..START.len())?.eq_ignore_ascii_case(START) {
+            return None;
+        }
+        let end = rest.iter().position(|&byte| byte == b'}')?;
+        rest.get(1..end)
+    })
+}
+
+/// Whether `text` holds a field reference KeePass would resolve to `moved`, the entry of
+/// item id `item_id`. `{REF:<field>@I:<uuid>}` names the entry by its UUID. The other
+/// forms search: `@T`, `@U`, `@P`, `@A` and `@N` for text in the title, user name,
+/// password, URL or notes, `@O` in any other string, case-insensitively and anywhere in
+/// the value, as KeePass does. A search the entry's strings match counts, even when another
+/// entry would match first: which one KeePass picks is not worked out. An unknown search
+/// field counts too.
+pub(super) fn refers_to(text: &str, item_id: &str, moved: &Entry) -> bool {
+    field_references(text).any(|reference| {
+        let Some((field, search)) = reference_search(reference) else {
+            return false;
+        };
+        let standard = match field {
+            b'I' => return search.eq_ignore_ascii_case(item_id.as_bytes()),
+            b'T' => "Title",
+            b'U' => "UserName",
+            b'P' => "Password",
+            b'A' => "URL",
+            b'N' => "Notes",
+            b'O' => {
+                return moved.fields.iter().any(|field| {
+                    !STANDARD_FIELDS.contains(&field.key.as_str())
+                        && contains_ignoring_case(field.value.expose(), search)
+                });
+            }
+            _ => return true,
+        };
+        moved
+            .field(standard)
+            .is_some_and(|field| contains_ignoring_case(field.value.expose(), search))
+    })
+}
+
+/// The field a reference searches by, upper-cased, and the text it searches for:
+/// `P` and `x` of `REF:U@P:x`. `None` for a reference KeePass would not read.
+fn reference_search(reference: &[u8]) -> Option<(u8, &[u8])> {
+    let rest = reference.get(b"REF:".len()..)?;
+    let at = rest.iter().position(|&byte| byte == b'@')?;
+    let field = rest.get(at + 1)?.to_ascii_uppercase();
+    (*rest.get(at + 2)? == b':').then_some(())?;
+    Some((field, rest.get(at + 3..)?))
+}
+
+/// Whether `value` holds `search` anywhere, in any case. Both may be secrets: the
+/// lower-cased copies are wiped when dropped.
+fn contains_ignoring_case(value: &str, search: &[u8]) -> bool {
+    let Ok(search) = std::str::from_utf8(search) else {
+        return false;
+    };
+    let value = Zeroizing::new(value.to_lowercase());
+    let search = Zeroizing::new(search.to_lowercase());
+    value.contains(search.as_str())
 }
 
 /// The id of an entry as an item: its UUID in 32 lowercase hex digits.
@@ -662,6 +794,7 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
     if !settings.allow_use {
         return None;
     }
+    let customized = customized_keeagent_settings(&settings);
     let attachment = match settings.location {
         Some(KeeAgentLocation::Attachment { name }) => name,
         Some(KeeAgentLocation::File { path }) => {
@@ -690,8 +823,8 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
             held.data.len()
         ));
     };
-    let public = match inspect_private_key_text(text) {
-        Ok((public, _encrypted)) => public,
+    let (public, encrypted) = match inspect_private_key_text(text) {
+        Ok(inspected) => inspected,
         Err(error) => {
             return unusable(match other_key_format(text) {
                 Some(format) => format!(
@@ -725,9 +858,42 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
             attachment,
             policy,
             certificate,
+            facts: KeyFacts { encrypted, settings: customized },
         },
         warnings,
     ))
+}
+
+/// The KeeAgent settings of `settings` that differ from those a new key entry is written
+/// with (see `mapping::keeagent_settings`), by their KeeAgent names. A move writes those
+/// fixed settings, so it would drop each of these.
+fn customized_keeagent_settings(settings: &KeeAgentSettings) -> Vec<String> {
+    let mut customized: Vec<String> = Vec::new();
+    if settings.add_at_database_open {
+        customized.push("AddAtDatabaseOpen".to_owned());
+    }
+    if settings.remove_at_database_close {
+        customized.push("RemoveAtDatabaseClose".to_owned());
+    }
+    if settings.use_confirm_constraint {
+        customized.push("UseConfirmConstraintWhenAdding".to_owned());
+    }
+    if settings.use_lifetime_constraint {
+        customized.push("UseLifetimeConstraintWhenAdding".to_owned());
+    }
+    // A destination constraint limits where the key may be used: dropped, the key would
+    // be usable anywhere.
+    if settings.use_destination_constraint {
+        customized.push("UseDestinationConstraintWhenAdding".to_owned());
+    }
+    if settings.destination_constraints > 0 {
+        customized.push("DestinationConstraints".to_owned());
+    }
+    if settings.save_attachment_to_temp_file {
+        customized.push("Location/SaveAttachmentToTempFile".to_owned());
+    }
+    customized.extend(settings.unread.iter().cloned());
+    customized
 }
 
 /// What a private key that is not in OpenSSH format is, and how to make it one, when the
@@ -917,6 +1083,44 @@ mod tests {
         let sealed = session.seal_all(&plaintexts).unwrap();
         let count = sealed.len();
         (HeldEntry::with_sealed(emptied, &mut sealed.into_iter()), count)
+    }
+
+    #[test]
+    fn a_field_reference_counts_when_its_uuid_or_its_search_may_resolve_to_the_entry() {
+        let moved = entry_of(&[
+            ("Title", "GitHub Work"),
+            ("UserName", "alice"),
+            ("Password", "hunter2"),
+            ("URL", "https://github.com"),
+            ("Notes", ""),
+            ("PIN", "4321"),
+        ]);
+        let id = "03030303030303030303030303030303";
+        let cases = [
+            ("{REF:P@I:03030303030303030303030303030303}", true),
+            ("{ref:p@i:03030303030303030303030303030303}", true),
+            ("{REF:P@I:04040404040404040404040404040404}", false),
+            ("{REF:P@T:github}", true),
+            ("{REF:U@T:Work}", true),
+            ("{REF:P@T:gitlab}", false),
+            ("{REF:P@U:ALICE}", true),
+            ("{REF:T@P:unter}", true),
+            ("{REF:P@A:github.com}", true),
+            ("{REF:P@N:anything}", false),
+            ("{REF:P@O:432}", true),
+            ("{REF:P@O:alice}", false),
+            ("{REF:P@Z:anything}", true),
+            ("{REF:P}", false),
+            ("before {REF:P@T:nothing} and {REF:P@U:alice} after", true),
+            ("no reference", false),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                refers_to(text, id, &moved),
+                expected,
+                "(field reference {text:?} against the moved entry): expected resolves = {expected}"
+            );
+        }
     }
 
     #[test]
@@ -1140,6 +1344,33 @@ mod tests {
             freed, 0,
             "(policy read of a key entry): expected no freed copy of its custom string that \
              was not wiped | received: {freed}"
+        );
+    }
+
+    #[test]
+    fn keeagent_settings_a_new_key_entry_lacks_are_each_named() {
+        let written = "<EntrySettings><AllowUseOfSshKey>true</AllowUseOfSshKey>\
+            <Location><SelectedType>attachment</SelectedType>\
+            <AttachmentName>id_ed25519</AttachmentName></Location></EntrySettings>";
+        let plain = KeeAgentSettings::parse(written.as_bytes()).unwrap();
+        assert!(customized_keeagent_settings(&plain).is_empty(), "(a new entry's settings)");
+        let constrained = written.replace(
+            "<Location>",
+            "<UseDestinationConstraintWhenAdding>true</UseDestinationConstraintWhenAdding>\
+             <DestinationConstraints><Constraint><ToHost>git.example</ToHost></Constraint>\
+             </DestinationConstraints><Newer>1</Newer><Location>\
+             <SaveAttachmentToTempFile>true</SaveAttachmentToTempFile>",
+        );
+        let settings = KeeAgentSettings::parse(constrained.as_bytes()).unwrap();
+        assert_eq!(
+            customized_keeagent_settings(&settings),
+            [
+                "UseDestinationConstraintWhenAdding",
+                "DestinationConstraints",
+                "Location/SaveAttachmentToTempFile",
+                "Newer",
+            ],
+            "(a key limited to one host, saved to a temp file, with a newer setting)"
         );
     }
 }

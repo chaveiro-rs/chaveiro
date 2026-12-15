@@ -71,6 +71,16 @@ pub struct KeeAgentSettings {
     pub lifetime_constraint_seconds: u32,
     /// Where the private key is, or `None` when the selected location names nothing.
     pub location: Option<KeeAgentLocation>,
+    /// `UseDestinationConstraintWhenAdding`: restrict the key to the hosts of
+    /// [`Self::destination_constraints`].
+    pub use_destination_constraint: bool,
+    /// How many `Constraint` elements `DestinationConstraints` holds.
+    pub destination_constraints: usize,
+    /// `Location/SaveAttachmentToTempFile`: KeeAgent writes the key to a temporary file.
+    pub save_attachment_to_temp_file: bool,
+    /// The elements this parser does not read, by name (`Location/<name>` inside the
+    /// location), in document order: settings of a newer KeeAgent.
+    pub unread: Vec<String>,
 }
 
 impl KeeAgentSettings {
@@ -108,6 +118,10 @@ impl KeeAgentSettings {
             use_lifetime_constraint: false,
             lifetime_constraint_seconds: 600,
             location: None,
+            use_destination_constraint: false,
+            destination_constraints: 0,
+            save_attachment_to_temp_file: false,
+            unread: Vec::new(),
         };
         let mut location =
             RawLocation { selected_type: "file".to_owned(), ..RawLocation::default() };
@@ -136,8 +150,17 @@ impl KeeAgentSettings {
                                 )
                             })?;
                     }
-                    "Location" => read_location(&mut reader, &mut location)?,
-                    _ => reader.skip_element()?,
+                    "UseDestinationConstraintWhenAdding" => {
+                        settings.use_destination_constraint = read_bool(&mut reader)?;
+                    }
+                    "DestinationConstraints" => {
+                        settings.destination_constraints = count_children(&mut reader)?;
+                    }
+                    "Location" => read_location(&mut reader, &mut location, &mut settings)?,
+                    other => {
+                        settings.unread.push(other.to_owned());
+                        reader.skip_element()?;
+                    }
                 },
                 Event::End => break,
                 Event::Text(_) => {}
@@ -174,16 +197,41 @@ impl RawLocation {
     }
 }
 
-fn read_location(reader: &mut XmlReader<'_>, location: &mut RawLocation) -> Result<(), KdbxError> {
+fn read_location(
+    reader: &mut XmlReader<'_>,
+    location: &mut RawLocation,
+    settings: &mut KeeAgentSettings,
+) -> Result<(), KdbxError> {
     loop {
         match reader.next_required()? {
             Event::Start(tag) => match tag.name {
                 "SelectedType" => location.selected_type = reader.read_text()?.into_owned(),
                 "AttachmentName" => location.attachment_name = reader.read_text()?.into_owned(),
                 "FileName" => location.file_name = reader.read_text()?.into_owned(),
-                _ => reader.skip_element()?,
+                "SaveAttachmentToTempFile" => {
+                    settings.save_attachment_to_temp_file = read_bool(reader)?;
+                }
+                other => {
+                    settings.unread.push(format!("Location/{other}"));
+                    reader.skip_element()?;
+                }
             },
             Event::End => return Ok(()),
+            Event::Text(_) => {}
+        }
+    }
+}
+
+/// How many elements the element just opened holds, each skipped whole.
+fn count_children(reader: &mut XmlReader<'_>) -> Result<usize, KdbxError> {
+    let mut count = 0;
+    loop {
+        match reader.next_required()? {
+            Event::Start(_) => {
+                count += 1;
+                reader.skip_element()?;
+            }
+            Event::End => return Ok(count),
             Event::Text(_) => {}
         }
     }
@@ -272,7 +320,37 @@ mod tests {
                 use_lifetime_constraint: true,
                 lifetime_constraint_seconds: 300,
                 location: Some(KeeAgentLocation::Attachment { name: "id_ed25519".to_owned() }),
+                use_destination_constraint: false,
+                destination_constraints: 0,
+                save_attachment_to_temp_file: false,
+                unread: Vec::new(),
             }
+        );
+    }
+
+    #[test]
+    fn destination_constraints_the_temp_file_and_unknown_elements_are_recorded() {
+        let xml = KEEPASSXC_ATTACHMENT
+            .replace(
+                "<SaveAttachmentToTempFile>false</SaveAttachmentToTempFile>",
+                "<SaveAttachmentToTempFile>true</SaveAttachmentToTempFile><Pinned>x</Pinned>",
+            )
+            .replace(
+                "  <Location>",
+                "  <UseDestinationConstraintWhenAdding>true</UseDestinationConstraintWhenAdding>\n  \
+                 <DestinationConstraints><Constraint><ToHost>git.example</ToHost></Constraint>\
+                 <Constraint><ToUser>deploy</ToUser></Constraint></DestinationConstraints>\n  \
+                 <FutureSetting>on</FutureSetting>\n  <Location>",
+            );
+        let settings = KeeAgentSettings::parse(xml.as_bytes()).unwrap();
+        assert!(settings.use_destination_constraint, "(UseDestinationConstraintWhenAdding)");
+        assert_eq!(settings.destination_constraints, 2, "(two Constraint elements)");
+        assert!(settings.save_attachment_to_temp_file, "(SaveAttachmentToTempFile)");
+        assert_eq!(settings.unread, ["FutureSetting", "Location/Pinned"]);
+        assert_eq!(
+            settings.location,
+            Some(KeeAgentLocation::Attachment { name: "id_ed25519".to_owned() }),
+            "(the location still reads)"
         );
     }
 

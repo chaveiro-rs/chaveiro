@@ -47,6 +47,7 @@ pub(crate) mod items;
 pub mod keepass;
 pub(crate) mod keepass_commands;
 pub(crate) mod login;
+pub(crate) mod move_item;
 pub mod quick_unlock;
 pub(crate) mod write;
 
@@ -250,6 +251,51 @@ impl EditableItem {
             Self::Identity(item) => item.folder_id = folder_id,
         }
     }
+}
+
+/// What an item holds beyond the content [`EditableItem`] carries, counted, never read:
+/// [`VaultWriting::item_extras`]. Each source fills what it has; the rest stays zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemExtras {
+    /// Attached files. The key of a KeePass SSH key entry and its `KeeAgent.settings` are
+    /// not counted: they are the key.
+    pub attachments: usize,
+    /// Passkeys of a login.
+    pub passkeys: usize,
+    /// Whether the item asks for the master password again before it shows a secret.
+    pub reprompt: bool,
+    /// Earlier versions kept: an account's password history, a KeePass entry's history.
+    pub history: usize,
+    /// Tags of a KeePass entry.
+    pub tags: usize,
+    /// Whether a KeePass entry expires on a date.
+    pub expires: bool,
+    /// Whether a KeePass entry has auto-type settings of its own.
+    pub auto_type: bool,
+    /// Whether a Bitwarden login fills itself in on page load.
+    pub autofill_on_page_load: bool,
+    /// When the item last changed, as an account dates it. A move reads it again before it
+    /// trashes the original.
+    pub revision: Option<String>,
+    /// Parts of a KeePass entry the read for an edit does not take, named. A move refuses
+    /// while one is there.
+    pub uncarried: Vec<String>,
+    /// Settings of a KeePass entry a new entry goes without: an icon, colours, plugin
+    /// data. A move names them as left behind.
+    pub settings: Vec<proto::LeftBehind>,
+    /// Other KeePass entries whose field references point at this one.
+    pub referenced_by: usize,
+}
+
+/// Why [`VaultService::trash_if_unchanged`] trashed nothing, or failed to.
+#[derive(Debug)]
+pub(crate) enum CheckedTrashError {
+    /// The item is not as it was copied, or could not be checked; nothing was written.
+    Changed(String),
+    /// The item is no longer in the vault: another move or a trash took it.
+    Gone(String),
+    /// The trash itself failed.
+    Write(WriteError),
 }
 
 /// A folder a write names, as the vault knows it: [`VaultWriting::folder`].
@@ -1145,6 +1191,34 @@ pub trait VaultWriting {
     /// login, secure note, card or identity. Needs an unlocked vault.
     fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError>;
 
+    /// What item `item_id` holds beyond what [`VaultWriting::editable_item`] reads:
+    /// attachments, passkeys, a history, tags. A move to another vault carries none of it,
+    /// so it refuses or names it before the user approves. Needs an unlocked vault.
+    fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError>;
+
+    /// Refuses, without writing anything, a create this vault would refuse or would store
+    /// less of than it was given: what a move checks before the user is asked. The default
+    /// takes everything, for a vault that stores every part of an [`EditableItem`].
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] in `expected | received` words.
+    fn check_create(&self, write: VaultWrite<'_>) -> Result<(), WriteError> {
+        let _ = write;
+        Ok(())
+    }
+
+    /// The strings of a create, by name, that this vault would read as field references
+    /// and resolve, so the item would show another entry's values in their place: what a
+    /// move into a KeePass database refuses. The default is none, for a vault that keeps
+    /// text as it is given.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a create this vault cannot plan.
+    fn field_references_in(&self, write: VaultWrite<'_>) -> Result<Vec<String>, WriteError> {
+        let _ = write;
+        Ok(Vec::new())
+    }
+
     /// Whether a [`VaultWrite::Trash`] deletes an item for good in this vault now, so that
     /// no restore brings it back: a KeePass database with its recycle bin turned off. The
     /// dialog says so before the user approves. `false` is the default, for a vault whose
@@ -1644,6 +1718,11 @@ impl VaultService {
     /// for it and then runs.
     pub fn sync(&self) -> Result<(), SyncError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.sync_in_turn()
+    }
+
+    /// [`VaultService::sync`], for a caller that holds the sync turn.
+    fn sync_in_turn(&self) -> Result<(), SyncError> {
         let result = self.sync_once();
         let result = self.sealer_checked(result);
         match &result {
@@ -1702,9 +1781,40 @@ impl VaultService {
         self.sealer_checked(written)
     }
 
+    /// Trashes item `id` once `unchanged` finds it as it was copied, for a move. The sync
+    /// turn is held from the check to the end of the trash, so no write or sync of this
+    /// vault comes between them; a vault that syncs is synced first, so the check reads
+    /// what the server holds now.
+    ///
+    /// # Errors
+    /// [`CheckedTrashError::Changed`] when the sync fails, and what `unchanged` returns,
+    /// with nothing written; [`CheckedTrashError::Gone`] for an item the trash finds gone;
+    /// [`CheckedTrashError::Write`] for the trash's other failures.
+    pub(crate) fn trash_if_unchanged(
+        &self,
+        id: &str,
+        unchanged: &dyn Fn() -> Result<(), CheckedTrashError>,
+    ) -> Result<Written, CheckedTrashError> {
+        let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.sync_in_turn().map_err(|error| {
+            CheckedTrashError::Changed(format!("the vault did not sync before the check: {error}"))
+        })?;
+        unchanged()?;
+        let written = self.write_in_turn(&PlannedWrite::Trash { id });
+        self.sealer_checked(written).map_err(|error| match error {
+            WriteError::ItemMissing(reason) => CheckedTrashError::Gone(reason),
+            other => CheckedTrashError::Write(other),
+        })
+    }
+
     /// [`VaultService::write`], before a failure is looked into.
     fn write_once(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.write_in_turn(plan)
+    }
+
+    /// [`VaultService::write_once`], for a caller that holds the sync turn.
+    fn write_in_turn(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
         if let Some(refusal) = self.network_refusal(NetworkUse::Write) {
             return Err(WriteError::Refused(refusal));
         }
@@ -2433,6 +2543,46 @@ impl VaultService {
             .editable_item(item_id)
     }
 
+    /// What item `item_id` holds beyond its content, as [`VaultWriting::item_extras`]: what
+    /// a move to another vault cannot carry.
+    ///
+    /// # Errors
+    /// A vault that is not written, and the source's own errors.
+    pub fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
+        writing(self.account().as_mut())
+            .map_err(|error| VaultError::Unavailable(error.to_string()))?
+            .item_extras(item_id)
+    }
+
+    /// Refuses a create of `write` this vault would refuse or store less of, as
+    /// [`VaultWriting::check_create`]. Nothing is written.
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of the source.
+    pub fn check_create(&self, write: VaultWrite<'_>) -> Result<(), WriteError> {
+        writing(self.account().as_mut())?.check_create(write)
+    }
+
+    /// The strings of a create this vault would resolve as field references, as
+    /// [`VaultWriting::field_references_in`]. Nothing is written.
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of the source.
+    pub fn field_references_in(&self, write: VaultWrite<'_>) -> Result<Vec<String>, WriteError> {
+        writing(self.account().as_mut())?.field_references_in(write)
+    }
+
+    /// The private key of SSH key item `item_id` as unencrypted OpenSSH text, for a move
+    /// that writes it into another vault, and only for that: the agent's own signing reads
+    /// it through [`VaultService::private_key`]. Wiped when dropped.
+    ///
+    /// # Errors
+    /// A vault that is not unlocked, an item that holds no key, and a sealer that fails.
+    pub(crate) fn private_key_for_move(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
+        let text = self.account().ssh_private_key(item_id);
+        self.sealer_checked(text)
+    }
+
     /// Whether trashing an item of the unlocked vault deletes it for good, as
     /// [`VaultWriting::trash_deletes_for_good`]: asked before the user is, so the dialog
     /// does not promise a trash that is not there. `false` for a vault that is not written.
@@ -2923,7 +3073,7 @@ pub fn load_scoped_vault_keys(
 }
 
 /// Whether `selector` names `item`.
-fn selects(selector: &VaultKeySelector, item: &VaultSshKey) -> bool {
+pub(crate) fn selects(selector: &VaultKeySelector, item: &VaultSshKey) -> bool {
     match selector {
         VaultKeySelector::ItemId(id) => item.id.eq_ignore_ascii_case(id),
         VaultKeySelector::Fingerprint(fingerprint) => item
@@ -3104,6 +3254,8 @@ pub(crate) mod tests {
         /// The folders a write may name. The fake gives each the id of its name, so the
         /// list names an item's folder by the id it was written with.
         folders: Vec<String>,
+        /// What items hold beyond their content, by id: none when not set.
+        extras: BTreeMap<String, ItemExtras>,
         server: Arc<FakeVaultServer>,
         /// No login: see [`FakeVaultAccount::on_the_device`].
         on_the_device: bool,
@@ -3115,6 +3267,9 @@ pub(crate) mod tests {
         private_key: String,
         /// In the trash: not served, listed by `trashed_items` only.
         trashed: bool,
+        /// The name, notes, custom fields and favorite an SSH key item written through the
+        /// fake holds; `None` for one added by a test, which has its name and nothing else.
+        parts: Option<NoteItem>,
     }
 
     impl FakeItem {
@@ -3245,6 +3400,27 @@ pub(crate) mod tests {
         kdf_change_at_sync: AtomicBool,
         /// What the next writes fail with; `None` takes them.
         write_failure: Mutex<Option<WriteError>>,
+        /// What the server changes in each new item before it stores it, as a broken server
+        /// or a bug in the write would: what a move's read-back has to catch.
+        alters_new_items: Mutex<Option<fn(&mut EditableItem)>>,
+        /// How many times an item was read for an edit.
+        edit_reads: AtomicU32,
+        /// From the read of this number on, an item read for an edit reads as this content:
+        /// the item changed elsewhere meanwhile.
+        content_from_read: Mutex<Option<(u32, EditableItem)>>,
+        /// From this fetch on (counting from 1), every item's revision is `r2`; before it,
+        /// `r1`. `None` dates no item: the item changed on the server without a change the
+        /// device reads.
+        revision_changes_at_fetch: Mutex<Option<u32>>,
+        /// From this fetch on, every item has these extras: what stays with an item
+        /// changed on the server.
+        extras_from_fetch: Mutex<Option<(u32, ItemExtras)>>,
+        /// From this fetch on, the device no longer lists the item of this id: another
+        /// device trashed it.
+        gone_from_fetch: Mutex<Option<(u32, String)>>,
+        /// From this fetch on, a trash deletes for good: a KeePass database whose recycle
+        /// bin was turned off.
+        deletes_for_good_from_fetch: Mutex<Option<u32>>,
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
         writes: Mutex<Vec<String>>,
         /// The contents of the items the server took, by id, secrets included, so a test
@@ -3267,6 +3443,7 @@ pub(crate) mod tests {
                 },
                 private_key: fixture("id_rsa"),
                 trashed: false,
+                parts: None,
             };
             *self.items.lock().unwrap() = Some(vec![item]);
         }
@@ -3329,6 +3506,58 @@ pub(crate) mod tests {
                  (security version below 2) | received: security version 2"
                     .into(),
             ));
+        }
+
+        /// Makes every read for an edit from the `read`-th on (counting from 1) give
+        /// `content`, as if the item changed elsewhere after the reads before it.
+        pub(crate) fn change_content_from_read(&self, read: u32, content: EditableItem) {
+            *self.content_from_read.lock().unwrap() = Some((read, content));
+        }
+
+        /// Dates every item `r1` until fetch number `fetch`, and `r2` from it on, as if an
+        /// item changed on the server in a way the device does not read.
+        pub(crate) fn change_revision_at_fetch(&self, fetch: u32) {
+            *self.revision_changes_at_fetch.lock().unwrap() = Some(fetch);
+        }
+
+        /// Gives every item `extras` from fetch number `fetch` on.
+        pub(crate) fn change_extras_at_fetch(&self, fetch: u32, extras: ItemExtras) {
+            *self.extras_from_fetch.lock().unwrap() = Some((fetch, extras));
+        }
+
+        /// Takes item `id` off the list from fetch number `fetch` on, as a trash on another
+        /// device would.
+        pub(crate) fn remove_at_fetch(&self, fetch: u32, id: &str) {
+            *self.gone_from_fetch.lock().unwrap() = Some((fetch, id.to_owned()));
+        }
+
+        /// Makes a trash delete for good from fetch number `fetch` on, as a KeePass database
+        /// whose recycle bin was turned off elsewhere would.
+        pub(crate) fn delete_for_good_from_fetch(&self, fetch: u32) {
+            *self.deletes_for_good_from_fetch.lock().unwrap() = Some(fetch);
+        }
+
+        /// Makes the server store each new item under another name than it was sent with.
+        pub(crate) fn rename_new_items(&self) {
+            self.alter_new_items(|item| match item {
+                EditableItem::Login(item) => item.name.push_str(" (renamed)"),
+                EditableItem::Note(item) | EditableItem::SshKey(item) => {
+                    item.name.push_str(" (renamed)");
+                }
+                EditableItem::Card(item) => item.name.push_str(" (renamed)"),
+                EditableItem::Identity(item) => item.name.push_str(" (renamed)"),
+            });
+        }
+
+        /// Makes the server store each new item as `alter` leaves it.
+        pub(crate) fn alter_new_items(&self, alter: fn(&mut EditableItem)) {
+            *self.alters_new_items.lock().unwrap() = Some(alter);
+        }
+
+        /// Makes the next writes fail as for a server that does not answer; `None` takes
+        /// them again.
+        pub(crate) fn fail_writes_with(&self, failure: Option<WriteError>) {
+            *self.write_failure.lock().unwrap() = failure;
         }
 
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
@@ -3580,6 +3809,7 @@ pub(crate) mod tests {
                 quick_unlock_expired: None,
                 certificates: BTreeMap::new(),
                 folders: Vec::new(),
+                extras: BTreeMap::new(),
                 server: Arc::new(FakeVaultServer::default()),
                 on_the_device: false,
             }
@@ -3589,6 +3819,12 @@ pub(crate) mod tests {
         /// login, so no server to keep a session from.
         pub(crate) fn on_the_device(mut self) -> Self {
             self.on_the_device = true;
+            self
+        }
+
+        /// The same account with item `id` holding `extras` beyond its content.
+        pub(crate) fn with_extras(mut self, id: &str, extras: ItemExtras) -> Self {
+            self.extras.insert(id.to_owned(), extras);
             self
         }
 
@@ -3708,13 +3944,19 @@ pub(crate) mod tests {
                 },
                 private_key: fixture("id_ed25519_plain"),
                 trashed: false,
+                parts: None,
             });
             self
         }
 
         /// Adds an item as it is, with `private_key` as its stored text.
         pub(crate) fn with_item(mut self, key: VaultSshKey, private_key: &str) -> Self {
-            self.items.push(FakeItem { key, private_key: private_key.into(), trashed: false });
+            self.items.push(FakeItem {
+                key,
+                private_key: private_key.into(),
+                trashed: false,
+                parts: None,
+            });
             self
         }
 
@@ -3851,7 +4093,12 @@ pub(crate) mod tests {
             // As the real vault does, an item says which of its secrets hold a value.
             let others =
                 self.other_items.iter().filter(|other| !other.trashed).map(FakeSecretItem::listed);
-            Ok(ssh_keys.chain(others).collect())
+            let gone = self.server.gone_from_fetch.lock().unwrap().clone();
+            let gone = gone.filter(|(fetch, _)| self.server.fetches() >= *fetch).map(|(_, id)| id);
+            Ok(ssh_keys
+                .chain(others)
+                .filter(|item| gone.as_deref() != Some(item.id.as_str()))
+                .collect())
         }
 
         fn trashed_items(&self) -> Result<Vec<VaultItem>, VaultError> {
@@ -4089,6 +4336,12 @@ pub(crate) mod tests {
             if !self.unlocked {
                 return Err(Self::locked_error());
             }
+            let read = self.server.edit_reads.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some((from, content)) = &*self.server.content_from_read.lock().unwrap()
+                && read >= *from
+            {
+                return Ok(content.clone());
+            }
             let kept =
                 self.other_items.iter().find(|kept| kept.item.id == item_id && !kept.trashed);
             match kept {
@@ -4096,11 +4349,45 @@ pub(crate) mod tests {
                 Some(kept) if kept.item.item_type == ItemType::Login => {
                     Ok(EditableItem::Login(login_content(kept)))
                 }
+                // An SSH key item's parts, as a move reads them.
+                _ if let Some(key) =
+                    self.items.iter().find(|key| key.key.id == item_id && !key.trashed) =>
+                {
+                    Ok(EditableItem::SshKey(key.parts.clone().unwrap_or_else(|| NoteItem {
+                        name: key.key.name.clone(),
+                        ..NoteItem::default()
+                    })))
+                }
                 _ => Err(VaultError::Unavailable(format!(
                     "(vault item): expected a login, secure note, card or identity with id \
                      {item_id} | received: none"
                 ))),
             }
+        }
+
+        fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
+            if !self.unlocked {
+                return Err(Self::locked_error());
+            }
+            let mut extras = self.extras.get(item_id).cloned().unwrap_or_default();
+            if let Some((fetch, changed)) = &*self.server.extras_from_fetch.lock().unwrap()
+                && self.server.fetches() >= *fetch
+            {
+                extras = changed.clone();
+            }
+            if let Some(fetch) = *self.server.revision_changes_at_fetch.lock().unwrap() {
+                let revision = if self.server.fetches() >= fetch { "r2" } else { "r1" };
+                extras.revision = Some(revision.to_owned());
+            }
+            Ok(extras)
+        }
+
+        fn trash_deletes_for_good(&self) -> bool {
+            self.server
+                .deletes_for_good_from_fetch
+                .lock()
+                .unwrap()
+                .is_some_and(|fetch| self.server.fetches() >= fetch)
         }
 
         fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
@@ -4218,6 +4505,12 @@ pub(crate) mod tests {
                     }
                 };
                 drop(writes);
+                let mut request = request;
+                if let Some(alter) = *server.alters_new_items.lock().unwrap()
+                    && let FakeWriteRequest::Save { id: None, item } = &mut request
+                {
+                    alter(item);
+                }
                 match &request {
                     FakeWriteRequest::Save { item, .. } => {
                         server.written_items.lock().unwrap().insert(item_id.clone(), item.clone());
@@ -4286,6 +4579,13 @@ pub(crate) mod tests {
                             },
                             private_key: item.private_key.to_string(),
                             trashed: false,
+                            parts: Some(NoteItem {
+                                name: item.name.clone(),
+                                notes: item.notes.clone(),
+                                fields: item.fields.clone(),
+                                favorite: item.favorite,
+                                folder_id: None,
+                            }),
                         });
                     }
                     FakeWriteRequest::Trash { id } => {
@@ -5448,6 +5748,57 @@ pub(crate) mod tests {
             assert_eq!(service.sync_problem(), None);
             assert!(changes.try_recv().is_err(), "({kind}): expected no change announced");
         }
+    }
+
+    #[test]
+    fn a_checked_trash_syncs_first_and_keeps_other_writes_out_until_it_is_done() {
+        let (service, _changes, server) = service_with_a_login();
+        let syncs_before = server.syncs_started();
+        let (done, finished) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let unchanged = || {
+                assert_eq!(
+                    server.syncs_started(),
+                    syncs_before + 1,
+                    "(checked trash): expected a sync before the check"
+                );
+                // A write of the same vault, started during the check, waits for the turn.
+                let done = done.clone();
+                let service = &service;
+                scope.spawn(move || {
+                    let keep = |item: EditableItem| Ok(item);
+                    let edit = service.write(&PlannedWrite::Edit { id: "login-1", change: &keep });
+                    done.send(edit.map(|_| ())).unwrap();
+                });
+                assert!(
+                    finished.recv_timeout(Duration::from_millis(300)).is_err(),
+                    "(checked trash): expected the other write to wait for the trash"
+                );
+                Ok(())
+            };
+            let trashed = service.trash_if_unchanged("login-1", &unchanged);
+            assert!(trashed.is_ok(), "(checked trash): received: {trashed:?}");
+        });
+        // The edit came after: the item it edits is gone by then.
+        let edit = finished.recv().unwrap();
+        assert!(
+            matches!(&edit, Err(WriteError::ItemMissing(_))),
+            "(edit after the trash): expected ItemMissing | received: {edit:?}"
+        );
+        assert_eq!(server.writes(), ["trash login-1"]);
+    }
+
+    #[test]
+    fn a_checked_trash_that_finds_a_change_writes_nothing() {
+        let (service, _changes, server) = service_with_a_login();
+        let changed =
+            || Err(CheckedTrashError::Changed("its content differs from what was copied".into()));
+        let trashed = service.trash_if_unchanged("login-1", &changed);
+        assert!(
+            matches!(&trashed, Err(CheckedTrashError::Changed(reason)) if reason.contains("differs")),
+            "(changed): expected Changed with the check's words | received: {trashed:?}"
+        );
+        assert!(server.writes().is_empty(), "(changed): expected nothing written");
     }
 
     #[test]

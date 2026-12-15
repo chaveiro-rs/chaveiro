@@ -1308,3 +1308,57 @@ fn an_added_entry_goes_in_next_to_the_other_clients_entries() {
     let ids = theirs.entry_uuids();
     assert!(ids.contains(&uuid(0x40)) && ids.contains(&uuid(0x41)));
 }
+
+#[test]
+fn the_settings_of_an_entry_say_whether_it_expires_and_has_its_own_auto_type() {
+    let editor = fixture().editor();
+    assert_eq!(editor.settings_of(uuid(MAIL)), EntrySettings::default(), "(Mail as written)");
+    assert_eq!(editor.settings_of(uuid(0x55)), EntrySettings::default(), "(no such entry)");
+
+    // Mail is the first entry of the file: its times and its auto-type come first.
+    let writer = rich_writer();
+    let key = composite();
+    let xml = rich_xml(&mut writer.protector(), &bin_enabled())
+        .replacen("<Expires>False</Expires>", "<Expires>True</Expires>", 1)
+        .replacen(
+            "<AutoType><Enabled>True</Enabled></AutoType>",
+            "<AutoType><Enabled>True</Enabled><DefaultSequence>{USERNAME}{ENTER}</DefaultSequence></AutoType>",
+            1,
+        );
+    let editor = open_editor(&writer.write(&key, &xml), &key);
+    assert_eq!(
+        editor.settings_of(uuid(MAIL)),
+        EntrySettings { expires: true, auto_type_customized: true },
+        "(Mail with an expiry and a sequence of its own)"
+    );
+    assert_eq!(editor.settings_of(uuid(BANK)), EntrySettings::default(), "(Bank, untouched)");
+}
+
+#[test]
+fn the_customized_elements_of_an_entry_are_named_and_the_defaults_are_not() {
+    let editor = fixture().editor();
+    assert_eq!(
+        editor.customized_elements(uuid(BANK)),
+        ["IconID", "CustomIconUUID", "CustomData"],
+        "(Bank: an icon, a custom icon and plugin data)"
+    );
+    assert_eq!(
+        editor.customized_elements(uuid(MAIL)),
+        ["IconID", "CustomIconUUID", "CustomData", "Unknown"],
+        "(Mail: an element this crate does not know is named too)"
+    );
+    assert!(editor.customized_elements(uuid(0x55)).is_empty(), "(no such entry)");
+
+    let writer = rich_writer();
+    let key = composite();
+    let xml = rich_xml(&mut writer.protector(), &bin_enabled())
+        .replace("<IconID>3</IconID>", "<IconID>0</IconID>")
+        .replace(&format!("<CustomIconUUID>{}</CustomIconUUID>", b64(0x77)), "")
+        .replace("<CustomData><Item><Key>entry-plugin</Key><Value>v</Value></Item></CustomData>", "<CustomData/><QualityCheck>True</QualityCheck><ForegroundColor></ForegroundColor><OverrideURL>cmd://x</OverrideURL>");
+    let editor = open_editor(&writer.write(&key, &xml), &key);
+    assert_eq!(
+        editor.customized_elements(uuid(BANK)),
+        ["OverrideURL"],
+        "(Bank with default icon, empty plugin data and colour, and an override URL)"
+    );
+}
