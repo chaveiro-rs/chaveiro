@@ -34,6 +34,8 @@ ureq = { workspace = true, features = ["rustls-no-provider", "platform-verifier"
 zeroize = { workspace = true, features = ["alloc", "serde"] }
 
 [dev-dependencies]
+# The allocator of the test that looks for the RSA key left in freed memory.
+chaveiro-test-alloc = { workspace = true }
 # Tells whether anything started rayon's global pool.
 rayon = { workspace = true }
 

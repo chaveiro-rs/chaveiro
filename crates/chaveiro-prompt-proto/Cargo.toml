@@ -16,5 +16,9 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 zeroize = { workspace = true }
 
+[dev-dependencies]
+# The allocator of the test that looks for secrets left in freed memory.
+chaveiro-test-alloc = { workspace = true }
+
 [lints]
 workspace = true

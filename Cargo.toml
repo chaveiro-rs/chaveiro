@@ -47,6 +47,8 @@ chaveiro-proto = { path = "crates/chaveiro-proto", version = "0.1.0" }
 chaveiro-session = { path = "crates/chaveiro-session", version = "0.1.0" }
 chaveiro-ssh = { path = "crates/chaveiro-ssh", version = "0.1.0" }
 chaveiro-ssh-parse = { path = "crates/chaveiro-ssh-parse", version = "0.1.0" }
+# Test support only, never published: no version.
+chaveiro-test-alloc = { path = "crates/chaveiro-test-alloc" }
 chaveiro-totp = { path = "crates/chaveiro-totp", version = "0.1.0" }
 chaveiro-vault = { path = "crates/chaveiro-vault", version = "0.1.0" }
 
