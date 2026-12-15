@@ -301,6 +301,8 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultHistory { .. }
             | Command::VaultHistoryRestore { .. }
             | Command::VaultHistoryRemove { .. }
+            | Command::VaultKeepassSettings { .. }
+            | Command::VaultKeepassSettingsSet { .. }
             | Command::SshNew { .. }
             | Command::SshImport { .. }
             | Command::VaultKeepassCreate { .. }
@@ -1216,11 +1218,28 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Command::VaultTrashEmpty { json } => ("vault trash empty", *json),
         Command::VaultHistoryRestore { json, .. } => ("vault history restore", *json),
         Command::VaultHistoryRemove { json, .. } => ("vault history remove", *json),
+        Command::VaultKeepassSettingsSet { json, .. } => ("vault keepass settings", *json),
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
     if let Command::VaultMove { item, to, .. } = command {
         return move_in_vault(client, item, to, json, notice, terminal);
+    }
+    if let Command::VaultKeepassSettingsSet { changes, .. } = command {
+        // An agent older than this command answers unknown-request before any dialog.
+        if the_dialog_asks(client, terminal.is_some())? {
+            notice(write_notice());
+        }
+        let request = Request::VaultKeepassSettingsSet { changes: changes.clone() };
+        return match send(client, &request, terminal)? {
+            Response::VaultKeepassSettingsChanged(answer) if json => {
+                Ok(Zeroizing::new(pretty_json(&answer)))
+            }
+            Response::VaultKeepassSettingsChanged(answer) => {
+                Ok(Zeroizing::new(render::keepass_settings_changed(&answer)))
+            }
+            _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
+        };
     }
     if let Command::VaultTrashEmpty { .. } = command {
         // An agent older than this command answers unknown-request before any dialog.
@@ -1571,6 +1590,10 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_vault(client, notice, offers_terminal)?;
             Request::VaultHistory { item: item.clone(), prompt: true }
         }
+        Command::VaultKeepassSettings { .. } => {
+            announce_a_locked_vault(client, notice, offers_terminal)?;
+            Request::VaultKeepassSettings { prompt: true }
+        }
         Command::VaultKeepassCreate { path, key_file, .. } => {
             let path = absolute_file("vault keepass create", path)?;
             let key_file =
@@ -1619,6 +1642,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultTrashEmpty { .. }
         | Command::VaultHistoryRestore { .. }
         | Command::VaultHistoryRemove { .. }
+        | Command::VaultKeepassSettingsSet { .. }
         | Command::SshNew { .. }
         | Command::SshImport { .. }
         | Command::VaultGenerate { .. } => {
@@ -1696,6 +1720,13 @@ pub fn execute<S: Read + Write + Sync>(
                     &history,
                     &chaveiro_platform::local_time::SystemUtcOffsets,
                 )
+            }
+        }
+        (Command::VaultKeepassSettings { json, .. }, Response::VaultKeepassSettings(settings)) => {
+            if *json {
+                pretty_json(&settings)
+            } else {
+                render::keepass_settings(&settings)
             }
         }
         (Command::VaultGet { json: true, .. }, Response::VaultField(field)) => {

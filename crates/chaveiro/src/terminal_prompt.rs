@@ -266,6 +266,9 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             TerminalAction::EmptyTrash => {
                 tr!("Master password, to empty the recycle bin of {path} for good: ", path = path)
             }
+            TerminalAction::ChangeSettings => {
+                tr!("Master password, to loosen the key derivation of {path}: ", path = path)
+            }
             _ => tr!("Current master password of {path}: ", path = path),
         },
         (TerminalSecret::MasterPassword, _) => tr!("Master password: ").to_owned(),
@@ -1017,6 +1020,36 @@ mod tests {
                     tag = language.tag()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_prompt_for_loosening_the_settings_names_the_database_in_each_language() {
+        let loosening = TerminalAsk {
+            action: TerminalAction::ChangeSettings,
+            ..ask(
+                TerminalSecret::MasterPassword,
+                TerminalSubject::Database { path: "~/vault.kdbx".into() },
+            )
+        };
+        let english = with_language(Language::English, || prompt_for(&loosening));
+        assert_eq!(
+            english.as_deref(),
+            Some("Master password, to loosen the key derivation of ~/vault.kdbx: ")
+        );
+        for language in Language::ALL {
+            let prompt = with_language(language, || prompt_for(&loosening)).unwrap_or_default();
+            assert!(
+                prompt.contains("~/vault.kdbx") && prompt.ends_with(": ") && !prompt.contains('{'),
+                "({tag}): expected a prompt ending in \": \" with the path filled | received: \
+                 {prompt:?}",
+                tag = language.tag()
+            );
+            assert!(
+                language == Language::English || Some(prompt.as_str()) != english.as_deref(),
+                "({tag}): expected words that differ from English | received: {prompt:?}",
+                tag = language.tag()
+            );
         }
     }
 

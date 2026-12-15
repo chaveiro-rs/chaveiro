@@ -197,6 +197,8 @@ chaveiro vault keepass create <file> [--key-file <file>]
                              Make a new KeePass database; the agent asks for its password
 chaveiro vault keepass change-key [--key-file <file> | --no-key-file] [--keep-password]
                              Change the master key of the KeePass database of the vault
+chaveiro vault keepass settings [--name <text>] [--cipher <name>] [--kdf <name>] [--history-max-items <n>] ...
+                             Show the database's settings, or change them; see below
 chaveiro gui                 Open the agent's password manager window, or bring it forward
 chaveiro log                 The latest entries of the audit log, and a check of its hash chain
 chaveiro reload              Read the configuration and the keys again
@@ -212,12 +214,13 @@ chaveiro autostart disable   Stop starting it at login (a running agent keeps ru
 
 A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout` and
 `sync` do not apply to it. `add`, `edit`, `rm`, `restore`, `folder rename`, `folder move`,
-`folder remove`, `folder restore`, `trash empty`, `history restore`, `history remove`, `ssh new`
+`folder remove`, `folder restore`, `trash empty`, `history restore`, `history remove`,
+`keepass settings` with an option, `ssh new`
 and `ssh import` write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
 `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
-`vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
+`vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key`, `vault keepass settings` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
@@ -572,7 +575,7 @@ acts on, by the name of its `[vaults.<name>]` table (`default` for a `[vault]` t
 Without it they act on the one called `default`, or on the only one, except
 `chaveiro vault lock`, which locks them all. When that vault did not open at start, they
 fail with the reason rather than act on another vault. `--vault` goes with every `vault`
-command that acts on a vault, `vault keepass change-key` and `vault quick-unlock`
+command that acts on a vault, `vault keepass change-key`, `vault keepass settings` and `vault quick-unlock`
 included, and with `ssh new` and `ssh import`, which write to the vault it names. It does
 not go with `vault generate` and `vault keepass create`, which need no open vault, nor
 with `status`, which lists every vault. `vault list` lists the items of one vault: the one
@@ -727,9 +730,8 @@ What the first ones do there:
   writable and run the command again. A KDBX 3.1 file is written as KDBX 3.1, with the
   attachments it keeps in its XML, and never turned into KDBX 4.
 - Not done here: making a group on its own (a group is made only when an entry's folder
-  path needs it), and
-  changing the key derivation, cipher, compression or recycle bin setting. Do those in
-  KeePassXC or KeePass 2; the agent reads the file again after they save.
+  path needs it). Do that in KeePassXC or KeePass 2; the agent reads the file again after
+  it saves. The [settings](#settings-of-a-keepass-database) have their own command.
 
 Each save is atomic and checked, and meets another program's save the way
 [the security notes](security.md#saving-a-keepass-database) describe: it keeps both changes, or it
@@ -895,6 +897,84 @@ with the passwords in them; it starts on Deny.
   An agent older than the commands answers that it does not know the request; `status
   --json` lists `vault-history`, `vault-history-restore` and `vault-history-remove` under
   `capabilities`.
+
+#### Settings of a KeePass database
+
+`vault keepass settings` with no option shows the database's key derivation, cipher,
+compression, name, description, recycle bin and history limits. It prints no secret, and
+`--json` has the same with the numbers apart: the memory is `kdf_memory_kib`, exact to the KiB, and the same field takes it back. With an option it changes them, in one
+write:
+
+```
+$ chaveiro vault keepass settings
+Database:       /home/ana/vault.kdbx
+Format:         KDBX 4.0
+Name:           Home
+Description:
+Cipher:         aes256
+Compression:    gzip
+Key derivation: Argon2id, 64 MiB, 10 passes, 2 lanes
+Recycle bin:    on, in Recycle Bin
+Versions kept:  10
+History size:   6 MiB
+$ chaveiro vault keepass settings --kdf-memory 128 --history-max-items 20
+Changed key-derivation, history-max-items of /home/ana/vault.kdbx.
+```
+
+| Option | Sets | Accepted |
+| --- | --- | --- |
+| `--name <text>`, `--description <text>` | the database's name and description | any text |
+| `--cipher <name>` | the cipher | `aes256`, `chacha20`, `twofish` (stock KeePass 2 opens a Twofish file only with its TwofishCipher plugin) |
+| `--compression <name>` | the compression | `gzip`, `none` |
+| `--kdf <name>` | the key derivation function | `argon2id`, `argon2d`, `aes-kdf` |
+| `--kdf-memory <size>` | Argon2 memory | 1 to 1024 MiB; `64` is MiB, `1536KiB` is KiB |
+| `--kdf-iterations <n>` | Argon2 passes | 1 to 1024; memory in MiB times passes is at most 32768 |
+| `--kdf-parallelism <n>` | Argon2 lanes | 1 to 64 |
+| `--kdf-rounds <n>` | AES-KDF rounds | 60000 to 1000000000 |
+| `--kdf-defaults` | start from KeePassXC's defaults: Argon2id, 64 MiB, 10 passes, 2 lanes | |
+| `--recycle-bin on\|off` | whether deleting moves an entry to the recycle bin | `on`, `off` |
+| `--history-max-items <n>` | versions an entry keeps | 0 to 100000, or `none` |
+| `--history-max-size <MiB>` | MiB of versions an entry keeps | 0 to 1024, or `none` |
+
+A key derivation option changes the one the file has: `--kdf-memory 128` on an Argon2id
+file keeps its passes and lanes. Moving from AES-KDF to Argon2 starts from KeePassXC's
+Argon2 defaults, plus the numbers given; moving to AES-KDF needs `--kdf-rounds`. A number
+the function does not use (`--kdf-rounds` on Argon2, `--kdf-memory` on AES-KDF) is
+refused. Anything outside the table is refused before any
+dialog with the reason `invalid-setting`, naming the value and what is accepted. These are
+the limits chaveiro opens a file with, so a database it writes always opens again. A file
+that already has a weaker key derivation than the limits allow keeps it unless you change
+it. This change has no window; it is the command line only.
+
+- **Loosening asks for the master password.** A change that lowers the memory, the passes,
+  the lanes or the AES-KDF rounds, that moves Argon2id to Argon2d or Argon2 to AES-KDF,
+  or that moves from AES-KDF to Argon2 with any value under KeePassXC's defaults (10
+  passes, 64 MiB, 2 lanes), makes the database cheaper to guess a password for: the
+  numbers of the two functions do not compare, so only the defaults count as a raise
+  across them. The dialog says so and asks for the master password, whatever the vault's
+  CLI gate says; the agent derives the key
+  again from what you type and compares it in constant time, and never keeps it. Raising
+  the key derivation, and every other setting, is a click on Save. A program that can click
+  the dialog cannot weaken the file.
+- **The dialog shows each change** as `setting: from -> to`, and says `(loosens)` on those
+  that ask for the password. It starts on Cancel.
+- A request that changes nothing is refused before any dialog: `nothing-to-change`.
+- The agent reads the settings again once you answer. When they are not the ones the dialog
+  showed, or another program saved a setting meanwhile, it refuses with the reason
+  `conflict` and writes nothing; show the settings again. A save by another program of
+  something else is kept, as for [every write](security.md#saving-a-keepass-database).
+- A lower history limit deletes the older versions of an entry the next time that entry is
+  saved, not at once; the answer says so.
+- A KDBX 3.1 file keeps AES-KDF: Argon2 needs KDBX 4, and the agent refuses it with
+  `invalid-setting`. The file stays KDBX 3.1.
+- The recycle bin's group is shown but not changed here: the editor has no way to point it
+  at another group. `--recycle-bin off` stops using it.
+- It is recorded in the audit log as a write with the purpose `change database settings`
+  and the names of the settings, never a value.
+- A Bitwarden account has no such command: the agent refuses with
+  `not-a-keepass-database`. An agent older than the command answers that it does not know
+  the request; `status --json` lists `vault-keepass-settings` and
+  `vault-keepass-settings-set` under `capabilities`.
 
 #### A new database or a new master key
 

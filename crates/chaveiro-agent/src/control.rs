@@ -52,7 +52,8 @@ use crate::vault::approve_source;
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
 use crate::vault::{
-    commands, empty_trash, folders, history, items, login, move_item, write as vault_write,
+    commands, empty_trash, folders, history, items, keepass_settings, login, move_item,
+    write as vault_write,
 };
 
 /// Control connections served at once: a GUI, a few CLI calls, and room to spare.
@@ -345,6 +346,18 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         }
         Request::VaultHistoryRemove { item, number } => {
             history_written_or_error(history::remove(state, caller, item, *number))
+        }
+        Request::VaultKeepassSettings { prompt } => {
+            match keepass_settings::show(state, caller, *prompt) {
+                Ok(settings) => Response::VaultKeepassSettings(settings),
+                Err(error) => Response::Error(error),
+            }
+        }
+        Request::VaultKeepassSettingsSet { changes } => {
+            match keepass_settings::set(state, caller, changes) {
+                Ok(changed) => Response::VaultKeepassSettingsChanged(changed),
+                Err(error) => Response::Error(error),
+            }
         }
         Request::Reload => reload_approval::reload(state, caller),
         Request::Settings => settings_edit::settings(state),

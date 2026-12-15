@@ -549,6 +549,31 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         number: Option<u32>,
     },
+    /// The settings of the KeePass database the daemon holds as its vault, answered with
+    /// [`Response::VaultKeepassSettings`]: the format, key derivation, cipher, compression,
+    /// name, description, recycle bin and history limits, and no secret. A locked vault is
+    /// unlocked first, unless `prompt` is false, as for [`Request::VaultItems`]. An account
+    /// on a server answers an error.
+    ///
+    /// A daemon older than the settings requests answers [`ErrorCode::UnknownRequest`], so
+    /// a client offers them only to a daemon whose [`DaemonStatus::capabilities`] list
+    /// `vault-keepass-settings`.
+    VaultKeepassSettings {
+        /// As for [`Request::VaultItems`].
+        #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
+        prompt: bool,
+    },
+    /// Changes settings of the KeePass database the daemon holds as its vault, which has to
+    /// be unlocked. The dialog lists each change with its value before and after and asks
+    /// first, as for any write; the answer is [`Response::VaultKeepassSettingsChanged`]. A
+    /// key derivation change that makes the master password cheaper to guess (less memory,
+    /// fewer passes or lanes, Argon2d for Argon2id, AES-KDF for Argon2, fewer AES rounds)
+    /// asks for the master password in the dialog instead of a click. A request that
+    /// changes nothing, or a value out of range, is refused before the dialog.
+    VaultKeepassSettingsSet {
+        /// What to change.
+        changes: KeepassSettingsChanges,
+    },
     /// Locks every key and ends the daemon.
     Stop,
     /// Turns the connection into a subscription: after [`Response::Watching`] the daemon
@@ -619,6 +644,8 @@ impl Request {
             Self::VaultHistory { .. } => "vault-history",
             Self::VaultHistoryRestore { .. } => "vault-history-restore",
             Self::VaultHistoryRemove { .. } => "vault-history-remove",
+            Self::VaultKeepassSettings { .. } => "vault-keepass-settings",
+            Self::VaultKeepassSettingsSet { .. } => "vault-keepass-settings-set",
             Self::Stop => "stop",
             Self::Watch => "watch",
             Self::OpenWindow => "open-window",
@@ -648,6 +675,7 @@ impl Request {
             | Self::VaultTrashed { prompt: false, .. }
             | Self::VaultFolders { prompt: false }
             | Self::VaultHistory { prompt: false, .. }
+            | Self::VaultKeepassSettings { prompt: false }
             | Self::VaultGet { prompt: false, .. }
             | Self::VaultGeneratePassword { .. }
             | Self::Stop
@@ -669,6 +697,7 @@ impl Request {
             | Self::VaultTrashed { prompt: true, .. }
             | Self::VaultFolders { prompt: true }
             | Self::VaultHistory { prompt: true, .. }
+            | Self::VaultKeepassSettings { prompt: true }
             | Self::VaultGet { prompt: true, .. }
             // A dialog, then a write and a sync that each wait on the server.
             | Self::VaultCreateLogin { .. }
@@ -695,7 +724,8 @@ impl Request {
             | Self::VaultHistoryRemove { .. }
             // A dialog, then a key derivation and a write to disk.
             | Self::VaultKeepassCreate { .. }
-            | Self::VaultKeepassChangeKey { .. } => AnswerWait::OnPerson,
+            | Self::VaultKeepassChangeKey { .. }
+            | Self::VaultKeepassSettingsSet { .. } => AnswerWait::OnPerson,
         }
     }
 }
@@ -836,6 +866,10 @@ pub enum Response {
     },
     /// Answer to [`Request::VaultKeepassCreate`]: the database is on disk.
     KeepassCreated(KeepassCreated),
+    /// Answer to [`Request::VaultKeepassSettings`].
+    VaultKeepassSettings(KeepassSettings),
+    /// Answer to [`Request::VaultKeepassSettingsSet`]: the file holds the change.
+    VaultKeepassSettingsChanged(KeepassSettingsChanged),
     /// Answer to [`Request::VaultKeepassChangeKey`]: the database is saved under the new
     /// key, and the vault holds it.
     KeepassKeyChanged(KeepassKeyChanged),
@@ -2503,6 +2537,111 @@ pub struct VaultHistoryWritten {
     pub sync_problem: Option<String>,
 }
 
+/// What a [`Request::VaultKeepassSettingsSet`] changes: each field absent leaves the
+/// setting as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeepassSettingsChanges {
+    /// The database's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The database's description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The cipher: `aes256`, `chacha20` or `twofish`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<String>,
+    /// The compression: `gzip` or `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
+    /// The key derivation function: `argon2id`, `argon2d` or `aes-kdf`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf: Option<String>,
+    /// Argon2 memory in KiB, exactly as the file holds it, so what is shown can be sent back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_memory_kib: Option<u64>,
+    /// Argon2 passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_iterations: Option<u64>,
+    /// Argon2 lanes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_parallelism: Option<u32>,
+    /// AES-KDF rounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_rounds: Option<u64>,
+    /// Take the KeePassXC defaults for the key derivation (Argon2id, 64 MiB, 10 passes, 2
+    /// lanes) before the other `kdf` fields apply.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kdf_defaults: bool,
+    /// The recycle bin is used when an item is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recycle_bin: Option<bool>,
+    /// How many earlier versions an item keeps; -1 for no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_max_items: Option<i64>,
+    /// How many bytes of earlier versions an item keeps; -1 for no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_max_size: Option<i64>,
+}
+
+/// Answer to [`Request::VaultKeepassSettings`]: the settings of the database, no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeepassSettings {
+    /// The database file.
+    pub path: String,
+    /// The format, as `KDBX 4.0`.
+    pub format: String,
+    /// The database's name.
+    pub name: String,
+    /// The database's description.
+    pub description: String,
+    /// The cipher, as [`KeepassSettingsChanges::cipher`] names it.
+    pub cipher: String,
+    /// The compression, as [`KeepassSettingsChanges::compression`] names it.
+    pub compression: String,
+    /// The key derivation, in words.
+    pub key_derivation: String,
+    /// The key derivation function, as [`KeepassSettingsChanges::kdf`] names it.
+    pub kdf: String,
+    /// Argon2 memory in KiB, exactly as the file holds it; absent for AES-KDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_memory_kib: Option<u64>,
+    /// Argon2 passes; absent for AES-KDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_iterations: Option<u64>,
+    /// Argon2 lanes; absent for AES-KDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_parallelism: Option<u32>,
+    /// AES-KDF rounds; absent for Argon2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_rounds: Option<u64>,
+    /// The recycle bin is on.
+    pub recycle_bin: bool,
+    /// The folder the bin is, by its name; absent when the file names none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recycle_bin_group: Option<String>,
+    /// How many earlier versions an item keeps; -1 for no limit.
+    pub history_max_items: i64,
+    /// How many bytes of earlier versions an item keeps; -1 for no limit.
+    pub history_max_size: i64,
+}
+
+/// Answer to [`Request::VaultKeepassSettingsSet`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeepassSettingsChanged {
+    /// The settings that changed, by name as the dialog gave them: `key-derivation`,
+    /// `cipher`, `history-max-items` and so on.
+    pub changed: Vec<String>,
+    /// The settings now.
+    pub settings: KeepassSettings,
+    /// Lowering a history limit deletes the older versions the next time an item is saved.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prunes_history: bool,
+    /// Why the vault on this device does not show the write yet, as for
+    /// [`VaultWritten::sync_problem`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_problem: Option<String>,
+}
+
 /// An SSH key item to create, for [`Request::VaultCreateSshKey`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultNewSshKey {
@@ -3126,6 +3265,10 @@ pub enum TerminalAction {
     /// Delete earlier versions of the item in the subject for good; the ask's details say
     /// which. A client older than it reads [`TerminalAction::Other`].
     RemoveHistory,
+    /// Change settings of the KeePass database in the subject; the ask's details list each
+    /// with its value before and after. A client older than it reads
+    /// [`TerminalAction::Other`].
+    ChangeSettings,
     /// An action from a newer daemon.
     #[serde(other)]
     Other,
@@ -3539,7 +3682,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 53] = [
+const KNOWN_REQUESTS: [&str; 55] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -3589,6 +3732,8 @@ const KNOWN_REQUESTS: [&str; 53] = [
     "vault-history",
     "vault-history-restore",
     "vault-history-remove",
+    "vault-keepass-settings",
+    "vault-keepass-settings-set",
     "stop",
     "watch",
     "open-window",
@@ -4104,6 +4249,10 @@ mod tests {
             Request::VaultHistoryRestore { item: "GitHub".into(), number: 2 },
             Request::VaultHistoryRemove { item: "GitHub".into(), number: Some(1) },
             Request::VaultHistoryRemove { item: "GitHub".into(), number: None },
+            Request::VaultKeepassSettings { prompt: true },
+            Request::VaultKeepassSettings { prompt: false },
+            Request::VaultKeepassSettingsSet { changes: KeepassSettingsChanges::default() },
+            Request::VaultKeepassSettingsSet { changes: sample_settings_changes() },
             Request::Stop,
             Request::Watch,
             Request::OpenWindow,
@@ -4212,6 +4361,66 @@ mod tests {
         assert_eq!(
             String::from_utf8(line).unwrap(),
             "{\"response\":\"vault-trash-emptied\",\"items\":4,\"folders\":1}\n"
+        );
+    }
+
+    #[test]
+    fn settings_requests_and_their_answers_have_a_stable_wire_form() {
+        assert_eq!(
+            request_line(&Request::VaultKeepassSettings { prompt: true }),
+            "{\"version\":1,\"request\":\"vault-keepass-settings\"}\n"
+        );
+        assert_eq!(
+            request_line(&Request::VaultKeepassSettings { prompt: false }),
+            "{\"version\":1,\"request\":\"vault-keepass-settings\",\"prompt\":false}\n"
+        );
+        assert_eq!(
+            request_line(&Request::VaultKeepassSettingsSet {
+                changes: KeepassSettingsChanges {
+                    kdf_defaults: true,
+                    history_max_size: Some(-1),
+                    ..KeepassSettingsChanges::default()
+                },
+            }),
+            "{\"version\":1,\"request\":\"vault-keepass-settings-set\",\"changes\":\
+             {\"kdf_defaults\":true,\"history_max_size\":-1}}\n"
+        );
+        // A client older than a field leaves it out: the setting stays as it is.
+        let read: Request = serde_json::from_str(
+            "{\"version\":1,\"request\":\"vault-keepass-settings-set\",\"changes\":{}}",
+        )
+        .unwrap();
+        assert_eq!(
+            read,
+            Request::VaultKeepassSettingsSet { changes: KeepassSettingsChanges::default() }
+        );
+        let mut line = Vec::new();
+        write_response(
+            &mut line,
+            &Response::VaultKeepassSettingsChanged(KeepassSettingsChanged {
+                changed: vec!["name".into()],
+                settings: KeepassSettings {
+                    kdf_memory_kib: None,
+                    kdf_iterations: None,
+                    kdf_parallelism: None,
+                    kdf_rounds: Some(100_000),
+                    recycle_bin_group: None,
+                    kdf: "aes-kdf".into(),
+                    ..sample_keepass_settings()
+                },
+                prunes_history: false,
+                sync_problem: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "{\"response\":\"vault-keepass-settings-changed\",\"changed\":[\"name\"],\
+             \"settings\":{\"path\":\"/home/ana/vault.kdbx\",\"format\":\"KDBX 4.0\",\
+             \"name\":\"Home\",\"description\":\"\",\"cipher\":\"aes256\",\
+             \"compression\":\"gzip\",\"key_derivation\":\"Argon2id, 64 MiB, 10 iterations, \
+             parallelism 2\",\"kdf\":\"aes-kdf\",\"kdf_rounds\":100000,\"recycle_bin\":true,\
+             \"history_max_items\":10,\"history_max_size\":6291456}}\n"
         );
     }
 
@@ -6179,6 +6388,41 @@ mod tests {
         assert!(!read.update_installed, "(older daemon): expected update_installed = false");
     }
 
+    fn sample_settings_changes() -> KeepassSettingsChanges {
+        KeepassSettingsChanges {
+            name: Some("Home".into()),
+            cipher: Some("chacha20".into()),
+            kdf: Some("argon2id".into()),
+            kdf_memory_kib: Some(128 * 1024),
+            kdf_iterations: Some(12),
+            kdf_parallelism: Some(4),
+            recycle_bin: Some(false),
+            history_max_items: Some(-1),
+            ..KeepassSettingsChanges::default()
+        }
+    }
+
+    fn sample_keepass_settings() -> KeepassSettings {
+        KeepassSettings {
+            path: "/home/ana/vault.kdbx".into(),
+            format: "KDBX 4.0".into(),
+            name: "Home".into(),
+            description: String::new(),
+            cipher: "aes256".into(),
+            compression: "gzip".into(),
+            key_derivation: "Argon2id, 64 MiB, 10 iterations, parallelism 2".into(),
+            kdf: "argon2id".into(),
+            kdf_memory_kib: Some(64 * 1024),
+            kdf_iterations: Some(10),
+            kdf_parallelism: Some(2),
+            kdf_rounds: None,
+            recycle_bin: true,
+            recycle_bin_group: Some("Recycle Bin".into()),
+            history_max_items: 10,
+            history_max_size: 6_291_456,
+        }
+    }
+
     fn sample_quick_unlock() -> VaultQuickUnlock {
         VaultQuickUnlock {
             enabled: true,
@@ -6304,6 +6548,13 @@ mod tests {
                 removed: 2,
                 versions: 0,
                 sync_problem: Some("the file changed on disk".into()),
+            }),
+            Response::VaultKeepassSettings(sample_keepass_settings()),
+            Response::VaultKeepassSettingsChanged(KeepassSettingsChanged {
+                changed: vec!["key-derivation".into(), "history-max-items".into()],
+                settings: sample_keepass_settings(),
+                prunes_history: true,
+                sync_problem: None,
             }),
             Response::KeepassCreated(KeepassCreated {
                 path: "/home/ana/vault.kdbx".into(),
@@ -6705,14 +6956,20 @@ mod tests {
                 | "vault-history-restore"
                 | "vault-history-remove"
                 | "vault-keepass-create"
-                | "vault-keepass-change-key" => AnswerWait::OnPerson,
-                "vault-items" | "vault-trashed" | "vault-get" | "vault-folders"
-                | "vault-history" => {
+                | "vault-keepass-change-key"
+                | "vault-keepass-settings-set" => AnswerWait::OnPerson,
+                "vault-items"
+                | "vault-trashed"
+                | "vault-get"
+                | "vault-folders"
+                | "vault-history"
+                | "vault-keepass-settings" => {
                     let asks = matches!(
                         request,
                         Request::VaultItems { prompt: true, .. }
                             | Request::VaultFolders { prompt: true }
                             | Request::VaultHistory { prompt: true, .. }
+                            | Request::VaultKeepassSettings { prompt: true }
                             | Request::VaultTrashed { prompt: true, .. }
                             | Request::VaultGet { prompt: true, .. }
                     );

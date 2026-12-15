@@ -7,9 +7,10 @@ use std::ffi::OsString;
 use chaveiro_core::policy::Retention;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
-    PasswordRules, SecretText, SshKeyMaterial, VaultCard, VaultCardChanges, VaultCustomField,
-    VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultLogin, VaultLoginChanges,
-    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
+    KeepassSettingsChanges, PasswordRules, SecretText, SshKeyMaterial, VaultCard, VaultCardChanges,
+    VaultCustomField, VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultLogin,
+    VaultLoginChanges, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges,
+    VaultSshKeyPolicy,
 };
 use lexopt::prelude::*;
 use zeroize::Zeroizing;
@@ -191,6 +192,13 @@ pub fn usage() -> String {
             tr!("Change the master key of the KeePass database the agent serves.\n\
                  The agent asks for the current password, then the new one\n\
                  twice unless --keep-password; quick unlock turns off"),
+        ),
+        (
+            "  vault keepass settings",
+            tr!("Show the KeePass database's key derivation, cipher, compression,\n\
+                 name, description, recycle bin and history limits. With an\n\
+                 option below, change them: the agent asks first, and for the\n\
+                 master password when the key derivation gets cheaper to guess"),
         ),
         ("  gui", tr!("Open the agent's password manager window, or bring it forward")),
         ("  log", tr!("The latest entries of the audit log")),
@@ -391,6 +399,51 @@ pub fn usage() -> String {
             "      --keep-password",
             tr!("Keep the master password and change the key file only\n\
                  (vault keepass change-key)"),
+        ),
+        ("      --description <text>", tr!("The database's description (vault keepass settings)")),
+        ("      --cipher <name>", tr!("aes256, chacha20 or twofish (vault keepass settings)")),
+        ("      --compression <name>", tr!("gzip or none (vault keepass settings)")),
+        (
+            "      --kdf <name>",
+            tr!("argon2id, argon2d or aes-kdf (vault keepass settings). Moving to\n\
+                 a cheaper function, or lowering a number below, asks for the\n\
+                 master password"),
+        ),
+        (
+            "      --kdf-memory <size>",
+            tr!(
+                "Argon2 memory, 1 to 1024 MiB; 64 is MiB, 1536KiB is KiB\n(vault keepass settings)"
+            ),
+        ),
+        (
+            "      --kdf-iterations <n>",
+            tr!("Argon2 passes, 1 to 1024; memory times passes is at most\n\
+                 32768 MiB (vault keepass settings)"),
+        ),
+        ("      --kdf-parallelism <n>", tr!("Argon2 lanes, 1 to 64 (vault keepass settings)")),
+        (
+            "      --kdf-rounds <n>",
+            tr!("AES-KDF rounds, 60000 to 1000000000 (vault keepass settings)"),
+        ),
+        (
+            "      --kdf-defaults",
+            tr!("Start from the KeePassXC defaults: Argon2id, 64 MiB, 10\n\
+                 passes, 2 lanes (vault keepass settings)"),
+        ),
+        (
+            "      --recycle-bin <on|off>",
+            tr!("Whether deleting moves an item to the recycle bin (vault\n\
+                 keepass settings)"),
+        ),
+        (
+            "      --history-max-items <n>",
+            tr!("How many earlier versions an entry keeps, 0 to 100000, or\n\
+                 none (vault keepass settings)"),
+        ),
+        (
+            "      --history-max-size <MiB>",
+            tr!("How many MiB of earlier versions an entry keeps, 0 to 1024,\n\
+                 or none (vault keepass settings)"),
         ),
         ("  -n, --lines <n>", tr!("How many log entries to show (log; default 20)")),
         (
@@ -703,6 +756,18 @@ pub enum Command {
         remove_key_file: bool,
         /// Keep the master password: `--keep-password`.
         keep_password: bool,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault keepass settings`: show the database's settings.
+    VaultKeepassSettings {
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault keepass settings <option>...`: change them.
+    VaultKeepassSettingsSet {
+        /// What to change, as the options gave it.
+        changes: KeepassSettingsChanges,
         /// Print JSON.
         json: bool,
     },
@@ -1149,7 +1214,7 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         history [<item> | restore <item> <number> | remove <item> [<number>]] | \
                         generate | \
                         login [<email>] | logout | quick-unlock [status | enable | disable] | \
-                        keepass [create <file> | change-key]] | \
+                        keepass [create <file> | change-key | settings]] | \
                         gui | log | reload | stop | \
                         autostart [enable | disable]";
 
@@ -1204,7 +1269,7 @@ fn command_words(words: &[String]) -> (String, usize) {
     };
     let named = match (words.get(1).map(String::as_str), words.get(2).map(String::as_str)) {
         // The groups of three words.
-        (Some("keepass"), Some("create" | "change-key"))
+        (Some("keepass"), Some("create" | "change-key" | "settings"))
         | (Some("folder"), Some("list" | "rename" | "move" | "remove" | "restore"))
         | (Some("trash"), Some("empty"))
         | (Some("history"), Some("restore" | "remove"))
@@ -1232,7 +1297,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "vault edit" | "vault rm" | "vault restore" => Some("one item"),
         "vault login" => Some("at most one email"),
         "vault approve" => Some("at most one vault"),
-        "vault keepass" => Some("create <file> or change-key"),
+        "vault keepass" => Some("create <file>, change-key or settings"),
         "vault folder" => {
             Some("list, rename <folder> <name>, move <folder>, remove <folder> or restore <folder>")
         }
@@ -1243,6 +1308,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "vault folder rename" => Some("one folder and its new name"),
         "vault folder move" | "vault folder remove" | "vault folder restore" => Some("one folder"),
         "vault keepass create" => Some("one database file"),
+        "vault keepass settings" => Some("no word, only options"),
         _ => None,
     }
 }
@@ -1956,6 +2022,121 @@ const SSH_KEY_OPTIONS: [&str; 10] = [
     "--reset-policy",
 ];
 
+/// The options `vault keepass settings` takes besides `--name`, which it shares with
+/// `vault edit`.
+const SETTINGS_OPTIONS: [&str; 12] = [
+    "--description",
+    "--cipher",
+    "--compression",
+    "--kdf",
+    "--kdf-memory",
+    "--kdf-iterations",
+    "--kdf-parallelism",
+    "--kdf-rounds",
+    "--kdf-defaults",
+    "--recycle-bin",
+    "--history-max-items",
+    "--history-max-size",
+];
+
+/// The settings options, as given. The values are checked against their ranges by the
+/// agent, which names the range; here a word that is no number or no choice is refused.
+#[derive(Default)]
+struct SettingsOptions {
+    /// Each option given, by name, to say which one a command does not take.
+    given: Vec<&'static str>,
+    changes: KeepassSettingsChanges,
+}
+
+impl SettingsOptions {
+    /// The option `--<long>` among these.
+    fn named(long: &str) -> Option<&'static str> {
+        SETTINGS_OPTIONS.iter().find(|option| option.strip_prefix("--") == Some(long)).copied()
+    }
+
+    /// Takes option `name`, one of [`SettingsOptions::named`], and its value from `parser`.
+    fn take(&mut self, name: &'static str, parser: &mut lexopt::Parser) -> Result<(), String> {
+        self.given.push(name);
+        let changes = &mut self.changes;
+        match name {
+            "--description" => changes.description = Some(option_value(parser, name, "a text")?),
+            "--cipher" => changes.cipher = Some(option_value(parser, name, "a cipher")?),
+            "--compression" => {
+                changes.compression = Some(option_value(parser, name, "gzip or none")?);
+            }
+            "--kdf" => changes.kdf = Some(option_value(parser, name, "a function")?),
+            "--kdf-memory" => {
+                changes.kdf_memory_kib = Some(memory_option(parser, name)?);
+            }
+            "--kdf-iterations" => {
+                changes.kdf_iterations = Some(number_option(parser, name, "a number of passes")?);
+            }
+            "--kdf-parallelism" => {
+                changes.kdf_parallelism = Some(
+                    u32::try_from(number_option(parser, name, "a number of lanes")?)
+                        .unwrap_or(u32::MAX),
+                );
+            }
+            "--kdf-rounds" => {
+                changes.kdf_rounds = Some(number_option(parser, name, "a number of rounds")?);
+            }
+            "--kdf-defaults" => changes.kdf_defaults = true,
+            "--recycle-bin" => {
+                let word = option_value(parser, name, "on or off")?;
+                changes.recycle_bin = Some(match word.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        return Err(format!("({name}): expected on | off | received: {other:?}"));
+                    }
+                });
+            }
+            "--history-max-items" => {
+                changes.history_max_items = Some(limit_option(parser, name, 1)?);
+            }
+            // The size is given in MiB and travels in bytes, as the file holds it.
+            _ => changes.history_max_size = Some(limit_option(parser, name, 1024 * 1024)?),
+        }
+        Ok(())
+    }
+}
+
+/// The value of a number option, whole and not negative.
+fn number_option(parser: &mut lexopt::Parser, option: &str, what: &str) -> Result<u64, String> {
+    let text = option_value(parser, option, what)?;
+    text.parse().map_err(|_| format!("({option}): expected {what} | received: {text:?}"))
+}
+
+/// The value of `--kdf-memory`, in KiB: a number of MiB (`64`), or of KiB with a suffix
+/// (`1536KiB`), so that a size the file holds in KiB, which `vault keepass settings` prints
+/// as it is, can be given back without rounding.
+fn memory_option(parser: &mut lexopt::Parser, option: &str) -> Result<u64, String> {
+    let text = option_value(parser, option, "a size in MiB, or in KiB with a KiB suffix")?;
+    let (digits, unit) = match text.strip_suffix("KiB") {
+        Some(digits) => (digits, 1),
+        None => (text.strip_suffix("MiB").unwrap_or(&text), 1024),
+    };
+    digits.parse::<u64>().ok().and_then(|size| size.checked_mul(unit)).ok_or_else(|| {
+        format!(
+            "({option}): expected a size in MiB, or in KiB with a KiB suffix | received: {text:?}"
+        )
+    })
+}
+
+/// The value of a history limit option: a count (times `unit`) or `none` for no limit, which
+/// the file holds as -1.
+fn limit_option(parser: &mut lexopt::Parser, option: &str, unit: i64) -> Result<i64, String> {
+    let text = option_value(parser, option, "a number or none")?;
+    if text == "none" {
+        return Ok(-1);
+    }
+    text.parse::<i64>()
+        .ok()
+        .filter(|count| *count >= 0)
+        .and_then(|count| count.checked_mul(unit))
+        .ok_or_else(|| format!("({option}): expected a number from 0 or none | received: {text:?}"))
+}
+
 /// The key type and policy options, as given.
 #[derive(Default)]
 struct SshKeyOptions {
@@ -2156,13 +2337,15 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultHistoryRestore { .. }
             | Command::VaultHistoryRemove { .. }
             | Command::VaultKeepassChangeKey { .. }
+            | Command::VaultKeepassSettings { .. }
+            | Command::VaultKeepassSettingsSet { .. }
     )
 }
 
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
 const VAULT_COMMANDS: &str = "vault, vault status, unlock, lock, login, logout, sync, \
      approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, trash empty, \
-     history, keepass change-key, ssh new \
+     history, keepass change-key, keepass settings, ssh new \
      or ssh import";
 
 /// Parses the arguments after the program name into the command alone; see
@@ -2192,6 +2375,7 @@ pub fn parse_invocation(
     let mut keep_for: Option<String> = None;
     let mut write = WriteOptions::default();
     let mut ssh_key = SshKeyOptions::default();
+    let mut settings = SettingsOptions::default();
 
     // Set right after a bare secret option such as `--totp`: a word there is most likely
     // the secret, meant as its value, and is refused without being shown.
@@ -2228,6 +2412,12 @@ pub fn parse_invocation(
             && let Some(name) = SshKeyOptions::named(long)
         {
             ssh_key.take(name, &mut parser)?;
+            continue;
+        }
+        if let Long(long) = argument
+            && let Some(name) = SettingsOptions::named(long)
+        {
+            settings.take(name, &mut parser)?;
             continue;
         }
         match argument {
@@ -2415,6 +2605,19 @@ pub fn parse_invocation(
             key_file: key_file.take(),
             json,
         },
+        ["vault", "keepass", "settings"] => {
+            write.refuse_others(&["--name"], &words)?;
+            let mut changes = std::mem::take(&mut settings.changes);
+            changes.name = write.name.take();
+            // The options were taken: left alone they would be refused below.
+            settings.given.clear();
+            write.given.clear();
+            if changes == KeepassSettingsChanges::default() {
+                Command::VaultKeepassSettings { json }
+            } else {
+                Command::VaultKeepassSettingsSet { changes, json }
+            }
+        }
         ["vault", "keepass", "change-key"] => {
             keepass_change_key(key_file.take(), no_key_file, keep_password, json)?
         }
@@ -2520,6 +2723,8 @@ pub fn parse_invocation(
             | Command::VaultHistoryRemove { .. }
             | Command::VaultKeepassCreate { .. }
             | Command::VaultKeepassChangeKey { .. }
+            | Command::VaultKeepassSettings { .. }
+            | Command::VaultKeepassSettingsSet { .. }
             | Command::Log { .. }
     );
     if json && !takes_json {
@@ -2554,6 +2759,10 @@ pub fn parse_invocation(
         if given && !changes_key {
             return Err(option_misplaced(option, "vault keepass change-key", &words));
         }
+    }
+    // Taken by `vault keepass settings` above; left here, they were given to another command.
+    if let Some(option) = settings.given.first() {
+        return Err(option_misplaced(option, "vault keepass settings", &words));
     }
     // Taken by the write commands above; left here, they were given to another one.
     write.refuse_others(&[], &words)?;
@@ -3162,9 +3371,11 @@ mod tests {
             "autostart disable",
             "vault keepass create <file>",
             "vault keepass change-key",
+            "vault keepass settings",
             "--key-file <file>",
             "--no-key-file",
             "--keep-password",
+            "--kdf-defaults",
             "--json",
             "--public",
             "--lines",
@@ -4665,6 +4876,146 @@ mod tests {
     }
 
     #[test]
+    fn keepass_settings_without_an_option_shows_and_with_one_changes() {
+        assert_eq!(
+            parse_all(&["vault", "keepass", "settings"]),
+            Ok(Command::VaultKeepassSettings { json: false })
+        );
+        assert_eq!(
+            parse_all(&["--json", "vault", "keepass", "settings"]),
+            Ok(Command::VaultKeepassSettings { json: true })
+        );
+        assert_eq!(
+            parse_all(&[
+                "vault",
+                "keepass",
+                "settings",
+                "--name",
+                "Home",
+                "--description",
+                "Family",
+                "--cipher",
+                "chacha20",
+                "--compression",
+                "none",
+                "--kdf",
+                "argon2d",
+                "--kdf-memory",
+                "128",
+                "--kdf-iterations",
+                "12",
+                "--kdf-parallelism",
+                "4",
+                "--recycle-bin",
+                "off",
+                "--history-max-items",
+                "none",
+                "--history-max-size",
+                "2",
+            ]),
+            Ok(Command::VaultKeepassSettingsSet {
+                changes: KeepassSettingsChanges {
+                    name: Some("Home".into()),
+                    description: Some("Family".into()),
+                    cipher: Some("chacha20".into()),
+                    compression: Some("none".into()),
+                    kdf: Some("argon2d".into()),
+                    kdf_memory_kib: Some(128 * 1024),
+                    kdf_iterations: Some(12),
+                    kdf_parallelism: Some(4),
+                    recycle_bin: Some(false),
+                    history_max_items: Some(-1),
+                    history_max_size: Some(2 * 1024 * 1024),
+                    ..KeepassSettingsChanges::default()
+                },
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_all(&["vault", "keepass", "settings", "--kdf-defaults", "--kdf-rounds", "70000"]),
+            Ok(Command::VaultKeepassSettingsSet {
+                changes: KeepassSettingsChanges {
+                    kdf_defaults: true,
+                    kdf_rounds: Some(70_000),
+                    ..KeepassSettingsChanges::default()
+                },
+                json: false,
+            })
+        );
+    }
+
+    #[test]
+    fn kdf_memory_takes_mib_or_exact_kib_so_a_shown_size_goes_back_unrounded() {
+        for (given, kib) in [("64", 64 * 1024), ("64MiB", 64 * 1024), ("1536KiB", 1536)] {
+            assert_eq!(
+                parse_all(&["vault", "keepass", "settings", "--kdf-memory", given]),
+                Ok(Command::VaultKeepassSettingsSet {
+                    changes: KeepassSettingsChanges {
+                        kdf_memory_kib: Some(kib),
+                        ..KeepassSettingsChanges::default()
+                    },
+                    json: false,
+                }),
+                "(--kdf-memory {given})"
+            );
+        }
+        assert_eq!(
+            parse_all(&["vault", "keepass", "settings", "--kdf-memory", "1.5"]).unwrap_err(),
+            "(--kdf-memory): expected a size in MiB, or in KiB with a KiB suffix | received: \"1.5\""
+        );
+    }
+
+    #[test]
+    fn keepass_settings_refuses_a_value_that_is_no_number_or_choice_and_names_it() {
+        for (arguments, expected) in [
+            (
+                &["vault", "keepass", "settings", "--kdf-memory", "lots"][..],
+                "(--kdf-memory): expected a size in MiB, or in KiB with a KiB suffix | received: \"lots\"",
+            ),
+            (
+                &["vault", "keepass", "settings", "--kdf-memory", "-1"][..],
+                "(--kdf-memory): expected a size in MiB, or in KiB with a KiB suffix | received: \"-1\"",
+            ),
+            (
+                &["vault", "keepass", "settings", "--recycle-bin", "maybe"][..],
+                "(--recycle-bin): expected on | off | received: \"maybe\"",
+            ),
+            (
+                &["vault", "keepass", "settings", "--history-max-items", "-3"][..],
+                "(--history-max-items): expected a number from 0 or none | received: \"-3\"",
+            ),
+            (
+                &["vault", "keepass", "settings", "--history-max-size", "99999999999999999"][..],
+                "(--history-max-size): expected a number from 0 or none | received: \
+                 \"99999999999999999\"",
+            ),
+            (
+                &["vault", "keepass", "settings", "--cipher"][..],
+                "(--cipher): expected a cipher after it | received: nothing",
+            ),
+        ] {
+            assert_eq!(parse_all(arguments).unwrap_err(), expected, "({arguments:?})");
+        }
+    }
+
+    #[test]
+    fn a_settings_option_on_another_command_is_refused_naming_where_it_belongs() {
+        assert_eq!(
+            parse_all(&["vault", "list", "--cipher", "aes256"]).unwrap_err(),
+            "(--cipher): expected it with vault keepass settings | received: it with vault list"
+        );
+        assert_eq!(
+            parse_all(&["vault", "keepass", "change-key", "--kdf-defaults"]).unwrap_err(),
+            "(--kdf-defaults): expected it with vault keepass settings | received: it with \
+             vault keepass change-key"
+        );
+        // `--name` is the write option; settings takes it and nothing else of them.
+        assert!(parse_all(&["vault", "keepass", "settings", "--notes", "x"]).is_err());
+        // A word after settings is no setting: only options change them.
+        assert!(parse_all(&["vault", "keepass", "settings", "extra"]).is_err());
+    }
+
+    #[test]
     fn the_keepass_commands_take_their_options() {
         let change = |key_file: Option<&str>, remove_key_file, keep_password| {
             Command::VaultKeepassChangeKey {
@@ -4738,7 +5089,7 @@ mod tests {
             ),
             (
                 &["vault", "keepass"],
-                "(vault keepass): expected create <file> or change-key | received: none",
+                "(vault keepass): expected create <file>, change-key or settings | received: none",
             ),
         ];
         for (words, expected) in cases {

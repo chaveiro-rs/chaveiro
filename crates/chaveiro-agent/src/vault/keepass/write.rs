@@ -33,10 +33,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use chaveiro_core::kdf::KdfCost;
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
-    Applied, Change, CompositeKey, Context, Difference, EditError, Editor, EntryEdit, GroupEdit,
-    GroupSummary, Header, KdbxError, NewEntry, NewGroup, ParseLimits, Saved, Uuid,
+    Applied, Argon2Variant, Change, Cipher, CompositeKey, Compression, Context, Difference,
+    EditError, Editor, EntryEdit, GroupEdit, GroupSummary, Header, KdbxError, Kdf, NewEntry,
+    NewGroup, ParseLimits, Saved, SettingsEdit, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
@@ -53,14 +55,14 @@ use super::mapping::{
 use super::move_check::{entry_parts, is_passkey_string};
 use super::typed::{card_edit, card_of, identity_edit, identity_of, new_card, new_identity};
 use super::{
-    FileRead, KeePassAccount, KeePassLocation, OpenedFile, ReadForWrite, accepted_cost,
+    FileRead, KeePassAccount, KeePassLocation, OpenedFile, ReadForWrite, accepted_cost, cost_of,
     in_database, open_transformed, read_database_file, read_only_reason, stamp_of,
     transform_limits, unix_now,
 };
 use crate::vault::{
-    ChosenFolder, EditableItem, FolderListing, FolderWrite, HistoryVersion, HistoryWrite,
-    ItemExtras, SentWrite, SyncError, VaultError, VaultWrite, VaultWriting, WriteDone, WriteError,
-    WriteSend,
+    ChosenFolder, DatabaseSettings, EditableItem, FolderListing, FolderWrite, HistoryVersion,
+    HistoryWrite, ItemExtras, SentWrite, SettingsWrite, SyncError, VaultError, VaultWrite,
+    VaultWriting, WriteDone, WriteError, WriteSend,
 };
 
 impl VaultWriting for KeePassAccount {
@@ -268,6 +270,33 @@ impl VaultWriting for KeePassAccount {
         // The entry was looked up by the caller. The editor refuses one the file no longer
         // has, or one in the recycle bin, when the change is applied to the file as it is.
         self.start_planned(Planned { change, place: None }, id.to_owned())
+    }
+
+    fn database_settings(&self) -> Result<DatabaseSettings, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(database settings): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let editor =
+            unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
+        settings_of(&editor)
+    }
+
+    fn start_settings_write(&mut self, write: SettingsWrite<'_>) -> Result<WriteSend, WriteError> {
+        if self.unlocked.is_none() {
+            return Err(WriteError::NotUnlocked(
+                "(database settings): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        }
+        let edit = settings_edit_of(write)?;
+        // Applied to the file as it is when the write lands, and replayed over another
+        // program's save by the editor's rule: a setting they changed to something else is
+        // a conflict, one they changed to what is wanted adds nothing.
+        self.start_planned(
+            Planned { change: Change::EditSettings(edit), place: None },
+            String::new(),
+        )
     }
 
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
@@ -902,6 +931,114 @@ fn folder_listings(groups: &[GroupSummary]) -> Vec<FolderListing> {
     outside.chain(inside).collect()
 }
 
+/// The words a cipher is named by in a request and an answer.
+const fn cipher_name(cipher: Cipher) -> &'static str {
+    match cipher {
+        Cipher::Aes256Cbc => "aes256",
+        Cipher::ChaCha20 => "chacha20",
+        Cipher::Twofish256Cbc => "twofish",
+        // A cipher a newer editor knows and this build does not name.
+        _ => "unknown",
+    }
+}
+
+/// The words a compression is named by in a request and an answer.
+const fn compression_name(compression: Compression) -> &'static str {
+    match compression {
+        Compression::None => "none",
+        Compression::Gzip => "gzip",
+        _ => "unknown",
+    }
+}
+
+/// The settings `editor` holds, in the vault's terms.
+fn settings_of(editor: &Editor) -> Result<DatabaseSettings, WriteError> {
+    let settings = editor
+        .settings()
+        .map_err(|error| WriteError::Unavailable(format!("(database settings): {error}")))?;
+    let kdf = cost_of(settings.kdf).map_err(WriteError::Unavailable)?;
+    let bin_name = settings.recycle_bin_group.and_then(|uuid| {
+        editor.groups().into_iter().find(|group| group.uuid == uuid).map(|group| group.name)
+    });
+    Ok(DatabaseSettings {
+        format: format!("KDBX {}", settings.version),
+        name: settings.name,
+        description: settings.description,
+        cipher: cipher_name(settings.cipher).to_owned(),
+        compression: compression_name(settings.compression).to_owned(),
+        kdf,
+        recycle_bin: settings.recycle_bin,
+        recycle_bin_group: bin_name,
+        history_max_items: settings.history_max_items,
+        history_max_size: settings.history_max_size,
+    })
+}
+
+/// The editor's settings change for `write`, refusing a cipher, compression or key
+/// derivation the editor cannot write.
+fn settings_edit_of(write: SettingsWrite<'_>) -> Result<SettingsEdit, WriteError> {
+    let cipher = write
+        .cipher
+        .map(|name| match name {
+            "aes256" => Ok(Cipher::Aes256Cbc),
+            "chacha20" => Ok(Cipher::ChaCha20),
+            "twofish" => Ok(Cipher::Twofish256Cbc),
+            other => Err(WriteError::Refused(format!(
+                "(cipher): expected aes256, chacha20 or twofish | received: {other:?}"
+            ))),
+        })
+        .transpose()?;
+    let compression = write
+        .compression
+        .map(|name| match name {
+            "gzip" => Ok(Compression::Gzip),
+            "none" => Ok(Compression::None),
+            other => Err(WriteError::Refused(format!(
+                "(compression): expected gzip or none | received: {other:?}"
+            ))),
+        })
+        .transpose()?;
+    let kdf = write.kdf.map(kdf_of_cost).transpose()?;
+    Ok(SettingsEdit {
+        name: write.name.map(str::to_owned),
+        description: write.description.map(str::to_owned),
+        cipher,
+        compression,
+        kdf,
+        recycle_bin: write.recycle_bin,
+        history_max_items: write.history_max_items,
+        history_max_size: write.history_max_size,
+    })
+}
+
+/// The key derivation a database is saved with for `cost`: Argon2 at version 0x13, as
+/// KeePassXC writes it.
+fn kdf_of_cost(cost: KdfCost) -> Result<Kdf, WriteError> {
+    match cost {
+        KdfCost::AesKdf { rounds } => Ok(Kdf::AesKdf { rounds }),
+        KdfCost::Argon2 { variant, iterations, memory_kib, parallelism } => Ok(Kdf::Argon2 {
+            variant: match variant {
+                chaveiro_core::kdf::Argon2Variant::D => Argon2Variant::D,
+                chaveiro_core::kdf::Argon2Variant::Id => Argon2Variant::Id,
+            },
+            version: 0x13,
+            memory_bytes: memory_kib.saturating_mul(1024),
+            iterations,
+            parallelism: u32::try_from(parallelism).map_err(|_| {
+                WriteError::Refused(format!(
+                    "(key derivation): expected parallelism a lane count below 2^32 | \
+                     received: {parallelism}"
+                ))
+            })?,
+        }),
+        KdfCost::Pbkdf2 { .. } => Err(WriteError::Refused(
+            "(key derivation): expected Argon2 or AES-KDF | received: PBKDF2, which a KeePass \
+             database does not use"
+                .to_owned(),
+        )),
+    }
+}
+
 /// The change a folder write is, worked out against a file's `groups`.
 ///
 /// # Errors
@@ -1022,4 +1159,78 @@ pub(super) fn random_uuid() -> Result<Uuid, WriteError> {
         ))
     })?;
     Ok(Uuid::from_bytes(bytes))
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn a_settings_write_names_the_cipher_compression_and_key_derivation_the_editor_takes() {
+        let edit = settings_edit_of(SettingsWrite {
+            cipher: Some("twofish"),
+            compression: Some("none"),
+            kdf: Some(KdfCost::Argon2 {
+                variant: chaveiro_core::kdf::Argon2Variant::D,
+                iterations: 3,
+                memory_kib: 2048,
+                parallelism: 2,
+            }),
+            recycle_bin: Some(false),
+            ..SettingsWrite::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            (edit.cipher, edit.compression, edit.kdf, edit.recycle_bin),
+            (
+                Some(Cipher::Twofish256Cbc),
+                Some(Compression::None),
+                Some(Kdf::Argon2 {
+                    variant: Argon2Variant::D,
+                    version: 0x13,
+                    memory_bytes: 2 * 1024 * 1024,
+                    iterations: 3,
+                    parallelism: 2,
+                }),
+                Some(false)
+            )
+        );
+    }
+
+    #[test]
+    fn a_name_the_editor_does_not_take_is_refused_with_the_value() {
+        for (write, expected) in [
+            (
+                SettingsWrite { cipher: Some("rc4"), ..SettingsWrite::default() },
+                "(cipher): expected aes256, chacha20 or twofish | received: \"rc4\"",
+            ),
+            (
+                SettingsWrite { compression: Some("zip"), ..SettingsWrite::default() },
+                "(compression): expected gzip or none | received: \"zip\"",
+            ),
+            (
+                SettingsWrite {
+                    kdf: Some(KdfCost::Pbkdf2 { iterations: 1 }),
+                    ..SettingsWrite::default()
+                },
+                "(key derivation): expected Argon2 or AES-KDF | received: PBKDF2",
+            ),
+        ] {
+            let refused = settings_edit_of(write).unwrap_err();
+            assert!(
+                matches!(&refused, WriteError::Refused(text) if text.contains(expected)),
+                "expected {expected:?} | received: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_cipher_and_compression_has_the_name_a_request_gives_it() {
+        assert_eq!(
+            [Cipher::Aes256Cbc, Cipher::ChaCha20, Cipher::Twofish256Cbc].map(cipher_name),
+            ["aes256", "chacha20", "twofish"]
+        );
+        assert_eq!([Compression::None, Compression::Gzip].map(compression_name), ["none", "gzip"]);
+    }
 }

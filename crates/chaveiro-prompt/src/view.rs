@@ -309,6 +309,12 @@ fn delete_folder_for_good_warning() -> &'static str {
     )
 }
 
+fn database_loosening_warning() -> &'static str {
+    tr!(
+        "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
+    )
+}
+
 fn restore_history_warning() -> &'static str {
     tr!("The item as it is now goes into its history, so restoring that version brings it back.")
 }
@@ -404,7 +410,9 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
     );
     let unrecognized = matches!(request.action, Action::SshUnrecognized);
     let loosening = match &request.action {
-        Action::ChangePolicy { changes } => changes.iter().any(|change| change.loosens),
+        Action::ChangePolicy { changes } | Action::ChangeDatabaseSettings { changes } => {
+            changes.iter().any(|change| change.loosens)
+        }
         // The daemon asks about a reload only when it loosens something.
         Action::ReloadConfiguration { .. } => true,
         // Quick unlock trades some of the vault's protection for convenience.
@@ -449,6 +457,9 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
     // key by key, each followed by its changes.
     let mut facts: Vec<Fact> = match &request.action {
         Action::ChangePolicy { changes } => changes.iter().map(policy_change_fact).collect(),
+        Action::ChangeDatabaseSettings { changes } => {
+            changes.iter().map(database_setting_fact).collect()
+        }
         Action::ReloadConfiguration { keys, settings, .. } => keys
             .iter()
             .flat_map(|key| {
@@ -597,7 +608,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::Unlock => tr!("Unlock"),
             Action::Login => tr!("Log in"),
             Action::Reveal => tr!("Reveal"),
-            Action::ChangePolicy { .. } => tr!("Save"),
+            Action::ChangePolicy { .. } | Action::ChangeDatabaseSettings { .. } => tr!("Save"),
             Action::ReloadConfiguration { .. } => tr!("Load"),
             Action::ApproveVaultSources { .. } => tr!("Approve"),
             Action::SaveLogin { .. } | Action::SaveSshKey { .. } | Action::SaveItem { .. } => {
@@ -866,6 +877,12 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 tr!("Restore the folder \u{201c}{folder}\u{201d} from the trash?", folder = folder)
             }
             _ => tr!("Restore a folder from the trash?").into(),
+        },
+        Action::ChangeDatabaseSettings { .. } => match subject {
+            Subject::Database { path } => {
+                tr!("Change the settings of {name}?", name = file_name_of(path))
+            }
+            _ => tr!("Change the settings of a database?").into(),
         },
         Action::EmptyTrash { .. } => match subject {
             Subject::Database { path } => {
@@ -1217,7 +1234,8 @@ fn decline_label(action: &Action) -> &'static str {
         | Action::EnableQuickUnlock { .. }
         | Action::ApproveVaultSources { .. }
         | Action::CreateDatabase { .. }
-        | Action::ChangeMasterKey { .. } => tr!("Cancel"),
+        | Action::ChangeMasterKey { .. }
+        | Action::ChangeDatabaseSettings { .. } => tr!("Cancel"),
         _ => tr!("Deny"),
     }
 }
@@ -1362,6 +1380,33 @@ fn policy_change_fact(change: &PolicyChange) -> Fact {
     match known_label {
         Some(label) => Fact { label, value, caution: change.loosens },
         // A setting the dialog does not know is named, so the line is never a bare value.
+        None => Fact {
+            label: tr!("Setting"),
+            value: format!("{}: {value}", change.setting),
+            caution: change.loosens,
+        },
+    }
+}
+
+/// One setting of a database, what it was and what it becomes. The daemon writes both
+/// values in words already, so the line only gives them a label; a loosening change is
+/// marked.
+fn database_setting_fact(change: &PolicyChange) -> Fact {
+    let known = match change.setting.as_str() {
+        "name" => Some(tr!("Name")),
+        "description" => Some(tr!("Description")),
+        "cipher" => Some(tr!("Cipher")),
+        "compression" => Some(tr!("Compression")),
+        "key-derivation" => Some(tr!("Key derivation")),
+        "recycle-bin" => Some(tr!("Recycle bin")),
+        "history-max-items" => Some(tr!("Versions kept")),
+        "history-max-size" => Some(tr!("History size")),
+        _ => None,
+    };
+    let value = format!("{} \u{2192} {}", change.from, change.to);
+    match known {
+        Some(label) => Fact { label, value, caution: change.loosens },
+        // A setting this dialog does not know is named, so the line is never a bare value.
         None => Fact {
             label: tr!("Setting"),
             value: format!("{}: {value}", change.setting),
@@ -1902,6 +1947,8 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         Some(delete_for_good_warning())
     } else if matches!(action, Action::DeleteFolder { .. }) {
         Some(delete_folder_for_good_warning())
+    } else if matches!(action, Action::ChangeDatabaseSettings { .. }) {
+        loosening.then_some(database_loosening_warning())
     } else if matches!(action, Action::EmptyTrash { .. }) {
         Some(empty_trash_warning())
     } else if matches!(action, Action::RestoreHistory { .. }) {
@@ -2003,7 +2050,12 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             }
             // The password of the database as it is, as for a key change, unless the dialog
             // is about its contents.
-            Subject::Database { .. } if matches!(request.action, Action::EmptyTrash { .. }) => {
+            Subject::Database { .. }
+                if matches!(
+                    request.action,
+                    Action::EmptyTrash { .. } | Action::ChangeDatabaseSettings { .. }
+                ) =>
+            {
                 tr!("Master password").to_owned()
             }
             Subject::Database { .. } => tr!("Current master password").to_owned(),
@@ -3366,6 +3418,85 @@ mod tests {
         assert_eq!(view.secret_label.as_deref(), Some("Master password"));
     }
 
+    fn database_settings_request(ask: Ask, changes: Vec<PolicyChange>) -> PromptRequest {
+        PromptRequest {
+            subject: Subject::Database { path: "~/vaults/home.kdbx".into() },
+            ..vault_write_request(ask, Action::ChangeDatabaseSettings { changes })
+        }
+    }
+
+    #[test]
+    fn a_database_settings_change_lists_each_setting_and_marks_a_loosening_one() {
+        let change = |setting: &str, from: &str, to: &str, loosens: bool| PolicyChange {
+            setting: setting.into(),
+            from: from.into(),
+            to: to.into(),
+            loosens,
+        };
+        let view = describe(&database_settings_request(
+            Ask::MasterPassword,
+            vec![
+                change("key-derivation", "Argon2id, 64 MiB", "Argon2id, 16 MiB", true),
+                change("history-max-items", "10", "5", false),
+                change("lifetime", "a", "b", false),
+            ],
+        ));
+
+        assert_eq!(view.headline, "Change the settings of home.kdbx?");
+        assert_eq!((view.approve_label, view.decline_label), ("Save", "Cancel"));
+        let listed: Vec<_> = view
+            .facts
+            .iter()
+            .take(3)
+            .map(|fact| (fact.label, fact.value.as_str(), fact.caution))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Key derivation", "Argon2id, 64 MiB \u{2192} Argon2id, 16 MiB", true),
+                ("Versions kept", "10 \u{2192} 5", false),
+                ("Setting", "lifetime: a \u{2192} b", false),
+            ]
+        );
+        assert_eq!(view.warning, database_loosening_warning());
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert_eq!(view.secret_label.as_deref(), Some("Master password"));
+    }
+
+    #[test]
+    fn a_database_settings_change_that_loosens_nothing_is_a_plain_click() {
+        let view = describe(&database_settings_request(
+            Ask::Confirm,
+            vec![PolicyChange {
+                setting: "name".into(),
+                from: "Passwords".into(),
+                to: "Home".into(),
+                loosens: false,
+            }],
+        ));
+
+        assert_eq!(
+            view.facts.first().map(|fact| (fact.label, fact.caution)),
+            Some(("Name", false))
+        );
+        assert!(
+            view.warning.is_empty(),
+            "(raise): expected no warning | received: {}",
+            view.warning
+        );
+        assert_ne!(view.emblem, Emblem::Caution);
+        assert_eq!(view.secret_label, None);
+    }
+
+    #[test]
+    fn a_database_settings_change_without_a_database_still_says_what_it_does() {
+        let nameless = PromptRequest {
+            subject: Subject::Vault { account: "ana@example.com".into(), server: "x".into() },
+            ..database_settings_request(Ask::Confirm, Vec::new())
+        };
+        assert_eq!(describe(&nameless).headline, "Change the settings of a database?");
+    }
+
     #[test]
     fn a_folder_write_that_names_no_folder_still_says_what_it_does() {
         let nameless = |action| PromptRequest {
@@ -3690,7 +3821,7 @@ mod tests {
             let view = describe(&request);
             // A policy edit asks to change it; the button saves the edit, as in any editor.
             let verb = match request.action {
-                Action::ChangePolicy { .. } => "Change",
+                Action::ChangePolicy { .. } | Action::ChangeDatabaseSettings { .. } => "Change",
                 _ => view.approve_label.split(' ').next().unwrap_or_default(),
             };
             if !view.headline.starts_with(verb) {

@@ -439,7 +439,8 @@ fn main() -> ExitCode {
         | Command::VaultFolderRestore { .. }
         | Command::VaultTrashEmpty { .. }
         | Command::VaultHistoryRestore { .. }
-        | Command::VaultHistoryRemove { .. } => run::write_to_vault(
+        | Command::VaultHistoryRemove { .. }
+        | Command::VaultKeepassSettingsSet { .. } => run::write_to_vault(
             &command,
             &mut client,
             &mut |source, item| match secrets_from_stdin.borrow_mut().as_mut() {

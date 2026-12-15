@@ -85,7 +85,7 @@ use crate::variant::VariantDictionary;
 mod groups;
 mod settings;
 
-pub use settings::{NewDatabase, SettingsEdit};
+pub use settings::{DatabaseSettings, NewDatabase, SettingsEdit};
 
 /// The first version that records where an entry or group was before it went to the
 /// recycle bin (`PreviousParentGroup`).

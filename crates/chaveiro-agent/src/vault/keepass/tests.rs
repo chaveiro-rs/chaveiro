@@ -978,6 +978,8 @@ mod history;
 
 mod trash;
 
+mod settings;
+
 pub(crate) mod rekey;
 
 mod sealed;

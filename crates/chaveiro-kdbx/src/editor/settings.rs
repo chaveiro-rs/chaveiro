@@ -3,7 +3,10 @@
 //! New databases, and the settings of a database: its key, key derivation, cipher,
 //! compression, name, description, recycle bin and history limits.
 
-use super::{Applied, Context, EditError, Editor, times_element, uuid_text};
+use super::{
+    Applied, Context, DEFAULT_HISTORY_MAX_ITEMS, DEFAULT_HISTORY_MAX_SIZE, EditError, Editor,
+    times_element, uuid_text,
+};
 use crate::crypto::InnerStreamKind;
 use crate::error::KdbxError;
 use crate::header::{Cipher, Compression, Version};
@@ -52,9 +55,43 @@ impl NewDatabase {
     }
 }
 
-/// What a settings change sets in `Meta`. `None` keeps what the database has.
+/// The settings of a database as [`Editor::settings`] reads them: what a settings change can
+/// set, with the format they are set in. Holds no secret: the KDF is its cost, not its seed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSettings {
+    /// The file format version.
+    pub version: Version,
+    /// The database name (`Meta/DatabaseName`); empty when the file has none.
+    pub name: String,
+    /// The database description; empty when the file has none.
+    pub description: String,
+    /// The outer cipher.
+    pub cipher: Cipher,
+    /// The compression.
+    pub compression: Compression,
+    /// The key derivation and its cost.
+    pub kdf: Kdf,
+    /// Whether removing moves to the recycle bin; a file that does not say has it on, as
+    /// KeePass reads it.
+    pub recycle_bin: bool,
+    /// The recycle bin group, when the database has made one.
+    pub recycle_bin_group: Option<Uuid>,
+    /// The most history items an entry keeps; negative for no limit.
+    pub history_max_items: i64,
+    /// The most bytes an entry's history holds; negative for no limit.
+    pub history_max_size: i64,
+}
+
+/// What a settings change sets. `None` keeps what the database has.
 #[derive(Debug, Clone, Default)]
 pub struct SettingsEdit {
+    /// The outer cipher.
+    pub cipher: Option<Cipher>,
+    /// The compression.
+    pub compression: Option<Compression>,
+    /// The key derivation and its whole cost, checked as [`Editor::set_kdf`] checks it, up
+    /// to [`TransformLimits::HARD`]; a caller that accepts less checks before it asks.
+    pub kdf: Option<Kdf>,
     /// The database name.
     pub name: Option<String>,
     /// The database description.
@@ -265,16 +302,62 @@ impl Editor {
         saved
     }
 
+    /// The settings of the database, as a settings change sets them.
+    ///
+    /// # Errors
+    /// [`KdbxError::Corrupt`] when the file's KDF parameters do not read, which an opened
+    /// file's never fail to.
+    pub fn settings(&self) -> Result<DatabaseSettings, KdbxError> {
+        Ok(DatabaseSettings {
+            version: self.version,
+            name: self.meta_text("DatabaseName").unwrap_or_default(),
+            description: self.meta_text("DatabaseDescription").unwrap_or_default(),
+            cipher: self.cipher,
+            compression: self.compression,
+            kdf: self.kdf()?,
+            recycle_bin: self.recycle_bin_enabled(),
+            recycle_bin_group: self.recycle_bin(),
+            history_max_items: self.meta_number("HistoryMaxItems", DEFAULT_HISTORY_MAX_ITEMS),
+            history_max_size: self.meta_number("HistoryMaxSize", DEFAULT_HISTORY_MAX_SIZE),
+        })
+    }
+
     pub(super) fn edit_settings(
         &mut self,
         edit: &SettingsEdit,
         context: &Context,
     ) -> Result<Applied, EditError> {
         let stamp = self.stamp(context.now);
+        if self.root.child("Meta").is_none() {
+            return Err(EditError::NotFound(
+                "(Meta): expected the database metadata | received: none".into(),
+            ));
+        }
+        // The key derivation first: it is the setting that can be refused, and nothing is
+        // changed when it is.
+        let mut changed = false;
+        if let Some(kdf) = edit.kdf
+            && self.kdf().ok() != Some(kdf)
+        {
+            self.set_kdf(&kdf, &TransformLimits::HARD)
+                .map_err(|error| EditError::Invalid(format!("(key derivation): {error}")))?;
+            changed = true;
+        }
+        if let Some(cipher) = edit.cipher
+            && cipher != self.cipher
+        {
+            self.set_cipher(cipher);
+            changed = true;
+        }
+        if let Some(compression) = edit.compression
+            && compression != self.compression
+        {
+            self.set_compression(compression);
+            changed = true;
+        }
         let meta = self.root.child_mut("Meta").ok_or_else(|| {
             EditError::NotFound("(Meta): expected the database metadata | received: none".into())
         })?;
-        let mut changed = false;
         for (element, _, value) in edit.elements() {
             let current = meta.child_text(element);
             let same = match element {
@@ -305,7 +388,7 @@ impl Editor {
         base: &Editor,
         edit: &SettingsEdit,
     ) -> Result<(), EditError> {
-        let changed_elsewhere: Vec<&str> = edit
+        let mut changed_elsewhere: Vec<&str> = edit
             .elements()
             .into_iter()
             .filter(|(element, _, wanted)| {
@@ -314,6 +397,23 @@ impl Editor {
             })
             .map(|(_, label, _)| label)
             .collect();
+        // A header setting they changed to something other than what this change wants.
+        let (cipher, compression) = (
+            edit.cipher.is_some_and(|wanted| self.cipher != base.cipher && self.cipher != wanted),
+            edit.compression.is_some_and(|wanted| {
+                self.compression != base.compression && self.compression != wanted
+            }),
+        );
+        let kdf = edit.kdf.is_some_and(|wanted| {
+            self.kdf().ok() != base.kdf().ok() && self.kdf().ok() != Some(wanted)
+        });
+        for (label, theirs) in
+            [("cipher", cipher), ("compression", compression), ("key derivation", kdf)]
+        {
+            if theirs {
+                changed_elsewhere.push(label);
+            }
+        }
         if changed_elsewhere.is_empty() {
             return Ok(());
         }

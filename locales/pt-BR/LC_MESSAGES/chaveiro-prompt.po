@@ -103,6 +103,9 @@ msgstr "Este banco de dados está com a lixeira desativada, então o item é apa
 msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
 msgstr "Este banco de dados está com a lixeira desativada, então a pasta e todos os itens e pastas dentro dela são apagados de vez e não podem ser restaurados."
 
+msgid "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
+msgstr "A nova derivação de chave custa menos para executar, então a senha mestra fica mais barata de adivinhar para quem obtiver o arquivo. Altere apenas se for você mesmo, agora."
+
 msgid "The item as it is now goes into its history, so restoring that version brings it back."
 msgstr "O item como está agora vai para o histórico; restaurar essa versão depois o traz de volta."
 
@@ -375,6 +378,12 @@ msgstr "Restaurar a pasta “{folder}” da lixeira?"
 
 msgid "Restore a folder from the trash?"
 msgstr "Restaurar uma pasta da lixeira?"
+
+msgid "Change the settings of {name}?"
+msgstr "Alterar as configurações de {name}?"
+
+msgid "Change the settings of a database?"
+msgstr "Alterar as configurações de um banco de dados?"
 
 msgid "Empty the recycle bin of {name} for good?"
 msgstr "Esvaziar de vez a lixeira de {name}?"
@@ -740,6 +749,24 @@ msgstr "Chave"
 
 msgid "Setting"
 msgstr "Ajuste"
+
+msgid "Description"
+msgstr "Descrição"
+
+msgid "Cipher"
+msgstr "Cifra"
+
+msgid "Compression"
+msgstr "Compressão"
+
+msgid "Recycle bin"
+msgstr "Lixeira"
+
+msgid "Versions kept"
+msgstr "Versões guardadas"
+
+msgid "History size"
+msgstr "Tamanho do histórico"
 
 msgid "Type"
 msgstr "Tipo"

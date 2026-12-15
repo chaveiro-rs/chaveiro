@@ -256,6 +256,7 @@ fn settings_change_name_description_bin_and_history_limits_with_their_times() {
         recycle_bin: Some(false),
         history_max_items: Some(3),
         history_max_size: Some(-1),
+        ..SettingsEdit::default()
     };
     assert_eq!(editor.apply(&settings(edit.clone()), &context()).unwrap(), Applied::Changed);
     for (name, value) in [
@@ -351,4 +352,120 @@ fn argon2_memory_below_8_kib_per_lane_is_refused_before_any_save() {
     let mut editor = created(&cheap_database("Passwords"));
     editor.set_kdf(&argon2(16 << 10, 2), &TransformLimits::default()).unwrap();
     open_saved(&save(&editor, &composite(), 1));
+}
+
+fn header_edit(
+    kdf: Option<Kdf>,
+    cipher: Option<Cipher>,
+    compression: Option<Compression>,
+) -> Change {
+    settings(SettingsEdit { kdf, cipher, compression, ..SettingsEdit::default() })
+}
+
+#[test]
+fn the_settings_of_a_database_are_read_whole_and_hold_no_seed() {
+    let editor = created(&NewDatabase {
+        cipher: Cipher::ChaCha20,
+        compression: Compression::None,
+        ..cheap_database("Passwords")
+    });
+    assert_eq!(
+        editor.settings().unwrap(),
+        DatabaseSettings {
+            version: Version { major: 4, minor: 0 },
+            name: "Passwords".into(),
+            description: String::new(),
+            cipher: Cipher::ChaCha20,
+            compression: Compression::None,
+            kdf: CHEAP_ARGON2,
+            recycle_bin: true,
+            recycle_bin_group: None,
+            history_max_items: 10,
+            history_max_size: 6 * 1024 * 1024,
+        }
+    );
+    // A file without the elements reads as KeePass reads it: the bin on, the default limits.
+    let bare = fixture().editor().settings().unwrap();
+    assert!(bare.recycle_bin && bare.history_max_items == 10, "(defaults): {bare:?}");
+}
+
+#[test]
+fn a_settings_change_sets_the_kdf_cipher_and_compression_and_saves_them() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    let change = header_edit(Some(CHEAP_ARGON2), Some(Cipher::ChaCha20), Some(Compression::None));
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Changed);
+    assert_eq!(editor.meta_text("SettingsChanged").as_deref(), Some(stamp(NOW).as_str()));
+    let saved = save(&editor, &fixture.key, 1);
+    let header = Header::parse(&saved.bytes).unwrap();
+    assert_eq!(
+        (header.cipher(), header.compression(), header.kdf()),
+        (Cipher::ChaCha20, Compression::None, CHEAP_ARGON2)
+    );
+    // The entries and groups are as they were; only Meta records the change.
+    let reopened = open_saved(&saved);
+    assert_eq!(reopened.entry_uuids(), fixture.editor().entry_uuids());
+    assert_eq!(reopened.groups(), fixture.editor().groups());
+    // Again, the same: nothing to save.
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Unchanged);
+}
+
+#[test]
+fn a_kdf_the_editor_refuses_changes_nothing_else_in_the_same_edit() {
+    let mut editor = fixture().editor();
+    let before = editor.settings().unwrap();
+    let past_the_ceiling = Kdf::AesKdf { rounds: TransformLimits::HARD.max_aes_rounds + 1 };
+    let change = settings(SettingsEdit {
+        kdf: Some(past_the_ceiling),
+        cipher: Some(Cipher::ChaCha20),
+        name: Some("Renamed".into()),
+        ..SettingsEdit::default()
+    });
+    let refused = editor.apply(&change, &context()).unwrap_err();
+    assert!(
+        matches!(&refused, EditError::Invalid(text) if text.contains("(key derivation)") && text.contains("AES-KDF rounds")),
+        "(rounds above the ceiling): expected the key derivation and the rounds named | received: {refused:?}"
+    );
+    assert_eq!(editor.settings().unwrap(), before, "(settings): expected them as they were");
+}
+
+#[test]
+fn a_header_setting_they_changed_to_something_else_is_a_conflict() {
+    let base = fixture().editor();
+    for (label, theirs, ours, same_as_theirs) in [
+        (
+            "cipher",
+            header_edit(None, Some(Cipher::ChaCha20), None),
+            header_edit(None, Some(Cipher::Twofish256Cbc), None),
+            header_edit(None, Some(Cipher::ChaCha20), None),
+        ),
+        (
+            "compression",
+            header_edit(None, None, Some(Compression::None)),
+            header_edit(None, None, Some(Compression::Gzip)),
+            header_edit(None, None, Some(Compression::None)),
+        ),
+        (
+            "key derivation",
+            header_edit(Some(CHEAP_ARGON2), None, None),
+            header_edit(Some(Kdf::AesKdf { rounds: 70_000 }), None, None),
+            header_edit(Some(CHEAP_ARGON2), None, None),
+        ),
+    ] {
+        let mut file = base.clone();
+        file.apply(&theirs, &context()).unwrap();
+        let conflict = file.clone().apply_over(&base, &ours, &context()).unwrap_err();
+        assert!(
+            matches!(&conflict, EditError::Conflict(text) if text.contains(&format!("the {label} another program changed"))),
+            "({label} changed on both sides): expected a conflict naming it | received: {conflict:?}"
+        );
+        assert_eq!(
+            file.clone().apply_over(&base, &same_as_theirs, &context()).unwrap(),
+            Applied::Unchanged,
+            "({label} set to what they set): expected nothing to add"
+        );
+        // A different setting of theirs is not in the way.
+        let name = settings(SettingsEdit { name: Some("Ours".into()), ..SettingsEdit::default() });
+        assert_eq!(file.apply_over(&base, &name, &context()).unwrap(), Applied::Changed);
+    }
 }

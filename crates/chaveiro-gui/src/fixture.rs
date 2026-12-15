@@ -176,7 +176,7 @@ const ITEM_TYPE_REQUESTS: [&str; 8] = [
 
 /// The requests an agent older than the folders, the history and the emptied recycle bin of
 /// a KeePass database does not know.
-const DATABASE_REQUESTS: [&str; 9] = [
+const DATABASE_REQUESTS: [&str; 11] = [
     "vault-folders",
     "vault-folder-rename",
     "vault-folder-move",
@@ -186,6 +186,8 @@ const DATABASE_REQUESTS: [&str; 9] = [
     "vault-history-restore",
     "vault-history-remove",
     "vault-trash-empty",
+    "vault-keepass-settings",
+    "vault-keepass-settings-set",
 ];
 
 /// The canned data and what the session changed in it.
@@ -2822,6 +2824,7 @@ impl FixtureDaemon {
             | Request::VaultHistoryRestore { .. }
             | Request::VaultHistoryRemove { .. }
             | Request::VaultTrashEmpty
+            | Request::VaultKeepassSettingsSet { .. }
                 if !vault.supports.write =>
             {
                 refused(chaveiro_proto::SourceOperation::Write)
@@ -3086,6 +3089,8 @@ impl FixtureDaemon {
             | Request::VaultKeepassChangeKey { .. }
             | Request::VaultApproveSource
             | Request::VaultHistoryRemove { .. }
+            | Request::VaultKeepassSettings { .. }
+            | Request::VaultKeepassSettingsSet { .. }
             | Request::VaultMove { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,
                 format!(

@@ -184,6 +184,10 @@ msgid "Change the master key of the KeePass database the agent serves.\nThe agen
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Show the KeePass database's key derivation, cipher, compression,\nname, description, recycle bin and history limits. With an\noption below, change them: the agent asks first, and for the\nmaster password when the key derivation gets cheaper to guess"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Open the agent's password manager window, or bring it forward"
 msgstr ""
 
@@ -349,6 +353,54 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "Keep the master password and change the key file only\n(vault keepass change-key)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "The database's description (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "aes256, chacha20 or twofish (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "gzip or none (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "argon2id, argon2d or aes-kdf (vault keepass settings). Moving to\na cheaper function, or lowering a number below, asks for the\nmaster password"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Argon2 memory, 1 to 1024 MiB; 64 is MiB, 1536KiB is KiB\n(vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Argon2 passes, 1 to 1024; memory times passes is at most\n32768 MiB (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Argon2 lanes, 1 to 64 (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "AES-KDF rounds, 60000 to 1000000000 (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Start from the KeePassXC defaults: Argon2id, 64 MiB, 10\npasses, 2 lanes (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Whether deleting moves an item to the recycle bin (vault\nkeepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "How many earlier versions an entry keeps, 0 to 100000, or\nnone (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "How many MiB of earlier versions an entry keeps, 0 to 1024,\nor none (vault keepass settings)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -853,6 +905,78 @@ msgid "For the agent to serve it, put these lines in the configuration and resta
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "no limit"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "on"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "off"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "on, in {group}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "on, the folder is made on the first delete"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Database"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Format"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Name"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Description"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Cipher"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Compression"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Key derivation"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Recycle bin"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Versions kept"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "History size"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Changed {settings} of {path}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "A lower limit deletes the older versions of an item the next time it is saved.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Changed the master password of {path}.\n"
 msgstr ""
 
@@ -930,10 +1054,6 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid " Its password was generated: run `chaveiro vault sync`, then `chaveiro vault get {short_id}` prints it."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1785,6 +1905,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password, to empty the recycle bin of {path} for good: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to loosen the key derivation of {path}: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
