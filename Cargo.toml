@@ -92,6 +92,9 @@ ml-dsa = { version = "0.1.2", default-features = false }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
 pbkdf2 = { version = "0.13.0", default-features = false }
+# The P-256 key agreement of a security key's PIN protocol. Already in the lockfile as
+# ssh-key's ECDSA curve; `ecdh` adds no crate.
+p256 = { version = "0.14.0", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
 rsa = { version = "0.10.0", default-features = false }
 rustls = { version = "0.23.48", default-features = false }
