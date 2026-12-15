@@ -276,7 +276,9 @@ vaults that take writes. Picking one sends the move to the agent, which does it 
 [`chaveiro vault move`](command-line.md#moving-an-item-to-another-vault) does. Its dialog names both
 vaults, what changes on the way and what stays behind. When the agent writes the copy, the
 item leaves the list and the window names both vaults. The original goes to its vault's
-trash, or is deleted for good when that vault has no trash.
+trash, or is deleted for good when that vault has no trash. While the dialog is up,
+**Withdraw** hangs up the request and the notice says nothing was moved to the other vault
+and the item stays in its own.
 
 The window shows the agent's words when a move fails. A refusal ("not carried", "named by
 an entry", and the like) changes nothing. When the copy did not read back as written, the

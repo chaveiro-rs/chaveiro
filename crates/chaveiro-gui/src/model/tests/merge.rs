@@ -348,7 +348,39 @@ fn a_comparison_that_fails_says_why_and_a_withdrawn_merge_keeps_the_picks() {
         "(withdrawn): expected the panel and its picks kept | received: {view:?}"
     );
     let notice = model.view(now).vault.notice.map(|(_, text)| text).unwrap_or_default();
-    assert_eq!(notice, "Withdrawn: nothing merged.");
+    assert_eq!(
+        notice,
+        "Withdrawn: nothing merged into Intranet in home; the item stays in its vault."
+    );
+}
+
+/// A merge is a move that ends in an item of the other vault: withdrawn, it names that item
+/// and its vault, not the plain move to a new item, in both languages.
+#[test]
+fn a_withdrawn_merge_names_the_item_it_would_have_merged_into_in_both_languages() {
+    let render = |language| {
+        chaveiro_i18n::with_language(language, || {
+            let daemon = intranet_in_both(|_| {});
+            let (mut model, now) = with_selected(&daemon, "Intranet");
+            model.open_merge("home");
+            let read = model.compare_merge();
+            settle_vaults(&mut model, &daemon, read, now);
+            model.pick_merge(1, 1);
+            assert!(!model.merge_selected().is_empty(), "(merge): expected the merge sent");
+            model.withdraw_write();
+            model.view(now).vault.notice.map(|(_, text)| text).unwrap_or_default()
+        })
+    };
+    assert_eq!(
+        render(chaveiro_i18n::Language::English),
+        "Withdrawn: nothing merged into Intranet in home; the item stays in its vault.",
+        "(withdrawn merge, English)"
+    );
+    assert_eq!(
+        render(chaveiro_i18n::Language::BrazilianPortuguese),
+        "Retirado: nada foi mesclado em Intranet em home; o item continua no cofre de origem.",
+        "(withdrawn merge, Portuguese)"
+    );
 }
 
 #[test]

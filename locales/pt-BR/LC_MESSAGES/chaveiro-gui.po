@@ -1002,8 +1002,11 @@ msgstr "Retirado: o diálogo fecha e nada é salvo. Se ele foi aprovado um insta
 msgid "Withdrawn: nothing restored."
 msgstr "Retirado: nada foi restaurado."
 
-msgid "Withdrawn: nothing merged."
-msgstr "Retirado: nada foi mesclado."
+msgid "Withdrawn: nothing merged into {into} in {to}; the item stays in its vault."
+msgstr "Retirado: nada foi mesclado em {into} em {to}; o item continua no cofre de origem."
+
+msgid "Withdrawn: nothing moved to {to}; the item stays in its vault."
+msgstr "Retirado: nada foi movido para {to}; o item continua no cofre de origem."
 
 msgid "Withdrawn: nothing deleted."
 msgstr "Retirado: nada foi apagado."
