@@ -248,7 +248,7 @@ fn an_agent_without_the_comparison_offers_only_the_move_as_a_new_item() {
 }
 
 #[test]
-fn a_card_has_no_choice_to_merge() {
+fn a_card_is_offered_a_merge_and_the_picker_says_when_the_vault_holds_no_card() {
     let daemon = intranet_in_both(|_| {});
     let (mut model, now) = polled_model(&daemon);
     // Search lists the items of both vaults: the card is in home.
@@ -262,8 +262,14 @@ fn a_card_has_no_choice_to_merge() {
     let effects = model.select_visible(position);
     settle_vaults(&mut model, &daemon, effects, now);
     assert!(
-        !model.view(now).vault.merge.offered && model.open_merge("work").is_empty(),
-        "(card): expected nothing to merge"
+        model.view(now).vault.merge.offered,
+        "(card, two unlocked vaults, agent that compares): expected \"Into an item…\" offered"
+    );
+    model.open_merge("work");
+    let view = merge_view(&model, now);
+    assert!(
+        view.open && view.candidates.is_empty() && view.empty_text.contains("holds no cards"),
+        "(card, work holds none): expected the picker to say so | received: {view:?}"
     );
 }
 
@@ -272,7 +278,7 @@ fn what_the_agent_refuses_is_said_in_words_naming_it_and_the_comparison_is_read_
     let cases = [
         ("conflict", "changed since they were compared", true),
         ("invalid-pick", "picks do not match the fields that differ now", true),
-        ("not-mergeable", "only a login merges into a login", false),
+        ("not-mergeable", "an item merges only into one of its own kind", false),
     ];
     for (reason, says, reads_again) in cases {
         let daemon = intranet_in_both(|_| {});
@@ -326,7 +332,8 @@ fn a_comparison_that_fails_says_why_and_a_withdrawn_merge_keeps_the_picks() {
     );
     let view = merge_view(&model, now);
     assert!(
-        view.problem.contains("only a login merges into a login") && view.rows.is_empty(),
+        view.problem.contains("an item merges only into one of its own kind")
+            && view.rows.is_empty(),
         "(comparison refused): expected the reason and no rows | received: {view:?}"
     );
     model.back_to_merge_picker();

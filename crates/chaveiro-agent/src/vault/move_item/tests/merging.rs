@@ -6,6 +6,8 @@ use chaveiro_proto::{VaultMergeKeep, VaultMergePick};
 
 use super::*;
 
+mod kinds;
+
 const TARGET_PASSWORD: &str = "work-password-8642";
 const TARGET_PIN: &str = "work-pin-9753";
 const TARGET_NOTES: &str = "work notes only the target has";

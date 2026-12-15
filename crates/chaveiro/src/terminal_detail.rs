@@ -252,6 +252,10 @@ fn not_moved_line(part: &TerminalNotMoved) -> Option<String> {
         TerminalNotMoved::LeftOut { what } => {
             tr!("Not moved: the {what}; the item it merges into keeps its own.", what = what)
         }
+        TerminalNotMoved::Replaced { what } => tr!(
+            "Replaced in the item it merges into: {what}; the old value is not kept anywhere.",
+            what = what
+        ),
         TerminalNotMoved::Other => return None,
     };
     Some(line)
@@ -412,6 +416,11 @@ mod tests {
             (
                 not_moved(TerminalNotMoved::LeftOut { what: own("notes") }),
                 "Não movido: notes; o item em que é mesclado mantém o seu.",
+            ),
+            (
+                not_moved(TerminalNotMoved::Replaced { what: own("card number") }),
+                "Substituído no item em que é mesclado: card number; o valor antigo não é \
+                 guardado em lugar nenhum.",
             ),
             (
                 TerminalDetail::NoTrash { vault: own("home") },

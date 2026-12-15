@@ -1594,6 +1594,9 @@ msgstr "Não movido: a proteção de {string}; a nova entrada a guarda sem prote
 msgid "Not moved: the {what}; the item it merges into keeps its own."
 msgstr "Não movido: {what}; o item em que é mesclado mantém o seu."
 
+msgid "Replaced in the item it merges into: {what}; the old value is not kept anywhere."
+msgstr "Substituído no item em que é mesclado: {what}; o valor antigo não é guardado em lugar nenhum."
+
 msgid "Vault: {vault}\n"
 msgstr "Cofre: {vault}\n"
 

@@ -833,6 +833,15 @@ msgstr "(não foi possível ler o nome)"
 msgid "{to} holds no secure notes to merge into."
 msgstr "{to} não tem notas seguras para mesclar."
 
+msgid "{to} holds no cards to merge into."
+msgstr "{to} não tem cartões para mesclar."
+
+msgid "{to} holds no identities to merge into."
+msgstr "{to} não tem identidades para mesclar."
+
+msgid "{to} holds no SSH key items to merge into."
+msgstr "{to} não tem itens de chave SSH para mesclar."
+
 msgid "{to} holds no logins to merge into."
 msgstr "{to} não tem logins para mesclar."
 
@@ -870,6 +879,18 @@ msgstr "em nenhum dos dois"
 
 msgid "One-time password (TOTP)"
 msgstr "Senha de uso único (TOTP)"
+
+msgid "Expiry date"
+msgstr "Data de validade"
+
+msgid "Title"
+msgstr "Tratamento"
+
+msgid "City"
+msgstr "Cidade"
+
+msgid "State"
+msgstr "Estado"
 
 msgid "URL {number}"
 msgstr "URL {number}"
@@ -2236,8 +2257,8 @@ msgstr "Não mesclado: o item ou o de {to} mudou desde a comparação. Nada foi 
 msgid "Not merged: the picks do not match the fields that differ now. Nothing changed; the comparison is read again, so pick again.\n{message}"
 msgstr "Não mesclado: as escolhas não correspondem aos campos que diferem agora. Nada foi alterado; a comparação é lida de novo, então escolha outra vez.\n{message}"
 
-msgid "Not merged: only a login merges into a login and a secure note into a secure note, and neither item may hold two fields of one name. Nothing changed.\n{message}"
-msgstr "Não mesclado: só um login se mescla com um login e uma nota segura com uma nota segura, e nenhum dos itens pode ter dois campos com o mesmo nome. Nada foi alterado.\n{message}"
+msgid "Not merged: an item merges only into one of its own kind (and two SSH key items only when they hold the same key), and neither item may hold two fields of one name. Nothing changed.\n{message}"
+msgstr "Não mesclado: um item só se mescla com outro do mesmo tipo (e dois itens de chave SSH só quando têm a mesma chave), e nenhum dos itens pode ter dois campos com o mesmo nome. Nada foi alterado.\n{message}"
 
 msgid "Not saved"
 msgstr "Não salvo"

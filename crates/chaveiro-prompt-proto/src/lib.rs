@@ -864,6 +864,14 @@ pub enum LeftBehind {
         /// `field “team”` (a custom name, shown as the user wrote it).
         what: String,
     },
+    /// A secret of the item a merge goes into which the user's pick of the moved item's
+    /// value overwrites, in a vault that keeps no earlier version of it: the old value is
+    /// gone once the merge is written. Only its name travels, worded as for
+    /// [`LeftBehind::LeftOut`].
+    Replaced {
+        /// The secret that is replaced: `card number`, `TOTP code`, `field “pin”`.
+        what: String,
+    },
 }
 
 /// The SSH user certificate an [`Action::SshLogin`] presents. The daemon has not verified

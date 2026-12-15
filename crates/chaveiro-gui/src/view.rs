@@ -279,7 +279,7 @@ pub struct MergeRowView {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MergeView {
     /// "Into an item…" is a choice of the Move to menu: the agent compares items, and the
-    /// selected item is a login or a secure note.
+    /// selected item is a login, a secure note, a card, an identity or an SSH key item.
     pub offered: bool,
     /// The panel is on screen, in the detail's place.
     pub open: bool,

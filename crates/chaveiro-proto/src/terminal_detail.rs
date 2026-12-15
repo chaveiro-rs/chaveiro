@@ -83,6 +83,12 @@ pub enum TerminalNotMoved {
         /// What it is, by name.
         what: String,
     },
+    /// A secret of the item a merge goes into that the user's pick overwrites, in a vault
+    /// that keeps no earlier version of it. Worded `Replaced: ...`, not `Not moved`.
+    Replaced {
+        /// What it is, by name.
+        what: String,
+    },
     /// A part from a newer daemon.
     #[serde(other)]
     Other,
@@ -326,6 +332,11 @@ impl TerminalNotMoved {
             }
             Self::LeftOut { what } => {
                 format!("Not moved: the {what}; the item it merges into keeps its own.")
+            }
+            Self::Replaced { what } => {
+                format!(
+                    "Replaced in the item it merges into: {what}; the old value is not kept anywhere."
+                )
             }
             Self::Other => String::new(),
         }
@@ -585,6 +596,11 @@ mod tests {
             (
                 not_moved(TerminalNotMoved::LeftOut { what: own("notes") }),
                 "Not moved: the notes; the item it merges into keeps its own.",
+            ),
+            (
+                not_moved(TerminalNotMoved::Replaced { what: own("card number") }),
+                "Replaced in the item it merges into: card number; the old value is not kept \
+                 anywhere.",
             ),
             (
                 TerminalDetail::NoTrash { vault: own("home") },

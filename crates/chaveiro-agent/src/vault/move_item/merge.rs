@@ -7,32 +7,180 @@
 //! in an item and whether the two values are equal, so they are safe to hand to a client; the
 //! merged item carries the values and is wiped when dropped, as every item type is.
 //!
-//! What merges: logins with logins and secure notes with secure notes. A field counts as held
-//! when its value is not empty. A field only one item holds is added to the target; equal
-//! values stay as they are; two held values that differ are a conflict, and the caller picks
-//! per conflict which stays. The addresses of a login are a set: the target's, then the ones
-//! only the source has, and they never conflict. Custom fields are matched by name.
+//! What merges: two items of one type, a login, a secure note, a card, an identity or an
+//! SSH key item. A field counts as held when its value is not empty. A field only one item
+//! holds is added to the target; equal values stay as they are; two held values that differ
+//! are a conflict, and the caller picks per conflict which stays. The addresses of a login
+//! are a set: the target's, then the ones only the source has, and they never conflict.
+//! Custom fields are matched by name.
+//!
+//! A card and an identity have fixed fields, not named ones, so "the same field" is the same
+//! [`Fixed`] field of the kind: a pick names it as [`Fixed::name`] does (`number`, `code`,
+//! `ssn`, `firstName`). A card's expiry is one field, month and year together, so a merge
+//! never mixes the month of one with the year of the other.
+//!
+//! An SSH key item merges its notes and custom fields only. Whether the two hold the same
+//! key is not for this module to say, since the key is no part of the item it reads; the
+//! caller checks it before it asks for a merge. The policy fields (`chaveiro.*`) must be
+//! equal on both sides: a merge would otherwise change what the key may do, or loosen it.
 //!
 //! The source goes to the trash once the merge is written, so no value of it may vanish
 //! without a trace. When the target's value wins, a password of the source goes to the
-//! target's history, a TOTP secret or hidden field is set aside in a hidden field named
+//! target's history, a secret (a TOTP secret, a hidden field, a card number or security
+//! code, a social security, passport or licence number) is set aside in a hidden field named
 //! `<field> (from <vault>)` (as a pick of both does), and anything else is named in
 //! [`Merged::discarded`] for the dialog and the audit record.
 
+use std::borrow::Cow;
+
+use chaveiro_core::synced_policy::policy_setting;
 use chaveiro_proto::{VaultMergeField, VaultMergeKeep, VaultMergePick};
-use chaveiro_vault::model::{CustomField, CustomValue, LoginItem, LoginUri, NoteItem, UriMatch};
+use chaveiro_vault::model::{
+    CardItem, CustomField, CustomValue, LoginItem, LoginUri, NoteItem, UriMatch,
+};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
+use super::super::write::expiry;
 use super::{EditableItem, Refusal};
+
+/// A fixed field of a card or an identity. An identity's user name is not here: it is the
+/// [`FieldKey::Username`] a login has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fixed {
+    Cardholder,
+    Brand,
+    CardNumber,
+    Expiry,
+    SecurityCode,
+    Title,
+    FirstName,
+    MiddleName,
+    LastName,
+    Address1,
+    Address2,
+    Address3,
+    City,
+    State,
+    PostalCode,
+    Country,
+    Company,
+    Email,
+    Phone,
+    Ssn,
+    PassportNumber,
+    LicenseNumber,
+}
+
+impl Fixed {
+    /// Every fixed field, in the order a merge view shows them.
+    const ALL: [Self; 22] = [
+        Self::Cardholder,
+        Self::Brand,
+        Self::CardNumber,
+        Self::Expiry,
+        Self::SecurityCode,
+        Self::Title,
+        Self::FirstName,
+        Self::MiddleName,
+        Self::LastName,
+        Self::Address1,
+        Self::Address2,
+        Self::Address3,
+        Self::City,
+        Self::State,
+        Self::PostalCode,
+        Self::Country,
+        Self::Company,
+        Self::Email,
+        Self::Phone,
+        Self::Ssn,
+        Self::PassportNumber,
+        Self::LicenseNumber,
+    ];
+
+    /// The name a pick and the preview give the field. An identity's are the keys the
+    /// clients store it under.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Cardholder => "cardholder",
+            Self::Brand => "brand",
+            Self::CardNumber => "number",
+            Self::Expiry => "expiry",
+            Self::SecurityCode => "code",
+            Self::Title => "title",
+            Self::FirstName => "firstName",
+            Self::MiddleName => "middleName",
+            Self::LastName => "lastName",
+            Self::Address1 => "address1",
+            Self::Address2 => "address2",
+            Self::Address3 => "address3",
+            Self::City => "city",
+            Self::State => "state",
+            Self::PostalCode => "postalCode",
+            Self::Country => "country",
+            Self::Company => "company",
+            Self::Email => "email",
+            Self::Phone => "phone",
+            Self::Ssn => "ssn",
+            Self::PassportNumber => "passportNumber",
+            Self::LicenseNumber => "licenseNumber",
+        }
+    }
+
+    /// How the dialog and the audit record word the field, and the name of the field that
+    /// keeps a value of it set aside.
+    const fn words(self) -> &'static str {
+        match self {
+            Self::Cardholder => "cardholder name",
+            Self::Brand => "brand",
+            Self::CardNumber => "card number",
+            Self::Expiry => "expiry date",
+            Self::SecurityCode => "card security code",
+            Self::Title => "title",
+            Self::FirstName => "first name",
+            Self::MiddleName => "middle name",
+            Self::LastName => "last name",
+            Self::Address1 => "address line 1",
+            Self::Address2 => "address line 2",
+            Self::Address3 => "address line 3",
+            Self::City => "city",
+            Self::State => "state",
+            Self::PostalCode => "postal code",
+            Self::Country => "country",
+            Self::Company => "company",
+            Self::Email => "email",
+            Self::Phone => "phone",
+            Self::Ssn => "social security number",
+            Self::PassportNumber => "passport number",
+            Self::LicenseNumber => "licence number",
+        }
+    }
+
+    /// Whether the value is a secret: the item types keep it wiped on drop, and a merge never
+    /// leaves it out, whichever side a pick keeps.
+    const fn secret(self) -> bool {
+        matches!(
+            self,
+            Self::CardNumber
+                | Self::SecurityCode
+                | Self::Ssn
+                | Self::PassportNumber
+                | Self::LicenseNumber
+        )
+    }
+}
 
 /// A field of an item a merge compares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FieldKey {
+    /// A login's or an identity's user name.
     Username,
     Password,
     Totp,
     Notes,
+    /// A fixed field of a card or an identity.
+    Fixed(Fixed),
     /// An address, counted from 1 over the target's and then the source's only.
     Uri(usize),
     /// A custom field, by its name.
@@ -47,6 +195,7 @@ impl FieldKey {
             Self::Password => "password".to_owned(),
             Self::Totp => "totp".to_owned(),
             Self::Notes => "notes".to_owned(),
+            Self::Fixed(fixed) => fixed.name().to_owned(),
             Self::Uri(number) => format!("uri:{number}"),
             Self::Custom(name) => format!("field:{name}"),
         }
@@ -78,6 +227,8 @@ struct View<'a> {
     password: Option<&'a str>,
     totp: Option<&'a str>,
     notes: Option<&'a str>,
+    /// The fixed fields of a card or an identity that are held, in no particular order.
+    fixed: Vec<(Fixed, Cow<'a, str>)>,
     /// The addresses that are not empty, the first of each kind only.
     uris: Vec<(&'a str, Option<UriMatch>)>,
     /// Every custom field that has a name, in order.
@@ -88,11 +239,49 @@ impl<'a> View<'a> {
     fn field(&self, name: &str) -> Option<&'a CustomField> {
         self.fields.iter().copied().find(|field| field.is_named(name))
     }
+
+    /// What the item holds in `fixed`, when it holds something.
+    fn fixed(&self, fixed: Fixed) -> Option<&str> {
+        self.fixed.iter().find(|(held, _)| *held == fixed).map(|(_, value)| value.as_ref())
+    }
 }
 
 /// `value` when it is not empty.
 fn held_text(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty())
+}
+
+/// The fixed fields `item` holds. The expiry of a card is one field, as the dialog words it
+/// (`03/2031`), so `3` and `03` are the same month.
+fn fixed_of(item: &EditableItem) -> Vec<(Fixed, Cow<'_, str>)> {
+    let mut held: Vec<(Fixed, Cow<'_, str>)> = Vec::new();
+    match item {
+        EditableItem::Card(card) => {
+            let values = [
+                (Fixed::Cardholder, held_text(card.cardholder_name.as_deref())),
+                (Fixed::Brand, held_text(card.brand.as_deref())),
+                (Fixed::CardNumber, held_text(card.number.as_deref().map(String::as_str))),
+                (Fixed::SecurityCode, held_text(card.code.as_deref().map(String::as_str))),
+            ];
+            held.extend(
+                values.into_iter().filter_map(|(fixed, text)| Some((fixed, Cow::Borrowed(text?)))),
+            );
+            if let Some(expiry) = expiry(card.exp_month.as_deref(), card.exp_year.as_deref()) {
+                held.push((Fixed::Expiry, Cow::Owned(expiry)));
+            }
+        }
+        EditableItem::Identity(identity) => {
+            for (wire, text) in identity.wire_fields() {
+                // The user name has the key of a login's.
+                let fixed = Fixed::ALL.into_iter().find(|fixed| fixed.name() == wire);
+                if let (Some(fixed), Some(text)) = (fixed, held_text(text)) {
+                    held.push((fixed, Cow::Borrowed(text)));
+                }
+            }
+        }
+        EditableItem::Login(_) | EditableItem::Note(_) | EditableItem::SshKey(_) => {}
+    }
+    held
 }
 
 /// What a merge says of why two items do not merge.
@@ -128,7 +317,9 @@ fn view<'a>(
                 uris.as_slice(),
                 fields.as_slice(),
             ),
-            EditableItem::Note(NoteItem { notes, fields, .. }) => (
+            EditableItem::Note(NoteItem { notes, fields, .. })
+            | EditableItem::SshKey(NoteItem { notes, fields, .. })
+            | EditableItem::Card(CardItem { notes, fields, .. }) => (
                 None,
                 None,
                 None,
@@ -136,13 +327,14 @@ fn view<'a>(
                 &[],
                 fields.as_slice(),
             ),
-            other => {
-                return Err(not_mergeable(
-                    context,
-                    "a login or a secure note",
-                    format!("{side} is a {:?} item", other.item_type()),
-                ));
-            }
+            EditableItem::Identity(identity) => (
+                held_text(identity.username.as_deref()),
+                None,
+                None,
+                held_text(identity.notes.as_deref().map(String::as_str)),
+                &[],
+                identity.fields.as_slice(),
+            ),
         };
     let mut seen: Vec<(&str, Option<UriMatch>)> = Vec::new();
     for uri in uris {
@@ -174,7 +366,7 @@ fn view<'a>(
         }
         named.push(field);
     }
-    Ok(View { username, password, totp, notes, uris: seen, fields: named })
+    Ok(View { username, password, totp, notes, fixed: fixed_of(item), uris: seen, fields: named })
 }
 
 /// One field of the two items: where it is held and whether the values are equal.
@@ -218,6 +410,9 @@ fn rows_of(source: &View<'_>, target: &View<'_>) -> Vec<Row> {
     single(FieldKey::Password, source.password, target.password);
     single(FieldKey::Totp, source.totp, target.totp);
     single(FieldKey::Notes, source.notes, target.notes);
+    for fixed in Fixed::ALL {
+        single(FieldKey::Fixed(fixed), source.fixed(fixed), target.fixed(fixed));
+    }
     // The addresses are a set: the target's in its order, then the ones only the source has.
     let mut number = 0;
     for uri in &target.uris {
@@ -298,7 +493,35 @@ fn views<'a>(
             ));
         }
     }
+    if matches!(source, EditableItem::SshKey(_)) {
+        different_policy(&source_view, &target_view, context)?;
+    }
     Ok((source_view, target_view))
+}
+
+/// Refuses two SSH key items that hold a policy field (`chaveiro.*`: the gate, the lifetime,
+/// the origins and the rest) differently, one lacking it included. The target keeps its key
+/// and so its policy: a merge that took the source's policy would change what the key may
+/// do, or loosen it, and one that kept the target's would drop a restriction the source
+/// carries. Only the field's name is in the refusal.
+fn different_policy<'a>(
+    source: &View<'a>,
+    target: &View<'a>,
+    context: &str,
+) -> Result<(), Refusal> {
+    let names =
+        source.fields.iter().chain(&target.fields).filter_map(|field| field.name.as_deref());
+    for name in names.filter(|name| policy_setting(name).is_some()) {
+        let held = |view: &View<'a>| view.field(name).and_then(held_of);
+        if held(source) != held(target) {
+            return Err(not_mergeable(
+                context,
+                "two SSH key items with the same key policy",
+                format!("the field {name:?} differs between them"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The target as the merge leaves it.
@@ -313,6 +536,12 @@ pub(super) struct Merged {
     /// shown in the dialog as left out and written in the audit record. A source password
     /// is in the target's history, and a secret is set aside in a field, so neither is here.
     pub(super) discarded: Vec<String>,
+    /// The secrets of the target that a pick of the source overwrites, by name, worded as
+    /// `discarded` is. Nothing here keeps the old value: a vault that keeps the old values of
+    /// an edit (a KeePass entry's history) makes the caller drop these, and one that does not
+    /// has the dialog say the value is replaced and not kept. A password is not here: it goes
+    /// to the target's password history.
+    pub(super) replaced: Vec<String>,
 }
 
 impl std::fmt::Debug for Merged {
@@ -321,6 +550,7 @@ impl std::fmt::Debug for Merged {
         f.debug_struct("Merged")
             .field("changed", &self.changed)
             .field("discarded", &self.discarded)
+            .field("replaced", &self.replaced)
             .field("earlier_password", &self.earlier_password.as_ref().map(|_| "<redacted>"))
             .finish_non_exhaustive()
     }
@@ -402,25 +632,70 @@ struct Parts<'m> {
     fields: &'m mut Vec<CustomField>,
 }
 
-fn parts_of(item: &mut EditableItem) -> Option<Parts<'_>> {
+/// The slots of `item` a merge writes into, besides its fixed fields.
+fn parts_of(item: &mut EditableItem) -> Parts<'_> {
     match item {
-        EditableItem::Login(login) => Some(Parts {
+        EditableItem::Login(login) => Parts {
             username: Some(&mut login.username),
             password: Some(&mut login.password),
             totp: Some(&mut login.totp),
             notes: &mut login.notes,
             uris: Some(&mut login.uris),
             fields: &mut login.fields,
-        }),
-        EditableItem::Note(note) => Some(Parts {
-            username: None,
+        },
+        EditableItem::Note(NoteItem { notes, fields, .. })
+        | EditableItem::SshKey(NoteItem { notes, fields, .. })
+        | EditableItem::Card(CardItem { notes, fields, .. }) => {
+            Parts { username: None, password: None, totp: None, notes, uris: None, fields }
+        }
+        EditableItem::Identity(identity) => Parts {
+            username: Some(&mut identity.username),
             password: None,
             totp: None,
-            notes: &mut note.notes,
+            notes: &mut identity.notes,
             uris: None,
-            fields: &mut note.fields,
-        }),
-        _ => None,
+            fields: &mut identity.fields,
+        },
+    }
+}
+
+/// Copies the fixed field `fixed` of `source` into `target`, over what it holds. Both are
+/// of one type, which [`views`] has checked; anything else changes nothing.
+fn take_fixed(target: &mut EditableItem, source: &EditableItem, fixed: Fixed) {
+    match (target, source) {
+        (EditableItem::Card(target), EditableItem::Card(source)) => match fixed {
+            Fixed::Cardholder => target.cardholder_name.clone_from(&source.cardholder_name),
+            Fixed::Brand => target.brand.clone_from(&source.brand),
+            Fixed::CardNumber => target.number.clone_from(&source.number),
+            Fixed::SecurityCode => target.code.clone_from(&source.code),
+            // One field, so one half never comes from one card and the other from another.
+            Fixed::Expiry => {
+                target.exp_month.clone_from(&source.exp_month);
+                target.exp_year.clone_from(&source.exp_year);
+            }
+            _ => {}
+        },
+        (EditableItem::Identity(target), EditableItem::Identity(source)) => match fixed {
+            Fixed::Title => target.title.clone_from(&source.title),
+            Fixed::FirstName => target.first_name.clone_from(&source.first_name),
+            Fixed::MiddleName => target.middle_name.clone_from(&source.middle_name),
+            Fixed::LastName => target.last_name.clone_from(&source.last_name),
+            Fixed::Address1 => target.address1.clone_from(&source.address1),
+            Fixed::Address2 => target.address2.clone_from(&source.address2),
+            Fixed::Address3 => target.address3.clone_from(&source.address3),
+            Fixed::City => target.city.clone_from(&source.city),
+            Fixed::State => target.state.clone_from(&source.state),
+            Fixed::PostalCode => target.postal_code.clone_from(&source.postal_code),
+            Fixed::Country => target.country.clone_from(&source.country),
+            Fixed::Company => target.company.clone_from(&source.company),
+            Fixed::Email => target.email.clone_from(&source.email),
+            Fixed::Phone => target.phone.clone_from(&source.phone),
+            Fixed::Ssn => target.ssn.clone_from(&source.ssn),
+            Fixed::PassportNumber => target.passport_number.clone_from(&source.passport_number),
+            Fixed::LicenseNumber => target.license_number.clone_from(&source.license_number),
+            _ => {}
+        },
+        _ => {}
     }
 }
 
@@ -475,6 +750,10 @@ fn fate_of(row: &Row, keep: Option<VaultMergeKeep>, source: &View<'_>) -> Fate {
     match &row.key {
         FieldKey::Password => Fate::History,
         FieldKey::Totp => Fate::SetAside,
+        // A card number, a security code and the numbers that identify a person are kept
+        // like a TOTP secret: the original may be deleted for good, and nobody can look
+        // them up again.
+        FieldKey::Fixed(fixed) if fixed.secret() => Fate::SetAside,
         FieldKey::Custom(name)
             if source
                 .field(name)
@@ -494,6 +773,7 @@ fn set_aside_name(key: &FieldKey, source_vault: &str) -> String {
         FieldKey::Totp => "totp",
         FieldKey::Notes => "notes",
         FieldKey::Custom(name) => name,
+        FieldKey::Fixed(fixed) => fixed.words(),
         // An address never conflicts, so it is never set aside.
         FieldKey::Uri(_) => "address",
     };
@@ -518,11 +798,26 @@ pub(super) fn merge(
     let chosen = picks_by_field(&rows, picks, context)?;
 
     // What happens to each value of the source that the target does not already hold.
-    let fates: Vec<(&Row, Fate)> = rows
+    let mut fates: Vec<(&Row, Fate)> = rows
         .iter()
         .filter(|row| row.in_source && !row.same)
         .map(|row| (row, fate_of(row, chosen.get(&row.key.name()).copied(), &source_view)))
         .collect();
+    // A card number or code set aside is of no use without the expiry and the cardholder it
+    // belongs to, so the ones the pick left out go beside it, shown.
+    let secret_of_card_set_aside = fates.iter().any(|(row, fate)| {
+        *fate == Fate::SetAside
+            && matches!(row.key, FieldKey::Fixed(Fixed::CardNumber | Fixed::SecurityCode))
+    });
+    if secret_of_card_set_aside {
+        for (row, fate) in &mut fates {
+            if *fate == Fate::Discard
+                && matches!(row.key, FieldKey::Fixed(Fixed::Expiry | Fixed::Cardholder))
+            {
+                *fate = Fate::SetAside;
+            }
+        }
+    }
     // A value set aside goes in a field named after it. A name an item already has would
     // lose one of the two values, so no field of either item may carry it, and no two may
     // share it. This is checked before anything is applied: the fields of the source that
@@ -547,11 +842,12 @@ pub(super) fn merge(
     let mut earlier_password = None;
     let mut changed: Vec<String> = Vec::new();
     let mut discarded: Vec<String> = Vec::new();
+    let mut replaced: Vec<String> = Vec::new();
     let mut password_history = false;
-    let Some(parts) = parts_of(&mut item) else {
-        return Err(not_mergeable(context, "a login or a secure note", "another type".to_owned()));
-    };
-    let Parts { mut username, mut password, mut totp, notes, mut uris, fields } = parts;
+    // The fixed fields the source gives the target, copied once `parts` lets go of the item.
+    let mut taken_fixed: Vec<Fixed> = Vec::new();
+    let Parts { mut username, mut password, mut totp, notes, mut uris, fields } =
+        parts_of(&mut item);
     let note = |words: String, changed: &mut Vec<String>| {
         if !changed.contains(&words) {
             changed.push(words);
@@ -569,6 +865,7 @@ pub(super) fn merge(
                 discarded.push(match &row.key {
                     FieldKey::Username => "user name".to_owned(),
                     FieldKey::Notes => "notes".to_owned(),
+                    FieldKey::Fixed(fixed) => fixed.words().to_owned(),
                     // As the dialog words a field it knows (`field “team”`), so a custom
                     // name is told from a built-in one and the dialog can translate the
                     // rest; a checkbox is a field to the user too.
@@ -580,6 +877,22 @@ pub(super) fn merge(
             Fate::Take | Fate::SetAside => {}
         }
         if fate == Fate::Take {
+            // A secret of the target that this overwrites has no copy but the vault's own.
+            if row.in_target {
+                let secret_words = match &row.key {
+                    FieldKey::Totp => Some("TOTP code".to_owned()),
+                    FieldKey::Fixed(fixed) if fixed.secret() => Some(fixed.words().to_owned()),
+                    FieldKey::Custom(name)
+                        if target_view.field(name).is_some_and(|field| {
+                            matches!(field.value, CustomValue::Hidden(Some(_)))
+                        }) =>
+                    {
+                        Some(format!("field \u{201c}{name}\u{201d}"))
+                    }
+                    _ => None,
+                };
+                replaced.extend(secret_words);
+            }
             match &row.key {
                 FieldKey::Username => {
                     if let (Some(slot), Some(value)) =
@@ -610,6 +923,10 @@ pub(super) fn merge(
                         *notes = Some(Zeroizing::new(value.to_owned()));
                     }
                     note("notes".to_owned(), &mut changed);
+                }
+                FieldKey::Fixed(fixed) => {
+                    taken_fixed.push(*fixed);
+                    note(fixed.words().to_owned(), &mut changed);
                 }
                 FieldKey::Uri(number) => {
                     // Only a source address the target lacks has this row.
@@ -645,6 +962,13 @@ pub(super) fn merge(
                 source_view.notes.map(|text| CustomValue::Text(Some(text.to_owned())))
             }
             FieldKey::Custom(name) => source_view.field(name).map(|field| field.value.clone()),
+            FieldKey::Fixed(fixed) => source_view.fixed(*fixed).map(|text| {
+                if fixed.secret() {
+                    CustomValue::Hidden(Some(Zeroizing::new(text.to_owned())))
+                } else {
+                    CustomValue::Text(Some(text.to_owned()))
+                }
+            }),
             FieldKey::Uri(_) => {
                 return Err(invalid_pick(
                     context,
@@ -663,7 +987,10 @@ pub(super) fn merge(
     if password_history {
         changed.push("password history".to_owned());
     }
-    Ok(Merged { item, earlier_password, changed, discarded })
+    for fixed in taken_fixed {
+        take_fixed(&mut item, source, fixed);
+    }
+    Ok(Merged { item, earlier_password, changed, discarded, replaced })
 }
 
 /// The `number`th address of the rows (counted from 1 over the target's, then the source's

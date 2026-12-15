@@ -785,9 +785,9 @@ pub fn merge_failure_words(to: &str, error: &DaemonError) -> (Tone, String) {
                 return (
                     Tone::Caution,
                     tr!(
-                        "Not merged: only a login merges into a login and a secure note into a \
-                         secure note, and neither item may hold two fields of one name. Nothing \
-                         changed.\n{message}",
+                        "Not merged: an item merges only into one of its own kind (and two SSH \
+                         key items only when they hold the same key), and neither item may hold \
+                         two fields of one name. Nothing changed.\n{message}",
                         message = message
                     ),
                 );
@@ -1230,7 +1230,7 @@ mod tests {
         for (reason, says) in [
             ("conflict", "changed since they were compared"),
             ("invalid-pick", "picks do not match the fields that differ now"),
-            ("not-mergeable", "only a login merges into a login"),
+            ("not-mergeable", "an item merges only into one of its own kind"),
         ] {
             let (tone, text) = merge_failure_words("work", &refused(reason));
             assert!(

@@ -516,6 +516,12 @@ msgstr "Para o cofre"
 msgid "Into item"
 msgstr "No item"
 
+msgid "Replaced"
+msgstr "Substituído"
+
+msgid "{field}; the old value is not kept anywhere"
+msgstr "{field}; o valor antigo não é guardado em lugar nenhum"
+
 msgid "{count} earlier version"
 msgid_plural "{count} earlier versions"
 msgstr[0] "{count} versão anterior"
@@ -710,6 +716,105 @@ msgstr "número da carteira de motorista"
 
 msgid "the licence number"
 msgstr "o número da carteira de motorista"
+
+msgid "cardholder name"
+msgstr "nome do titular"
+
+msgid "the cardholder name"
+msgstr "o nome do titular"
+
+msgid "brand"
+msgstr "bandeira"
+
+msgid "the brand"
+msgstr "a bandeira"
+
+msgid "expiry date"
+msgstr "data de expiração"
+
+msgid "title"
+msgstr "tratamento"
+
+msgid "the title"
+msgstr "o tratamento"
+
+msgid "first name"
+msgstr "nome"
+
+msgid "the first name"
+msgstr "o nome"
+
+msgid "middle name"
+msgstr "nome do meio"
+
+msgid "the middle name"
+msgstr "o nome do meio"
+
+msgid "last name"
+msgstr "sobrenome"
+
+msgid "the last name"
+msgstr "o sobrenome"
+
+msgid "address line 1"
+msgstr "endereço, linha 1"
+
+msgid "the address line 1"
+msgstr "o endereço, linha 1"
+
+msgid "address line 2"
+msgstr "endereço, linha 2"
+
+msgid "the address line 2"
+msgstr "o endereço, linha 2"
+
+msgid "address line 3"
+msgstr "endereço, linha 3"
+
+msgid "the address line 3"
+msgstr "o endereço, linha 3"
+
+msgid "city"
+msgstr "cidade"
+
+msgid "the city"
+msgstr "a cidade"
+
+msgid "state"
+msgstr "estado"
+
+msgid "the state"
+msgstr "o estado"
+
+msgid "postal code"
+msgstr "código postal"
+
+msgid "the postal code"
+msgstr "o código postal"
+
+msgid "country"
+msgstr "país"
+
+msgid "the country"
+msgstr "o país"
+
+msgid "company"
+msgstr "empresa"
+
+msgid "the company"
+msgstr "a empresa"
+
+msgid "email"
+msgstr "e-mail"
+
+msgid "the email"
+msgstr "o e-mail"
+
+msgid "phone"
+msgstr "telefone"
+
+msgid "the phone"
+msgstr "o telefone"
 
 msgid "account number"
 msgstr "número da conta"

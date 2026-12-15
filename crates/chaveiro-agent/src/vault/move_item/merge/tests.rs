@@ -9,6 +9,8 @@ use zeroize::Zeroizing;
 
 use super::*;
 
+mod kinds;
+
 const SOURCE_PASSWORD: &str = "source-password-1357";
 const TARGET_PASSWORD: &str = "target-password-2468";
 
@@ -422,10 +424,13 @@ fn items_that_do_not_merge_are_refused_as_not_mergeable() {
     let note = EditableItem::Note(NoteItem { name: "n".into(), ..NoteItem::default() });
     let login = EditableItem::Login(source_login());
     let card = EditableItem::Card(CardItem { name: "c".into(), ..CardItem::default() });
+    let identity = EditableItem::Identity(Box::default());
+    let ssh_key = EditableItem::SshKey(NoteItem { name: "k".into(), ..NoteItem::default() });
     for (source, target, words) in [
         (&login, &note, "a Login item and a SecureNote one"),
-        (&card, &card, "the item that moves is a Card item"),
-        (&login, &card, "the item it merges into is a Card item"),
+        (&card, &identity, "a Card item and a Identity one"),
+        (&card, &ssh_key, "a Card item and a SshKey one"),
+        (&ssh_key, &note, "a SshKey item and a SecureNote one"),
     ] {
         let refusal = merge(source, target, &[], "home", "vault move").unwrap_err();
         assert_eq!(refusal.reason, "not-mergeable", "{}", refusal.error.message);

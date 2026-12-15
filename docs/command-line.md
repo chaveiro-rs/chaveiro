@@ -1368,10 +1368,10 @@ while the first runs.
 
 `chaveiro vault move <item> --to <vault> --into <target item>` merges the item into an
 item that vault already holds, instead of making a new one. `--into` takes the target's
-name or id, as `<item>` does. Both items are logins, or both are secure notes; a card, an
-identity or an SSH key item is refused with `not-mergeable`, as is a pair that holds two
-fields of one name, a field with no name, or a target field that shows another field of
-the item. The target keeps its name, folder and favorite mark. What only the moved item
+name or id, as `<item>` does. Both items are of one kind: logins, secure notes, cards,
+identities or SSH key items (see below for the last). Two items of different kinds are
+refused with `not-mergeable`, as is a pair that holds two fields of one name, a field
+with no name, or a target field that shows another field of the item. The target keeps its name, folder and favorite mark. What only the moved item
 holds comes over (its TOTP secret, its URIs the target lacks, its custom fields the
 target lacks), and a field only the target holds stays. A field both hold with the same
 value stays as it is. A field both hold with different values is a conflict, and
@@ -1384,7 +1384,11 @@ value stays as it is. A field both hold with different values is a conflict, and
 | `both` | Its own value, and the moved item's in a custom field named `<field> (from <vault>)`, hidden for a password or TOTP secret. |
 
 The fields are named `username`, `password`, `totp`, `notes` and `field:<name>` for a
-custom field; a URI never conflicts, since the target takes the ones it lacks, so it
+custom field, and for a card `cardholder`, `brand`, `number`, `expiry` (the month and the
+year, picked together), `code`; for an identity `title`, `firstName`, `middleName`,
+`lastName`, `address1`, `address2`, `address3`, `city`, `state`, `postalCode`, `country`,
+`company`, `email`, `phone`, `ssn`, `passportNumber` and `licenseNumber` (an identity's
+user name is `username`). A URI never conflicts, since the target takes the ones it lacks, so it
 takes no pick. A conflict with no pick, a pick for a field that is not in conflict or that
 no item holds, a field picked twice, and `--keep` without `--into` are refused with
 `invalid-pick` before the dialog, the first naming the fields still to settle and no
@@ -1405,14 +1409,43 @@ is fixed:
 | --- | --- |
 | password | Goes to the target's history, as the old password does with `source`. |
 | TOTP secret, hidden custom field | Kept in the target as a hidden field named `<field> (from <vault>)`, as `both` does. |
-| user name, notes, text field, checkbox | Left out. The dialog names each as "Not moved" and the audit record as `<name> left out`, never the value. |
+| card number, card security code, social security, passport or licence number | Kept the same way, as a hidden field named `card number (from <vault>)`, `card security code (from <vault>)`, `social security number (from <vault>)` and so on. A secret is never left out. |
+| a card's expiry and cardholder, when its number or code is kept this way | Kept beside them, as shown fields named `expiry date (from <vault>)` and `cardholder name (from <vault>)`, so that the saved number stays usable. Only a value that differs from the target's is kept, and a value the pick leaves out is not "Not moved" then. |
+| user name, notes, text field, checkbox, and any other card or identity field (cardholder, brand, expiry, name, address, email, phone and the like) | Left out. The dialog names each as "Not moved" and the audit record as `<name> left out`, never the value. |
 
-With `source` the target's old password goes to its history, as an edit does; its other
-old values are overwritten, and a KeePass database keeps them in the entry's history as
-any edit does. With `both` nothing is lost. A merge whose set-aside field would take the
-name of a field either item already has, such as `password (from home)` left by an earlier
-merge, is refused as `not-mergeable` before the dialog, naming the field: rename that
-field first.
+With `source` the target's old password goes to its history, as an edit does; the target's
+other old values are overwritten. A KeePass database keeps them in the entry's history, as
+any edit does (up to the history limits of the database: with its history turned off, or
+shortened, an old value may not survive). A Bitwarden item keeps no history for a card
+number, an identity's numbers, a TOTP secret or a hidden custom field, so a `source` pick on
+one replaces the target's value for good. That is the pick, and the dialog names each
+such field on a line of its own, "Replaced", as one whose old value is not kept anywhere
+(the audit record writes `<name> replaced, old value not kept`, never the value), so the
+loss is approved by name. The dialog says the same for a KeePass database that keeps no
+history items. With `both` nothing is lost. A merge whose set-aside field would
+take the name of a field either item already has, such as `password (from home)` left by
+an earlier merge, is refused as `not-mergeable` before the dialog, naming the field:
+rename that field first.
+
+KeePass has no card or identity type (see `vault add` above): in a KeePass database such an
+item is an entry marked with the string `chaveiro.type`, and its fields are custom strings,
+the secrets protected. A merge into one merges those strings, which a pick names as above,
+and the entry's notes and custom fields.
+
+Two SSH key items merge only when they hold the same private key, which the agent checks
+by comparing the public keys derived from both (the format of the files does not matter).
+Two different keys are refused with `not-mergeable` before the dialog: the merged item
+keeps one key, and neither can be chosen for the user without losing the other, so move
+the item as a new one, or delete the one you do not want. What merges is the notes and
+the custom fields; the target keeps its key, its name, its policy and its folder. The
+`chaveiro.*` policy fields (how long the key stays unlocked, the approval it needs and the
+like) must be equal on both items: a difference is refused as `not-mergeable`, naming the
+field, because a merge must not loosen or tighten what a key does without anybody asking.
+The target must be an item the vault lets chaveiro edit: a Bitwarden account does not
+edit SSH key items, so one of them cannot be a target and the merge is refused with
+`not-mergeable`. An SSH key item that a `[keys.<name>]` entry of the configuration names
+in the source vault is refused as `named-by-entry`, as a move is, since the original goes
+to the trash; an entry that names the target stays as it is.
 
 The dialog names the item it merges into and what changes in it, secrets by name only. The
 merge is exactly what the dialog describes: after you approve, and while holding the target

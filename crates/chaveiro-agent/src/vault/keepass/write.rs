@@ -185,6 +185,12 @@ impl VaultWriting for KeePassAccount {
             .is_some_and(|editable| editable.remove_deletes_for_good)
     }
 
+    fn edit_keeps_old_values(&self) -> bool {
+        // An edit pushes the entry as it was into its history (see the editor), unless the
+        // database keeps no history items at all.
+        self.database_settings().is_ok_and(|settings| settings.history_max_items != 0)
+    }
+
     /// A folder is a group path. Groups the path does not have yet are made by the write,
     /// so only a path that cannot be a group, or one into the recycle bin, is refused.
     fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {

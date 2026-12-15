@@ -337,10 +337,20 @@ impl MergePanel {
         let picking_loads = !comparing && gates.reading_target;
         let empty_text = if comparing || picking_loads || !candidates.is_empty() {
             String::new()
-        } else if source.item_type == VaultItemType::SecureNote {
-            tr!("{to} holds no secure notes to merge into.", to = self.to)
         } else {
-            tr!("{to} holds no logins to merge into.", to = self.to)
+            match source.item_type {
+                VaultItemType::SecureNote => {
+                    tr!("{to} holds no secure notes to merge into.", to = self.to)
+                }
+                VaultItemType::Card => tr!("{to} holds no cards to merge into.", to = self.to),
+                VaultItemType::Identity => {
+                    tr!("{to} holds no identities to merge into.", to = self.to)
+                }
+                VaultItemType::SshKey => {
+                    tr!("{to} holds no SSH key items to merge into.", to = self.to)
+                }
+                _ => tr!("{to} holds no logins to merge into.", to = self.to),
+            }
         };
         let rows: Vec<MergeRowView> = self
             .preview
@@ -422,13 +432,36 @@ impl MergePanel {
 }
 
 /// A field's name as the comparison gives it, in words: `username` is "User name", `uri:2`
-/// "URL 2", `field:Pin` "Field Pin". A name this window does not know shows as given.
+/// "URL 2", `field:Pin` "Field Pin", `number` "Card number". A name this window does not know
+/// shows as given.
 fn field_words(field: &str) -> String {
     match field {
         "username" => tr!("User name").to_owned(),
         "password" => tr!("Password").to_owned(),
         "totp" => tr!("One-time password (TOTP)").to_owned(),
         "notes" => tr!("Notes").to_owned(),
+        "cardholder" => tr!("Cardholder name").to_owned(),
+        "brand" => tr!("Brand").to_owned(),
+        "number" => tr!("Card number").to_owned(),
+        "expiry" => tr!("Expiry date").to_owned(),
+        "code" => tr!("Security code").to_owned(),
+        "title" => tr!("Title").to_owned(),
+        "firstName" => tr!("First name").to_owned(),
+        "middleName" => tr!("Middle name").to_owned(),
+        "lastName" => tr!("Last name").to_owned(),
+        "address1" => tr!("Address line 1").to_owned(),
+        "address2" => tr!("Address line 2").to_owned(),
+        "address3" => tr!("Address line 3").to_owned(),
+        "city" => tr!("City").to_owned(),
+        "state" => tr!("State").to_owned(),
+        "postalCode" => tr!("Postal code").to_owned(),
+        "country" => tr!("Country").to_owned(),
+        "company" => tr!("Company").to_owned(),
+        "email" => tr!("Email").to_owned(),
+        "phone" => tr!("Phone").to_owned(),
+        "ssn" => tr!("Social security number").to_owned(),
+        "passportNumber" => tr!("Passport number").to_owned(),
+        "licenseNumber" => tr!("Licence number").to_owned(),
         other => {
             if let Some(number) = other.strip_prefix("uri:") {
                 tr!("URL {number}", number = number)
@@ -573,6 +606,41 @@ mod tests {
             view.loading && view.empty_text.is_empty(),
             "(target still being read): expected loading and no empty line | {view:?}"
         );
+    }
+
+    #[test]
+    fn the_empty_line_names_the_kind_the_target_holds_none_of() {
+        for (item_type, says) in [
+            (VaultItemType::Card, "work holds no cards to merge into."),
+            (VaultItemType::Identity, "work holds no identities to merge into."),
+            (VaultItemType::SshKey, "work holds no SSH key items to merge into."),
+        ] {
+            let mut panel = MergePanel::default();
+            panel.open(MergeSource { id: "s-1".into(), name: "Visa".into(), item_type }, "work");
+            assert_eq!(
+                panel.view(&[], FREE).empty_text,
+                says,
+                "({item_type:?}, none in the target): expected the kind named"
+            );
+        }
+    }
+
+    #[test]
+    fn the_fields_of_a_card_an_identity_and_an_ssh_key_item_show_in_words() {
+        for (field, words) in [
+            ("cardholder", "Cardholder name"),
+            ("number", "Card number"),
+            ("expiry", "Expiry date"),
+            ("code", "Security code"),
+            ("firstName", "First name"),
+            ("address2", "Address line 2"),
+            ("postalCode", "Postal code"),
+            ("ssn", "Social security number"),
+            ("passportNumber", "Passport number"),
+            ("licenseNumber", "Licence number"),
+        ] {
+            assert_eq!(field_words(field), words, "({field}): expected the field in words");
+        }
     }
 
     #[test]

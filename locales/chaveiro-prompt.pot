@@ -682,6 +682,14 @@ msgid "Into item"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Replaced"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{field}; the old value is not kept anywhere"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "{count} earlier version"
 msgid_plural "{count} earlier versions"
 msgstr[0] ""
@@ -937,6 +945,138 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "the licence number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "cardholder name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the cardholder name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "brand"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the brand"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "expiry date"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "title"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the title"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "first name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the first name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "middle name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the middle name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "last name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the last name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "address line 1"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the address line 1"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "address line 2"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the address line 2"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "address line 3"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the address line 3"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "city"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the city"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "state"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the state"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "postal code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the postal code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "country"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the country"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "company"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the company"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "email"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the email"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "phone"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the phone"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

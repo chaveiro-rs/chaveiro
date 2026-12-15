@@ -479,6 +479,15 @@ pub enum Request {
     /// back as merged; a failure after the target was written leaves the original in place,
     /// and the error says so. [`VaultMoved::merged`] marks the answer of a merge.
     ///
+    /// A login merges into a login, a secure note into a secure note, a card into a card, an
+    /// identity into an identity and an SSH key item into an SSH key item, and only two SSH
+    /// key items that hold the same private key and the same `chaveiro.*` policy merge: the
+    /// target keeps its key, and its notes and custom fields are what merge. The value of a
+    /// secret field (card number, security code, social security, passport or licence
+    /// number, a hidden custom field) the pick does not keep is never dropped: it stays in
+    /// the item as a hidden field named after the field and the vault it came from. Any
+    /// other item pair is refused as `not-mergeable`.
+    ///
     /// A daemon older than the merge ignores `into` and `picks` and moves the item as a new
     /// one, so a client sends them only to a daemon whose [`DaemonStatus::capabilities`]
     /// list `vault-merge-preview`.
@@ -2567,7 +2576,8 @@ pub struct VaultMergePreview {
     /// The id of the item it would merge into.
     pub into_id: String,
     /// The fields either item holds, in the order a merge view shows them: the user name,
-    /// the password, the TOTP seed, the notes, the URIs and then the custom fields.
+    /// the password, the TOTP seed, the notes, the fields of a card or an identity, the URIs
+    /// and then the custom fields.
     pub fields: Vec<VaultMergeField>,
 }
 
@@ -2577,7 +2587,11 @@ pub struct VaultMergePreview {
 pub struct VaultMergeField {
     /// What a [`VaultMergePick`] names the field by: `username`, `password`, `totp`, `notes`,
     /// `uri:<n>` (counted from 1: the target's addresses in its order, then the moved item's
-    /// that the target lacks) and `field:<name>` for a custom field.
+    /// that the target lacks) and `field:<name>` for a custom field. A card has `cardholder`,
+    /// `brand`, `number`, `expiry` (month and year together) and `code`; an identity has
+    /// `title`, `firstName`, `middleName`, `lastName`, `address1` to `address3`, `city`,
+    /// `state`, `postalCode`, `country`, `company`, `email`, `phone`, `ssn`, `passportNumber`
+    /// and `licenseNumber`, and its user name is `username`.
     pub field: String,
     /// The moved item holds it.
     pub in_source: bool,
