@@ -50,7 +50,7 @@ pub(super) fn console_is_in_front(process: u32) -> bool {
     console_window_of(process).is_some_and(|console| root_owner(console) == root_owner(foreground))
 }
 
-/// Undoes [`AttachConsole`] when it goes out of scope, on every path.
+/// Undoes [`AttachConsole()`] when it goes out of scope, on every path.
 struct AttachedConsole;
 
 impl Drop for AttachedConsole {

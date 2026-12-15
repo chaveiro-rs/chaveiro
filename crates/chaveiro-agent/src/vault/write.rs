@@ -2276,8 +2276,8 @@ fn approve(
 /// The audit reason and the client's error for a write the server or the client refused.
 /// Each says what to do next, in the commands the source has: a database file has no
 /// `vault sync`, the agent follows the file by itself. `keyring_problem` is
-/// [`VaultService::keyring_problem`]: a login that is wanted while it is set is not the
-/// server's doing.
+/// [`VaultService::keyring_problem`](super::VaultService::keyring_problem): a login that is
+/// wanted while it is set is not the server's doing.
 pub(super) fn write_failure(
     operation: &str,
     server: &str,

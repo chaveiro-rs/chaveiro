@@ -1469,7 +1469,7 @@ pub struct VaultService {
 /// What [`VaultService::on_network_refusal`] is told: what was refused, and the source.
 pub(crate) type RefusalAuditor = Box<dyn Fn(NetworkUse, &str) + Send + Sync>;
 
-/// What a vault sends its server, as [`VaultService::first_network_refusal`] names it.
+/// What a vault sends its server, as [`VaultService::network_refusal`] names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NetworkUse {
     /// A sync, with its token refresh.
