@@ -35,8 +35,12 @@ use crate::device::{DeviceError, SigningSource};
 use crate::hosts::HostResolver;
 use crate::key::{KeyBacking, PublicKeyInfo, QuickUnlockOffer, QuickUnlockRefusal, UnlockError};
 use crate::origin::{Classified, HostKey, Purpose, Route, SessionBinds, Transport, Violation};
+use crate::security_key::pin::PinAsker;
 use crate::sign::{SignError, is_rsa_key_blob, sign};
 
+use pin_dialog::PinDialog;
+
+mod pin_dialog;
 mod question;
 mod unlock;
 
@@ -1188,7 +1192,16 @@ impl Agent {
                     };
                     let approval =
                         if burst_granted && policy.gate != Gate::None { "burst" } else { "none" };
-                    return self.finish(event, &key, data, flags, approval, cancelled);
+                    let pins = PinDialog {
+                        agent: self,
+                        approver: &*self.approver,
+                        entry: &entry,
+                        described: &described,
+                        requester: context.requester,
+                        // The dialog turn may be held from an earlier round.
+                        holds_turn: turn.is_some(),
+                    };
+                    return self.finish(event, &key, data, flags, approval, cancelled, &pins);
                 }
                 Decision::Ask(_) if turn.is_none() => {
                     // Refused a moment ago: no dialog, and no wait in line for one.
@@ -1277,7 +1290,23 @@ impl Agent {
                         Ask::Passphrase => "passphrase",
                         Ask::MasterPassword => "master-password",
                     };
-                    return self.finish(event, &approved.key, data, flags, approval, cancelled);
+                    let pins = PinDialog {
+                        agent: self,
+                        approver: &*self.approver,
+                        entry: &entry,
+                        described: &described,
+                        requester: context.requester,
+                        holds_turn: false,
+                    };
+                    return self.finish(
+                        event,
+                        &approved.key,
+                        data,
+                        flags,
+                        approval,
+                        cancelled,
+                        &pins,
+                    );
                 }
             }
         }
@@ -1321,6 +1350,8 @@ impl Agent {
         }
     }
 
+    /// Signs with `key`. A device that wants the user's PIN asks for it through `pins`.
+    #[expect(clippy::too_many_arguments, reason = "one signature needs all of it")]
     fn finish(
         &self,
         mut event: AuditEvent,
@@ -1329,6 +1360,7 @@ impl Agent {
         flags: SignFlags,
         approval: &str,
         cancelled: &dyn Fn() -> bool,
+        pins: &dyn PinAsker,
     ) -> Result<Vec<u8>, Refusal> {
         event.approval = Some(approval.to_owned());
         let started = Instant::now();
@@ -1341,7 +1373,7 @@ impl Agent {
                 })
             }
             KeyAtHand::Device(device) => {
-                let signed = device.sign(data, flags, cancelled);
+                let signed = device.sign_asking(data, flags, cancelled, pins);
                 // A device can take its time: the client may have gone while it waited
                 // for a touch. Nobody is there to receive the signature, and the record
                 // must not say a key signed for a request that was withdrawn.

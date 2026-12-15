@@ -1016,10 +1016,29 @@ runs as root.
 - One request is served at a time, for all security key entries: a second gets
   `device-failed` with "a previous security key request is still open", and works once the
   first has ended.
-- A key made with `verify-required` signs only on a device that checks the user itself, such
-  as a fingerprint reader. A PIN is not asked for yet (#360): such a key is refused with
-  `device-failed` before any touch is asked for, naming the reason. A device that speaks
-  only U2F cannot check the user at all, and is refused the same way.
+- A key made with `verify-required` signs on a device that checks the user itself, such as a
+  fingerprint reader, and on one with a PIN, which the agent asks for in its approval dialog
+  (a field named for the key, with the same timeout as any other question).
+  - The agent runs the PIN protocol of CTAP 2 (`authenticatorClientPIN`), version 2 when the
+    key lists it and version 1 otherwise: an ephemeral P-256 key agreement with the device,
+    the PIN's hash encrypted under it with AES-256-CBC, and a `pinUvAuthToken` in return,
+    with the `ga` permission and this key's application when the device has that command.
+    The token's HMAC over the request goes with the assertion, which the device then takes
+    as verified. The token is used once and dropped.
+  - A wrong PIN is told to the dialog with the tries left, and the field stays open; the
+    device's key is renewed after each, so every try starts a new agreement. A PIN shorter
+    than 4 characters or longer than 63 bytes is not sent, since the device counts a wrong
+    one against its tries. Three wrong PINs in a row make the device refuse more until it
+    is unplugged and plugged in again (`CTAP2_ERR_PIN_AUTH_BLOCKED`), and a key with no tries
+    left or no PIN set is refused with the status named; the request fails with
+    `device-failed` and the reason in `detail`, before any touch is asked for.
+  - The PIN is held in memory that is wiped after use, is never part of the audit log, an
+    error message or a debug string, and is not kept: every signature asks again. A test
+    checks that no freed block still holds it after the exchange.
+  - With no display, the agent has no way to ask and refuses the key as before, with the
+    reason (`device-failed`). A terminal does not stand in for the dialog on a signature.
+  - A device that speaks only U2F cannot check the user at all, and is refused before any
+    touch is asked for.
 - No FIDO device plugged in is `device-missing`, and so are devices that answer and do not
   hold the key (with that reason); a touch that does not come is `device-timeout`; a key
   that goes away mid-request is `device-missing`; a device that is busy, silent or refuses
@@ -1105,9 +1124,10 @@ touches neither your agent nor your configuration:
 4. What to look for: the key blinks and a touch signs; with a second key plugged in that
    does not hold this credential, only the right one blinks; unplugging the key first gives
    `device-missing` in `chaveiro log`; ending `ssh-keygen` while the key blinks stops the
-   blinking (`cancelled`); a key made with `-O verify-required` is refused with the PIN
-   reason unless it checks you by itself; and, without the udev rule, the permission
-   message above.
+   blinking (`cancelled`); a key made with `-O verify-required` shows the PIN dialog, takes
+   the right PIN and then blinks for the touch (a wrong PIN shows the tries left, and a
+   declined dialog is `device-refused` with no blink); and, without the udev rule, the
+   permission message above.
 
 5. Stop the agent you started (`chaveiro stop` with the same environment) and delete
    `$trial`; the key's file holds no secret.

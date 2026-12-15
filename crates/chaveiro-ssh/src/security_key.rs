@@ -33,6 +33,7 @@ use ssh_key::{PrivateKey, PublicKey, Signature};
 
 use crate::device::{DeviceError, SigningSource};
 use crate::key::{KeyError, PublicKeyInfo, read_key_file_bytes};
+use pin::{NobodyToAsk, PinAsker};
 
 /// The algorithm name of an Ed25519 security key and of its signatures.
 pub const SK_ED25519: &str = "sk-ssh-ed25519@openssh.com";
@@ -277,6 +278,22 @@ pub trait Authenticator: Send + Sync {
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Assertion, AuthenticatorError>;
+
+    /// [`Self::get_assertion`] for a caller that can ask the user for the device's PIN, through
+    /// `pins`: a key made with `verify-required` on a device that checks the user with a PIN.
+    /// An authenticator whose system asks for the PIN itself (Windows) keeps this default.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_assertion`].
+    fn get_assertion_asking(
+        &self,
+        request: &AssertionRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
+        _pins: &dyn PinAsker,
+    ) -> Result<Assertion, AuthenticatorError> {
+        self.get_assertion(request, cancelled)
+    }
 }
 
 /// The SSH signature, in wire encoding, that `assertion` makes for the key of `file`.
@@ -518,15 +535,25 @@ impl SigningSource for SecurityKeySource {
     fn sign(
         &self,
         data: &[u8],
+        flags: SignFlags,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, DeviceError> {
+        self.sign_asking(data, flags, cancelled, &NobodyToAsk)
+    }
+
+    fn sign_asking(
+        &self,
+        data: &[u8],
         _flags: SignFlags,
         cancelled: &dyn Fn() -> bool,
+        pins: &dyn PinAsker,
     ) -> Result<Vec<u8>, DeviceError> {
         self.check_data(data)?;
         self.check_file()?;
         let request = self.listed.assertion_request(data);
         let assertion = self
             .authenticator
-            .get_assertion(&request, cancelled)
+            .get_assertion_asking(&request, cancelled, pins)
             .map_err(|error| device_error(&error, request.timeout))?;
         let signature = signature_from_assertion(&self.listed, &assertion)?;
         self.check_signature(data, &signature)?;
@@ -655,6 +682,7 @@ fn device_error(error: &AuthenticatorError, timeout: Duration) -> DeviceError {
 }
 
 pub mod ctap;
+pub mod pin;
 pub mod webauthn;
 
 #[cfg(test)]

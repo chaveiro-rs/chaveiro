@@ -9,9 +9,10 @@
 //! blinks. A device that cannot be opened or does not answer is skipped, and the next one
 //! is tried.
 //!
-//! What it does not do is ask for a PIN: a key made with `verify-required` signs here only
-//! on a device that checks the user itself (a fingerprint reader), and is refused with the
-//! reason on any other.
+//! A key made with `verify-required` signs on a device that checks the user itself (a
+//! fingerprint reader), or after its PIN: the device is asked for a `pinUvAuthToken` with
+//! the PIN the user types into the agent's dialog, as OpenSSH asks for it through libfido2.
+//! With no dialog to ask in, such a key is refused with the reason.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -19,9 +20,17 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Instant;
 
+use zeroize::Zeroizing;
+
+use super::client_pin::{
+    PERMISSION_GET_ASSERTION, PinUvAuthToken, PlatformKey, Protocol, TokenAnswer, check_pin_length,
+    encode_get_key_agreement, encode_get_pin_retries, encode_get_pin_token,
+    encode_get_token_with_permissions, parse_key_agreement, parse_pin_retries, parse_token_answer,
+    pin_hash_left,
+};
 use super::ctap2::{
-    COMMAND_GET_INFO, GetAssertionRequest, Status, parse_assertion,
-    parse_built_in_user_verification,
+    COMMAND_GET_INFO, DeviceInfo, GetAssertionRequest, PinUvAuth, Status, parse_assertion,
+    parse_device_info,
 };
 use super::ctaphid::{
     COMMAND_CBOR, COMMAND_MSG, Channel, ExchangeError, HidOpener, Timing, Wait, is_unplugged,
@@ -31,6 +40,7 @@ use super::u2f::{
     CONTROL_CHECK_ONLY, CONTROL_ENFORCE_PRESENCE, CONTROL_NO_PRESENCE, Reply, encode_authenticate,
     parse_authenticate,
 };
+use crate::security_key::pin::{NobodyToAsk, PinAsked, PinAsker, PinCheck, PinQuestion};
 use crate::security_key::{
     Assertion, AssertionRequest, Authenticator, AuthenticatorError, OpenRequest,
 };
@@ -74,13 +84,18 @@ enum Attempt {
 
 /// What an exchange that failed means to the request, for a device that holds the key or a
 /// client that left.
-fn final_error(error: ExchangeError) -> Attempt {
-    Attempt::Final(match error {
+fn exchange_error(error: ExchangeError) -> AuthenticatorError {
+    match error {
         ExchangeError::Cancelled => AuthenticatorError::Cancelled,
         ExchangeError::TimedOut => AuthenticatorError::TimedOut,
         ExchangeError::Io(error) if is_unplugged(&error) => AuthenticatorError::NoDevice,
         other => AuthenticatorError::Failed(other.to_string()),
-    })
+    }
+}
+
+/// [`exchange_error`], as the answer of an attempt.
+fn final_error(error: ExchangeError) -> Attempt {
+    Attempt::Final(exchange_error(error))
 }
 
 /// What an exchange that failed while looking for the key means: the client leaving ends
@@ -110,6 +125,7 @@ impl HidAuthenticator {
         node: &Path,
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
+        pins: &dyn PinAsker,
     ) -> Result<Assertion, Attempt> {
         let mut device = self.opener.open(node).map_err(|error| {
             if error.kind() == std::io::ErrorKind::PermissionDenied {
@@ -122,7 +138,7 @@ impl HidAuthenticator {
         let mut channel = Channel::open(&mut *device, self.timing, nonce, cancelled)
             .map_err(|error| skip_or_final(node, error))?;
         if channel.supports_cbor() {
-            self.ask_ctap2(&mut channel, node, request, cancelled)
+            self.ask_ctap2(&mut channel, node, request, cancelled, pins)
         } else if channel.supports_msg() {
             self.ask_u2f(&mut channel, node, request, cancelled)
         } else {
@@ -143,6 +159,7 @@ impl HidAuthenticator {
         node: &Path,
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
+        pins: &dyn PinAsker,
     ) -> Result<Assertion, Attempt> {
         // The check: the same request, with no touch asked for and a client data hash of
         // zeros, as OpenSSH makes it. A device that holds the credential signs it at once.
@@ -152,6 +169,7 @@ impl HidAuthenticator {
             credential_id: request.key_handle,
             user_presence: false,
             user_verification: false,
+            pin_uv_auth: None,
         };
         let answer = cbor_call(channel, &check.encode(), &self.quick(cancelled))
             .map_err(|error| skip_or_final(node, error))?;
@@ -167,16 +185,17 @@ impl HidAuthenticator {
         }
 
         // The device holds the key. From here its answer is the request's.
+        let mut user_verification = request.user_verification;
+        let mut pin_uv_auth = None;
         if request.user_verification {
             let info = cbor_call(channel, &[COMMAND_GET_INFO], &self.quick(cancelled))
                 .map_err(final_error)?;
-            let built_in = parse_built_in_user_verification(&info).map_err(Attempt::Final)?;
-            if !built_in {
-                return Err(Attempt::Final(AuthenticatorError::Failed(format!(
-                    "{}: the key was made with verify-required and the device checks the user only \
-                     with a PIN, which the agent does not ask for yet",
-                    node.display()
-                ))));
+            let info = parse_device_info(&info).map_err(Attempt::Final)?;
+            if !info.built_in_user_verification {
+                pin_uv_auth = Some(self.prove_pin(channel, node, &info, request, cancelled, pins)?);
+                // The device's own check (the option `uv`) and a PIN's proof are two ways
+                // to the same flag; a request that carries the proof does not ask for both.
+                user_verification = false;
             }
         }
         let real = GetAssertionRequest {
@@ -184,11 +203,173 @@ impl HidAuthenticator {
             client_data_hash: request.client_data_hash(),
             credential_id: request.key_handle,
             user_presence: request.user_presence,
-            user_verification: request.user_verification,
+            user_verification,
+            pin_uv_auth,
         };
         let wait = Wait { deadline: Instant::now() + request.timeout, cancelled };
         let answer = cbor_call(channel, &real.encode(), &wait).map_err(final_error)?;
         parse_assertion(&answer).map_err(Attempt::Final)
+    }
+
+    /// The proof of the PIN the user types, for the request of a key made with
+    /// `verify-required` on a device that checks the user with a PIN.
+    ///
+    /// Each PIN typed goes through a fresh key agreement, as the device regenerates its key
+    /// after a wrong one. A wrong PIN is told to the dialog with the tries that are left, so
+    /// the user is asked again where they are; a blocked device ends the question.
+    fn prove_pin(
+        &self,
+        channel: &mut Channel<'_>,
+        node: &Path,
+        info: &DeviceInfo,
+        request: &AssertionRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
+        pins: &dyn PinAsker,
+    ) -> Result<PinUvAuth, Attempt> {
+        let device = node.display();
+        let refused = |why: &str| {
+            Attempt::Final(AuthenticatorError::Failed(format!(
+                "{device}: the key was made with verify-required and {why}"
+            )))
+        };
+        match info.client_pin {
+            None => {
+                return Err(refused(
+                    "the device has neither a built-in check nor a PIN to check the user with",
+                ));
+            }
+            Some(false) => return Err(Attempt::Final(pin_not_set(&device.to_string()))),
+            Some(true) => {}
+        }
+        let Some(protocol) = Protocol::preferred(&info.pin_uv_auth_protocols) else {
+            return Err(Attempt::Final(AuthenticatorError::Failed(format!(
+                "{device}: (PIN/UV auth protocols): expected protocol 1 or 2 | received: {:?}",
+                info.pin_uv_auth_protocols
+            ))));
+        };
+        if !pins.can_ask() {
+            return Err(refused(
+                "the device checks the user with a PIN, and there is no dialog to ask for it \
+                 (no display)",
+            ));
+        }
+        let retries = self.pin_retries(channel, protocol, cancelled).map_err(Attempt::Final)?;
+        if retries == 0 {
+            return Err(Attempt::Final(pin_blocked()));
+        }
+
+        // What the check learned that ends the question: the token, or why there is none.
+        let mut outcome: Option<Result<PinUvAuthToken, AuthenticatorError>> = None;
+        let asked = pins.ask(&PinQuestion { retries: Some(retries) }, cancelled, &mut |pin| {
+            if let Err(message) = check_pin_length(pin) {
+                return PinCheck::Rejected(message.to_owned());
+            }
+            let answer =
+                self.exchange_pin(channel, request.application, info, protocol, pin, cancelled);
+            match answer {
+                Ok(TokenAnswer::Token(token)) => {
+                    outcome = Some(Ok(token));
+                    PinCheck::Accepted
+                }
+                Ok(TokenAnswer::Invalid) => {
+                    match self.pin_retries(channel, protocol, cancelled) {
+                        Ok(0) => outcome = Some(Err(pin_blocked())),
+                        Ok(left) => {
+                            return PinCheck::Rejected(format!("Wrong PIN. Tries left: {left}."));
+                        }
+                        Err(error) => outcome = Some(Err(error)),
+                    }
+                    PinCheck::Stop
+                }
+                Ok(TokenAnswer::Blocked) => {
+                    outcome = Some(Err(pin_blocked()));
+                    PinCheck::Stop
+                }
+                Ok(TokenAnswer::AuthBlocked) => {
+                    outcome = Some(Err(pin_auth_blocked()));
+                    PinCheck::Stop
+                }
+                Ok(TokenAnswer::NotSet) => {
+                    outcome = Some(Err(pin_not_set(&device.to_string())));
+                    PinCheck::Stop
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    PinCheck::Stop
+                }
+            }
+        });
+
+        let token = match (outcome, asked) {
+            (Some(Err(error)), _) => return Err(Attempt::Final(error)),
+            (Some(Ok(token)), PinAsked::Done) => token,
+            (None, PinAsked::Done) => {
+                return Err(Attempt::Final(AuthenticatorError::Failed(
+                    "(PIN dialog): expected a PIN the device took | received: an answer with none"
+                        .to_owned(),
+                )));
+            }
+            (_, PinAsked::Declined | PinAsked::Cancelled) | (Some(Ok(_)), _) => {
+                return Err(Attempt::Final(AuthenticatorError::Cancelled));
+            }
+            (None, PinAsked::TimedOut) => {
+                return Err(Attempt::Final(AuthenticatorError::TimedOut));
+            }
+            (None, PinAsked::Failed(reason)) => {
+                return Err(Attempt::Final(AuthenticatorError::Failed(format!(
+                    "(PIN dialog): expected the PIN to be asked | received: {reason}"
+                ))));
+            }
+        };
+        let param = token.param(protocol, &request.client_data_hash()).map_err(Attempt::Final)?;
+        Ok(PinUvAuth { protocol: protocol.number(), param })
+    }
+
+    /// How many tries the PIN has left.
+    fn pin_retries(
+        &self,
+        channel: &mut Channel<'_>,
+        protocol: Protocol,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<u8, AuthenticatorError> {
+        let answer = cbor_call(channel, &encode_get_pin_retries(protocol), &self.quick(cancelled))
+            .map_err(exchange_error)?;
+        parse_pin_retries(&answer)
+    }
+
+    /// One try of `pin`: a key agreement, then the request for a token that carries the PIN
+    /// encrypted under it.
+    fn exchange_pin(
+        &self,
+        channel: &mut Channel<'_>,
+        rp_id: &str,
+        info: &DeviceInfo,
+        protocol: Protocol,
+        pin: &[u8],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<TokenAnswer, AuthenticatorError> {
+        let answer =
+            cbor_call(channel, &encode_get_key_agreement(protocol), &self.quick(cancelled))
+                .map_err(exchange_error)?;
+        let device_key = parse_key_agreement(&answer)?;
+        let platform = PlatformKey::generate()?;
+        let secret = platform.agree(protocol, &device_key)?;
+        let pin_hash_enc = secret.encrypt(&*pin_hash_left(pin))?;
+        let command = if info.token_permissions {
+            encode_get_token_with_permissions(
+                protocol,
+                platform.cose_key(),
+                &pin_hash_enc,
+                PERMISSION_GET_ASSERTION,
+                rp_id,
+            )
+        } else {
+            encode_get_pin_token(protocol, platform.cose_key(), &pin_hash_enc)
+        };
+        let answer = Zeroizing::new(
+            cbor_call(channel, &command, &self.quick(cancelled)).map_err(exchange_error)?,
+        );
+        parse_token_answer(&answer, &secret)
     }
 
     fn ask_u2f(
@@ -261,6 +442,32 @@ impl HidAuthenticator {
     }
 }
 
+/// The device has no tries left for its PIN.
+fn pin_blocked() -> AuthenticatorError {
+    AuthenticatorError::Failed(
+        "(security key PIN): expected a PIN with tries left | received: none left \
+         (CTAP2_ERR_PIN_BLOCKED); the key must be reset, which erases its credentials"
+            .to_owned(),
+    )
+}
+
+/// The device wants to be plugged in again before it takes another PIN.
+fn pin_auth_blocked() -> AuthenticatorError {
+    AuthenticatorError::Failed(
+        "(security key PIN): expected a key that takes a PIN | received: too many wrong tries \
+         (CTAP2_ERR_PIN_AUTH_BLOCKED); unplug the key, plug it in again and sign again"
+            .to_owned(),
+    )
+}
+
+/// The device at `node` has no PIN set.
+fn pin_not_set(node: &str) -> AuthenticatorError {
+    AuthenticatorError::Failed(format!(
+        "(security key PIN): expected a PIN set on {node} | received: none \
+         (CTAP2_ERR_PIN_NOT_SET); set one first, for example with fido2-token -S"
+    ))
+}
+
 /// What an error says, as a reason to follow a device's name.
 fn describe(error: &AuthenticatorError) -> String {
     match error {
@@ -310,6 +517,15 @@ impl Authenticator for HidAuthenticator {
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Assertion, AuthenticatorError> {
+        self.get_assertion_asking(request, cancelled, &NobodyToAsk)
+    }
+
+    fn get_assertion_asking(
+        &self,
+        request: &AssertionRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
+        pins: &dyn PinAsker,
+    ) -> Result<Assertion, AuthenticatorError> {
         if cancelled() {
             return Err(AuthenticatorError::Cancelled);
         }
@@ -327,7 +543,7 @@ impl Authenticator for HidAuthenticator {
             if cancelled() {
                 return Err(AuthenticatorError::Cancelled);
             }
-            match self.ask(node, request, cancelled) {
+            match self.ask(node, request, cancelled, pins) {
                 Ok(assertion) => return Ok(assertion),
                 Err(Attempt::Final(error)) => return Err(error),
                 Err(Attempt::NotHere) => {}
