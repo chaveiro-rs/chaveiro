@@ -7,9 +7,9 @@
 //! on a thread of its own, so that this one can watch the client and the clock, and
 //! cancel the request when the client goes away.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,19 +41,39 @@ pub struct WebAuthnAuthenticator {
     before_call: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
+/// Whether a call to the service is open in this process. Windows runs one WebAuthn
+/// operation per process, whichever security key entry asked for it, so every authenticator
+/// made by [`WebAuthnAuthenticator::new`] shares this one guard.
+fn process_in_flight() -> &'static Arc<AtomicBool> {
+    static IN_FLIGHT: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    IN_FLIGHT.get_or_init(|| Arc::new(AtomicBool::new(false)))
+}
+
 impl WebAuthnAuthenticator {
-    /// An authenticator over `api`.
+    /// An authenticator over `api`, whose one-request-at-a-time guard is the process's: it
+    /// refuses a request while any other authenticator made this way has one open.
     #[must_use]
     pub fn new(api: Arc<dyn WebAuthnApi>) -> Self {
-        Self::with_pacing(api, POLL, CANCEL_GRACE, TIMEOUT_GRACE)
+        Self::with_guard(api, Arc::clone(process_in_flight()), POLL, CANCEL_GRACE, TIMEOUT_GRACE)
     }
 
     /// An authenticator over `api` that looks at the client every `poll`, leaves a request
     /// `cancel_grace` after cancelling it, and cancels one that outlives its timeout by
-    /// `timeout_grace`. For the tests, which cannot wait for the real ones.
+    /// `timeout_grace`. For the tests, which cannot wait for the real ones, and which each
+    /// need a guard of their own: this one does not share the process's.
     #[must_use]
     pub fn with_pacing(
         api: Arc<dyn WebAuthnApi>,
+        poll: Duration,
+        cancel_grace: Duration,
+        timeout_grace: Duration,
+    ) -> Self {
+        Self::with_guard(api, Arc::new(AtomicBool::new(false)), poll, cancel_grace, timeout_grace)
+    }
+
+    fn with_guard(
+        api: Arc<dyn WebAuthnApi>,
+        in_flight: Arc<AtomicBool>,
         poll: Duration,
         cancel_grace: Duration,
         timeout_grace: Duration,
@@ -63,7 +83,7 @@ impl WebAuthnAuthenticator {
             poll,
             cancel_grace,
             timeout_grace,
-            in_flight: Arc::new(AtomicBool::new(false)),
+            in_flight,
             #[cfg(test)]
             before_call: None,
         }
@@ -684,6 +704,44 @@ mod tests {
     }
 
     #[test]
+    fn security_key_entries_share_one_open_request_guard_for_the_process() {
+        // Two entries, as `platform::authenticator` makes them: one authenticator each,
+        // over the same service. Windows runs one WebAuthn operation per process, so a
+        // request open through the first must turn the second away before it reaches the
+        // service.
+        let service = ScriptedWebAuthn::new();
+        let api = Arc::clone(&service) as Arc<dyn WebAuthnApi>;
+        let first = WebAuthnAuthenticator::new(Arc::clone(&api));
+        let second = WebAuthnAuthenticator::new(api);
+        let open = OpenRequest::take(&first.in_flight).expect("(guard): expected it free at first");
+
+        let refused = second.get_assertion(&request(b"handle", b"data", false), &|| false);
+
+        assert!(
+            matches!(&refused, Err(AuthenticatorError::Failed(reason))
+                if reason.contains("a previous security key request is still open")),
+            "(second entry): expected Failed naming the open request | received: {refused:?}"
+        );
+        assert!(service.calls.lock().unwrap().is_empty(), "(calls): expected none");
+        drop(open);
+        assert!(
+            OpenRequest::take(&second.in_flight).is_some(),
+            "(guard): expected it free once the first request ended"
+        );
+    }
+
+    #[test]
+    fn authenticators_made_with_pacing_keep_guards_of_their_own() {
+        // The tests build many, side by side, and none may turn another away.
+        let service = ScriptedWebAuthn::new();
+        let first = quick(&service);
+        let second = quick(&service);
+        let _open = OpenRequest::take(&first.in_flight).expect("(guard): expected it free");
+
+        assert!(OpenRequest::take(&second.in_flight).is_some());
+    }
+
+    #[test]
     fn a_request_that_ends_normally_leaves_none_open() {
         let service = ScriptedWebAuthn::new();
         service.next(Script::Answers(Ok(raw())));
@@ -722,10 +780,14 @@ mod tests {
                 &format!("webauthn-{flags}"),
                 &device.key_file_text(flags),
             );
+            // Not `new`: its guard is the process's, which the test of that guard holds.
             let authenticator: Arc<dyn Authenticator> =
-                Arc::new(WebAuthnAuthenticator::new(Arc::new(DeviceBehindWebAuthn {
-                    device: Arc::clone(&device),
-                })));
+                Arc::new(WebAuthnAuthenticator::with_pacing(
+                    Arc::new(DeviceBehindWebAuthn { device: Arc::clone(&device) }),
+                    POLL,
+                    CANCEL_GRACE,
+                    TIMEOUT_GRACE,
+                ));
             let (source, public) = SecurityKeySource::open(&fixture.path, authenticator).unwrap();
             let data = b"the exact bytes ssh-agent was asked to sign";
 
