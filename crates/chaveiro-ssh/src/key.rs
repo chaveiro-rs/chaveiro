@@ -39,8 +39,10 @@ pub struct PublicKeyInfo {
 impl PublicKeyInfo {
     /// Describes `public_key`.
     ///
-    /// Fails for algorithms the agent does not sign with: DSA, FIDO-backed `sk-` keys and
-    /// anything newer than this build knows.
+    /// Fails for algorithms the agent does not sign with: DSA, FIDO security keys (`sk-`)
+    /// and anything newer than this build knows. A security key is described by its own
+    /// [`crate::security_key::SecurityKeyFile`] instead, since only its source signs: a vault
+    /// item or a private key file naming one could never be served.
     pub fn new(public_key: &PublicKey) -> Result<Self, KeyError> {
         let algorithm = match public_key.key_data() {
             KeyData::Ed25519(_) => "ED25519".to_owned(),
@@ -52,6 +54,23 @@ impl PublicKeyInfo {
             KeyData::Rsa(rsa) => format!("RSA {}", rsa.key_size()),
             other => return Err(KeyError::UnsupportedAlgorithm(other.algorithm().to_string())),
         };
+        Self::described(public_key, algorithm)
+    }
+
+    /// Describes the FIDO security key `public_key`, under the name `ssh-keygen -l` gives
+    /// its algorithm.
+    ///
+    /// Fails for any other kind of key.
+    pub(crate) fn of_security_key(public_key: &PublicKey) -> Result<Self, KeyError> {
+        let algorithm = match public_key.key_data() {
+            KeyData::SkEd25519(_) => "ED25519-SK",
+            KeyData::SkEcdsaSha2NistP256(_) => "ECDSA-SK P-256",
+            other => return Err(KeyError::NotSecurityKeyFile(other.algorithm().to_string())),
+        };
+        Self::described(public_key, algorithm.to_owned())
+    }
+
+    fn described(public_key: &PublicKey, algorithm: String) -> Result<Self, KeyError> {
         let blob = public_key
             .to_bytes()
             .map_err(|error| KeyError::Malformed(format!("public key does not encode: {error}")))?;
@@ -111,6 +130,14 @@ pub enum KeyError {
         /// The file's permission bits.
         mode: u32,
     },
+    /// A FIDO security key file where a private key was expected: its device signs, so it
+    /// needs `source = "security-key"`.
+    SecurityKeyFile,
+    /// A private key where a FIDO security key file was expected. Holds the key's algorithm.
+    NotSecurityKeyFile(String),
+    /// A security key file with a passphrase. The file holds no secret, only the handle the
+    /// device derives the key from, and the agent has nowhere to ask for that passphrase.
+    EncryptedSecurityKeyFile,
 }
 
 impl fmt::Display for KeyError {
@@ -132,6 +159,16 @@ impl fmt::Display for KeyError {
             Self::InsecurePermissions { mode } => write!(
                 f,
                 "(key file): expected permissions that deny group and others (0600) | received: {mode:04o}"
+            ),
+            Self::SecurityKeyFile => f.write_str(
+                "(key file): expected a private key | received: a FIDO security key file (set source = \"security-key\" to serve it)",
+            ),
+            Self::NotSecurityKeyFile(algorithm) => write!(
+                f,
+                "(key file): expected a FIDO security key file (sk-ssh-ed25519@openssh.com | sk-ecdsa-sha2-nistp256@openssh.com) | received: {algorithm}"
+            ),
+            Self::EncryptedSecurityKeyFile => f.write_str(
+                "(security key file): expected a file without a passphrase | received: one with a passphrase (remove it with ssh-keygen -p -N \"\"; the file holds only the handle of the key on the device)",
             ),
         }
     }
@@ -491,12 +528,25 @@ pub(crate) fn encode_private_key(private_key: &PrivateKey) -> Result<SecretBytes
 }
 
 /// Checks that `private_key` is of a kind the agent signs with.
+///
+/// A security key file is refused here, encrypted or not: its device signs, through
+/// [`crate::security_key::SecurityKeySource`]. An encrypted one is told by its public half,
+/// which the format leaves in the clear.
 pub(crate) fn ensure_supported(private_key: &PrivateKey) -> Result<(), KeyError> {
+    if matches!(
+        private_key.public_key().key_data(),
+        KeyData::SkEd25519(_) | KeyData::SkEcdsaSha2NistP256(_)
+    ) {
+        return Err(KeyError::SecurityKeyFile);
+    }
     match private_key.key_data() {
         KeypairData::Ed25519(_)
         | KeypairData::Ecdsa(_)
         | KeypairData::Rsa(_)
         | KeypairData::Encrypted(_) => Ok(()),
+        KeypairData::SkEd25519(_) | KeypairData::SkEcdsaSha2NistP256(_) => {
+            Err(KeyError::SecurityKeyFile)
+        }
         other => Err(KeyError::UnsupportedAlgorithm(
             other
                 .algorithm()

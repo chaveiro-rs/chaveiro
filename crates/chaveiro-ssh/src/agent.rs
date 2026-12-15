@@ -24,7 +24,7 @@ use chaveiro_core::wsl_hello::directory_shown_safely;
 use chaveiro_prompt_proto as proto;
 use chaveiro_ssh_parse::{
     Identity, Request, Response, SESSION_BIND_EXTENSION, SignData, SignFlags,
-    is_certificate_algorithm, is_security_key_algorithm, key_blob_algorithm,
+    is_certificate_algorithm, key_blob_algorithm,
 };
 use zeroize::Zeroize;
 
@@ -1012,11 +1012,7 @@ impl Agent {
         let mut event =
             AuditEvent { process, ..AuditEvent::new(AuditAction::Sign, AuditOutcome::Refused) };
 
-        // A FIDO key is named by a blob no listed key has; say why rather than "unknown key".
         let algorithm = key_blob_algorithm(key_blob).ok();
-        if algorithm.is_some_and(is_security_key_algorithm) {
-            return Err(self.refuse(event, AuditOutcome::Refused, "unsupported-key-type"));
-        }
         // A certificate stands for the key it certifies: the signature is made with that key
         // and checked against that key's policy. The certificate adds no permission, so it
         // changes nothing below but what the dialog and the audit record say.

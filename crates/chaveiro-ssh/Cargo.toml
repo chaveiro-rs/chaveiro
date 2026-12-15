@@ -19,6 +19,8 @@ chaveiro-prompt-proto = { workspace = true }
 chaveiro-ssh-parse = { workspace = true }
 hmac = { workspace = true }
 sha1 = { workspace = true }
+# The application and client data hashes of a FIDO security key's assertion.
+sha2 = { workspace = true }
 signature = { workspace = true }
 ssh-key = { workspace = true }
 zeroize = { workspace = true }

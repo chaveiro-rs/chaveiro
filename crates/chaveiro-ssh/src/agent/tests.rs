@@ -1137,12 +1137,16 @@ fn requests_that_can_never_be_signed_fail_without_a_dialog() {
     assert_eq!(event.reason.as_deref(), Some("sha1-refused"));
     assert_eq!(event.subject.as_deref(), Some("work"));
 
-    // FIDO keys, and the certificates of FIDO keys.
+    // FIDO keys, and the certificates of FIDO keys, that no entry serves.
     for algorithm in ["sk-ssh-ed25519@openssh.com", "sk-ssh-ed25519-cert-v01@openssh.com"] {
         let mut key_blob = Vec::new();
         Writer::new(&mut key_blob).string(algorithm.as_bytes()).string(&[0; 32]);
         assert_failure(&call(&mut connection, sign_request(&key_blob, &data, 0)));
-        assert_eq!(harness.audit.last().reason.as_deref(), Some("unsupported-key-type"));
+        assert_eq!(
+            harness.audit.last().reason.as_deref(),
+            Some("unknown-key"),
+            "({algorithm} blob nothing serves): expected unknown-key"
+        );
     }
 
     // A certificate that is not one: nothing is listed under it.
@@ -4612,4 +4616,54 @@ fn a_device_key_has_no_secret_to_check_or_unlock() {
         "(unlock of a device key): expected Unprotected | received: {unlocked:?}"
     );
     assert_eq!(harness.approver.requests(), [], "(dialogs): expected none");
+}
+
+#[test]
+fn a_security_key_signs_a_login_through_the_agent_that_sshd_would_accept() {
+    use crate::security_key::tests::{ScriptedAuthenticator, SecurityKeyFixture, verify_as_sshd};
+    use crate::security_key::{Authenticator, FLAG_USER_PRESENCE_REQUIRED, SecurityKeySource};
+
+    for (label, device) in [
+        ("ed25519-sk", ScriptedAuthenticator::ed25519()),
+        ("ecdsa-sk", ScriptedAuthenticator::ecdsa_p256()),
+    ] {
+        let harness = Harness::new();
+        let fixture =
+            SecurityKeyFixture::write(label, &device.key_file_text(FLAG_USER_PRESENCE_REQUIRED));
+        let device: Arc<dyn Authenticator> = Arc::new(device);
+        let (source, public) = SecurityKeySource::open(&fixture.path, device).unwrap();
+        let blob = public.blob.clone();
+        harness.agent.replace_keys(vec![KeyEntry {
+            name: "fido".to_owned(),
+            public,
+            policy: policy(Gate::Confirm, Retention::Never),
+            kind: proto::KeySource::File,
+            source: KeyBacking::Device(Box::new(source)),
+            certificate: None,
+        }]);
+        let mut connection = harness.agent.connect(Transport::Local, requester(7, "ssh", true));
+        let bind = extension_request(
+            "session-bind@openssh.com",
+            &bind_contents("host_ed25519", b"session-1", false),
+        );
+        assert_eq!(call(&mut connection, bind), [SUCCESS]);
+        let data = login_data(b"session-1", "deploy", &blob, Some(&host_blob("host_ed25519")));
+
+        harness.approver.answer(Answer::approve());
+        let reply = call(&mut connection, sign_request(&blob, &data, 0));
+
+        assert_eq!(
+            reply[0], SIGN_RESPONSE,
+            "({label}): expected a signature | received: {reply:?}"
+        );
+        let signature = Reader::new(&reply[1..]).string("signature").unwrap().to_vec();
+        verify_as_sshd(&blob, &data, &signature, true)
+            .unwrap_or_else(|error| panic!("({label} login signature): {error}"));
+        let event = harness.audit.last();
+        assert_eq!(
+            (event.outcome, event.purpose.as_deref()),
+            (AuditOutcome::Allowed, Some("login deploy")),
+            "({label})"
+        );
+    }
 }
