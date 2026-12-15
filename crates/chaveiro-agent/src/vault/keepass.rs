@@ -66,6 +66,7 @@ pub use self::create::{
 
 mod create;
 mod entries;
+mod entry_totp;
 mod mapping;
 mod move_check;
 mod otp;

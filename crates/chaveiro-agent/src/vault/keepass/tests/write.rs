@@ -35,7 +35,7 @@ pub(super) fn run_ok(account: &mut KeePassAccount, write: VaultWrite<'_>) -> Wri
     done
 }
 
-fn secret(text: &str) -> Option<Zeroizing<String>> {
+pub(super) fn secret(text: &str) -> Option<Zeroizing<String>> {
     Some(Zeroizing::new(text.to_owned()))
 }
 
@@ -57,18 +57,18 @@ pub(super) fn a_login(name: &str) -> LoginItem {
 }
 
 /// A fresh account over the file as it is now, unlocked.
-fn reopened(scratch: &Scratch) -> KeePassAccount {
+pub(super) fn reopened(scratch: &Scratch) -> KeePassAccount {
     let mut account = scratch.account_accepting_weak_kdf();
     account.unlock(WRITTEN_PASSWORD).unwrap();
     account
 }
 
 /// Entry `id` with every value opened.
-fn entry_of(account: &KeePassAccount, id: &str) -> chaveiro_kdbx::Entry {
+pub(super) fn entry_of(account: &KeePassAccount, id: &str) -> chaveiro_kdbx::Entry {
     account.unlocked.as_ref().unwrap().entries.entry(id).unwrap()
 }
 
-fn string_of(account: &KeePassAccount, id: &str, key: &str) -> Option<String> {
+pub(super) fn string_of(account: &KeePassAccount, id: &str, key: &str) -> Option<String> {
     entry_of(account, id).field(key).map(|field| field.value.expose().to_owned())
 }
 
@@ -77,7 +77,7 @@ fn history_len(account: &KeePassAccount, id: &str) -> usize {
     account.unlocked.as_ref().unwrap().editor().unwrap().history_of(uuid).len()
 }
 
-fn editable_login(account: &KeePassAccount, id: &str) -> LoginItem {
+pub(super) fn editable_login(account: &KeePassAccount, id: &str) -> LoginItem {
     match account.editable_item(id).unwrap() {
         EditableItem::Login(login) => login,
         other => panic!("(editable item {id}): expected a login | received: {other:?}"),

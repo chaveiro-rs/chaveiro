@@ -10,7 +10,7 @@
 //! | an entry under the recycle bin                    | an item in the trash                  |
 //! | `Title`, `UserName`, `URL`                        | name, user name, URI                  |
 //! | `Password`, `Notes`                               | secrets                               |
-//! | `otp`, `TimeOtp-Secret-Base32`, `TOTP Seed`       | the TOTP code, never the seed         |
+//! | `otp`, `TimeOtp-*`, `TOTP Seed`, `TOTP Settings`  | the TOTP code, never the seed         |
 //! | `chaveiro.type` set to `card` or `identity`       | a card or an identity (see `typed`)   |
 //! | any other string                                  | a custom field, hidden when protected |
 //! | a `KeeAgent.settings` attachment that allows use  | an SSH key item                       |
@@ -45,9 +45,9 @@ use chaveiro_kdbx::{
 use chaveiro_ssh::key::{
     UnlockError, inspect_private_key_text, private_key_text_without_passphrase,
 };
-use chaveiro_totp::Totp;
 use zeroize::Zeroizing;
 
+use super::entry_totp::{entry_totp, has_totp};
 use super::mapping::id_of_uuid;
 use super::typed::{
     TYPE_FIELD, TypedKind, card_subtitle, identity_subtitle, is_listed_typed_string,
@@ -70,12 +70,12 @@ pub(super) const STANDARD_FIELDS: [&str; 5] = ["Title", "UserName", "Password", 
 pub(super) const OTP_FIELD: &str = "otp";
 /// The strings of KeePass 2's own TOTP: the seed, and what differs from six digits every
 /// thirty seconds with SHA-1.
-const TIME_OTP_PREFIX: &str = "TimeOtp-";
-const TIME_OTP_SECRET_BASE32: &str = "TimeOtp-Secret-Base32";
+pub(super) const TIME_OTP_PREFIX: &str = "TimeOtp-";
+pub(super) const TIME_OTP_SECRET_BASE32: &str = "TimeOtp-Secret-Base32";
 /// The strings of the TOTP plugins older than both: the seed in base32, and
 /// `period;digits`.
-const LEGACY_TOTP_SEED: &str = "TOTP Seed";
-const LEGACY_TOTP_SETTINGS: &str = "TOTP Settings";
+pub(super) const LEGACY_TOTP_SEED: &str = "TOTP Seed";
+pub(super) const LEGACY_TOTP_SETTINGS: &str = "TOTP Settings";
 
 /// What a move needs to know of an entry's SSH key, read when the entry is listed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -455,7 +455,7 @@ impl ReadEntries {
             }
             SecretField::Totp => {
                 let entry = held.opened(|_, string| is_totp_field(&string.key), |_| false)?;
-                match totp_of(&entry) {
+                match entry_totp(&entry) {
                     None => None,
                     Some(Err(reason)) => return Err(VaultError::Unavailable(reason)),
                     Some(Ok(totp)) => Some(RevealedSecret {
@@ -668,12 +668,12 @@ fn item_id(entry: &Entry) -> String {
     id_of_uuid(entry.uuid)
 }
 
-fn name_of(entry: &Entry) -> String {
+pub(super) fn name_of(entry: &Entry) -> String {
     entry.title().unwrap_or_default().to_owned()
 }
 
 /// A string of an entry when it holds something.
-fn filled<'a>(entry: &'a Entry, key: &str) -> Option<&'a str> {
+pub(super) fn filled<'a>(entry: &'a Entry, key: &str) -> Option<&'a str> {
     entry.field(key).map(|field| field.value.expose()).filter(|value| !value.is_empty())
 }
 
@@ -712,76 +712,6 @@ fn policy_strings(entry: &Entry) -> impl Iterator<Item = &Field> {
         !STANDARD_FIELDS.contains(&field.key.as_str())
             && !is_totp_field(&field.key)
             && !is_extra_url(&field.key)
-    })
-}
-
-/// Whether `entry` holds a TOTP, as [`totp_of`] would find it, without parsing its seed: the
-/// listing needs only that, and a parse at every read costs and copies the seed.
-fn has_totp(entry: &Entry) -> bool {
-    filled(entry, OTP_FIELD).is_some()
-        || entry.fields.iter().any(|field| field.key.starts_with("TimeOtp-Secret"))
-        || filled(entry, LEGACY_TOTP_SEED).is_some()
-}
-
-/// The TOTP generator of an entry, from the strings of whichever client set it up. `None`
-/// when the entry has none; the error is in `expected | received` words and never holds
-/// the seed.
-fn totp_of(entry: &Entry) -> Option<Result<Totp, String>> {
-    let parse = |value: &str| {
-        Totp::parse(value)
-            .map_err(|error| format!("(entry \"{}\" one-time code): {error}", name_of(entry)))
-    };
-    if let Some(uri) = filled(entry, OTP_FIELD) {
-        return Some(parse(uri));
-    }
-    // The other layouts keep the parts apart: put together as the URI the parser reads.
-    let assembled = |seed: &str, digits: &str, period: &str, algorithm: &str| {
-        Zeroizing::new(format!(
-            "otpauth://totp/entry?secret={seed}&digits={digits}&period={period}&algorithm={algorithm}"
-        ))
-    };
-    if let Some(seed) = filled(entry, TIME_OTP_SECRET_BASE32) {
-        let algorithm = match filled(entry, "TimeOtp-Algorithm") {
-            None | Some("HMAC-SHA-1") => "SHA1",
-            Some("HMAC-SHA-256") => "SHA256",
-            Some("HMAC-SHA-512") => "SHA512",
-            Some(other) => {
-                return Some(Err(format!(
-                    "(entry \"{}\" TimeOtp-Algorithm): expected HMAC-SHA-1, HMAC-SHA-256 or \
-                     HMAC-SHA-512 | received: {other}",
-                    name_of(entry)
-                )));
-            }
-        };
-        let digits = filled(entry, "TimeOtp-Length").unwrap_or("6");
-        let period = filled(entry, "TimeOtp-Period").unwrap_or("30");
-        return Some(parse(&assembled(seed, digits, period, algorithm)));
-    }
-    if entry.fields.iter().any(|field| field.key.starts_with("TimeOtp-Secret")) {
-        return Some(Err(format!(
-            "(entry \"{}\" one-time code): expected the seed in TimeOtp-Secret-Base32 | \
-             received: another encoding of it",
-            name_of(entry)
-        )));
-    }
-    let seed = filled(entry, LEGACY_TOTP_SEED)?;
-    let settings = filled(entry, LEGACY_TOTP_SETTINGS).unwrap_or("30;6");
-    // `period;S` is Steam's generator, as KeePassXC writes it: five characters, and the period
-    // is not read.
-    if settings.split_once(';').is_some_and(|(_, encoder)| encoder == "S") {
-        return Some(parse(&Zeroizing::new(format!("steam://{seed}"))));
-    }
-    let numbers = settings.split_once(';').filter(|(period, digits)| {
-        let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-        is_number(period) && is_number(digits)
-    });
-    Some(match numbers {
-        Some((period, digits)) => parse(&assembled(seed, digits, period, "SHA1")),
-        None => Err(format!(
-            "(entry \"{}\" TOTP Settings): expected period;digits, such as 30;6 | received: \
-             {settings}",
-            name_of(entry)
-        )),
     })
 }
 
@@ -1260,9 +1190,18 @@ mod tests {
     fn an_entry_has_a_totp_exactly_when_one_is_read_from_it() {
         let seed = "JBSWY3DPEHPK3PXP";
         let uri = format!("otpauth://totp/x?secret={seed}");
-        let layouts: [&[(&str, &str)]; 9] = [
+        let keeotp = format!("key={seed}&size=8");
+        let layouts: [&[(&str, &str)]; 17] = [
             &[("otp", &uri)],
             &[("otp", "")],
+            &[("otp", &keeotp)],
+            &[("otp", "key=&size=8")],
+            &[("TOTP Settings", &uri)],
+            &[("TOTP Settings", &keeotp)],
+            &[("TOTP Settings", "30;6")],
+            &[("TOTP Settings", ""), ("TOTP Seed", seed)],
+            &[("TOTP Settings", "30;8"), ("TOTP Seed", seed), ("otp", &uri)],
+            &[("TOTP Settings", "30;6"), ("otp", &uri)],
             &[("TimeOtp-Secret-Base32", seed)],
             &[("TimeOtp-Secret-Base32", seed), ("TimeOtp-Algorithm", "MD5")],
             &[("TimeOtp-Secret-Hex", "48656c6c6f")],
@@ -1275,7 +1214,7 @@ mod tests {
             let entry = entry_of(strings);
             assert_eq!(
                 has_totp(&entry),
-                totp_of(&entry).is_some(),
+                entry_totp(&entry).is_some(),
                 "(strings {strings:?}): expected has_totp to match whether a TOTP is read"
             );
         }

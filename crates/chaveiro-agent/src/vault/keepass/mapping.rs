@@ -7,7 +7,8 @@
 //! | name, user name, password, notes   | `Title`, `UserName`, `Password`, `Notes`               |
 //! | the first URI                      | `URL`                                                  |
 //! | the other URIs                     | `KP2A_URL`, `KP2A_URL_1`, ... as KeePassXC keeps them  |
-//! | the one-time password              | `otp`, protected, an `otpauth://` URI (see `otp`)      |
+//! | the one-time password              | `otp`, protected, an `otpauth://` URI (see `otp`);     |
+//! |                                    | other strings of it are kept in step (`entry_totp`)    |
 //! | a shown or hidden custom field     | a string, unprotected or protected                     |
 //! | an SSH key                         | the private key and `KeeAgent.settings` attachments    |
 //! | a card or an identity              | named strings and a `chaveiro.type` marker (`typed`)   |
@@ -28,7 +29,8 @@ use chaveiro_vault::model::{CustomField, CustomValue, LoginItem, LoginUri, NoteI
 use zeroize::Zeroizing;
 
 use super::entries::{OTP_FIELD, STANDARD_FIELDS, custom_fields, is_extra_url, is_totp_field};
-use super::otp::{bitwarden_totp_of, keepass_otp_of};
+use super::entry_totp::{keep_one_definition, login_totp_value, remove_definitions};
+use super::otp::keepass_otp_of;
 use crate::vault::WriteError;
 
 /// The string a login's one-time password is kept in.
@@ -121,7 +123,7 @@ pub(super) fn login_of(entry: &Entry) -> LoginItem {
         notes: secret_of(entry, "Notes"),
         username: entry.username().and_then(non_empty).map(str::to_owned),
         password: secret_of(entry, "Password"),
-        totp: secret_of(entry, OTP).map(|otp| bitwarden_totp_of(&otp)),
+        totp: login_totp_value(entry),
         uris: uris_of(entry),
         fields: fields_of(entry),
         favorite: false,
@@ -422,8 +424,10 @@ pub(super) fn login_edit(
         (_, Some(after)) if !after.is_empty() => {
             let otp = keepass_otp_of(after, &new.name);
             edit.set_fields.push(NewField::new(OTP, otp.as_str()).protected(true));
+            // The strings of other programs would give the old code, or win over `otp`.
+            keep_one_definition(entry, after, &mut edit);
         }
-        _ => edit.remove_fields.push(OTP.to_owned()),
+        _ => remove_definitions(entry, &mut edit),
     }
     fields_edit(&mut edit, &old.fields, &new.fields)?;
     Ok(edit)
