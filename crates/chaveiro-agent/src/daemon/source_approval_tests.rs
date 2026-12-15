@@ -166,7 +166,10 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
         source: "vault.attacker.example (ana@example.com)".into(),
         approved: Some("vault.example.com (ana@example.com)".into()),
         identity: "bitwarden https://vault.attacker.example ana@example.com".into(),
-        approved_whole: Some("vault.example.com (ana@example.com)".into()),
+        audit_words: Some((
+            "vault.attacker.example (ana@example.com)".into(),
+            "vault.example.com (ana@example.com)".into(),
+        )),
         unverified: false,
     };
     let default = second.state().vault_for(None).unwrap();
@@ -258,7 +261,7 @@ fn a_changed_keepass_path_names_both_in_the_unlock_dialog_and_is_recorded_once()
         source: "~/other.kdbx".into(),
         approved: Some("~/work.kdbx".into()),
         identity: "keepass ~/other.kdbx".into(),
-        approved_whole: Some("~/work.kdbx".into()),
+        audit_words: Some(("~/other.kdbx".into(), "~/work.kdbx".into())),
         unverified: false,
     });
     // `vault keepass create` of the file work reads now warns as work's unlock does; of
@@ -326,7 +329,7 @@ fn a_vault_added_to_an_approved_file_is_called_new() {
             source: "~/extra.kdbx".into(),
             approved: None,
             identity: "keepass ~/extra.kdbx".into(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false
         }),
         "(extra's unlock): expected it called new"
@@ -348,7 +351,7 @@ fn a_missing_baseline_warns_for_a_vault_used_before() {
             source: "vault.example.com (ana@example.com)".into(),
             approved: None,
             identity: "bitwarden https://vault.example.com ana@example.com".into(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false
         }),
         "(no baseline, a cache directory): expected the vault called new"
@@ -492,7 +495,7 @@ fn a_baseline_written_past_the_warning_records_only_the_vaults_unlocked_through_
             source: "~/work.kdbx".into(),
             approved: None,
             identity: "keepass ~/work.kdbx".into(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false
         }),
         "(work, never unlocked): expected it still new"
@@ -571,7 +574,7 @@ fn a_vault_added_beside_one_used_before_is_no_first_run() {
             source: "vault.attacker.example".into(),
             approved: None,
             identity: "bitwarden https://vault.attacker.example ".into(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false
         }),
         "(evil, beside a vault used before): expected a warning"
@@ -1154,7 +1157,7 @@ fn a_login_before_the_check_says_the_configuration_is_not_checked_yet() {
         source: "vault.example.com (ana@example.com)".into(),
         approved: None,
         identity: "bitwarden https://vault.example.com ana@example.com".into(),
-        approved_whole: None,
+        audit_words: None,
         unverified: true,
     };
     let _ = call(&daemon, None, &Request::VaultLogin { email: None, accept_kdf_change: false });

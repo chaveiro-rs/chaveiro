@@ -1305,14 +1305,18 @@ What a start does:
   the connection reaches, taken from the same characters. A value too long for the
   dialog is cut where it does not tell sources apart: a host loses labels at its left,
   never at its right, so its registrable domain is always whole
-  (`…secure.example-cloud.com`), and a host whose last three labels do not fit is shown
-  whole and wraps; an email keeps its domain and loses the middle of the part before
-  the `@`; a database path keeps its file name and the folder holding it and loses the
-  middle of the folders above. Characters that hide or reorder text are left out of
-  emails and paths. When what the vault reads now and what the baseline names read the
-  same once cut, both are shown whole. The dialog's headline and subject line, the
+  (`…secure.example-cloud.com`), and a host whose last three labels do not fit, or that
+  has an empty label, is shown whole and wraps; an email keeps its domain and loses the
+  middle of the part before the `@`; a database path keeps its file name and the folder
+  holding it and loses the middle of the folders above. Characters that hide or reorder
+  text are left out of emails and paths. What the vault reads now and what the baseline
+  names, in the warning and in the reload dialog, always read apart: when they may look
+  the same cut (equal once hidden characters are left out, with any character outside
+  ASCII matching any other), both are shown whole; when they still may, both are shown
+  as the configuration writes them with every character outside printable ASCII spelled
+  as its code (`~/v\u{430}ult.kdbx`). The dialog's headline and subject line, the
   terminal and the reload dialog show sources in the same words; the audit log records
-  them whole. Approving a warned dialog approves the source by its full value, never by
+  them whole, spelled out the same way when they read alike whole. Approving a warned dialog approves the source by its full value, never by
   these words, so a source shortened to read like another is not approved with it. The
   audit log gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
   a source in a run. A password login sends nothing to the server, not even the email,

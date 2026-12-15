@@ -726,16 +726,17 @@ impl DaemonState {
                 }
             }
             let Some(unapproved) = unlocked_past else { continue };
-            // The log keeps both sources whole: only a dialog's line is cut to fit.
-            let reads = crate::baseline::source_words(&unapproved.identity, Fit::Whole);
-            let purpose = match &unapproved.approved_whole {
-                Some(approved) => format!(
+            // The log keeps both sources whole, spelled out when they read alike whole: only
+            // a dialog's line is cut to fit.
+            let purpose = match &unapproved.audit_words {
+                Some((reads, approved)) => format!(
                     "first unlock of a source the configuration baseline does not name: it \
                      reads {reads} and the baseline names {approved}"
                 ),
                 None => format!(
                     "first unlock of a source the configuration baseline does not name: it \
-                     reads {reads} and the baseline names no such vault"
+                     reads {} and the baseline names no such vault",
+                    crate::baseline::source_words(&unapproved.identity, Fit::Whole)
                 ),
             };
             self.audit.record(AuditEvent {

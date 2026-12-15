@@ -2224,7 +2224,7 @@ mod tests {
             source: "evil.example (ana@example.com)".into(),
             approved: Some("vault.example.com (ana@example.com)".into()),
             identity: String::new(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false,
         })));
 
@@ -2266,7 +2266,7 @@ mod tests {
             source: "https://vault.example.com".into(),
             approved: None,
             identity: String::new(),
-            approved_whole: None,
+            audit_words: None,
             unverified: true,
         })));
         assert_eq!(view.emblem, Emblem::Caution);
@@ -2285,7 +2285,7 @@ mod tests {
             source: "~/work.kdbx".into(),
             approved: None,
             identity: String::new(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false,
         })));
 
@@ -2313,7 +2313,7 @@ mod tests {
             source: "~/work.kdbx".into(),
             approved: None,
             identity: String::new(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false,
         }));
         request.action = Action::Unlock;

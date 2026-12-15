@@ -1030,7 +1030,7 @@ mod tests {
                 source: "/home/ana/other.kdbx".to_owned(),
                 approved: Some("/home/ana/vault.kdbx".to_owned()),
                 identity: String::new(),
-                approved_whole: None,
+                audit_words: None,
                 unverified: false,
             }),
             ..passphrase_request(10_000)
@@ -1055,7 +1055,7 @@ mod tests {
                 source: "https://v".to_owned(),
                 approved: None,
                 identity: String::new(),
-                approved_whole: None,
+                audit_words: None,
                 unverified: false,
             }),
             ..passphrase_request(10_000)

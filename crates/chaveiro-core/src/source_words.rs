@@ -58,14 +58,60 @@ const MIN_KEPT_GRAPHEMES: usize = 8;
 /// The ellipsis that stands for what a cut left out.
 const ELLIPSIS: char = '\u{2026}';
 
-/// How much of a value to show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How much of a value to show, ordered from the least shown to the most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fit {
     /// Shortened to fit a dialog's line, as the module docs say.
     Cut,
     /// Every character the connection or the file uses, for the audit log, and for two
     /// sources whose cut words read alike.
     Whole,
+    /// The value as the configuration writes it, every character outside printable ASCII
+    /// spelled as `\u{200b}`: for two sources whose whole words still read alike, such as
+    /// two paths apart only in a hidden character or a look-alike letter. Two values that
+    /// differ always read apart in this form: a backslash that opens what reads as a code
+    /// is spelled as `\u{5c}` too.
+    Spelled,
+}
+
+/// How two sources whose identities differ are shown side by side, `first_words` and
+/// `second_words` giving each one's words at a [`Fit`]: cut when the cut words read apart,
+/// else whole, else spelled. Two spelled sources of different kinds can still read alike,
+/// such as a database path written as a server and an account; then each identity itself
+/// is shown spelled, kind first. Two identities that differ therefore always read apart,
+/// and the user never approves one for text that cannot be told from the other.
+#[must_use]
+pub fn shown_apart(
+    (first_identity, first_words): (&str, impl Fn(Fit) -> String),
+    (second_identity, second_words): (&str, impl Fn(Fit) -> String),
+) -> (String, String) {
+    for fit in [Fit::Cut, Fit::Whole, Fit::Spelled] {
+        let pair = (first_words(fit), second_words(fit));
+        if !might_read_alike(&pair.0, &pair.1) {
+            return pair;
+        }
+    }
+    (spelled(first_identity), spelled(second_identity))
+}
+
+/// Whether `first` and `second` may look the same to a reader: equal once the characters
+/// that hide or reorder text are left out, with any character outside ASCII matching any
+/// other, since a Cyrillic `а` and a Latin `a` differ only in their code. Two ASCII texts
+/// read alike only when equal; a [`Fit::Spelled`] text is ASCII.
+#[must_use]
+pub fn might_read_alike(first: &str, second: &str) -> bool {
+    let shape = |text: &str| -> Vec<Option<char>> {
+        without_disguises(text)
+            .chars()
+            .map(|character| character.is_ascii().then_some(character))
+            .collect()
+    };
+    let (first, second) = (shape(first), shape(second));
+    first.len() == second.len()
+        && first.iter().zip(&second).all(|pair| match pair {
+            (Some(one), Some(other)) => one == other,
+            _ => true,
+        })
 }
 
 /// The ASCII form of `host`, a name the configuration wrote: an internationalized name in
@@ -97,6 +143,9 @@ pub fn bitwarden_source_words(server: &str, email: Option<&str>, fit: Fit) -> St
 /// An account's email, cleaned, and cut in the part before its `@`.
 #[must_use]
 pub fn email_words(email: &str, fit: Fit) -> String {
+    if fit == Fit::Spelled {
+        return spelled(email);
+    }
     let email = without_disguises(email);
     if fit == Fit::Whole || email.chars().count() <= MAX_EMAIL_CHARS {
         return email;
@@ -113,6 +162,9 @@ pub fn email_words(email: &str, fit: Fit) -> String {
 /// folders above the one holding the file.
 #[must_use]
 pub fn database_words(path: &str, fit: Fit) -> String {
+    if fit == Fit::Spelled {
+        return spelled(path);
+    }
     let path = without_disguises(path);
     if fit == Fit::Whole || path.chars().count() <= MAX_DATABASE_PATH_CHARS {
         return path;
@@ -132,11 +184,14 @@ pub fn database_words(path: &str, fit: Fit) -> String {
 /// which the configuration refuses, is shown cleaned, and cut in its middle.
 #[must_use]
 pub fn server_words(server: &str, fit: Fit) -> String {
+    if fit == Fit::Spelled {
+        return spelled(server);
+    }
     let Some((scheme, rest)) = server.split_once("://") else {
         let cleaned = without_disguises(server);
         return match fit {
             Fit::Cut => elide_middle(&cleaned, MAX_HOST_CHARS + MAX_SERVER_PATH_CHARS),
-            Fit::Whole => cleaned,
+            Fit::Whole | Fit::Spelled => cleaned,
         };
     };
     let scheme = without_disguises(scheme).to_ascii_lowercase();
@@ -146,7 +201,7 @@ pub fn server_words(server: &str, fit: Fit) -> String {
     let host = shown_host(host);
     let host = match fit {
         Fit::Cut => cut_host(&host),
-        Fit::Whole => host,
+        Fit::Whole | Fit::Spelled => host,
     };
     let default_port = match scheme.as_str() {
         "https" => Some(443),
@@ -164,7 +219,7 @@ pub fn server_words(server: &str, fit: Fit) -> String {
     let path = without_disguises(path);
     let path = match fit {
         Fit::Cut => elide_middle(&path, MAX_SERVER_PATH_CHARS),
-        Fit::Whole => path,
+        Fit::Whole | Fit::Spelled => path,
     };
     format!("{scheme}{address}{path}")
 }
@@ -202,10 +257,13 @@ fn shown_host(host: &str) -> String {
 /// [`MIN_KEPT_HOST_LABELS`]: `…secure.zz.example.com`. Whole when those do not fit, and
 /// for an IPv6 literal, which has no labels.
 fn cut_host(host: &str) -> String {
-    if host.len() <= MAX_HOST_CHARS || host.starts_with('[') {
+    let labels: Vec<&str> = host.split('.').collect();
+    // An empty label, as after a trailing dot or in `a..b`, is no part of a registrable
+    // domain: counted among the kept ones it would leave `…co.uk.` alone. Such a host is
+    // shown whole.
+    if host.len() <= MAX_HOST_CHARS || host.starts_with('[') || labels.contains(&"") {
         return host.to_owned();
     }
-    let labels: Vec<&str> = host.split('.').collect();
     // The most labels from the right that fit beside the ellipsis, dropping one at least.
     for kept in (MIN_KEPT_HOST_LABELS..labels.len()).rev() {
         let suffix = labels.get(labels.len() - kept..).unwrap_or_default().join(".");
@@ -214,6 +272,29 @@ fn cut_host(host: &str) -> String {
         }
     }
     host.to_owned()
+}
+
+/// `text` exactly as written, with every character outside printable ASCII spelled as
+/// `\u{200b}`, the form of [`Fit::Spelled`]. A backslash that a `u{` follows is spelled
+/// too (`\u{5c}`), so a value that writes `\u{200b}` itself never reads as one holding a
+/// zero-width space: two texts that differ always read apart. Any other backslash, such
+/// as a Windows path's, stays as it is.
+fn spelled(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let escape_opens = character == '\\' && characters.peek() == Some(&'u') && {
+            let mut after = characters.clone();
+            after.next();
+            after.next() == Some('{')
+        };
+        if (' '..='~').contains(&character) && !escape_opens {
+            shown.push(character);
+        } else {
+            shown.extend(character.escape_unicode());
+        }
+    }
+    shown
 }
 
 /// `host` in lower case with each character outside ASCII spelled as `\u{430}`, and the
@@ -467,5 +548,74 @@ mod tests {
     fn isolated_wraps_text_and_leaves_nothing_alone() {
         assert_eq!(isolated("abc"), "\u{2068}abc\u{2069}");
         assert_eq!(isolated(""), "");
+    }
+
+    /// Second review of #339, P2-a: an empty label is not one of the three kept, so a
+    /// host with one is shown whole rather than as `…co.uk.`.
+    #[test]
+    fn a_host_with_an_empty_label_is_shown_whole() {
+        let trailing = format!("vault.{}.co.uk.", "x".repeat(29));
+        assert_eq!(server_words(&format!("https://{trailing}"), Fit::Cut), trailing);
+        let doubled = format!("vault.example.{}..co.uk", "x".repeat(29));
+        assert_eq!(server_words(&format!("https://{doubled}"), Fit::Cut), doubled);
+    }
+
+    /// Second review of #339, P2-b: spelled out, every character outside printable ASCII
+    /// shows as its code, and so does a backslash that opens what reads as one; any other
+    /// backslash stays.
+    #[test]
+    fn spelled_shows_every_hidden_or_foreign_character_by_its_code() {
+        assert_eq!(spelled("~/vault\u{200b}.kdbx"), "~/vault\\u{200b}.kdbx");
+        assert_eq!(spelled("\u{430}na@example.com"), "\\u{430}na@example.com");
+        assert_eq!(spelled("C:\\Users\\ana\\v.kdbx"), "C:\\Users\\ana\\v.kdbx");
+        assert_eq!(spelled("~/\\u{200b}.kdbx"), "~/\\u{5c}u{200b}.kdbx");
+        assert_ne!(spelled("~/\\u{200b}.kdbx"), spelled("~/\u{200b}.kdbx"));
+        assert_eq!(
+            server_words("https://v\u{430}ult.example.com/", Fit::Spelled),
+            "https://v\\u{430}ult.example.com/"
+        );
+    }
+
+    #[test]
+    fn texts_apart_only_in_hidden_or_foreign_characters_might_read_alike() {
+        assert!(might_read_alike("~/vault.kdbx", "~/vault\u{200b}.kdbx"));
+        assert!(might_read_alike("~/vault.kdbx", "~/v\u{430}ult.kdbx"));
+        assert!(might_read_alike("a\u{2026}b", "a\u{2026}b"));
+        assert!(!might_read_alike("~/vault.kdbx", "~/vault2.kdbx"));
+        assert!(!might_read_alike("~/Vault.kdbx", "~/vault.kdbx"));
+        assert!(!might_read_alike("~/vault\\u{200b}.kdbx", "~/vault.kdbx"));
+    }
+
+    /// Second review of #339, P2-b: two sources are shown cut, else whole, else spelled out,
+    /// else as their identities spelled out, whichever first reads apart.
+    #[test]
+    fn two_sources_are_shown_at_the_first_fit_that_reads_apart() {
+        let database = |path: &'static str| (path, move |fit| database_words(path, fit));
+        assert_eq!(
+            shown_apart(database("~/work.kdbx"), database("~/other.kdbx")),
+            ("~/work.kdbx".to_owned(), "~/other.kdbx".to_owned())
+        );
+        assert_eq!(
+            shown_apart(database("~/vault.kdbx"), database("~/v\u{430}ult.kdbx")),
+            ("~/vault.kdbx".to_owned(), "~/v\\u{430}ult.kdbx".to_owned())
+        );
+        let long = |middle: &'static str| {
+            let path: &'static str = Box::leak(
+                format!("/home/ana/{}{middle}{}/vault.kdbx", "a/".repeat(20), "b/".repeat(20))
+                    .into_boxed_str(),
+            );
+            database(path)
+        };
+        let (first, second) = shown_apart(long("x"), long("y"));
+        assert!(
+            first.contains("/x") && second.contains("/y") && !first.contains('\u{2026}'),
+            "(paths apart in the cut middle): expected them whole | received: {first} / {second}"
+        );
+        // Words that still read alike spelled out: the identities, kind first.
+        let same = |identity: &'static str| (identity, |_| "~/v.kdbx".to_owned());
+        assert_eq!(
+            shown_apart(same("keepass ~/v.kdbx"), same("bitwarden https://v ")),
+            ("keepass ~/v.kdbx".to_owned(), "bitwarden https://v ".to_owned())
+        );
     }
 }

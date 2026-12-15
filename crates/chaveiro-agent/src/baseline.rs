@@ -674,6 +674,13 @@ fn seal(key: &MacKey, approved: &Approved) -> Result<String, String> {
     .map_err(|error| error.to_string())
 }
 
+/// What a baseline names for a vault: a source by its identity, or, in a baseline older
+/// than recorded sources, the label of the vault whose key sealed it.
+enum ApprovedSource {
+    Identity(String),
+    Label(String),
+}
+
 /// A vault source as [`VaultSource::identity`] writes it, in the words a dialog shows, as
 /// [`VaultSource::words`] gives them: the server and, in brackets, the account
 /// (`vault.example.com (ana@example.com)`), or the database path. An identity of a kind
@@ -1127,17 +1134,12 @@ impl ConfigBaseline {
                 settings
                     .sources
                     .get(name)
-                    .map(|known| {
-                        let words =
-                            (source_words(known, Fit::Cut), source_words(known, Fit::Whole));
-                        (known == &identity, words)
-                    })
+                    .map(|known| (known == &identity, ApprovedSource::Identity(known.clone())))
                     .or_else(|| {
-                        // A label is written whole already.
                         settings
                             .labels
                             .get(name)
-                            .map(|known| (known == label, (known.clone(), known.clone())))
+                            .map(|known| (known == label, ApprovedSource::Label(known.clone())))
                     })
             })
         };
@@ -1147,8 +1149,7 @@ impl ConfigBaseline {
         let unverified = inner.verified.is_none()
             && matches!(inner.standing, Standing::Waiting { .. })
             && in_floor.as_ref().is_some_and(|(same, _)| *same);
-        // The words of what was approved, cut and whole: the verified baseline's, else the
-        // floor's.
+        // What was approved: the verified baseline's, else the floor's.
         let approved = inner
             .verified
             .as_ref()
@@ -1156,22 +1157,35 @@ impl ConfigBaseline {
             .flatten()
             .or(in_floor)
             .filter(|(same, _)| !same)
-            .map(|(_, words)| words);
-        let mut shown = source_words(&identity, Fit::Cut);
-        let approved = approved.map(|(cut, whole)| {
-            // Two sources whose cut words read alike are shown whole, so the user never
-            // approves text that cannot be told apart, whatever the cut rules keep (#339).
-            if cut == shown {
-                shown = source_words(&identity, Fit::Whole);
-                (whole.clone(), whole)
-            } else {
-                (cut, whole)
+            .map(|(_, approved)| approved);
+        let reads_now = (identity.as_str(), |fit| source_words(&identity, fit));
+        // The two lines read apart however alike the sources look (#339): cut, else whole,
+        // else spelled out.
+        // The audit log's words start whole.
+        let recorded = (identity.as_str(), |fit: Fit| source_words(&identity, fit.max(Fit::Whole)));
+        let (shown, approved, audit_words) = match &approved {
+            None => (source_words(&identity, Fit::Cut), None, None),
+            Some(ApprovedSource::Identity(known)) => {
+                let (shown, approved) =
+                    source_words::shown_apart(reads_now, (known, |fit| source_words(known, fit)));
+                let audit = source_words::shown_apart(
+                    recorded,
+                    (known, |fit: Fit| source_words(known, fit.max(Fit::Whole))),
+                );
+                (shown, Some(approved), Some(audit))
             }
-        });
+            // A label, from a baseline older than recorded sources, is written whole.
+            Some(ApprovedSource::Label(known)) => {
+                let (shown, approved) =
+                    source_words::shown_apart(reads_now, (known, |_| known.clone()));
+                let audit = source_words::shown_apart(recorded, (known, |_| known.clone()));
+                (shown, Some(approved), Some(audit))
+            }
+        };
         Some(proto::UnapprovedVaultSource {
             source: shown,
-            approved_whole: approved.as_ref().map(|(_, whole)| whole.clone()),
-            approved: approved.map(|(shown, _)| shown),
+            audit_words,
+            approved,
             unverified,
             identity,
         })

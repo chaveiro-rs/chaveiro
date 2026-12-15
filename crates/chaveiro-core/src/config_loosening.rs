@@ -111,16 +111,19 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
                 whole: Some(("none".to_owned(), added.source.words(Fit::Whole))),
             }),
             (Some(before), Some(after)) if before.source.identity() != after.source.identity() => {
-                let whole = (before.source.words(Fit::Whole), after.source.words(Fit::Whole));
-                let (mut from, mut to) =
-                    (before.source.words(Fit::Cut), after.source.words(Fit::Cut));
-                // Two sources whose cut words read alike are shown whole, so the user
-                // never approves text that cannot be told apart. Two that still read
-                // alike, such as a server written with and without its default port, are
-                // the same place, and still a change: compared by identity.
-                if from == to {
-                    (from, to) = whole.clone();
-                }
+                let (before_identity, after_identity) =
+                    (before.source.identity(), after.source.identity());
+                // The two read apart however alike they look, so the user never approves
+                // text that cannot be told from the other: cut, else whole, else spelled
+                // out. The audit line has them whole, else spelled out.
+                let (from, to) = crate::source_words::shown_apart(
+                    (&before_identity, |fit| before.source.words(fit)),
+                    (&after_identity, |fit| after.source.words(fit)),
+                );
+                let whole = crate::source_words::shown_apart(
+                    (&before_identity, |fit| before.source.words(fit.max(Fit::Whole))),
+                    (&after_identity, |fit| after.source.words(fit.max(Fit::Whole))),
+                );
                 changes.push(SettingChange {
                     setting: table.to_owned(),
                     from,
@@ -685,8 +688,8 @@ mod tests {
             )]
         );
         // #323: the reload dialog shows a server as the warnings do. A homoglyph host is in
-        // its ASCII form, and a server written another way is a change even when it reads
-        // the same.
+        // its ASCII form, and a server written another way is a change, shown as the file
+        // writes it since it reads the same reached.
         let server = |server: &str| format!("[vault]\nserver = \"{server}\"\n");
         assert_eq!(
             changes(
@@ -697,8 +700,55 @@ mod tests {
         );
         assert_eq!(
             changes(&server("https://vault.example.com"), &server("https://Vault.example.com:443")),
-            [row("vault", "vault.example.com", "vault.example.com", true)]
+            [row("vault", "https://vault.example.com", "https://Vault.example.com:443", true)]
         );
+    }
+
+    /// Second review of #339, P2-b: a path or an email apart only in a hidden character or
+    /// a look-alike letter reads alike even whole, so the reload row and its audit line
+    /// spell both out.
+    #[test]
+    fn sources_apart_only_in_hidden_or_look_alike_characters_are_spelled_out() {
+        let account = |email: &str| {
+            format!("[vault]\nserver = \"https://vault.example.com\"\nemail = \"{email}\"\n")
+        };
+        let database =
+            |path: &str| format!("[vaults.work]\nkind = \"keepass\"\npath = \"{path}\"\n");
+        let cases = [
+            (
+                database("~/vault.kdbx"),
+                database("~/vault\u{200b}.kdbx"),
+                "vaults.work",
+                "~/vault.kdbx",
+                "~/vault\\u{200b}.kdbx",
+            ),
+            (
+                database("~/vault.kdbx"),
+                database("~/v\u{430}ult.kdbx"),
+                "vaults.work",
+                "~/vault.kdbx",
+                "~/v\\u{430}ult.kdbx",
+            ),
+            (
+                account("ana@example.com"),
+                account("ana\u{200b}@example.com"),
+                "vault",
+                "https://vault.example.com (ana@example.com)",
+                "https://vault.example.com (ana\\u{200b}@example.com)",
+            ),
+            (
+                account("ana@example.com"),
+                account("\u{430}na@example.com"),
+                "vault",
+                "https://vault.example.com (ana@example.com)",
+                "https://vault.example.com (\\u{430}na@example.com)",
+            ),
+        ];
+        for (before, after, setting, from, to) in cases {
+            assert_eq!(changes(&before, &after), [row(setting, from, to, true)], "({after:?})");
+            let found = setting_changes(&config(&before), &config(&after));
+            assert_eq!(found[0].to_string(), format!("{setting} {from} → {to}"), "(audit line)");
+        }
     }
 
     /// Review of #339, P1-a and P2: two sources whose cut words read alike are shown whole

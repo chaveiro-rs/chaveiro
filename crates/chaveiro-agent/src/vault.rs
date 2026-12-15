@@ -4808,7 +4808,7 @@ pub(crate) mod tests {
             source: "https://evil".into(),
             approved: None,
             identity: String::new(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false,
         };
         service.set_unapproved_source(Some(notice), false);
@@ -4835,7 +4835,7 @@ pub(crate) mod tests {
             source: "~/work.kdbx".into(),
             approved: None,
             identity: String::new(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false,
         };
         service.set_unapproved_source(Some(notice), false);
@@ -4854,7 +4854,7 @@ pub(crate) mod tests {
             source: "https://evil".into(),
             approved: None,
             identity: String::new(),
-            approved_whole: None,
+            audit_words: None,
             unverified: false,
         };
         service.set_unapproved_source(Some(notice.clone()), false);
