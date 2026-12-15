@@ -112,6 +112,18 @@ msgstr "O item como está agora vai para o histórico; restaurar essa versão de
 msgid "The versions deleted are gone for good, and so are the passwords in them. Nothing restores them."
 msgstr "As versões excluídas somem de vez, e as senhas nelas também. Nada as restaura."
 
+msgid "The TPM holds a key under this name that is not the one this entry lists. It stays in the TPM; only the entry is removed."
+msgstr "O TPM guarda, com este nome, uma chave que não é a que esta entrada lista. Ela continua no TPM; só a entrada é removida."
+
+msgid "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
+msgstr "A chave é excluída de vez do TPM. Não dá para refazê-la, e um servidor que aceita a chave pública dela deixa de aceitar você."
+
+msgid "The key is made in the TPM and cannot be copied out of it. Nobody can read the PIN back, and each wrong PIN counts toward the TPM's lockout, which blocks the PINs of every program on this computer for a while."
+msgstr "A chave é criada no TPM e não pode ser copiada para fora dele. Ninguém consegue ler o PIN de volta, e cada PIN errado conta para o bloqueio do TPM, que por um tempo trava os PINs de todos os programas deste computador."
+
+msgid "The key is made in the TPM and cannot be copied out of it."
+msgstr "A chave é criada no TPM e não pode ser copiada para fora dele."
+
 msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
 msgstr "Tudo na lixeira é excluído de vez e não pode ser restaurado. O arquivo registra as exclusões, então um programa que o sincroniza também as exclui."
 
@@ -160,6 +172,24 @@ msgstr "Alterações"
 msgid "Versions deleted"
 msgstr "Versões excluídas"
 
+msgid "Type"
+msgstr "Tipo"
+
+msgid "ECDSA P-256, made in the TPM"
+msgstr "ECDSA P-256, criada no TPM"
+
+msgid "PIN"
+msgstr "PIN"
+
+msgid "asked for at each signature"
+msgstr "pedido a cada assinatura"
+
+msgid "none"
+msgstr "nenhum"
+
+msgid "Fingerprint"
+msgstr "Impressão digital"
+
 msgid "the client, not chaveiro"
 msgstr "o cliente, não o chaveiro"
 
@@ -196,6 +226,9 @@ msgstr "Mover para a lixeira"
 msgid "Delete for good"
 msgstr "Apagar de vez"
 
+msgid "Remove the entry"
+msgstr "Remover a entrada"
+
 msgid "Empty for good"
 msgstr "Esvaziar de vez"
 
@@ -210,6 +243,9 @@ msgstr "Ativar"
 
 msgid "Create"
 msgstr "Criar"
+
+msgid "Confirm"
+msgstr "Confirmar"
 
 msgid "Change key"
 msgstr "Trocar a chave"
@@ -408,6 +444,30 @@ msgstr "Excluir de vez as versões anteriores de “{item}”?"
 
 msgid "Delete the earlier versions of an item for good?"
 msgstr "Excluir de vez as versões anteriores de um item?"
+
+msgid "Type the PIN of the new TPM key {name} again"
+msgstr "Digite de novo o PIN da nova chave TPM {name}"
+
+msgid "Type the PIN of the new TPM key again"
+msgstr "Digite de novo o PIN da nova chave TPM"
+
+msgid "Create the TPM key {name}?"
+msgstr "Criar a chave TPM {name}?"
+
+msgid "Create a TPM key?"
+msgstr "Criar uma chave TPM?"
+
+msgid "Delete the TPM key {name} for good?"
+msgstr "Excluir de vez a chave TPM {name}?"
+
+msgid "Delete a TPM key for good?"
+msgstr "Excluir de vez uma chave TPM?"
+
+msgid "Remove the entry of the TPM key {name}?"
+msgstr "Remover a entrada da chave TPM {name}?"
+
+msgid "Remove the entry of a TPM key?"
+msgstr "Remover a entrada de uma chave TPM?"
 
 msgid "{number}, saved {saved}"
 msgstr "{number}, salva em {saved}"
@@ -642,9 +702,6 @@ msgstr "número da conta"
 msgid "the account number"
 msgstr "o número da conta"
 
-msgid "PIN"
-msgstr "PIN"
-
 msgid "the PIN"
 msgstr "o PIN"
 
@@ -744,6 +801,12 @@ msgstr "{name} · chave de segurança · nova, em relação aos padrões"
 msgid "{name} · security key"
 msgstr "{name} · chave de segurança"
 
+msgid "{name} · TPM key · new, compared with the defaults"
+msgstr "{name} · chave TPM · nova, em relação aos padrões"
+
+msgid "{name} · TPM key"
+msgstr "{name} · chave TPM"
+
 msgid "Key"
 msgstr "Chave"
 
@@ -770,12 +833,6 @@ msgstr "Versões guardadas"
 
 msgid "History size"
 msgstr "Tamanho do histórico"
-
-msgid "Type"
-msgstr "Tipo"
-
-msgid "Fingerprint"
-msgstr "Impressão digital"
 
 msgid "made when you save"
 msgstr "gerada ao salvar"
@@ -888,6 +945,9 @@ msgstr "{name} · {algorithm} · cofre"
 msgid "{name} · {algorithm} · security key"
 msgstr "{name} · {algorithm} · chave de segurança"
 
+msgid "{name} · {algorithm} · TPM key"
+msgstr "{name} · {algorithm} · chave TPM"
+
 msgid "{item} · vault"
 msgstr "{item} · cofre"
 
@@ -985,6 +1045,12 @@ msgid "PIN for {name} ({count} try left)"
 msgid_plural "PIN for {name} ({count} tries left)"
 msgstr[0] "PIN de {name} ({count} tentativa restante)"
 msgstr[1] "PIN de {name} ({count} tentativas restantes)"
+
+msgid "New PIN for {name}, again"
+msgstr "Novo PIN de {name}, de novo"
+
+msgid "New PIN for {name}"
+msgstr "Novo PIN de {name}"
 
 msgid "PIN for {name}"
 msgstr "PIN de {name}"

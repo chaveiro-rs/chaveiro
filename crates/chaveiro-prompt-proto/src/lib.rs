@@ -388,15 +388,27 @@ pub enum KeySource {
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this source fails to read the request, which counts as a denial.
     SecurityKey,
+    /// A key made in the machine's TPM (Windows), whose private half never leaves it.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this source fails to read the request, which counts as a denial.
+    Tpm,
 }
 
 impl KeySource {
-    /// Whether the key's policy is written in the configuration file whole: a key file or a
-    /// security key. A vault key's policy comes from its item, which the file can only
-    /// tighten.
+    /// Whether the key's policy is written in the configuration file whole: a key file, a
+    /// security key or a TPM key. A vault key's policy comes from its item, which the file
+    /// can only tighten.
     #[must_use]
     pub const fn policy_is_in_file(self) -> bool {
-        matches!(self, Self::File | Self::SecurityKey)
+        matches!(self, Self::File | Self::SecurityKey | Self::Tpm)
+    }
+
+    /// Whether a device signs for the key, so that nothing is unlocked or kept in the
+    /// agent: a security key or a TPM key.
+    #[must_use]
+    pub const fn is_device(self) -> bool {
+        matches!(self, Self::SecurityKey | Self::Tpm)
     }
 }
 
@@ -750,6 +762,36 @@ pub enum Action {
     ChangeDatabaseSettings {
         /// The settings that change, in the order of the list above.
         changes: Vec<PolicyChange>,
+    },
+    /// Make the TPM key named in the subject: a key whose private half is made in the
+    /// computer's TPM and never leaves it. The subject carries no fingerprint yet.
+    ///
+    /// With [`Ask::Pin`] the dialog takes the PIN the key will want for each signature: first
+    /// as [`Action::CreateTpmKey::pin`], then asked again with
+    /// [`Action::CreateTpmKey::confirming_pin`] so that a typo does not lock the key behind a
+    /// PIN nobody knows. With [`Ask::Confirm`] the key has no PIN.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    CreateTpmKey {
+        /// The key will want a PIN.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pin: bool,
+        /// The dialog asks the PIN a second time, to check it against the first.
+        #[serde(default, skip_serializing_if = "is_false")]
+        confirming_pin: bool,
+    },
+    /// Delete the TPM key in the subject from the TPM, for good: the private half cannot
+    /// be made again, and a server that authorises its public half stops letting it in. The
+    /// prompter marks the request as destructive, as for [`Action::DeleteItem`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    DeleteTpmKey {
+        /// The TPM holds a key under the entry's name that is not the one the entry lists, so
+        /// only the entry goes and the key stays: the request is not destructive then.
+        #[serde(default, skip_serializing_if = "is_false")]
+        key_stays: bool,
     },
 }
 
@@ -1433,14 +1475,31 @@ mod tests {
             serde_json::from_str::<KeySource>(r#""security-key""#).unwrap(),
             KeySource::SecurityKey
         );
-        let in_file: Vec<KeySource> = [KeySource::File, KeySource::Vault, KeySource::SecurityKey]
-            .into_iter()
-            .filter(|source| source.policy_is_in_file())
-            .collect();
+        let in_file: Vec<KeySource> =
+            [KeySource::File, KeySource::Vault, KeySource::SecurityKey, KeySource::Tpm]
+                .into_iter()
+                .filter(|source| source.policy_is_in_file())
+                .collect();
         assert_eq!(
             in_file,
-            [KeySource::File, KeySource::SecurityKey],
-            "(sources whose policy is in the file): expected a file and a security key, not a vault"
+            [KeySource::File, KeySource::SecurityKey, KeySource::Tpm],
+            "(sources whose policy is in the file): expected a file, a security key and a TPM key, not a vault"
+        );
+    }
+
+    #[test]
+    fn a_tpm_key_is_named_on_the_wire_and_is_a_device_key() {
+        assert_eq!(serde_json::to_string(&KeySource::Tpm).unwrap(), r#""tpm""#);
+        assert_eq!(serde_json::from_str::<KeySource>(r#""tpm""#).unwrap(), KeySource::Tpm);
+        let devices: Vec<KeySource> =
+            [KeySource::File, KeySource::Vault, KeySource::SecurityKey, KeySource::Tpm]
+                .into_iter()
+                .filter(|source| source.is_device())
+                .collect();
+        assert_eq!(
+            devices,
+            [KeySource::SecurityKey, KeySource::Tpm],
+            "(sources a device signs for): expected a security key and a TPM key"
         );
     }
 
@@ -2413,6 +2472,35 @@ mod tests {
                         "loosens": true
                     }]
                 }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");
+            assert_eq!(serde_json::from_value::<Action>(json).unwrap(), action);
+        }
+    }
+
+    #[test]
+    fn tpm_key_writes_have_a_stable_wire_form() {
+        for (action, json) in [
+            (
+                Action::CreateTpmKey { pin: false, confirming_pin: false },
+                serde_json::json!({ "type": "create-tpm-key" }),
+            ),
+            (
+                Action::CreateTpmKey { pin: true, confirming_pin: false },
+                serde_json::json!({ "type": "create-tpm-key", "pin": true }),
+            ),
+            (
+                Action::CreateTpmKey { pin: true, confirming_pin: true },
+                serde_json::json!({ "type": "create-tpm-key", "pin": true, "confirming-pin": true }),
+            ),
+            (
+                Action::DeleteTpmKey { key_stays: false },
+                serde_json::json!({ "type": "delete-tpm-key" }),
+            ),
+            (
+                Action::DeleteTpmKey { key_stays: true },
+                serde_json::json!({ "type": "delete-tpm-key", "key-stays": true }),
             ),
         ] {
             assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");

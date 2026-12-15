@@ -146,9 +146,11 @@ No measure below closes these, at either level:
 
 - **Root using what is unlocked**, or reading what you type, as above. The only key root
   cannot carry away today is the [quick unlock](#quick-unlock) key, which Windows Hello
-  keeps in the TPM when the machine has one. SSH keys are served from files and vaults, and
-  on Windows and Linux from [a FIDO security key](#keys-a-device-keeps), whose private key
-  root cannot copy either; the agent keeps no SSH key in a TPM or an enclave yet (#207).
+  keeps in the TPM when the machine has one. SSH keys are served from files and vaults, on
+  Windows and Linux from [a FIDO security key](#keys-a-device-keeps), and on Windows from
+  [a key made in the TPM](#keys-the-tpm-keeps): root cannot copy the private key of either.
+  Root can still ask for signatures while it is there. The agent keeps no SSH key in an
+  enclave yet (#207).
 - **Someone at your unlocked session.** The agent cannot tell them from you. A click
   approves for whoever clicks; a passphrase gate or `cli_gate = "master"` asks for
   something they would have to know. With quick unlock on, your Windows PIN also opens the
@@ -1132,6 +1134,97 @@ touches neither your agent nor your configuration:
 
 5. Stop the agent you started (`chaveiro stop` with the same environment) and delete
    `$trial`; the key's file holds no secret.
+
+## Keys the TPM keeps
+
+A `source = "tpm"` key is an ECDSA P-256 key made in the computer's TPM 2.0, through the
+Microsoft Platform Crypto Provider, on Windows. The private half is made with export policy
+none and is used only inside the TPM: the agent hands the SHA-256 of the data to
+`NCryptSignHash` and gets `r || s` back, which it writes as the two `mpint`s of an
+`ecdsa-sha2-nistp256` signature. The configuration holds the key's name in the provider and
+its public key, nothing secret. The gate, the origins, the burst and the audit record are
+those of any other key, applied before the TPM is asked.
+
+**What it protects against.** Copying the key. A program running as you, root, an
+administrator, a memory dump, a stolen disk or a stolen backup find no private key to read:
+it was never in the agent's memory or on a disk, and the TPM does not export it. Taking the
+agent's configuration file to another computer gets a key name that computer's TPM does not
+hold. Of the keys chaveiro serves, only a [security key](#keys-a-device-keeps) shares this.
+
+**What it does not protect against.** Use of the key while it is usable here. A program
+running as you can call the provider itself, with the key's name from the configuration
+file, and have the TPM sign; the agent's gate and `origins` hold clients of the agent only,
+as with a security key's file. Nothing in the TPM asks for a touch or a presence check.
+Without a PIN, then, root or malware on the computer can sign for as long as it is there,
+without ever holding the key, and what it signs is accepted by every server that lists the
+public key. The signatures stop with the access: take the public key off the servers if the
+computer was compromised, since the key cannot be recalled from a computer you cannot
+trust. A PIN narrows this: the provider asks for it, and a program that does not know it
+cannot sign. But the provider keeps a PIN once it has it for the life of the process that
+gave it, so a program that reads the PIN you typed, or runs inside the agent, signs
+without being asked again. The PIN is typed in the agent's dialog; it never goes through
+the control channel or the command line, and the agent keeps no copy after handing it on.
+
+**The PIN and the TPM's lockout.** Every wrong PIN counts toward the TPM's own
+dictionary-attack lockout, which is shared with everything else the TPM guards on the
+computer, such as Windows Hello and BitLocker. Enough wrong PINs lock them all for a time
+that the TPM decides, and a program that tries PINs can cause that. The agent's dialog
+shows the warning when a key with a PIN is made, and each wrong PIN is a
+failed attempt against that count.
+
+**What is checked.** The key is read back from the provider when it is made and again
+before each signature, and the agent refuses it, as a key it does not serve, unless it is:
+
+- there, as `key-unavailable`, with the reason that it was deleted or made by another Windows
+  account (the provider keeps each account's keys apart);
+- an ECDSA P-256 key, with export policy none: a key the provider could export is not the
+  protection this source promises, and a new key that reads back as exportable is deleted
+  again and refused (`key-changed`);
+- the key that was listed: a public key other than the entry's is refused, so a key
+  deleted and made again under the same name cannot be signed with in its place;
+- the signer of what comes back: the signature is checked against the listed public key
+  before it is returned, as for a security key.
+
+A machine where the provider does not open, because it has no TPM 2.0 or has it off or
+disabled, serves none of its TPM keys and says why under `problems`:
+`(Microsoft Platform Crypto Provider): expected a TPM 2.0 | received: the provider does not
+open (HRESULT 0x80090030); this machine has no TPM, or it is off or disabled`. Making a
+key there is refused before any dialog. The provider opens without elevation, and so does
+the agent's use of it, so a key works the same from an elevated and an unelevated shell.
+
+When the TPM does not sign, the request fails as for a security key: `device-missing`
+(no TPM), `device-refused` (the PIN dialog was declined, or the client left),
+`device-timeout` (no PIN in time) or `device-failed`, and `key-unavailable` or
+`key-changed` for a key that is gone or not the listed one. The record's `detail` holds the
+message.
+
+**Creating and deleting.** `chaveiro ssh new --source tpm` and `chaveiro ssh rm` are
+approved in the agent's dialog only, never in a terminal, and on the agent's own say: the
+dialog names the key, its place (the TPM), and for a key with a PIN, the lockout above. A
+dialog that is declined, or an agent without a graphical session, leaves nothing made or
+deleted. Both change the configuration file as [an edit of a policy](#editing-a-policy)
+does: the file has to be the one the agent loaded, nothing else in it is touched, and the
+change is a `policy` record in the audit log. A new key is deleted from the TPM again if
+writing its entry fails; a deleted key is removed from the TPM before its entry, so that
+no key is left in the TPM with nothing that lists it. Only the key the entry lists is
+deleted: the TPM's key under the entry's name is compared with the entry's public key when
+the dialog opens and again after you approve, and a key that is another one (made again
+under the name, or named by a copied entry) stays, with only the entry removed. Two entries
+naming one key are refused when the file loads.
+
+**Not verified on a TPM.** The machine this was written on has none, and CI has none.
+What the tests cover is the whole of the agent against a named fake of the provider, the
+signature encoding against `ssh-keygen -Y verify` (an `r` with the top bit set, a short
+`s` and a leading-zero `s`), and the refusal of a machine without a TPM, for real. What
+they cannot cover is the provider's own behaviour with a TPM present, and that remains to
+be shown on one:
+
+- that a key with a PIN has to get the PIN before the key is finalized, as the code orders
+  it, and how the provider reports a wrong PIN and a lockout;
+- the fallback that reads the export policy through the provider's own property when the
+  generic one is missing;
+- a signature from a real TPM, and an OpenSSH login with it;
+- that all of this holds from a shell that is not elevated.
 
 ## The audit log
 

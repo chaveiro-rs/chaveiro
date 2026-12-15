@@ -1091,6 +1091,49 @@ pub fn ssh_key_created(answer: &VaultSshKeyCreated) -> String {
     text
 }
 
+/// `chaveiro ssh new --source tpm`: what was made, then the public key alone on the last
+/// line, ready for an authorized_keys file.
+#[must_use]
+pub fn tpm_key_created(key: &SshKey, pin: bool) -> String {
+    let mut text = tr!(
+        "Made the {algorithm} key {name} in the TPM, {fingerprint}. It cannot leave the TPM.\n",
+        algorithm = key.algorithm,
+        name = key.name,
+        fingerprint = key.fingerprint
+    );
+    if pin {
+        text.push_str(tr!("Each signature asks for its PIN in the chaveiro dialog.\n"));
+    }
+    text.push_str(tr!("The agent serves it now. Its public key:\n"));
+    text.push_str(&key.public_key);
+    text.push('\n');
+    text
+}
+
+/// `chaveiro ssh rm`.
+#[must_use]
+pub fn tpm_key_deleted(name: &str, fingerprint: &str) -> String {
+    tr!(
+        "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no \
+         longer lets it in.\n",
+        name = name,
+        fingerprint = fingerprint
+    )
+}
+
+/// `chaveiro ssh rm` when the TPM's key under the entry's name was not the one the entry
+/// listed: only the entry went.
+#[must_use]
+pub fn tpm_key_entry_removed(name: &str, fingerprint: &str, kept_key_name: &str) -> String {
+    tr!(
+        "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name \
+         {kept}, so it was left in the TPM.\n",
+        name = name,
+        fingerprint = fingerprint,
+        kept = kept_key_name
+    )
+}
+
 /// `chaveiro vault logout`.
 #[must_use]
 pub fn vault_logged_out() -> String {

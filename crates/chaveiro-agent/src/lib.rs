@@ -55,5 +55,6 @@ mod settings_edit;
 mod terminal;
 #[cfg(test)]
 mod test_support;
+mod tpm_keys;
 pub mod vault;
 pub mod window;

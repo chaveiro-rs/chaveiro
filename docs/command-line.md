@@ -139,6 +139,9 @@ chaveiro ssh unlock <key> [--for <time>]
                              Unlock an SSH key now and keep it as its policy allows
 chaveiro ssh new <name>      Make a new Ed25519 key in the vault and serve it
 chaveiro ssh import <file>   Save a private key file in the vault and serve it
+chaveiro ssh new <name> --source tpm [--pin]
+                             Make an ECDSA P-256 key in the TPM (Windows) and serve it
+chaveiro ssh rm <name>       Delete a TPM key from the TPM and the configuration
 chaveiro ssh setup           How to point ssh at the agent
 chaveiro vault               How the vault is doing: account, state, keys
 chaveiro vault status        The same as vault
@@ -219,7 +222,7 @@ A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout
 and `ssh import` write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
-`vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
+`ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
 `vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key`, `vault keepass settings` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
@@ -499,6 +502,8 @@ asking, which is what a machine without a graphical session needs.
 - a key file without a passphrase: there is nothing to unlock;
 - a [security key](configuration.md#security-keys), which its device signs for after a
   touch: it shows as `on device`;
+- a [TPM key](#tpm-keys), which the TPM signs with and the agent never holds: it shows
+  as `on device` too;
 - a key kept for no time, `gate = "passphrase"` or `max_retain = "never"`: each signature
   asks for the passphrase anyway;
 - a `prompt = "gui-only"` key when only the terminal could ask.
@@ -1623,6 +1628,54 @@ lower and upper case, digits and symbols, unless told otherwise with `--length <
 `--no-lowercase`, `--no-uppercase`, `--no-digits`, `--no-symbols` and `--avoid-ambiguous`
 (no `l`, `I`, `O`, `0`, `1`). The same words, comma-separated and without the dashes, are
 the rules of `--generate`: `--generate=32,no-symbols`.
+
+### TPM keys
+
+`chaveiro ssh new <name> --source tpm` makes an ECDSA P-256 SSH key inside the computer's
+TPM 2.0 and serves it. The private half never leaves the TPM: the key is made non-exportable
+and the agent reads that policy back before it serves the key. Windows only; elsewhere, and
+on a computer without a TPM 2.0, the command is refused with the reason. How the key is
+configured and what it protects is in [Configuration](configuration.md#tpm-keys) and
+[Security](security.md#keys-the-tpm-keeps).
+
+```console
+$ chaveiro ssh new laptop --source tpm
+Confirm the new TPM key in the chaveiro dialog.
+Made the ECDSA P-256 key laptop in the TPM, SHA256:wF2yUDHG2QJXiXNE3m/bLs8Mq3a6DL7XL3pfPyUFhw8. It cannot leave the TPM.
+The agent serves it now. Its public key:
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABB... laptop
+```
+
+The agent asks for the creation in its own dialog and nowhere else. With `--pin` the dialog
+asks for a PIN twice, and the TPM asks the agent for it at each signature; the PIN is typed
+there, never on the command line or in the configuration file, and nothing can read it back.
+**Each wrong PIN counts toward the TPM's own lockout**, which blocks the PINs of every
+program on the computer for a while: the dialog warns of it when the key is made.
+
+The command writes a `[keys.<name>]` entry with `source = "tpm"`, the key's name in the
+provider and its public key, and nothing secret, then reads the file again, so the key is
+served as soon as the answer comes. A name an entry already has, a name with characters
+outside letters, digits, `-` and `_`, a provider key already there under the name, and a
+file edited since the agent read it are refused before the dialog. The last line is the
+public key, ready for `authorized_keys`; `--json` prints `key`, the entry as
+`ssh keys --json` lists it, and `pin`, whether the key wants a PIN.
+
+`chaveiro ssh rm <name>` deletes a TPM key, after you confirm in the dialog: the key goes
+from the TPM first, then its entry from the file, comments and other entries as they were.
+It cannot be made again, and a server that lets its public key in stops letting you in. An
+entry whose key is already gone from the TPM can still be removed. So can one whose name the
+TPM now gives to another key (one made again under the same name): the entry goes, the key
+in the TPM is left alone, and the dialog and the output say so. The key is compared with the
+entry's public key when the dialog opens and again once you approve; one that changed in
+between is not deleted. `ssh rm` takes TPM keys
+only; remove a key file's entry from the configuration by hand, and a vault key with
+`vault rm`.
+
+`--source vault` is the default and means what `ssh new` always did; `--pin` goes only with
+`--source tpm`, and the options of a vault key (`--type`, `--gate`, `--origins`, `--folder`
+and the others) are refused with it. A TPM key is served under the defaults of a key
+file with `gate = "confirm"`; change its policy in the entry, or in the window's
+[policy editor](window.md#editing-a-keys-policy).
 
 ### Starting at login
 

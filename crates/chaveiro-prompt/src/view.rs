@@ -325,6 +325,28 @@ fn remove_history_warning() -> &'static str {
     )
 }
 
+fn delete_tpm_key_warning(key_stays: bool) -> &'static str {
+    if key_stays {
+        tr!(
+            "The TPM holds a key under this name that is not the one this entry lists. It stays in the TPM; only the entry is removed."
+        )
+    } else {
+        tr!(
+            "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
+        )
+    }
+}
+
+fn create_tpm_key_warning(with_pin: bool) -> &'static str {
+    if with_pin {
+        tr!(
+            "The key is made in the TPM and cannot be copied out of it. Nobody can read the PIN back, and each wrong PIN counts toward the TPM's lockout, which blocks the PINs of every program on this computer for a while."
+        )
+    } else {
+        tr!("The key is made in the TPM and cannot be copied out of it.")
+    }
+}
+
 fn empty_trash_warning() -> &'static str {
     tr!(
         "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
@@ -437,6 +459,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             | Action::DeleteFolder { .. }
             | Action::EmptyTrash { .. }
             | Action::RemoveHistory { .. }
+            | Action::DeleteTpmKey { key_stays: false }
             | Action::MoveItem { deletes_for_good: true, .. }
     );
     // A password typed for a source the user did not approve may go to whoever chose it.
@@ -541,6 +564,33 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
                 caution: true,
             }],
         },
+        Action::CreateTpmKey { pin, .. } => vec![
+            Fact {
+                label: tr!("Type"),
+                value: tr!("ECDSA P-256, made in the TPM").into(),
+                caution: false,
+            },
+            Fact {
+                label: tr!("PIN"),
+                value: if *pin {
+                    tr!("asked for at each signature").into()
+                } else {
+                    tr!("none").into()
+                },
+                caution: false,
+            },
+        ],
+        // Which key goes: its name is in the subject line, its fingerprint is what a server
+        // lists.
+        Action::DeleteTpmKey { key_stays } => match &request.subject {
+            // The key stays when the TPM's is another one: the fingerprint is only a name then.
+            Subject::SshKey { fingerprint, .. } => vec![Fact {
+                label: tr!("Fingerprint"),
+                value: fingerprint.clone(),
+                caution: !key_stays,
+            }],
+            _ => Vec::new(),
+        },
         _ => Vec::new(),
     };
     // Beside several vaults the daemon names the one meant: first, since the rest of the
@@ -615,9 +665,11 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
                 tr!("Save")
             }
             Action::TrashItem | Action::TrashFolder { .. } => tr!("Move to trash"),
-            Action::DeleteItem | Action::DeleteFolder { .. } | Action::RemoveHistory { .. } => {
-                tr!("Delete for good")
-            }
+            Action::DeleteItem
+            | Action::DeleteFolder { .. }
+            | Action::RemoveHistory { .. }
+            | Action::DeleteTpmKey { key_stays: false } => tr!("Delete for good"),
+            Action::DeleteTpmKey { key_stays: true } => tr!("Remove the entry"),
             Action::EmptyTrash { .. } => tr!("Empty for good"),
             Action::RestoreItem
             | Action::RestoreSshKey { .. }
@@ -626,6 +678,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::RenameFolder { .. } => tr!("Rename"),
             Action::EnableQuickUnlock { .. } => tr!("Turn on"),
             Action::CreateDatabase { .. } => tr!("Create"),
+            Action::CreateTpmKey { confirming_pin: true, .. } => tr!("Confirm"),
+            Action::CreateTpmKey { confirming_pin: false, .. } => tr!("Create"),
             Action::ChangeMasterKey { .. } => tr!("Change key"),
             Action::MoveItem { .. } | Action::MoveFolder { .. } => tr!("Move"),
         },
@@ -911,6 +965,26 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 tr!("Delete the earlier versions of \u{201c}{item}\u{201d} for good?", item = item)
             }
             _ => tr!("Delete the earlier versions of an item for good?").into(),
+        },
+        Action::CreateTpmKey { confirming_pin: true, .. } => match subject {
+            Subject::SshKey { name, .. } => {
+                tr!("Type the PIN of the new TPM key {name} again", name = name)
+            }
+            _ => tr!("Type the PIN of the new TPM key again").into(),
+        },
+        Action::CreateTpmKey { confirming_pin: false, .. } => match subject {
+            Subject::SshKey { name, .. } => tr!("Create the TPM key {name}?", name = name),
+            _ => tr!("Create a TPM key?").into(),
+        },
+        Action::DeleteTpmKey { key_stays: false } => match subject {
+            Subject::SshKey { name, .. } => tr!("Delete the TPM key {name} for good?", name = name),
+            _ => tr!("Delete a TPM key for good?").into(),
+        },
+        Action::DeleteTpmKey { key_stays: true } => match subject {
+            Subject::SshKey { name, .. } => {
+                tr!("Remove the entry of the TPM key {name}?", name = name)
+            }
+            _ => tr!("Remove the entry of a TPM key?").into(),
         },
     }
 }
@@ -1234,6 +1308,8 @@ fn decline_label(action: &Action) -> &'static str {
         | Action::EnableQuickUnlock { .. }
         | Action::ApproveVaultSources { .. }
         | Action::CreateDatabase { .. }
+        | Action::CreateTpmKey { .. }
+        | Action::DeleteTpmKey { .. }
         | Action::ChangeMasterKey { .. }
         | Action::ChangeDatabaseSettings { .. } => tr!("Cancel"),
         _ => tr!("Deny"),
@@ -1364,6 +1440,10 @@ fn reloaded_key_fact(key: &KeyPolicyChanges) -> Fact {
             tr!("{name} \u{b7} security key \u{b7} new, compared with the defaults", name = name)
         }
         (KeySource::SecurityKey, false) => tr!("{name} \u{b7} security key", name = name),
+        (KeySource::Tpm, true) => {
+            tr!("{name} \u{b7} TPM key \u{b7} new, compared with the defaults", name = name)
+        }
+        (KeySource::Tpm, false) => tr!("{name} \u{b7} TPM key", name = name),
     };
     Fact { label: tr!("Key"), value, caution: false }
 }
@@ -1546,6 +1626,9 @@ fn subject_line(subject: &Subject) -> String {
                 name = name,
                 algorithm = algorithm
             ),
+            KeySource::Tpm => {
+                tr!("{name} \u{b7} {algorithm} \u{b7} TPM key", name = name, algorithm = algorithm)
+            }
         },
         Subject::VaultField { item, field } => {
             format!("{item} \u{b7} {}", field_words(field).bare)
@@ -1956,6 +2039,11 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         Some(restore_history_warning())
     } else if matches!(action, Action::RemoveHistory { .. }) {
         Some(remove_history_warning())
+    } else if let Action::DeleteTpmKey { key_stays } = action {
+        Some(delete_tpm_key_warning(*key_stays))
+    } else if let Action::CreateTpmKey { pin, confirming_pin } = action {
+        // The second question is only the PIN again: the warning was read with the first.
+        (!confirming_pin).then_some(create_tpm_key_warning(*pin))
     } else if let Action::MoveItem { deletes_for_good, looser, .. } = action {
         let words = [
             deletes_for_good.then_some(move_deletes_warning()),
@@ -2041,6 +2129,17 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
                     name = name,
                     count = left
                 )
+            }
+            // A key being made has no tries to count: the PIN is a new one.
+            (Subject::SshKey { name, .. }, _)
+                if matches!(request.action, Action::CreateTpmKey { confirming_pin: true, .. }) =>
+            {
+                tr!("New PIN for {name}, again", name = name)
+            }
+            (Subject::SshKey { name, .. }, _)
+                if matches!(request.action, Action::CreateTpmKey { .. }) =>
+            {
+                tr!("New PIN for {name}", name = name)
             }
             (Subject::SshKey { name, .. }, _) => tr!("PIN for {name}", name = name),
             _ => tr!("PIN").to_owned(),
@@ -3374,6 +3473,133 @@ mod tests {
                 Action::RemoveHistory { number: None, versions: 2, saved: None },
                 "Delete the earlier versions of an item for good?",
             ),
+        ] {
+            assert_eq!(describe(&about_nothing(action)).headline, headline);
+        }
+    }
+
+    fn tpm_key_request(ask: Ask, action: Action, fingerprint: &str) -> PromptRequest {
+        PromptRequest {
+            subject: Subject::SshKey {
+                name: "laptop".into(),
+                fingerprint: fingerprint.into(),
+                algorithm: "ECDSA P-256".into(),
+                source: KeySource::Tpm,
+            },
+            ..vault_write_request(ask, action)
+        }
+    }
+
+    #[test]
+    fn making_a_tpm_key_says_where_it_lives_and_what_the_pin_costs() {
+        let without = describe(&tpm_key_request(
+            Ask::Confirm,
+            Action::CreateTpmKey { pin: false, confirming_pin: false },
+            "",
+        ));
+        assert_eq!(without.headline, "Create the TPM key laptop?");
+        assert_eq!(without.subject, "laptop \u{b7} ECDSA P-256 \u{b7} TPM key");
+        assert_eq!((without.approve_label, without.decline_label), ("Create", "Cancel"));
+        assert_eq!(
+            folder_lines(&without),
+            [("Type", "ECDSA P-256, made in the TPM", false), ("PIN", "none", false)]
+        );
+        assert_eq!(without.warning, create_tpm_key_warning(false));
+        assert!(
+            !without.warning.contains("lockout"),
+            "(no PIN): expected no word about the lockout | received: {}",
+            without.warning
+        );
+        assert_eq!(without.emblem, Emblem::Key);
+
+        let with = describe(&tpm_key_request(
+            Ask::Pin,
+            Action::CreateTpmKey { pin: true, confirming_pin: false },
+            "",
+        ));
+        assert_eq!(folder_lines(&with)[1], ("PIN", "asked for at each signature", false));
+        assert_eq!(with.warning, create_tpm_key_warning(true));
+        assert!(
+            with.warning.contains("lockout"),
+            "(PIN): expected the TPM lockout said | received: {}",
+            with.warning
+        );
+        assert_eq!(with.secret_label.as_deref(), Some("New PIN for laptop"));
+    }
+
+    #[test]
+    fn the_second_pin_of_a_new_tpm_key_is_only_the_pin_again() {
+        let view = describe(&tpm_key_request(
+            Ask::Pin,
+            Action::CreateTpmKey { pin: true, confirming_pin: true },
+            "",
+        ));
+        assert_eq!(view.headline, "Type the PIN of the new TPM key laptop again");
+        assert_eq!(view.approve_label, "Confirm");
+        assert_eq!(view.secret_label.as_deref(), Some("New PIN for laptop, again"));
+        assert_eq!(
+            view.warning, "",
+            "(second PIN): expected no warning, it was read with the first dialog"
+        );
+    }
+
+    #[test]
+    fn deleting_a_tpm_key_names_its_fingerprint_and_is_read_before_it_is_approved() {
+        let view = describe(&tpm_key_request(
+            Ask::Confirm,
+            Action::DeleteTpmKey { key_stays: false },
+            "SHA256:abcdef",
+        ));
+        assert_eq!(view.headline, "Delete the TPM key laptop for good?");
+        assert_eq!((view.approve_label, view.decline_label), ("Delete for good", "Cancel"));
+        assert_eq!(folder_lines(&view), [("Fingerprint", "SHA256:abcdef", true)]);
+        assert_eq!(view.warning, delete_tpm_key_warning(false));
+        assert!(
+            view.warning.contains("cannot be made again"),
+            "(delete): expected the loss said | received: {}",
+            view.warning
+        );
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert!(view.starts_on_deny(), "(delete a TPM key): expected the keyboard on deny");
+    }
+
+    #[test]
+    fn removing_the_entry_of_a_tpm_key_that_stays_says_the_key_is_not_deleted() {
+        let view = describe(&tpm_key_request(
+            Ask::Confirm,
+            Action::DeleteTpmKey { key_stays: true },
+            "SHA256:abcdef",
+        ));
+        assert_eq!(view.headline, "Remove the entry of the TPM key laptop?");
+        assert_eq!((view.approve_label, view.decline_label), ("Remove the entry", "Cancel"));
+        assert_eq!(folder_lines(&view), [("Fingerprint", "SHA256:abcdef", false)]);
+        assert_eq!(view.warning, delete_tpm_key_warning(true));
+        assert!(
+            view.warning.contains("stays in the TPM") && !view.warning.contains("deleted"),
+            "(entry only): expected the key said to stay | received: {}",
+            view.warning
+        );
+        assert_ne!(
+            view.emblem,
+            Emblem::Caution,
+            "(entry only): expected no destructive emblem, nothing is lost for good"
+        );
+    }
+
+    #[test]
+    fn a_tpm_key_write_without_a_key_subject_still_says_what_it_does() {
+        let about_nothing = |action| PromptRequest {
+            subject: Subject::Vault { account: "ana".into(), server: "s".into() },
+            ..vault_write_request(Ask::Confirm, action)
+        };
+        for (action, headline) in [
+            (Action::CreateTpmKey { pin: false, confirming_pin: false }, "Create a TPM key?"),
+            (
+                Action::CreateTpmKey { pin: true, confirming_pin: true },
+                "Type the PIN of the new TPM key again",
+            ),
+            (Action::DeleteTpmKey { key_stays: false }, "Delete a TPM key for good?"),
+            (Action::DeleteTpmKey { key_stays: true }, "Remove the entry of a TPM key?"),
         ] {
             assert_eq!(describe(&about_nothing(action)).headline, headline);
         }

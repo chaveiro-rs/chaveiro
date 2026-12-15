@@ -48,6 +48,7 @@ use crate::reload_approval;
 use crate::requester::requester_of;
 use crate::settings_edit;
 use crate::terminal::{Connection, ConnectionTerminal};
+use crate::tpm_keys;
 use crate::vault::approve_source;
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
@@ -237,6 +238,8 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         Request::SshSetPolicy { key, policy } => {
             policy_edit::set_policy(state, caller, key, policy)
         }
+        Request::SshTpmCreate { name, pin } => tpm_keys::create(state, caller, name, *pin),
+        Request::SshTpmDelete { name } => tpm_keys::delete(state, caller, name),
         Request::VaultStatus => vault(commands::status(state, caller)),
         Request::VaultUnlock => vault(commands::unlock(state, caller)),
         Request::VaultLock => vault(commands::lock(state, caller)),
@@ -870,6 +873,7 @@ pub(crate) fn ssh_key(status: &KeyStatus, policy_edit: SshKeyPolicyEdit) -> SshK
             KeySource::File => SshKeySource::File,
             KeySource::Vault => SshKeySource::Vault,
             KeySource::SecurityKey => SshKeySource::SecurityKey,
+            KeySource::Tpm => SshKeySource::Tpm,
         },
         state: match status.state {
             KeyState::Locked => SshKeyState::Locked,

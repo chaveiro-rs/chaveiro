@@ -157,6 +157,32 @@ pub enum Request {
         /// The whole policy the key should have, as [`Request::SshKeys`] reports one.
         policy: SshKeyPolicy,
     },
+    /// Makes an ECDSA P-256 key in the computer's TPM and serves it under `name`: the daemon
+    /// asks the user in its own dialog, makes the key in the TPM's Platform Crypto Provider
+    /// with export policy none, reads the policy back, and writes a `[keys.<name>]` entry
+    /// with `source = "tpm"`, the provider's name for the key and the public key into its
+    /// configuration file. The private half never leaves the TPM and the entry holds no
+    /// secret.
+    ///
+    /// The PIN is typed in the dialog, never sent here: `pin` only says the key wants one.
+    /// Refused where the computer has no TPM 2.0, and on a system that is not Windows.
+    /// Answered with [`Response::SshTpmCreated`]. Only a daemon that reports
+    /// [`SshKeySource::Tpm`] knows this request; an older one answers
+    /// [`ErrorCode::UnknownRequest`].
+    SshTpmCreate {
+        /// The name the key is served under: the entry's name in the configuration.
+        name: String,
+        /// The key wants a PIN for each signature. The dialog asks for it, twice.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pin: bool,
+    },
+    /// Deletes the TPM key served under `name` from the TPM and removes its entry from the
+    /// configuration file, after the user approves in the daemon's own dialog. Nothing can
+    /// make the key again. Answered with [`Response::SshTpmDeleted`].
+    SshTpmDelete {
+        /// The name the key is served under.
+        name: String,
+    },
     /// Reads the configuration and the keys again.
     Reload,
     /// The settings of the configuration in force outside the keys: the agent's, the
@@ -600,6 +626,8 @@ impl Request {
             Self::SshLock { .. } => "ssh-lock",
             Self::SshUnlock { .. } => "ssh-unlock",
             Self::SshSetPolicy { .. } => "ssh-set-policy",
+            Self::SshTpmCreate { .. } => "ssh-tpm-create",
+            Self::SshTpmDelete { .. } => "ssh-tpm-delete",
             Self::Reload => "reload",
             Self::Settings => "settings",
             Self::SettingsSet { .. } => "settings-set",
@@ -687,6 +715,8 @@ impl Request {
             // person takes. The daemon bounds each question by `prompt_timeout`.
             Self::SshUnlock { .. }
             | Self::SshSetPolicy { .. }
+            | Self::SshTpmCreate { .. }
+            | Self::SshTpmDelete { .. }
             | Self::Reload
             | Self::SettingsSet { .. }
             | Self::VaultUnlock
@@ -791,6 +821,27 @@ pub enum Response {
         key: Box<SshKey>,
         /// What changed, one line per setting: `gate confirm → none`.
         changes: Vec<String>,
+    },
+    /// Answer to [`Request::SshTpmCreate`]: the key is made, the entry written, and the
+    /// agent serves the key.
+    SshTpmCreated {
+        /// The key as the agent serves it now.
+        key: Box<SshKey>,
+        /// The key wants a PIN for each signature.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pin: bool,
+    },
+    /// Answer to [`Request::SshTpmDelete`]: the key is gone from the TPM and the entry from
+    /// the file, unless `kept_key_name` says the TPM's key was left alone.
+    SshTpmDeleted {
+        /// The name the key was served under.
+        name: String,
+        /// The key's SHA256 fingerprint, for a server's authorized keys.
+        fingerprint: String,
+        /// The TPM held a key under this name that is not the one the entry listed, so only
+        /// the entry was removed and this key, named as the TPM names it, stays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept_key_name: Option<String>,
     },
     /// Answer to [`Request::Settings`].
     Settings(Box<ConfigSettings>),
@@ -3121,6 +3172,17 @@ pub enum SshKeySource {
     Vault,
     /// A FIDO security key: a file that holds the handle of a key its device keeps.
     SecurityKey,
+    /// A key made in the machine's TPM (Windows), whose private half never leaves it.
+    Tpm,
+}
+
+impl SshKeySource {
+    /// Whether a device signs for the key, so that nothing is unlocked or kept in the
+    /// agent: a security key or a TPM key.
+    #[must_use]
+    pub const fn is_device(self) -> bool {
+        matches!(self, Self::SecurityKey | Self::Tpm)
+    }
 }
 
 /// Whether a key is decrypted in the daemon's memory.
@@ -3688,12 +3750,14 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 55] = [
+const KNOWN_REQUESTS: [&str; 57] = [
     "status",
     "ssh-keys",
     "ssh-lock",
     "ssh-unlock",
     "ssh-set-policy",
+    "ssh-tpm-create",
+    "ssh-tpm-delete",
     "reload",
     "settings",
     "settings-set",
@@ -4163,6 +4227,9 @@ mod tests {
             Request::SshUnlock { key: "work".into(), keep_for: None },
             Request::SshUnlock { key: "work".into(), keep_for: Some("1h".into()) },
             Request::SshSetPolicy { key: "work".into(), policy: sample_key().policy },
+            Request::SshTpmCreate { name: "work".into(), pin: false },
+            Request::SshTpmCreate { name: "work".into(), pin: true },
+            Request::SshTpmDelete { name: "work".into() },
             Request::Reload,
             Request::Settings,
             Request::SettingsSet {
@@ -6470,6 +6537,18 @@ mod tests {
                 remaining_seconds: Some(3600),
             },
             Response::SshUnlocked { key: "work".into(), already: true, remaining_seconds: None },
+            Response::SshTpmCreated { key: Box::new(sample_key()), pin: true },
+            Response::SshTpmCreated { key: Box::new(sample_key()), pin: false },
+            Response::SshTpmDeleted {
+                name: "work".into(),
+                fingerprint: "SHA256:abc".into(),
+                kept_key_name: None,
+            },
+            Response::SshTpmDeleted {
+                name: "work".into(),
+                fingerprint: "SHA256:abc".into(),
+                kept_key_name: Some("chaveiro-ssh-ana-work".into()),
+            },
             Response::Reloaded { keys: 3, problems: Vec::new() },
             Response::AuditTail {
                 records: vec![AuditRecord {
@@ -6936,6 +7015,8 @@ mod tests {
             let expected = match request.name() {
                 "ssh-unlock"
                 | "ssh-set-policy"
+                | "ssh-tpm-create"
+                | "ssh-tpm-delete"
                 | "reload"
                 | "settings-set"
                 | "vault-unlock"

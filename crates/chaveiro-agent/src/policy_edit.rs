@@ -86,20 +86,25 @@ fn fingerprint_of(public_key_line: Option<&str>) -> Option<String> {
 
 /// An edit that did not happen: the answer for the client and the outcome for the log.
 #[derive(Debug)]
-struct Refused {
-    outcome: AuditOutcome,
-    error: ControlError,
+pub(crate) struct Refused {
+    pub(crate) outcome: AuditOutcome,
+    pub(crate) error: ControlError,
 }
 
 impl Refused {
-    fn new(outcome: AuditOutcome, code: ErrorCode, reason: &str, message: String) -> Self {
+    pub(crate) fn new(
+        outcome: AuditOutcome,
+        code: ErrorCode,
+        reason: &str,
+        message: String,
+    ) -> Self {
         Self { outcome, error: ControlError::new(code, message).with_reason(reason) }
     }
 
     /// The file loosens what the user approved before the agent restarted, and nobody
     /// approved that yet. An edit writes the file it read and loads it, which would load
     /// those settings unasked.
-    fn file_not_approved(path: &str) -> Self {
+    pub(crate) fn file_not_approved(path: &str) -> Self {
         Self::new(
             AuditOutcome::Refused,
             ErrorCode::Failed,
@@ -113,7 +118,7 @@ impl Refused {
     }
 
     /// The file is not the one the agent loaded: someone else edited it.
-    fn config_changed(path: &str) -> Self {
+    pub(crate) fn config_changed(path: &str) -> Self {
         Self::new(
             AuditOutcome::Refused,
             ErrorCode::Failed,
@@ -196,7 +201,7 @@ fn edit(
     }
 
     let vault = match status.kind {
-        prompt::KeySource::File | prompt::KeySource::SecurityKey => None,
+        prompt::KeySource::File | prompt::KeySource::SecurityKey | prompt::KeySource::Tpm => None,
         prompt::KeySource::Vault => Some(vault_item_of(state, status)?),
     };
     let file = ConfigFile::new(&state.options.config_file);
@@ -375,7 +380,7 @@ fn vault_item_of<'a>(
     })
 }
 
-fn read(file: &ConfigFile) -> Result<Option<String>, Refused> {
+pub(crate) fn read(file: &ConfigFile) -> Result<Option<String>, Refused> {
     file.read().map_err(|error| {
         Refused::new(
             AuditOutcome::Refused,
@@ -389,10 +394,12 @@ fn read(file: &ConfigFile) -> Result<Option<String>, Refused> {
     })
 }
 
-fn rewrite_refused(error: PolicyEditError) -> Refused {
+pub(crate) fn rewrite_refused(error: PolicyEditError) -> Refused {
     let (code, reason) = match &error {
         PolicyEditError::BeyondItem { .. } => (ErrorCode::NotAllowed, "beyond-item"),
         PolicyEditError::NoSuchEntry(_) => (ErrorCode::Failed, "no-entry"),
+        PolicyEditError::EntryExists(_) => (ErrorCode::Failed, "entry-exists"),
+        PolicyEditError::InvalidName(_) => (ErrorCode::InvalidConfiguration, "invalid-name"),
         PolicyEditError::InvalidBefore(_)
         | PolicyEditError::InvalidAfter(_)
         | PolicyEditError::NotReachable { .. } => {

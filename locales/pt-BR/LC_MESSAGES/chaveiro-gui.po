@@ -1394,6 +1394,9 @@ msgstr "Somente no diálogo, nunca em um terminal"
 msgid "Offer “allow this process” for a burst of uses"
 msgstr "Oferecer “permitir este processo” para uma rajada de usos"
 
+msgid "The TPM signs for each request, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
+msgstr "O TPM assina a cada pedido, então nada fica desbloqueado e nada volta a bloquear. Só valem as configurações abaixo."
+
 msgid "The device signs after each touch, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
 msgstr "O dispositivo assina a cada toque, então nada fica desbloqueado e nada volta a bloquear. Só valem as configurações abaixo."
 
@@ -1726,6 +1729,9 @@ msgstr "{algorithm} · cofre"
 
 msgid "{algorithm} · security key"
 msgstr "{algorithm} · chave de segurança"
+
+msgid "{algorithm} · TPM"
+msgstr "{algorithm} · TPM"
 
 msgid "{policy} · locks on {events}"
 msgstr "{policy} · bloqueia em {events}"

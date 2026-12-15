@@ -44,6 +44,12 @@ msgstr "Cria uma chave Ed25519 nova no cofre, aprovada no diálogo do\nagente, e
 msgid "Save an OpenSSH private key file in the vault and serve it now.\nAn encrypted file is decrypted here, its passphrase typed without\necho; the vault keeps the key under its own encryption"
 msgstr "Salva no cofre um arquivo de chave privada OpenSSH e a serve agora.\nUm arquivo criptografado é descriptografado aqui, com a frase secreta\ndigitada sem eco; o cofre guarda a chave sob a criptografia dele"
 
+msgid "Make an ECDSA P-256 key in the computer's TPM (Windows), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
+msgstr "Cria uma chave ECDSA P-256 no TPM do computador (Windows), aprovada\nno diálogo do agente, e a serve agora. A chave não sai do TPM; com\n--pin, cada assinatura pede um PIN digitado no diálogo"
+
+msgid "Delete a TPM key from the TPM and the configuration, approved in\nthe agent's dialog"
+msgstr "Exclui uma chave TPM do TPM e da configuração, aprovado no\ndiálogo do agente"
+
 msgid "How to point ssh at the agent"
 msgstr "Como apontar o ssh para o agente"
 
@@ -179,8 +185,8 @@ msgstr "Opções:"
 msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in the configuration; without it, the vault called default,\nor the only one. vault lock without it locks every vault"
 msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome na configuração; sem ela, o cofre chamado default, ou o\núnico. vault lock sem ela bloqueia todos os cofres"
 
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault history, vault keepass, log)"
-msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault history, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
+msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 
 msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks"
 msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta"
@@ -202,6 +208,9 @@ msgstr "Imprime um campo secreto mesmo que a saída padrão seja um terminal,\no
 
 msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity; vault edit also ssh-key, for the name,\nnotes, folder and policy of a key in a KeePass database. For\nssh new, the type of the key"
 msgstr "O que vault add salva ou vault edit altera: login (o padrão),\nnote, card ou identity; vault edit também ssh-key, para o nome,\nas notas, a pasta e a política de uma chave num banco KeePass. Em\nssh new, o tipo da chave"
+
+msgid "Where ssh new makes the key: vault (the default) or tpm, an ECDSA\nP-256 key made in the TPM. --pin, with tpm, asks for a PIN typed\nin the agent's dialog, and again at each signature"
+msgstr "Onde ssh new cria a chave: vault (o padrão) ou tpm, uma chave ECDSA\nP-256 criada no TPM. --pin, com tpm, pede um PIN digitado no\ndiálogo do agente, e de novo a cada assinatura"
 
 msgid "Fields of the login (vault add, vault edit). --uri repeats; in\nan edit it replaces the list, and an empty value clears a field.\n--notes goes with every type, and with ssh new and ssh import;\nin vault add and vault edit, --notes alone, or followed by\nanother option, is typed here without echo"
 msgstr "Campos do login (vault add, vault edit). --uri pode repetir; numa\nedição ele substitui a lista, e um valor vazio limpa um campo.\n--notes vale para todos os tipos, e para ssh new e ssh import;\nem vault add e vault edit, --notes sozinho, ou seguido de outra\nopção, é digitado aqui sem eco"
@@ -939,6 +948,18 @@ msgstr "`chaveiro status` diz por quê"
 msgid "The agent does not serve it: {why}. Its public key:\n"
 msgstr "O agente não a serve: {why}. A chave pública dela:\n"
 
+msgid "Made the {algorithm} key {name} in the TPM, {fingerprint}. It cannot leave the TPM.\n"
+msgstr "Criada a chave {algorithm} {name} no TPM, {fingerprint}. Ela não sai do TPM.\n"
+
+msgid "Each signature asks for its PIN in the chaveiro dialog.\n"
+msgstr "Cada assinatura pede o PIN no diálogo do chaveiro.\n"
+
+msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
+msgstr "Excluída a chave TPM {name}, {fingerprint}. Um servidor que lista a chave pública dela deixa de aceitá-la.\n"
+
+msgid "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name {kept}, so it was left in the TPM.\n"
+msgstr "Entrada {name} removida, {fingerprint}. O TPM guarda outra chave com o nome {kept}, então ela foi deixada no TPM.\n"
+
 msgid "Logged out: the account's offline copy, session and API key are off this device.\n"
 msgstr "Sessão encerrada: a cópia offline da conta, a sessão e a chave de API não estão mais neste dispositivo.\n"
 
@@ -1319,6 +1340,15 @@ msgstr[1] "O código vale por mais {seconds} segundos."
 
 msgid "Type the new database's master password twice in the chaveiro dialog."
 msgstr "Digite duas vezes a senha mestra do novo banco de dados no diálogo do chaveiro."
+
+msgid "Type the new key's PIN twice in the chaveiro dialog."
+msgstr "Digite duas vezes o PIN da nova chave no diálogo do chaveiro."
+
+msgid "Confirm the new TPM key in the chaveiro dialog."
+msgstr "Confirme a nova chave TPM no diálogo do chaveiro."
+
+msgid "Confirm the deletion of the TPM key in the chaveiro dialog."
+msgstr "Confirme a exclusão da chave TPM no diálogo do chaveiro."
 
 msgid "Type the current master password in the chaveiro dialog."
 msgstr "Digite a senha mestra atual no diálogo do chaveiro."

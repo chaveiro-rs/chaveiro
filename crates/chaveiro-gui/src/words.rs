@@ -83,14 +83,15 @@ pub fn key_origin_words(key: &SshKey) -> String {
         SshKeySource::File => tr!("{algorithm} · key file", algorithm = key.algorithm),
         SshKeySource::Vault => tr!("{algorithm} · vault", algorithm = key.algorithm),
         SshKeySource::SecurityKey => tr!("{algorithm} · security key", algorithm = key.algorithm),
+        SshKeySource::Tpm => tr!("{algorithm} · TPM", algorithm = key.algorithm),
     }
 }
 
 /// The policy of a key in one line: "One click per use · kept unlocked 8h". A security key
-/// is never unlocked or locked, so its line is its approval alone.
+/// or a TPM key is never unlocked or locked, so its line is its approval alone.
 #[must_use]
 pub fn policy_words(key: &SshKey) -> String {
-    if key.source == SshKeySource::SecurityKey {
+    if key.source.is_device() {
         return gate_words(&key.policy.gate);
     }
     let words =

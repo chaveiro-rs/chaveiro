@@ -287,26 +287,49 @@ pub enum KeySource {
         /// The key's policy. Nothing is unlocked or kept, so its retention is `never`.
         policy: KeyPolicy,
     },
+    /// An ECDSA P-256 key made in the machine's TPM (Windows only). The entry holds the
+    /// key's name in the provider and its public half, nothing secret, and takes the same
+    /// settings as a security key: the TPM signs, so nothing is unlocked or kept.
+    Tpm {
+        /// The key's name in the Platform Crypto Provider, `chaveiro-ssh-<user>-<entry>`.
+        key_name: String,
+        /// The public key as an `ecdsa-sha2-nistp256` OpenSSH line, the half the agent
+        /// lists. A key the provider holds under that name with another public half is
+        /// refused.
+        public_key: String,
+        /// The key's policy. Nothing is unlocked or kept, so its retention is `never`.
+        policy: KeyPolicy,
+    },
 }
 
 impl KeySource {
+    /// The prefix every TPM key name of this program has. A configuration naming a key
+    /// without it would point the agent, and the key's deletion, at a key some other program
+    /// made in the provider.
+    pub const TPM_KEY_NAME_PREFIX: &'static str = "chaveiro-ssh-";
+
+    /// The algorithm of a TPM key's public line.
+    pub const TPM_PUBLIC_KEY_ALGORITHM: &'static str = "ecdsa-sha2-nistp256";
+
     /// Whether this is a vault key that the vault called `vault` holds: one naming it, or
     /// one naming none, which the file allows only beside a single vault.
     #[must_use]
     pub fn is_held_by_vault(&self, vault: &str) -> bool {
         match self {
             Self::Vault { vault: named, .. } => named.as_deref().is_none_or(|name| name == vault),
-            Self::File { .. } | Self::SecurityKey { .. } => false,
+            Self::File { .. } | Self::SecurityKey { .. } | Self::Tpm { .. } => false,
         }
     }
 
     /// The whole policy the entry sets, for a key whose entry is the only place its
-    /// policy lives: a key file or a security key. `None` for a vault key, whose item
-    /// carries the policy and whose entry can only tighten it.
+    /// policy lives: a key file, a security key or a TPM key. `None` for a vault key, whose
+    /// item carries the policy and whose entry can only tighten it.
     #[must_use]
     pub fn own_policy(&self) -> Option<&KeyPolicy> {
         match self {
-            Self::File { policy, .. } | Self::SecurityKey { policy, .. } => Some(policy),
+            Self::File { policy, .. }
+            | Self::SecurityKey { policy, .. }
+            | Self::Tpm { policy, .. } => Some(policy),
             Self::Vault { .. } => None,
         }
     }
@@ -476,6 +499,8 @@ struct RawKey {
     allow_unencrypted: Option<bool>,
     burst: Option<bool>,
     certificate: Option<String>,
+    key_name: Option<String>,
+    public_key: Option<String>,
 }
 
 #[derive(Default)]
@@ -928,7 +953,27 @@ fn validate_keys(
             keys.extend(source.map(|source| KeyConfig { name, source }));
         }
     }
+    refuse_a_tpm_key_name_two_entries_share(&keys, problems);
     keys
+}
+
+/// Two entries naming one provider key would be two names for one key: removing either would
+/// delete the other's key, and a TPM key cannot be made again. The provider's key names
+/// ignore case, so the comparison does too.
+fn refuse_a_tpm_key_name_two_entries_share(keys: &[KeyConfig], problems: &mut Problems) {
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for key in keys {
+        let KeySource::Tpm { key_name, .. } = &key.source else { continue };
+        if let Some(first) = seen.insert(key_name.to_ascii_lowercase(), &key.name) {
+            problems.add(
+                format!("keys.{}.key_name", key.name),
+                format!(
+                    "expected a key name no other entry uses | received: {key_name:?}, which \
+                     keys.{first} names too"
+                ),
+            );
+        }
+    }
 }
 
 /// The vault a vault key's `vault` names, checked against the `vaults` of the file. `None`
@@ -995,7 +1040,18 @@ fn validate_key(
     }
     let prompt = problems.parse(&at("prompt"), raw.prompt.as_deref(), PromptMode::from_str);
 
-    match raw.source.as_deref().unwrap_or("file") {
+    let source = raw.source.as_deref().unwrap_or("file");
+    if matches!(source, "file" | "vault") {
+        for (field, present) in
+            [("key_name", raw.key_name.is_some()), ("public_key", raw.public_key.is_some())]
+        {
+            if present {
+                problems
+                    .add(at(field), "expected this field only on a TPM key | received: a value");
+            }
+        }
+    }
+    match source {
         "file" => {
             for (field, present) in [
                 ("vault", raw.vault.is_some()),
@@ -1103,7 +1159,10 @@ fn validate_key(
                 },
             })
         }
-        "security-key" => {
+        device @ ("security-key" | "tpm") => {
+            let tpm = device == "tpm";
+            // What the entry is, as the messages name it.
+            let what = if tpm { "a TPM key" } else { "a security key" };
             for (field, present) in [
                 ("vault", raw.vault.is_some()),
                 ("item_id", raw.item_id.is_some()),
@@ -1113,7 +1172,7 @@ fn validate_key(
                 if present {
                     problems.add(
                         at(field),
-                        "expected no vault selector on a security key | received: a value",
+                        format!("expected no vault selector on {what} | received: a value"),
                     );
                 }
             }
@@ -1144,19 +1203,13 @@ fn validate_key(
                 if present && !setting.applies_to_security_key() {
                     problems.add(
                         at(setting.as_str()),
-                        "expected no retention or relock setting on a security key | received: a \
-                         value (the device signs after each touch; nothing is kept unlocked)",
+                        format!(
+                            "expected no retention or relock setting on {what} | received: a \
+                             value (the device signs after each touch; nothing is kept unlocked)"
+                        ),
                     );
                 }
             }
-            let Some(path) = raw.path.filter(|path| !path.is_empty()) else {
-                problems.add(
-                    at("path"),
-                    "expected the path of a security key file (id_ed25519_sk, id_ecdsa_sk) | \
-                     received: nothing",
-                );
-                return None;
-            };
             let policy = security_key_policy(
                 location,
                 FilePolicyInput {
@@ -1168,25 +1221,111 @@ fn validate_key(
                     prompt,
                     burst: raw.burst,
                 },
+                what,
                 problems,
             );
+            if tpm {
+                if raw.path.is_some() {
+                    problems.add(
+                        at("path"),
+                        "expected no path on a TPM key | received: a value; the key is named by \
+                         key_name",
+                    );
+                }
+                let (key_name, public_key) =
+                    tpm_identity(location, raw.key_name, raw.public_key, problems)?;
+                return Some(KeySource::Tpm { key_name, public_key, policy });
+            }
+            for (field, present) in
+                [("key_name", raw.key_name.is_some()), ("public_key", raw.public_key.is_some())]
+            {
+                if present {
+                    problems.add(
+                        at(field),
+                        "expected this field only on a TPM key | received: a value",
+                    );
+                }
+            }
+            let Some(path) = raw.path.filter(|path| !path.is_empty()) else {
+                problems.add(
+                    at("path"),
+                    "expected the path of a security key file (id_ed25519_sk, id_ecdsa_sk) | \
+                     received: nothing",
+                );
+                return None;
+            };
             Some(KeySource::SecurityKey { path, policy })
         }
         other => {
             problems.add(
                 at("source"),
-                format!("expected file | vault | security-key | received: {other:?}"),
+                format!("expected file | vault | security-key | tpm | received: {other:?}"),
             );
             None
         }
     }
 }
 
-/// Builds the policy of a security key: the gate is `none` or `confirm`, and the settings
-/// about unlocking take the values that mean nothing is unlocked.
+/// The `key_name` and `public_key` of a `source = "tpm"` entry, when both are right.
+fn tpm_identity(
+    location: &str,
+    key_name: Option<String>,
+    public_key: Option<String>,
+    problems: &mut Problems,
+) -> Option<(String, String)> {
+    let at = |field: &str| format!("{location}.{field}");
+    let name_problem = match key_name.as_deref() {
+        None | Some("") => Some("nothing".to_owned()),
+        Some(name)
+            if !name.starts_with(KeySource::TPM_KEY_NAME_PREFIX)
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            Some(format!("{name:?}"))
+        }
+        Some(_) => None,
+    };
+    if let Some(received) = &name_problem {
+        problems.add(
+            at("key_name"),
+            format!(
+                "expected the name of a key chaveiro made in the TPM, {}<user>-<key> in letters, \
+                 digits, '-' and '_' | received: {received}",
+                KeySource::TPM_KEY_NAME_PREFIX
+            ),
+        );
+    }
+    let public_problem = match public_key.as_deref() {
+        None | Some("") => Some("nothing".to_owned()),
+        Some(line)
+            if line.split_whitespace().next() != Some(KeySource::TPM_PUBLIC_KEY_ALGORITHM)
+                || line.split_whitespace().nth(1).is_none() =>
+        {
+            Some(format!("{line:?}"))
+        }
+        Some(_) => None,
+    };
+    if let Some(received) = &public_problem {
+        problems.add(
+            at("public_key"),
+            format!(
+                "expected the public key of the TPM key, an {} line | received: {received}",
+                KeySource::TPM_PUBLIC_KEY_ALGORITHM
+            ),
+        );
+    }
+    match (key_name, public_key, name_problem, public_problem) {
+        (Some(name), Some(public), None, None) => Some((name, public)),
+        _ => None,
+    }
+}
+
+/// Builds the policy of a security key or a TPM key (`what` names it in the message): the
+/// gate is `none` or `confirm`, and the settings about unlocking take the values that mean
+/// nothing is unlocked.
 fn security_key_policy(
     location: &str,
     input: FilePolicyInput,
+    what: &str,
     problems: &mut Problems,
 ) -> KeyPolicy {
     let gate = input.gate.unwrap_or(Gate::Confirm);
@@ -1194,7 +1333,7 @@ fn security_key_policy(
         problems.add(
             format!("{location}.gate"),
             format!(
-                "expected none | confirm for a security key | received: \"{gate}\" (the key has \
+                "expected none | confirm for {what} | received: \"{gate}\" (the key has \
                  no passphrase or master password; the device asks for its own touch or PIN)"
             ),
         );
@@ -1934,8 +2073,10 @@ prompt = "tty"
     #[test]
     fn unknown_source_and_empty_origins_are_errors() {
         assert_eq!(
-            errors("[keys.a]\nsource = \"tpm\"\npath = \"a\"\n"),
-            ["(keys.a.source): expected file | vault | security-key | received: \"tpm\""]
+            errors("[keys.a]\nsource = \"keychain\"\npath = \"a\"\n"),
+            [
+                "(keys.a.source): expected file | vault | security-key | tpm | received: \"keychain\""
+            ]
         );
         assert_eq!(
             errors("[keys.a]\npath = \"a\"\norigins = []\n"),
@@ -2075,6 +2216,189 @@ prompt = "tty"
                 "(gate {gate} on a security key): expected the configuration to take it exactly \
                  when Gate::SECURITY_KEY lists it"
             );
+        }
+    }
+
+    const TPM_ENTRY: &str = "[keys.tpm]\nsource = \"tpm\"\nkey_name = \"chaveiro-ssh-julio-tpm\"\n\
+                             public_key = \"ecdsa-sha2-nistp256 AAAAE2VjZHNh\"\n";
+
+    #[test]
+    fn a_tpm_entry_takes_a_key_name_a_public_key_and_the_settings_of_a_request() {
+        let config: Config = TPM_ENTRY.parse().unwrap();
+        let KeySource::Tpm { key_name, public_key, policy } = &config.keys[0].source else {
+            panic!("expected a TPM entry | received: {:?}", config.keys[0].source);
+        };
+        assert_eq!(key_name, "chaveiro-ssh-julio-tpm");
+        assert_eq!(public_key, "ecdsa-sha2-nistp256 AAAAE2VjZHNh");
+        assert_eq!(policy.gate, Gate::Confirm, "(default gate): expected confirm");
+        assert_eq!(policy.origins, [OriginRule::Local]);
+        assert_eq!((policy.retain, policy.max_retain), (Retention::Never, Retention::Never));
+        let open: Config =
+            format!("{TPM_ENTRY}gate = \"none\"\norigins = [\"local\", \"wsl\"]\nburst = false\n")
+                .parse()
+                .unwrap();
+        let (_, policy) = (&open.keys[0].name, open.keys[0].source.own_policy().unwrap());
+        assert_eq!(policy.gate, Gate::None);
+        assert_eq!(policy.origins, [OriginRule::Local, OriginRule::Wsl]);
+        assert!(!open.keys[0].source.is_held_by_vault(VaultConfig::DEFAULT_NAME));
+    }
+
+    #[test]
+    fn a_tpm_entry_needs_a_name_of_this_program_and_a_p256_public_line() {
+        assert_eq!(
+            errors("[keys.tpm]\nsource = \"tpm\"\n"),
+            [
+                "(keys.tpm.key_name): expected the name of a key chaveiro made in the TPM, \
+                 chaveiro-ssh-<user>-<key> in letters, digits, '-' and '_' | received: nothing",
+                "(keys.tpm.public_key): expected the public key of the TPM key, an \
+                 ecdsa-sha2-nistp256 line | received: nothing"
+            ]
+        );
+        for name in ["Windows Hello", "chaveiro-ssh-a b", "other-julio-tpm", "chaveiro-ssh-é"] {
+            let problems = errors(&format!(
+                "[keys.tpm]\nsource = \"tpm\"\nkey_name = \"{name}\"\n\
+                 public_key = \"ecdsa-sha2-nistp256 AAAA\"\n"
+            ));
+            assert_eq!(
+                problems.len(),
+                1,
+                "(key_name {name:?}): expected one problem | received: {problems:?}"
+            );
+            assert!(
+                problems[0]
+                    .starts_with("(keys.tpm.key_name): expected the name of a key chaveiro made"),
+                "(key_name {name:?}): received: {problems:?}"
+            );
+        }
+        for line in ["ssh-ed25519 AAAA", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384 AAAA"] {
+            let problems = errors(&format!(
+                "[keys.tpm]\nsource = \"tpm\"\nkey_name = \"chaveiro-ssh-a-b\"\npublic_key = \"{line}\"\n"
+            ));
+            assert_eq!(
+                problems,
+                [format!(
+                    "(keys.tpm.public_key): expected the public key of the TPM key, an \
+                     ecdsa-sha2-nistp256 line | received: {line:?}"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_tpm_entry_refuses_a_path_unlock_settings_and_a_gate_it_cannot_keep() {
+        let with = |extra: &str| errors(&format!("{TPM_ENTRY}{extra}\n"));
+        assert_eq!(
+            with("path = \"/k\""),
+            [
+                "(keys.tpm.path): expected no path on a TPM key | received: a value; the key is named by key_name"
+            ]
+        );
+        for refused in ["passphrase", "master"] {
+            let problems = with(&format!("gate = \"{refused}\""));
+            assert_eq!(problems.len(), 1, "(gate {refused}): received: {problems:?}");
+            assert!(
+                problems[0].starts_with(&format!(
+                    "(keys.tpm.gate): expected none | confirm for a TPM key | received: \"{refused}\""
+                )),
+                "(gate {refused}): received: {problems:?}"
+            );
+        }
+        let problems = with("retain = \"8h\"");
+        assert!(
+            problems.len() == 1
+                && problems[0].starts_with(
+                    "(keys.tpm.retain): expected no retention or relock setting on a TPM key | received: a value"
+                ),
+            "(retain on a TPM key): received: {problems:?}"
+        );
+        assert_eq!(
+            with("vault = \"work\""),
+            ["(keys.tpm.vault): expected no vault selector on a TPM key | received: a value"]
+        );
+        assert_eq!(
+            with("certificate = \"/c-cert.pub\""),
+            ["(keys.tpm.certificate): expected this field only on a file key | received: a value"]
+        );
+    }
+
+    #[test]
+    fn two_tpm_entries_may_not_name_one_provider_key() {
+        // A copied entry would make `ssh rm` of one delete the key of the other, for good.
+        let copied = format!("{TPM_ENTRY}\n{}", TPM_ENTRY.replace("[keys.tpm]", "[keys.copy]"));
+        assert_eq!(
+            errors(&copied),
+            ["(keys.copy.key_name): expected a key name no other entry uses | received: \
+                 \"chaveiro-ssh-julio-tpm\", which keys.tpm names too"]
+        );
+        // The provider's names ignore case, so a name that differs only by it is the same key.
+        let shouting = format!(
+            "{TPM_ENTRY}\n{}",
+            TPM_ENTRY
+                .replace("[keys.tpm]", "[keys.other]")
+                .replace("chaveiro-ssh-julio-tpm", "CHAVEIRO-SSH-JULIO-TPM")
+        );
+        assert_eq!(
+            errors(&shouting).len(),
+            1,
+            "(key name in another case): {:?}",
+            errors(&shouting)
+        );
+        let apart = format!(
+            "{TPM_ENTRY}\n{}",
+            TPM_ENTRY
+                .replace("[keys.tpm]", "[keys.apart]")
+                .replace("chaveiro-ssh-julio-tpm", "chaveiro-ssh-julio-apart")
+        );
+        assert!(
+            apart.parse::<Config>().is_ok(),
+            "(two TPM entries with two key names): expected the file to load"
+        );
+    }
+
+    #[test]
+    fn the_key_name_and_public_key_belong_to_a_tpm_entry_only() {
+        for source in ["file\"\npath = \"/k", "security-key\"\npath = \"/k", "vault\"\nitem = \"x"]
+        {
+            for (field, line) in [
+                ("key_name", "key_name = \"chaveiro-ssh-a-b\""),
+                ("public_key", "public_key = \"ecdsa-sha2-nistp256 AAAA\""),
+            ] {
+                let problems = errors(&format!(
+                    "[vault]\nserver = \"https://v\"\n[keys.k]\nsource = \"{source}\"\n{line}\n"
+                ));
+                assert_eq!(
+                    problems,
+                    [format!(
+                        "(keys.k.{field}): expected this field only on a TPM key | received: a value"
+                    )],
+                    "({field} on {source:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_parser_takes_the_settings_and_gates_the_editor_offers_a_tpm_key() {
+        let loads = |line: &str| format!("{TPM_ENTRY}{line}\n").parse::<Config>().is_ok();
+        for setting in PolicySetting::ALL {
+            let line = match setting {
+                PolicySetting::Gate => "gate = \"confirm\"",
+                PolicySetting::Retain => "retain = \"8h\"",
+                PolicySetting::MaxRetain => "max_retain = \"8h\"",
+                PolicySetting::RelockOn => "relock_on = [\"suspend\"]",
+                PolicySetting::Origins => "origins = [\"local\", \"wsl\"]",
+                PolicySetting::Prompt => "prompt = \"gui-only\"",
+                PolicySetting::Burst => "burst = false",
+            };
+            assert_eq!(
+                loads(line),
+                setting.applies_to_security_key(),
+                "({setting} on a TPM key): expected the configuration to take it exactly when \
+                 applies_to_security_key says so | received: {line:?}"
+            );
+        }
+        for gate in [Gate::None, Gate::Confirm, Gate::Passphrase, Gate::Master] {
+            assert_eq!(loads(&format!("gate = \"{gate}\"")), Gate::SECURITY_KEY.contains(&gate));
         }
     }
 

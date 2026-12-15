@@ -75,6 +75,17 @@ pub fn usage() -> String {
                  An encrypted file is decrypted here, its passphrase typed without\n\
                  echo; the vault keeps the key under its own encryption"),
         ),
+        (
+            "  ssh new <name> --source tpm",
+            tr!("Make an ECDSA P-256 key in the computer's TPM (Windows), approved\n\
+                 in the agent's dialog, and serve it now. The key cannot leave the\n\
+                 TPM; with --pin, each signature asks for a PIN typed in the dialog"),
+        ),
+        (
+            "  ssh rm <name>",
+            tr!("Delete a TPM key from the TPM and the configuration, approved in\n\
+                 the agent's dialog"),
+        ),
         ("  ssh setup", tr!("How to point ssh at the agent")),
         ("  vault", tr!("How the vault is doing: account, state, keys")),
         ("  vault status", tr!("The same as vault")),
@@ -242,9 +253,10 @@ pub fn usage() -> String {
         (
             "      --json",
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
-                 vault, vault quick-unlock, vault list, vault get, vault add,\n\
-                 vault edit, vault rm, vault move, vault restore, vault folder,\n\
-                 vault trash empty, vault history, vault keepass, log)"),
+                 ssh rm, vault, vault quick-unlock, vault list, vault get,\n\
+                 vault add, vault edit, vault rm, vault move, vault restore,\n\
+                 vault folder, vault trash empty, vault history, vault keepass,\n\
+                 log)"),
         ),
         (
             "      --yes",
@@ -278,6 +290,12 @@ pub fn usage() -> String {
                  note, card or identity; vault edit also ssh-key, for the name,\n\
                  notes, folder and policy of a key in a KeePass database. For\n\
                  ssh new, the type of the key"),
+        ),
+        (
+            "      --source <source>, --pin",
+            tr!("Where ssh new makes the key: vault (the default) or tpm, an ECDSA\n\
+                 P-256 key made in the TPM. --pin, with tpm, asks for a PIN typed\n\
+                 in the agent's dialog, and again at each signature"),
         ),
         (
             "      --username <name>, --uri <uri>, --notes <text>",
@@ -533,6 +551,22 @@ pub enum Command {
         policy: VaultSshKeyPolicy,
         /// The folder the item goes in; `None` for no folder.
         folder: Option<String>,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro ssh new <name> --source tpm [--pin]`: an ECDSA P-256 key made in the TPM.
+    SshTpmNew {
+        /// The configuration name of the key.
+        name: String,
+        /// Protect the key with a PIN, typed in the agent's dialog.
+        pin: bool,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro ssh rm <name>`: deletes a TPM key from the TPM and the configuration.
+    SshTpmRemove {
+        /// The configuration name of the key.
+        name: String,
         /// Print JSON.
         json: bool,
     },
@@ -1212,7 +1246,7 @@ pub enum KeysFormat {
 
 /// Every command, for the error that answers an unknown one.
 const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh unlock <key> | \
-                        ssh new <name> | ssh import <file> | ssh setup | \
+                        ssh new <name> | ssh import <file> | ssh rm <name> | ssh setup | \
                         vault [status | unlock | lock | sync | list [<search>] | get <item> [<field>] | \
                         add <name> | edit <item> | rm <item> | restore <item> | \
                         folder [list | rename <folder> <name> | move <folder> | remove <folder> | \
@@ -1247,7 +1281,7 @@ fn option_misplaced(option: &str, belongs_to: &str, words: &[String]) -> String 
 /// a secret given where an option's value was meant to go.
 fn command_words(words: &[String]) -> (String, usize) {
     let subcommands: &[&str] = match words.first().map(String::as_str) {
-        Some("ssh") => &["keys", "status", "lock", "unlock", "new", "import", "setup"],
+        Some("ssh") => &["keys", "status", "lock", "unlock", "new", "import", "rm", "setup"],
         Some("vault") => &[
             "status",
             "unlock",
@@ -1297,6 +1331,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "ssh unlock" => Some("one key"),
         "ssh new" => Some("one name"),
         "ssh import" => Some("one key file"),
+        "ssh rm" => Some("one TPM key"),
         "vault list" => Some("at most one search"),
         "vault get" => Some("one item and at most one field"),
         "vault add" => Some("one name"),
@@ -2400,6 +2435,9 @@ pub fn parse_invocation(
     let mut move_into: Option<String> = None;
     let mut top_level = false;
     let (mut no_key_file, mut keep_password) = (false, false);
+    // `--source` of `ssh new`, and `--pin` for a TPM key.
+    let mut source: Option<String> = None;
+    let mut pin = false;
     while let Some(argument) = parser.next().map_err(|error| error.to_string())? {
         if let Some(secret) = &after_bare_secret
             && matches!(argument, Value(_))
@@ -2469,6 +2507,14 @@ pub fn parse_invocation(
             }
             Long("top-level") => top_level = true,
             Long("keep-password") => keep_password = true,
+            Long("source") => {
+                let value = option_value(&mut parser, "--source", "vault or tpm")?;
+                if !matches!(value.as_str(), "vault" | "tpm") {
+                    return Err(format!("(--source): expected vault | tpm | received: {value:?}"));
+                }
+                source = Some(value);
+            }
+            Long("pin") => pin = true,
             Long("vault") => {
                 let name = option_value(&mut parser, "--vault", "a vault's name")?;
                 if name.is_empty() {
@@ -2496,7 +2542,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --source <vault | tpm> | --pin | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -2524,6 +2570,20 @@ pub fn parse_invocation(
         ["ssh", "unlock", key] => {
             Command::SshUnlock { key: (*key).to_owned(), keep_for: keep_for.clone() }
         }
+        // Made in the TPM and written to the configuration file: none of the options of a
+        // key saved in a vault apply, and the PIN is typed in the agent's dialog, never here.
+        ["ssh", "new", name] if source.as_deref() == Some("tpm") => {
+            if let Some(option) = ssh_key.given.first() {
+                return Err(option_misplaced(
+                    option,
+                    "ssh new for a key in a vault, ssh import or vault edit --type ssh-key",
+                    &words,
+                ));
+            }
+            write.refuse_others(&[], &words)?;
+            Command::SshTpmNew { name: (*name).to_owned(), pin, json }
+        }
+        ["ssh", "rm", name] => Command::SshTpmRemove { name: (*name).to_owned(), json },
         ["ssh", "new" | "import", _] => ssh_key_command(
             std::mem::take(&mut write),
             std::mem::take(&mut ssh_key),
@@ -2711,6 +2771,8 @@ pub fn parse_invocation(
             | Command::SshKeys { .. }
             | Command::SshNew { .. }
             | Command::SshImport { .. }
+            | Command::SshTpmNew { .. }
+            | Command::SshTpmRemove { .. }
             | Command::VaultStatus { .. }
             | Command::VaultQuickUnlock(QuickUnlockAction::Status { .. })
             | Command::VaultList { .. }
@@ -2740,7 +2802,7 @@ pub fn parse_invocation(
     if json && !takes_json {
         return Err(option_misplaced(
             "--json",
-            "status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, \
+            "status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, \
              vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, \
              vault trash empty, vault history, vault keepass or log",
             &words,
@@ -2783,6 +2845,13 @@ pub fn parse_invocation(
             _ => "ssh new, ssh import or vault edit --type ssh-key",
         };
         return Err(option_misplaced(option, commands, &words));
+    }
+    // `--source vault` is the default and goes with the commands that make a key in a vault.
+    if source.is_some() && !matches!(command, Command::SshNew { .. } | Command::SshTpmNew { .. }) {
+        return Err(option_misplaced("--source", "ssh new", &words));
+    }
+    if pin && !matches!(command, Command::SshTpmNew { .. }) {
+        return Err(option_misplaced("--pin", "ssh new --source tpm", &words));
     }
     if trash && !matches!(command, Command::VaultList { .. } | Command::VaultFolderList { .. }) {
         return Err(option_misplaced("--trash", "vault list or vault folder list", &words));
@@ -3276,14 +3345,74 @@ mod tests {
     }
 
     #[test]
+    fn a_tpm_key_is_made_and_deleted_by_name() {
+        assert_eq!(
+            parse_all(&["ssh", "new", "laptop", "--source", "tpm"]).unwrap(),
+            Command::SshTpmNew { name: "laptop".into(), pin: false, json: false }
+        );
+        assert_eq!(
+            parse_all(&["ssh", "new", "laptop", "--pin", "--source", "tpm", "--json"]).unwrap(),
+            Command::SshTpmNew { name: "laptop".into(), pin: true, json: true }
+        );
+        assert_eq!(
+            parse_all(&["ssh", "rm", "laptop"]).unwrap(),
+            Command::SshTpmRemove { name: "laptop".into(), json: false }
+        );
+        assert_eq!(
+            parse_all(&["ssh", "rm", "laptop", "--json"]).unwrap(),
+            Command::SshTpmRemove { name: "laptop".into(), json: true }
+        );
+    }
+
+    #[test]
+    fn a_tpm_key_refuses_the_options_of_a_vault_key_and_a_pin_elsewhere() {
+        for (arguments, expected) in [
+            (
+                &["ssh", "new", "laptop", "--source", "tpm", "--gate", "none"][..],
+                "(--gate): expected it with ssh new for a key in a vault, ssh import or vault \
+                 edit --type ssh-key | received: it with ssh new",
+            ),
+            (
+                &["ssh", "new", "laptop", "--source", "tpm", "--folder", "Work"],
+                "(--folder): expected it with vault add, vault edit, vault list, ssh new or ssh \
+                 import | received: it with ssh new",
+            ),
+            (
+                &["ssh", "new", "laptop", "--pin"],
+                "(--pin): expected it with ssh new --source tpm | received: it with ssh new",
+            ),
+            (
+                &["ssh", "new", "laptop", "--source", "tpm", "--vault", "work"],
+                "(--vault): expected it with",
+            ),
+            (
+                &["ssh", "keys", "--source", "tpm"],
+                "(--source): expected it with ssh new | received: it with ssh keys",
+            ),
+            (
+                &["ssh", "new", "laptop", "--source", "enclave"],
+                "(--source): expected vault | tpm | received: \"enclave\"",
+            ),
+            (&["ssh", "rm"], "(ssh rm): expected one TPM key | received: none"),
+        ] {
+            let error = parse_all(arguments).unwrap_err();
+            assert!(
+                error.starts_with(expected),
+                "({}): expected an error starting {expected:?} | received: {error:?}",
+                arguments.join(" ")
+            );
+        }
+    }
+
+    #[test]
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_all(&["stop", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass or log | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass or log | received: it with stop"
         );
         assert_eq!(
             parse_all(&["vault", "unlock", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass or log | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass or log | received: it with vault unlock"
         );
         assert_eq!(
             parse_all(&["status", "--public"]).unwrap_err(),
@@ -3368,6 +3497,9 @@ mod tests {
             "vault generate",
             "ssh new <name>",
             "ssh import <file>",
+            "ssh new <name> --source tpm",
+            "ssh rm <name>",
+            "--source <source>",
             "--accept-kdf-change",
             "--api-key",
             "gui",
@@ -4153,6 +4285,12 @@ mod tests {
             panic!("(ssh new --type rsa): expected the command, refused by the agent");
         };
         assert_eq!(key.material, SshKeyMaterial::Generate { algorithm: "rsa".into() });
+        // `--source vault` is the default, said out loud.
+        assert_eq!(
+            parse_all(&["ssh", "new", "x", "--source", "vault"]).unwrap(),
+            parse_all(&["ssh", "new", "x"]).unwrap(),
+            "(ssh new --source vault): expected the same command as ssh new"
+        );
 
         assert_eq!(
             parse_all(&[

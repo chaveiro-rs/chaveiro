@@ -495,6 +495,7 @@ mod through_the_daemon {
             display_finder: None,
             executable: None,
             idle_clock: None,
+            tpm: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let requester = Requester::default();
