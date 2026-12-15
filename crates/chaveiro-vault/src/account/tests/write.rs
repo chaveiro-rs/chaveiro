@@ -445,6 +445,42 @@ fn history_grows_only_on_a_change_and_keeps_the_five_newest() {
     assert_eq!(body["login"]["passwordRevisionDate"], NOW_STAMP);
 }
 
+/// A merge that keeps the item's own password still remembers the one it did not keep: it
+/// goes to the front of the history, and the password's revision date stays.
+#[test]
+fn an_earlier_password_goes_to_the_history_without_changing_the_password() {
+    let harness = Harness::new("write-earlier-password");
+    let (stored, item_key) = stored_login(&mut harness.remote.borrow_mut(), None);
+    let mut account = logged_in_with(&harness, std::slice::from_ref(&stored));
+    let path = format!("{CIPHERS}/{LOGIN_ID}");
+    let after = sync_with(&harness.remote(), std::slice::from_ref(&stored));
+    harness.server.expect(Method::Put, &path, 200, "{}").expect(Method::Get, SYNC, 200, &after);
+    let same = LoginItem {
+        name: "Same".into(),
+        password: Some(Zeroizing::new(STORED_PASSWORD.into())),
+        fields: vec![CustomField::hidden("pin", Zeroizing::new(STORED_PIN.into()))],
+        ..LoginItem::default()
+    };
+
+    account
+        .write(VaultWrite::UpdateLoginWithEarlierPassword {
+            id: LOGIN_ID,
+            item: &same,
+            earlier_password: "the-password-that-lost",
+        })
+        .unwrap();
+
+    let body = harness.server.requests()[3].json();
+    let history = body["passwordHistory"].as_array().unwrap();
+    assert_eq!(history.len(), 2, "(history): expected the earlier password + the stored entry");
+    assert_eq!(text(&item_key, &history[0]["password"]), "the-password-that-lost");
+    assert_eq!(history[0]["lastUsedDate"], json!(NOW_STAMP));
+    assert_eq!(history[1], stored["passwordHistory"][0]);
+    assert_eq!(text(&item_key, &body["login"]["password"]), STORED_PASSWORD);
+    assert_eq!(body["login"]["passwordRevisionDate"], STORED_PASSWORD_DATE);
+    assert_no_plaintext(&harness.server.requests()[3].body, &["the-password-that-lost"]);
+}
+
 #[test]
 fn trash_is_put_never_post_on_the_delete_path() {
     let harness = Harness::new("write-trash-method");

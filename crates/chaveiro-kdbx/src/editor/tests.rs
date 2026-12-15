@@ -763,6 +763,58 @@ fn an_edit_that_changes_nothing_leaves_no_history_item_and_no_new_time() {
 }
 
 #[test]
+fn an_earlier_password_joins_the_history_before_the_entrys_own_state() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    let items_before = history_items(&editor, MAIL).len();
+    let change = Change::Edit {
+        uuid: uuid(MAIL),
+        edit: EntryEdit {
+            set_fields: vec![NewField::new("Extra", "e")],
+            earlier_passwords: vec![NewField::new("Password", "merged-away")],
+            ..EntryEdit::default()
+        },
+    };
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Changed);
+
+    let history = history_items(&editor, MAIL);
+    assert_eq!(history.len(), items_before + 2, "(history items): expected the earlier + the old");
+    let (earlier, old) = (history[history.len() - 2], history[history.len() - 1]);
+    assert_eq!(element_string(earlier, "Password").as_deref(), Some("merged-away"));
+    assert_eq!(element_string(old, "Password").as_deref(), Some("mail-pw"));
+    // The earlier item is the entry as it was, with that password and nothing else changed.
+    assert_eq!(element_string(earlier, "Pin"), element_string(old, "Pin"));
+    assert_eq!(string_of(&editor, MAIL, "Password"), Some(("mail-pw".into(), true)));
+    // Kept protected, as the entry's own password is.
+    let protected = earlier
+        .elements()
+        .filter(|child| child.name == "String")
+        .find(|child| child.child_text("Key").as_deref() == Some("Password"))
+        .and_then(|child| child.child("Value").map(|value| value.flag("Protected")));
+    assert_eq!(protected, Some(true), "(earlier password): expected it protected");
+}
+
+#[test]
+fn an_earlier_password_alone_adds_one_history_item_and_no_copy_of_the_entry() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    let items_before = history_items(&editor, MAIL).len();
+    let change = Change::Edit {
+        uuid: uuid(MAIL),
+        edit: EntryEdit {
+            earlier_passwords: vec![NewField::new("Password", "merged-away")],
+            ..EntryEdit::default()
+        },
+    };
+    assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Changed);
+
+    let history = history_items(&editor, MAIL);
+    assert_eq!(history.len(), items_before + 1, "(history items): expected exactly one more");
+    assert_eq!(element_string(history.last().unwrap(), "Password").as_deref(), Some("merged-away"));
+    assert_eq!(string_of(&editor, MAIL, "Password"), Some(("mail-pw".into(), true)));
+}
+
+#[test]
 fn an_edit_changes_attachments_by_name_and_history_keeps_the_old_ones() {
     let fixture = fixture();
     let mut editor = fixture.editor();
