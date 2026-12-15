@@ -110,6 +110,30 @@ pub fn usage() -> String {
                  to its vault's trash once the copy reads back"),
         ),
         ("  vault restore <item>", tr!("Bring an item back from the trash; asks as vault add")),
+        (
+            "  vault folder list",
+            tr!("The folders of a KeePass database and how many items each holds;\n\
+                 with --trash, the folders in its recycle bin"),
+        ),
+        (
+            "  vault folder rename <folder> <name>",
+            tr!("Rename a folder of a KeePass database; the agent asks first. A\n\
+                 folder is named by its path, such as Work/Servers, or its id"),
+        ),
+        (
+            "  vault folder move <folder>",
+            tr!("Move a folder into another with --into <folder>, or to the top\n\
+                 level with --top-level; the agent asks first"),
+        ),
+        (
+            "  vault folder remove <folder>",
+            tr!("Move a folder and what it holds to the recycle bin, or delete it\n\
+                 for good where the database has none; the agent asks first"),
+        ),
+        (
+            "  vault folder restore <folder>",
+            tr!("Bring a folder back from the recycle bin; the agent asks first"),
+        ),
         ("  vault generate", tr!("Print a new random password; needs no agent")),
         (
             "  vault login [<email>]",
@@ -166,9 +190,10 @@ pub fn usage() -> String {
     out.push_str("\n\n");
     out.push_str(tr!(
         "A KeePass database has no account to log in to, so vault login and logout do not\n\
-         apply. vault add, edit, rm, restore, ssh new and ssh import write to the file. The\n\
-         agent reads it again by itself when it changes, and a save that meets another\n\
-         program's save keeps both or says why it cannot."
+         apply. vault add, edit, rm, restore, folder rename, move, remove and restore, ssh\n\
+         new and ssh import write to the file. The agent reads it again by itself when it\n\
+         changes, and a save that meets another program's save keeps both or says why it\n\
+         cannot."
     ));
     out.push_str("\n\n");
     out.push_str(tr!("Options:"));
@@ -184,14 +209,24 @@ pub fn usage() -> String {
             "      --json",
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
                  vault, vault quick-unlock, vault list, vault get, vault add,\n\
-                 vault edit, vault rm, vault move, vault restore, vault keepass, log)"),
+                 vault edit, vault rm, vault move, vault restore, vault folder,\n\
+                 vault keepass, log)"),
         ),
         (
             "      --yes",
             tr!("Turn quick unlock on without asking here (vault quick-unlock\n\
                  enable); the agent's dialog still asks"),
         ),
-        ("      --trash", tr!("List the items in the trash (vault list)")),
+        (
+            "      --trash",
+            tr!("List the items in the trash (vault list), or the folders in the\n\
+                 recycle bin (vault folder list)"),
+        ),
+        ("      --into <folder>", tr!("The folder a moved folder goes into (vault folder move)")),
+        (
+            "      --top-level",
+            tr!("Move the folder to the top level, out of any folder (vault folder move)"),
+        ),
         (
             "      --copy",
             tr!("Put the field on the clipboard, out of its history where the\n\
@@ -545,6 +580,45 @@ pub enum Command {
     VaultRestore {
         /// The id or name of an item in the trash.
         item: String,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault folder list [--trash]`.
+    VaultFolderList {
+        /// `--trash`: the folders in the recycle bin instead of the others.
+        trash: bool,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault folder rename <folder> <name>`.
+    VaultFolderRename {
+        /// The folder's path or id.
+        folder: String,
+        /// Its new name, a single path segment.
+        name: String,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault folder move <folder> --into <parent> | --top-level`.
+    VaultFolderMove {
+        /// The folder's path or id.
+        folder: String,
+        /// The folder it goes into; `None` for the top level.
+        into: Option<String>,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault folder remove <folder>`.
+    VaultFolderRemove {
+        /// The folder's path or id.
+        folder: String,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault folder restore <folder>`.
+    VaultFolderRestore {
+        /// The folder's path below the recycle bin, or its id.
+        folder: String,
         /// Print JSON.
         json: bool,
     },
@@ -1006,7 +1080,9 @@ pub enum KeysFormat {
 const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh unlock <key> | \
                         ssh new <name> | ssh import <file> | ssh setup | \
                         vault [status | unlock | lock | sync | list [<search>] | get <item> [<field>] | \
-                        add <name> | edit <item> | rm <item> | restore <item> | generate | \
+                        add <name> | edit <item> | rm <item> | restore <item> | \
+                        folder [list | rename <folder> <name> | move <folder> | remove <folder> | \
+                        restore <folder>] | generate | \
                         login [<email>] | logout | quick-unlock [status | enable | disable] | \
                         keepass [create <file> | change-key]] | \
                         gui | log | reload | stop | \
@@ -1035,6 +1111,7 @@ fn command_words(words: &[String]) -> (String, usize) {
             "edit",
             "rm",
             "restore",
+            "folder",
             "generate",
             "login",
             "logout",
@@ -1046,8 +1123,9 @@ fn command_words(words: &[String]) -> (String, usize) {
         _ => return (String::new(), words.len()),
     };
     let named = match (words.get(1).map(String::as_str), words.get(2).map(String::as_str)) {
-        // The one group of three words.
+        // The groups of three words.
         (Some("keepass"), Some("create" | "change-key"))
+        | (Some("folder"), Some("list" | "rename" | "move" | "remove" | "restore"))
             if words.first().is_some_and(|word| word == "vault") =>
         {
             3
@@ -1072,6 +1150,11 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "vault edit" | "vault rm" | "vault restore" => Some("one item"),
         "vault login" => Some("at most one email"),
         "vault keepass" => Some("create <file> or change-key"),
+        "vault folder" => {
+            Some("list, rename <folder> <name>, move <folder>, remove <folder> or restore <folder>")
+        }
+        "vault folder rename" => Some("one folder and its new name"),
+        "vault folder move" | "vault folder remove" | "vault folder restore" => Some("one folder"),
         "vault keepass create" => Some("one database file"),
         _ => None,
     }
@@ -1974,14 +2057,19 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultRm { .. }
             | Command::VaultMove { .. }
             | Command::VaultRestore { .. }
+            | Command::VaultFolderList { .. }
+            | Command::VaultFolderRename { .. }
+            | Command::VaultFolderMove { .. }
+            | Command::VaultFolderRemove { .. }
+            | Command::VaultFolderRestore { .. }
             | Command::VaultKeepassChangeKey { .. }
     )
 }
 
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
 const VAULT_COMMANDS: &str = "vault, vault status, unlock, lock, login, logout, sync, \
-     quick-unlock, list, get, add, edit, rm, move, restore, keepass change-key, ssh new or ssh \
-     import";
+     quick-unlock, list, get, add, edit, rm, move, restore, folder, keepass change-key, ssh new \
+     or ssh import";
 
 /// Parses the arguments after the program name into the command alone; see
 /// [`parse_invocation`] for the vault it names.
@@ -2021,6 +2109,8 @@ pub fn parse_invocation(
     let (mut copy, mut show) = (false, false);
     let mut key_file: Option<String> = None;
     let mut move_to: Option<String> = None;
+    let mut move_into: Option<String> = None;
+    let mut top_level = false;
     let (mut no_key_file, mut keep_password) = (false, false);
     while let Some(argument) = parser.next().map_err(|error| error.to_string())? {
         if let Some(secret) = &after_bare_secret
@@ -2073,6 +2163,17 @@ pub fn parse_invocation(
                 }
                 move_to = Some(name);
             }
+            Long("into") => {
+                let folder = option_value(&mut parser, "--into", "a folder's path")?;
+                if folder.trim_matches('/').is_empty() {
+                    return Err("(--into): expected the path of the folder the folder goes \
+                                into, such as Work | received: an empty path; --top-level moves \
+                                it out of every folder"
+                        .to_owned());
+                }
+                move_into = Some(folder);
+            }
+            Long("top-level") => top_level = true,
             Long("keep-password") => keep_password = true,
             Long("vault") => {
                 let name = option_value(&mut parser, "--vault", "a vault's name")?;
@@ -2221,6 +2322,37 @@ pub fn parse_invocation(
             }
         },
         ["vault", "restore", item] => Command::VaultRestore { item: (*item).to_owned(), json },
+        ["vault", "folder", "list"] => Command::VaultFolderList { trash, json },
+        ["vault", "folder", "rename", folder, name] => Command::VaultFolderRename {
+            folder: (*folder).to_owned(),
+            name: (*name).to_owned(),
+            json,
+        },
+        ["vault", "folder", "move", folder] => match (move_into.take(), top_level) {
+            (Some(_), true) => {
+                return Err("(vault folder move): expected --into <folder> or --top-level | \
+                            received: both"
+                    .to_owned());
+            }
+            (Some(into), false) => {
+                Command::VaultFolderMove { folder: (*folder).to_owned(), into: Some(into), json }
+            }
+            (None, true) => {
+                top_level = false;
+                Command::VaultFolderMove { folder: (*folder).to_owned(), into: None, json }
+            }
+            (None, false) => {
+                return Err("(vault folder move): expected --into <folder>, or --top-level for \
+                            the top level | received: neither"
+                    .to_owned());
+            }
+        },
+        ["vault", "folder", "remove", folder] => {
+            Command::VaultFolderRemove { folder: (*folder).to_owned(), json }
+        }
+        ["vault", "folder", "restore", folder] => {
+            Command::VaultFolderRestore { folder: (*folder).to_owned(), json }
+        }
         ["gui"] => Command::Gui,
         ["log"] => Command::Log { lines: lines.unwrap_or(DEFAULT_LOG_LINES), json },
         ["reload"] => Command::Reload,
@@ -2252,6 +2384,11 @@ pub fn parse_invocation(
             | Command::VaultRm { .. }
             | Command::VaultMove { .. }
             | Command::VaultRestore { .. }
+            | Command::VaultFolderList { .. }
+            | Command::VaultFolderRename { .. }
+            | Command::VaultFolderMove { .. }
+            | Command::VaultFolderRemove { .. }
+            | Command::VaultFolderRestore { .. }
             | Command::VaultKeepassCreate { .. }
             | Command::VaultKeepassChangeKey { .. }
             | Command::Log { .. }
@@ -2260,10 +2397,16 @@ pub fn parse_invocation(
         return Err(option_misplaced(
             "--json",
             "status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, \
-             vault get, vault add, vault edit, vault rm, vault move, vault restore, vault keepass \
-             or log",
+             vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, \
+             vault keepass or log",
             &words,
         ));
+    }
+    // Taken by `vault folder move` above; left here, they were given to another command.
+    for (given, option) in [(move_into.is_some(), "--into"), (top_level, "--top-level")] {
+        if given {
+            return Err(option_misplaced(option, "vault folder move", &words));
+        }
     }
     // Taken by `vault move` above; left here, it was given to another command.
     if move_to.is_some() {
@@ -2293,8 +2436,8 @@ pub fn parse_invocation(
         };
         return Err(option_misplaced(option, commands, &words));
     }
-    if trash && !matches!(command, Command::VaultList { .. }) {
-        return Err(option_misplaced("--trash", "vault list", &words));
+    if trash && !matches!(command, Command::VaultList { .. } | Command::VaultFolderList { .. }) {
+        return Err(option_misplaced("--trash", "vault list or vault folder list", &words));
     }
     if public && !matches!(command, Command::SshKeys { .. }) {
         return Err(option_misplaced("--public", "ssh keys", &words));
@@ -2762,11 +2905,11 @@ mod tests {
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_all(&["stop", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault keepass or log | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault keepass or log | received: it with stop"
         );
         assert_eq!(
             parse_all(&["vault", "unlock", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault keepass or log | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault keepass or log | received: it with vault unlock"
         );
         assert_eq!(
             parse_all(&["status", "--public"]).unwrap_err(),
@@ -2835,6 +2978,13 @@ mod tests {
             "vault rm <item>",
             "vault move <item> --to <vault>",
             "vault restore <item>",
+            "vault folder list",
+            "vault folder rename <folder> <name>",
+            "vault folder move <folder>",
+            "vault folder remove <folder>",
+            "vault folder restore <folder>",
+            "--into <folder>",
+            "--top-level",
             "--trash",
             "vault generate",
             "ssh new <name>",
@@ -3322,6 +3472,113 @@ mod tests {
         assert!(
             parse_all(&["vault", "move", "GitHub", "--to="]).unwrap_err().starts_with("(--to)")
         );
+    }
+
+    #[test]
+    fn the_folder_commands_are_recognized_with_their_options() {
+        assert_eq!(
+            parse_all(&["vault", "folder", "list"]),
+            Ok(Command::VaultFolderList { trash: false, json: false })
+        );
+        assert_eq!(
+            parse_all(&["vault", "folder", "list", "--trash", "--json"]),
+            Ok(Command::VaultFolderList { trash: true, json: true })
+        );
+        assert_eq!(
+            parse_all(&["vault", "folder", "rename", "Work/Servers", "Racks"]),
+            Ok(Command::VaultFolderRename {
+                folder: "Work/Servers".into(),
+                name: "Racks".into(),
+                json: false
+            })
+        );
+        assert_eq!(
+            parse_all(&["vault", "folder", "move", "Servers", "--into", "Home"]),
+            Ok(Command::VaultFolderMove {
+                folder: "Servers".into(),
+                into: Some("Home".into()),
+                json: false
+            })
+        );
+        assert_eq!(
+            parse_all(&["vault", "folder", "move", "Work/Servers", "--top-level", "--json"]),
+            Ok(Command::VaultFolderMove { folder: "Work/Servers".into(), into: None, json: true })
+        );
+        assert_eq!(
+            parse_all(&["vault", "folder", "remove", "Home"]),
+            Ok(Command::VaultFolderRemove { folder: "Home".into(), json: false })
+        );
+        assert_eq!(
+            parse_all(&["vault", "folder", "restore", "Old", "--json"]),
+            Ok(Command::VaultFolderRestore { folder: "Old".into(), json: true })
+        );
+        // They write to a vault, so `--vault` names it.
+        let invocation = parse_invocation(
+            ["vault", "folder", "remove", "Home", "--vault", "work"].map(OsString::from),
+        )
+        .unwrap();
+        assert_eq!(invocation.vault.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn the_folder_commands_refuse_what_they_cannot_do_and_say_what_was_expected() {
+        for (words, error) in [
+            (
+                &["vault", "folder", "move", "Servers"][..],
+                "(vault folder move): expected --into <folder>, or --top-level for the top \
+                 level | received: neither",
+            ),
+            (
+                &["vault", "folder", "move", "Servers", "--into", "Home", "--top-level"],
+                "(vault folder move): expected --into <folder> or --top-level | received: both",
+            ),
+            (
+                &["vault", "folder", "move", "Servers", "--into", "/"],
+                "(--into): expected the path of the folder the folder goes into, such as Work | \
+                 received: an empty path; --top-level moves it out of every folder",
+            ),
+            (
+                &["vault", "folder", "rename", "Work"],
+                "(vault folder rename): expected one folder and its new name | received: 1 more \
+                 argument; options that carry a value take it as --option=value",
+            ),
+            (
+                &["vault", "folder", "remove"],
+                "(vault folder remove): expected one folder | received: none",
+            ),
+            (
+                &["vault", "folder", "list", "Work"],
+                "(vault folder list): expected nothing after it | received: 1 more argument; \
+                 options that carry a value take it as --option=value",
+            ),
+            (
+                &["vault", "folder"],
+                "(vault folder): expected list, rename <folder> <name>, move <folder>, remove \
+                 <folder> or restore <folder> | received: none",
+            ),
+            (
+                &["vault", "folder", "mkdir", "Work"],
+                "(vault folder): expected list, rename <folder> <name>, move <folder>, remove \
+                 <folder> or restore <folder> | received: 2 more arguments; options that carry \
+                 a value take it as --option=value",
+            ),
+            (
+                &["vault", "rm", "GitHub", "--into", "Home"],
+                "(--into): expected it with vault folder move | received: it with vault rm",
+            ),
+            (
+                &["vault", "folder", "remove", "Home", "--top-level"],
+                "(--top-level): expected it with vault folder move | received: it with vault \
+                 folder remove",
+            ),
+            (
+                &["vault", "folder", "remove", "Home", "--trash"],
+                "(--trash): expected it with vault list or vault folder list | received: it with \
+                 vault folder remove",
+            ),
+        ] {
+            assert_eq!(parse_all(words).unwrap_err(), error, "({words:?})");
+        }
     }
 
     #[test]
@@ -3850,7 +4107,8 @@ mod tests {
             ),
             (
                 &["vault", "get", "Mail", "--trash"],
-                "(--trash): expected it with vault list | received: it with vault get",
+                "(--trash): expected it with vault list or vault folder list | received: it with \
+                 vault get",
             ),
         ] {
             assert_eq!(parse_all(words).unwrap_err(), error, "({words:?})");
