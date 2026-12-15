@@ -552,14 +552,15 @@ fn argon2_is_refused_for_a_kdbx_3_file_before_the_dialog() {
 }
 
 /// Changes the settings of a database through the daemon the way the CLI does: a move to
-/// Argon2d with a cipher, compression and name change (a click) and, when `then_loosen`,
+/// Argon2d with a cipher, compression and name change (AES-KDF to cheap Argon2 asks for the
+/// master password) and, when `then_loosen`,
 /// a loosening to AES-KDF (the master password). Returns the daemon, whose file is the
 /// result.
 fn database_with_changed_settings(label: &str, then_loosen: bool) -> FolderDaemon {
     let running = FolderDaemon::start(
         label,
         Shape::default(),
-        &[DialogAnswer::Approve, DialogAnswer::Secret(WRITTEN_PASSWORD)],
+        &[DialogAnswer::Secret(WRITTEN_PASSWORD), DialogAnswer::Secret(WRITTEN_PASSWORD)],
     );
     let first = changed(running.call(&set(KeepassSettingsChanges {
         name: Some("Interop".into()),
