@@ -2290,6 +2290,36 @@ What it does not cover:
   original, with its id, whose purpose reads `move to "<vault>": started` before the
   target write and `move to "<vault>" as <new id>` with the names of the parts moved at
   the end; never a value. Each record goes in the log of both vaults.
+- `chaveiro vault move --into <item>` merges the item into an item of the other vault
+  instead of making a new one, for two logins or two secure notes (anything else is
+  refused as `not-mergeable`). The agent does the merge, not a client: it reads both items,
+  works out the merged one, and writes it to the target as an edit, so the same dialog,
+  `cli_gate` rule and write turn apply. The dialog names the item it merges into and what
+  changes in it, secrets by name only. What the user approved is what is written. After the
+  dialog, with the target vault's write turn held and both vaults synced, the agent reads
+  both items again, works the merge out again from the same picks, and refuses with
+  `conflict` if either item or the merge differs from what was approved, a Bitwarden
+  revision date included, as `write_if_unchanged` does for an edit. The picks come
+  from the request and are validated before the dialog: a conflict without a pick, a pick
+  for a field in no conflict or in no item, and one field picked twice are refused as
+  `invalid-pick`, and the message names fields and never values. A password that
+  loses is not dropped: with `source` the target's old password goes to its history (a
+  KeePass history entry, a Bitwarden password-history item), with `target` the moved
+  item's goes there, and with `both` both stay in the item, the second in a hidden field.
+  The original is trashed only after the merged item reads back as written, from a fresh
+  read of the target, and after the source is read again for a change. A failure after the
+  target write leaves the item in both vaults, and the answer says so and names the target
+  item. The audit log records the same `write` records as a move, with the purpose
+  `move to "<vault>" into <target id>` and the names of what changed (`password history`
+  among them), never a value. The preview that a client may ask for first
+  (`vault-merge-preview`) never carries a value: it says, for each field, whether each
+  item holds it and whether the two hold the same. That is an equality oracle: it asks no
+  dialog, like the listing of items, so a process that can talk to the agent can learn
+  whether the passwords of two items of unlocked vaults are equal, without learning
+  either. It needs both vaults unlocked, names the items as a read does, and writes
+  nothing. A client
+  has to check that the agent lists `vault-merge-preview` before it sends `into` or picks,
+  since an agent without it would move the item as a new one.
 - `chaveiro ssh new` and `ssh import` save a new SSH key item, with the same approval as a
   login write. The dialog shows the key type, the fingerprint and every setting of the
   policy the key will be served with, defaults included, in words. A setting looser than

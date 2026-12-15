@@ -164,7 +164,8 @@ chaveiro vault edit <item>   Change the fields given and keep the rest
 chaveiro vault rm <item>     Move an item to the trash
 chaveiro vault move <item> --to <vault>
                              Move an item to another vault, approved once; the original
-                             goes to its vault's trash once the copy reads back
+                             goes to its vault's trash once the copy reads back. With
+                             --into, merge it into an item there instead
 chaveiro vault restore <item>
                              Bring an item back from the trash
 chaveiro vault folder list [--trash]
@@ -797,7 +798,8 @@ Brought the folder Racks back from the recycle bin; it is now Racks.
   empty, holds a `/`, is the folder's own name, or is one a group beside it has.
 - `move` takes `--into <folder>` or `--top-level`, one of them. It is refused into the
   folder itself or a folder below it, when the folder is already there, and when a group
-  of that name is there already. `--to` stays with `vault move`, which names a vault.
+  of that name is there already. `--to` stays with `vault move`, which names a vault; its
+  `--into` there names an item, not a folder.
 - `remove` moves the group and everything in it to the recycle bin when the database has
   one turned on, as KeePassXC does. Without one it deletes them for good and records the
   deletion, so that other programs delete them too when they merge. The agent knows which
@@ -1362,11 +1364,61 @@ vaults, with both ids. When it is already gone (another move or a trash elsewher
 answer says the item is in the other vault only. A second move of an item is refused
 while the first runs.
 
+##### Merging into an item of the other vault
+
+`chaveiro vault move <item> --to <vault> --into <target item>` merges the item into an
+item that vault already holds, instead of making a new one. `--into` takes the target's
+name or id, as `<item>` does. Both items are logins, or both are secure notes; a card, an
+identity or an SSH key item is refused with `not-mergeable`, as is a pair that holds two
+fields of one name, a field with no name, or a target field that shows another field of
+the item. The target keeps its name, folder and favorite mark. What only the moved item
+holds comes over (its TOTP secret, its URIs the target lacks, its custom fields the
+target lacks), and a field only the target holds stays. A field both hold with the same
+value stays as it is. A field both hold with different values is a conflict, and
+`--keep <field>=<source|target|both>` settles each one:
+
+| Pick | The target ends up with |
+| --- | --- |
+| `source` | The moved item's value in place of its own. |
+| `target` | Its own value. |
+| `both` | Its own value, and the moved item's in a custom field named `<field> (from <vault>)`, hidden for a password or TOTP secret. |
+
+The fields are named `username`, `password`, `totp`, `notes` and `field:<name>` for a
+custom field; a URI never conflicts, since the target takes the ones it lacks, so it
+takes no pick. A conflict with no pick, a pick for a field that is not in conflict or that
+no item holds, a field picked twice, and `--keep` without `--into` are refused with
+`invalid-pick` before the dialog, the first naming the fields still to settle and no
+value.
+
+```console
+$ chaveiro vault move GitHub --vault home --to work --into GitHub \
+    --keep password=source --keep notes=both
+Approve the change in the chaveiro dialog.
+Merged GitHub into the item 5d0e7c41 of the vault work. The original is in the trash of home (0b9c1a6e).
+```
+
+A password that loses goes to the target's history, so no password is lost: `source`
+puts the target's old password there, as an edit does, and `target` puts the moved item's
+password there. With `both` both are kept in the item already. The dialog names the item
+it merges into and what changes in it, secrets by name only. The merge is exactly what
+the dialog describes: after you approve, and while holding the target vault's write turn
+after syncing both vaults, the agent reads both items again and refuses with `conflict`
+if either changed, in a field or in its Bitwarden revision date, since the picks were made
+against the earlier contents. The original goes to the trash only after the merged item
+reads back as written. A failure after the target was written leaves the original where
+it is and says so: the item is in both vaults, the merged one being the target item named
+in the answer.
+
+The agent needs to list `vault-merge-preview`. A client checks it first, since an agent
+without it would move the item as a new one and ignore `--into`; `chaveiro` refuses
+before sending anything.
+
 The reasons a refused or failed move gives: `same-vault`, `no-vault`, `not-carried`,
 `not-storable`, `named-by-entry`, `invalid-folder`, `ambiguous-folder` (the item's folder
 name is shared by two folders of the other vault), `move-in-progress`,
 `changed-while-asked`, `target-unanswered` (the other vault may hold a copy),
-`read-back-mismatch`, `source-changed`, `source-gone` and `source-not-removed`.
+`read-back-mismatch`, `source-changed`, `source-gone` and `source-not-removed`. A merge
+adds `not-mergeable`, `invalid-pick` and `conflict`.
 
 The password is never an option's value. `vault add` asks for it twice without echo,
 `--secrets-stdin` reads it from standard input with the other secrets (see below),
