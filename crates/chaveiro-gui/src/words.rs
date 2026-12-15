@@ -274,7 +274,8 @@ pub fn refusal_words(doing: &str, error: &DaemonError) -> String {
         ),
         DaemonError::Refused(ControlError { message, .. })
         | DaemonError::NoAnswer(message)
-        | DaemonError::Failed(message) => {
+        | DaemonError::Failed(message)
+        | DaemonError::NotSent(message) => {
             tr!("Could not {doing}: {message}", doing = doing, message = message)
         }
     }
@@ -653,18 +654,25 @@ fn move_failure_words(
 #[must_use]
 pub fn move_to_failure_words(to: &str, error: &DaemonError) -> (Tone, String) {
     let not_done = tr!("Not moved");
-    let DaemonError::Refused(refusal) = error else {
+    let refusal = match error {
+        DaemonError::Refused(refusal) => refusal,
+        // The request never reached the agent: nothing was written anywhere.
+        DaemonError::NotRunning { .. } | DaemonError::NotSent(_) => {
+            return write_failure_words(WriteKind::Move, error);
+        }
         // The answer was lost: the agent may have written the copy before that.
-        return (
-            Tone::Danger,
-            tr!(
-                "{not_done}, as far as this window knows: {problem} The other vault, {to}, may hold a \
+        DaemonError::NoAnswer(_) | DaemonError::Failed(_) => {
+            return (
+                Tone::Danger,
+                tr!(
+                    "{not_done}, as far as this window knows: {problem} The other vault, {to}, may hold a \
                  copy even so: sync it and look there before you try again.",
-                not_done = not_done,
-                problem = refusal_words(tr!("move it to the other vault"), error),
-                to = to
-            ),
-        );
+                    not_done = not_done,
+                    problem = refusal_words(tr!("move it to the other vault"), error),
+                    to = to
+                ),
+            );
+        }
     };
     let message = &refusal.message;
     match (refusal.code, refusal.reason.as_deref()) {

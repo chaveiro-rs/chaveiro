@@ -690,7 +690,31 @@ fn a_move_that_fails_at_the_target_names_it_and_says_what_to_do_there() {
             Tone::Danger,
             "The other vault, home, may hold a copy even so: sync it",
         ),
+        // The connection broke once the request may have gone out.
+        (
+            "connection broke",
+            DaemonError::Failed("(control response): the daemon closed the connection".into()),
+            Tone::Danger,
+            "The other vault, home, may hold a copy even so: sync it",
+        ),
+        // Nothing reached the agent, so nothing can be in home.
+        (
+            "agent not running",
+            DaemonError::NotRunning { endpoint: "the agent's pipe".into() },
+            Tone::Danger,
+            "the agent is not running",
+        ),
+        (
+            "request not sent",
+            DaemonError::NotSent(
+                "(control endpoint): expected to connect | received: denied".into(),
+            ),
+            Tone::Danger,
+            "expected to connect",
+        ),
     ];
+    let warns_of_no_copy =
+        ["unavailable before the write", "target locked", "agent not running", "request not sent"];
     for (case, error, tone, expected) in cases {
         let (_daemon, mut model, now) = both_unlocked_with_a_selection();
         let effects = model.move_selected_to("home");
@@ -707,7 +731,7 @@ fn a_move_that_fails_at_the_target_names_it_and_says_what_to_do_there() {
         let names_a_copy = text.contains("copy");
         assert_eq!(
             names_a_copy,
-            case != "unavailable before the write" && case != "target locked",
+            !warns_of_no_copy.contains(&case),
             "({case}): expected a copy in home mentioned only when one may be there | received: \
              {text}"
         );
