@@ -507,9 +507,9 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String>
                     "Not moved: the protection of {string}; the new entry keeps it unprotected."
                 )
             }
-            prompt::LeftBehind::LeftOut { what } => format!(
-                "Not moved: the {what} of the original; the item it merges into keeps its own."
-            ),
+            prompt::LeftBehind::LeftOut { what } => {
+                format!("Not moved: the {what}; the item it merges into keeps its own.")
+            }
         });
     }
     if *deletes_for_good {
@@ -938,8 +938,7 @@ mod tests {
         let lines = move_lines(&action, None);
         assert!(
             lines.contains(
-                &"Not moved: the notes of the original; the item it merges into keeps its own."
-                    .to_owned()
+                &"Not moved: the notes; the item it merges into keeps its own.".to_owned()
             ),
             "(terminal): expected the notes named as left out | received: {lines:?}"
         );

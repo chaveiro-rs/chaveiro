@@ -1115,9 +1115,11 @@ fn move_facts(
                 "the protection of {string}; the new entry keeps it unprotected",
                 string = string
             ),
+            // The built-in field names are put in the language of the dialog; a custom
+            // name stays as the user wrote it.
             LeftBehind::LeftOut { what } => tr!(
-                "the {what} of the original; the item it merges into keeps its own",
-                what = what
+                "{field}; the item it merges into keeps its own",
+                field = field_words(what).with_article
             ),
         };
         facts.push(Fact { label: tr!("Not moved"), value, caution: true });
@@ -3388,7 +3390,7 @@ mod tests {
             changes: Vec::new(),
             left_behind: vec![
                 LeftBehind::LeftOut { what: "user name".into() },
-                LeftBehind::LeftOut { what: "field team".into() },
+                LeftBehind::LeftOut { what: "field \u{201c}team\u{201d}".into() },
             ],
             deletes_for_good: false,
             looser: false,
@@ -3403,19 +3405,52 @@ mod tests {
         assert_eq!(
             left_out,
             [
+                ("Not moved", "the user name; the item it merges into keeps its own", true),
                 (
                     "Not moved",
-                    "the user name of the original; the item it merges into keeps its own",
-                    true
-                ),
-                (
-                    "Not moved",
-                    "the field team of the original; the item it merges into keeps its own",
+                    "the field \u{201c}team\u{201d}; the item it merges into keeps its own",
                     true
                 ),
             ],
             "(merge): expected each value left out named | received: {:?}",
             view.facts
+        );
+        // The built-in field names follow the language of the dialog; a custom name is
+        // shown as the user wrote it.
+        let portuguese =
+            chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                describe(&vault_write_request(
+                    Ask::Confirm,
+                    Action::MoveItem {
+                        from: "home".into(),
+                        to: "work".into(),
+                        into: Some("GitHub (work)".into()),
+                        changes: Vec::new(),
+                        left_behind: vec![
+                            LeftBehind::LeftOut { what: "user name".into() },
+                            LeftBehind::LeftOut { what: "notes".into() },
+                            LeftBehind::LeftOut { what: "field \u{201c}team\u{201d}".into() },
+                        ],
+                        deletes_for_good: false,
+                        looser: false,
+                    },
+                ))
+            });
+        let values: Vec<&str> = portuguese
+            .facts
+            .iter()
+            .filter(|fact| fact.caution)
+            .map(|fact| fact.value.as_str())
+            .collect();
+        assert_eq!(
+            values,
+            [
+                "o nome de usuário; o item em que é mesclado mantém o seu",
+                "as notas; o item em que é mesclado mantém o seu",
+                "o campo \u{201c}team\u{201d}; o item em que é mesclado mantém o seu",
+            ],
+            "(pt-BR merge): expected the field names translated | received: {:?}",
+            portuguese.facts
         );
     }
 

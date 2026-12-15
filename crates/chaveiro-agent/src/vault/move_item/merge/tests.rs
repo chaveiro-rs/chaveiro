@@ -252,7 +252,7 @@ fn a_pick_of_target_names_every_other_value_it_leaves_out_and_keeps_no_text_of_i
         "vault move",
     )
     .unwrap();
-    assert_eq!(merged.discarded, ["user name", "notes", "checkbox active"]);
+    assert_eq!(merged.discarded, ["user name", "notes", "field \u{201c}active\u{201d}"]);
     let words = format!("{merged:?}");
     for value in ["source-user", "source notes", SOURCE_PASSWORD, TARGET_PASSWORD, "pin-source"] {
         assert!(!words.contains(value), "(merged debug): expected no value | received: {words}");

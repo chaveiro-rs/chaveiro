@@ -860,7 +860,8 @@ pub enum LeftBehind {
     /// A value of the item that moves which a merge leaves out because the user kept the one
     /// of the item it merges into. Only its name travels, never the value.
     LeftOut {
-        /// What is left out, as the dialog names a change: `user name`, `notes`, `field team`.
+        /// What is left out, as the dialog words a field it knows: `user name`, `notes`,
+        /// `field “team”` (a custom name, shown as the user wrote it).
         what: String,
     },
 }

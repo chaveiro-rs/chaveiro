@@ -569,9 +569,10 @@ pub(super) fn merge(
                 discarded.push(match &row.key {
                     FieldKey::Username => "user name".to_owned(),
                     FieldKey::Notes => "notes".to_owned(),
-                    FieldKey::Custom(name) => {
-                        source_view.field(name).map_or_else(String::new, custom_words)
-                    }
+                    // As the dialog words a field it knows (`field “team”`), so a custom
+                    // name is told from a built-in one and the dialog can translate the
+                    // rest; a checkbox is a field to the user too.
+                    FieldKey::Custom(name) => format!("field \u{201c}{name}\u{201d}"),
                     other => other.name(),
                 });
                 continue;
