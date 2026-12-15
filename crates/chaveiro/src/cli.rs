@@ -408,7 +408,12 @@ pub fn usage() -> String {
                  a cheaper function, or lowering a number below, asks for the\n\
                  master password"),
         ),
-        ("      --kdf-memory <MiB>", tr!("Argon2 memory, 1 to 1024 MiB (vault keepass settings)")),
+        (
+            "      --kdf-memory <size>",
+            tr!(
+                "Argon2 memory, 1 to 1024 MiB; 64 is MiB, 1536KiB is KiB\n(vault keepass settings)"
+            ),
+        ),
         (
             "      --kdf-iterations <n>",
             tr!("Argon2 passes, 1 to 1024; memory times passes is at most\n\
@@ -2059,7 +2064,7 @@ impl SettingsOptions {
             }
             "--kdf" => changes.kdf = Some(option_value(parser, name, "a function")?),
             "--kdf-memory" => {
-                changes.kdf_memory_mib = Some(number_option(parser, name, "a number of MiB")?);
+                changes.kdf_memory_kib = Some(memory_option(parser, name)?);
             }
             "--kdf-iterations" => {
                 changes.kdf_iterations = Some(number_option(parser, name, "a number of passes")?);
@@ -2098,6 +2103,22 @@ impl SettingsOptions {
 fn number_option(parser: &mut lexopt::Parser, option: &str, what: &str) -> Result<u64, String> {
     let text = option_value(parser, option, what)?;
     text.parse().map_err(|_| format!("({option}): expected {what} | received: {text:?}"))
+}
+
+/// The value of `--kdf-memory`, in KiB: a number of MiB (`64`), or of KiB with a suffix
+/// (`1536KiB`), so that a size the file holds in KiB, which `vault keepass settings` prints
+/// as it is, can be given back without rounding.
+fn memory_option(parser: &mut lexopt::Parser, option: &str) -> Result<u64, String> {
+    let text = option_value(parser, option, "a size in MiB, or in KiB with a KiB suffix")?;
+    let (digits, unit) = match text.strip_suffix("KiB") {
+        Some(digits) => (digits, 1),
+        None => (text.strip_suffix("MiB").unwrap_or(&text), 1024),
+    };
+    digits.parse::<u64>().ok().and_then(|size| size.checked_mul(unit)).ok_or_else(|| {
+        format!(
+            "({option}): expected a size in MiB, or in KiB with a KiB suffix | received: {text:?}"
+        )
+    })
 }
 
 /// The value of a history limit option: a count (times `unit`) or `none` for no limit, which
@@ -4860,7 +4881,7 @@ mod tests {
                     cipher: Some("chacha20".into()),
                     compression: Some("none".into()),
                     kdf: Some("argon2d".into()),
-                    kdf_memory_mib: Some(128),
+                    kdf_memory_kib: Some(128 * 1024),
                     kdf_iterations: Some(12),
                     kdf_parallelism: Some(4),
                     recycle_bin: Some(false),
@@ -4885,15 +4906,36 @@ mod tests {
     }
 
     #[test]
+    fn kdf_memory_takes_mib_or_exact_kib_so_a_shown_size_goes_back_unrounded() {
+        for (given, kib) in [("64", 64 * 1024), ("64MiB", 64 * 1024), ("1536KiB", 1536)] {
+            assert_eq!(
+                parse_all(&["vault", "keepass", "settings", "--kdf-memory", given]),
+                Ok(Command::VaultKeepassSettingsSet {
+                    changes: KeepassSettingsChanges {
+                        kdf_memory_kib: Some(kib),
+                        ..KeepassSettingsChanges::default()
+                    },
+                    json: false,
+                }),
+                "(--kdf-memory {given})"
+            );
+        }
+        assert_eq!(
+            parse_all(&["vault", "keepass", "settings", "--kdf-memory", "1.5"]).unwrap_err(),
+            "(--kdf-memory): expected a size in MiB, or in KiB with a KiB suffix | received: \"1.5\""
+        );
+    }
+
+    #[test]
     fn keepass_settings_refuses_a_value_that_is_no_number_or_choice_and_names_it() {
         for (arguments, expected) in [
             (
                 &["vault", "keepass", "settings", "--kdf-memory", "lots"][..],
-                "(--kdf-memory): expected a number of MiB | received: \"lots\"",
+                "(--kdf-memory): expected a size in MiB, or in KiB with a KiB suffix | received: \"lots\"",
             ),
             (
                 &["vault", "keepass", "settings", "--kdf-memory", "-1"][..],
-                "(--kdf-memory): expected a number of MiB | received: \"-1\"",
+                "(--kdf-memory): expected a size in MiB, or in KiB with a KiB suffix | received: \"-1\"",
             ),
             (
                 &["vault", "keepass", "settings", "--recycle-bin", "maybe"][..],

@@ -70,7 +70,7 @@ fn the_settings_are_shown_without_a_dialog_and_hold_no_secret() {
             compression: "gzip".into(),
             key_derivation: "AES-KDF with 2 rounds".into(),
             kdf: "aes-kdf".into(),
-            kdf_memory_mib: None,
+            kdf_memory_kib: None,
             kdf_iterations: None,
             kdf_parallelism: None,
             kdf_rounds: Some(2),
@@ -93,12 +93,12 @@ fn argon2_settings_are_shown_in_their_own_units() {
     assert_eq!(
         (
             settings.kdf.as_str(),
-            settings.kdf_memory_mib,
+            settings.kdf_memory_kib,
             settings.kdf_iterations,
             settings.kdf_parallelism,
             settings.kdf_rounds
         ),
-        ("argon2id", Some(4), Some(3), Some(2), None)
+        ("argon2id", Some(4096), Some(3), Some(2), None)
     );
 }
 
@@ -169,24 +169,28 @@ fn a_raised_key_derivation_is_a_click_and_the_file_opens_under_it_afterwards() {
 }
 
 #[test]
-fn a_move_from_aes_kdf_to_argon2_is_a_click_and_keeps_the_vault_usable_for_the_next_write() {
+fn a_move_from_aes_kdf_to_cheap_argon2_asks_for_the_master_password_and_keeps_the_vault_usable() {
     let running = FolderDaemon::start(
         "settings-to-argon2",
         Shape::default(),
-        &[DialogAnswer::Approve, DialogAnswer::Approve],
+        &[DialogAnswer::Secret(WRITTEN_PASSWORD), DialogAnswer::Approve],
     );
 
     let done = changed(running.call(&set(KeepassSettingsChanges {
         kdf: Some("argon2id".into()),
-        kdf_memory_mib: Some(1),
+        kdf_memory_kib: Some(1024),
         kdf_iterations: Some(2),
         kdf_parallelism: Some(1),
         ..Default::default()
     })));
 
     assert_eq!(done.settings.key_derivation, "Argon2id with 2 iterations, 1 MiB and parallelism 1");
-    assert_eq!(only_question(&running.dialog).ask, prompt::Ask::Confirm);
+    // 2 rounds of AES-KDF are weak, but 1 MiB and 2 passes of Argon2 are not a raise: the numbers
+    // of the two functions do not compare, so the dialog asks for the master password.
+    let asked = running.dialog.shown();
+    assert_eq!(asked[0].ask, prompt::Ask::MasterPassword, "(first dialog): received: {asked:?}");
     // A second write goes through the key the first one made.
+    // The second write is a click: no key derivation change.
     let second =
         changed(running.call(&set(KeepassSettingsChanges {
             name: Some("Home".into()),
@@ -216,12 +220,12 @@ fn a_loosened_key_derivation_asks_for_the_master_password_and_writes_on_the_righ
         &[DialogAnswer::Secret(WRITTEN_PASSWORD)],
     );
 
-    let done = changed(
-        running
-            .call(&set(KeepassSettingsChanges { kdf_memory_mib: Some(2), ..Default::default() })),
-    );
+    let done = changed(running.call(&set(KeepassSettingsChanges {
+        kdf_memory_kib: Some(2 * 1024),
+        ..Default::default()
+    })));
 
-    assert_eq!(done.settings.kdf_memory_mib, Some(2));
+    assert_eq!(done.settings.kdf_memory_kib, Some(2 * 1024));
     let asked = only_question(&running.dialog);
     assert_eq!(asked.ask, prompt::Ask::MasterPassword);
     let prompt::Action::ChangeDatabaseSettings { changes } = asked.action else {
@@ -382,12 +386,12 @@ fn a_value_out_of_range_is_refused_before_the_dialog_naming_the_value_and_the_ra
     for (label, changes, expected) in [
         (
             "memory above the cap",
-            kdf(KeepassSettingsChanges { kdf_memory_mib: Some(2048), ..Default::default() }),
+            kdf(KeepassSettingsChanges { kdf_memory_kib: Some(2048 * 1024), ..Default::default() }),
             "(Argon2id memory): expected 1 to 1024 MiB | received: 2048",
         ),
         (
             "memory below the floor",
-            kdf(KeepassSettingsChanges { kdf_memory_mib: Some(0), ..Default::default() }),
+            kdf(KeepassSettingsChanges { kdf_memory_kib: Some(0), ..Default::default() }),
             "(Argon2id memory): expected 1 to 1024 MiB | received: 0",
         ),
         (
@@ -403,7 +407,7 @@ fn a_value_out_of_range_is_refused_before_the_dialog_naming_the_value_and_the_ra
         (
             "too much work",
             kdf(KeepassSettingsChanges {
-                kdf_memory_mib: Some(1024),
+                kdf_memory_kib: Some(1024 * 1024),
                 kdf_iterations: Some(64),
                 ..Default::default()
             }),
@@ -428,7 +432,7 @@ fn a_value_out_of_range_is_refused_before_the_dialog_naming_the_value_and_the_ra
             kdf(KeepassSettingsChanges {
                 kdf: Some("aes-kdf".into()),
                 kdf_rounds: Some(100_000),
-                kdf_memory_mib: Some(8),
+                kdf_memory_kib: Some(8 * 1024),
                 ..Default::default()
             }),
             "(key derivation): expected no memory, iterations or parallelism for AES-KDF",
@@ -562,7 +566,7 @@ fn database_with_changed_settings(label: &str, then_loosen: bool) -> FolderDaemo
         cipher: Some("chacha20".into()),
         compression: Some("none".into()),
         kdf: Some("argon2d".into()),
-        kdf_memory_mib: Some(8),
+        kdf_memory_kib: Some(8 * 1024),
         kdf_iterations: Some(2),
         kdf_parallelism: Some(1),
         ..Default::default()
@@ -655,4 +659,59 @@ fn keepassxc_db_info(database: &Path) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     text
+}
+
+#[test]
+fn a_memory_that_is_not_whole_mib_is_shown_in_kib_and_sent_back_as_no_change() {
+    // Argon2id, 4 MiB, 3 passes, 2 lanes, lowered to 1536 KiB with the master password.
+    let running =
+        FolderDaemon::start("settings-kib", on_argon2(), &[DialogAnswer::Secret(WRITTEN_PASSWORD)]);
+    changed(
+        running.call(&set(KeepassSettingsChanges {
+            kdf_memory_kib: Some(1536),
+            ..Default::default()
+        })),
+    );
+
+    let settings = shown(running.call(&Request::VaultKeepassSettings { prompt: false }));
+
+    assert_eq!(
+        settings.kdf_memory_kib,
+        Some(1536),
+        "(memory shown): expected 1536 KiB, not truncated to whole MiB | received: {settings:?}"
+    );
+    // A script that reads the settings and writes them back changes nothing and loosens nothing:
+    // it is refused before any dialog as a request with nothing to change.
+    let shown_back = KeepassSettingsChanges {
+        kdf: Some(settings.kdf.clone()),
+        kdf_memory_kib: settings.kdf_memory_kib,
+        kdf_iterations: settings.kdf_iterations,
+        kdf_parallelism: settings.kdf_parallelism,
+        ..Default::default()
+    };
+    let (reason, _) = refusal_reason(running.call(&set(shown_back)), ErrorCode::Failed);
+    assert_eq!(reason, "nothing-to-change");
+    assert_eq!(running.dialog.shown().len(), 1, "(dialog): expected only the first write's");
+}
+
+#[test]
+fn a_twofish_change_says_in_the_dialog_that_keepass_2_needs_a_plugin() {
+    let running =
+        FolderDaemon::start("settings-twofish", Shape::default(), &[DialogAnswer::Approve]);
+
+    changed(running.call(&set(KeepassSettingsChanges {
+        cipher: Some("twofish".into()),
+        ..Default::default()
+    })));
+
+    let asked = only_question(&running.dialog);
+    let prompt::Action::ChangeDatabaseSettings { changes } = asked.action else {
+        panic!("(action): expected a settings change | received: {:?}", asked.action);
+    };
+    assert_eq!(changes.len(), 1);
+    assert!(
+        changes[0].to.contains("KeePass 2 opens it only with a plugin"),
+        "(cipher line): expected the plugin named | received: {:?}",
+        changes[0]
+    );
 }

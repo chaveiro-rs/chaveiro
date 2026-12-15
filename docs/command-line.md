@@ -900,7 +900,7 @@ with the passwords in them; it starts on Deny.
 
 `vault keepass settings` with no option shows the database's key derivation, cipher,
 compression, name, description, recycle bin and history limits. It prints no secret, and
-`--json` has the same with the numbers apart. With an option it changes them, in one
+`--json` has the same with the numbers apart: the memory is `kdf_memory_kib`, exact to the KiB, and the same field takes it back. With an option it changes them, in one
 write:
 
 ```
@@ -922,10 +922,10 @@ Changed key-derivation, history-max-items of /home/ana/vault.kdbx.
 | Option | Sets | Accepted |
 | --- | --- | --- |
 | `--name <text>`, `--description <text>` | the database's name and description | any text |
-| `--cipher <name>` | the cipher | `aes256`, `chacha20`, `twofish` |
+| `--cipher <name>` | the cipher | `aes256`, `chacha20`, `twofish` (stock KeePass 2 opens a Twofish file only with its TwofishCipher plugin) |
 | `--compression <name>` | the compression | `gzip`, `none` |
 | `--kdf <name>` | the key derivation function | `argon2id`, `argon2d`, `aes-kdf` |
-| `--kdf-memory <MiB>` | Argon2 memory | 1 to 1024 |
+| `--kdf-memory <size>` | Argon2 memory | 1 to 1024 MiB; `64` is MiB, `1536KiB` is KiB |
 | `--kdf-iterations <n>` | Argon2 passes | 1 to 1024; memory in MiB times passes is at most 32768 |
 | `--kdf-parallelism <n>` | Argon2 lanes | 1 to 64 |
 | `--kdf-rounds <n>` | AES-KDF rounds | 60000 to 1000000000 |
@@ -945,9 +945,12 @@ that already has a weaker key derivation than the limits allow keeps it unless y
 it. This change has no window; it is the command line only.
 
 - **Loosening asks for the master password.** A change that lowers the memory, the passes,
-  the lanes or the AES-KDF rounds, or that moves Argon2id to Argon2d or either one to
-  AES-KDF, makes the database cheaper to guess a password for. The dialog says so and asks
-  for the master password, whatever the vault's CLI gate says; the agent derives the key
+  the lanes or the AES-KDF rounds, that moves Argon2id to Argon2d or Argon2 to AES-KDF,
+  or that moves from AES-KDF to Argon2 with any value under KeePassXC's defaults (10
+  passes, 64 MiB, 2 lanes), makes the database cheaper to guess a password for: the
+  numbers of the two functions do not compare, so only the defaults count as a raise
+  across them. The dialog says so and asks for the master password, whatever the vault's
+  CLI gate says; the agent derives the key
   again from what you type and compares it in constant time, and never keeps it. Raising
   the key derivation, and every other setting, is a click on Save. A program that can click
   the dialog cannot weaken the file.

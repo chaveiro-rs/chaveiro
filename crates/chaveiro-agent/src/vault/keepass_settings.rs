@@ -48,16 +48,28 @@ pub(crate) const MAX_HISTORY_BYTES: i64 = 1024 * 1024 * 1024;
 const BYTES_PER_MIB: i64 = 1024 * 1024;
 const KIB_PER_MIB: u64 = 1024;
 
+/// KeePassXC's Argon2 defaults for a new database: what a move from AES-KDF has to reach to
+/// count as a raise, and what `--kdf-defaults` and a move to Argon2 start from.
+const KEEPASSXC_DEFAULT_PASSES: u64 = 10;
+const KEEPASSXC_DEFAULT_MEMORY_KIB: u64 = 64 * KIB_PER_MIB;
+const KEEPASSXC_DEFAULT_LANES: u64 = 2;
+
 /// Whether `new` makes a guess at the master password cheaper than `old` does: less
 /// memory, fewer passes or fewer lanes, Argon2d for Argon2id, AES-KDF for Argon2, or fewer
-/// AES-KDF rounds. A change that raises everything it touches, or moves from AES-KDF to
-/// Argon2, is not one. The parameters of the two algorithms have no common measure, so a
-/// change of algorithm is judged by the weaker one it can move to, never by the numbers.
+/// AES-KDF rounds. A change that raises everything it touches is not one. The parameters of the
+/// two algorithms have no common measure, so a change of algorithm is judged by the weaker
+/// one it can move to, never by the numbers: AES-KDF to Argon2 is a raise only when every
+/// Argon2 value reaches the KeePassXC defaults, because 10^9 AES rounds is far dearer per
+/// guess than Argon2 at 1 MiB, one pass and one lane, which passes the file limits.
 #[must_use]
 pub(crate) fn kdf_loosens(old: KdfCost, new: KdfCost) -> bool {
     match (old, new) {
         (KdfCost::Argon2 { .. }, KdfCost::AesKdf { .. }) => true,
-        (KdfCost::AesKdf { .. }, KdfCost::Argon2 { .. }) => false,
+        (KdfCost::AesKdf { .. }, KdfCost::Argon2 { iterations, memory_kib, parallelism, .. }) => {
+            iterations < KEEPASSXC_DEFAULT_PASSES
+                || memory_kib < KEEPASSXC_DEFAULT_MEMORY_KIB
+                || parallelism < KEEPASSXC_DEFAULT_LANES
+        }
         (KdfCost::AesKdf { rounds: before }, KdfCost::AesKdf { rounds: after }) => after < before,
         (
             KdfCost::Argon2 {
@@ -148,7 +160,8 @@ fn cipher_words(name: &str) -> String {
     match name {
         "aes256" => "AES-256".to_owned(),
         "chacha20" => "ChaCha20".to_owned(),
-        "twofish" => "Twofish".to_owned(),
+        // Stock KeePass 2 has no Twofish: it opens such a file only with the TwofishCipher plugin.
+        "twofish" => "Twofish (KeePass 2 opens it only with a plugin)".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -185,11 +198,11 @@ fn resolved_kdf(
 ) -> Result<KdfCost, Refusal> {
     let defaults = KdfCost::Argon2 {
         variant: Argon2Variant::Id,
-        iterations: 10,
-        memory_kib: 64 * KIB_PER_MIB,
-        parallelism: 2,
+        iterations: KEEPASSXC_DEFAULT_PASSES,
+        memory_kib: KEEPASSXC_DEFAULT_MEMORY_KIB,
+        parallelism: KEEPASSXC_DEFAULT_LANES,
     };
-    let argon2_parameters = asked.kdf_memory_mib.is_some()
+    let argon2_parameters = asked.kdf_memory_kib.is_some()
         || asked.kdf_iterations.is_some()
         || asked.kdf_parallelism.is_some();
     // Starts from the defaults when asked to, and otherwise from what the file has.
@@ -210,14 +223,16 @@ fn resolved_kdf(
                 KdfCost::Argon2 { iterations, memory_kib, parallelism, .. } => {
                     (iterations, memory_kib, parallelism)
                 }
-                _ => (10, 64 * KIB_PER_MIB, 2),
+                _ => (
+                    KEEPASSXC_DEFAULT_PASSES,
+                    KEEPASSXC_DEFAULT_MEMORY_KIB,
+                    KEEPASSXC_DEFAULT_LANES,
+                ),
             };
             KdfCost::Argon2 {
                 variant,
                 iterations: asked.kdf_iterations.unwrap_or(iterations),
-                memory_kib: asked
-                    .kdf_memory_mib
-                    .map_or(memory_kib, |mib| mib.saturating_mul(KIB_PER_MIB)),
+                memory_kib: asked.kdf_memory_kib.unwrap_or(memory_kib),
                 parallelism: asked.kdf_parallelism.map_or(parallelism, u64::from),
             }
         }
@@ -344,7 +359,7 @@ pub(super) fn plan(
     }
     let asks_kdf = asked.kdf.is_some()
         || asked.kdf_defaults
-        || asked.kdf_memory_mib.is_some()
+        || asked.kdf_memory_kib.is_some()
         || asked.kdf_iterations.is_some()
         || asked.kdf_parallelism.is_some()
         || asked.kdf_rounds.is_some();
@@ -414,13 +429,10 @@ pub(super) fn plan(
 
 /// The settings as the protocol carries them.
 fn settings_answer(vault: &OpenVault, settings: &DatabaseSettings) -> KeepassSettings {
-    let (kdf_memory_mib, kdf_iterations, kdf_parallelism, kdf_rounds) = match settings.kdf {
-        KdfCost::Argon2 { iterations, memory_kib, parallelism, .. } => (
-            Some(memory_kib / KIB_PER_MIB),
-            Some(iterations),
-            u32::try_from(parallelism).ok(),
-            None,
-        ),
+    let (kdf_memory_kib, kdf_iterations, kdf_parallelism, kdf_rounds) = match settings.kdf {
+        KdfCost::Argon2 { iterations, memory_kib, parallelism, .. } => {
+            (Some(memory_kib), Some(iterations), u32::try_from(parallelism).ok(), None)
+        }
         KdfCost::AesKdf { rounds } => (None, None, None, Some(rounds)),
         KdfCost::Pbkdf2 { .. } => (None, None, None, None),
     };
@@ -433,7 +445,7 @@ fn settings_answer(vault: &OpenVault, settings: &DatabaseSettings) -> KeepassSet
         compression: settings.compression.clone(),
         key_derivation: settings.kdf.to_string(),
         kdf: kdf_name(settings.kdf).to_owned(),
-        kdf_memory_mib,
+        kdf_memory_kib,
         kdf_iterations,
         kdf_parallelism,
         kdf_rounds,
@@ -602,9 +614,9 @@ mod tests {
 
     const ARGON2ID: KdfCost = KdfCost::Argon2 {
         variant: Argon2Variant::Id,
-        iterations: 10,
+        iterations: KEEPASSXC_DEFAULT_PASSES,
         memory_kib: 64 * 1024,
-        parallelism: 2,
+        parallelism: KEEPASSXC_DEFAULT_LANES,
     };
 
     const fn argon2(
@@ -614,6 +626,16 @@ mod tests {
         lanes: u64,
     ) -> KdfCost {
         KdfCost::Argon2 { variant, iterations, memory_kib: memory_mib * 1024, parallelism: lanes }
+    }
+
+    #[test]
+    fn twofish_is_worded_with_the_plugin_it_needs_in_keepass_2() {
+        assert_eq!(cipher_words("aes256"), "AES-256");
+        assert!(
+            cipher_words("twofish").contains("KeePass 2 opens it only with a plugin"),
+            "(twofish): expected the plugin named | received: {}",
+            cipher_words("twofish")
+        );
     }
 
     #[test]
@@ -648,7 +670,23 @@ mod tests {
     fn aes_kdf_is_a_loosening_from_argon2_and_fewer_aes_rounds_loosen() {
         let aes = |rounds| KdfCost::AesKdf { rounds };
         assert!(kdf_loosens(ARGON2ID, aes(1_000_000_000)), "(Argon2 to AES-KDF)");
-        assert!(!kdf_loosens(aes(100_000), ARGON2ID), "(AES-KDF to Argon2)");
+        // The numbers of the two do not compare: a move to Argon2 is a raise only at the
+        // KeePassXC defaults or above in every parameter, whatever the rounds it leaves.
+        let id = Argon2Variant::Id;
+        for (label, new, loosens) in [
+            ("the defaults", ARGON2ID, false),
+            ("above the defaults", argon2(id, 20, 128, 4), false),
+            ("one pass, 1 MiB and one lane", argon2(id, 1, 1, 1), true),
+            ("one pass short", argon2(id, 9, 64, 2), true),
+            ("memory short", argon2(id, 10, 63, 2), true),
+            ("one lane", argon2(id, 10, 64, 1), true),
+        ] {
+            assert_eq!(
+                kdf_loosens(aes(1_000_000_000), new),
+                loosens,
+                "(AES-KDF to {label}): {new}"
+            );
+        }
         assert!(kdf_loosens(aes(100_000), aes(99_999)), "(fewer rounds)");
         assert!(!kdf_loosens(aes(100_000), aes(100_001)), "(more rounds)");
         assert!(!kdf_loosens(aes(100_000), aes(100_000)), "(same rounds)");
@@ -697,8 +735,10 @@ mod tests {
 
     #[test]
     fn a_partial_key_derivation_change_keeps_the_parameters_it_does_not_name() {
-        let plan =
-            planned(KeepassSettingsChanges { kdf_memory_mib: Some(128), ..Default::default() });
+        let plan = planned(KeepassSettingsChanges {
+            kdf_memory_kib: Some(128 * 1024),
+            ..Default::default()
+        });
         assert_eq!(plan.write.kdf, Some(argon2(Argon2Variant::Id, 10, 128, 2)));
         assert_eq!(
             (plan.lines[0].from.as_str(), plan.lines[0].to.as_str()),

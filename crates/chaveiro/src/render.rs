@@ -4066,7 +4066,7 @@ mod tests {
             compression: "gzip".into(),
             key_derivation: "Argon2id, 64 MiB, 10 passes, 2 lanes".into(),
             kdf: "argon2id".into(),
-            kdf_memory_mib: Some(64),
+            kdf_memory_kib: Some(64 * 1024),
             kdf_iterations: Some(10),
             kdf_parallelism: Some(2),
             kdf_rounds: None,

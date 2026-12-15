@@ -2544,9 +2544,9 @@ pub struct KeepassSettingsChanges {
     /// The key derivation function: `argon2id`, `argon2d` or `aes-kdf`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kdf: Option<String>,
-    /// Argon2 memory in MiB.
+    /// Argon2 memory in KiB, exactly as the file holds it, so what is shown can be sent back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kdf_memory_mib: Option<u64>,
+    pub kdf_memory_kib: Option<u64>,
     /// Argon2 passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kdf_iterations: Option<u64>,
@@ -2590,9 +2590,9 @@ pub struct KeepassSettings {
     pub key_derivation: String,
     /// The key derivation function, as [`KeepassSettingsChanges::kdf`] names it.
     pub kdf: String,
-    /// Argon2 memory in MiB; absent for AES-KDF.
+    /// Argon2 memory in KiB, exactly as the file holds it; absent for AES-KDF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kdf_memory_mib: Option<u64>,
+    pub kdf_memory_kib: Option<u64>,
     /// Argon2 passes; absent for AES-KDF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kdf_iterations: Option<u64>,
@@ -4382,7 +4382,7 @@ mod tests {
             &Response::VaultKeepassSettingsChanged(KeepassSettingsChanged {
                 changed: vec!["name".into()],
                 settings: KeepassSettings {
-                    kdf_memory_mib: None,
+                    kdf_memory_kib: None,
                     kdf_iterations: None,
                     kdf_parallelism: None,
                     kdf_rounds: Some(100_000),
@@ -6355,7 +6355,7 @@ mod tests {
             name: Some("Home".into()),
             cipher: Some("chacha20".into()),
             kdf: Some("argon2id".into()),
-            kdf_memory_mib: Some(128),
+            kdf_memory_kib: Some(128 * 1024),
             kdf_iterations: Some(12),
             kdf_parallelism: Some(4),
             recycle_bin: Some(false),
@@ -6374,7 +6374,7 @@ mod tests {
             compression: "gzip".into(),
             key_derivation: "Argon2id, 64 MiB, 10 iterations, parallelism 2".into(),
             kdf: "argon2id".into(),
-            kdf_memory_mib: Some(64),
+            kdf_memory_kib: Some(64 * 1024),
             kdf_iterations: Some(10),
             kdf_parallelism: Some(2),
             kdf_rounds: None,

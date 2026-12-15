@@ -2260,7 +2260,8 @@ and the compression, which every other save leaves as the file has them. The key
 is written with a new seed and the same composite key, so the password keeps opening it,
 and the copy is opened again with that key before it takes the database's place.
 - **Loosening takes the master password.** A change that lowers the Argon2 memory, passes
-  or lanes, lowers the AES-KDF rounds, or moves Argon2id to Argon2d or to AES-KDF makes a
+  or lanes, lowers the AES-KDF rounds, moves Argon2id to Argon2d or to AES-KDF, or moves from
+  AES-KDF to Argon2 under KeePassXC's defaults in any value, makes a
   stolen copy of the file cheaper to attack. The agent's dialog says so and asks for the
   master password, whatever the vault's CLI gate says, and the agent derives the key again
   from it and compares in constant time before it writes; the password is not kept. A

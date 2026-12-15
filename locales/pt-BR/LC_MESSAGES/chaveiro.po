@@ -281,8 +281,8 @@ msgstr "gzip ou none (vault keepass settings)"
 msgid "argon2id, argon2d or aes-kdf (vault keepass settings). Moving to\na cheaper function, or lowering a number below, asks for the\nmaster password"
 msgstr "argon2id, argon2d ou aes-kdf (vault keepass settings). Trocar por\numa função mais barata, ou baixar um número abaixo, pede a\nsenha mestra"
 
-msgid "Argon2 memory, 1 to 1024 MiB (vault keepass settings)"
-msgstr "Memória do Argon2, de 1 a 1024 MiB (vault keepass settings)"
+msgid "Argon2 memory, 1 to 1024 MiB; 64 is MiB, 1536KiB is KiB\n(vault keepass settings)"
+msgstr "Memória do Argon2, de 1 a 1024 MiB; 64 é MiB, 1536KiB é KiB\n(vault keepass settings)"
 
 msgid "Argon2 passes, 1 to 1024; memory times passes is at most\n32768 MiB (vault keepass settings)"
 msgstr "Passagens do Argon2, de 1 a 1024; memória vezes passagens\nno máximo 32768 MiB (vault keepass settings)"
