@@ -34,6 +34,9 @@ pub enum HostFault {
     /// An IPv4 address that is not four plain decimal parts: a shorthand, hexadecimal or
     /// out-of-range parts, or a trailing dot.
     NumericShorthand,
+    /// A bracketed host that is not an IPv6 address, or text after its `]` that is not
+    /// `:port`. A zone id (`[fe80::1%25eth0]`) is refused too: no server needs one.
+    BadIpv6Literal,
 }
 
 impl HostFault {
@@ -48,16 +51,43 @@ impl HostFault {
             Self::NumericShorthand => {
                 "an IPv4 address of four decimal parts a.b.c.d (no shorthand, hex or trailing dot)"
             }
+            Self::BadIpv6Literal => {
+                "an IPv6 address in brackets, alone or followed by :port (no zone id)"
+            }
         }
     }
 }
 
+/// The host of `authority`, `host[:port]`, brackets kept on an IPv6 literal. Nothing may
+/// follow a literal's `]` but `:` and the port's digits: a parser that stops at the `]`
+/// would otherwise read `[::1]evil.example` as loopback while another reads the whole as
+/// the host. For a name the port's text is not checked here.
+///
+/// # Errors
+/// [`HostFault::BadIpv6Literal`] for a literal with no `]` or with other text after it.
+pub fn authority_host(authority: &str) -> Result<&str, HostFault> {
+    if !authority.starts_with('[') {
+        return Ok(authority.split(':').next().unwrap_or_default());
+    }
+    let Some(end) = authority.find(']') else { return Err(HostFault::BadIpv6Literal) };
+    let (host, after) = authority.split_at(end + 1);
+    let well_formed = after.is_empty()
+        || after
+            .strip_prefix(':')
+            .is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()));
+    if well_formed { Ok(host) } else { Err(HostFault::BadIpv6Literal) }
+}
+
 /// Why `host`, a server URL's host without its port, is refused, or `None` when it may be
-/// used. An empty host is the caller's to refuse; an IPv6 literal in brackets is left alone.
+/// used. An empty host is the caller's to refuse. An IPv6 literal in brackets must hold an
+/// IPv6 address.
 #[must_use]
 pub fn host_fault(host: &str) -> Option<HostFault> {
-    if host.starts_with('[') {
-        return None;
+    if let Some(inside) = host.strip_prefix('[') {
+        let is_address = inside
+            .strip_suffix(']')
+            .is_some_and(|address| address.parse::<std::net::Ipv6Addr>().is_ok());
+        return (!is_address).then_some(HostFault::BadIpv6Literal);
     }
     // The same mapping the connection and the dialogs take: a fullwidth digit or an
     // ideographic full stop is an ASCII one by then.
@@ -232,8 +262,67 @@ mod tests {
     }
 
     #[test]
+    fn a_bracketed_host_must_be_an_ipv6_address() {
+        for host in ["[::1]", "[2001:DB8::1]", "[::ffff:127.0.0.1]", "[fe80::1]"] {
+            assert_eq!(host_fault(host), None, "(host {host:?}): expected it taken");
+        }
+        for host in [
+            "[]",
+            "[evil.example]",
+            "[127.0.0.1]",
+            "[::1",
+            "[::1]evil.example",
+            "[::g]",
+            // A zone id: refused, no server needs a link-local address.
+            "[fe80::1%25eth0]",
+            "[fe80::1%eth0]",
+        ] {
+            assert_eq!(
+                host_fault(host),
+                Some(HostFault::BadIpv6Literal),
+                "(host {host:?}): expected a refusal as an IPv6 literal"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_but_a_port_follows_an_ipv6_literal() {
+        for (authority, host) in [
+            ("[::1]", "[::1]"),
+            ("[::1]:8222", "[::1]"),
+            ("[2001:db8::1]:443", "[2001:db8::1]"),
+            ("vault.example.com", "vault.example.com"),
+            ("vault.example.com:8443", "vault.example.com"),
+            ("", ""),
+        ] {
+            assert_eq!(authority_host(authority), Ok(host), "(authority {authority:?})");
+        }
+        for authority in [
+            "[::1]evil.example",
+            "[::1]evil.example:8222",
+            "[::1]:",
+            "[::1]:80a",
+            "[::1]:8222:1",
+            "[::1]x:8222",
+            "[::1",
+            "[",
+        ] {
+            assert_eq!(
+                authority_host(authority),
+                Err(HostFault::BadIpv6Literal),
+                "(authority {authority:?}): expected a refusal"
+            );
+        }
+    }
+
+    #[test]
     fn every_refusal_says_what_a_host_needs() {
-        for fault in [HostFault::NotAHost, HostFault::LeadingZero, HostFault::NumericShorthand] {
+        for fault in [
+            HostFault::NotAHost,
+            HostFault::LeadingZero,
+            HostFault::NumericShorthand,
+            HostFault::BadIpv6Literal,
+        ] {
             assert!(!fault.expected().is_empty(), "(fault {fault:?}): expected a description");
         }
         assert_ne!(HostFault::NotAHost.expected(), HostFault::NumericShorthand.expected());

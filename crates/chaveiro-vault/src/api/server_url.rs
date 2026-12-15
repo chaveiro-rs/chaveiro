@@ -44,11 +44,10 @@ impl ServerUrl {
         if authority.contains('@') {
             return Err(invalid("no credentials in the URL"));
         }
-        let host = if authority.starts_with('[') {
-            authority.split_inclusive(']').next().unwrap_or_default()
-        } else {
-            authority.split(':').next().unwrap_or_default()
-        };
+        // An IPv6 literal keeps its brackets, and nothing but a port may follow it:
+        // `[::1]evil.example` is no loopback host. The configuration runs the same split.
+        let host =
+            server_host::authority_host(authority).map_err(|fault| invalid(fault.expected()))?;
         if host.is_empty() {
             return Err(invalid("a host"));
         }
@@ -252,7 +251,39 @@ mod tests {
         "vault|.example.com",
         "vault^.example.com",
         "vault\u{ff20}evil.example",
+        // An IPv6 literal with text after its `]`, one that holds no IPv6 address, and a
+        // zone id.
+        "[::1]evil.example",
+        "[::1]x",
+        "[::1",
+        "[evil.example]",
+        "[]",
+        "[fe80::1%25eth0]",
+        "[fe80::1%eth0]",
     ];
+
+    /// What `ureq`'s URI parser (`http::Uri`) does with the IPv6 forms refused here, kept so
+    /// the reason to refuse them stays checked: it drops text after the `]` and reads the
+    /// literal alone as the host, so `http://[::1]evil.example` would connect to loopback
+    /// while a parser that reads the whole authority sees another name. A zone id it keeps
+    /// in the host, and nothing here shows the connector resolves one, so it is refused.
+    #[test]
+    fn ureq_drops_text_after_a_bracket_so_it_is_refused_here() {
+        for (url, host) in [
+            ("http://[::1]evil.example/api", "[::1]"),
+            ("http://[::1]x:8222/api", "[::1]"),
+            ("http://[fe80::1%25eth0]/api", "[fe80::1%25eth0]"),
+        ] {
+            let uri: ureq::http::Uri = url.parse().unwrap_or_else(|error| {
+                panic!("(url {url:?}): expected ureq to parse it | received: {error}")
+            });
+            assert_eq!(uri.host(), Some(host), "(url {url:?}): expected the host ureq reads");
+            assert!(
+                ServerUrl::parse(&url.replace("/api", "")).is_err(),
+                "(url {url:?}): expected the client to refuse it | received: taken"
+            );
+        }
+    }
 
     /// Issue #341: every shorthand and every host a URL cannot hold is refused with the
     /// reason that names it, for https and for http, and `http://127.1` is refused as a
