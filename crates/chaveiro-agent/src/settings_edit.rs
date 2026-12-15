@@ -6,7 +6,7 @@
 //! The daemon does the whole edit, as for a policy edit: it writes the change into the file
 //! it loaded, keeping comments and layout ([`rewrite_settings`]), and loads what it wrote.
 //! What the new file loosens is found and asked about exactly as for a reload
-//! ([`reload_approval::approve_loosening`]): a longer timer, a lock event turned off, a
+//! ([`crate::reload_approval::approve_loosening`]): a longer timer, a lock event turned off, a
 //! weaker gate open the reload's dialog, in the daemon's own dialog only, and are recorded
 //! as `policy`. A change that loosens nothing is written at once and recorded too.
 
