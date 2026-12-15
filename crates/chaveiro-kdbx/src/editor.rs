@@ -315,6 +315,29 @@ pub struct GroupSummary {
     pub entries: usize,
 }
 
+/// Something a history item has that its entry does not, by name: never the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Difference {
+    /// A string of this key, one the other has not or whose text or protection differs.
+    String(String),
+    /// An attachment of this name, one the other has not or whose bytes differ.
+    Attachment(String),
+    /// The tags.
+    Tags,
+    /// Something else a restore would bring back: the icon, the colours, the auto-type.
+    Other,
+}
+
+/// One history item of an entry, as [`Editor::history_differences`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryDifferences {
+    /// When the item was last modified, in Unix seconds, when the file says.
+    pub modified: Option<i64>,
+    /// What differs between the item and the entry as it is now; empty when restoring the
+    /// item would change nothing.
+    pub differs: Vec<Difference>,
+}
+
 /// What a change did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Applied {
