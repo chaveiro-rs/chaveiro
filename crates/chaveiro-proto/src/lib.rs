@@ -2653,6 +2653,9 @@ pub enum SshKeyState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remaining_seconds: Option<u64>,
     },
+    /// Kept by a device, such as a security key, that signs when asked: nothing is
+    /// decrypted, so there is nothing to unlock or lock.
+    OnDevice,
 }
 
 /// A key's policy, each value written as the configuration file writes it.
@@ -5795,6 +5798,9 @@ mod tests {
         let locked = SshKey { state: SshKeyState::Locked, ..sample_key() };
         let json = serde_json::to_string(&locked).unwrap();
         assert!(json.contains(r#""state":"locked","passphrase""#), "received: {json}");
+        let on_device = SshKey { state: SshKeyState::OnDevice, ..sample_key() };
+        let json = serde_json::to_string(&on_device).unwrap();
+        assert!(json.contains(r#""state":"on-device""#), "received: {json}");
     }
 
     fn refusal(line: &str) -> ControlError {

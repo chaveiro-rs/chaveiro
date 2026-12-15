@@ -31,8 +31,9 @@ use zeroize::Zeroize;
 use crate::certificate::{
     CertificateError, CertificateReading, CertificateSource, UserCertificate, Validity,
 };
+use crate::device::{DeviceError, SigningSource};
 use crate::hosts::HostResolver;
-use crate::key::{KeySource, PublicKeyInfo, QuickUnlockOffer, QuickUnlockRefusal, UnlockError};
+use crate::key::{KeyBacking, PublicKeyInfo, QuickUnlockOffer, QuickUnlockRefusal, UnlockError};
 use crate::origin::{Classified, HostKey, Purpose, Route, SessionBinds, Transport, Violation};
 use crate::sign::{SignError, is_rsa_key_blob, sign};
 
@@ -131,8 +132,9 @@ pub struct KeyEntry {
     pub policy: KeyPolicy,
     /// Whether the key is a file or a vault item.
     pub kind: proto::KeySource,
-    /// Where the private half comes from.
-    pub source: Box<dyn KeySource>,
+    /// Where the private half is: a source that gives it to the agent, or a device that
+    /// keeps it and signs.
+    pub source: KeyBacking,
     /// Where the key's SSH user certificate comes from, for a key that may have one. The
     /// agent asks it each time identities are requested.
     pub certificate: Option<Box<dyn CertificateSource>>,
@@ -285,6 +287,8 @@ pub enum KeyState {
         /// Time until the key locks itself.
         remaining: Option<Duration>,
     },
+    /// Kept by a device that signs when asked: there is nothing to unlock or lock.
+    OnDevice,
 }
 
 /// A key and its current state, for the CLI and the GUI.
@@ -528,8 +532,28 @@ struct Described {
     host_label: Option<String>,
 }
 
-struct Approved {
-    material: SecretBytes,
+/// What signs a request once it may be signed: the decrypted private key, or the device
+/// that keeps it.
+enum KeyAtHand<'entry> {
+    /// The private key in OpenSSH binary encoding.
+    Material(SecretBytes),
+    /// The key's device, asked for the signature.
+    Device(&'entry dyn SigningSource),
+}
+
+impl<'entry> KeyAtHand<'entry> {
+    /// The key of `entry` as the agent can have it without a secret: the device of a
+    /// device key, or what the source gives for `secret`.
+    fn unlock(entry: &'entry KeyEntry, secret: Option<&str>) -> Result<Self, UnlockError> {
+        match &entry.source {
+            KeyBacking::PrivateKey(source) => source.unlock(secret).map(Self::Material),
+            KeyBacking::Device(device) => Ok(Self::Device(&**device)),
+        }
+    }
+}
+
+struct Approved<'entry> {
+    key: KeyAtHand<'entry>,
     /// The retention to apply, when the approval unlocked the key.
     retain: Option<Retention>,
     /// How long the requesting process is allowed without another dialog, when the user
@@ -541,7 +565,7 @@ struct Approved {
     by_quick_unlock: bool,
 }
 
-impl Approved {
+impl Approved<'_> {
     /// Cuts what the approval allows beyond this signature down to what `policy` allows:
     /// no retention past its ceiling, and no burst when it forbids one.
     fn limit_to(&mut self, policy: &KeyPolicy) {
@@ -556,7 +580,7 @@ impl Approved {
 }
 
 /// The policy to decide with: the one the key's source vouches for now, or else the one
-/// the key was listed with. See [`KeySource::policy_now`].
+/// the key was listed with. See [`crate::key::KeySource::policy_now`].
 fn policy_in_effect(entry: &KeyEntry) -> Cow<'_, KeyPolicy> {
     entry.source.policy_now().map_or(Cow::Borrowed(&entry.policy), Cow::Owned)
 }
@@ -770,6 +794,7 @@ impl Agent {
                                 .map(|expires_at| expires_at.saturating_duration_since(now)),
                         }
                     }
+                    _ if matches!(slot.entry.source, KeyBacking::Device(_)) => KeyState::OnDevice,
                     _ if slot.entry.source.is_ready() => KeyState::Unlocked { remaining: None },
                     _ => KeyState::Locked,
                 };
@@ -814,7 +839,13 @@ impl Agent {
                     "(key): expected the fingerprint of a served key | received: {fingerprint:?}"
                 ))
             })?;
-        entry.source.unlock(Some(secret)).map(drop)
+        match entry.source.private_key_source() {
+            Some(source) => source.unlock(Some(secret)).map(drop),
+            None => Err(UnlockError::Unavailable(format!(
+                "(key {}): expected a key with a secret to check | received: a key its device keeps",
+                entry.name
+            ))),
+        }
     }
 
     /// Locks one key by name, or every key, because the user asked. Returns how many were
@@ -1124,7 +1155,7 @@ impl Agent {
                 }
             }
             let now = self.clock.now();
-            let ready = self.ready_material(&entry, now);
+            let ready = self.ready_key(&entry, now);
             let burst_granted = lineage.is_some_and(|lineage| {
                 self.state().grants.covers(
                     &entry.public.fingerprint,
@@ -1146,10 +1177,10 @@ impl Agent {
                     return Err(self.refuse(event, AuditOutcome::Refused, reason.as_str()));
                 }
                 Decision::Proceed => {
-                    let material = match ready {
-                        Some(material) => material,
-                        None => match entry.source.unlock(None) {
-                            Ok(material) => material,
+                    let key = match ready {
+                        Some(key) => key,
+                        None => match KeyAtHand::unlock(&entry, None) {
+                            Ok(key) => key,
                             Err(error) => {
                                 return Err(self.refuse(
                                     event,
@@ -1161,7 +1192,7 @@ impl Agent {
                     };
                     let approval =
                         if burst_granted && policy.gate != Gate::None { "burst" } else { "none" };
-                    return self.finish(event, &material, data, flags, approval);
+                    return self.finish(event, &key, data, flags, approval);
                 }
                 Decision::Ask(_) if turn.is_none() => {
                     // Refused a moment ago: no dialog, and no wait in line for one.
@@ -1250,7 +1281,7 @@ impl Agent {
                         Ask::Passphrase => "passphrase",
                         Ask::MasterPassword => "master-password",
                     };
-                    return self.finish(event, &approved.material, data, flags, approval);
+                    return self.finish(event, &approved.key, data, flags, approval);
                 }
             }
         }
@@ -1297,30 +1328,47 @@ impl Agent {
     fn finish(
         &self,
         mut event: AuditEvent,
-        material: &SecretBytes,
+        key: &KeyAtHand<'_>,
         data: &[u8],
         flags: SignFlags,
         approval: &str,
     ) -> Result<Vec<u8>, Refusal> {
         event.approval = Some(approval.to_owned());
         let started = Instant::now();
-        let signed = sign(material, data, flags);
-        let key = event.subject.as_deref().unwrap_or_default();
-        self.timed(SignTiming::Signed { key, took: started.elapsed() });
+        let signed = match key {
+            KeyAtHand::Material(material) => {
+                sign(material, data, flags).map_err(|error| match error {
+                    SignError::Sha1Refused => "sha1-refused",
+                    SignError::CorruptKey(_) => "corrupt-key",
+                    SignError::Failed(_) => "sign-failed",
+                })
+            }
+            KeyAtHand::Device(device) => {
+                device.sign(data, flags).map_err(|error: DeviceError| error.audit_reason())
+            }
+        };
+        let name = event.subject.as_deref().unwrap_or_default();
+        self.timed(SignTiming::Signed { key: name, took: started.elapsed() });
         match signed {
             Ok(signature) => {
                 event.outcome = AuditOutcome::Allowed;
                 self.audit.record(event);
                 Ok(signature)
             }
-            Err(error) => {
-                let reason = match error {
-                    SignError::Sha1Refused => "sha1-refused",
-                    SignError::CorruptKey(_) => "corrupt-key",
-                    SignError::Failed(_) => "sign-failed",
-                };
-                Err(self.refuse(event, AuditOutcome::Failed, reason))
-            }
+            Err(reason) => Err(self.refuse(event, AuditOutcome::Failed, reason)),
+        }
+    }
+
+    /// The key, if it is at hand without asking: a device key always is; a decrypted key
+    /// when it is retained and not expired, or offered by the source.
+    fn ready_key<'entry>(
+        &self,
+        entry: &'entry Arc<KeyEntry>,
+        now: Instant,
+    ) -> Option<KeyAtHand<'entry>> {
+        match &entry.source {
+            KeyBacking::Device(device) => Some(KeyAtHand::Device(&**device)),
+            KeyBacking::PrivateKey(_) => self.ready_material(entry, now).map(KeyAtHand::Material),
         }
     }
 
@@ -1362,7 +1410,7 @@ impl Agent {
         if ran_out {
             self.keys_changed();
         }
-        entry.source.ready()
+        entry.source.private_key_source().and_then(|source| source.ready())
     }
 
     /// `distribution` is the WSL distribution the requester named, if any. `container` is
@@ -1492,19 +1540,19 @@ impl Agent {
         }
     }
 
-    /// Runs one dialog through `approver`. On approval returns the key material and what
-    /// the user chose.
+    /// Runs one dialog through `approver`. On approval returns the key and what the user
+    /// chose.
     #[expect(clippy::too_many_arguments, reason = "one dialog needs all of it")]
-    fn prompt(
+    fn prompt<'entry>(
         &self,
         approver: &dyn Approver,
-        entry: &Arc<KeyEntry>,
+        entry: &'entry Arc<KeyEntry>,
         described: &Described,
         requester: &Requester,
         plan: &AskPlan,
-        ready: Option<SecretBytes>,
+        ready: Option<KeyAtHand<'entry>>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Approved, (AuditOutcome, &'static str)> {
+    ) -> Result<Approved<'entry>, (AuditOutcome, &'static str)> {
         let id = self.next_request_id.fetch_add(1, Ordering::Relaxed).to_string();
         let settings = self.settings();
         let offered_burst =
@@ -1593,7 +1641,7 @@ impl Agent {
                     }
                     Ok(material) => {
                         approved = Some(Approved {
-                            material,
+                            key: KeyAtHand::Material(material),
                             retain: None,
                             burst: offered_burst.filter(|_| response.burst),
                             by_quick_unlock: true,
@@ -1614,8 +1662,8 @@ impl Agent {
                 // A click approves the use of a key that is already at hand. An
                 // unprotected key is read from its file now.
                 Ask::Confirm => match ready.take() {
-                    Some(material) => Ok((material, None)),
-                    None => entry.source.unlock(None).map(|material| (material, None)),
+                    Some(key) => Ok((key, None)),
+                    None => KeyAtHand::unlock(entry, None).map(|key| (key, None)),
                 },
                 Ask::Passphrase | Ask::MasterPassword => {
                     let Some(secret) =
@@ -1625,19 +1673,19 @@ impl Agent {
                             message: secret_required_message(plan.ask).to_owned(),
                         };
                     };
-                    entry.source.unlock(Some(secret.expose())).map(|material| {
+                    KeyAtHand::unlock(entry, Some(secret.expose())).map(|key| {
                         let retain = plan
                             .retention
                             .is_some()
                             .then(|| plan.resolve_retention(response.retention.as_deref()));
-                        (material, retain)
+                        (key, retain)
                     })
                 }
             };
             match unlocked {
-                Ok((material, retain)) => {
+                Ok((key, retain)) => {
                     approved = Some(Approved {
-                        material,
+                        key,
                         retain,
                         burst: offered_burst.filter(|_| response.burst),
                         by_quick_unlock: false,
@@ -1707,23 +1755,29 @@ impl Agent {
         entry: &Arc<KeyEntry>,
         origin: &Origin,
         lineage: Option<&Lineage>,
-        approved: &Approved,
+        approved: &Approved<'_>,
         now: Instant,
     ) {
         // Sealed before the state is locked, so the backend call does not hold up other
         // requests. A key that does not seal is not retained, and the next signature asks
-        // again.
+        // again. A device key has nothing to keep.
+        let material = match &approved.key {
+            KeyAtHand::Material(material) => Some(material),
+            KeyAtHand::Device(_) => None,
+        };
         let sealed =
-            approved.retain.filter(|retain| *retain > Retention::Never).and_then(|retain| {
-                let expires_at = match retain {
-                    // A duration from configuration or the vault can be too large to add
-                    // to the clock; such a deadline is as good as never, so the key stays
-                    // for the session instead of the addition panicking.
-                    Retention::For(duration) => now.checked_add(duration),
-                    Retention::Never | Retention::Session => None,
-                };
-                Retained::seal(&approved.material, expires_at).ok()
-            });
+            approved.retain.filter(|retain| *retain > Retention::Never).zip(material).and_then(
+                |(retain, material)| {
+                    let expires_at = match retain {
+                        // A duration from configuration or the vault can be too large to add
+                        // to the clock; such a deadline is as good as never, so the key stays
+                        // for the session instead of the addition panicking.
+                        Retention::For(duration) => now.checked_add(duration),
+                        Retention::Never | Retention::Session => None,
+                    };
+                    Retained::seal(material, expires_at).ok()
+                },
+            );
         let mut state = self.state();
         let mut retained = false;
         if let Some(sealed) = sealed

@@ -839,6 +839,10 @@ msgctxt "key state"
 msgid "unlocked"
 msgstr "desbloqueada"
 
+msgctxt "key state"
+msgid "on device"
+msgstr "no dispositivo"
+
 msgctxt "certificate"
 msgid "unusable"
 msgstr "inutilizável"

@@ -1982,6 +1982,10 @@ msgid "Unlocked"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Signs on its device"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "One click per use"
 msgstr ""
 

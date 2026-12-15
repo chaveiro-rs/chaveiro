@@ -9,7 +9,7 @@ use chaveiro_prompt_proto as proto;
 use chaveiro_proto::ProblemKind;
 use chaveiro_ssh::agent::KeyEntry;
 use chaveiro_ssh::certificate::FileCertificate;
-use chaveiro_ssh::key::FileKeySource;
+use chaveiro_ssh::key::{FileKeySource, KeyBacking};
 
 /// Something the agent reports as a problem in its status: a configured key it cannot
 /// serve, and why, or a notice about the vault or a setting a reload could not apply.
@@ -77,7 +77,7 @@ pub fn load_file_keys(config: &Config, home: &Path) -> LoadedKeys {
                     public,
                     policy: policy.clone(),
                     kind: proto::KeySource::File,
-                    source: Box::new(source),
+                    source: KeyBacking::PrivateKey(Box::new(source)),
                     certificate: Some(Box::new(certificate_file)),
                 });
             }

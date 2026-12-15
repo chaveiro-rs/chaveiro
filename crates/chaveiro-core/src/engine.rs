@@ -17,6 +17,10 @@ pub enum Protection {
     MasterPassword,
     /// Nothing: a key file stored unencrypted, accepted with `allow_unencrypted`.
     Unprotected,
+    /// A device that keeps the private key and signs on request: a FIDO security key, a
+    /// TPM, a Secure Enclave. Nothing is typed into chaveiro and nothing is decrypted; the
+    /// device asks for its own touch or PIN when it signs.
+    Device,
 }
 
 /// Whether the decrypted secret is in memory right now.
@@ -164,7 +168,7 @@ pub fn decide(request: &UseRequest<'_>) -> Decision {
     let secret_ask = match protection {
         Protection::Passphrase => Some(Ask::Passphrase),
         Protection::MasterPassword => Some(Ask::MasterPassword),
-        Protection::Unprotected => None,
+        Protection::Unprotected | Protection::Device => None,
     };
     let unlocks = material == Material::Locked && secret_ask.is_some();
 
@@ -381,6 +385,26 @@ mod tests {
         // The loader rejects this combination; the engine still must not sign silently.
         let strict = policy(Gate::Passphrase, "never");
         assert_eq!(asked(decide(&unprotected(&strict, Material::Ready))).ask, Ask::Confirm);
+    }
+
+    #[test]
+    fn device_key_follows_its_gate_and_is_never_offered_retention() {
+        let on_device = |policy, prompter| UseRequest {
+            protection: Protection::Device,
+            prompter,
+            ..request(policy, Material::Ready)
+        };
+        let free = policy(Gate::None, "never");
+        assert_eq!(decide(&on_device(&free, Prompter::Unavailable)), Decision::Proceed);
+
+        let confirm = policy(Gate::Confirm, "never");
+        let plan = asked(decide(&on_device(&confirm, Prompter::Graphical)));
+        assert_eq!(plan, AskPlan { ask: Ask::Confirm, retention: None, offer_burst: true });
+        // A terminal cannot click, and a device key has no secret for it to type instead.
+        assert_eq!(
+            decide(&on_device(&confirm, Prompter::Terminal)),
+            Decision::Deny(DenyReason::TerminalNeedsSecret)
+        );
     }
 
     #[test]

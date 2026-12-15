@@ -924,6 +924,8 @@ pub fn keys_table(style: Style, keys: &[SshKey]) -> String {
             SshKeyState::Unlocked { remaining_seconds: None } => {
                 (tr!("key state" => "unlocked").to_owned(), Tone::Good)
             }
+            // Nothing to unlock: the device signs, after its own touch or PIN.
+            SshKeyState::OnDevice => (tr!("key state" => "on device").to_owned(), Tone::Good),
         };
         let mut row = vec![
             (key.name.clone(), Some(Tone::Strong)),
@@ -2362,6 +2364,16 @@ mod tests {
              work         ED25519      unlocked 7h 52m  confirm  8h      local\n\
              deploy-prod  RSA 3072     locked           confirm  8h      local, forwarded:bastion\n\
              ci           ECDSA P-256  unlocked         confirm  8h      wsl\n"
+        );
+    }
+
+    #[test]
+    fn a_key_its_device_keeps_reads_as_on_device() {
+        let keys = [key("fido", "ED25519-SK", SshKeyState::OnDevice, &["local"])];
+        let table = keys_table(Style::PLAIN, &keys);
+        assert!(
+            table.contains("fido  ED25519-SK  on device"),
+            "(device key row): expected the state \"on device\" | received: {table}"
         );
     }
 

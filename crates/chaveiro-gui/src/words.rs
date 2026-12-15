@@ -50,6 +50,7 @@ pub fn key_state_words(key: &SshKey) -> String {
             tr!("Unlocked · {left} left", left = human_duration(seconds))
         }
         SshKeyState::Unlocked { remaining_seconds: None } => tr!("Unlocked").to_owned(),
+        SshKeyState::OnDevice => tr!("Signs on its device").to_owned(),
     }
 }
 
@@ -1026,6 +1027,7 @@ mod tests {
             "Unlocked · 7h 59m left"
         );
         assert_eq!(in_state(SshKeyState::Unlocked { remaining_seconds: None }), "Unlocked");
+        assert_eq!(in_state(SshKeyState::OnDevice), "Signs on its device");
         // An agent too old to say whether a passphrase protects the file.
         assert_eq!(key_state_words(&SshKey { passphrase: None, ..sample_key() }), "Locked");
         assert_eq!(

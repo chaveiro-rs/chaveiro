@@ -791,6 +791,7 @@ pub(crate) fn ssh_key(status: &KeyStatus, policy_edit: SshKeyPolicyEdit) -> SshK
             KeyState::Unlocked { remaining } => SshKeyState::Unlocked {
                 remaining_seconds: remaining.map(|remaining| remaining.as_secs()),
             },
+            KeyState::OnDevice => SshKeyState::OnDevice,
         },
         passphrase: Some(status.protection == Protection::Passphrase),
         policy: wire_policy(&status.policy),

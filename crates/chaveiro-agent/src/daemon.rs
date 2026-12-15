@@ -29,9 +29,11 @@ use chaveiro_platform::termination::Termination;
 use chaveiro_proto::{Event, ProblemKind};
 use chaveiro_session::{SessionEvent, SessionMonitor, SuspendWait, SuspendWaitReader};
 use chaveiro_ssh::agent::{
-    Agent, AgentSettings, Approver, Clock, LOCKED_BY_STOP, SignTiming, SystemClock, lock_event,
+    Agent, AgentSettings, Approver, Clock, KeyEntry, LOCKED_BY_STOP, SignTiming, SystemClock,
+    lock_event,
 };
 use chaveiro_ssh::hosts::KnownHostsFiles;
+use chaveiro_ssh::key::KeyBacking;
 use chaveiro_ssh::origin::Transport;
 
 use crate::audit_log::{AuditLimits, AuditLog};
@@ -907,13 +909,13 @@ impl DaemonState {
         loaded.entries = loaded
             .entries
             .into_iter()
-            .map(|mut entry| {
-                if entry.source.protection() == Protection::Passphrase {
-                    let fingerprint = entry.public.fingerprint.clone();
-                    entry.source =
-                        Box::new(KeyFileWatch::new(entry.source, &fingerprint, offers.clone()));
+            .map(|entry| match entry.source {
+                KeyBacking::PrivateKey(source) if source.protection() == Protection::Passphrase => {
+                    let watched =
+                        KeyFileWatch::new(source, &entry.public.fingerprint, offers.clone());
+                    KeyEntry { source: KeyBacking::PrivateKey(Box::new(watched)), ..entry }
                 }
-                entry
+                source => KeyEntry { source, ..entry },
             })
             .collect();
         let claims: Vec<BTreeSet<String>> = self
