@@ -856,8 +856,9 @@ fn validate_vault(name: &str, table: &str, raw: RawVault, problems: &mut Problem
 /// Checks the server URL. Plain `http` is accepted only for a loopback host: anywhere else
 /// it would send the master password hash in the clear.
 fn validate_server(server: &str) -> Result<String, String> {
-    let invalid =
-        || format!("expected https://<host> (http only for localhost) | received: {server:?}");
+    let invalid = || {
+        format!("expected https://<host> (http only for a loopback host) | received: {server:?}")
+    };
     let trimmed = server.trim_end_matches('/');
     let (scheme, rest) = trimmed.split_once("://").ok_or_else(invalid)?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -867,22 +868,24 @@ fn validate_server(server: &str) -> Result<String, String> {
     if authority.contains('@') {
         return Err(invalid());
     }
-    // Strip the port. An IPv6 literal keeps its brackets.
-    let host = if authority.starts_with('[') {
-        authority.split_inclusive(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
-    };
-    // An internationalized name is taken: the vault client connects to its ASCII form, and
-    // the dialogs show that form (`xn--…`), so a look-alike letter from another script
-    // does not pass for the server the user approved. One with no ASCII form is no host.
-    if !host.is_ascii() && crate::source_words::ascii_host(host).is_none() {
+    // Strip the port. An IPv6 literal keeps its brackets, and nothing but a port may
+    // follow it: `[::1]evil.example` is no loopback host.
+    let host = crate::server_host::authority_host(authority)
+        .map_err(|fault| format!("expected {} | received: {server:?}", fault.expected()))?;
+    if host.is_empty() {
         return Err(invalid());
     }
-    let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    // An internationalized name is taken: the vault client connects to its ASCII form, and
+    // the dialogs show that form (`xn--…`), so a look-alike letter from another script
+    // does not pass for the server the user approved. One with no ASCII form, a character
+    // a URL host cannot hold or an IPv4 shorthand (`127.1`) is no host. The vault client
+    // runs the same check, so a server this accepts is one it connects to.
+    if let Some(fault) = crate::server_host::host_fault(host) {
+        return Err(format!("expected {} | received: {server:?}", fault.expected()));
+    }
     match scheme {
-        "https" if !host.is_empty() => Ok(trimmed.to_owned()),
-        "http" if is_loopback => Ok(trimmed.to_owned()),
+        "https" => Ok(trimmed.to_owned()),
+        "http" if crate::server_host::is_loopback_host(host) => Ok(trimmed.to_owned()),
         _ => Err(invalid()),
     }
 }
@@ -1409,7 +1412,7 @@ prompt = "tty"
             [
                 "(agent.prompt_timeout): expected 5s to 110s | received: \"5m\"",
                 "(agent.burst): expected 1s to 5m | received: \"0s\"",
-                "(vault.server): expected https://<host> (http only for localhost) | received: \"http://vault.example.com\"",
+                "(vault.server): expected https://<host> (http only for a loopback host) | received: \"http://vault.example.com\"",
                 "(vault.cli_gate): expected none | confirm | master | received: \"passphrase\"",
                 "(vault.sync_interval): expected at least 1m | received: \"10s\"",
                 "(vault.relock_on[1]): expected screen-lock | suspend | logout | received: \"lid-close\"",
@@ -1466,18 +1469,100 @@ prompt = "tty"
             "vault.example.com",
             "ftp://localhost",
             "https://",
-            // A fullwidth `＠` is an `@` to a resolver, and http is for `localhost` as
-            // written, not for a fullwidth look-alike.
-            "https://vault\u{ff20}evil.example",
+            // http is for `localhost` as written, not for a fullwidth look-alike.
             "http://\u{ff4c}ocalhost",
+            "http://127.0.0.1.evil.example",
         ] {
             let reported = errors(&format!("[vault]\nserver = \"{server}\"\n"));
             assert_eq!(
                 reported,
                 [format!(
-                    "(vault.server): expected https://<host> (http only for localhost) | received: {server:?}"
+                    "(vault.server): expected https://<host> (http only for a loopback host) | received: {server:?}"
                 )]
             );
+        }
+    }
+
+    /// The refusal of a plain-http server names the rule the client's refusal names.
+    #[test]
+    fn the_refusal_of_plain_http_names_the_loopback_rule() {
+        let reported = errors("[vault]\nserver = \"http://vault.example.com\"\n");
+        assert_eq!(reported.len(), 1);
+        assert!(
+            reported[0].contains("(http only for a loopback host)"),
+            "(refusal): expected it to name the loopback rule | received: {}",
+            reported[0]
+        );
+        assert!(
+            !reported[0].contains("only for localhost"),
+            "(refusal): expected no mention of localhost alone | received: {}",
+            reported[0]
+        );
+    }
+
+    /// Text after an IPv6 literal's `]` was ignored, so `[::1]evil.example` passed as
+    /// loopback: now only `:port` may follow, and the brackets must hold an IPv6 address.
+    #[test]
+    fn text_after_an_ipv6_literal_is_refused() {
+        use crate::server_host::HostFault;
+        for server in [
+            "http://[::1]evil.example",
+            "http://[::1]evil.example:8222",
+            "https://[::1]evil.example",
+            "http://[::1]:",
+            "http://[::1]:80a",
+            "http://[::1",
+            "http://[evil.example]",
+            "http://[]",
+            "http://[fe80::1%25eth0]",
+        ] {
+            assert_eq!(
+                errors(&format!("[vault]\nserver = \"{server}\"\n")),
+                [format!(
+                    "(vault.server): expected {} | received: {server:?}",
+                    HostFault::BadIpv6Literal.expected()
+                )]
+            );
+        }
+        for server in ["http://[::1]", "http://[::1]:8222/vw", "https://[2001:db8::1]:8443"] {
+            let config: Config = format!("[vault]\nserver = \"{server}\"\n").parse().unwrap();
+            assert_eq!(config.vaults.len(), 1, "(server {server:?}): expected it taken");
+        }
+    }
+
+    /// Issue #341: a host a URL parser or a resolver reads as another address than the one
+    /// written, or one with a character no URL host holds, is refused at load, so the
+    /// reload approval never shows a number the agent reaches as loopback.
+    #[test]
+    fn server_hosts_that_are_not_hosts_are_refused_with_the_reason() {
+        use crate::server_host::HostFault;
+        let refused = [
+            ("https://2130706433", HostFault::NumericShorthand),
+            ("https://0x7f.1", HostFault::NumericShorthand),
+            ("https://127.1", HostFault::NumericShorthand),
+            ("https://0x7f000001", HostFault::NumericShorthand),
+            ("https://127.0.0.1.", HostFault::NumericShorthand),
+            ("https://256.0.0.1", HostFault::NumericShorthand),
+            ("https://0177.0.0.1", HostFault::LeadingZero),
+            ("https://127.0.0.01:8443/vw", HostFault::LeadingZero),
+            // `127.1` is loopback to a resolver; it is refused as a shorthand, not as an
+            // http host that is not loopback.
+            ("http://127.1", HostFault::NumericShorthand),
+            ("http://2130706433:8222", HostFault::NumericShorthand),
+            ("https://vault%2eexample.com", HostFault::NotAHost),
+            ("https://vault.example.com\\evil", HostFault::NotAHost),
+            ("https://vault\u{ff20}evil.example", HostFault::NotAHost),
+        ];
+        for (server, fault) in refused {
+            assert_eq!(
+                errors(&format!("[vault]\nserver = '{server}'\n")),
+                [format!("(vault.server): expected {} | received: {server:?}", fault.expected())]
+            );
+        }
+        // Loopback http is any plain 127/8 quad, as the vault client takes it.
+        for server in ["http://127.0.0.2:8222", "http://LOCALHOST:8222", "https://127.0.0.1"] {
+            let config: Config = format!("[vault]\nserver = \"{server}\"\n").parse().unwrap();
+            assert_eq!(config.vaults.len(), 1, "(server {server:?}): expected it taken");
         }
     }
 

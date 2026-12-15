@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use chaveiro_core::server_host::{self, HostFault};
+
 use super::ApiError;
 
 /// A validated server base URL: `https://host[:port][/path]`, or `http://` for a loopback
@@ -42,20 +44,30 @@ impl ServerUrl {
         if authority.contains('@') {
             return Err(invalid("no credentials in the URL"));
         }
-        let host = if authority.starts_with('[') {
-            authority.split_inclusive(']').next().unwrap_or_default()
-        } else {
-            authority.split(':').next().unwrap_or_default()
-        };
+        // An IPv6 literal keeps its brackets, and nothing but a port may follow it:
+        // `[::1]evil.example` is no loopback host. The configuration runs the same split.
+        let host =
+            server_host::authority_host(authority).map_err(|fault| invalid(fault.expected()))?;
         if host.is_empty() {
             return Err(invalid("a host"));
+        }
+        // A host that is not a host (`%`, `\`, a control), or an IPv4 address a parser reads
+        // another way than it is written (`127.1`, `2130706433`, `0x7f.1`), is refused
+        // before any other check, so the dialog never shows a name or number the resolver
+        // takes for another. The configuration runs the same check.
+        if let Some(fault) = server_host::host_fault(host) {
+            return Err(invalid(fault.expected()));
         }
         // An internationalized name is reached by its ASCII form (`xn--…`), the form the
         // dialogs show: the base keeps that form, so every check below and every request
         // sees the name the resolver looks up.
         if !host.is_ascii() {
+            // Plain http is for a loopback host as written, never for a look-alike of one.
+            if scheme.eq_ignore_ascii_case("http") {
+                return Err(invalid("https (http only for a loopback host)"));
+            }
             let ascii = chaveiro_core::source_words::ascii_host(host)
-                .ok_or(invalid("a host name with an ASCII form"))?;
+                .ok_or(invalid(HostFault::NotAHost.expected()))?;
             // The host opens the authority, right after `<scheme>://`.
             let after_host = trimmed.get(scheme.len() + 3 + host.len()..).unwrap_or_default();
             let rebuilt = format!("{scheme}://{ascii}{after_host}");
@@ -65,18 +77,9 @@ impl ServerUrl {
                 other => other,
             });
         }
-        // `127.0.0.01` reads as loopback here but not to `IpAddr`, and some resolvers
-        // read a leading zero as octal. Refused, so every parser sees the same address.
-        if has_leading_zero_octet(host) {
-            return Err(invalid("IPv4 octets without leading zeros"));
-        }
-        let is_loopback = matches!(host.to_ascii_lowercase().as_str(), "localhost" | "[::1]")
-            || host.starts_with("127.")
-                && host.split('.').count() == 4
-                && host.split('.').all(|part| part.parse::<u8>().is_ok());
         match scheme.to_ascii_lowercase().as_str() {
             "https" => {}
-            "http" if is_loopback => {}
+            "http" if server_host::is_loopback_host(host) => {}
             "http" => return Err(invalid("https (http only for a loopback host)")),
             _ => return Err(invalid("an https:// URL")),
         }
@@ -103,14 +106,6 @@ impl ServerUrl {
             .split_once("://")
             .map_or("", |(_, rest)| rest.split('/').next().unwrap_or_default())
     }
-}
-
-/// True when `host` is all digits and dots, with some part longer than one digit that
-/// starts with `0`.
-fn has_leading_zero_octet(host: &str) -> bool {
-    let mut parts = host.split('.');
-    parts.clone().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        && parts.any(|part| part.len() > 1 && part.starts_with('0'))
 }
 
 impl fmt::Debug for ServerUrl {
@@ -168,11 +163,13 @@ mod tests {
             ("http://127.0.0.01", "IPv4 octets without leading zeros"),
             ("http://127.000.000.001:8222", "IPv4 octets without leading zeros"),
             ("https://010.0.0.1", "IPv4 octets without leading zeros"),
-            ("https://vault\u{ff20}evil.example", "a host name with an ASCII form"),
+            ("https://vault\u{ff20}evil.example", HostFault::NotAHost.expected()),
             // Checked on the ASCII form: fullwidth digits are digits, a leading zero
             // included.
             ("http://\u{ff10}127.0.0.1", "IPv4 octets without leading zeros"),
             ("http://v\u{430}ult.example.com", "https (http only for a loopback host)"),
+            // A fullwidth `ｌ` makes `localhost` in ASCII; http is for the one as written.
+            ("http://\u{ff4c}ocalhost", "https (http only for a loopback host)"),
         ];
         for (input, reason) in cases {
             let error = ServerUrl::parse(input).unwrap_err();
@@ -207,10 +204,148 @@ mod tests {
         "127.0.0.1",
         "[::1]",
         "[2001:DB8::1]",
+        // Names that look like numbers without being addresses, and a trailing dot.
+        "vault.example.com.",
+        "0x7f.example",
+        "1a",
+        "localhost",
+        "0.0.0.0",
+        "255.255.255.255",
     ];
 
-    /// Review of #339, P1-b: the host a dialog shows is the host the connection reaches,
-    /// for every host the connection takes.
+    /// Hosts a URL parser or a resolver reads as another address than the one written, or
+    /// that no URL host can hold (issue #341). None may reach a dialog or a connection.
+    /// Written without control characters, so a TOML file can carry each one.
+    const REFUSED_HOSTS: &[&str] = &[
+        // Every spelling of 127.0.0.1 besides the dotted quad.
+        "2130706433",
+        "0x7f000001",
+        "0X7F000001",
+        "0x7f.1",
+        "0x7f.0.1",
+        "0x7f.0x0.0x0.0x1",
+        "127.1",
+        "127.0.1",
+        "017700000001",
+        "0177.0.0.1",
+        "127.0.0.01",
+        // Trailing dot, out-of-range and over-long parts, fewer than four parts.
+        "127.0.0.1.",
+        "256.0.0.1",
+        "1.2.3.256",
+        "1.2.3.4.5",
+        "4294967296",
+        "0xffffffffff",
+        "1.2.3",
+        "10.1",
+        "vault.example.123",
+        // Fullwidth digits and an ideographic full stop reach the ASCII form too.
+        "\u{ff11}\u{ff12}\u{ff17}\u{3002}1",
+        "\u{ff12}\u{ff11}\u{ff13}\u{ff10}\u{ff17}\u{ff10}\u{ff16}\u{ff14}\u{ff13}\u{ff13}",
+        // Characters no URL host holds.
+        "vault%2eexample.com",
+        "%31%32%37.0.0.1",
+        "vault.example.com\\evil",
+        "vault\\.example.com",
+        "vault<.example.com",
+        "vault|.example.com",
+        "vault^.example.com",
+        "vault\u{ff20}evil.example",
+        // An IPv6 literal with text after its `]`, one that holds no IPv6 address, and a
+        // zone id.
+        "[::1]evil.example",
+        "[::1]x",
+        "[::1",
+        "[evil.example]",
+        "[]",
+        "[fe80::1%25eth0]",
+        "[fe80::1%eth0]",
+    ];
+
+    /// What `ureq`'s URI parser (`http::Uri`) does with the IPv6 forms refused here, kept so
+    /// the reason to refuse them stays checked: it drops text after the `]` and reads the
+    /// literal alone as the host, so `http://[::1]evil.example` would connect to loopback
+    /// while a parser that reads the whole authority sees another name. A zone id it keeps
+    /// in the host, and nothing here shows the connector resolves one, so it is refused.
+    #[test]
+    fn ureq_drops_text_after_a_bracket_so_it_is_refused_here() {
+        for (url, host) in [
+            ("http://[::1]evil.example/api", "[::1]"),
+            ("http://[::1]x:8222/api", "[::1]"),
+            ("http://[fe80::1%25eth0]/api", "[fe80::1%25eth0]"),
+        ] {
+            let uri: ureq::http::Uri = url.parse().unwrap_or_else(|error| {
+                panic!("(url {url:?}): expected ureq to parse it | received: {error}")
+            });
+            assert_eq!(uri.host(), Some(host), "(url {url:?}): expected the host ureq reads");
+            assert!(
+                ServerUrl::parse(&url.replace("/api", "")).is_err(),
+                "(url {url:?}): expected the client to refuse it | received: taken"
+            );
+        }
+    }
+
+    /// Issue #341: every shorthand and every host a URL cannot hold is refused with the
+    /// reason that names it, for https and for http, and `http://127.1` is refused as a
+    /// shorthand, not for being a host that is not loopback.
+    #[test]
+    fn a_host_read_another_way_than_written_is_refused() {
+        for host in REFUSED_HOSTS {
+            let fault = server_host::host_fault(host)
+                .unwrap_or_else(|| panic!("(host {host:?}): expected a fault | received: none"));
+            for scheme in ["https", "http"] {
+                let text = format!("{scheme}://{host}");
+                for suffix in ["", ":8443", "/vw"] {
+                    let text = format!("{text}{suffix}");
+                    let error = ServerUrl::parse(&text).expect_err(&format!(
+                        "(server {text:?}): expected a refusal | received: taken"
+                    ));
+                    assert_eq!(
+                        error.to_string(),
+                        format!("(server URL): expected {} | received: {text:?}", fault.expected()),
+                        "(server {text:?})"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            ServerUrl::parse("http://127.1").unwrap_err().to_string(),
+            "(server URL): expected an IPv4 address of four decimal parts a.b.c.d (no shorthand, \
+             hex or trailing dot) | received: \"http://127.1\""
+        );
+    }
+
+    /// Issue #341: the configuration check and this one give the same verdict for every
+    /// host, so the reload approval never shows a server the client then refuses, or the
+    /// other way round.
+    #[test]
+    fn the_configuration_and_the_client_agree_on_every_host() {
+        use chaveiro_core::config::Config;
+        let mut hosts: Vec<&str> = TRICKY_HOSTS.iter().chain(REFUSED_HOSTS).copied().collect();
+        hosts.extend([
+            "LOCALHOST",
+            "127.0.0.2",
+            "127.255.255.254",
+            "128.0.0.1",
+            "localhost.example",
+        ]);
+        for host in hosts {
+            for scheme in ["https", "http"] {
+                let server = format!("{scheme}://{host}:8222/vw");
+                let in_file = format!("[vault]\nserver = '{server}'\n").parse::<Config>().is_ok();
+                let in_client = ServerUrl::parse(&server).is_ok();
+                assert_eq!(
+                    in_file, in_client,
+                    "(server {server:?}): expected one verdict | received: the file {in_file}, \
+                     the client {in_client}"
+                );
+            }
+        }
+    }
+
+    /// Review of #339, P1-b, and #341: the host a dialog shows is the host the connection
+    /// reaches, for every host the connection takes, and the host `ureq` parses out of the
+    /// URL it is given is that host too.
     #[test]
     fn the_shown_host_is_the_host_reached() {
         use chaveiro_core::source_words::{Fit, server_words};
@@ -227,6 +362,16 @@ mod tests {
                 "(host {host:?}): expected the shown host to be the one reached"
             );
             assert_eq!(server_words(&text, Fit::Cut), reached, "(host {host:?}, cut)");
+            // What the transport hands to `ureq`: its URI parser must find the shown host.
+            let uri: ureq::http::Uri = url
+                .join("/api/sync")
+                .parse()
+                .unwrap_or_else(|error| panic!("(host {host:?}): expected a URI | {error}"));
+            assert_eq!(
+                uri.host().map(str::to_ascii_lowercase),
+                Some(reached),
+                "(host {host:?}): expected ureq to take the shown host"
+            );
         }
         assert!(taken >= 10, "(tricky hosts): expected most taken | received: {taken}");
     }
@@ -244,22 +389,6 @@ mod tests {
             let dropped = ServerUrl::parse(&format!("https://{without}")).unwrap();
             assert_ne!(reached, dropped, "(host {host:?}): expected the joiner to count");
             assert_eq!(server_words(&text, Fit::Whole), reached.authority());
-        }
-    }
-
-    #[test]
-    fn leading_zero_octets_are_told_from_plain_zeros_and_names() {
-        for host in ["127.0.0.01", "127.000.000.001", "00.1.2.3", "1.2.3.007"] {
-            assert!(
-                has_leading_zero_octet(host),
-                "expected a leading zero | received: none in {host}"
-            );
-        }
-        for host in ["127.0.0.1", "10.0.0.0", "0.0.0.0", "vault01.example", "01.example", "[::1]"] {
-            assert!(
-                !has_leading_zero_octet(host),
-                "expected no leading zero | received: one in {host}"
-            );
         }
     }
 }
