@@ -53,6 +53,9 @@ pub(crate) type Connection = Mutex<WipingBufReader<Stream>>;
 /// The terminal of the client of one control connection, as an [`Approver`].
 pub(crate) struct ConnectionTerminal<'a> {
     connection: &'a Connection,
+    /// Whether the client offered to make the user type an ask's
+    /// [`TerminalAsk::confirm_word`]. One that did not would skip the step.
+    client_confirms: bool,
     pause_after_wrong_answer: Duration,
     out_of_step: AtomicBool,
 }
@@ -65,9 +68,10 @@ enum Waited {
 }
 
 impl<'a> ConnectionTerminal<'a> {
-    pub(crate) const fn new(connection: &'a Connection) -> Self {
+    pub(crate) const fn new(connection: &'a Connection, client_confirms: bool) -> Self {
         Self {
             connection,
+            client_confirms,
             pause_after_wrong_answer: WRONG_ANSWER_PAUSE,
             out_of_step: AtomicBool::new(false),
         }
@@ -153,6 +157,17 @@ impl Approver for ConnectionTerminal<'_> {
                 request.ask
             ));
         };
+        // A client older than the step reads the ask without it and would hand the secret
+        // over unconfirmed. It cannot be told apart from one that confirms except by what
+        // it offered, so ask it nothing; the request fails and says why.
+        if ask.confirm_word.is_some() && !self.client_confirms {
+            return AskOutcome::Failed(
+                "(terminal): expected a chaveiro that asks for a typed word before the secret of a \
+                 vault source you have not approved | received: a client without that step; \
+                 update chaveiro, or answer in the agent's dialog"
+                    .to_owned(),
+            );
+        }
         let deadline = Instant::now() + Duration::from_millis(request.timeout_ms);
         loop {
             if write_terminal_ask(self.connection().get_mut(), &ask).is_err() {
@@ -177,6 +192,9 @@ impl Approver for ConnectionTerminal<'_> {
                 prompt::Verdict::Rejected { message } => {
                     thread::sleep(self.pause_after_wrong_answer);
                     ask.rejected = Some(message);
+                    // The user typed the word to get here; a typo in the secret does not
+                    // ask for it again.
+                    ask.confirm_word = None;
                 }
                 prompt::Verdict::Cancelled => {
                     // The last wrong answer costs the same as the others.
@@ -295,6 +313,13 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
     };
     // Present only beside several vaults: the daemon names the vault by the dialog's rule.
     let vault = request.vault.clone();
+    // The dialog starts on Cancel and keeps its approve button off until the list is read;
+    // a terminal makes the user type a word before it reads the secret. The vault's name
+    // beside several, so the word cannot be typed without reading which vault it is.
+    let confirm_word = request
+        .unapproved_source
+        .as_ref()
+        .map(|_| vault.clone().unwrap_or_else(|| CONFIRM_WORD.to_owned()));
     // Read first, before anything about the action: where the secret is about to go.
     let details = request
         .unapproved_source
@@ -304,8 +329,21 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         .into_iter()
         .chain(details)
         .collect();
-    Some(TerminalAsk { ask, action, subject, code_source, rejected: None, details, vault })
+    Some(TerminalAsk {
+        ask,
+        action,
+        subject,
+        code_source,
+        rejected: None,
+        details,
+        vault,
+        confirm_word,
+    })
 }
+
+/// What a client types, before the secret of a vault source nobody approved, when the
+/// ask is not about one of several vaults.
+const CONFIRM_WORD: &str = "yes";
 
 /// What a terminal reads of a vault source the user has not approved: the dialog's
 /// warning, in English, as the terminal's other lines are.
@@ -602,7 +640,19 @@ mod tests {
         client: TerminalClient,
         play: impl FnOnce(TerminalClient) -> Vec<TerminalAsk> + Send,
     ) -> (AskOutcome, Vec<prompt::PromptResponse>, Vec<TerminalAsk>, bool) {
-        let terminal = ConnectionTerminal::new(&pair.daemon);
+        converse_with(pair, true, request, cancelled, client, play)
+    }
+
+    /// [`converse`] with a client that did, or did not, offer to confirm before a secret.
+    fn converse_with(
+        pair: &ConnectedPair,
+        client_confirms: bool,
+        request: &prompt::PromptRequest,
+        cancelled: &dyn Fn() -> bool,
+        client: TerminalClient,
+        play: impl FnOnce(TerminalClient) -> Vec<TerminalAsk> + Send,
+    ) -> (AskOutcome, Vec<prompt::PromptResponse>, Vec<TerminalAsk>, bool) {
+        let terminal = ConnectionTerminal::new(&pair.daemon, client_confirms);
         let mut judge = PassphraseJudge { responses: Vec::new() };
         let (outcome, asks) = thread::scope(|scope| {
             let user = scope.spawn(move || play(client));
@@ -642,6 +692,7 @@ mod tests {
                 rejected: None,
                 details: Vec::new(),
                 vault: None,
+                confirm_word: None,
             }
         );
         assert_eq!(asks[1].rejected.as_deref(), Some("Wrong passphrase. Try again."));
@@ -809,8 +860,9 @@ mod tests {
         let (pair, mut client) = ConnectedPair::new();
         let confirm =
             prompt::PromptRequest { ask: prompt::Ask::Confirm, ..passphrase_request(10_000) };
-        let outcome = ConnectionTerminal::new(&pair.daemon)
-            .ask(&confirm, &|| false, &mut |_| prompt::Verdict::Accepted);
+        let outcome =
+            ConnectionTerminal::new(&pair.daemon, true)
+                .ask(&confirm, &|| false, &mut |_| prompt::Verdict::Accepted);
 
         assert!(
             matches!(&outcome, AskOutcome::Failed(reason) if reason.contains("received: Confirm")),
@@ -927,7 +979,7 @@ mod tests {
         let (pair, client) = ConnectedPair::new();
         // The agent strips the vault from a request to an approver that does not read it.
         assert!(
-            ConnectionTerminal::new(&pair.daemon).names_vaults(),
+            ConnectionTerminal::new(&pair.daemon, true).names_vaults(),
             "(terminal approver): expected it to read the vault of a request"
         );
         let unlock = prompt::PromptRequest {
@@ -1162,6 +1214,106 @@ mod tests {
                 "Type the secret only if you added this vault yourself.",
             ]
         );
+    }
+
+    /// A vault login at a source nobody approved, which asks for the word first.
+    fn unapproved_login_request(vault: Option<&str>) -> prompt::PromptRequest {
+        prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::Login,
+            subject: prompt::Subject::Vault {
+                account: "ana@example.com".to_owned(),
+                server: "https://v".to_owned(),
+            },
+            vault: vault.map(str::to_owned),
+            unapproved_source: Some(prompt::UnapprovedVaultSource {
+                source: "https://v".to_owned(),
+                approved: None,
+                identity: String::new(),
+                audit_words: None,
+                unverified: false,
+            }),
+            ..passphrase_request(10_000)
+        }
+    }
+
+    /// #313: an unapproved source asks the user to type a word first: the vault's name
+    /// beside several vaults, "yes" otherwise. Any other ask has none.
+    #[test]
+    fn an_unapproved_vault_source_asks_for_a_word_before_the_secret() {
+        let one = terminal_ask(&unapproved_login_request(None)).unwrap();
+        assert_eq!(one.confirm_word.as_deref(), Some("yes"), "(one vault): {one:?}");
+        let several = terminal_ask(&unapproved_login_request(Some("work"))).unwrap();
+        assert_eq!(several.confirm_word.as_deref(), Some("work"), "(several vaults): {several:?}");
+        let approved = terminal_ask(&prompt::PromptRequest {
+            unapproved_source: None,
+            ..unapproved_login_request(None)
+        })
+        .unwrap();
+        assert_eq!(approved.confirm_word, None, "(approved source): expected no step");
+    }
+
+    /// #313: a client that did not offer the step would read the ask without it and skip
+    /// it, so it is asked nothing: the request fails with what to do, and the connection
+    /// stays in step.
+    #[test]
+    fn a_client_that_cannot_confirm_is_asked_nothing_about_an_unapproved_source() {
+        let (pair, mut client) = ConnectedPair::new();
+        let terminal = ConnectionTerminal::new(&pair.daemon, false);
+        let mut responses = 0;
+        let outcome = terminal.ask(&unapproved_login_request(None), &|| false, &mut |_| {
+            responses += 1;
+            prompt::Verdict::Accepted
+        });
+        let AskOutcome::Failed(reason) = &outcome else {
+            panic!("(client without the step): expected a failure | received: {outcome:?}");
+        };
+        assert!(
+            reason.contains("update chaveiro, or answer in the agent's dialog"),
+            "(failure): expected what to do | received: {reason}"
+        );
+        assert_eq!(responses, 0, "(client without the step): expected no response judged");
+        assert!(
+            !terminal.out_of_step(),
+            "(refused before asking): expected the connection in step"
+        );
+        drop(pair);
+        assert!(client.next_ask().is_none(), "(client without the step): expected nothing written");
+
+        // The same client is asked everything that has no step.
+        let (pair, client) = ConnectedPair::new();
+        let (outcome, ..) = converse_with(
+            &pair,
+            false,
+            &passphrase_request(10_000),
+            &|| false,
+            client,
+            |mut user| {
+                let ask = user.next_ask().unwrap();
+                user.type_secret(PASSPHRASE);
+                vec![ask]
+            },
+        );
+        assert!(matches!(outcome, AskOutcome::Answered), "(no step needed): received {outcome:?}");
+    }
+
+    /// #313: the ask carries the word on the first line and not again once the user got
+    /// past it and typed a wrong secret.
+    #[test]
+    fn the_word_is_asked_once_and_not_again_after_a_wrong_secret() {
+        let (pair, client) = ConnectedPair::new();
+        let (outcome, _, asks, _) =
+            converse(&pair, &unapproved_login_request(None), &|| false, client, |mut user| {
+                let first = user.next_ask().unwrap();
+                user.type_secret("guess");
+                let second = user.next_ask().unwrap();
+                user.type_secret(PASSPHRASE);
+                vec![first, second]
+            });
+        assert!(matches!(outcome, AskOutcome::Answered), "received: {outcome:?}");
+        assert_eq!(asks[0].confirm_word.as_deref(), Some("yes"), "(first ask): {:?}", asks[0]);
+        assert_eq!(asks[1].confirm_word, None, "(ask after a wrong secret): {:?}", asks[1]);
+        assert!(asks[1].rejected.is_some(), "(second ask): expected it to say why");
     }
 
     #[test]

@@ -152,7 +152,8 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
                 }
             }
         }
-        let terminal = ConnectionTerminal::new(&connection);
+        let client_confirms = request.as_ref().is_ok_and(|incoming| incoming.terminal_confirm);
+        let terminal = ConnectionTerminal::new(&connection, client_confirms);
         let response = match &request {
             Ok(incoming) => {
                 // Held only for moments by the terminal: a connection it holds is busy,
@@ -165,7 +166,9 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
                     hung_up: &hung_up,
                     // Not witnessed: whoever drives the control socket answers it, and
                     // for a source nobody approved, the only check of the password typed
-                    // is that source's own server, so it approves nothing.
+                    // is that source's own server, so it approves nothing. The word a
+                    // client types first (`TerminalAsk::confirm_word`) is friction on top of
+                    // that, never a witness: the agent does not learn whether it was typed.
                     terminal: incoming.terminal.then_some(&terminal as &dyn Approver),
                     // Asked at each request: the window may have ended since the last.
                     window: state.window.is_window(&requester),

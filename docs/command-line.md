@@ -520,6 +520,24 @@ Vault unlocked: ana@example.com, 2 SSH keys at hand.
   terminal as it was.
 - Without a terminal (a cron job, a pipeline with no terminal at all) nothing is asked,
   and the command fails as before with "no way to ask".
+- A vault whose source no baseline you approved names, such as a server or a database
+  you just pointed it at, prints the dialog's warning first and then asks you to type a
+  word before it asks for the secret: the vault's name beside several vaults, `yes`
+  otherwise. Enter, or anything else, ends the question and nothing more is read. The
+  word is a pause to read the warning, not an approval: the password you type after it
+  still approves nothing, and the vault's syncs stay refused
+  ([why](security.md#reloading-the-configuration)).
+
+```console
+$ chaveiro vault unlock
+Warning: no configuration you approved names this vault, which reads https://vault.example.net.
+Type the secret only if you added this vault yourself.
+Type yes to go on, or press Enter to stop: yes
+Master password for ana@example.com on https://vault.example.net:
+```
+
+  A `chaveiro` older than the step cannot take it. The agent asks it nothing and the
+  command fails, saying to update chaveiro or to answer in the agent's dialog.
 
 Signatures are not asked for in a terminal: `ssh` and `git` talk to the agent, not to a
 terminal of yours. With no dialog they are refused; `chaveiro status`, `chaveiro log` and

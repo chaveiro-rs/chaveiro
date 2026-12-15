@@ -416,7 +416,10 @@ than it may seem:
 - Only typed secrets are asked there: a passphrase, the master password, a login code. A
   terminal never answers yes or no. The program at the other end of the control channel
   could be any program of yours, and only a secret shows that you are there. Signatures
-  are never asked in a terminal; with no dialog they are refused.
+  are never asked in a terminal; with no dialog they are refused. The one thing typed
+  before a secret is a word the agent names, for a vault source no approved baseline
+  names ([why](#reloading-the-configuration)); that is a pause to read, not an answer,
+  and the agent never sees it.
 - A graphical session always wins: when a dialog can open, the terminal is not asked.
 - `prompt = "gui-only"` keeps a key file's passphrase out of terminals: `chaveiro ssh unlock`
   refuses such a key. It cannot do the same for a vault key, whose policy is unknown until
@@ -1599,7 +1602,16 @@ What a start does:
   On a device with no graphical session, a vault whose source changed therefore stays
   unapproved: it unlocks at the terminal past the warning, but the agent sends nothing
   to its server (no sync, no token refresh, no write) until a dialog approves it or an
-  unlock verifies a baseline that names it. The approval goes to the vault that
+  unlock verifies a baseline that names it. The terminal does make you stop first: it
+  prints the warning, then reads a word you type (the vault's name beside several
+  vaults, `yes` otherwise) before it reads the secret, and anything else ends the
+  question unread. That is the terminal's version of the dialog's Cancel start, and it
+  is friction only: the agent never learns whether the word was typed, a program that
+  drives the control socket types it as easily as the secret, and a password typed
+  after it approves nothing, as before. The step is a capability the client offers
+  with its terminal; a client older than it would skip the step, so the agent asks it
+  nothing for such a source and fails the request, saying to update or to answer in the
+  dialog. The approval goes to the vault that
   was unlocked, by its name and full source (kind, server and email, or path), and every
   dialog's warning is refreshed at once. A wrong password, Cancel, a dialog that did not
   warn, a background quick unlock and a database that needs no password approve nothing;
