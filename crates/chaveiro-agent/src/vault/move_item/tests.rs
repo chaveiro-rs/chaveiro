@@ -47,6 +47,11 @@ cli_gate = \"none\"
 
 const PASSWORD: &str = "correct horse battery staple";
 
+/// The login's hidden field. Tests look for it in the audit log and the dialog, so it
+/// must not be text that turns up there by chance: a PIN of hex digits alone, such as
+/// `2468`, matched the audit's hash chain about once in a few hundred runs.
+const HIDDEN_PIN: &str = "pin-2468";
+
 fn github() -> LoginItem {
     LoginItem {
         name: "GitHub".into(),
@@ -57,7 +62,7 @@ fn github() -> LoginItem {
         uris: vec![LoginUri::new("https://github.com")],
         fields: vec![CustomField {
             name: Some("pin".into()),
-            value: CustomValue::Hidden(Some(Zeroizing::new("2468".into()))),
+            value: CustomValue::Hidden(Some(Zeroizing::new(HIDDEN_PIN.into()))),
         }],
         favorite: false,
         folder_id: None,
@@ -236,7 +241,7 @@ fn a_login_moves_with_every_part_and_the_original_goes_to_the_trash() {
     {
         assert!(words.contains(expected), "(dialog): expected {expected:?} | received: {words}");
     }
-    for secret in [PASSWORD, "JBSWY3DPEHPK3PXP", "2468", "recovery codes"] {
+    for secret in [PASSWORD, "JBSWY3DPEHPK3PXP", HIDDEN_PIN, "recovery codes"] {
         assert!(!words.contains(secret), "(dialog): expected no secret value | received: {words}");
     }
 
@@ -248,7 +253,7 @@ fn a_login_moves_with_every_part_and_the_original_goes_to_the_trash() {
         )),
         "(audit): expected the move with both ids and the parts | received: {audit}"
     );
-    for secret in [PASSWORD, "JBSWY3DPEHPK3PXP", "2468", "recovery codes"] {
+    for secret in [PASSWORD, "JBSWY3DPEHPK3PXP", HIDDEN_PIN, "recovery codes"] {
         assert!(!audit.contains(secret), "(audit): expected no secret value | received: {audit}");
     }
 }
