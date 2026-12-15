@@ -582,6 +582,12 @@ pub fn keepass_settings_changed(answer: &KeepassSettingsChanged) -> String {
             "A lower limit deletes the older versions of an item the next time it is saved.\n"
         ));
     }
+    if answer.changed.iter().any(|setting| setting == "recycle-bin-group") {
+        // As KeePassXC does: nothing moves, so the old bin's items are not deleted items.
+        text.push_str(tr!(
+            "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
+        ));
+    }
     if let Some(problem) = &answer.sync_problem {
         text.push_str(&tr!(
             "The server has it, but this device does not show it yet: {problem}. \
@@ -4117,6 +4123,29 @@ mod tests {
         assert!(text.contains("deletes the older versions of an item the next time"), "{text}");
         let quiet = KeepassSettingsChanged { prunes_history: false, ..answer };
         assert!(!keepass_settings_changed(&quiet).contains("deletes the older"));
+    }
+
+    #[test]
+    fn a_new_bin_group_says_what_the_old_bin_holds_stays_and_other_changes_say_nothing_of_it() {
+        let answer = KeepassSettingsChanged {
+            changed: vec!["recycle-bin-group".into()],
+            settings: KeepassSettings {
+                recycle_bin_group: Some("Archive/Bin".into()),
+                ..sample_keepass_settings()
+            },
+            prunes_history: false,
+            sync_problem: None,
+        };
+
+        let text = keepass_settings_changed(&answer);
+
+        assert!(text.contains("Recycle bin:    on, in Archive/Bin\n"), "{text}");
+        assert!(
+            text.contains("What the old recycle bin held stays in its folder"),
+            "(new bin group): expected the old bin's contents said to stay | received: {text}"
+        );
+        let other = KeepassSettingsChanged { changed: vec!["cipher".into()], ..answer };
+        assert!(!keepass_settings_changed(&other).contains("old recycle bin"));
     }
 
     #[test]

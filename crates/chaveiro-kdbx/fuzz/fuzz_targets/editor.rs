@@ -176,6 +176,7 @@ impl Choices<'_> {
                 name: if self.byte()? % 2 == 0 { None } else { Some(self.xml_text()?) },
                 description: self.pick(&[None, Some("about")])?.map(str::to_owned),
                 recycle_bin: self.pick(&[None, Some(false), Some(true)])?,
+                recycle_bin_group: self.pick(&[None, Some(group)])?,
                 history_max_items: self.pick(&[None, Some(-1), Some(0), Some(2)])?,
                 history_max_size: self.pick(&[None, Some(-1), Some(10)])?,
                 ..SettingsEdit::default()

@@ -1016,12 +1016,22 @@ pub struct DatabaseSettings {
     pub kdf: chaveiro_core::kdf::KdfCost,
     /// The recycle bin is used when an item is deleted.
     pub recycle_bin: bool,
-    /// The name of the folder the bin is; `None` when the file names none.
-    pub recycle_bin_group: Option<String>,
+    /// The folder the bin is; `None` when the file names none.
+    pub recycle_bin_group: Option<BinFolder>,
     /// How many earlier versions an item keeps; -1 for no limit.
     pub history_max_items: i64,
     /// How many bytes of earlier versions an item keeps; -1 for no limit.
     pub history_max_size: i64,
+}
+
+/// The folder the recycle bin of a database is. The folder list leaves the bin out, so this
+/// is how a settings request finds out which folder it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinFolder {
+    /// The id a [`SettingsWrite::recycle_bin_group`] and a folder write name it by.
+    pub id: String,
+    /// Its path from the root, as `vault folder list` writes one: `Archive/Bin`.
+    pub path: String,
 }
 
 /// The settings a [`PlannedWrite::Settings`] changes: each `None` is left as the file has it.
@@ -1039,6 +1049,9 @@ pub struct SettingsWrite<'a> {
     pub kdf: Option<chaveiro_core::kdf::KdfCost>,
     /// Whether the recycle bin is used.
     pub recycle_bin: Option<bool>,
+    /// The id of the folder that is the recycle bin from now on, as a folder listing gives
+    /// it. What the old bin holds stays where it is.
+    pub recycle_bin_group: Option<&'a str>,
     /// How many earlier versions an item keeps; -1 for no limit.
     pub history_max_items: Option<i64>,
     /// How many bytes of earlier versions an item keeps; -1 for no limit.

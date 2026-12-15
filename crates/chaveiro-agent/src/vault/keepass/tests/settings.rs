@@ -518,6 +518,207 @@ fn a_database_changed_by_another_program_while_the_dialog_is_open_is_not_written
     assert!(audit.last().is_some_and(|line| line.contains(r#""outcome":"refused""#)), "{audit:?}");
 }
 
+fn bin_group_request(group: &str) -> Request {
+    set(KeepassSettingsChanges { recycle_bin_group: Some(group.into()), ..Default::default() })
+}
+
+fn folder_paths(account: &KeePassAccount) -> Vec<(String, usize, bool)> {
+    account
+        .folders()
+        .unwrap()
+        .into_iter()
+        .map(|folder| (folder.path.join("/"), folder.items, folder.trashed))
+        .collect()
+}
+
+#[test]
+fn another_folder_becomes_the_recycle_bin_with_a_click_and_the_old_bins_contents_stay() {
+    let shape = Shape { late_in_bin: true, ..Shape::default() };
+    let running = FolderDaemon::start("settings-bin-group", shape, &[DialogAnswer::Approve]);
+
+    let done = changed(running.call(&bin_group_request("home/servers")));
+
+    assert_eq!(done.changed, ["recycle-bin-group"]);
+    assert_eq!(done.settings.recycle_bin_group.as_deref(), Some("Home/Servers"));
+    // A click, not the master password: choosing the bin is no loosening.
+    let asked = only_question(&running.dialog);
+    assert_eq!(asked.ask, prompt::Ask::Confirm);
+    assert_eq!(
+        asked.action,
+        prompt::Action::ChangeDatabaseSettings {
+            changes: vec![prompt::PolicyChange {
+                setting: "recycle-bin-group".into(),
+                from: "Recycle Bin".into(),
+                to: "Home/Servers (what is in Recycle Bin stays there, out of the recycle bin)"
+                    .into(),
+                loosens: false,
+            }]
+        }
+    );
+    // The file names the new group, and the old bin is an ordinary folder with what it held:
+    // `late` in it and `stale` in `Old`, neither deleted nor in a bin any more.
+    let file = running.file();
+    assert_eq!(
+        in_file(&running).recycle_bin_group.map(|bin| bin.path),
+        Some("Home/Servers".to_owned())
+    );
+    assert_eq!(
+        folder_paths(&file),
+        [
+            ("Work".to_owned(), 1, false),
+            ("Work/Servers".to_owned(), 1, false),
+            ("Home".to_owned(), 0, false),
+            ("Recycle Bin".to_owned(), 1, false),
+            ("Recycle Bin/Old".to_owned(), 1, false),
+        ],
+        "(folders after the change)"
+    );
+    assert!(file.trashed_items().unwrap().is_empty(), "(trash): expected nothing in the new bin");
+    assert_eq!(file.items().unwrap().len(), 4, "(items): expected all four outside the bin");
+    let audit = running.writes_audited();
+    assert!(
+        audit.len() == 1
+            && audit[0].contains(r#""purpose":"change database settings: recycle-bin-group""#)
+            && audit[0].contains(r#""approval":"confirm""#),
+        "(audit): expected the setting named and a click | received: {audit:?}"
+    );
+}
+
+#[test]
+fn the_new_bin_takes_what_is_deleted_next_and_the_shown_group_is_sent_back_as_no_change() {
+    let running = FolderDaemon::start(
+        "settings-bin-group-delete",
+        Shape::default(),
+        &[DialogAnswer::Approve],
+    );
+    changed(running.call(&bin_group_request("Home/Servers")));
+
+    let shown_now = shown(running.call(&Request::VaultKeepassSettings { prompt: false }));
+
+    assert_eq!(shown_now.recycle_bin_group.as_deref(), Some("Home/Servers"));
+    // A script that reads the settings and writes the group back changes nothing.
+    let (reason, _) = refusal_reason(
+        running.call(&bin_group_request(shown_now.recycle_bin_group.as_deref().unwrap())),
+        ErrorCode::Failed,
+    );
+    assert_eq!(reason, "nothing-to-change");
+    // The old bin no longer empties: nothing is in the new one.
+    let (reason, _) = refusal_reason(running.call(&Request::VaultTrashEmpty), ErrorCode::Failed);
+    assert_eq!(reason, "nothing-to-empty", "(trash empty after the bin moved)");
+}
+
+#[test]
+fn a_bin_group_that_cannot_be_the_bin_is_refused_before_the_dialog() {
+    let running = FolderDaemon::start("settings-bin-group-refused", Shape::default(), &[]);
+    let before = fs::read(&running.database).unwrap();
+
+    for (label, asked, reason, expected) in [
+        ("the top level", "/", "invalid-setting", "the top level, which is the root group"),
+        ("a folder in the bin", "Old", "folder-trashed", "old bin holding the new one"),
+        ("no such folder", "Nowhere", "folder-not-found", "vault folder list"),
+        ("a name without its parent", "Servers", "folder-not-found", "vault folder list"),
+        ("the bin it is already", "Recycle Bin", "nothing-to-change", "already holds"),
+    ] {
+        let (got, message) =
+            refusal_reason(running.call(&bin_group_request(asked)), ErrorCode::Failed);
+        assert_eq!(got, reason, "({label}): received: {message}");
+        assert!(
+            message.contains(expected),
+            "({label}): expected {expected:?} | received: {message}"
+        );
+    }
+
+    assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
+    assert_eq!(fs::read(&running.database).unwrap(), before, "(file): expected it untouched");
+}
+
+#[test]
+fn a_database_that_names_no_bin_takes_a_folder_as_one_and_makes_none() {
+    let shape = Shape { with_bin: false, ..Shape::default() };
+    let running = FolderDaemon::start("settings-bin-group-none", shape, &[DialogAnswer::Approve]);
+    assert_eq!(in_file(&running).recycle_bin_group, None);
+
+    let done = changed(running.call(&bin_group_request("Work/Servers")));
+
+    assert_eq!(done.settings.recycle_bin_group.as_deref(), Some("Work/Servers"));
+    let asked = only_question(&running.dialog);
+    let prompt::Action::ChangeDatabaseSettings { changes } = asked.action else {
+        panic!("(action): expected change-database-settings | received: {:?}", asked.action);
+    };
+    assert_eq!(
+        (changes[0].from.as_str(), changes[0].to.as_str()),
+        ("(none)", "Work/Servers"),
+        "(no old bin to say anything about)"
+    );
+    // The folder list leaves the bin out: Work, Home and Home/Servers are left, and no
+    // `Recycle Bin` was made.
+    let listed = folder_paths(&running.file());
+    assert_eq!(listed.len(), 3, "(folders): expected no group made | received: {listed:?}");
+    assert!(
+        listed.iter().all(|(path, _, _)| path != "Recycle Bin"),
+        "(folders): expected no Recycle Bin | received: {listed:?}"
+    );
+}
+
+#[test]
+fn a_folder_another_program_renames_while_the_dialog_is_open_is_not_made_the_bin() {
+    let running = FolderDaemon::start(
+        "settings-bin-group-renamed",
+        Shape::default(),
+        &[DialogAnswer::Approve],
+    );
+    let database = running.database.clone();
+    // The settings are as the dialog showed them; the folder the user approved is not.
+    let theirs = database_of_folders(Shape { work: "Jobs", ..Shape::default() });
+    running.dialog.while_open(move || fs::write(&database, theirs).unwrap());
+
+    let (reason, message) =
+        refusal_reason(running.call(&bin_group_request("Work")), ErrorCode::Failed);
+
+    assert_eq!(reason, "conflict", "(message): received: {message}");
+    assert!(
+        message.contains("renamed, moved, deleted or put in the bin meanwhile")
+            && message.contains("Work"),
+        "(message): expected the folder named | received: {message}"
+    );
+    let file = running.file();
+    assert_eq!(
+        in_file(&running).recycle_bin_group.map(|bin| bin.path),
+        Some("Recycle Bin".to_owned()),
+        "(bin): expected their file untouched"
+    );
+    assert!(
+        folder_paths(&file).iter().any(|(path, _, _)| path == "Jobs"),
+        "(folders): expected their rename to stand | received: {:?}",
+        folder_paths(&file)
+    );
+    let audit = running.writes_audited();
+    assert!(audit.last().is_some_and(|line| line.contains(r#""outcome":"refused""#)), "{audit:?}");
+}
+
+#[test]
+fn a_bin_another_program_changed_while_the_dialog_is_open_is_not_written_over() {
+    let running = FolderDaemon::start(
+        "settings-bin-group-theirs",
+        Shape::default(),
+        &[DialogAnswer::Approve],
+    );
+    let database = running.database.clone();
+    // They save the file with no bin at all.
+    let theirs = database_of_folders(Shape { with_bin: false, ..Shape::default() });
+    running.dialog.while_open(move || fs::write(&database, theirs).unwrap());
+
+    let (reason, message) =
+        refusal_reason(running.call(&bin_group_request("Work/Servers")), ErrorCode::Failed);
+
+    assert_eq!(reason, "conflict", "(message): received: {message}");
+    assert!(
+        message.contains("expected the settings as the dialog showed them"),
+        "(message): received: {message}"
+    );
+    assert_eq!(in_file(&running).recycle_bin_group, None, "(bin): expected their save whole");
+}
+
 fn current_with(kdf: KdfCost, format: &str) -> DatabaseSettings {
     DatabaseSettings {
         format: format.into(),
@@ -540,6 +741,7 @@ fn argon2_is_refused_for_a_kdbx_3_file_before_the_dialog() {
     let refusal = crate::vault::keepass_settings::plan(
         &current,
         &KeepassSettingsChanges { kdf: Some("argon2id".into()), ..Default::default() },
+        &[],
     )
     .unwrap_err();
 
@@ -560,7 +762,11 @@ fn database_with_changed_settings(label: &str, then_loosen: bool) -> FolderDaemo
     let running = FolderDaemon::start(
         label,
         Shape::default(),
-        &[DialogAnswer::Secret(WRITTEN_PASSWORD), DialogAnswer::Secret(WRITTEN_PASSWORD)],
+        &[
+            DialogAnswer::Secret(WRITTEN_PASSWORD),
+            DialogAnswer::Approve,
+            DialogAnswer::Secret(WRITTEN_PASSWORD),
+        ],
     );
     let first = changed(running.call(&set(KeepassSettingsChanges {
         name: Some("Interop".into()),
@@ -573,6 +779,13 @@ fn database_with_changed_settings(label: &str, then_loosen: bool) -> FolderDaemo
         ..Default::default()
     })));
     assert_eq!(first.changed, ["name", "cipher", "compression", "key-derivation"]);
+    // The bin moves to another folder too, with a click, so the interop tests open a file
+    // whose RecycleBinUUID names a group other than the one the writer made.
+    let moved = changed(running.call(&set(KeepassSettingsChanges {
+        recycle_bin_group: Some("Home/Servers".into()),
+        ..Default::default()
+    })));
+    assert_eq!(moved.settings.recycle_bin_group.as_deref(), Some("Home/Servers"));
     if !then_loosen {
         return running;
     }
@@ -601,6 +814,15 @@ fn keepassxc_opens_a_database_whose_settings_chaveiro_changed() {
                 && text.contains(kdf_line),
             "(keepassxc-cli db-info, loosened: {then_loosen}): expected the name, the cipher and \
              {kdf_line:?} | received: {text}"
+        );
+        // KeePassXC deletes into the group the file names as the bin: `Home/Servers`, which
+        // chaveiro made the bin, and not the `Recycle Bin` the file had.
+        keepassxc_cli("rm", &running.database, &["Work/build-server"]);
+        let in_new_bin = keepassxc_cli("ls", &running.database, &["Home/Servers"]);
+        assert!(
+            in_new_bin.contains("build-server"),
+            "(keepassxc-cli rm, loosened: {then_loosen}): expected the deleted entry in \
+             Home/Servers, the bin chaveiro chose | received: {in_new_bin}"
         );
     }
 }
@@ -637,12 +859,19 @@ fn keepass_2_opens_a_database_whose_settings_chaveiro_changed() {
 
 /// What `keepassxc-cli db-info` prints for `database`, opened with the test password.
 fn keepassxc_db_info(database: &Path) -> String {
+    keepassxc_cli("db-info", database, &[])
+}
+
+/// What `keepassxc-cli <command> --quiet <database> <extra>` prints, opened with the test
+/// password.
+fn keepassxc_cli(command: &str, database: &Path, extra: &[&str]) -> String {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
     let mut child = Command::new("keepassxc-cli")
-        .args(["db-info", "--quiet"])
+        .args([command, "--quiet"])
         .arg(database)
+        .args(extra)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -655,7 +884,7 @@ fn keepassxc_db_info(database: &Path) -> String {
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         output.status.success(),
-        "(keepassxc-cli db-info): expected it to open the database | received: {} {text} {}",
+        "(keepassxc-cli {command}): expected it to open the database | received: {} {text} {}",
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );

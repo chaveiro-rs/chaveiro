@@ -1399,6 +1399,7 @@ fn database_setting_fact(change: &PolicyChange) -> Fact {
         "compression" => Some(tr!("Compression")),
         "key-derivation" => Some(tr!("Key derivation")),
         "recycle-bin" => Some(tr!("Recycle bin")),
+        "recycle-bin-group" => Some(tr!("Recycle bin folder")),
         "history-max-items" => Some(tr!("Versions kept")),
         "history-max-size" => Some(tr!("History size")),
         _ => None,
@@ -3461,6 +3462,26 @@ mod tests {
         assert_eq!(view.warning, database_loosening_warning());
         assert_eq!(view.emblem, Emblem::Caution);
         assert_eq!(view.secret_label.as_deref(), Some("Master password"));
+    }
+
+    #[test]
+    fn a_recycle_bin_folder_change_is_labelled_and_says_in_the_dialog_what_stays() {
+        let to = "Archive/Bin (what is in Recycle Bin stays there, out of the recycle bin)";
+        let view = describe(&database_settings_request(
+            Ask::Confirm,
+            vec![PolicyChange {
+                setting: "recycle-bin-group".into(),
+                from: "Recycle Bin".into(),
+                to: to.into(),
+                loosens: false,
+            }],
+        ));
+
+        let fact = &view.facts[0];
+        assert_eq!(fact.label, "Recycle bin folder");
+        assert_eq!(fact.value, format!("Recycle Bin \u{2192} {to}"));
+        assert!(!fact.caution, "(recycle bin folder): expected a plain line, not a caution");
+        assert_eq!(view.secret_label, None, "(recycle bin folder): expected a click");
     }
 
     #[test]

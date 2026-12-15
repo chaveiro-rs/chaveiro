@@ -2306,6 +2306,15 @@ and the copy is opened again with that key before it takes the database's place.
   settings the dialog listed, before and after the dialog, and refuses with the reason
   `conflict` otherwise. A program that saved meanwhile and changed a setting this change
   also sets stops it, writing nothing; what it changed elsewhere is kept.
+- **The recycle bin's folder is a click.** Pointing `RecycleBinUUID` at another folder
+  makes no password cheaper to guess and moves and deletes nothing, so it takes the click
+  every other setting takes. It is checked before any dialog: the folder exists, is not
+  the root, and is not inside the current bin, which would leave the old bin holding the
+  new one. What the old bin holds stays where it is, as KeePassXC leaves it; the dialog
+  says so. Meanwhile the write also refuses (`conflict`) when the folder was renamed,
+  moved, deleted or put in the bin after the dialog was shown, and the editor refuses it
+  against a file another program saved: a bin that program set to another folder, or a
+  folder it deleted, is a conflict, and the same folder adds nothing.
 
 A change of master key ([`vault keepass change-key`](command-line.md#a-new-database-or-a-new-master-key))
 is a save with three differences. The current password has to make the key the vault is

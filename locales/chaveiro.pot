@@ -396,6 +396,10 @@ msgid "Whether deleting moves an item to the recycle bin (vault\nkeepass setting
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "The folder that is the recycle bin from now on, as vault\nfolder list shows it. What the old bin holds stays there, out\nof the bin (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "How many earlier versions an entry keeps, 0 to 100000, or\nnone (vault keepass settings)"
 msgstr ""
 
@@ -970,6 +974,10 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid "A lower limit deletes the older versions of an item the next time it is saved.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
