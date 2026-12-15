@@ -149,6 +149,16 @@ pub(crate) fn set_settings(
 
     // A settings change never names a prompter: one the file already names, unapproved
     // before the first unlock, is not this change's to answer for.
+    // Each vault whose source no checked baseline or approved dialog vouches for is listed
+    // in the dialog as added (see `Loosening::of`). The dialog approved, that is the user
+    // approving its source, as for a reload; never without it.
+    let untrusted: Vec<(String, String)> = rewrite
+        .config
+        .vaults
+        .iter()
+        .filter(|vault| !state.baseline.trusts(&vault.name, &vault.source))
+        .map(|vault| (vault.name.clone(), vault.source.identity()))
+        .collect();
     let approval = match approve_loosening(state, caller, &rewrite.config, PrompterCounts::No) {
         LooseningVerdict::Nothing => None,
         LooseningVerdict::Asked(asked) if asked.accepted() => Some(asked.approval),
@@ -212,6 +222,11 @@ pub(crate) fn set_settings(
         );
     }
     record_settings(state, caller, &changes, AuditOutcome::Allowed, approval, None);
+    if approval.is_some() {
+        for (name, identity) in &untrusted {
+            state.baseline.approve_source(name, identity);
+        }
+    }
     // The text approved and written is what is loaded, not the file read again.
     state.load_edited(rewrite.config, Some(rewrite.text));
     Response::SettingsSet { settings: Box::new(settings_of(state)), changes }

@@ -299,13 +299,51 @@ fn an_approved_mixed_save_records_every_change_with_the_approval() {
     );
 }
 
-#[test]
-fn a_prompter_the_baseline_has_not_verified_yet_is_not_a_loosening_of_a_save() {
-    // A first session unlocks the vault, which seals the baseline with the file's prompter.
-    let sandbox = Sandbox::new("settings-prompter", &config_with(""));
-    let first_dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
-    let first = start(&sandbox, &first_dialog);
-    let unlocked = call(&first, &Request::VaultUnlock);
+/// Two vaults on servers, each with its own account.
+const TWO_VAULTS: &str = "\n[vaults.home]\nserver = \"https://home.example.com\"\n\
+                          \n[vaults.work]\nserver = \"https://work.example.com\"\n";
+
+fn start_with_accounts(sandbox: &Sandbox, dialog: &ScriptedDialog, names: &[&str]) -> Daemon {
+    if names.is_empty() {
+        return start(sandbox, dialog);
+    }
+    let mut accounts: std::collections::BTreeMap<String, Box<dyn crate::vault::VaultAccount>> =
+        std::collections::BTreeMap::new();
+    for name in names {
+        let account =
+            FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
+        accounts.insert((*name).to_owned(), Box::new(account));
+    }
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+/// A sandbox of `config` after a first session that unlocked `unlock` (the default vault
+/// when `None`) and so wrote the baseline, then stopped: at the next start the baseline is
+/// stored and waits for the first unlock to be checked.
+fn after_a_first_session(
+    label: &str,
+    config: &str,
+    vaults: &[&str],
+    unlock: Option<&str>,
+) -> Sandbox {
+    let sandbox = Sandbox::new(label, config);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start_with_accounts(&sandbox, &dialog, vaults);
+    let requester = Requester::default();
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: true,
+        vault: unlock,
+        audit_vault: None,
+    };
+    let unlocked = respond(first.state(), &Request::VaultUnlock, &caller);
     assert!(matches!(unlocked, Response::Vault(_)), "(first unlock): received: {unlocked:?}");
     let baseline = sandbox.options.paths.config_baseline();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -314,18 +352,68 @@ fn a_prompter_the_baseline_has_not_verified_yet_is_not_a_loosening_of_a_save() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     stop(first);
+    sandbox
+}
 
+/// The settings a reload dialog listed.
+fn listed_settings(dialog: &ScriptedDialog) -> Vec<String> {
+    let shown = dialog.shown();
+    assert_eq!(shown.len(), 1, "(save): expected one dialog | received: {shown:?}");
+    assert_eq!(shown[0].ask, prompt::Ask::MasterPassword, "(save): expected the master password");
+    let prompt::Action::ReloadConfiguration { settings, .. } = &shown[0].action else {
+        panic!("(dialog): expected the reload's dialog | received: {:?}", shown[0].action)
+    };
+    settings.iter().map(|change| change.setting.clone()).collect()
+}
+
+#[test]
+fn a_save_before_the_first_unlock_lists_each_untrusted_vault_and_asks_for_the_master_password() {
+    let config = format!("{HEADER}{TWO_VAULTS}");
+    let sandbox =
+        after_a_first_session("settings-untrusted", &config, &["home", "work"], Some("home"));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_with_accounts(&sandbox, &dialog, &["home", "work"]);
+
+    // A tightening alone: what asks is the sources the stored baseline cannot vouch for yet.
+    applied(set(&daemon, vec![text("vaults.home.lock_after", "5m")]));
+
+    let listed = listed_settings(&dialog);
+    assert!(
+        listed.contains(&"vaults.home".to_owned()) && listed.contains(&"vaults.work".to_owned()),
+        "(dialog): expected each untrusted vault listed | received: {listed:?}"
+    );
+    // Approved in that dialog, the sources are the user's: the next save asks nothing.
+    applied(set(&daemon, vec![text("vaults.work.lock_after", "5m")]));
+    assert_eq!(dialog.shown().len(), 1, "(second save): expected no second dialog");
+}
+
+#[test]
+fn a_denied_save_before_the_first_unlock_trusts_no_source() {
+    let config = format!("{HEADER}{TWO_VAULTS}");
+    let sandbox =
+        after_a_first_session("settings-untrusted-deny", &config, &["home", "work"], Some("home"));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny, DialogAnswer::Deny]);
+    let daemon = start_with_accounts(&sandbox, &dialog, &["home", "work"]);
+
+    refusal(set(&daemon, vec![text("vaults.home.lock_after", "5m")]));
+    refusal(set(&daemon, vec![text("vaults.home.lock_after", "5m")]));
+
+    assert_eq!(dialog.shown().len(), 2, "(denied, then again): expected the dialog each time");
+}
+
+#[test]
+fn a_prompter_the_baseline_has_not_verified_yet_is_not_a_loosening_of_a_save() {
+    let sandbox = after_a_first_session("settings-prompter", &config_with(""), &[], None);
     // Restarted, the stored baseline waits for the first unlock: no prompter approved yet.
-    let dialog = ScriptedDialog::default();
+    // The save asks about the vault the baseline cannot vouch for yet, and about it alone.
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let daemon = start(&sandbox, &dialog);
     let (_, changes) = applied(set(&daemon, vec![text("vault.lock_after", "5m")]));
 
     assert_eq!(changes, ["vault.lock_after 15m → 5m"]);
-    assert_eq!(
-        dialog.shown().len(),
-        0,
-        "(tightening save before the unlock): expected no dialog about the prompter | \
-         received: {:?}",
-        dialog.shown()
+    let listed = listed_settings(&dialog);
+    assert!(
+        !listed.iter().any(|setting| setting == "agent.prompter"),
+        "(dialog): expected the prompter left out of a settings save | received: {listed:?}"
     );
 }
