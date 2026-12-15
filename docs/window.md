@@ -320,8 +320,11 @@ the field is: in both, only in the item you move (it comes over into the target)
 in the target (it stays). Where both hold it, the row says "same" or "differs". The window
 never shows, and the agent's comparison never carries, the value of any field: a password
 is not read to compare it. A row that differs takes a pick of **Moved item**, **Target** or
-**Both**, with the meaning the table of the command line gives. **Tab** moves through the
-picks and `Space` chooses one. **Back** or `Escape` returns to the list, for another item.
+**Both**, with the meaning the table of the command line gives. **Target** keeps the
+password the moved item loses in the target's history, and its TOTP secret or hidden
+fields as hidden fields of the target; its user name, notes, text fields and checkboxes
+are left out, and the agent's dialog lists each by name under "Not moved". **Tab** moves
+through the picks and `Space` chooses one. **Back** or `Escape` returns to the list, for another item.
 
 **Merge** stays off while a field that differs has no pick, and the note under the rows
 says how many remain. When it is on, it sends the move with the target and exactly the
@@ -335,7 +338,8 @@ panel open and says why, naming the cause:
   comparison again and drops the picks, so pick again.
 - `invalid-pick`: the picks no longer match the fields that differ. Same handling.
 - `not-mergeable`: only a login merges into a login and a secure note into a secure note,
-  and neither item may hold two fields of one name.
+  and neither item may hold two fields of one name, or one already named like a value the
+  picks set aside (`password (from home)` for a pick of **Both** on the password).
 
 Any other refusal is worded as for a move to a new item.
 

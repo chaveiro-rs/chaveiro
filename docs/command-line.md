@@ -1380,7 +1380,7 @@ value stays as it is. A field both hold with different values is a conflict, and
 | Pick | The target ends up with |
 | --- | --- |
 | `source` | The moved item's value in place of its own. |
-| `target` | Its own value. |
+| `target` | Its own value. What the moved item held there is kept or named, see below. |
 | `both` | Its own value, and the moved item's in a custom field named `<field> (from <vault>)`, hidden for a password or TOTP secret. |
 
 The fields are named `username`, `password`, `totp`, `notes` and `field:<name>` for a
@@ -1397,12 +1397,26 @@ Approve the change in the chaveiro dialog.
 Merged GitHub into the item 5d0e7c41 of the vault work. The original is in the trash of home (0b9c1a6e).
 ```
 
-A password that loses goes to the target's history, so no password is lost: `source`
-puts the target's old password there, as an edit does, and `target` puts the moved item's
-password there. With `both` both are kept in the item already. The dialog names the item
-it merges into and what changes in it, secrets by name only. The merge is exactly what
-the dialog describes: after you approve, and while holding the target vault's write turn
-after syncing both vaults, the agent reads both items again and refuses with `conflict`
+The original goes to the trash, or is deleted for good from a KeePass database without a
+recycle bin, so what a pick of `target` does with each value of the moved item that loses
+is fixed:
+
+| The moved item's | With `target` |
+| --- | --- |
+| password | Goes to the target's history, as the old password does with `source`. |
+| TOTP secret, hidden custom field | Kept in the target as a hidden field named `<field> (from <vault>)`, as `both` does. |
+| user name, notes, text field, checkbox | Left out. The dialog names each as "Not moved" and the audit record as `<name> left out`, never the value. |
+
+With `source` the target's old password goes to its history, as an edit does; its other
+old values are overwritten, and a KeePass database keeps them in the entry's history as
+any edit does. With `both` nothing is lost. A merge whose set-aside field would take the
+name of a field either item already has, such as `password (from home)` left by an earlier
+merge, is refused as `not-mergeable` before the dialog, naming the field: rename that
+field first.
+
+The dialog names the item it merges into and what changes in it, secrets by name only. The
+merge is exactly what the dialog describes: after you approve, and while holding the target
+vault's write turn after syncing both vaults, the agent reads both items again and refuses with `conflict`
 if either changed, in a field or in its Bitwarden revision date, since the picks were made
 against the earlier contents. The original goes to the trash only after the merged item
 reads back as written. A failure after the target was written leaves the original where

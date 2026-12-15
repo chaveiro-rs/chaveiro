@@ -2302,10 +2302,21 @@ What it does not cover:
   revision date included, as `write_if_unchanged` does for an edit. The picks come
   from the request and are validated before the dialog: a conflict without a pick, a pick
   for a field in no conflict or in no item, and one field picked twice are refused as
-  `invalid-pick`, and the message names fields and never values. A password that
-  loses is not dropped: with `source` the target's old password goes to its history (a
-  KeePass history entry, a Bitwarden password-history item), with `target` the moved
-  item's goes there, and with `both` both stay in the item, the second in a hidden field.
+  `invalid-pick`, and the message names fields and never values. No field value of the
+  original is dropped without a trace, since it is trashed (or deleted for good, from a
+  KeePass database without a bin) once the merged item reads back; its name, folder and
+  favorite mark are the target's. For a conflict, the value that loses
+  goes where the pick says. With `source` the target's old password goes to its
+  history (a KeePass history entry, a Bitwarden password-history item); its other old
+  values are overwritten, as an edit does, and a KeePass entry's history keeps them. With
+  `target` the moved item's password goes to that history, its TOTP secret and hidden
+  fields are kept in the target as hidden fields named `<field> (from <vault>)`, and its
+  user name, notes, text fields and checkboxes are left out: the dialog lists each by name
+  as not moved and the audit record writes `<name> left out`, never a value. With `both`
+  every value of the moved item stays, the secrets in hidden fields. The name a set-aside
+  value takes must be free in both items, which is checked before anything is written, and
+  a field put into the target never replaces one of them, so a field left by an earlier
+  merge makes the merge `not-mergeable` rather than erasing the value.
   The original is trashed only after the merged item reads back as written, from a fresh
   read of the target, and after the source is read again for a change. A failure after the
   target write leaves the item in both vaults, and the answer says so and names the target
