@@ -42,6 +42,8 @@ chaveiro-kdbx = { workspace = true, features = ["test-support"] }
 chaveiro-platform = { workspace = true, features = ["test-support"] }
 # Certificates made from fixed seeds, for the tests of the keys that carry one.
 chaveiro-ssh = { workspace = true, features = ["test-support"] }
+# The volatile scan and wipe of the tests' freed-memory allocator.
+chaveiro-test-alloc = { workspace = true }
 getrandom = { workspace = true, features = ["sys_rng"] }
 rsa = { workspace = true, features = ["std", "encoding"] }
 
