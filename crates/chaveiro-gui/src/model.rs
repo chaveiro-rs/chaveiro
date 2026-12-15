@@ -2486,8 +2486,7 @@ impl AppModel {
         // One panel takes the detail's place at a time.
         self.close_folders();
         self.close_history();
-        let candidates = self.candidates_in(to, &source);
-        self.merge_panel.open(source, to, &candidates);
+        self.merge_panel.open(source, to);
         self.vault_notice = None;
         Vec::new()
     }

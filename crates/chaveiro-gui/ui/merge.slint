@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The merge panel, in the detail's place: the selected item goes into an item of another
+// vault. Two steps. The picker lists the target vault's items of the same type, with the one
+// of the same name selected. The comparison then has a row for each field either item holds:
+// its name, where it is, and, where both hold it with different values, a pick of which one
+// stays. Every word comes from the host. The panel shows names of fields and the words
+// "differs" and "same", never a value: a password is not read to compare it.
+//
+// Merge goes to the agent, which asks in its own dialog and names what changes; the footer
+// says so while it waits, and Withdraw (or Esc) then withdraws the request.
+//
+// With the keyboard: Up and Down move through the picker and Enter compares with the
+// selected item; in the comparison Tab moves through the picks and Space picks one. Escape
+// goes back a step, then closes the panel (or withdraws while the dialog is up).
+
+import { ListView, ScrollView, Spinner } from "std-widgets.slint";
+import { Theme } from "@chaveiro/theme.slint";
+import { Actions, App, Choice, MergeCandidate, MergeRow } from "globals.slint";
+import { Segment, Setting } from "policy.slint";
+import { FoldersFooter } from "folders.slint";
+import { FlatButton, Icons, Tones } from "widgets.slint";
+
+// One item of the target vault: its name and the second line that tells two of one name apart.
+component MergeCandidateLine inherits Rectangle {
+    in property <MergeCandidate> candidate;
+    in property <bool> selected;
+    callback clicked();
+
+    min-height: 44px;
+    accessible-role: list-item;
+    accessible-label: root.candidate.name;
+    accessible-description: root.candidate.subtitle;
+    accessible-item-selected: root.selected;
+
+    Rectangle {
+        x: 4px;
+        y: 1px;
+        width: parent.width - 8px;
+        height: parent.height - 2px;
+        border-radius: 6px;
+        background: root.selected ? Theme.brass-wash : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: 100ms; }
+
+        if root.selected: Rectangle {
+            x: 0;
+            width: 3px;
+            height: 18px;
+            border-radius: 1.5px;
+            background: Theme.brass;
+        }
+
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 10px;
+            padding-top: 5px;
+            padding-bottom: 5px;
+            spacing: 2px;
+
+            Text {
+                text: root.candidate.name;
+                color: Theme.text;
+                font-size: Theme.secondary;
+                font-weight: root.selected ? 600 : 400;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.candidate.subtitle;
+                color: Theme.muted;
+                font-size: Theme.caption;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// One field of the comparison: its name and where it is, then the pick where the two
+// differ, or what the merge does with it.
+component MergeFieldLine inherits VerticalLayout {
+    in property <MergeRow> line;
+    in property <int> position;
+    spacing: 4px;
+    accessible-role: groupbox;
+    accessible-label: root.line.field;
+    accessible-description: root.line.state;
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+        Text {
+            horizontal-stretch: 1;
+            text: root.line.field;
+            color: Theme.text;
+            font-size: Theme.secondary;
+            font-weight: 600;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.line.state;
+            color: root.line.conflict ? Theme.caution : Theme.muted;
+            font-size: Theme.caption;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            accessible-role: none;
+        }
+    }
+
+    if root.line.conflict: HorizontalLayout {
+        spacing: Theme.gap-tight;
+        Segment {
+            choice: {
+                label: @tr("Moved item"),
+                explanation: "",
+                selected: root.line.pick == 0,
+                enabled: !App.write-waiting,
+            };
+            picked => {
+                Actions.merge-pick(root.position, 0);
+            }
+        }
+        Segment {
+            choice: {
+                label: @tr("Target"),
+                explanation: "",
+                selected: root.line.pick == 1,
+                enabled: !App.write-waiting,
+            };
+            picked => {
+                Actions.merge-pick(root.position, 1);
+            }
+        }
+        Segment {
+            choice: {
+                label: @tr("Both"),
+                explanation: "",
+                selected: root.line.pick == 2,
+                enabled: !App.write-waiting,
+            };
+            picked => {
+                Actions.merge-pick(root.position, 2);
+            }
+        }
+    }
+
+    if !root.line.conflict && root.line.outcome != "": Text {
+        text: root.line.outcome;
+        color: Theme.faint;
+        font-size: Theme.caption;
+        wrap: word-wrap;
+    }
+}
+
+export component MergePanel inherits Rectangle {
+    // The keyboard comes into the panel, so the arrows and Esc reach it.
+    init => {
+        scope.focus();
+    }
+
+    // The picker's selection moves by `delta`, held inside the list.
+    function move-selection(delta: int) {
+        if (App.merge-candidates.length > 0) {
+            Actions.merge-select(clamp(App.merge-selected + delta, 0, App.merge-candidates.length - 1));
+        }
+    }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (App.write-waiting) {
+                    Actions.withdraw-write();
+                } else if (App.merge-comparing) {
+                    Actions.merge-back();
+                } else {
+                    Actions.merge-close();
+                }
+                return accept;
+            }
+            if (!App.merge-comparing && !App.merge-loading) {
+                if (event.text == Key.DownArrow) {
+                    root.move-selection(1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.move-selection(-1);
+                    return accept;
+                }
+                if (event.text == Key.Return && App.merge-can-compare) {
+                    Actions.merge-compare();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                padding-left: Theme.gap-large;
+                padding-right: Theme.gap-medium;
+                padding-top: Theme.gap-medium;
+                padding-bottom: Theme.gap;
+                spacing: Theme.gap-medium;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Merge {} into an item of {}", App.merge-item-name, App.merge-to);
+                    color: Theme.text;
+                    font-size: Theme.heading;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: text;
+                }
+
+                FlatButton {
+                    icon: Icons.close;
+                    label: @tr("Close");
+                    show-label: false;
+                    hint: "Esc";
+                    enabled: !App.write-waiting;
+                    clicked => {
+                        Actions.merge-close();
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding-left: Theme.gap-large;
+                    padding-right: Theme.gap-large;
+                    padding-top: Theme.gap;
+                    padding-bottom: Theme.gap-large;
+                    spacing: Theme.gap-wide;
+                    alignment: start;
+
+                    if !App.merge-comparing: Text {
+                        text: @tr("Pick the item of {} that takes the fields of {}. Nothing is read from either item yet.", App.merge-to, App.merge-item-name);
+                        color: Theme.muted;
+                        font-size: Theme.caption;
+                        wrap: word-wrap;
+                    }
+
+                    if App.merge-comparing: Text {
+                        text: @tr("{} goes into {} in {}. Each field shows where it is and whether the two differ, never what it holds.", App.merge-item-name, App.merge-target-name, App.merge-to);
+                        color: Theme.muted;
+                        font-size: Theme.caption;
+                        wrap: word-wrap;
+                    }
+
+                    if App.merge-loading: HorizontalLayout {
+                        spacing: Theme.gap;
+                        Spinner {
+                            width: 14px;
+                            height: 14px;
+                            indeterminate: true;
+                        }
+                        Text {
+                            text: App.merge-comparing ? @tr("Comparing the two items…") : @tr("Reading the items of {}…", App.merge-to);
+                            color: Theme.muted;
+                            font-size: Theme.secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if App.merge-problem != "": Text {
+                        text: App.merge-problem;
+                        color: Tones.color(App.merge-problem-tone);
+                        font-size: Theme.secondary;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+
+                    if !App.merge-comparing && App.merge-empty-text != "": Text {
+                        text: App.merge-empty-text;
+                        color: Theme.muted;
+                        font-size: Theme.secondary;
+                        wrap: word-wrap;
+                    }
+
+                    if !App.merge-comparing && App.merge-candidates.length > 0: Rectangle {
+                        // Room for a few items, then the list scrolls inside its box.
+                        height: min(App.merge-candidates.length * 44px + 4px, 224px);
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: Theme.surface;
+
+                        ListView {
+                            x: 0px;
+                            y: 2px;
+                            width: parent.width;
+                            height: parent.height - 4px;
+                            accessible-label: @tr("Items of {} to merge into", App.merge-to);
+                            for candidate[index] in App.merge-candidates: MergeCandidateLine {
+                                candidate: candidate;
+                                selected: index == App.merge-selected;
+                                clicked => {
+                                    Actions.merge-select(index);
+                                }
+                            }
+                        }
+                    }
+
+                    if App.merge-comparing && App.merge-rows.length > 0: VerticalLayout {
+                        spacing: Theme.gap-medium;
+                        accessible-role: list;
+                        accessible-label: @tr("Fields of the two items");
+                        for row[index] in App.merge-rows: MergeFieldLine {
+                            line: row;
+                            position: index;
+                        }
+                    }
+
+                    if App.merge-comparing && App.merge-note != "": Text {
+                        text: App.merge-note;
+                        color: Theme.faint;
+                        font-size: Theme.caption;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.gap;
+                        alignment: start;
+
+                        if App.merge-comparing: FlatButton {
+                            icon: Icons.restore;
+                            label: @tr("Back");
+                            enabled: !App.write-waiting;
+                            clicked => {
+                                Actions.merge-back();
+                            }
+                        }
+
+                        if !App.merge-comparing: FlatButton {
+                            icon: Icons.arrow-up;
+                            label: @tr("Compare");
+                            emphasized: App.merge-can-compare;
+                            enabled: App.merge-can-compare;
+                            hint: "Enter";
+                            clicked => {
+                                Actions.merge-compare();
+                            }
+                        }
+
+                        if App.merge-comparing: FlatButton {
+                            icon: Icons.arrow-up;
+                            label: @tr("Merge");
+                            emphasized: App.merge-can-merge;
+                            enabled: App.merge-can-merge;
+                            clicked => {
+                                Actions.merge-confirm();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if App.write-waiting: FoldersFooter { }
+        }
+    }
+}

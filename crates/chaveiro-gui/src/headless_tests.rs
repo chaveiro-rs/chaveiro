@@ -2285,6 +2285,285 @@ fn the_move_to_menu_opens_on_a_click_and_chooses_with_the_keyboard() {
     );
 }
 
+/// The Move to menu where the agent compares items: choosing a vault leads to "As a new
+/// item" and "Into an item…", and Escape goes back a step before it closes the menu.
+#[test]
+fn the_move_to_menu_offers_a_second_step_where_items_merge() {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    display.forget_windows();
+    let probe =
+        ui::MoveToMenuProbe::new().unwrap_or_else(|error| panic!("(move to probe): {error}"));
+    let app = probe.global::<App>();
+    let targets: Vec<SharedString> = ["work", "home", "archive"].map(SharedString::from).to_vec();
+    app.set_move_targets(ModelRc::new(VecModel::from(targets)));
+    app.set_detail_name("Intranet".into());
+    app.set_merge_offered(true);
+    let sent = Rc::new(RefCell::new(Vec::<String>::new()));
+    let (moved, merged) = (Rc::clone(&sent), Rc::clone(&sent));
+    let actions = probe.global::<Actions>();
+    actions.on_move_item(move |to| moved.borrow_mut().push(format!("move {to}")));
+    actions.on_merge_open(move |to| merged.borrow_mut().push(format!("merge {to}")));
+    probe.show().unwrap_or_else(|error| panic!("(move to probe): {error}"));
+    let render =
+        |place: &str| display.render(420, 240).unwrap_or_else(|error| panic!("({place}): {error}"));
+    let closed = render("closed").fingerprint;
+    let click = || {
+        let position = slint::LogicalPosition::new(14.0, 16.0);
+        let button = PointerEventButton::Left;
+        probe.window().dispatch_event(WindowEvent::PointerMoved { position });
+        probe.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+        probe.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        slint::platform::update_timers_and_animations();
+    };
+    let press = |key: Key| {
+        let text: SharedString = key.into();
+        probe.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        probe.window().dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    };
+
+    // Choosing a vault sends nothing yet: the menu asks how.
+    click();
+    let vaults = render("vaults").fingerprint;
+    press(Key::DownArrow);
+    press(Key::Return);
+    assert!(
+        sent.borrow().is_empty(),
+        "(vault chosen): expected nothing sent | {:?}",
+        sent.borrow()
+    );
+    let how = render("how").fingerprint;
+    assert_ne!(how, vaults, "(vault chosen): expected the second step drawn");
+
+    // The first line, "As a new item", moves as before.
+    press(Key::Return);
+    assert_eq!(*sent.borrow(), ["move home"], "(As a new item): expected the plain move");
+    assert_eq!(render("moved").fingerprint, closed, "(after the choice): expected the menu closed");
+
+    // The second line opens the merge panel for the vault.
+    click();
+    press(Key::DownArrow);
+    press(Key::Return);
+    press(Key::DownArrow);
+    press(Key::Return);
+    assert_eq!(
+        *sent.borrow(),
+        ["move home", "merge home"],
+        "(Into an item…): expected the merge panel asked for home"
+    );
+
+    // Escape goes back to the vaults, and the next one closes the menu with nothing sent.
+    click();
+    press(Key::DownArrow);
+    press(Key::Return);
+    assert_eq!(render("again").fingerprint, how, "(second visit): expected the second step");
+    press(Key::Escape);
+    assert_eq!(render("back").fingerprint, vaults, "(Escape): expected the vaults again");
+    press(Key::Escape);
+    assert_eq!(sent.borrow().len(), 2, "(Escape twice): expected nothing more sent");
+    assert_ne!(render("escaped").fingerprint, vaults, "(Escape twice): expected the menu closed");
+    let logged = display.take_log();
+    assert!(logged.is_empty(), "(move to menu): expected Slint to log nothing | {logged:?}");
+}
+
+/// The password the `home` fixture's Intranet login holds in the merge tests: no property of
+/// the window may carry it.
+const HOME_INTRANET_PASSWORD: &str = "home-intranet-password";
+/// The password of the Intranet login of the `keepass` fixture.
+const WORK_INTRANET_PASSWORD: &str = "kp-intranet-Zr4!mQ8w";
+
+/// The merge panel in each language: the picker with the item of the same name selected, the
+/// comparison with a pick to make, the pick made, and the notice after the merge; every one
+/// draws at every width, and none of the panel's properties holds a password.
+#[test]
+fn the_merge_panel_shows_in_each_language() {
+    in_each_language(the_merge_panel_shows_in_one_language);
+}
+
+fn the_merge_panel_shows_in_one_language() {
+    use chaveiro_gui::fixture::several_vaults::SeveralVaultsDaemon;
+    use chaveiro_proto::{SecretText, VaultLogin};
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let open = |name: &str| {
+        FixtureDaemon::open(&fixtures.join(name)).unwrap_or_else(|error| panic!("{error}"))
+    };
+    let home = open("vault")
+        .holding_login(VaultLogin {
+            name: "Intranet".into(),
+            username: Some("ana.souza".into()),
+            password: Some(SecretText::new(HOME_INTRANET_PASSWORD.to_owned())),
+            notes: Some(SecretText::new("Same account as the VPN.".to_owned())),
+            uris: vec!["https://intranet.home.example".into()],
+            ..VaultLogin::default()
+        })
+        .unwrap_or_else(|message| panic!("{message}"));
+    let daemon = SeveralVaultsDaemon::new(vec![
+        ("work".into(), open("keepass")),
+        ("home-and-the-family-accounts".into(), home),
+    ])
+    .unwrap_or_else(|message| panic!("{message}"));
+    let window = FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    window
+        .settle("two vaults unlocked", |app| {
+            app.get_vaults().row_count() == 2 && app.get_screen() == ui::Screen::Unlocked
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    actions.invoke_select_row(row_named(&app, ui::Kind::Login, "Intranet"));
+    window
+        .settle("Intranet selected", |app| app.get_has_detail() && app.get_merge_offered())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(app.get_detail_name(), "Intranet");
+    let mut failures = window.render_widths("Move to, where items merge");
+
+    // The words of every property the panel has, to look for a value in.
+    let panel_text = |app: &App<'_>| {
+        let mut text = vec![
+            app.get_merge_item_name().to_string(),
+            app.get_merge_to().to_string(),
+            app.get_merge_problem().to_string(),
+            app.get_merge_empty_text().to_string(),
+            app.get_merge_target_name().to_string(),
+            app.get_merge_note().to_string(),
+        ];
+        for candidate in app.get_merge_candidates().iter() {
+            text.push(candidate.name.to_string());
+            text.push(candidate.subtitle.to_string());
+        }
+        for row in app.get_merge_rows().iter() {
+            text.extend([row.field, row.state, row.outcome].map(|word| word.to_string()));
+        }
+        text.join("\n")
+    };
+    let assert_no_secret = |step: &str| {
+        let shown = panel_text(&app);
+        for secret in [HOME_INTRANET_PASSWORD, WORK_INTRANET_PASSWORD, "intranet-seed"] {
+            assert!(
+                !shown.contains(secret),
+                "({step}, {}): expected no secret in the panel | received: {shown}",
+                chaveiro_i18n::language().tag()
+            );
+        }
+    };
+
+    actions.invoke_merge_open("home-and-the-family-accounts".into());
+    window
+        .settle("merge picker", |app| {
+            app.get_merge_open() && !app.get_merge_loading() && app.get_merge_selected() == 0
+        })
+        .unwrap_or_else(|error| {
+            panic!(
+                "{error} | open {}, loading {}, selected {}, candidates {}, problem {:?}, \
+                 offered {}, targets {}",
+                app.get_merge_open(),
+                app.get_merge_loading(),
+                app.get_merge_selected(),
+                app.get_merge_candidates().row_count(),
+                app.get_merge_problem(),
+                app.get_merge_offered(),
+                app.get_move_targets().row_count()
+            )
+        });
+    let names: Vec<String> =
+        app.get_merge_candidates().iter().map(|candidate| candidate.name.to_string()).collect();
+    assert_eq!(
+        names.first().map(String::as_str),
+        Some("Intranet"),
+        "(picker): expected the item of the same name first and selected | received: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|name| name == "Wi-Fi at home"),
+        "(picker): expected logins only | received: {names:?}"
+    );
+    assert_no_secret("picker");
+    failures.extend(window.render_widths("merge picker"));
+
+    // The keyboard: Down and Up move the selection, Enter compares with the one selected.
+    window.press(slint::platform::Key::DownArrow);
+    window
+        .settle("second item selected", |app| app.get_merge_selected() == 1)
+        .unwrap_or_else(|error| panic!("{error}"));
+    window.press(slint::platform::Key::UpArrow);
+    window
+        .settle("first item selected again", |app| app.get_merge_selected() == 0)
+        .unwrap_or_else(|error| panic!("{error}"));
+    window.press(slint::platform::Key::Return);
+    window
+        .settle("comparison", |app| {
+            app.get_merge_comparing()
+                && !app.get_merge_loading()
+                && app.get_merge_rows().row_count() > 0
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let rows: Vec<ui::MergeRow> = app.get_merge_rows().iter().collect();
+    let password = rows.iter().position(|row| row.conflict).unwrap_or_else(|| {
+        panic!("(comparison): expected a field that differs | received: {rows:?}")
+    });
+    assert_eq!(rows.iter().filter(|row| row.conflict).count(), 1, "(comparison) {rows:?}");
+    assert!(
+        rows.iter().all(|row| row.pick == -1) && !app.get_merge_can_merge(),
+        "(comparison): expected no pick made and Merge off | received: {rows:?}"
+    );
+    assert_no_secret("comparison");
+    failures.extend(window.render_widths("merge comparison, a pick to make"));
+
+    // Back returns to the picker, and Escape does the same from the keyboard.
+    actions.invoke_merge_back();
+    window
+        .settle("picker again", |app| !app.get_merge_comparing())
+        .unwrap_or_else(|error| panic!("{error}"));
+    actions.invoke_merge_compare();
+    window
+        .settle("comparison again", |app| {
+            app.get_merge_comparing()
+                && !app.get_merge_loading()
+                && app.get_merge_rows().row_count() > 0
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    window.press(slint::platform::Key::Escape);
+    window
+        .settle("Escape from the comparison", |app| {
+            !app.get_merge_comparing() && app.get_merge_open()
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    actions.invoke_merge_compare();
+    window
+        .settle("comparison a third time", |app| {
+            app.get_merge_comparing()
+                && !app.get_merge_loading()
+                && app.get_merge_rows().row_count() > 0
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    actions.invoke_merge_pick(i32::try_from(password).unwrap_or(0), 2);
+    window
+        .settle("a pick made", |app| app.get_merge_can_merge())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(app.get_merge_rows().row_data(password).map(|row| row.pick), Some(2));
+    assert_no_secret("pick made");
+    failures.extend(window.render_widths("merge comparison, every pick made"));
+
+    let count = app.get_visible_count();
+    actions.invoke_merge_confirm();
+    window
+        .settle("merged", |app| !app.get_merge_open() && !app.get_notice().is_empty())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(app.get_visible_count(), count - 1, "(after the merge): expected one row fewer");
+    let notice = app.get_notice().to_string();
+    assert!(
+        notice.contains("Intranet") && notice.contains("home-and-the-family-accounts"),
+        "(after the merge): expected a notice naming the item and the vault | received: {notice}"
+    );
+    failures.extend(window.render_widths("an item merged into another vault"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// What a KeePass database cannot do, as the requests that would ask for it.
 const DATABASE_REFUSES: [&str; 16] = [
     "vault-login",

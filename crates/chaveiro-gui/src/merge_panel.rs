@@ -163,13 +163,10 @@ impl MergePanel {
         self.preview.as_ref().map(|preview| preview.into.as_str())
     }
 
-    /// Opens the picker for `source` going to vault `to`. The item of the same name, when
-    /// `candidates` lists one, is selected: it is the likeliest target.
-    pub fn open(&mut self, source: MergeSource, to: &str, candidates: &[MergeCandidate]) {
-        self.into = candidates
-            .first()
-            .filter(|candidate| candidate.name.to_lowercase() == source.name.to_lowercase())
-            .map(|candidate| candidate.id.clone());
+    /// Opens the picker for `source` going to vault `to`. Until an item is picked, the one
+    /// of the same name is the selection (see [`Self::selection`]).
+    pub fn open(&mut self, source: MergeSource, to: &str) {
+        self.into = None;
         self.open = true;
         self.source = Some(source);
         self.to = to.to_owned();
@@ -202,13 +199,26 @@ impl MergePanel {
         }
     }
 
+    /// The id of the item selected in the picker: the one picked, or else the first of
+    /// `candidates` when it bears the name of the item that moves. Worked out each time,
+    /// because the target vault's items may arrive after the panel opened.
+    fn selection(&self, candidates: &[MergeCandidate]) -> Option<String> {
+        let candidate = match self.into.as_deref() {
+            Some(into) => candidates.iter().find(|candidate| candidate.id == into),
+            None => candidates.first().filter(|candidate| {
+                self.source.as_ref().is_some_and(|source| {
+                    candidate.name.to_lowercase() == source.name.to_lowercase()
+                })
+            }),
+        };
+        candidate.map(|candidate| candidate.id.clone())
+    }
+
     /// Goes to the comparison of the selected item, which is read next. `None` when the
     /// picker has no selection among `candidates`.
     pub fn compare(&mut self, candidates: &[MergeCandidate]) -> Option<String> {
-        let into = self.into.clone()?;
-        if !candidates.iter().any(|candidate| candidate.id == into) {
-            return None;
-        }
+        let into = self.selection(candidates)?;
+        self.into = Some(into.clone());
         self.step = Step::Comparing;
         self.reset_comparison();
         self.loading = true;
@@ -322,8 +332,7 @@ impl MergePanel {
         };
         let comparing = self.step == Step::Comparing;
         let selected = self
-            .into
-            .as_deref()
+            .selection(candidates)
             .and_then(|into| candidates.iter().position(|candidate| candidate.id == into));
         let picking_loads = !comparing && gates.reading_target;
         let empty_text = if comparing || picking_loads || !candidates.is_empty() {
@@ -489,7 +498,7 @@ mod tests {
             subtitle: String::new(),
         }];
         let mut panel = MergePanel::default();
-        panel.open(source(), "work", &candidates);
+        panel.open(source(), "work");
         assert_eq!(panel.compare(&candidates).as_deref(), Some("t-2"));
         panel.arrived("t-2", Ok(comparison()));
         (panel, candidates)
@@ -520,29 +529,43 @@ mod tests {
             [item("a", "Mail", VaultItemType::Login), item("c", "github", VaultItemType::Login)];
         let candidates = candidates_for(&items, &source());
         let mut panel = MergePanel::default();
-        panel.open(source(), "work", &candidates);
-        assert_eq!(panel.target_id(), Some("c"));
+        panel.open(source(), "work");
         assert_eq!(panel.view(&candidates, FREE).selected, Some(0));
+        assert_eq!(panel.compare(&candidates).as_deref(), Some("c"));
 
         let others = candidates_for(&items[..1], &source());
-        panel.open(source(), "work", &others);
-        assert_eq!(panel.target_id(), None, "(no item of that name): expected no selection");
+        panel.open(source(), "work");
+        assert_eq!(panel.view(&others, FREE).selected, None, "(no item of that name)");
         assert!(!panel.view(&others, FREE).can_compare);
         panel.select(0, &others);
         assert!(panel.view(&others, FREE).can_compare);
     }
 
     #[test]
+    fn items_that_arrive_after_the_panel_opened_still_select_the_namesake() {
+        let items = [item("c", "github", VaultItemType::Login)];
+        let mut panel = MergePanel::default();
+        panel.open(source(), "work");
+        assert_eq!(panel.view(&[], FREE).selected, None, "(nothing read yet)");
+        let arrived = candidates_for(&items, &source());
+        assert_eq!(
+            panel.view(&arrived, FREE).selected,
+            Some(0),
+            "(the vault's items arrived): expected the namesake selected"
+        );
+    }
+
+    #[test]
     fn an_empty_picker_says_which_kind_of_item_the_vault_lacks() {
         let mut panel = MergePanel::default();
-        panel.open(source(), "work", &[]);
+        panel.open(source(), "work");
         assert_eq!(panel.view(&[], FREE).empty_text, "work holds no logins to merge into.");
         let note = MergeSource {
             id: "n".into(),
             name: "Wifi".into(),
             item_type: VaultItemType::SecureNote,
         };
-        panel.open(note, "work", &[]);
+        panel.open(note, "work");
         assert_eq!(panel.view(&[], FREE).empty_text, "work holds no secure notes to merge into.");
         let reading = MergeGates { reading_target: true, ..FREE };
         let view = panel.view(&[], reading);
@@ -571,7 +594,7 @@ mod tests {
             subtitle: String::new(),
         }];
         let mut panel = MergePanel::default();
-        panel.open(source(), "work", &candidates);
+        panel.open(source(), "work");
         assert_eq!(panel.compare(&candidates).as_deref(), Some("t-2"));
         let view = panel.view(&candidates, FREE);
         assert!(view.comparing && view.loading && view.rows.is_empty(), "{view:?}");
