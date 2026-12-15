@@ -14,17 +14,25 @@
 //! A move to another vault trashes the item in its own vault, with that vault's dialog,
 //! and answers as the agent does; the other vault's list gains nothing, since a fixture
 //! holds no content to copy.
+//!
+//! A move into an item of the other vault, and the comparison that comes before it
+//! (`vault-merge-preview`), read both items from their fixtures: the comparison says where
+//! each field is and whether the values are equal, and a move refuses the picks that do not
+//! settle each field in conflict, as the agent does before it asks. A merge that passes
+//! trashes the original and answers with the target item's id; the target's fields stay as
+//! they were, since a fixture writes nothing to it.
 
 use std::sync::mpsc;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use chaveiro_proto::{
-    ControlError, DaemonStatus, ErrorCode, Event, Request, Response, VaultMoved, VaultRow,
-    VaultState,
+    ControlError, DaemonStatus, ErrorCode, Event, Request, Response, VaultMergePick, VaultMoved,
+    VaultRow, VaultState,
 };
 
 use super::FixtureDaemon;
+use super::merge::{check_picks, compare};
 use crate::daemon::{Daemon, DaemonError, EventFeed, Withdrawal};
 
 /// An agent of several vaults, one [`FixtureDaemon`] each. See the
@@ -118,25 +126,62 @@ impl SeveralVaultsDaemon {
     }
 }
 
-/// The status `daemon` answers.
+/// What a `vault-move` asks beyond the vaults: the item of the target to merge into, with
+/// the picks for the fields in conflict.
+struct MergeInto<'a> {
+    into: &'a str,
+    picks: &'a [VaultMergePick],
+}
+
 impl SeveralVaultsDaemon {
-    /// A move of `item` of vault `from` to vault `to`: see the [module documentation](self).
-    fn move_item(
-        &self,
-        from: &str,
-        item: &str,
-        to: &str,
-        withdrawal: Option<&Withdrawal>,
-    ) -> Result<Response, DaemonError> {
-        let target = self.vault(to)?;
+    /// Refuses a target vault that is not unlocked, as the agent does.
+    fn require_unlocked(&self, name: &str) -> Result<&FixtureDaemon, DaemonError> {
+        let target = self.vault(name)?;
         if let Ok(Response::Vault(status)) = target.call(&Request::VaultStatus)
             && status.state != VaultState::Unlocked
         {
             return Err(DaemonError::Refused(ControlError::new(
                 ErrorCode::VaultLocked,
-                format!("(vault {to:?}): expected it unlocked | received: locked"),
+                format!("(vault {name:?}): expected it unlocked | received: locked"),
             )));
         }
+        Ok(target)
+    }
+
+    /// The answer to `vault-merge-preview`: the fields of `item` of vault `from` and of
+    /// `into` of vault `to`, never a value. Like the agent's, it opens no dialog.
+    fn merge_preview(
+        &self,
+        from: &str,
+        item: &str,
+        to: &str,
+        into: &str,
+    ) -> Result<chaveiro_proto::VaultMergePreview, DaemonError> {
+        let source = self.require_unlocked(from)?;
+        let target = self.require_unlocked(to)?;
+        compare(&source.merge_side(item)?, &target.merge_side(into)?)
+    }
+
+    /// A move of `item` of vault `from` to vault `to`, as a new item or merged into an item
+    /// there: see the [module documentation](self).
+    fn move_item(
+        &self,
+        from: &str,
+        item: &str,
+        to: &str,
+        merge: Option<MergeInto<'_>>,
+        withdrawal: Option<&Withdrawal>,
+    ) -> Result<Response, DaemonError> {
+        self.require_unlocked(to)?;
+        // The agent checks the picks against the comparison, before it asks anything.
+        let merged_into = match &merge {
+            Some(merge) => {
+                let preview = self.merge_preview(from, item, to, merge.into)?;
+                check_picks(&preview, merge.picks)?;
+                Some(preview.into_id)
+            }
+            None => None,
+        };
         let trash = Request::VaultTrash { item: item.to_owned() };
         let source = self.vault(from)?;
         let answer = match withdrawal {
@@ -147,13 +192,41 @@ impl SeveralVaultsDaemon {
         Ok(Response::VaultMoved(VaultMoved {
             item: written.item,
             from: from.to_owned(),
-            to_id: format!("moved-{}", written.item_id),
+            to_id: merged_into.clone().unwrap_or_else(|| format!("moved-{}", written.item_id)),
             from_id: written.item_id,
             to: to.to_owned(),
             deleted_for_good: written.deleted_for_good,
             sync_problem: None,
-            merged: false,
+            merged: merged_into.is_some(),
         }))
+    }
+
+    /// Answers a `vault-move` of vault `from`.
+    fn move_request(
+        &self,
+        from: &str,
+        request: &Request,
+        withdrawal: Option<&Withdrawal>,
+    ) -> Result<Response, DaemonError> {
+        let Request::VaultMove { item, to, into, picks } = request else {
+            return Err(DaemonError::Failed(format!(
+                "(fixture): expected a vault-move | received: {:?}",
+                request.name()
+            )));
+        };
+        // Picks with nothing to merge into are the agent's `invalid-pick` too.
+        if into.is_none() && !picks.is_empty() {
+            return Err(DaemonError::Refused(
+                ControlError::new(
+                    ErrorCode::Failed,
+                    "(vault move): expected picks only with an item to merge into | received: \
+                     picks without one",
+                )
+                .with_reason("invalid-pick"),
+            ));
+        }
+        let merge = into.as_deref().map(|into| MergeInto { into, picks });
+        self.move_item(from, item, to, merge, withdrawal)
     }
 }
 
@@ -184,10 +257,13 @@ impl Daemon for SeveralVaultsDaemon {
 
     fn call_in_vault(&self, vault: &str, request: &Request) -> Result<Response, DaemonError> {
         self.record(Some(vault), request);
-        if let Request::VaultMove { item, to, .. } = request {
-            return self.move_item(vault, item, to, None);
+        match request {
+            Request::VaultMove { .. } => self.move_request(vault, request, None),
+            Request::VaultMergePreview { item, to, into } => {
+                self.merge_preview(vault, item, to, into).map(Response::VaultMergePreview)
+            }
+            _ => self.vault(vault)?.call(request),
         }
-        self.vault(vault)?.call(request)
     }
 
     fn call_withdrawable(
@@ -197,9 +273,9 @@ impl Daemon for SeveralVaultsDaemon {
         withdrawal: &Withdrawal,
     ) -> Result<Response, DaemonError> {
         self.record(vault, request);
-        if let Request::VaultMove { item, to, .. } = request {
+        if let Request::VaultMove { .. } = request {
             let from = vault.unwrap_or(&self.first.0).to_owned();
-            return self.move_item(&from, item, to, Some(withdrawal));
+            return self.move_request(&from, request, Some(withdrawal));
         }
         let daemon = vault.map_or_else(|| Ok(self.first()), |vault| self.vault(vault))?;
         daemon.call_withdrawable(None, request, withdrawal)
@@ -252,7 +328,7 @@ impl EventFeed for MergedEventFeed {
 mod tests {
     use std::path::Path;
 
-    use chaveiro_proto::VaultChange;
+    use chaveiro_proto::{SecretText, VaultChange, VaultLogin, VaultMergeKeep};
 
     use super::*;
 
@@ -318,6 +394,134 @@ mod tests {
             states(&daemon),
             [("work".into(), VaultState::Locked), ("home".into(), VaultState::Locked)]
         );
+    }
+
+    /// `work`, the `keepass` database with its Intranet login, and `home`, the `vault`
+    /// fixture unlocked and holding an Intranet login of its own: the same user name and
+    /// notes, another password and address, and no TOTP seed.
+    fn intranet_in_both() -> SeveralVaultsDaemon {
+        let home = scenario("vault")
+            .holding_login(VaultLogin {
+                name: "Intranet".into(),
+                username: Some("ana.souza".into()),
+                password: Some(SecretText::new("home-intranet-password".to_owned())),
+                notes: Some(SecretText::new("Same account as the VPN.".to_owned())),
+                uris: vec!["https://intranet.home.example".into()],
+                ..VaultLogin::default()
+            })
+            .unwrap_or_else(|message| panic!("{message}"));
+        SeveralVaultsDaemon::new(vec![("work".into(), scenario("keepass")), ("home".into(), home)])
+            .unwrap_or_else(|message| panic!("{message}"))
+    }
+
+    fn preview_request(into: &str) -> Request {
+        Request::VaultMergePreview { item: "Intranet".into(), to: "home".into(), into: into.into() }
+    }
+
+    #[test]
+    fn a_preview_compares_two_items_and_says_nothing_of_their_values() {
+        let daemon = intranet_in_both();
+        let Ok(Response::VaultMergePreview(preview)) =
+            daemon.call_in_vault("work", &preview_request("Intranet"))
+        else {
+            panic!("(preview of Intranet into Intranet): expected a comparison");
+        };
+        let rows: Vec<_> = preview
+            .fields
+            .iter()
+            .map(|field| (field.field.as_str(), field.in_source, field.in_target, field.same))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("username", true, true, true),
+                ("password", true, true, false),
+                ("totp", true, false, false),
+                ("notes", true, true, true),
+                ("uri:1", false, true, false),
+                ("uri:2", true, false, false),
+            ],
+            "(Intranet of work into Intranet of home): expected each field placed and compared"
+        );
+        let shown = format!("{preview:?}");
+        for value in ["kp-intranet", "home-intranet-password", "intranet-seed"] {
+            assert!(!shown.contains(value), "(preview): expected no value | received: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_preview_names_why_the_two_items_cannot_merge_or_are_missing() {
+        let daemon = intranet_in_both();
+        for (case, request, reason) in [
+            ("a login into no item of that name", preview_request("No such item"), "unknown-item"),
+            (
+                "a login into a secure note",
+                Request::VaultMergePreview {
+                    item: "Intranet".into(),
+                    to: "home".into(),
+                    into: "Wi-Fi at home".into(),
+                },
+                "not-mergeable",
+            ),
+        ] {
+            let Err(DaemonError::Refused(refusal)) = daemon.call_in_vault("work", &request) else {
+                panic!("({case}): expected a refusal");
+            };
+            assert_eq!(refusal.reason.as_deref(), Some(reason), "({case}): {}", refusal.message);
+        }
+    }
+
+    #[test]
+    fn a_merging_move_needs_a_pick_for_each_conflict_and_answers_with_the_target_item() {
+        let daemon = intranet_in_both();
+        let merge = |picks: Vec<VaultMergePick>| Request::VaultMove {
+            item: "Intranet".into(),
+            to: "home".into(),
+            into: Some("Intranet".into()),
+            picks,
+        };
+        let Err(DaemonError::Refused(refusal)) = daemon.call_in_vault("work", &merge(Vec::new()))
+        else {
+            panic!("(no picks): expected a refusal");
+        };
+        assert_eq!(refusal.reason.as_deref(), Some("invalid-pick"), "{}", refusal.message);
+        let Ok(Response::VaultMergePreview(preview)) =
+            daemon.call_in_vault("work", &preview_request("Intranet"))
+        else {
+            panic!("(preview): expected a comparison");
+        };
+        let picks = vec![VaultMergePick { field: "password".into(), keep: VaultMergeKeep::Both }];
+        let Ok(Response::VaultMoved(moved)) = daemon.call_in_vault("work", &merge(picks)) else {
+            panic!("(merge with a pick for the password): expected the move");
+        };
+        assert!(
+            moved.merged && moved.to_id == preview.into_id && moved.from == "work",
+            "(merge): expected the answer to name the target item, not a new one | {moved:?}"
+        );
+        let Ok(Response::VaultItems { items }) =
+            daemon.call_in_vault("work", &Request::VaultItems { search: None, prompt: false })
+        else {
+            panic!("(work items): expected the list");
+        };
+        assert!(
+            items.iter().all(|item| item.name != "Intranet"),
+            "(work after the merge): expected the original trashed | received: {items:?}"
+        );
+    }
+
+    #[test]
+    fn a_merging_move_refuses_picks_that_have_nothing_to_merge_into() {
+        let daemon = intranet_in_both();
+        let request = Request::VaultMove {
+            item: "Intranet".into(),
+            to: "home".into(),
+            into: None,
+            picks: vec![VaultMergePick { field: "password".into(), keep: VaultMergeKeep::Source }],
+        };
+        let Err(DaemonError::Refused(refusal)) = daemon.call_in_vault("work", &request) else {
+            panic!("(picks without an item to merge into): expected a refusal");
+        };
+        assert_eq!(refusal.reason.as_deref(), Some("invalid-pick"), "{}", refusal.message);
     }
 
     #[test]

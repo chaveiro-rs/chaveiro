@@ -18,6 +18,7 @@ use chaveiro_clipboard::{ClipboardMark, FakeClipboard, Holding};
 
 mod folders;
 mod history;
+mod merge;
 mod portuguese;
 mod quick_unlock;
 mod read_only;

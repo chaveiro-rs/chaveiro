@@ -52,6 +52,7 @@
 
 mod folders;
 mod history;
+mod merge;
 pub mod several_vaults;
 
 use std::collections::HashMap;
@@ -150,6 +151,10 @@ pub struct Scenario {
     /// it the fixture is older than the request, so its window keeps its process when it
     /// hides after showing a secret: nothing would start the next one.
     pub replaces_window: bool,
+    /// The agent is older than the merge of a moved item into an item of the other vault:
+    /// its status lists `vault-move` but not `vault-merge-preview`, and a client that sent
+    /// `into` anyway would see the item moved as a new one.
+    pub without_merge: bool,
     /// The Unix time one-time codes are made for, in place of the system clock's: every
     /// code is the same, with the same seconds left. A multiple of 30 leaves 30 of them.
     pub totp_unix_seconds: Option<u64>,
@@ -611,6 +616,22 @@ impl FixtureDaemon {
         let mut daemon = Self::open(directory)?;
         adjust(&mut daemon.scenario);
         Ok(daemon)
+    }
+
+    /// The daemon with one more login in its vault, made as `vault-create-login` makes
+    /// it, for a scenario no directory holds: two vaults that hold a login of one name, for
+    /// a merge.
+    ///
+    /// # Errors
+    ///
+    /// A message with what the daemon answered, when it did not create the login.
+    pub fn holding_login(self, login: VaultLogin) -> Result<Self, String> {
+        match self.call(&Request::VaultCreateLogin { login }) {
+            Ok(Response::VaultWritten(_)) => Ok(self),
+            other => Err(format!(
+                "(fixture login): expected the login to be created | received: {other:?}"
+            )),
+        }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, FixtureState> {
@@ -1376,6 +1397,9 @@ impl FixtureDaemon {
             let mut listed = chaveiro_proto::capabilities();
             if !self.scenario.replaces_window {
                 listed.retain(|name| name != Request::ReplaceWindow.name());
+            }
+            if self.scenario.without_merge {
+                listed.retain(|name| name != "vault-merge-preview");
             }
             if self.scenario.without_item_types {
                 listed.retain(|name| {
@@ -3099,12 +3123,20 @@ impl FixtureDaemon {
             | Request::VaultApproveSource
             | Request::VaultHistoryRemove { .. }
             | Request::VaultKeepassSettings { .. }
-            | Request::VaultKeepassSettingsSet { .. }
-            | Request::VaultMove { .. }
-            | Request::VaultMergePreview { .. } => Err(refusal(
+            | Request::VaultKeepassSettingsSet { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,
                 format!(
                     "(request): expected a request the window sends | received: {:?}",
+                    request.name()
+                ),
+            )),
+            // The window sends these, but between two vaults: `SeveralVaultsDaemon` answers
+            // them from both fixtures, and one vault alone has no other to move to.
+            Request::VaultMove { .. } | Request::VaultMergePreview { .. } => Err(refusal(
+                ErrorCode::UnknownRequest,
+                format!(
+                    "(request): expected a request of an agent that serves several vaults | \
+                     received: {:?}",
                     request.name()
                 ),
             )),
