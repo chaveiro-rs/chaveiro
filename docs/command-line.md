@@ -222,7 +222,8 @@ A command the running agent does not know yet says so: the agent is older than `
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
 `vault-field-kind` (custom field kinds in `vault list --json` and on new fields),
-`vault-field-order` (`--field-order`), `vault-folder` (`--folder`) and `vault-names` (a
+`vault-field-order` (`--field-order`), `vault-folder` (`--folder`),
+`vault-new-key-folder` (`--folder` of `ssh new` and `ssh import`) and `vault-names` (a
 request may name one of [several vaults](configuration.md#several-vaults)). An agent older
 than that list leaves it out.
 Each entry of `problems` has a `kind`: `key` (a configured key or vault key that is not
@@ -711,10 +712,11 @@ What the first ones do there:
   out of the clients' own "add at open" and "remove at close" handling, which the
   agent's policy replaces. The key is stored in OpenSSH format without a passphrase, since
   the database is what encrypts it: an imported key file is decrypted with its passphrase
-  first, and the passphrase is not kept. It goes in the database's root group, since
-  `ssh new` and `ssh import` take no `--folder`. `vault edit <entry> --type ssh-key`
-  changes its title, notes, group (`--folder Work/Servers` moves it) and the policy it
-  carries (see [Editing an SSH key item](#editing-an-ssh-key-item)); the key and
+  first, and the passphrase is not kept. It goes in the database's root group, or in the
+  group `--folder Work/Servers` names, made with its parents when missing.
+  `vault edit <entry> --type ssh-key` changes its title, notes, group
+  (`--folder Work/Servers` moves it) and the policy it carries (see
+  [Editing an SSH key item](#editing-an-ssh-key-item)); the key and
   `KeeAgent.settings` attachments stay byte for byte as they were.
 - Refused, naming the reason, with the file untouched: a favorite, a
   checkbox or linked custom field, a field name that is empty, repeated or one of the
@@ -1430,6 +1432,18 @@ its id, the public key, the fingerprint, the key type and `served` instead. "The
 serves it now" is printed only when it does. When the sync after the write fails, the
 item is on the server but not on this device yet, and `chaveiro vault sync` brings it;
 the output says so, and says why in any other case the key is not served.
+
+`--folder <folder>` puts the key in a folder, named as `vault add --folder` does: the exact
+name of a folder of the account, or a group path in a
+[KeePass database](#a-keepass-database). A folder the account lacks is refused before the
+dialog, which shows the folder otherwise. Without it the key goes in no folder. An agent
+that does not list `vault-new-key-folder` in its capabilities would save the key in no
+folder, so the command refuses to send a folder to it, before a key file is read or a
+passphrase asked. `--no-folder` is not taken: a new key has no folder to leave.
+
+```console
+$ chaveiro ssh new laptop --folder Work/Servers
+```
 
 `ssh new` makes Ed25519 keys only (`--type ed25519`, the default). RSA and ECDSA keys are
 imported, not generated: make one with `ssh-keygen` and import it. The agent makes the

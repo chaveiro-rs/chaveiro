@@ -478,6 +478,10 @@ export global App {
     in property <string> newkey-path-placeholder;
     // The key file's passphrase; the host clears it once sent and when the form closes.
     in-out property <string> newkey-passphrase;
+    // The folder input shows only when the agent takes a folder for a new key.
+    in-out property <string> newkey-folder;
+    in property <bool> newkey-folder-shown;
+    in property <string> newkey-folder-placeholder;
     in property <string> newkey-problems;
     in property <string> newkey-summary;
     in property <bool> newkey-can-save;

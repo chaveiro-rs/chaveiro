@@ -230,8 +230,8 @@ msgstr "Renomeia o item (vault edit) ou dá nome à nova chave (ssh import;\npad
 msgid "Mark the item as a favorite, or not (vault add, vault edit;\n--favorite also ssh new, ssh import)\n--field, --hidden-field, --remove-field, --field-order, --name\nand the favorite flags go with every type"
 msgstr "Marca o item como favorito, ou não (vault add, vault edit;\n--favorite também em ssh new, ssh import)\n--field, --hidden-field, --remove-field, --field-order, --name\ne as opções de favorito valem para todos os tipos"
 
-msgid "Put the item in a folder, or in none (vault add, vault edit;\n--no-folder vault edit only). For a KeePass database the folder\nis a group path such as Work/Servers, its missing groups made.\nWith vault list, list the items of that folder and those under\nit, or with --no-folder those in none"
-msgstr "Põe o item numa pasta, ou em nenhuma (vault add, vault edit;\n--no-folder só vault edit). Num banco de dados KeePass a pasta é\num caminho de grupos como Trabalho/Servidores, e os grupos que\nfaltam são criados. Com vault list, lista os itens dessa pasta e\nos abaixo dela, ou com --no-folder os que estão fora de pastas"
+msgid "Put the item in a folder, or in none (vault add, vault edit,\nssh new, ssh import; --no-folder vault edit only). For a\nKeePass database the folder is a group path such as\nWork/Servers, its missing groups made. With vault list, list\nthe items of that folder and those under it, or with\n--no-folder those in none"
+msgstr "Põe o item numa pasta, ou em nenhuma (vault add, vault edit,\nssh new, ssh import; --no-folder só vault edit). Num banco de\ndados KeePass a pasta é um caminho de grupos como\nTrabalho/Servidores, e os grupos que faltam são criados. Com\nvault list, lista os itens dessa pasta e os abaixo dela, ou\ncom --no-folder os que estão fora de pastas"
 
 msgid "Type a new password (vault edit; vault add asks unless told\notherwise)"
 msgstr "Digita uma nova senha (vault edit; vault add pergunta, a menos\nque se diga o contrário)"

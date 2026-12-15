@@ -482,6 +482,7 @@ fn an_ssh_key_made_over_the_control_channel_is_served_with_its_policy_and_trashe
             notes: None,
             favorite: false,
             policy: VaultSshKeyPolicy { gate: Some("none".into()), ..VaultSshKeyPolicy::default() },
+            folder: None,
         },
     };
 

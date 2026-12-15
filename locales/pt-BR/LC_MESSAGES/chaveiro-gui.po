@@ -2694,6 +2694,9 @@ msgstr "Frase secreta do arquivo de chave"
 msgid "Name of the new key"
 msgstr "Nome da nova chave"
 
+msgid "Folder of the new key"
+msgstr "Pasta da nova chave"
+
 msgid "POLICY"
 msgstr "POLÍTICA"
 

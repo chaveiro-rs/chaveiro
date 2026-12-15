@@ -803,7 +803,9 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         VaultWrite::CreateNote(item) => {
             created(new_note(random_uuid()?, item)?, item.folder_id.as_deref())?
         }
-        VaultWrite::CreateSshKey(item) => created(new_ssh_key(random_uuid()?, item)?, None)?,
+        VaultWrite::CreateSshKey(item) => {
+            created(new_ssh_key(random_uuid()?, item)?, item.folder_id.as_deref())?
+        }
         VaultWrite::UpdateLogin { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
             let entry = &entry;

@@ -46,6 +46,9 @@ pub struct SshKeyItem {
     pub fields: Vec<CustomField>,
     /// Shown among the favorites.
     pub favorite: bool,
+    /// The id of the folder the item goes in, as the vault names it (for a KeePass database,
+    /// the group's path); `None` for no folder.
+    pub folder_id: Option<String>,
 }
 
 impl fmt::Debug for SshKeyItem {
@@ -58,6 +61,7 @@ impl fmt::Debug for SshKeyItem {
             .field("notes", &self.notes.as_ref().map(|_| "<redacted>"))
             .field("fields", &self.fields)
             .field("favorite", &self.favorite)
+            .field("folder_id", &self.folder_id)
             .finish()
     }
 }
@@ -184,6 +188,7 @@ pub(crate) mod tests {
             notes: Some(Zeroizing::new("ssh notes".into())),
             fields: vec![CustomField::text("chaveiro.gate", "none")],
             favorite: true,
+            folder_id: None,
         }
     }
 

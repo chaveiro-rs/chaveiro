@@ -479,12 +479,15 @@ fn prepare(
             prepare_create_content(vault, user_id, Content::Identity(item), rng)
         }
         VaultWrite::CreateSshKey(item) => {
-            check_content(vault, &item.name, None)?;
+            check_content(vault, &item.name, item.folder_id.as_deref())?;
             check_ssh_key_item(item).map_err(|reason| {
                 refused("an SSH key item as the official clients store one", reason)
             })?;
-            let new =
-                NewItem { item_type: ItemType::SshKey, folder_id: None, favorite: item.favorite };
+            let new = NewItem {
+                item_type: ItemType::SshKey,
+                folder_id: item.folder_id.as_deref(),
+                favorite: item.favorite,
+            };
             prepare_create(vault, user_id, &new, rng, |key, rng| encrypt_ssh_key(item, key, rng))
         }
         VaultWrite::UpdateLogin { id, item } => {

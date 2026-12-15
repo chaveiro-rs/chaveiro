@@ -536,6 +536,7 @@ fn written_ssh_key(name: &str) -> SshKeyItem {
             CustomField::text("chaveiro.origins", "local,wsl"),
         ],
         favorite: false,
+        folder_id: None,
     }
 }
 

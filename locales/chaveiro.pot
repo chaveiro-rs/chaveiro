@@ -304,7 +304,7 @@ msgid "Mark the item as a favorite, or not (vault add, vault edit;\n--favorite a
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Put the item in a folder, or in none (vault add, vault edit;\n--no-folder vault edit only). For a KeePass database the folder\nis a group path such as Work/Servers, its missing groups made.\nWith vault list, list the items of that folder and those under\nit, or with --no-folder those in none"
+msgid "Put the item in a folder, or in none (vault add, vault edit,\nssh new, ssh import; --no-folder vault edit only). For a\nKeePass database the folder is a group path such as\nWork/Servers, its missing groups made. With vault list, list\nthe items of that folder and those under it, or with\n--no-folder those in none"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs

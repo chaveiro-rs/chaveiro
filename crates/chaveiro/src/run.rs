@@ -974,6 +974,14 @@ fn check_takes_folders<S: Read + Write>(client: &mut Client<S>) -> Result<(), Fa
     check_agent_lists(client, "--folder", capability::FOLDER, "the folder")
 }
 
+/// Refuses `ssh new --folder` and `ssh import --folder` before anything is typed when the
+/// agent does not list [`capability::NEW_KEY_FOLDER`]: an older agent would save the key in
+/// no folder. [`capability::FOLDER`] is not enough, as an agent with it only files the
+/// items `vault add` and `vault edit` write.
+fn check_new_key_takes_folders<S: Read + Write>(client: &mut Client<S>) -> Result<(), Failure> {
+    check_agent_lists(client, "--folder", capability::NEW_KEY_FOLDER, "the folder")
+}
+
 /// Refuses `vault edit --type ssh-key` before anything is typed when the agent does not list
 /// `vault-edit-ssh-key`: an older agent does not know the request.
 fn check_edits_ssh_keys<S: Read + Write>(client: &mut Client<S>) -> Result<(), Failure> {
@@ -1136,9 +1144,19 @@ pub fn create_ssh_key<S: Read + Write + Sync>(
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
+    let folder = match command {
+        Command::SshNew { key, .. } => key.folder.as_deref(),
+        Command::SshImport { folder, .. } => folder.as_deref(),
+        _ => None,
+    };
+    // Before the key file's passphrase is typed: an older agent would save the key in no
+    // folder.
+    if folder.is_some_and(|folder| !folder.is_empty()) {
+        check_new_key_takes_folders(client)?;
+    }
     let key = match command {
         Command::SshNew { key, .. } => key.clone(),
-        Command::SshImport { file, name, notes, favorite, policy, .. } => {
+        Command::SshImport { file, name, notes, favorite, policy, folder, .. } => {
             let read = read_key_file(file, read_hidden)?;
             VaultNewSshKey {
                 name: name.clone().unwrap_or_else(|| imported_key_name(file, &read)),
@@ -1149,6 +1167,7 @@ pub fn create_ssh_key<S: Read + Write + Sync>(
                 notes: notes.clone(),
                 favorite: *favorite,
                 policy: policy.clone(),
+                folder: folder.clone(),
             }
         }
         _ => return Err(Failure::NotForTheDaemon),
@@ -4654,8 +4673,103 @@ mod tests {
             notes: None,
             favorite: false,
             policy: chaveiro_proto::VaultSshKeyPolicy::default(),
+            folder: None,
             json: false,
         }
+    }
+
+    /// `ssh new` or `ssh import` with `--folder Work/Servers`, and the status of an agent
+    /// that lists `capabilities`.
+    fn new_key_in_folder_commands() -> [Command; 2] {
+        let new =
+            crate::cli::parse(["ssh", "new", "laptop", "--folder", "Work/Servers"].map(Into::into))
+                .unwrap();
+        let import = Command::SshImport {
+            file: fixture_path("id_ed25519_plain"),
+            name: None,
+            notes: None,
+            favorite: false,
+            policy: chaveiro_proto::VaultSshKeyPolicy::default(),
+            folder: Some("Work/Servers".into()),
+            json: false,
+        };
+        [new, import]
+    }
+
+    #[test]
+    fn a_new_keys_folder_is_sent_to_an_agent_that_lists_it() {
+        for command in new_key_in_folder_commands() {
+            let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+            let status = Response::Status(Box::new(DaemonStatus {
+                capabilities: Some(chaveiro_proto::capabilities()),
+                ..sample_status()
+            }));
+
+            let (result, sent, _, _) =
+                converse_new_key(&command, &[unlocked, status, key_created("laptop", None)], "");
+
+            assert!(result.is_ok(), "({command:?}): received {result:?}");
+            assert!(
+                sent.contains(r#""folder":"Work/Servers""#),
+                "({command:?}): expected the folder sent | received: {sent}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_keys_folder_is_not_sent_to_an_agent_that_does_not_list_it() {
+        // An agent with `vault-folder` files what `vault add` and `vault edit` write, but
+        // saves a new key in no folder.
+        let without_the_feature: Vec<String> = chaveiro_proto::capabilities()
+            .into_iter()
+            .filter(|name| name != capability::NEW_KEY_FOLDER)
+            .collect();
+        assert!(
+            without_the_feature.iter().any(|name| name == capability::FOLDER),
+            "(agent under test): expected one that lists {}",
+            capability::FOLDER
+        );
+        for command in new_key_in_folder_commands() {
+            for capabilities in [Some(without_the_feature.clone()), None] {
+                let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+                let status = Response::Status(Box::new(DaemonStatus {
+                    capabilities: capabilities.clone(),
+                    ..sample_status()
+                }));
+
+                // An import would ask for no passphrase here: the fixture has none.
+                let (result, sent, _, prompts) =
+                    converse_new_key(&command, &[unlocked, status], "");
+
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.starts_with(
+                        "(--folder): expected an agent that lists vault-new-key-folder | \
+                         received: one that does not"
+                    ),
+                    "(agent listing {capabilities:?}): received {error}"
+                );
+                assert!(
+                    !sent.contains("vault-create-ssh-key") && prompts.is_empty(),
+                    "(agent listing {capabilities:?}): expected nothing sent | received: {sent}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_key_without_a_folder_asks_the_agent_nothing_about_folders() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let new = crate::cli::parse(["ssh", "new", "laptop"].map(Into::into)).unwrap();
+
+        let (result, sent, _, _) =
+            converse_new_key(&new, &[unlocked, key_created("laptop", None)], "");
+
+        assert!(result.is_ok(), "received {result:?}");
+        assert!(
+            !sent.contains(r#""request":"status""#) && !sent.contains("folder"),
+            "(no folder): expected no status request and no folder | received: {sent}"
+        );
     }
 
     /// Runs `ssh new` or `ssh import` `command` against a daemon that gives `responses`,

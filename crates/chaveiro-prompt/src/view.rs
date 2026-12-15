@@ -481,8 +481,17 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         Action::SaveLogin { changes, .. } | Action::SaveItem { changes, .. } => {
             login_change_facts(changes)
         }
-        Action::SaveSshKey { algorithm, fingerprint, policy } => {
-            ssh_key_facts(algorithm, fingerprint.as_deref(), policy)
+        Action::SaveSshKey { algorithm, fingerprint, policy, folder } => {
+            let mut facts = ssh_key_facts(algorithm, fingerprint.as_deref(), policy);
+            // After the key's own lines and before its policy, as the type and fingerprint
+            // say what it is and the folder where it goes.
+            if let Some(folder) = folder {
+                facts.insert(
+                    2,
+                    Fact { label: tr!("Folder"), value: quoted(folder), caution: false },
+                );
+            }
+            facts
         }
         Action::RestoreSshKey { algorithm, fingerprint, policy } => {
             ssh_key_facts(algorithm, Some(fingerprint), policy)
@@ -2969,6 +2978,7 @@ mod tests {
                 setting("origins", "[local, wsl]", true),
                 setting("colour", "red", false),
             ],
+            folder: None,
         };
         let view = describe(&vault_write_request(Ask::Confirm, imported));
         assert_eq!(view.headline, "Save the new SSH key “GitHub”?");
@@ -2997,6 +3007,7 @@ mod tests {
             algorithm: "ED25519".into(),
             fingerprint: None,
             policy: vec![setting("gate", "confirm", false), setting("burst", "false", false)],
+            folder: None,
         };
         let view = describe(&vault_write_request(Ask::MasterPassword, generated));
         assert_eq!(view.emblem, Emblem::Vault);
@@ -3018,11 +3029,36 @@ mod tests {
                 algorithm: "RSA 3072".into(),
                 fingerprint: None,
                 policy: Vec::new(),
+                folder: None,
             },
         );
         other_subject.subject =
             Subject::Vault { account: "ana@example.com".into(), server: "vault.example".into() };
         assert_eq!(describe(&other_subject).headline, "Save a new SSH key?");
+    }
+
+    #[test]
+    fn saving_a_new_ssh_key_in_a_folder_shows_the_folder_between_the_key_and_its_policy() {
+        let filed = Action::SaveSshKey {
+            algorithm: "ED25519".into(),
+            fingerprint: None,
+            policy: vec![PolicySetting {
+                setting: "gate".into(),
+                value: "confirm".into(),
+                caution: false,
+            }],
+            folder: Some("Work/Servers".into()),
+        };
+        let view = describe(&vault_write_request(Ask::Confirm, filed));
+        assert_eq!(
+            change_lines(&view),
+            [
+                ("Type", "ED25519"),
+                ("Fingerprint", "made when you save"),
+                ("Folder", "“Work/Servers”"),
+                ("Approval", "one click per use"),
+            ]
+        );
     }
 
     #[test]

@@ -2762,6 +2762,36 @@ fn an_agent_that_does_not_list_key_files_offers_generate_only() {
 }
 
 #[test]
+fn a_new_key_takes_a_folder_only_from_an_agent_that_lists_it() {
+    let daemon = fixture_with(|_| {});
+    let (mut model, now) = writing_model(&daemon);
+    model.open_key_creator();
+    assert!(creator(&model, now).folder_shown, "(agent lists it): expected the folder input");
+    model.edit_new_key(NewKeyEdit::Name("laptop".into()));
+    model.edit_new_key(NewKeyEdit::Folder("Work/Servers".into()));
+    let effects = model.save_new_key();
+    let Job::CreateSshKey { key, .. } = the_job(&effects) else {
+        panic!("(create): expected a new key job | received: {effects:?}");
+    };
+    assert_eq!(key.folder.as_deref(), Some("Work/Servers"));
+
+    let (mut model, _, now) = new_model();
+    let Event::Polled { mut status, keys, .. } = poll_once(&daemon) else {
+        panic!("(poll): expected the fixture to answer");
+    };
+    if let Some(listed) = &mut status.capabilities {
+        listed.retain(|name| name != capability::NEW_KEY_FOLDER);
+    }
+    model.apply(Event::Polled { status, keys, items: None }, now);
+    model.open_key_creator();
+    assert!(
+        !creator(&model, now).folder_shown,
+        "(agent without {}): expected no folder input",
+        capability::NEW_KEY_FOLDER
+    );
+}
+
+#[test]
 fn a_denied_or_withdrawn_new_key_keeps_the_form_and_an_older_agent_offers_none() {
     let daemon = fixture_with(|scenario| scenario.write_answers = vec!["deny".into()]);
     let (mut model, now) = writing_model(&daemon);

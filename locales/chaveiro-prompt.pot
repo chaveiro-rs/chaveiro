@@ -192,6 +192,10 @@ msgid "{vault} reads {identity}"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Changes"
 msgstr ""
 
@@ -537,10 +541,6 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Folders deleted"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Folder"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

@@ -626,6 +626,7 @@ fn an_ssh_key_added_through_the_account_is_served_back_with_its_policy() {
         notes: None,
         fields: vec![CustomField::text("chaveiro.gate", "master")],
         favorite: false,
+        folder_id: None,
     };
     let id = run_ok(&mut account, VaultWrite::CreateSshKey(&item)).item_id;
 
@@ -659,6 +660,37 @@ fn an_ssh_key_added_through_the_account_is_served_back_with_its_policy() {
     assert_eq!(listed.trash_refusal, None, "(trash of an SSH key entry): expected it allowed");
 }
 
+#[test]
+fn an_ssh_key_created_in_a_nested_folder_makes_the_groups_and_lists_in_them() {
+    let scratch = Scratch::new("write-ssh-key-folder");
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), Vec::new()));
+    let mut account = reopened(&scratch);
+    let private_key = ssh_fixture("id_ed25519_plain");
+    let (public, _) = inspect_private_key_text(&private_key).unwrap();
+    let item = SshKeyItem {
+        name: "deploy".to_owned(),
+        private_key: Zeroizing::new(private_key),
+        public_key: public.authorized_keys_line("").unwrap(),
+        fingerprint: public.fingerprint.clone(),
+        notes: None,
+        fields: vec![CustomField::text("chaveiro.gate", "master")],
+        favorite: false,
+        // `ChosenFolder::id` of a database is the group path.
+        folder_id: Some("Work/Servers".to_owned()),
+    };
+    run_ok(&mut account, VaultWrite::CreateSshKey(&item));
+
+    let account = reopened(&scratch);
+    let listed = item_named(&account.items().unwrap(), "deploy").clone();
+    assert_eq!(
+        listed.folder.as_deref(),
+        Some("Work/Servers"),
+        "(folder of the new key entry): expected the nested group path"
+    );
+    // The key is served from its group as from the root.
+    assert_eq!(account.ssh_keys().len(), 1, "(keys): expected the key served from its group");
+}
+
 /// The attachments of the entry of `id`, as (name, bytes), in file order.
 fn attachments_of(account: &KeePassAccount, id: &str) -> Vec<(String, Vec<u8>)> {
     entry_of(account, id)
@@ -686,6 +718,7 @@ fn an_ssh_key_edit_changes_its_strings_and_group_and_leaves_its_attachments_as_t
             CustomField::text("chaveiro.retain", "8h"),
         ],
         favorite: false,
+        folder_id: None,
     };
     let id = run_ok(&mut account, VaultWrite::CreateSshKey(&item)).item_id;
     let attachments = attachments_of(&account, &id);

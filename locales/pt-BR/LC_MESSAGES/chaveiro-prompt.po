@@ -148,6 +148,9 @@ msgstr "Cofre"
 msgid "{vault} reads {identity}"
 msgstr "{vault} lê {identity}"
 
+msgid "Folder"
+msgstr "Pasta"
+
 msgid "Changes"
 msgstr "Alterações"
 
@@ -408,9 +411,6 @@ msgstr "Itens excluídos"
 
 msgid "Folders deleted"
 msgstr "Pastas excluídas"
-
-msgid "Folder"
-msgstr "Pasta"
 
 msgid "Holds"
 msgstr "Contém"

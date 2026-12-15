@@ -3315,7 +3315,7 @@ msgstr ""
 msgid "Shown in the list"
 msgstr ""
 
-#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint
+#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint crates/chaveiro-gui/ui/newkey.slint
 msgid "FOLDER"
 msgstr ""
 
@@ -3556,6 +3556,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/newkey.slint
 msgid "Name of the new key"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/newkey.slint
+msgid "Folder of the new key"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/newkey.slint

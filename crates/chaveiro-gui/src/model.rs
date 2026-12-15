@@ -1633,7 +1633,10 @@ impl AppModel {
         self.policy_editor = None;
         // An agent that does not list it would refuse the key file as malformed.
         let imports_files = self.capable(capability::IMPORT_KEY_FILE) == Some(true);
-        self.key_creator = Some(KeyCreator::new().importing_files(imports_files));
+        // One that does not list it would save the key in no folder, without a word.
+        let takes_folders = self.capable(capability::NEW_KEY_FOLDER) == Some(true);
+        self.key_creator =
+            Some(KeyCreator::new().importing_files(imports_files).taking_folders(takes_folders));
     }
 
     /// The new key's Create waits for the daemon's dialog.

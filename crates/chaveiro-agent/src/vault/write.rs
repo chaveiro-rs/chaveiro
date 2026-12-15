@@ -1197,6 +1197,10 @@ pub(crate) fn create_ssh_key(
         check_key_new(operation, state, vault, key.public_key(), None)
             .map_err(|refusal| refuse(&target, refusal))?;
     }
+    // Looked up before the dialog, so a folder the vault has no place for is refused before
+    // the user is asked, and the dialog shows the folder as the vault names it.
+    let folder =
+        new_key_folder(vault, new.folder.as_deref()).map_err(|refusal| refuse(&target, refusal))?;
     let action = prompt::Action::SaveSshKey {
         algorithm: prepared.algorithm().to_owned(),
         fingerprint: match &prepared {
@@ -1204,6 +1208,7 @@ pub(crate) fn create_ssh_key(
             Prepared::Generate(_) => None,
         },
         policy: dialog_policy(&policy),
+        folder: folder.as_ref().map(|chosen| chosen.name.clone()),
     };
     let approval = approve(state, vault, caller, operation, action, &target)?;
 
@@ -1241,6 +1246,7 @@ pub(crate) fn create_ssh_key(
         notes: new.notes.as_ref().and_then(secret),
         fields: fields.iter().map(|(name, value)| CustomField::text(name, value)).collect(),
         favorite: new.favorite,
+        folder_id: folder.map(|chosen| chosen.id),
     };
     let written = vault.service.write(&PlannedWrite::CreateSshKey(&item));
     drop(item);
@@ -1281,6 +1287,23 @@ pub(crate) fn create_ssh_key(
         served: not_served.is_none(),
         not_served,
     })
+}
+
+/// The folder a new SSH key goes in, as the vault knows it: `None` for no folder (none
+/// asked for, or an empty name).
+///
+/// # Errors
+/// The vault's refusal of the folder (not found, ambiguous, not a usable group path),
+/// before any dialog.
+fn new_key_folder(vault: &OpenVault, asked: Option<&str>) -> Result<Option<ChosenFolder>, Refusal> {
+    match asked.filter(|name| !name.is_empty()) {
+        None => Ok(None),
+        Some(name) => vault
+            .service
+            .folder(name)
+            .map(Some)
+            .map_err(|error| Refusal::new("invalid-folder", error.to_string())),
+    }
 }
 
 /// Why the agent does not serve the new key `public_key`, by the key list as it stands;
@@ -4999,7 +5022,18 @@ mod tests {
                         origins: Some(vec!["local".into(), "wsl".into()]),
                         ..VaultSshKeyPolicy::default()
                     },
+                    folder: None,
                 },
+            }
+        }
+
+        /// [`new_ssh_key`] asking for `folder`.
+        fn new_ssh_key_in(name: &str, material: SshKeyMaterial, folder: &str) -> Request {
+            let Request::VaultCreateSshKey { key } = new_ssh_key(name, material) else {
+                unreachable!("(new_ssh_key): expected a vault-create-ssh-key request");
+            };
+            Request::VaultCreateSshKey {
+                key: VaultNewSshKey { folder: Some(folder.into()), ..key },
             }
         }
 
@@ -5036,11 +5070,15 @@ mod tests {
             let shown = running.dialog.shown();
             assert_eq!(shown.len(), 1);
             assert_eq!(shown[0].subject, prompt::Subject::VaultItem { item: "laptop".into() });
-            let prompt::Action::SaveSshKey { algorithm, fingerprint, policy } = &shown[0].action
+            let prompt::Action::SaveSshKey { algorithm, fingerprint, policy, folder } =
+                &shown[0].action
             else {
                 panic!("(dialog): expected a new SSH key | received: {:?}", shown[0].action);
             };
             assert_eq!((algorithm.as_str(), fingerprint), ("ED25519", &None));
+            // No folder asked for: none shown and none written.
+            assert_eq!(folder, &None, "(dialog folder of a key asked for none)");
+            assert_eq!(running.server.written_ssh_key(&created.item_id).unwrap().folder_id, None);
             // Every setting, defaults included; the two the request loosens are marked.
             let shown_policy: Vec<(&str, &str, bool)> = policy
                 .iter()
@@ -5104,6 +5142,112 @@ mod tests {
                 );
             }
             assert!(!audit[0].contains("PRIVATE"), "(audit): expected no key | {}", audit[0]);
+        }
+
+        #[test]
+        fn a_new_key_in_a_folder_shows_the_folder_and_is_saved_in_it() {
+            let running = Running::start(
+                "ssh-new-folder",
+                "",
+                unlocked_account().with_folders(&["Servers"]),
+                &[DialogAnswer::Approve, DialogAnswer::Approve],
+            );
+
+            let created =
+                created(running.call(&new_ssh_key_in("laptop", generate_ed25519(), "Servers")));
+
+            let shown = running.dialog.shown();
+            let prompt::Action::SaveSshKey { folder, .. } = &shown[0].action else {
+                panic!("(dialog): expected a new SSH key | received: {:?}", shown[0].action);
+            };
+            assert_eq!(folder.as_deref(), Some("Servers"), "(dialog folder)");
+            let sent = running.server.written_ssh_key(&created.item_id).unwrap();
+            assert_eq!(sent.folder_id.as_deref(), Some("Servers"), "(written key folder id)");
+
+            // An empty folder is none, as for the other kinds.
+            let unfiled = created_in_no_folder(
+                &running,
+                new_ssh_key_in("desk", import("id_ed25519_plain_second"), ""),
+            );
+            assert_eq!(unfiled.0, None, "(dialog folder of a key asked for an empty one)");
+            assert_eq!(unfiled.1, None, "(written folder id of a key asked for an empty one)");
+        }
+
+        /// What a request for a new key shows and writes as its folder: the dialog's and the
+        /// item's `folder_id`.
+        fn created_in_no_folder(
+            running: &Running,
+            request: Request,
+        ) -> (Option<String>, Option<String>) {
+            let created = created(running.call(&request));
+            let shown = running.dialog.shown();
+            let prompt::Action::SaveSshKey { folder, .. } = &shown.last().unwrap().action else {
+                panic!("(dialog): expected a new SSH key");
+            };
+            let written = running.server.written_ssh_key(&created.item_id).unwrap();
+            (folder.clone(), written.folder_id)
+        }
+
+        #[test]
+        fn a_new_key_in_a_folder_two_folders_are_named_goes_in_the_first() {
+            let running = Running::start(
+                "ssh-new-folder-twice",
+                "",
+                unlocked_account()
+                    .with_folder_ids(&[("folder-1", "Servers"), ("folder-2", "Servers")]),
+                &[DialogAnswer::Approve],
+            );
+
+            let (shown, written) = created_in_no_folder(
+                &running,
+                new_ssh_key_in("laptop", generate_ed25519(), "Servers"),
+            );
+
+            assert_eq!(shown.as_deref(), Some("Servers"), "(dialog folder)");
+            assert_eq!(
+                written.as_deref(),
+                Some("folder-1"),
+                "(two folders of one name): expected the first, as vault add takes it"
+            );
+        }
+
+        #[test]
+        fn a_new_key_in_a_folder_the_vault_lacks_is_refused_before_the_dialog() {
+            let running = Running::start(
+                "ssh-new-folder-missing",
+                "",
+                unlocked_account().with_folders(&["Servers"]),
+                &[DialogAnswer::Approve],
+            );
+
+            let error = refused(
+                running.call(&new_ssh_key_in("laptop", generate_ed25519(), "Nowhere")),
+                ErrorCode::Failed,
+                "invalid-folder",
+            );
+
+            assert!(error.message.contains("(folder \"Nowhere\")"), "received: {error:?}");
+            assert!(running.dialog.shown().is_empty(), "(missing folder): expected no dialog");
+            assert_eq!(running.server.writes(), Vec::<String>::new(), "(missing folder)");
+        }
+
+        #[test]
+        fn a_key_name_an_item_has_is_refused_before_the_folder_is_looked_up_or_asked_about() {
+            let running = Running::start(
+                "ssh-new-folder-name-taken",
+                "",
+                unlocked_account().with_folders(&["Servers"]),
+                &[DialogAnswer::Approve],
+            );
+
+            // `deploy` is the SSH key item `unlocked_account` holds.
+            refused(
+                running.call(&new_ssh_key_in("deploy", generate_ed25519(), "Servers")),
+                ErrorCode::Failed,
+                "name-taken",
+            );
+
+            assert!(running.dialog.shown().is_empty(), "(name taken): expected no dialog");
         }
 
         #[test]

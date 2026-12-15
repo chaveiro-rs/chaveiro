@@ -3523,6 +3523,9 @@ pub(crate) mod tests {
         /// The folders a write may name. The fake gives each the id of its name, so the
         /// list names an item's folder by the id it was written with.
         folders: Vec<String>,
+        /// Folders with ids of their own, `(id, name)`, as an account keeps them; of two of
+        /// one name, a write names the first, as the real account does.
+        identified_folders: Vec<(String, String)>,
         /// What items hold beyond their content, by id: none when not set.
         extras: BTreeMap<String, ItemExtras>,
         server: Arc<FakeVaultServer>,
@@ -4084,6 +4087,7 @@ pub(crate) mod tests {
                 quick_unlock_expired: None,
                 certificates: BTreeMap::new(),
                 folders: Vec::new(),
+                identified_folders: Vec::new(),
                 extras: BTreeMap::new(),
                 server: Arc::new(FakeVaultServer::default()),
                 on_the_device: false,
@@ -4138,6 +4142,13 @@ pub(crate) mod tests {
         /// The same account with folders `names`, which a write may name.
         pub(crate) fn with_folders(mut self, names: &[&str]) -> Self {
             self.folders.extend(names.iter().map(|name| (*name).to_owned()));
+            self
+        }
+
+        /// The same account with folders `(id, name)`, which may share a name.
+        pub(crate) fn with_folder_ids(mut self, folders: &[(&str, &str)]) -> Self {
+            self.identified_folders
+                .extend(folders.iter().map(|(id, name)| ((*id).to_owned(), (*name).to_owned())));
             self
         }
 
@@ -4670,6 +4681,9 @@ pub(crate) mod tests {
 
     impl VaultWriting for FakeVaultAccount {
         fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
+            if let Some((id, _)) = self.identified_folders.iter().find(|(_, held)| held == name) {
+                return Ok(ChosenFolder { id: id.clone(), name: name.to_owned() });
+            }
             if self.folders.iter().any(|folder| folder == name) {
                 return Ok(ChosenFolder { id: name.to_owned(), name: name.to_owned() });
             }
