@@ -743,3 +743,118 @@ fn a_merge_between_two_databases_reads_back_as_merged() {
     );
     assert_eq!(field_text(&login, "PIN").as_deref(), Some(TARGET_PIN));
 }
+
+/// `work.kdbx` after a merge of `personal`'s entry into `work`'s: the password from the
+/// source, the notes of both, the PIN from the target. The scratch directory holds it.
+fn merged_work_database(label: &str) -> (crate::test_support::TestDirectory, std::path::PathBuf) {
+    let (scratch, moving, work) = two_merging_databases(label, &[DialogAnswer::Approve]);
+    moved(moving.merge_item(
+        "personal",
+        "GitHub",
+        "work",
+        "GitHub",
+        keepass_picks(VaultMergeKeep::Source, VaultMergeKeep::Both, VaultMergeKeep::Target),
+    ));
+    drop(moving);
+    (scratch, work)
+}
+
+/// What `keepassxc-cli` prints for each of `arguments`, run with the test password on its
+/// standard input.
+fn keepassxc_output(arguments: &[&str], database: &std::path::Path) -> String {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut command = Command::new("keepassxc-cli");
+    command.args(arguments).arg(database);
+    // `show` names the entry; `export` takes the whole database.
+    if arguments.first() == Some(&"show") {
+        command.arg("GitHub");
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| {
+            panic!("(keepassxc-cli): expected it on the PATH | received: {error}")
+        });
+    writeln!(child.stdin.take().unwrap(), "{MASTER_PASSWORD}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "(keepassxc-cli {arguments:?}): expected it to read the merged entry | received: {} \
+         {text} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    text
+}
+
+/// KeePassXC reads the entry a merge wrote: the picked values, the field the pick of both
+/// added, and the replaced password in the entry's history.
+/// Needs `keepassxc-cli` on the PATH, so it runs on request.
+#[test]
+#[ignore = "needs keepassxc-cli on the PATH; run with --run-ignored only"]
+fn keepassxc_reads_a_merged_entry_and_its_history() {
+    let (scratch, work) = merged_work_database("merge-keepassxc");
+    for (attribute, expected) in [
+        ("Password", PASSWORD),
+        ("Notes", TARGET_NOTES),
+        ("notes (from personal)", "recovery codes in the safe"),
+        ("PIN", TARGET_PIN),
+    ] {
+        let shown =
+            keepassxc_output(&["show", "--quiet", "--show-protected", "-a", attribute], &work);
+        assert_eq!(
+            shown.trim_end(),
+            expected,
+            "(keepassxc-cli show -a {attribute}): expected the value the merge kept"
+        );
+    }
+    // The password the pick replaced is in the history, which an XML export carries.
+    let xml = keepassxc_output(&["export", "--quiet", "--format", "xml"], &work);
+    let history = xml.split("<History>").nth(1).unwrap_or_default();
+    assert!(
+        history.contains(TARGET_PASSWORD),
+        "(keepassxc-cli export): expected the replaced password in the entry's history"
+    );
+    drop(scratch);
+}
+
+/// KeePass 2.62 reads the same entry through KPScript. Needs KPScript (set `KPSCRIPT` to its
+/// path) on Windows, so it runs on request.
+#[test]
+#[ignore = "needs KPScript 2.62 (set KPSCRIPT to its path) on Windows; run with --run-ignored only"]
+fn keepass_2_reads_a_merged_entry() {
+    let kpscript = std::env::var("KPSCRIPT").unwrap_or_else(|_| {
+        panic!("(KPSCRIPT): expected the path of KPScript.exe | received: unset")
+    });
+    let (scratch, work) = merged_work_database("merge-keepass2");
+    for (field, expected) in [
+        ("Password", PASSWORD),
+        ("Notes", TARGET_NOTES),
+        ("notes (from personal)", "recovery codes in the safe"),
+        ("PIN", TARGET_PIN),
+    ] {
+        let output = std::process::Command::new(&kpscript)
+            .arg("-c:GetEntryString")
+            .arg(&work)
+            .arg(format!("-pw:{MASTER_PASSWORD}"))
+            .arg("-ref-Title:GitHub")
+            .arg(format!("-Field:{field}"))
+            .output()
+            .unwrap_or_else(|error| {
+                panic!("(KPScript {kpscript}): expected it to run | received: {error}")
+            });
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("OK: Operation completed successfully.")
+                && text.lines().next().map(str::trim) == Some(expected),
+            "(KPScript GetEntryString {field}): expected {expected:?} | received: {text} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    drop(scratch);
+}
