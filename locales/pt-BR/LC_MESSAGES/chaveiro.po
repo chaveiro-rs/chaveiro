@@ -957,6 +957,9 @@ msgstr "Cada assinatura pede o PIN no diálogo do chaveiro.\n"
 msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
 msgstr "Excluída a chave TPM {name}, {fingerprint}. Um servidor que lista a chave pública dela deixa de aceitá-la.\n"
 
+msgid "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name {kept}, so it was left in the TPM.\n"
+msgstr "Entrada {name} removida, {fingerprint}. O TPM guarda outra chave com o nome {kept}, então ela foi deixada no TPM.\n"
+
 msgid "Logged out: the account's offline copy, session and API key are off this device.\n"
 msgstr "Sessão encerrada: a cópia offline da conta, a sessão e a chave de API não estão mais neste dispositivo.\n"
 

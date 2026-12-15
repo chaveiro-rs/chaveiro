@@ -953,7 +953,27 @@ fn validate_keys(
             keys.extend(source.map(|source| KeyConfig { name, source }));
         }
     }
+    refuse_a_tpm_key_name_two_entries_share(&keys, problems);
     keys
+}
+
+/// Two entries naming one provider key would be two names for one key: removing either would
+/// delete the other's key, and a TPM key cannot be made again. The provider's key names
+/// ignore case, so the comparison does too.
+fn refuse_a_tpm_key_name_two_entries_share(keys: &[KeyConfig], problems: &mut Problems) {
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for key in keys {
+        let KeySource::Tpm { key_name, .. } = &key.source else { continue };
+        if let Some(first) = seen.insert(key_name.to_ascii_lowercase(), &key.name) {
+            problems.add(
+                format!("keys.{}.key_name", key.name),
+                format!(
+                    "expected a key name no other entry uses | received: {key_name:?}, which \
+                     keys.{first} names too"
+                ),
+            );
+        }
+    }
 }
 
 /// The vault a vault key's `vault` names, checked against the `vaults` of the file. `None`
@@ -2298,6 +2318,40 @@ prompt = "tty"
         assert_eq!(
             with("certificate = \"/c-cert.pub\""),
             ["(keys.tpm.certificate): expected this field only on a file key | received: a value"]
+        );
+    }
+
+    #[test]
+    fn two_tpm_entries_may_not_name_one_provider_key() {
+        // A copied entry would make `ssh rm` of one delete the key of the other, for good.
+        let copied = format!("{TPM_ENTRY}\n{}", TPM_ENTRY.replace("[keys.tpm]", "[keys.copy]"));
+        assert_eq!(
+            errors(&copied),
+            ["(keys.copy.key_name): expected a key name no other entry uses | received: \
+                 \"chaveiro-ssh-julio-tpm\", which keys.tpm names too"]
+        );
+        // The provider's names ignore case, so a name that differs only by it is the same key.
+        let shouting = format!(
+            "{TPM_ENTRY}\n{}",
+            TPM_ENTRY
+                .replace("[keys.tpm]", "[keys.other]")
+                .replace("chaveiro-ssh-julio-tpm", "CHAVEIRO-SSH-JULIO-TPM")
+        );
+        assert_eq!(
+            errors(&shouting).len(),
+            1,
+            "(key name in another case): {:?}",
+            errors(&shouting)
+        );
+        let apart = format!(
+            "{TPM_ENTRY}\n{}",
+            TPM_ENTRY
+                .replace("[keys.tpm]", "[keys.apart]")
+                .replace("chaveiro-ssh-julio-tpm", "chaveiro-ssh-julio-apart")
+        );
+        assert!(
+            apart.parse::<Config>().is_ok(),
+            "(two TPM entries with two key names): expected the file to load"
         );
     }
 

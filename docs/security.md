@@ -1206,7 +1206,11 @@ deleted. Both change the configuration file as [an edit of a policy](#editing-a-
 does: the file has to be the one the agent loaded, nothing else in it is touched, and the
 change is a `policy` record in the audit log. A new key is deleted from the TPM again if
 writing its entry fails; a deleted key is removed from the TPM before its entry, so that
-no key is left in the TPM with nothing that lists it.
+no key is left in the TPM with nothing that lists it. Only the key the entry lists is
+deleted: the TPM's key under the entry's name is compared with the entry's public key when
+the dialog opens and again after you approve, and a key that is another one (made again
+under the name, or named by a copied entry) stays, with only the entry removed. Two entries
+naming one key are refused when the file loads.
 
 **Not verified on a TPM.** The machine this was written on has none, and CI has none.
 What the tests cover is the whole of the agent against a named fake of the provider, the

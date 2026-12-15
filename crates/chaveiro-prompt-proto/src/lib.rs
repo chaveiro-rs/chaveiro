@@ -787,7 +787,12 @@ pub enum Action {
     ///
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this action fails to read the request, which counts as a denial.
-    DeleteTpmKey,
+    DeleteTpmKey {
+        /// The TPM holds a key under the entry's name that is not the one the entry lists, so
+        /// only the entry goes and the key stays: the request is not destructive then.
+        #[serde(default, skip_serializing_if = "is_false")]
+        key_stays: bool,
+    },
 }
 
 /// Something of an item an [`Action::MoveItem`] does not carry to the other vault. It stays
@@ -2489,7 +2494,14 @@ mod tests {
                 Action::CreateTpmKey { pin: true, confirming_pin: true },
                 serde_json::json!({ "type": "create-tpm-key", "pin": true, "confirming-pin": true }),
             ),
-            (Action::DeleteTpmKey, serde_json::json!({ "type": "delete-tpm-key" })),
+            (
+                Action::DeleteTpmKey { key_stays: false },
+                serde_json::json!({ "type": "delete-tpm-key" }),
+            ),
+            (
+                Action::DeleteTpmKey { key_stays: true },
+                serde_json::json!({ "type": "delete-tpm-key", "key-stays": true }),
+            ),
         ] {
             assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");
             assert_eq!(serde_json::from_value::<Action>(json).unwrap(), action);

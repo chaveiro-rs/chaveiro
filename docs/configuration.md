@@ -195,7 +195,7 @@ origins = ["local"]
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `key_name` | required | The key's name in the provider: `chaveiro-ssh-<account>-<entry>`, in letters, digits, `-` and `_`. |
+| `key_name` | required | The key's name in the provider: `chaveiro-ssh-<account>-<entry>`, in letters, digits, `-` and `_`. Two entries may not name one key (the comparison ignores case): the file is refused, since removing either would delete the other's key. |
 | `public_key` | required | The public key as one `authorized_keys` line, which the agent lists and compares with the TPM's. |
 | `gate`, `origins`, `burst`, `prompt` | as for a security key | `gate` is `none` or `confirm`. `passphrase` and `master` are refused: the key has neither. |
 

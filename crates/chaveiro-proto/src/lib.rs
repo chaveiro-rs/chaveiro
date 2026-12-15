@@ -832,12 +832,16 @@ pub enum Response {
         pin: bool,
     },
     /// Answer to [`Request::SshTpmDelete`]: the key is gone from the TPM and the entry from
-    /// the file.
+    /// the file, unless `kept_key_name` says the TPM's key was left alone.
     SshTpmDeleted {
         /// The name the key was served under.
         name: String,
         /// The key's SHA256 fingerprint, for a server's authorized keys.
         fingerprint: String,
+        /// The TPM held a key under this name that is not the one the entry listed, so only
+        /// the entry was removed and this key, named as the TPM names it, stays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept_key_name: Option<String>,
     },
     /// Answer to [`Request::Settings`].
     Settings(Box<ConfigSettings>),
@@ -6535,7 +6539,16 @@ mod tests {
             Response::SshUnlocked { key: "work".into(), already: true, remaining_seconds: None },
             Response::SshTpmCreated { key: Box::new(sample_key()), pin: true },
             Response::SshTpmCreated { key: Box::new(sample_key()), pin: false },
-            Response::SshTpmDeleted { name: "work".into(), fingerprint: "SHA256:abc".into() },
+            Response::SshTpmDeleted {
+                name: "work".into(),
+                fingerprint: "SHA256:abc".into(),
+                kept_key_name: None,
+            },
+            Response::SshTpmDeleted {
+                name: "work".into(),
+                fingerprint: "SHA256:abc".into(),
+                kept_key_name: Some("chaveiro-ssh-ana-work".into()),
+            },
             Response::Reloaded { keys: 3, problems: Vec::new() },
             Response::AuditTail {
                 records: vec![AuditRecord {

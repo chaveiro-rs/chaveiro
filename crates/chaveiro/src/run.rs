@@ -1704,12 +1704,20 @@ pub fn execute<S: Read + Write + Sync>(
         }
         (
             Command::SshTpmRemove { json: true, .. },
-            Response::SshTpmDeleted { name, fingerprint },
-        ) => pretty_json(&serde_json::json!({ "name": name, "fingerprint": fingerprint })),
+            Response::SshTpmDeleted { name, fingerprint, kept_key_name },
+        ) => pretty_json(&serde_json::json!({
+            "name": name,
+            "fingerprint": fingerprint,
+            "kept_key_name": kept_key_name,
+        })),
         (
             Command::SshTpmRemove { json: false, .. },
-            Response::SshTpmDeleted { name, fingerprint },
+            Response::SshTpmDeleted { name, fingerprint, kept_key_name: None },
         ) => render::tpm_key_deleted(&name, &fingerprint),
+        (
+            Command::SshTpmRemove { json: false, .. },
+            Response::SshTpmDeleted { name, fingerprint, kept_key_name: Some(kept) },
+        ) => render::tpm_key_entry_removed(&name, &fingerprint, &kept),
         (Command::VaultStatus { json: true }, Response::Vault(vault)) => pretty_json(&vault),
         (Command::VaultStatus { json: false }, Response::Vault(vault)) => {
             render::vault_status(style, &vault)
@@ -3632,6 +3640,7 @@ mod tests {
         let deleted = Response::SshTpmDeleted {
             name: key.name.clone(),
             fingerprint: key.fingerprint.clone(),
+            kept_key_name: None,
         };
         let remove = Command::SshTpmRemove { name: key.name.clone(), json: false };
         let mut client = ScriptedDaemon::answering(&deleted);
@@ -3654,6 +3663,32 @@ mod tests {
         assert!(
             text.starts_with(&format!("Deleted the TPM key {}", key.name)),
             "(ssh rm): expected the deletion said | received:\n{}",
+            *text
+        );
+
+        // A TPM key that was not the entry's is left alone, and the output says so.
+        let kept = Response::SshTpmDeleted {
+            name: key.name.clone(),
+            fingerprint: key.fingerprint.clone(),
+            kept_key_name: Some("chaveiro-ssh-ana-laptop".into()),
+        };
+        let mut client = ScriptedDaemon::answering(&kept);
+        let text = execute(&remove, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        assert!(
+            text.starts_with(&format!("Removed the entry {}", key.name))
+                && text.contains("chaveiro-ssh-ana-laptop")
+                && text.contains("left in the TPM")
+                && !text.contains("Deleted"),
+            "(ssh rm, key kept): expected the entry removed and the key said to stay | received:\n{}",
+            *text
+        );
+        let json = Command::SshTpmRemove { name: key.name.clone(), json: true };
+        let mut client = ScriptedDaemon::answering(&kept);
+        let text = execute(&json, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            printed["kept_key_name"], "chaveiro-ssh-ana-laptop",
+            "(ssh rm --json, key kept): received:\n{}",
             *text
         );
     }

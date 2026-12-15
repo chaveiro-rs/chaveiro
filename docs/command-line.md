@@ -1663,7 +1663,11 @@ public key, ready for `authorized_keys`; `--json` prints `key`, the entry as
 `chaveiro ssh rm <name>` deletes a TPM key, after you confirm in the dialog: the key goes
 from the TPM first, then its entry from the file, comments and other entries as they were.
 It cannot be made again, and a server that lets its public key in stops letting you in. An
-entry whose key is already gone from the TPM can still be removed. `ssh rm` takes TPM keys
+entry whose key is already gone from the TPM can still be removed. So can one whose name the
+TPM now gives to another key (one made again under the same name): the entry goes, the key
+in the TPM is left alone, and the dialog and the output say so. The key is compared with the
+entry's public key when the dialog opens and again once you approve; one that changed in
+between is not deleted. `ssh rm` takes TPM keys
 only; remove a key file's entry from the configuration by hand, and a vault key with
 `vault rm`.
 

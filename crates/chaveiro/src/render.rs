@@ -1121,6 +1121,19 @@ pub fn tpm_key_deleted(name: &str, fingerprint: &str) -> String {
     )
 }
 
+/// `chaveiro ssh rm` when the TPM's key under the entry's name was not the one the entry
+/// listed: only the entry went.
+#[must_use]
+pub fn tpm_key_entry_removed(name: &str, fingerprint: &str, kept_key_name: &str) -> String {
+    tr!(
+        "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name \
+         {kept}, so it was left in the TPM.\n",
+        name = name,
+        fingerprint = fingerprint,
+        kept = kept_key_name
+    )
+}
+
 /// `chaveiro vault logout`.
 #[must_use]
 pub fn vault_logged_out() -> String {

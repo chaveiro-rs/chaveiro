@@ -112,6 +112,9 @@ msgstr "O item como está agora vai para o histórico; restaurar essa versão de
 msgid "The versions deleted are gone for good, and so are the passwords in them. Nothing restores them."
 msgstr "As versões excluídas somem de vez, e as senhas nelas também. Nada as restaura."
 
+msgid "The TPM holds a key under this name that is not the one this entry lists. It stays in the TPM; only the entry is removed."
+msgstr "O TPM guarda, com este nome, uma chave que não é a que esta entrada lista. Ela continua no TPM; só a entrada é removida."
+
 msgid "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
 msgstr "A chave é excluída de vez do TPM. Não dá para refazê-la, e um servidor que aceita a chave pública dela deixa de aceitar você."
 
@@ -222,6 +225,9 @@ msgstr "Mover para a lixeira"
 
 msgid "Delete for good"
 msgstr "Apagar de vez"
+
+msgid "Remove the entry"
+msgstr "Remover a entrada"
 
 msgid "Empty for good"
 msgstr "Esvaziar de vez"
@@ -456,6 +462,12 @@ msgstr "Excluir de vez a chave TPM {name}?"
 
 msgid "Delete a TPM key for good?"
 msgstr "Excluir de vez uma chave TPM?"
+
+msgid "Remove the entry of the TPM key {name}?"
+msgstr "Remover a entrada da chave TPM {name}?"
+
+msgid "Remove the entry of a TPM key?"
+msgstr "Remover a entrada de uma chave TPM?"
 
 msgid "{number}, saved {saved}"
 msgstr "{number}, salva em {saved}"

@@ -251,7 +251,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         // Windows Hello. Making and deleting a TPM key is the dialog's too.
         prompt::Action::ChangePolicy { .. }
         | prompt::Action::CreateTpmKey { .. }
-        | prompt::Action::DeleteTpmKey
+        | prompt::Action::DeleteTpmKey { .. }
         | prompt::Action::ReloadConfiguration { .. }
         | prompt::Action::EnableQuickUnlock { .. } => {
             return None;

@@ -144,6 +144,10 @@ msgid "The versions deleted are gone for good, and so are the passwords in them.
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The TPM holds a key under this name that is not the one this entry lists. It stays in the TPM; only the entry is removed."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
 msgstr ""
 
@@ -289,6 +293,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Delete for good"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Remove the entry"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -601,6 +609,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Delete a TPM key for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Remove the entry of the TPM key {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Remove the entry of a TPM key?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

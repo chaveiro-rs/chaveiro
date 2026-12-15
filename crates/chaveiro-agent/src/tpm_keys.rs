@@ -17,12 +17,12 @@ use chaveiro_core::config::{Config, KeySource};
 use chaveiro_core::config_edit::{add_tpm_entry, remove_entry};
 use chaveiro_core::engine::Prompter;
 use chaveiro_platform::config_file::ConfigFile;
-use chaveiro_platform::tpm::TpmFailure;
+use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Response, SshKey};
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_ssh::key::PublicKeyInfo;
-use chaveiro_ssh::tpm::{create_tpm_key, tpm_key_name};
+use chaveiro_ssh::tpm::{create_tpm_key, public_key_of_point, tpm_key_name};
 use zeroize::Zeroizing;
 
 use crate::control::{Caller, ssh_key};
@@ -68,7 +68,9 @@ pub(crate) fn delete(state: &DaemonState, caller: &Caller<'_>, name: &str) -> Re
     let result = remove(state, caller, name, &mut attempt);
     record(state, caller, name, &attempt, result.as_ref().err());
     match result {
-        Ok(fingerprint) => Response::SshTpmDeleted { name: name.to_owned(), fingerprint },
+        Ok((fingerprint, kept_key_name)) => {
+            Response::SshTpmDeleted { name: name.to_owned(), fingerprint, kept_key_name }
+        }
         Err(refused) => Response::Error(refused.error),
     }
 }
@@ -229,13 +231,14 @@ fn make(
         })
 }
 
-/// Deletes the TPM key served as `name` and its entry; gives its fingerprint.
+/// Deletes the TPM key served as `name` and its entry; gives its fingerprint, and the TPM's
+/// name for a key of another identity that was left in the TPM, when there was one.
 fn remove(
     state: &DaemonState,
     caller: &Caller<'_>,
     name: &str,
     attempt: &mut Attempt,
-) -> Result<String, Refused> {
+) -> Result<(String, Option<String>), Refused> {
     let file = ConfigFile::new(&state.options.config_file);
     let path = file.path().display().to_string();
     let before = read(&file)?;
@@ -276,10 +279,10 @@ fn remove(
     let without = remove_entry(&text, name).map_err(rewrite_refused)?;
     let tpm = state.tpm().map_err(|failure| refused_by_tpm(&failure))?;
     // A machine without a TPM is refused before the question; a key already gone is not
-    // an obstacle, as its entry can still be removed.
-    if let Err(failure @ TpmFailure::NoTpm(_)) = tpm.open_key(&key_name) {
-        return Err(refused_by_tpm(&failure));
-    }
+    // an obstacle, as its entry can still be removed. A key of that name that is not the
+    // one the entry lists is not the entry's to delete: nothing can make it again.
+    let holding = what_the_tpm_holds(&*tpm, &key_name, &public)?;
+    let key_stays = holding == Holding::AnotherKey;
 
     let subject = prompt::Subject::SshKey {
         name: name.to_owned(),
@@ -292,34 +295,93 @@ fn remove(
         caller,
         &subject,
         prompt::Ask::Confirm,
-        prompt::Action::DeleteTpmKey,
+        prompt::Action::DeleteTpmKey { key_stays },
         &mut |_| Judgement::Accept,
     );
     not_approved(name, "delete", outcome, attempt)?;
-    attempt.purpose = Some(format!("deleted the TPM key {key_name}"));
+    attempt.purpose = Some(if key_stays {
+        format!(
+            "removed the entry of the TPM key {key_name}; the TPM's key of that name is another and stays"
+        )
+    } else {
+        format!("deleted the TPM key {key_name}")
+    });
 
+    // The dialog may have stayed open a while: what the TPM holds is read again, and a key
+    // that is no longer the one that was approved for deletion is left alone.
+    if what_the_tpm_holds(&*tpm, &key_name, &public)? != holding {
+        return Err(Refused::new(
+            AuditOutcome::Refused,
+            ErrorCode::Failed,
+            "tpm-key-changed",
+            format!(
+                "(TPM key {key_name}): expected the key the dialog showed | received: another \
+                 since; nothing was deleted, run the command again"
+            ),
+        ));
+    }
     // The TPM first: a key it still holds with no entry would be stranded, while an entry
     // with no key is only a line the user can remove.
-    match tpm.delete_key(&key_name) {
-        Ok(()) | Err(TpmFailure::KeyMissing) => {}
-        Err(failure) => return Err(refused_by_tpm(&failure)),
+    if !key_stays {
+        match tpm.delete_key(&key_name) {
+            Ok(()) | Err(TpmFailure::KeyMissing) => {}
+            Err(failure) => return Err(refused_by_tpm(&failure)),
+        }
     }
     if read(&file)? != before {
         return Err(config_changed_after_delete(&path, &key_name));
     }
     file.replace(&without).map_err(|error| {
+        let of_the_key = if key_stays {
+            format!("the key {key_name} stays in the TPM")
+        } else {
+            format!("the key {key_name} is deleted from the TPM")
+        };
         Refused::new(
             AuditOutcome::Failed,
             ErrorCode::Failed,
             "config-unwritable",
             format!(
-                "({path}): expected the entry removed | received: {error}; the key {key_name} \
-                 is deleted from the TPM, so remove [keys.{name}] from the file"
+                "({path}): expected the entry removed | received: {error}; {of_the_key}, so \
+                 remove [keys.{name}] from the file"
             ),
         )
     })?;
     load_written(state, &path, &without)?;
-    Ok(public.fingerprint)
+    Ok((public.fingerprint, key_stays.then_some(key_name)))
+}
+
+/// What the TPM holds under a provider key name, compared with the key an entry lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holding {
+    /// The key the entry lists.
+    TheListedKey,
+    /// A key that is not the one the entry lists: it was made again under the name, or
+    /// another entry's key was copied here. It is not this entry's to delete.
+    AnotherKey,
+    /// No key of that name.
+    Nothing,
+}
+
+/// Reads what the TPM holds under `key_name` and whether it is the key `listed`.
+///
+/// # Errors
+///
+/// A TPM that cannot be asked, as for any request: without one nothing can be told apart.
+fn what_the_tpm_holds(
+    tpm: &dyn TpmKeyStore,
+    key_name: &str,
+    listed: &PublicKeyInfo,
+) -> Result<Holding, Refused> {
+    match tpm.open_key(key_name) {
+        Err(TpmFailure::KeyMissing) => Ok(Holding::Nothing),
+        Err(failure) => Err(refused_by_tpm(&failure)),
+        // A point that is no P-256 key is another key as well.
+        Ok(description) => Ok(match public_key_of_point(&description.public_point) {
+            Ok(held) if held.blob == listed.blob => Holding::TheListedKey,
+            _ => Holding::AnotherKey,
+        }),
+    }
 }
 
 /// The file was edited while the dialog was open, after the key was already gone.

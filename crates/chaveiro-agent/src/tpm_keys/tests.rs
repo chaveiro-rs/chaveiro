@@ -354,7 +354,11 @@ fn deleting_a_key_asks_deletes_it_from_the_tpm_and_removes_its_entry() {
 
     assert_eq!(
         response,
-        Response::SshTpmDeleted { name: "laptop".into(), fingerprint: fingerprint.clone() }
+        Response::SshTpmDeleted {
+            name: "laptop".into(),
+            fingerprint: fingerprint.clone(),
+            kept_key_name: None
+        }
     );
     assert!(tpm.key_names().is_empty(), "(TPM keys): expected none");
     assert_eq!(tpm.deleted_key_names(), [provider_name("laptop")]);
@@ -364,7 +368,10 @@ fn deleting_a_key_asks_deletes_it_from_the_tpm_and_removes_its_entry() {
     assert!(daemon.state().agent.statuses().is_empty(), "(served keys): expected none");
     let shown = dialog.shown();
     let asked = shown.last().unwrap();
-    assert_eq!((asked.ask, &asked.action), (prompt::Ask::Confirm, &prompt::Action::DeleteTpmKey));
+    assert_eq!(
+        (asked.ask, &asked.action),
+        (prompt::Ask::Confirm, &prompt::Action::DeleteTpmKey { key_stays: false })
+    );
     assert!(matches!(
         &asked.subject,
         prompt::Subject::SshKey { fingerprint: shown, source: prompt::KeySource::Tpm, .. } if *shown == fingerprint
@@ -414,6 +421,96 @@ fn an_entry_whose_key_is_gone_from_the_tpm_can_still_be_removed() {
 
     assert!(matches!(response, Response::SshTpmDeleted { .. }), "received: {response:?}");
     assert!(!config_text(&sandbox).contains("laptop"));
+}
+
+#[test]
+fn an_entry_whose_name_the_tpm_gave_to_another_key_is_removed_and_the_other_key_stays() {
+    // The key was deleted and made again under the same name: what the TPM holds is not the
+    // key the entry lists, and nothing could bring it back once deleted.
+    let (sandbox, tpm, dialog, daemon) =
+        daemon_with_a_key("tpm-delete-replaced", &[DialogAnswer::Approve, DialogAnswer::Approve]);
+    let fingerprint = daemon.state().agent.statuses()[0].public.fingerprint.clone();
+    tpm.replace_the_key_named(&provider_name("laptop"));
+
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "laptop".into() });
+
+    assert_eq!(
+        response,
+        Response::SshTpmDeleted {
+            name: "laptop".into(),
+            fingerprint,
+            kept_key_name: Some(provider_name("laptop")),
+        },
+        "(delete of an entry whose key was replaced)"
+    );
+    assert_eq!(
+        tpm.key_names(),
+        [provider_name("laptop")],
+        "(TPM keys): expected the other key kept"
+    );
+    assert!(
+        tpm.deleted_key_names().is_empty(),
+        "(TPM deletions): expected none | received: {:?}",
+        tpm.deleted_key_names()
+    );
+    assert!(!config_text(&sandbox).contains("laptop"), "(file): expected the entry gone");
+    let shown = dialog.shown();
+    assert_eq!(
+        shown.last().unwrap().action,
+        prompt::Action::DeleteTpmKey { key_stays: true },
+        "(dialog): expected it to say the key stays"
+    );
+    let audit = audit_lines(&sandbox);
+    assert!(audit.last().unwrap().contains("stays"), "(audit): received: {audit:?}");
+}
+
+#[test]
+fn a_key_replaced_while_the_dialog_is_open_is_not_deleted() {
+    let (sandbox, tpm, dialog, daemon) =
+        daemon_with_a_key("tpm-delete-swapped", &[DialogAnswer::Approve, DialogAnswer::Approve]);
+    let before = config_text(&sandbox);
+    let in_the_dialog = Arc::clone(&tpm);
+    let key_name = provider_name("laptop");
+    dialog.while_open(move || in_the_dialog.replace_the_key_named(&key_name));
+
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "laptop".into() });
+
+    expect_error(&response, ErrorCode::Failed, "tpm-key-changed");
+    assert_eq!(tpm.key_names(), [provider_name("laptop")]);
+    assert!(
+        tpm.deleted_key_names().is_empty(),
+        "(TPM deletions): expected none | received: {:?}",
+        tpm.deleted_key_names()
+    );
+    assert_eq!(config_text(&sandbox), before, "(file): expected the entry kept");
+}
+
+#[test]
+fn a_copied_entry_cannot_delete_the_key_of_the_original() {
+    let (sandbox, tpm, dialog, daemon) =
+        daemon_with_a_key("tpm-delete-copied", &[DialogAnswer::Approve, DialogAnswer::Approve]);
+    // [keys.laptop] copied to [keys.copy], as someone moving a configuration might.
+    let original = config_text(&sandbox);
+    let entry = &original[original.find("[keys.laptop]").unwrap()..];
+    let copied = format!("{original}\n{}", entry.replace("[keys.laptop]", "[keys.copy]"));
+
+    // The file does not load: two entries may not name one provider key.
+    assert!(
+        copied.parse::<Config>().is_err(),
+        "(configuration): expected the copy refused | received it loading"
+    );
+    // And an agent that finds the file so refuses to remove either entry from it.
+    fs::write(&sandbox.options.config_file, &copied).unwrap();
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "copy".into() });
+
+    expect_error(&response, ErrorCode::Failed, "config-changed");
+    assert_eq!(tpm.key_names(), [provider_name("laptop")]);
+    assert!(
+        tpm.deleted_key_names().is_empty(),
+        "(TPM deletions): expected none | received: {:?}",
+        tpm.deleted_key_names()
+    );
+    assert_eq!(dialog.shown().len(), 1, "(dialogs): expected only the one that made the key");
 }
 
 #[test]

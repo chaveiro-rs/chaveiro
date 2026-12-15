@@ -1254,6 +1254,10 @@ msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name {kept}, so it was left in the TPM.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Logged out: the account's offline copy, session and API key are off this device.\n"
 msgstr ""
 
