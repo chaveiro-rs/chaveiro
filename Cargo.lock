@@ -865,6 +865,7 @@ dependencies = [
  "chaveiro-session",
  "chaveiro-ssh",
  "chaveiro-ssh-parse",
+ "chaveiro-test-alloc",
  "chaveiro-totp",
  "chaveiro-vault",
  "getrandom 0.4.4",
