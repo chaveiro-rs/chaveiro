@@ -21,6 +21,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chaveiro_ssh_parse::wire::Writer;
@@ -580,6 +581,35 @@ mod platform {
              security keys are served on Windows only for now",
             std::env::consts::OS
         ))
+    }
+}
+
+/// Marks a request to a device as open, from the moment it is accepted until the device's
+/// call has ended, which can be well after the client stopped waiting for it. A device
+/// serves one request at a time, so an authenticator refuses another while one is open.
+pub(crate) struct OpenRequest(Arc<AtomicBool>);
+
+impl OpenRequest {
+    /// The mark, or `None` when a request is still open.
+    pub(crate) fn take(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            .then(|| Self(Arc::clone(flag)))
+    }
+
+    /// The refusal of a request that finds one open.
+    pub(crate) fn refusal() -> AuthenticatorError {
+        AuthenticatorError::Failed(
+            "(security key request): expected no earlier request open | received: a previous \
+             security key request is still open"
+                .to_owned(),
+        )
+    }
+}
+
+impl Drop for OpenRequest {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
