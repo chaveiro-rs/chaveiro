@@ -23,6 +23,7 @@
 //! - [`display_text`]: the characters a name from another program may not carry into a dialog.
 //! - [`source_words`]: a vault's server or database as the dialogs, the terminal and the
 //!   audit log show it.
+//! - [`server_host`]: which hosts a server URL may name, and which are loopback.
 //! - [`secret`]: buffers for key material.
 //! - [`seal`]: secrets kept encrypted in memory under a key a platform backend holds.
 //! - [`vault_item`]: the kind of a vault item, its custom fields and the names of its secrets.
@@ -46,6 +47,7 @@ pub mod quick_unlock;
 pub mod refusal_pause;
 pub mod seal;
 pub mod secret;
+pub mod server_host;
 pub mod settings_edit;
 pub mod source_words;
 pub mod synced_policy;

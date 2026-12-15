@@ -873,16 +873,20 @@ fn validate_server(server: &str) -> Result<String, String> {
     } else {
         authority.split(':').next().unwrap_or_default()
     };
-    // An internationalized name is taken: the vault client connects to its ASCII form, and
-    // the dialogs show that form (`xn--…`), so a look-alike letter from another script
-    // does not pass for the server the user approved. One with no ASCII form is no host.
-    if !host.is_ascii() && crate::source_words::ascii_host(host).is_none() {
+    if host.is_empty() {
         return Err(invalid());
     }
-    let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    // An internationalized name is taken: the vault client connects to its ASCII form, and
+    // the dialogs show that form (`xn--…`), so a look-alike letter from another script
+    // does not pass for the server the user approved. One with no ASCII form, a character
+    // a URL host cannot hold or an IPv4 shorthand (`127.1`) is no host. The vault client
+    // runs the same check, so a server this accepts is one it connects to.
+    if let Some(fault) = crate::server_host::host_fault(host) {
+        return Err(format!("expected {} | received: {server:?}", fault.expected()));
+    }
     match scheme {
-        "https" if !host.is_empty() => Ok(trimmed.to_owned()),
-        "http" if is_loopback => Ok(trimmed.to_owned()),
+        "https" => Ok(trimmed.to_owned()),
+        "http" if crate::server_host::is_loopback_host(host) => Ok(trimmed.to_owned()),
         _ => Err(invalid()),
     }
 }
@@ -1466,10 +1470,9 @@ prompt = "tty"
             "vault.example.com",
             "ftp://localhost",
             "https://",
-            // A fullwidth `＠` is an `@` to a resolver, and http is for `localhost` as
-            // written, not for a fullwidth look-alike.
-            "https://vault\u{ff20}evil.example",
+            // http is for `localhost` as written, not for a fullwidth look-alike.
             "http://\u{ff4c}ocalhost",
+            "http://127.0.0.1.evil.example",
         ] {
             let reported = errors(&format!("[vault]\nserver = \"{server}\"\n"));
             assert_eq!(
@@ -1478,6 +1481,42 @@ prompt = "tty"
                     "(vault.server): expected https://<host> (http only for localhost) | received: {server:?}"
                 )]
             );
+        }
+    }
+
+    /// Issue #341: a host a URL parser or a resolver reads as another address than the one
+    /// written, or one with a character no URL host holds, is refused at load, so the
+    /// reload approval never shows a number the agent reaches as loopback.
+    #[test]
+    fn server_hosts_that_are_not_hosts_are_refused_with_the_reason() {
+        use crate::server_host::HostFault;
+        let refused = [
+            ("https://2130706433", HostFault::NumericShorthand),
+            ("https://0x7f.1", HostFault::NumericShorthand),
+            ("https://127.1", HostFault::NumericShorthand),
+            ("https://0x7f000001", HostFault::NumericShorthand),
+            ("https://127.0.0.1.", HostFault::NumericShorthand),
+            ("https://256.0.0.1", HostFault::NumericShorthand),
+            ("https://0177.0.0.1", HostFault::LeadingZero),
+            ("https://127.0.0.01:8443/vw", HostFault::LeadingZero),
+            // `127.1` is loopback to a resolver; it is refused as a shorthand, not as an
+            // http host that is not loopback.
+            ("http://127.1", HostFault::NumericShorthand),
+            ("http://2130706433:8222", HostFault::NumericShorthand),
+            ("https://vault%2eexample.com", HostFault::NotAHost),
+            ("https://vault.example.com\\evil", HostFault::NotAHost),
+            ("https://vault\u{ff20}evil.example", HostFault::NotAHost),
+        ];
+        for (server, fault) in refused {
+            assert_eq!(
+                errors(&format!("[vault]\nserver = '{server}'\n")),
+                [format!("(vault.server): expected {} | received: {server:?}", fault.expected())]
+            );
+        }
+        // Loopback http is any plain 127/8 quad, as the vault client takes it.
+        for server in ["http://127.0.0.2:8222", "http://LOCALHOST:8222", "https://127.0.0.1"] {
+            let config: Config = format!("[vault]\nserver = \"{server}\"\n").parse().unwrap();
+            assert_eq!(config.vaults.len(), 1, "(server {server:?}): expected it taken");
         }
     }
 
