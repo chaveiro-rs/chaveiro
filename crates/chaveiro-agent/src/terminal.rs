@@ -190,9 +190,10 @@ impl Approver for ConnectionTerminal<'_> {
             let typed = matches!(answer, TerminalAnswer::Secret { .. });
             match respond(prompt_response(request, answer)) {
                 prompt::Verdict::Accepted => return AskOutcome::Answered,
-                prompt::Verdict::Rejected { message } => {
+                prompt::Verdict::Rejected { message, reason } => {
                     thread::sleep(self.pause_after_wrong_answer);
                     ask.rejected = Some(message);
+                    ask.rejection = reason;
                     // The user typed the word to get here; a typo in the secret does not
                     // ask for it again.
                     ask.confirm_word = None;
@@ -389,6 +390,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         subject,
         code_source,
         rejected: None,
+        rejection: None,
         details,
         detail_messages: messages,
         vault,
@@ -449,15 +451,17 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<Termina
     // A merge changes an item that was already there: name it, and what changes in it, by name.
     if let Some(into) = into {
         lines.push(TerminalDetail::MergedInto { item: into.clone() });
-        let named: Vec<String> = changes
+        let (named, parts): (Vec<String>, Vec<Option<prompt::ItemPart>>) = changes
             .iter()
             .filter_map(|change| match change {
-                prompt::LoginChange::Named { what } => Some(what.clone()),
+                prompt::LoginChange::Named { what, part } => Some((what.clone(), part.clone())),
                 _ => None,
             })
-            .collect();
+            .unzip();
         if !named.is_empty() {
-            lines.push(TerminalDetail::MergeChanges { changes: named });
+            // Left empty when no name has a part, as an older daemon sends it.
+            let parts = if parts.iter().any(Option::is_some) { parts } else { Vec::new() };
+            lines.push(TerminalDetail::MergeChanges { changes: named, parts });
         }
     }
     if let Some(vault) = password_of {
@@ -495,11 +499,11 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<Termina
                 prompt::LeftBehind::Protection { string } => {
                     TerminalNotMoved::Protection { string: string.clone() }
                 }
-                prompt::LeftBehind::LeftOut { what } => {
-                    TerminalNotMoved::LeftOut { what: what.clone() }
+                prompt::LeftBehind::LeftOut { what, part } => {
+                    TerminalNotMoved::LeftOut { what: what.clone(), part: part.clone() }
                 }
-                prompt::LeftBehind::Replaced { what } => {
-                    TerminalNotMoved::Replaced { what: what.clone() }
+                prompt::LeftBehind::Replaced { what, part } => {
+                    TerminalNotMoved::Replaced { what: what.clone(), part: part.clone() }
                 }
             },
         });
@@ -689,7 +693,10 @@ mod tests {
             if right || refused {
                 prompt::Verdict::Accepted
             } else if self.responses.len() < 3 {
-                prompt::Verdict::Rejected { message: "Wrong passphrase. Try again.".to_owned() }
+                prompt::Verdict::Rejected {
+                    message: "Wrong passphrase. Try again.".to_owned(),
+                    reason: Some(prompt::Rejection::WrongPassphrase),
+                }
             } else {
                 prompt::Verdict::Cancelled
             }
@@ -755,6 +762,7 @@ mod tests {
                 },
                 code_source: None,
                 rejected: None,
+                rejection: None,
                 details: Vec::new(),
                 detail_messages: Vec::new(),
                 vault: None,
@@ -762,6 +770,15 @@ mod tests {
             }
         );
         assert_eq!(asks[1].rejected.as_deref(), Some("Wrong passphrase. Try again."));
+        assert_eq!(
+            asks[1].rejection,
+            Some(prompt::Rejection::WrongPassphrase),
+            "(second ask): expected the reason to travel beside its English sentence"
+        );
+        assert_eq!(
+            asks[0].rejection, None,
+            "(first ask): expected no reason before a wrong answer"
+        );
         let secrets: Vec<_> = responses
             .iter()
             .map(|response| {
@@ -891,8 +908,14 @@ mod tests {
             to: "work".into(),
             into: Some("GitHub (work)".into()),
             changes: vec![
-                prompt::LoginChange::Named { what: "password".into() },
-                prompt::LoginChange::Named { what: "password history".into() },
+                prompt::LoginChange::Named {
+                    what: "password".into(),
+                    part: Some(prompt::ItemPart::Password),
+                },
+                prompt::LoginChange::Named {
+                    what: "password history".into(),
+                    part: Some(prompt::ItemPart::PasswordHistory),
+                },
             ],
             left_behind: Vec::new(),
             deletes_for_good: false,
@@ -912,10 +935,73 @@ mod tests {
                 TerminalDetail::MoveBetween { from: "home".into(), to: "work".into() },
                 TerminalDetail::MergedInto { item: "GitHub (work)".into() },
                 TerminalDetail::MergeChanges {
-                    changes: vec!["password".into(), "password history".into()]
+                    changes: vec!["password".into(), "password history".into()],
+                    parts: vec![
+                        Some(prompt::ItemPart::Password),
+                        Some(prompt::ItemPart::PasswordHistory),
+                    ],
                 },
             ],
-            "(merge): expected each line as a message"
+            "(merge): expected each line as a message, with the part each name stands for"
+        );
+    }
+
+    #[test]
+    fn a_merge_name_without_a_part_sends_no_parts_at_all() {
+        let action = prompt::Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("GitHub (work)".into()),
+            changes: vec![prompt::LoginChange::Named { what: "password".into(), part: None }],
+            left_behind: Vec::new(),
+            deletes_for_good: false,
+            looser: false,
+        };
+        assert_eq!(
+            move_lines(&action, None)[2],
+            TerminalDetail::MergeChanges { changes: vec!["password".into()], parts: Vec::new() },
+            "(merge): expected the same message an older daemon sends"
+        );
+    }
+
+    #[test]
+    fn what_a_merge_leaves_out_or_replaces_carries_its_part_to_the_terminal() {
+        let action = prompt::Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("Visa (work)".into()),
+            changes: Vec::new(),
+            left_behind: vec![
+                prompt::LeftBehind::LeftOut {
+                    what: "field \u{201c}team\u{201d}".into(),
+                    part: Some(prompt::ItemPart::Field { name: "team".into() }),
+                },
+                prompt::LeftBehind::Replaced {
+                    what: "card number".into(),
+                    part: Some(prompt::ItemPart::CardNumber),
+                },
+            ],
+            deletes_for_good: false,
+            looser: false,
+        };
+        let lines = move_lines(&action, None);
+        assert_eq!(
+            lines[2..],
+            [
+                TerminalDetail::NotMoved {
+                    part: TerminalNotMoved::LeftOut {
+                        what: "field \u{201c}team\u{201d}".into(),
+                        part: Some(prompt::ItemPart::Field { name: "team".into() }),
+                    },
+                },
+                TerminalDetail::NotMoved {
+                    part: TerminalNotMoved::Replaced {
+                        what: "card number".into(),
+                        part: Some(prompt::ItemPart::CardNumber),
+                    },
+                },
+            ],
+            "(merge): expected the parts carried beside the English names"
         );
     }
 
@@ -926,7 +1012,7 @@ mod tests {
             to: "work".into(),
             into: Some("GitHub (work)".into()),
             changes: Vec::new(),
-            left_behind: vec![prompt::LeftBehind::LeftOut { what: "notes".into() }],
+            left_behind: vec![prompt::LeftBehind::LeftOut { what: "notes".into(), part: None }],
             deletes_for_good: false,
             looser: false,
         };
@@ -946,7 +1032,10 @@ mod tests {
             to: "work".into(),
             into: Some("Visa (work)".into()),
             changes: Vec::new(),
-            left_behind: vec![prompt::LeftBehind::Replaced { what: "card number".into() }],
+            left_behind: vec![prompt::LeftBehind::Replaced {
+                what: "card number".into(),
+                part: None,
+            }],
             deletes_for_good: false,
             looser: false,
         };
@@ -1838,7 +1927,7 @@ mod tests {
                         prompt::LeftBehind::QualityCheckOff,
                         prompt::LeftBehind::References { count: 3 },
                         prompt::LeftBehind::Protection { string: "Notes".into() },
-                        prompt::LeftBehind::LeftOut { what: "notes".into() },
+                        prompt::LeftBehind::LeftOut { what: "notes".into(), part: None },
                     ],
                     deletes_for_good: true,
                     looser: true,
@@ -1862,7 +1951,7 @@ mod tests {
                         TerminalNotMoved::QualityCheckOff,
                         TerminalNotMoved::References { count: 3 },
                         TerminalNotMoved::Protection { string: "Notes".into() },
-                        TerminalNotMoved::LeftOut { what: "notes".into() },
+                        TerminalNotMoved::LeftOut { what: "notes".into(), part: None },
                     ]
                     .map(|part| TerminalDetail::NotMoved { part }),
                 )

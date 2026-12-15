@@ -10,7 +10,12 @@
 //!
 //! Nothing here holds a secret: the values are names, counts and the words a dialog shows
 //! for the same action.
+//!
+//! What a merge changes, leaves out or replaces is named by an [`ItemPart`] beside the English
+//! name, so the client words it too. A custom field's name is the user's own text: the part
+//! carries it as written and the client quotes it.
 
+use chaveiro_prompt_proto::ItemPart;
 use serde::{Deserialize, Serialize};
 
 /// One setting of the policy of an SSH key, as the configuration writes it.
@@ -80,14 +85,21 @@ pub enum TerminalNotMoved {
     },
     /// A value a merge leaves out because the user kept the one already there.
     LeftOut {
-        /// What it is, by name.
+        /// What it is, by name, in English.
         what: String,
+        /// The same as a value the client words in its language. Absent from a daemon older
+        /// than the field, and for a part it has no value for: `what` is then shown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ItemPart>,
     },
     /// A secret of the item a merge goes into that the user's pick overwrites, in a vault
     /// that keeps no earlier version of it. Worded `Replaced: ...`, not `Not moved`.
     Replaced {
-        /// What it is, by name.
+        /// What it is, by name, in English.
         what: String,
+        /// The same as for [`TerminalNotMoved::LeftOut::part`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ItemPart>,
     },
     /// A part from a newer daemon.
     #[serde(other)]
@@ -164,8 +176,14 @@ pub enum TerminalDetail {
     },
     /// What a merge changes in that item, by name.
     MergeChanges {
-        /// The names.
+        /// The names, in English.
         changes: Vec<String>,
+        /// The same as values the client words in its language, one for each of `changes`
+        /// and in the same order. Empty from a daemon older than the field. A part that
+        /// the client does not know reads as [`ItemPart::Other`], and its English name in
+        /// `changes` is shown in its place; a name the daemon has no part for is `None`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<Option<ItemPart>>,
     },
     /// The vault whose master password approves a move.
     MasterPasswordOf {
@@ -330,10 +348,10 @@ impl TerminalNotMoved {
                     "Not moved: the protection of {string}; the new entry keeps it unprotected."
                 )
             }
-            Self::LeftOut { what } => {
+            Self::LeftOut { what, .. } => {
                 format!("Not moved: the {what}; the item it merges into keeps its own.")
             }
-            Self::Replaced { what } => {
+            Self::Replaced { what, .. } => {
                 format!(
                     "Replaced in the item it merges into: {what}; the old value is not kept anywhere."
                 )
@@ -388,7 +406,9 @@ impl TerminalDetail {
                 format!("From vault {} to vault {}.", quoted(from), quoted(to))
             }
             Self::MergedInto { item } => format!("Merged into the item {}.", quoted(item)),
-            Self::MergeChanges { changes } => format!("Changes in it: {}.", changes.join(", ")),
+            Self::MergeChanges { changes, .. } => {
+                format!("Changes in it: {}.", changes.join(", "))
+            }
             Self::MasterPasswordOf { vault } => {
                 format!("The master password of vault {} approves it.", quoted(vault))
             }
@@ -535,7 +555,10 @@ mod tests {
                 "Merged into the item \"GitHub (work)\".",
             ),
             (
-                TerminalDetail::MergeChanges { changes: vec![own("password"), own("notes")] },
+                TerminalDetail::MergeChanges {
+                    changes: vec![own("password"), own("notes")],
+                    parts: Vec::new(),
+                },
                 "Changes in it: password, notes.",
             ),
             (
@@ -594,11 +617,11 @@ mod tests {
                 "Not moved: the protection of Notes; the new entry keeps it unprotected.",
             ),
             (
-                not_moved(TerminalNotMoved::LeftOut { what: own("notes") }),
+                not_moved(TerminalNotMoved::LeftOut { what: own("notes"), part: None }),
                 "Not moved: the notes; the item it merges into keeps its own.",
             ),
             (
-                not_moved(TerminalNotMoved::Replaced { what: own("card number") }),
+                not_moved(TerminalNotMoved::Replaced { what: own("card number"), part: None }),
                 "Replaced in the item it merges into: card number; the old value is not kept \
                  anywhere.",
             ),
@@ -748,5 +771,77 @@ mod tests {
             TerminalDetail::NotMoved { part: TerminalNotMoved::Other }
         );
         assert_eq!(TerminalDetail::Other.english(), "");
+    }
+
+    /// #397: the parts of a merge travel beside the English names, and only when there are
+    /// any; a name without a part (a save of an edit) leaves them out of the wire.
+    #[test]
+    fn the_parts_of_a_merge_travel_beside_the_english_names_and_only_when_there_are_any() {
+        let json = |detail: &TerminalDetail| serde_json::to_string(detail).unwrap();
+        let plain =
+            TerminalDetail::MergeChanges { changes: vec!["notes".into()], parts: Vec::new() };
+        assert_eq!(json(&plain), r#"{"detail":"merge-changes","changes":["notes"]}"#);
+
+        let with_parts = TerminalDetail::MergeChanges {
+            changes: vec!["notes".into(), "field x".into(), "other".into()],
+            parts: vec![Some(ItemPart::Notes), Some(ItemPart::Field { name: "x".into() }), None],
+        };
+        let line = json(&with_parts);
+        assert_eq!(
+            line,
+            r#"{"detail":"merge-changes","changes":["notes","field x","other"],"parts":[{"part":"notes"},{"part":"field","name":"x"},null]}"#
+        );
+        assert_eq!(serde_json::from_str::<TerminalDetail>(&line).unwrap(), with_parts);
+        let TerminalDetail::MergeChanges { changes, .. } = &with_parts else { unreachable!() };
+        assert_eq!(
+            with_parts.english(),
+            TerminalDetail::MergeChanges { changes: changes.clone(), parts: Vec::new() }.english(),
+            "(english): expected the parts to change nothing of the sentence"
+        );
+    }
+
+    /// #397: what a merge leaves out or replaces carries its part, and a daemon older than
+    /// the parts sends none.
+    #[test]
+    fn what_a_merge_leaves_out_or_replaces_has_a_part_on_the_wire_when_it_has_one() {
+        let json = |part: &TerminalNotMoved| serde_json::to_string(part).unwrap();
+        let left_out =
+            TerminalNotMoved::LeftOut { what: "notes".into(), part: Some(ItemPart::Notes) };
+        let replaced =
+            TerminalNotMoved::Replaced { what: "TOTP code".into(), part: Some(ItemPart::Totp) };
+        for (kind, not_moved) in [("left-out", &left_out), ("replaced", &replaced)] {
+            let line = json(not_moved);
+            assert!(
+                line.contains(&format!(r#""kind":"{kind}""#))
+                    && line.contains(r#""part":{"part":"#),
+                "(wire form of {kind}): expected the part beside the name | received: {line}"
+            );
+            assert_eq!(&serde_json::from_str::<TerminalNotMoved>(&line).unwrap(), not_moved);
+        }
+        let older = r#"{"kind":"left-out","what":"notes"}"#;
+        assert_eq!(
+            serde_json::from_str::<TerminalNotMoved>(older).unwrap(),
+            TerminalNotMoved::LeftOut { what: "notes".into(), part: None },
+            "(left out by an older daemon): expected no part"
+        );
+        assert_eq!(
+            json(&TerminalNotMoved::LeftOut { what: "notes".into(), part: None }),
+            older,
+            "(left out without a part): expected the form older clients read"
+        );
+    }
+
+    /// #397: a part this client lacks reads as `Other` and a merge keeps its English name.
+    #[test]
+    fn a_part_from_a_newer_daemon_reads_as_other_in_a_merge() {
+        let newer =
+            r#"{"detail":"merge-changes","changes":["x"],"parts":[{"part":"passkey","rp":"a"}]}"#;
+        assert_eq!(
+            serde_json::from_str::<TerminalDetail>(newer).unwrap(),
+            TerminalDetail::MergeChanges {
+                changes: vec!["x".into()],
+                parts: vec![Some(ItemPart::Other)]
+            }
+        );
     }
 }

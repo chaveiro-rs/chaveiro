@@ -34,6 +34,7 @@
 use std::borrow::Cow;
 
 use chaveiro_core::synced_policy::policy_setting;
+use chaveiro_prompt_proto::ItemPart;
 use chaveiro_proto::{VaultMergeField, VaultMergeKeep, VaultMergePick};
 use chaveiro_vault::model::{
     CardItem, CustomField, CustomValue, LoginItem, LoginUri, NoteItem, UriMatch,
@@ -155,6 +156,40 @@ impl Fixed {
             Self::PassportNumber => "passport number",
             Self::LicenseNumber => "licence number",
         }
+    }
+
+    /// The part a dialog or a terminal client words in the language of its user, in place of
+    /// [`Fixed::words`].
+    const fn part(self) -> ItemPart {
+        match self {
+            Self::Cardholder => ItemPart::CardholderName,
+            Self::Brand => ItemPart::Brand,
+            Self::CardNumber => ItemPart::CardNumber,
+            Self::Expiry => ItemPart::ExpiryDate,
+            Self::SecurityCode => ItemPart::CardSecurityCode,
+            Self::Title => ItemPart::Title,
+            Self::FirstName => ItemPart::FirstName,
+            Self::MiddleName => ItemPart::MiddleName,
+            Self::LastName => ItemPart::LastName,
+            Self::Address1 => ItemPart::AddressLine1,
+            Self::Address2 => ItemPart::AddressLine2,
+            Self::Address3 => ItemPart::AddressLine3,
+            Self::City => ItemPart::City,
+            Self::State => ItemPart::State,
+            Self::PostalCode => ItemPart::PostalCode,
+            Self::Country => ItemPart::Country,
+            Self::Company => ItemPart::Company,
+            Self::Email => ItemPart::Email,
+            Self::Phone => ItemPart::Phone,
+            Self::Ssn => ItemPart::SocialSecurityNumber,
+            Self::PassportNumber => ItemPart::PassportNumber,
+            Self::LicenseNumber => ItemPart::LicenceNumber,
+        }
+    }
+
+    /// [`Fixed::words`] with the part it names.
+    fn named(self) -> Named {
+        Named::new(self.words(), self.part())
     }
 
     /// Whether the value is a secret: the item types keep it wiped on drop, and a merge never
@@ -524,6 +559,28 @@ fn different_policy<'a>(
     Ok(())
 }
 
+/// A part of an item named in two ways: `words`, in English, for the audit record and for
+/// a dialog or a client that does not read `part`; and `part`, the same as a value that
+/// they word in the language of their user. Never a value of the item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Named {
+    pub(super) words: String,
+    pub(super) part: ItemPart,
+}
+
+impl Named {
+    pub(super) fn new(words: impl Into<String>, part: ItemPart) -> Self {
+        Self { words: words.into(), part }
+    }
+}
+
+impl PartialEq<&str> for Named {
+    /// Compares the English words, as the audit record spells them.
+    fn eq(&self, words: &&str) -> bool {
+        self.words == *words
+    }
+}
+
 /// The target as the merge leaves it.
 pub(super) struct Merged {
     /// The target item with the merge applied.
@@ -531,17 +588,17 @@ pub(super) struct Merged {
     /// A password of the source the target does not keep, for its history.
     pub(super) earlier_password: Option<Zeroizing<String>>,
     /// What changes in the target, by name: the lines of the dialog and the audit record.
-    pub(super) changed: Vec<String>,
+    pub(super) changed: Vec<Named>,
     /// The values of the source that go nowhere because the target's was picked, by name:
     /// shown in the dialog as left out and written in the audit record. A source password
     /// is in the target's history, and a secret is set aside in a field, so neither is here.
-    pub(super) discarded: Vec<String>,
+    pub(super) discarded: Vec<Named>,
     /// The secrets of the target that a pick of the source overwrites, by name, worded as
     /// `discarded` is. Nothing here keeps the old value: a vault that keeps the old values of
     /// an edit (a KeePass entry's history) makes the caller drop these, and one that does not
     /// has the dialog say the value is replaced and not kept. A password is not here: it goes
     /// to the target's password history.
-    pub(super) replaced: Vec<String>,
+    pub(super) replaced: Vec<Named>,
 }
 
 impl std::fmt::Debug for Merged {
@@ -612,14 +669,24 @@ fn picks_by_field(
     Ok(chosen)
 }
 
-/// How the dialog and the audit record name a custom field: as the move names its parts.
-fn custom_words(field: &CustomField) -> String {
-    let kind = match field.value {
-        CustomValue::Hidden(_) => "hidden field",
-        CustomValue::Boolean(_) => "checkbox",
-        CustomValue::Text(_) | CustomValue::Linked(_) => "field",
+/// How the audit record names a custom field, and the part for the dialog: as the move names
+/// its parts.
+pub(super) fn custom_named(field: &CustomField) -> Named {
+    let name = field.name.as_deref().unwrap_or_default();
+    let (kind, part) = match field.value {
+        CustomValue::Hidden(_) => ("hidden field", ItemPart::HiddenField { name: name.to_owned() }),
+        CustomValue::Boolean(_) => ("checkbox", ItemPart::Checkbox { name: name.to_owned() }),
+        CustomValue::Text(_) | CustomValue::Linked(_) => {
+            ("field", ItemPart::Field { name: name.to_owned() })
+        }
     };
-    format!("{kind} {}", field.name.as_deref().unwrap_or_default())
+    Named::new(format!("{kind} {name}"), part)
+}
+
+/// How the dialog words a custom field that a pick leaves out or overwrites (`field “team”`),
+/// so a custom name is told from a built-in one. A checkbox is a field to the user too.
+fn quoted_field_named(name: &str) -> Named {
+    Named::new(format!("field \u{201c}{name}\u{201d}"), ItemPart::Field { name: name.to_owned() })
 }
 
 /// What `merge` writes into the target for one field of the source.
@@ -840,17 +907,17 @@ pub(super) fn merge(
 
     let mut item = target.clone();
     let mut earlier_password = None;
-    let mut changed: Vec<String> = Vec::new();
-    let mut discarded: Vec<String> = Vec::new();
-    let mut replaced: Vec<String> = Vec::new();
+    let mut changed: Vec<Named> = Vec::new();
+    let mut discarded: Vec<Named> = Vec::new();
+    let mut replaced: Vec<Named> = Vec::new();
     let mut password_history = false;
     // The fixed fields the source gives the target, copied once `parts` lets go of the item.
     let mut taken_fixed: Vec<Fixed> = Vec::new();
     let Parts { mut username, mut password, mut totp, notes, mut uris, fields } =
         parts_of(&mut item);
-    let note = |words: String, changed: &mut Vec<String>| {
-        if !changed.contains(&words) {
-            changed.push(words);
+    let note = |named: Named, changed: &mut Vec<Named>| {
+        if !changed.contains(&named) {
+            changed.push(named);
         }
     };
 
@@ -863,14 +930,17 @@ pub(super) fn merge(
             }
             Fate::Discard => {
                 discarded.push(match &row.key {
-                    FieldKey::Username => "user name".to_owned(),
-                    FieldKey::Notes => "notes".to_owned(),
-                    FieldKey::Fixed(fixed) => fixed.words().to_owned(),
+                    FieldKey::Username => Named::new("user name", ItemPart::UserName),
+                    FieldKey::Notes => Named::new("notes", ItemPart::Notes),
+                    FieldKey::Fixed(fixed) => fixed.named(),
                     // As the dialog words a field it knows (`field “team”`), so a custom
                     // name is told from a built-in one and the dialog can translate the
                     // rest; a checkbox is a field to the user too.
-                    FieldKey::Custom(name) => format!("field \u{201c}{name}\u{201d}"),
-                    other => other.name(),
+                    FieldKey::Custom(name) => quoted_field_named(name),
+                    // Left out as a pick names them: the audit record spells these so.
+                    FieldKey::Totp => Named::new(row.key.name(), ItemPart::Totp),
+                    FieldKey::Password => Named::new(row.key.name(), ItemPart::Password),
+                    FieldKey::Uri(_) => Named::new(row.key.name(), ItemPart::Uri),
                 });
                 continue;
             }
@@ -880,14 +950,14 @@ pub(super) fn merge(
             // A secret of the target that this overwrites has no copy but the vault's own.
             if row.in_target {
                 let secret_words = match &row.key {
-                    FieldKey::Totp => Some("TOTP code".to_owned()),
-                    FieldKey::Fixed(fixed) if fixed.secret() => Some(fixed.words().to_owned()),
+                    FieldKey::Totp => Some(Named::new("TOTP code", ItemPart::Totp)),
+                    FieldKey::Fixed(fixed) if fixed.secret() => Some(fixed.named()),
                     FieldKey::Custom(name)
                         if target_view.field(name).is_some_and(|field| {
                             matches!(field.value, CustomValue::Hidden(Some(_)))
                         }) =>
                     {
-                        Some(format!("field \u{201c}{name}\u{201d}"))
+                        Some(quoted_field_named(name))
                     }
                     _ => None,
                 };
@@ -900,7 +970,7 @@ pub(super) fn merge(
                     {
                         *slot = Some(value.to_owned());
                     }
-                    note("user name".to_owned(), &mut changed);
+                    note(Named::new("user name", ItemPart::UserName), &mut changed);
                 }
                 FieldKey::Password => {
                     if let (Some(slot), Some(value)) =
@@ -910,23 +980,23 @@ pub(super) fn merge(
                     }
                     // The password the target held goes to its history in the write.
                     password_history |= row.in_target;
-                    note("password".to_owned(), &mut changed);
+                    note(Named::new("password", ItemPart::Password), &mut changed);
                 }
                 FieldKey::Totp => {
                     if let (Some(slot), Some(value)) = (totp.as_deref_mut(), source_view.totp) {
                         *slot = Some(Zeroizing::new(value.to_owned()));
                     }
-                    note("TOTP".to_owned(), &mut changed);
+                    note(Named::new("TOTP", ItemPart::Totp), &mut changed);
                 }
                 FieldKey::Notes => {
                     if let Some(value) = source_view.notes {
                         *notes = Some(Zeroizing::new(value.to_owned()));
                     }
-                    note("notes".to_owned(), &mut changed);
+                    note(Named::new("notes", ItemPart::Notes), &mut changed);
                 }
                 FieldKey::Fixed(fixed) => {
                     taken_fixed.push(*fixed);
-                    note(fixed.words().to_owned(), &mut changed);
+                    note(fixed.named(), &mut changed);
                 }
                 FieldKey::Uri(number) => {
                     // Only a source address the target lacks has this row.
@@ -936,11 +1006,11 @@ pub(super) fn merge(
                     {
                         list.push(LoginUri { uri: Some(address.to_owned()), match_type });
                     }
-                    note("URI".to_owned(), &mut changed);
+                    note(Named::new("URI", ItemPart::Uri), &mut changed);
                 }
                 FieldKey::Custom(name) => {
                     if let Some(field) = source_view.field(name) {
-                        note(custom_words(field), &mut changed);
+                        note(custom_named(field), &mut changed);
                         put_field(fields, field.clone(), &set_aside_names, context)?;
                     }
                 }
@@ -980,12 +1050,12 @@ pub(super) fn merge(
         let new_name = set_aside_name(&row.key, source_vault);
         if let Some(value) = extra {
             let field = CustomField { name: Some(new_name.clone()), value };
-            note(custom_words(&field), &mut changed);
+            note(custom_named(&field), &mut changed);
             fields.push(field);
         }
     }
     if password_history {
-        changed.push("password history".to_owned());
+        changed.push(Named::new("password history", ItemPart::PasswordHistory));
     }
     for fixed in taken_fixed {
         take_fixed(&mut item, source, fixed);

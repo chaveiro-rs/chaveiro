@@ -230,7 +230,13 @@ fn no_pick_loses_a_secret_of_the_item_that_moves_and_no_value_reaches_a_log() {
             let left_out: Vec<&str> = left_behind
                 .iter()
                 .filter_map(|part| match part {
-                    prompt::LeftBehind::LeftOut { what } => Some(what.as_str()),
+                    prompt::LeftBehind::LeftOut { what, part } => {
+                        assert!(
+                            part.is_some(),
+                            "(left out {what:?}): expected the part beside the English name"
+                        );
+                        Some(what.as_str())
+                    }
                     _ => None,
                 })
                 .collect();
@@ -720,7 +726,13 @@ fn replaced_in_dialog(moving: &Moving) -> Vec<String> {
     left_behind
         .iter()
         .filter_map(|part| match part {
-            prompt::LeftBehind::Replaced { what } => Some(what.clone()),
+            prompt::LeftBehind::Replaced { what, part } => {
+                assert!(
+                    part.is_some(),
+                    "(replaced {what:?}): expected the part beside the English name"
+                );
+                Some(what.clone())
+            }
             _ => None,
         })
         .collect()

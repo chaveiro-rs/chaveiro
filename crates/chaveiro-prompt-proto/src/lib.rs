@@ -863,6 +863,15 @@ pub enum LeftBehind {
         /// What is left out, as the dialog words a field it knows: `user name`, `notes`,
         /// `field “team”` (a custom name, shown as the user wrote it).
         what: String,
+        /// The same, as a value the prompter words in its own language. Absent from a daemon
+        /// older than the field, and then `what` is shown as it is.
+        ///
+        /// Added in version 1 of the contract without a change of number. [`LeftBehind`]
+        /// rejects fields it does not know, so a prompter built before this one fails to read
+        /// a request that carries it, which counts as a denial; a daemon is shipped with the
+        /// prompter that reads it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ItemPart>,
     },
     /// A secret of the item a merge goes into which the user's pick of the moved item's
     /// value overwrites, in a vault that keeps no earlier version of it: the old value is
@@ -871,7 +880,152 @@ pub enum LeftBehind {
     Replaced {
         /// The secret that is replaced: `card number`, `TOTP code`, `field “pin”`.
         what: String,
+        /// The same, as for [`LeftBehind::LeftOut::part`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ItemPart>,
     },
+}
+
+/// A part of an item, named without its value: what a merge changes in the item it goes
+/// into, and what it leaves out or replaces. The prompter words it in its own language;
+/// a custom field's name is the user's own text and is shown as they wrote it.
+///
+/// Never holds a value, only the name of the part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "part", rename_all = "kebab-case")]
+pub enum ItemPart {
+    /// The user name of a login, or of an identity.
+    UserName,
+    /// An address of a login.
+    Uri,
+    /// The password of a login.
+    Password,
+    /// The earlier passwords of a login, which a changed password joins.
+    PasswordHistory,
+    /// The one-time code secret of a login.
+    Totp,
+    /// The notes of an item.
+    Notes,
+    /// Whether the item is a favourite.
+    Favorite,
+    /// The private key of an SSH key item.
+    PrivateKey,
+    /// The number of a card.
+    CardNumber,
+    /// The security code of a card.
+    CardSecurityCode,
+    /// The name on a card.
+    CardholderName,
+    /// The brand of a card.
+    Brand,
+    /// The expiry date of a card.
+    ExpiryDate,
+    /// An identity's title.
+    Title,
+    /// An identity's first name.
+    FirstName,
+    /// An identity's middle name.
+    MiddleName,
+    /// An identity's last name.
+    LastName,
+    /// The first line of an identity's address.
+    #[serde(rename = "address-line-1")]
+    AddressLine1,
+    /// The second line of an identity's address.
+    #[serde(rename = "address-line-2")]
+    AddressLine2,
+    /// The third line of an identity's address.
+    #[serde(rename = "address-line-3")]
+    AddressLine3,
+    /// An identity's city.
+    City,
+    /// An identity's state.
+    State,
+    /// An identity's postal code.
+    PostalCode,
+    /// An identity's country.
+    Country,
+    /// An identity's company.
+    Company,
+    /// An identity's email address.
+    Email,
+    /// An identity's phone number.
+    Phone,
+    /// An identity's social security number.
+    SocialSecurityNumber,
+    /// An identity's passport number.
+    PassportNumber,
+    /// An identity's licence number.
+    LicenceNumber,
+    /// A custom field that shows its value.
+    Field {
+        /// Its name, as the user wrote it.
+        name: String,
+    },
+    /// A custom field that hides its value.
+    HiddenField {
+        /// Its name, as the user wrote it.
+        name: String,
+    },
+    /// A custom field that is a checkbox.
+    Checkbox {
+        /// Its name, as the user wrote it.
+        name: String,
+    },
+    /// A part from a newer daemon. Its words are in the `what` beside it.
+    #[serde(other)]
+    Other,
+}
+
+/// Why the daemon did not take an answer, for the sentences a terminal words itself. The
+/// English text of each is in the `message` of [`Verdict::Rejected`] beside it.
+///
+/// A prompter never sees this on its wire: it shows the message. The daemon hands it to a
+/// terminal client, which words it in the language of its user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub enum Rejection {
+    /// The passphrase of a key did not open it.
+    WrongPassphrase,
+    /// The master password of a vault or a database did not open it.
+    WrongMasterPassword,
+    /// The account or the master password of a login was wrong.
+    WrongLoginSecret,
+    /// The server did not take the one-time code.
+    CodeNotAccepted,
+    /// The answer holds no master password.
+    TypeMasterPassword,
+    /// The answer holds no passphrase.
+    TypePassphrase,
+    /// The answer holds no one-time code.
+    TypeCode,
+    /// The answer holds no new password.
+    TypeNewPassword,
+    /// The new password of a database is empty, and the database needs one.
+    EmptyNewPassword,
+    /// A reason from a newer daemon. Its words are in the `message` beside it.
+    #[serde(other)]
+    Other,
+}
+
+impl Rejection {
+    /// The reason in English: the `message` the daemon sends beside it. Empty for
+    /// [`Rejection::Other`], which the daemon never sends.
+    #[must_use]
+    pub const fn english(self) -> &'static str {
+        match self {
+            Self::WrongPassphrase => "Wrong passphrase. Try again.",
+            Self::WrongMasterPassword => "Wrong master password. Try again.",
+            Self::WrongLoginSecret => "Wrong email or master password. Try again.",
+            Self::CodeNotAccepted => "That code was not accepted. Try again.",
+            Self::TypeMasterPassword => "Type the master password.",
+            Self::TypePassphrase => "Type the passphrase.",
+            Self::TypeCode => "Type the code.",
+            Self::TypeNewPassword => "Type the new password, twice.",
+            Self::EmptyNewPassword => "Type a password: the database needs one.",
+            Self::Other => "",
+        }
+    }
 }
 
 /// The SSH user certificate an [`Action::SshLogin`] presents. The daemon has not verified
@@ -972,6 +1126,16 @@ pub enum LoginChange {
     Named {
         /// What it is.
         what: String,
+        /// The same, as a value the prompter words in its own language, for what a move
+        /// or a merge to another vault changes. Absent for the other changes, and from a
+        /// daemon older than the field: `what` is then shown as it is.
+        ///
+        /// Added in version 1 of the contract without a change of number. [`LoginChange`]
+        /// rejects fields it does not know, so a prompter built before this one fails to read
+        /// a request that carries it, which counts as a denial; a daemon is shipped with the
+        /// prompter that reads it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ItemPart>,
     },
     /// A custom field the item has takes another kind, in words: `hidden field pin, now
     /// shown`, `field team, now a checkbox`.
@@ -1260,6 +1424,11 @@ pub enum Verdict {
     Rejected {
         /// Text for the user, such as "Wrong passphrase".
         message: String,
+        /// Why, for a daemon to hand to a terminal client that words it in its own language.
+        /// Never on the wire to a prompter: [`Verdict`] is read and written as before, and
+        /// a prompter shows `message`.
+        #[serde(skip)]
+        reason: Option<Rejection>,
     },
     /// The request no longer needs an answer: the requester went away or the deadline
     /// passed. The prompter exits.
@@ -1974,8 +2143,11 @@ mod tests {
         let mut stream = Vec::new();
         write_message(&mut stream, &login_request()).unwrap();
         write_message(&mut stream, &response).unwrap();
-        write_message(&mut stream, &Verdict::Rejected { message: "Wrong passphrase".into() })
-            .unwrap();
+        write_message(
+            &mut stream,
+            &Verdict::Rejected { message: "Wrong passphrase".into(), reason: None },
+        )
+        .unwrap();
         // A newline inside a secret is escaped, so each message is still exactly one line.
         assert_eq!(stream.iter().filter(|byte| **byte == b'\n').count(), 3);
 
@@ -1984,7 +2156,7 @@ mod tests {
         assert_eq!(read_message::<PromptResponse>(&mut source).unwrap(), Some(response));
         assert_eq!(
             read_message::<Verdict>(&mut source).unwrap(),
-            Some(Verdict::Rejected { message: "Wrong passphrase".into() })
+            Some(Verdict::Rejected { message: "Wrong passphrase".into(), reason: None })
         );
         assert_eq!(read_message::<Verdict>(&mut source).unwrap(), None);
     }
@@ -2339,7 +2511,7 @@ mod tests {
                     LoginChange::Username { username: None },
                     LoginChange::UriAdded { uri: "https://github.com".into() },
                     LoginChange::UriRemoved { uri: "https://gist.github.com".into() },
-                    LoginChange::Named { what: "password".into() },
+                    LoginChange::Named { what: "password".into(), part: None },
                 ],
             },
             retention: None,
@@ -2384,7 +2556,7 @@ mod tests {
             from: "home".into(),
             to: "work".into(),
             into: None,
-            changes: vec![LoginChange::Named { what: "password".into() }],
+            changes: vec![LoginChange::Named { what: "password".into(), part: None }],
             left_behind: vec![
                 LeftBehind::History { count: 3 },
                 LeftBehind::Tags { count: 1 },
@@ -2430,7 +2602,7 @@ mod tests {
             from: "home".into(),
             to: "work".into(),
             into: Some("GitHub".into()),
-            changes: vec![LoginChange::Named { what: "password".into() }],
+            changes: vec![LoginChange::Named { what: "password".into(), part: None }],
             left_behind: Vec::new(),
             deletes_for_good: false,
             looser: false,
@@ -2445,6 +2617,194 @@ mod tests {
             "(merge action): expected the target item next to the vaults"
         );
         assert_eq!(serde_json::from_value::<Action>(json).unwrap(), merge);
+    }
+
+    /// Every part with its name on the wire.
+    fn every_part_on_the_wire() -> Vec<(ItemPart, serde_json::Value)> {
+        let plain = |part, name| (part, serde_json::json!({ "part": name }));
+        let named =
+            |part, kind, name: &str| (part, serde_json::json!({ "part": kind, "name": name }));
+        vec![
+            plain(ItemPart::UserName, "user-name"),
+            plain(ItemPart::Uri, "uri"),
+            plain(ItemPart::Password, "password"),
+            plain(ItemPart::PasswordHistory, "password-history"),
+            plain(ItemPart::Totp, "totp"),
+            plain(ItemPart::Notes, "notes"),
+            plain(ItemPart::Favorite, "favorite"),
+            plain(ItemPart::PrivateKey, "private-key"),
+            plain(ItemPart::CardNumber, "card-number"),
+            plain(ItemPart::CardSecurityCode, "card-security-code"),
+            plain(ItemPart::CardholderName, "cardholder-name"),
+            plain(ItemPart::Brand, "brand"),
+            plain(ItemPart::ExpiryDate, "expiry-date"),
+            plain(ItemPart::Title, "title"),
+            plain(ItemPart::FirstName, "first-name"),
+            plain(ItemPart::MiddleName, "middle-name"),
+            plain(ItemPart::LastName, "last-name"),
+            plain(ItemPart::AddressLine1, "address-line-1"),
+            plain(ItemPart::AddressLine2, "address-line-2"),
+            plain(ItemPart::AddressLine3, "address-line-3"),
+            plain(ItemPart::City, "city"),
+            plain(ItemPart::State, "state"),
+            plain(ItemPart::PostalCode, "postal-code"),
+            plain(ItemPart::Country, "country"),
+            plain(ItemPart::Company, "company"),
+            plain(ItemPart::Email, "email"),
+            plain(ItemPart::Phone, "phone"),
+            plain(ItemPart::SocialSecurityNumber, "social-security-number"),
+            plain(ItemPart::PassportNumber, "passport-number"),
+            plain(ItemPart::LicenceNumber, "licence-number"),
+            named(ItemPart::Field { name: "team".into() }, "field", "team"),
+            named(ItemPart::HiddenField { name: "pin".into() }, "hidden-field", "pin"),
+            named(ItemPart::Checkbox { name: "ok".into() }, "checkbox", "ok"),
+        ]
+    }
+
+    #[test]
+    fn every_part_has_a_stable_wire_form() {
+        for (part, json) in every_part_on_the_wire() {
+            assert_eq!(serde_json::to_value(&part).unwrap(), json, "(wire form of {part:?})");
+            assert_eq!(serde_json::from_value::<ItemPart>(json).unwrap(), part);
+        }
+    }
+
+    #[test]
+    fn a_part_from_a_newer_daemon_reads_as_other_and_the_words_beside_it_stay() {
+        let part: ItemPart =
+            serde_json::from_value(serde_json::json!({ "part": "attachments", "count": 2 }))
+                .unwrap();
+        assert_eq!(part, ItemPart::Other, "(unknown part): expected the catch-all variant");
+        let change: LoginChange = serde_json::from_value(serde_json::json!({
+            "change": "named", "what": "attachments", "part": { "part": "attachments" }
+        }))
+        .unwrap();
+        assert_eq!(
+            change,
+            LoginChange::Named { what: "attachments".into(), part: Some(ItemPart::Other) },
+            "(named change): expected the English words kept beside an unknown part"
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_part_has_a_wire_form_and_one_without_reads_as_before() {
+        let with_part = LoginChange::Named {
+            what: "hidden field pin".into(),
+            part: Some(ItemPart::HiddenField { name: "pin".into() }),
+        };
+        let json = serde_json::to_value(&with_part).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "change": "named", "what": "hidden field pin",
+                "part": { "part": "hidden-field", "name": "pin" }
+            }),
+            "(named change): expected the part beside the English words"
+        );
+        assert_eq!(serde_json::from_value::<LoginChange>(json).unwrap(), with_part);
+
+        // What a daemon older than the field sends.
+        let older: LoginChange =
+            serde_json::from_value(serde_json::json!({ "change": "named", "what": "notes" }))
+                .unwrap();
+        assert_eq!(older, LoginChange::Named { what: "notes".into(), part: None });
+    }
+
+    #[test]
+    fn what_a_merge_leaves_out_or_replaces_has_a_part_on_the_wire() {
+        let left_out = LeftBehind::LeftOut {
+            what: "field \u{201c}team\u{201d}".into(),
+            part: Some(ItemPart::Field { name: "team".into() }),
+        };
+        let json = serde_json::to_value(&left_out).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "left-out", "what": "field \u{201c}team\u{201d}",
+                "part": { "part": "field", "name": "team" }
+            })
+        );
+        assert_eq!(serde_json::from_value::<LeftBehind>(json).unwrap(), left_out);
+        let replaced = LeftBehind::Replaced { what: "card number".into(), part: None };
+        let json = serde_json::to_value(&replaced).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "type": "replaced", "what": "card number" }),
+            "(replaced): expected no part when there is none, as an older daemon sends it"
+        );
+        assert_eq!(serde_json::from_value::<LeftBehind>(json).unwrap(), replaced);
+    }
+
+    #[test]
+    fn a_custom_field_name_travels_as_the_user_wrote_it() {
+        let name = "team\n\"quoted\" \u{1b}[31m {braces}";
+        let part = ItemPart::Field { name: name.into() };
+        let json = serde_json::to_string(&part).unwrap();
+        assert!(!json.contains('\n') && !json.contains('\u{1b}'), "(wire line): {json}");
+        assert_eq!(serde_json::from_str::<ItemPart>(&json).unwrap(), part);
+    }
+
+    #[test]
+    fn every_rejection_has_a_stable_wire_form_and_its_english_sentence() {
+        for (reason, name, english) in [
+            (Rejection::WrongPassphrase, "wrong-passphrase", "Wrong passphrase. Try again."),
+            (
+                Rejection::WrongMasterPassword,
+                "wrong-master-password",
+                "Wrong master password. Try again.",
+            ),
+            (
+                Rejection::WrongLoginSecret,
+                "wrong-login-secret",
+                "Wrong email or master password. Try again.",
+            ),
+            (
+                Rejection::CodeNotAccepted,
+                "code-not-accepted",
+                "That code was not accepted. Try again.",
+            ),
+            (Rejection::TypeMasterPassword, "type-master-password", "Type the master password."),
+            (Rejection::TypePassphrase, "type-passphrase", "Type the passphrase."),
+            (Rejection::TypeCode, "type-code", "Type the code."),
+            (Rejection::TypeNewPassword, "type-new-password", "Type the new password, twice."),
+            (
+                Rejection::EmptyNewPassword,
+                "empty-new-password",
+                "Type a password: the database needs one.",
+            ),
+        ] {
+            let json = serde_json::json!({ "reason": name });
+            assert_eq!(serde_json::to_value(reason).unwrap(), json, "(wire form of {reason:?})");
+            assert_eq!(serde_json::from_value::<Rejection>(json).unwrap(), reason);
+            assert_eq!(reason.english(), english, "(English sentence of {reason:?})");
+        }
+        assert_eq!(
+            serde_json::from_value::<Rejection>(serde_json::json!({ "reason": "locked-out" }))
+                .unwrap(),
+            Rejection::Other,
+            "(unknown reason): expected the catch-all variant"
+        );
+    }
+
+    #[test]
+    fn a_rejection_reason_never_reaches_the_prompter() {
+        let rejected = Verdict::Rejected {
+            message: "Wrong passphrase. Try again.".into(),
+            reason: Some(Rejection::WrongPassphrase),
+        };
+        assert_eq!(
+            serde_json::to_string(&rejected).unwrap(),
+            r#"{"verdict":"rejected","message":"Wrong passphrase. Try again."}"#,
+            "(verdict line): expected the line a prompter reads, with no reason"
+        );
+        let read: Verdict = serde_json::from_str(
+            r#"{"verdict":"rejected","message":"Wrong passphrase. Try again."}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read,
+            Verdict::Rejected { message: "Wrong passphrase. Try again.".into(), reason: None }
+        );
     }
 
     #[test]
@@ -2564,7 +2924,7 @@ mod tests {
                 LoginChange::Brand { brand: Some("Visa".into()) },
                 LoginChange::CardNumber { last_four: Some("1111".into()) },
                 LoginChange::Expiry { expiry: Some("03/2031".into()) },
-                LoginChange::Named { what: "security code".into() },
+                LoginChange::Named { what: "security code".into(), part: None },
             ],
         };
         let json = serde_json::to_value(&card).unwrap();

@@ -1078,7 +1078,7 @@ fn check_field_kinds(fields: &[VaultCustomField], operation: &str) -> Result<(),
 
 /// A change the dialog names without a value.
 pub(super) fn named(what: &str) -> prompt::LoginChange {
-    prompt::LoginChange::Named { what: what.to_owned() }
+    prompt::LoginChange::Named { what: what.to_owned(), part: None }
 }
 
 /// The item a write is about.

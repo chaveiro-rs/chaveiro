@@ -892,11 +892,43 @@ msgid "the URIs"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "URI"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the URI"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "password"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "the password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "password history"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the password history"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "private key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the private key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1125,6 +1157,22 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "the {field}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "hidden field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the hidden field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "checkbox “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the checkbox “{name}”"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

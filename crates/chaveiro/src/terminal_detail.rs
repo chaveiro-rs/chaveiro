@@ -8,7 +8,9 @@
 //! in it. A message this program does not know is shown by its English line.
 
 use chaveiro_i18n::tr;
-use chaveiro_proto::{TerminalAsk, TerminalDetail, TerminalNotMoved, TerminalPolicySetting};
+use chaveiro_proto::{
+    ItemPart, Rejection, TerminalAsk, TerminalDetail, TerminalNotMoved, TerminalPolicySetting,
+};
 
 /// The lines `ask` wants read before its question, in the language of the process.
 ///
@@ -82,8 +84,15 @@ pub fn detail_line(detail: &TerminalDetail) -> Option<String> {
         TerminalDetail::MergedInto { item } => {
             tr!("Merged into the item {item}.", item = quoted(item))
         }
-        TerminalDetail::MergeChanges { changes } => {
-            tr!("Changes in it: {changes}.", changes = changes.join(", "))
+        TerminalDetail::MergeChanges { changes, parts } => {
+            let named: Vec<String> = changes
+                .iter()
+                .enumerate()
+                .map(|(position, english)| {
+                    part_name_or(parts.get(position).and_then(Option::as_ref), english)
+                })
+                .collect();
+            tr!("Changes in it: {changes}.", changes = named.join(", "))
         }
         TerminalDetail::MasterPasswordOf { vault } => {
             tr!("The master password of vault {vault} approves it.", vault = quoted(vault))
@@ -204,6 +213,82 @@ fn policy_settings(settings: &[TerminalPolicySetting]) -> String {
         .join("; ")
 }
 
+/// The sentence that says why the last answer of `ask` was not taken, in the language of the
+/// process; `None` when the ask repeats no answer.
+///
+/// The reason the agent sent is worded here; the agent's English `rejected` sentence stands
+/// in for a reason it did not send (an agent older than the field, or a sentence with no
+/// reason of its own) and for one this program does not know.
+#[must_use]
+pub fn rejection_line(ask: &TerminalAsk) -> Option<String> {
+    ask.rejection.as_ref().and_then(rejection_words).or_else(|| ask.rejected.clone())
+}
+
+/// `rejection` in the language of the process, or `None` for a reason this program does not
+/// know.
+fn rejection_words(rejection: &Rejection) -> Option<String> {
+    Some(match rejection {
+        Rejection::WrongPassphrase => tr!("Wrong passphrase. Try again.").to_owned(),
+        Rejection::WrongMasterPassword => tr!("Wrong master password. Try again.").to_owned(),
+        Rejection::WrongLoginSecret => tr!("Wrong email or master password. Try again.").to_owned(),
+        Rejection::CodeNotAccepted => tr!("That code was not accepted. Try again.").to_owned(),
+        Rejection::TypeMasterPassword => tr!("Type the master password.").to_owned(),
+        Rejection::TypePassphrase => tr!("Type the passphrase.").to_owned(),
+        Rejection::TypeCode => tr!("Type the code.").to_owned(),
+        Rejection::TypeNewPassword => tr!("Type the new password, twice.").to_owned(),
+        Rejection::EmptyNewPassword => tr!("Type a password: the database needs one.").to_owned(),
+        Rejection::Other => return None,
+    })
+}
+
+/// `part` in the language of the process, or `english`, the agent's name for it, when there is
+/// no part or this program does not know it.
+fn part_name_or(part: Option<&ItemPart>, english: &str) -> String {
+    part.and_then(part_name).unwrap_or_else(|| english.to_owned())
+}
+
+/// A part of an item in the language of the process; `None` for one this program does not
+/// know. A custom field's name is the user's own text: it is quoted and escaped, as the other
+/// names of the lines are, so it cannot paint over the lines around it.
+fn part_name(part: &ItemPart) -> Option<String> {
+    Some(match part {
+        ItemPart::UserName => tr!("user name").to_owned(),
+        ItemPart::Uri => tr!("URI").to_owned(),
+        ItemPart::Password => tr!("password").to_owned(),
+        ItemPart::PasswordHistory => tr!("password history").to_owned(),
+        ItemPart::Totp => tr!("TOTP code").to_owned(),
+        ItemPart::Notes => tr!("notes").to_owned(),
+        ItemPart::Favorite => tr!("favorite").to_owned(),
+        ItemPart::PrivateKey => tr!("private key").to_owned(),
+        ItemPart::CardNumber => tr!("card number").to_owned(),
+        ItemPart::CardSecurityCode => tr!("card security code").to_owned(),
+        ItemPart::CardholderName => tr!("cardholder name").to_owned(),
+        ItemPart::Brand => tr!("brand").to_owned(),
+        ItemPart::ExpiryDate => tr!("expiry date").to_owned(),
+        ItemPart::Title => tr!("title").to_owned(),
+        ItemPart::FirstName => tr!("first name").to_owned(),
+        ItemPart::MiddleName => tr!("middle name").to_owned(),
+        ItemPart::LastName => tr!("last name").to_owned(),
+        ItemPart::AddressLine1 => tr!("address line 1").to_owned(),
+        ItemPart::AddressLine2 => tr!("address line 2").to_owned(),
+        ItemPart::AddressLine3 => tr!("address line 3").to_owned(),
+        ItemPart::City => tr!("city").to_owned(),
+        ItemPart::State => tr!("state").to_owned(),
+        ItemPart::PostalCode => tr!("postal code").to_owned(),
+        ItemPart::Country => tr!("country").to_owned(),
+        ItemPart::Company => tr!("company").to_owned(),
+        ItemPart::Email => tr!("email").to_owned(),
+        ItemPart::Phone => tr!("phone").to_owned(),
+        ItemPart::SocialSecurityNumber => tr!("social security number").to_owned(),
+        ItemPart::PassportNumber => tr!("passport number").to_owned(),
+        ItemPart::LicenceNumber => tr!("licence number").to_owned(),
+        ItemPart::Field { name } => tr!("field {name}", name = quoted(name)),
+        ItemPart::HiddenField { name } => tr!("hidden field {name}", name = quoted(name)),
+        ItemPart::Checkbox { name } => tr!("checkbox {name}", name = quoted(name)),
+        ItemPart::Other => return None,
+    })
+}
+
 /// `Not moved: ...` for a part a move leaves behind; `None` for one this program does not know.
 fn not_moved_line(part: &TerminalNotMoved) -> Option<String> {
     let line = match part {
@@ -249,12 +334,13 @@ fn not_moved_line(part: &TerminalNotMoved) -> Option<String> {
             "Not moved: the protection of {string}; the new entry keeps it unprotected.",
             string = string
         ),
-        TerminalNotMoved::LeftOut { what } => {
-            tr!("Not moved: the {what}; the item it merges into keeps its own.", what = what)
-        }
-        TerminalNotMoved::Replaced { what } => tr!(
+        TerminalNotMoved::LeftOut { what, part } => tr!(
+            "Not moved: the {what}; the item it merges into keeps its own.",
+            what = part_name_or(part.as_ref(), what)
+        ),
+        TerminalNotMoved::Replaced { what, part } => tr!(
             "Replaced in the item it merges into: {what}; the old value is not kept anywhere.",
-            what = what
+            what = part_name_or(part.as_ref(), what)
         ),
         TerminalNotMoved::Other => return None,
     };
@@ -343,7 +429,10 @@ mod tests {
                 "Mesclado no item \"GitHub (work)\".",
             ),
             (
-                TerminalDetail::MergeChanges { changes: vec![own("password"), own("notes")] },
+                TerminalDetail::MergeChanges {
+                    changes: vec![own("password"), own("notes")],
+                    parts: Vec::new(),
+                },
                 "Mudanças nele: password, notes.",
             ),
             (
@@ -414,11 +503,11 @@ mod tests {
                 "Não movido: a proteção de Notes; a nova entrada a guarda sem proteção.",
             ),
             (
-                not_moved(TerminalNotMoved::LeftOut { what: own("notes") }),
+                not_moved(TerminalNotMoved::LeftOut { what: own("notes"), part: None }),
                 "Não movido: notes; o item em que é mesclado mantém o seu.",
             ),
             (
-                not_moved(TerminalNotMoved::Replaced { what: own("card number") }),
+                not_moved(TerminalNotMoved::Replaced { what: own("card number"), part: None }),
                 "Substituído no item em que é mesclado: card number; o valor antigo não é \
                  guardado em lugar nenhum.",
             ),
@@ -570,6 +659,262 @@ mod tests {
         }
     }
 
+    /// Every part of an item, with its English name and its name in Brazilian Portuguese.
+    fn every_part_named() -> Vec<(ItemPart, &'static str, &'static str)> {
+        vec![
+            (ItemPart::UserName, "user name", "nome de usuário"),
+            (ItemPart::Uri, "URI", "URI"),
+            (ItemPart::Password, "password", "senha"),
+            (ItemPart::PasswordHistory, "password history", "histórico de senhas"),
+            (ItemPart::Totp, "TOTP code", "código TOTP"),
+            (ItemPart::Notes, "notes", "notas"),
+            (ItemPart::Favorite, "favorite", "favorito"),
+            (ItemPart::PrivateKey, "private key", "chave privada"),
+            (ItemPart::CardNumber, "card number", "número do cartão"),
+            (ItemPart::CardSecurityCode, "card security code", "código de segurança do cartão"),
+            (ItemPart::CardholderName, "cardholder name", "nome do titular"),
+            (ItemPart::Brand, "brand", "bandeira"),
+            (ItemPart::ExpiryDate, "expiry date", "data de expiração"),
+            (ItemPart::Title, "title", "título"),
+            (ItemPart::FirstName, "first name", "nome"),
+            (ItemPart::MiddleName, "middle name", "nome do meio"),
+            (ItemPart::LastName, "last name", "sobrenome"),
+            (ItemPart::AddressLine1, "address line 1", "endereço, linha 1"),
+            (ItemPart::AddressLine2, "address line 2", "endereço, linha 2"),
+            (ItemPart::AddressLine3, "address line 3", "endereço, linha 3"),
+            (ItemPart::City, "city", "cidade"),
+            (ItemPart::State, "state", "estado"),
+            (ItemPart::PostalCode, "postal code", "código postal"),
+            (ItemPart::Country, "country", "país"),
+            (ItemPart::Company, "company", "empresa"),
+            (ItemPart::Email, "email", "e-mail"),
+            (ItemPart::Phone, "phone", "telefone"),
+            (ItemPart::SocialSecurityNumber, "social security number", "número do seguro social"),
+            (ItemPart::PassportNumber, "passport number", "número do passaporte"),
+            (ItemPart::LicenceNumber, "licence number", "número da carteira de motorista"),
+            (ItemPart::Field { name: own("team") }, "field \"team\"", "campo \"team\""),
+            (
+                ItemPart::HiddenField { name: own("pin") },
+                "hidden field \"pin\"",
+                "campo oculto \"pin\"",
+            ),
+            (ItemPart::Checkbox { name: own("ok") }, "checkbox \"ok\"", "caixa de seleção \"ok\""),
+        ]
+    }
+
+    /// #397: each part a merge names is worded in the language of the user, in the lines
+    /// that list what changes, what is left out and what is replaced.
+    #[test]
+    fn every_part_of_a_merge_is_worded_in_portuguese() {
+        with_language(Language::BrazilianPortuguese, || {
+            for (part, _, expected) in every_part_named() {
+                let changes = TerminalDetail::MergeChanges {
+                    changes: vec![own("english words")],
+                    parts: vec![Some(part.clone())],
+                };
+                assert_eq!(
+                    detail_line(&changes),
+                    Some(format!("Mudanças nele: {expected}.")),
+                    "(pt-BR changes of {part:?})"
+                );
+                let left_out = not_moved(TerminalNotMoved::LeftOut {
+                    what: own("english words"),
+                    part: Some(part.clone()),
+                });
+                assert_eq!(
+                    detail_line(&left_out),
+                    Some(format!("Não movido: {expected}; o item em que é mesclado mantém o seu.")),
+                    "(pt-BR left out of {part:?})"
+                );
+                let replaced = not_moved(TerminalNotMoved::Replaced {
+                    what: own("english words"),
+                    part: Some(part.clone()),
+                });
+                assert_eq!(
+                    detail_line(&replaced),
+                    Some(format!(
+                        "Substituído no item em que é mesclado: {expected}; o valor antigo não é \
+                         guardado em lugar nenhum."
+                    )),
+                    "(pt-BR replaced of {part:?})"
+                );
+            }
+        });
+    }
+
+    /// #397: in English a part reads as the agent's own name for it, except that a custom
+    /// field's name is quoted.
+    #[test]
+    fn every_part_of_a_merge_reads_in_english_as_the_agent_names_it() {
+        with_language(Language::English, || {
+            for (part, expected, _) in every_part_named() {
+                let line = detail_line(&TerminalDetail::MergeChanges {
+                    changes: vec![own("english words")],
+                    parts: vec![Some(part.clone())],
+                });
+                assert_eq!(
+                    line,
+                    Some(format!("Changes in it: {expected}.")),
+                    "(English changes of {part:?})"
+                );
+            }
+        });
+    }
+
+    /// #397: a name with no part (an older agent), a part this program does not know and a
+    /// part the agent has none for each show the agent's English words, in place.
+    #[test]
+    fn a_merge_name_without_a_known_part_is_shown_by_its_english_words() {
+        for language in Language::ALL {
+            with_language(language, || {
+                let changes = TerminalDetail::MergeChanges {
+                    changes: vec![own("a"), own("b"), own("c"), own("d")],
+                    parts: vec![Some(ItemPart::Other), None],
+                };
+                let line = detail_line(&changes).unwrap();
+                assert!(
+                    line.ends_with("a, b, c, d."),
+                    "({language:?}): expected the English words of every name without a known part \
+                     | received: {line:?}"
+                );
+                let left_out = not_moved(TerminalNotMoved::LeftOut {
+                    what: own("english words"),
+                    part: Some(ItemPart::Other),
+                });
+                assert!(
+                    detail_line(&left_out).unwrap().contains("english words"),
+                    "({language:?}): expected the English words of an unknown part"
+                );
+            });
+        }
+    }
+
+    /// #397: a custom field's name is the user's text: it is quoted, and what a terminal would
+    /// act on is escaped, in both languages.
+    #[test]
+    fn a_custom_field_name_in_a_part_is_quoted_and_escaped() {
+        let part = ItemPart::Field { name: own("a\u{1b}[2Jb\nc\"d") };
+        for language in Language::ALL {
+            let line = with_language(language, || {
+                detail_line(&TerminalDetail::MergeChanges {
+                    changes: vec![own("field a")],
+                    parts: vec![Some(part.clone())],
+                })
+            })
+            .unwrap();
+            assert!(
+                !line.contains('\u{1b}') && !line.contains('\n') && line.contains("\\\"d\""),
+                "({language:?}): expected the name quoted with its escape and newline written \
+                 out | received: {line:?}"
+            );
+        }
+    }
+
+    /// Every reason, with the sentence in English and in Brazilian Portuguese.
+    fn every_rejection_worded() -> Vec<(Rejection, &'static str, &'static str)> {
+        vec![
+            (
+                Rejection::WrongPassphrase,
+                "Wrong passphrase. Try again.",
+                "Frase secreta incorreta. Tente de novo.",
+            ),
+            (
+                Rejection::WrongMasterPassword,
+                "Wrong master password. Try again.",
+                "Senha mestra incorreta. Tente de novo.",
+            ),
+            (
+                Rejection::WrongLoginSecret,
+                "Wrong email or master password. Try again.",
+                "E-mail ou senha mestra incorretos. Tente de novo.",
+            ),
+            (
+                Rejection::CodeNotAccepted,
+                "That code was not accepted. Try again.",
+                "Esse código não foi aceito. Tente de novo.",
+            ),
+            (Rejection::TypeMasterPassword, "Type the master password.", "Digite a senha mestra."),
+            (Rejection::TypePassphrase, "Type the passphrase.", "Digite a frase secreta."),
+            (Rejection::TypeCode, "Type the code.", "Digite o código."),
+            (
+                Rejection::TypeNewPassword,
+                "Type the new password, twice.",
+                "Digite a nova senha, duas vezes.",
+            ),
+            (
+                Rejection::EmptyNewPassword,
+                "Type a password: the database needs one.",
+                "Digite uma senha: o banco de dados precisa de uma.",
+            ),
+        ]
+    }
+
+    fn rejected_ask(rejected: Option<&str>, rejection: Option<Rejection>) -> TerminalAsk {
+        let mut ask = ask_with(&[], Vec::new());
+        ask.rejected = rejected.map(own);
+        ask.rejection = rejection;
+        ask
+    }
+
+    /// #397: each reason is worded in the language of the user.
+    #[test]
+    fn every_rejection_is_worded_in_portuguese() {
+        with_language(Language::BrazilianPortuguese, || {
+            for (rejection, english, expected) in every_rejection_worded() {
+                assert_eq!(
+                    rejection_line(&rejected_ask(Some(english), Some(rejection))).as_deref(),
+                    Some(expected),
+                    "(pt-BR sentence of {rejection:?})"
+                );
+            }
+        });
+    }
+
+    /// #397: in English the client's sentence is the agent's, character for character.
+    #[test]
+    fn every_rejection_in_english_is_the_sentence_the_agent_sends_beside_it() {
+        with_language(Language::English, || {
+            for (rejection, english, _) in every_rejection_worded() {
+                assert_eq!(rejection.english(), english, "(the agent's sentence of {rejection:?})");
+                assert_eq!(
+                    rejection_line(&rejected_ask(Some(english), Some(rejection))).as_deref(),
+                    Some(english),
+                    "(English sentence of {rejection:?})"
+                );
+            }
+        });
+    }
+
+    /// #397, a new client with an older agent, and with a newer one: the sentence the agent
+    /// sent is shown as it is, in any language, when there is no reason this program knows.
+    #[test]
+    fn a_rejection_without_a_known_reason_shows_the_agents_sentence() {
+        for language in Language::ALL {
+            with_language(language, || {
+                assert_eq!(
+                    rejection_line(&rejected_ask(Some("Wrong passphrase. Try again."), None))
+                        .as_deref(),
+                    Some("Wrong passphrase. Try again."),
+                    "({language:?}): expected the sentence of an older agent unchanged"
+                );
+                assert_eq!(
+                    rejection_line(&rejected_ask(
+                        Some("A sentence of the future."),
+                        Some(Rejection::Other)
+                    ))
+                    .as_deref(),
+                    Some("A sentence of the future."),
+                    "({language:?}): expected the sentence of a newer agent unchanged"
+                );
+                assert_eq!(
+                    rejection_line(&rejected_ask(None, None)),
+                    None,
+                    "({language:?}): expected nothing for an ask that repeats no answer"
+                );
+            });
+        }
+    }
+
     /// An ask whose details are the English lines and, when `messages`, the messages.
     fn ask_with(details: &[&str], messages: Vec<TerminalDetail>) -> TerminalAsk {
         TerminalAsk {
@@ -578,6 +923,7 @@ mod tests {
             subject: chaveiro_proto::TerminalSubject::Other,
             code_source: None,
             rejected: None,
+            rejection: None,
             details: details.iter().map(|line| (*line).to_owned()).collect(),
             detail_messages: messages,
             vault: None,

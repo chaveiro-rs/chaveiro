@@ -47,6 +47,11 @@
 //! messages shows the English line of any message it does not know; one that does not
 //! shows the English lines, as before. Neither holds a secret.
 //!
+//! The same goes for the sentence that says why the last answer failed
+//! ([`TerminalAsk::rejected`]): [`TerminalAsk::rejection`] is its [`Rejection`], and the
+//! words a merge gives to what it changes, leaves out or replaces travel as [`ItemPart`]s
+//! beside the English names. Whatever the client cannot read, it shows in English.
+//!
 //! # A step before the secret
 //!
 //! An ask may carry a [`TerminalAsk::confirm_word`]: the client makes the user type that
@@ -94,6 +99,9 @@
 
 mod terminal_detail;
 
+/// The part of an item a merge names and the reason an answer was refused travel as the
+/// prompt contract has them: values with no secret, for a client to word.
+pub use chaveiro_prompt_proto::{ItemPart, Rejection};
 pub use terminal_detail::{TerminalDetail, TerminalNotMoved, TerminalPolicySetting};
 
 use std::io::{self, BufRead, Read, Write};
@@ -3385,7 +3393,18 @@ pub struct TerminalAsk {
     pub code_source: Option<TerminalCodeSource>,
     /// Why the previous answer was not accepted, when this ask repeats one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// In English, as [`TerminalAsk::details`] is. A client that words it itself reads
+    /// [`TerminalAsk::rejection`] and shows this only when it cannot.
     pub rejected: Option<String>,
+    /// Why the previous answer was not accepted, as a value for a client to word in its
+    /// language: the reason beside the English sentence of [`TerminalAsk::rejected`]. Absent
+    /// for a sentence that has no such reason, and from a daemon older than the field, and
+    /// then `rejected` is shown as it is; a reason the client does not know reads as
+    /// [`Rejection::Other`] and `rejected` is shown in its place. A client older than the
+    /// field ignores it. It holds no secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection: Option<Rejection>,
     /// Lines to read before answering, as the dialog would show them: the policy of a new
     /// SSH key, for one. In English: the daemon speaks no other language, so a client that
     /// words the lines itself reads [`TerminalAsk::detail_messages`] and shows these only
@@ -5925,6 +5944,7 @@ mod tests {
             subject: TerminalSubject::VaultItem { item: "GitHub".into() },
             code_source: None,
             rejected: None,
+            rejection: None,
             details: Vec::new(),
             detail_messages: Vec::new(),
             vault: None,
@@ -5953,6 +5973,7 @@ mod tests {
             subject: TerminalSubject::Database { path: "/home/ana/work.kdbx".into() },
             code_source: None,
             rejected: None,
+            rejection: None,
             details: Vec::new(),
             detail_messages: Vec::new(),
             vault: Some("work".into()),
@@ -5975,6 +5996,7 @@ mod tests {
             subject: TerminalSubject::Database { path: "/home/ana/vault.kdbx".into() },
             code_source: None,
             rejected: None,
+            rejection: None,
             details: Vec::new(),
             detail_messages: Vec::new(),
             vault: None,
@@ -5997,6 +6019,7 @@ mod tests {
             subject: TerminalSubject::VaultFolder { folder: "Work/Bank".into() },
             code_source: None,
             rejected: None,
+            rejection: None,
             details: Vec::new(),
             detail_messages: Vec::new(),
             vault: None,
@@ -7598,6 +7621,7 @@ mod tests {
             },
             code_source: None,
             rejected: rejected.map(str::to_owned),
+            rejection: None,
             details: Vec::new(),
             detail_messages: Vec::new(),
             vault: None,
@@ -7784,6 +7808,70 @@ mod tests {
         );
     }
 
+    /// #397: the reason of a rejection travels beside its English sentence, and only when
+    /// there is one.
+    #[test]
+    fn a_rejection_reason_is_on_the_wire_beside_the_english_sentence_and_only_when_there_is_one() {
+        let plain = key_ask(Some("Windows Hello did not unlock the vault."));
+        assert!(
+            !line_of(&plain).contains("rejection"),
+            "(rejected without a reason): received: {}",
+            line_of(&plain)
+        );
+        let reasoned = TerminalAsk {
+            rejection: Some(Rejection::WrongPassphrase),
+            ..key_ask(Some(Rejection::WrongPassphrase.english()))
+        };
+        let line = line_of(&reasoned);
+        assert!(
+            line.contains(r#""rejected":"Wrong passphrase. Try again.""#)
+                && line.contains(r#""rejection":{"reason":"wrong-passphrase"}"#),
+            "(rejected with a reason): expected the sentence and the reason | received: {line}"
+        );
+        assert_eq!(serde_json::from_str::<TerminalAsk>(&line).unwrap(), reasoned);
+    }
+
+    /// #397: a client written before the reasons reads the English sentence of a new
+    /// daemon, and a client reads an older daemon's ask (no reason) or a newer daemon's
+    /// (a reason it lacks) without failing it.
+    #[test]
+    fn a_rejection_reads_across_a_daemon_and_a_client_of_other_ages() {
+        let line = line_of(&TerminalAsk {
+            rejection: Some(Rejection::WrongMasterPassword),
+            ..key_ask(Some(Rejection::WrongMasterPassword.english()))
+        });
+        /// The ask as a client written before the reasons reads it.
+        #[derive(Deserialize)]
+        struct AskBeforeTheReasons {
+            rejected: Option<String>,
+        }
+        let older: AskBeforeTheReasons = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            older.rejected.as_deref(),
+            Some("Wrong master password. Try again."),
+            "(older client): expected the English sentence read as it always was"
+        );
+
+        let from_older_daemon = r#"{"ask":"passphrase","action":"unlock","subject":{"type":"ssh-key","name":"w","fingerprint":"f","algorithm":"a"},"rejected":"Wrong passphrase. Try again."}"#;
+        let ask: TerminalAsk = serde_json::from_str(from_older_daemon).unwrap();
+        assert_eq!(
+            (ask.rejected.as_deref(), ask.rejection),
+            (Some("Wrong passphrase. Try again."), None),
+            "(ask from an older daemon): expected the sentence without a reason"
+        );
+
+        let from_newer = from_older_daemon.replace(
+            r#""rejected""#,
+            r#""rejection":{"reason":"too-many-tries","left":0},"rejected""#,
+        );
+        let ask: TerminalAsk = serde_json::from_str(&from_newer).unwrap();
+        assert_eq!(
+            ask.rejection,
+            Some(Rejection::Other),
+            "(ask from a newer daemon): expected the unknown reason read as other"
+        );
+    }
+
     /// #208: a request names its vault beside the version; one that names none is for the
     /// default vault.
     #[test]
@@ -7888,6 +7976,7 @@ mod tests {
                 address: Some("a***@example.com".into()),
             }),
             rejected: None,
+            rejection: None,
             details: Vec::new(),
             detail_messages: Vec::new(),
             vault: None,
@@ -7905,6 +7994,7 @@ mod tests {
             subject: TerminalSubject::VaultItem { item: "laptop".into() },
             code_source: None,
             rejected: None,
+            rejection: None,
             details: vec!["Policy: gate none (looser than the default)".into()],
             detail_messages: Vec::new(),
             vault: None,

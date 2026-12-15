@@ -675,11 +675,35 @@ msgstr "URIs"
 msgid "the URIs"
 msgstr "os URIs"
 
+msgid "URI"
+msgstr "URI"
+
+msgid "the URI"
+msgstr "o URI"
+
 msgid "password"
 msgstr "senha"
 
 msgid "the password"
 msgstr "a senha"
+
+msgid "password history"
+msgstr "histórico de senhas"
+
+msgid "the password history"
+msgstr "o histórico de senhas"
+
+msgid "favorite"
+msgstr "favorito"
+
+msgid "the favorite"
+msgstr "o favorito"
+
+msgid "private key"
+msgstr "chave privada"
+
+msgid "the private key"
+msgstr "a chave privada"
 
 msgid "TOTP code"
 msgstr "código TOTP"
@@ -851,6 +875,18 @@ msgstr "o campo “{name}”"
 
 msgid "the {field}"
 msgstr "o {field}"
+
+msgid "hidden field “{name}”"
+msgstr "campo oculto “{name}”"
+
+msgid "the hidden field “{name}”"
+msgstr "o campo oculto “{name}”"
+
+msgid "checkbox “{name}”"
+msgstr "caixa de seleção “{name}”"
+
+msgid "the checkbox “{name}”"
+msgstr "a caixa de seleção “{name}”"
 
 msgid "Cancel"
 msgstr "Cancelar"

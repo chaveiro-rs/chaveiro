@@ -233,7 +233,7 @@ impl<'a> Proof<'a> {
                 match state.agent.check_key_secret(&key.entry.public.fingerprint, passphrase) {
                     Ok(()) => Judgement::Accept,
                     Err(UnlockError::WrongSecret | UnlockError::SecretRequired) => {
-                        Judgement::Wrong("Wrong passphrase. Try again.".to_owned())
+                        Judgement::Wrong(prompt::Rejection::WrongPassphrase.into())
                     }
                     Err(other) => Judgement::Stop(other.to_string()),
                 }

@@ -197,7 +197,8 @@ fn real_windows_hello_banner_shows_above_the_prompt_and_gives_the_dialog_back() 
         response.decision,
         response.quick_unlock
     );
-    dialog.reply(&Verdict::Rejected { message: "Windows Hello was cancelled.".into() });
+    dialog
+        .reply(&Verdict::Rejected { message: "Windows Hello was cancelled.".into(), reason: None });
     let response = dialog.next_response("pressing Deny on the restored dialog");
     assert_eq!(
         response.decision,

@@ -1031,8 +1031,14 @@ fn wrong_passphrase_is_rejected_then_the_right_one_signs() {
     assert_eq!(
         harness.approver.verdicts(),
         [
-            proto::Verdict::Rejected { message: "Wrong passphrase. Try again.".into() },
-            proto::Verdict::Rejected { message: "Type the passphrase.".into() },
+            proto::Verdict::Rejected {
+                message: "Wrong passphrase. Try again.".into(),
+                reason: Some(proto::Rejection::WrongPassphrase)
+            },
+            proto::Verdict::Rejected {
+                message: "Type the passphrase.".into(),
+                reason: Some(proto::Rejection::TypePassphrase)
+            },
             proto::Verdict::Accepted,
         ]
     );
@@ -2354,7 +2360,7 @@ fn vault_unlock_question() -> Question {
 fn judge_the_password(response: &proto::PromptResponse) -> Judgement {
     match response.secret.as_ref().map(proto::Secret::expose) {
         Some("open sesame") => Judgement::Accept,
-        _ => Judgement::Wrong("Wrong master password. Try again.".to_owned()),
+        _ => Judgement::Wrong(proto::Rejection::WrongMasterPassword.into()),
     }
 }
 
@@ -2385,8 +2391,14 @@ fn a_question_is_shown_as_described_and_ends_when_an_answer_is_accepted() {
         harness.approver.verdicts(),
         [
             // An approval without the secret never reaches the judge.
-            proto::Verdict::Rejected { message: "Type the master password.".to_owned() },
-            proto::Verdict::Rejected { message: "Wrong master password. Try again.".to_owned() },
+            proto::Verdict::Rejected {
+                message: "Type the master password.".to_owned(),
+                reason: Some(proto::Rejection::TypeMasterPassword)
+            },
+            proto::Verdict::Rejected {
+                message: "Wrong master password. Try again.".to_owned(),
+                reason: Some(proto::Rejection::WrongMasterPassword)
+            },
             proto::Verdict::Accepted,
         ]
     );
@@ -2447,7 +2459,7 @@ fn signed() -> proto::QuickUnlockAnswer {
 fn judge_the_check_or_the_password(response: &proto::PromptResponse) -> Judgement {
     match &response.quick_unlock {
         Some(proto::QuickUnlockAnswer::Signed { .. }) => Judgement::Accept,
-        Some(_) => Judgement::Retry("Windows Hello did not unlock the vault.".to_owned()),
+        Some(_) => Judgement::Retry(Said::words("Windows Hello did not unlock the vault.")),
         None => judge_the_password(response),
     }
 }
@@ -2479,15 +2491,20 @@ fn a_quick_unlock_answer_needs_no_password_and_a_failed_one_is_not_a_wrong_attem
     let shown = &harness.approver.requests()[0];
     assert_eq!(shown.quick_unlock, Some(quick_unlock_check(proto::QuickUnlockMode::Unlock)));
     assert_eq!(shown.quick_unlock_notice.as_deref(), Some("A notice."));
-    let retry =
-        proto::Verdict::Rejected { message: "Windows Hello did not unlock the vault.".to_owned() };
+    let retry = proto::Verdict::Rejected {
+        message: "Windows Hello did not unlock the vault.".to_owned(),
+        reason: None,
+    };
     assert_eq!(
         harness.approver.verdicts(),
         [
             retry.clone(),
             retry.clone(),
             retry,
-            proto::Verdict::Rejected { message: "Wrong master password. Try again.".to_owned() },
+            proto::Verdict::Rejected {
+                message: "Wrong master password. Try again.".to_owned(),
+                reason: Some(proto::Rejection::WrongMasterPassword)
+            },
             proto::Verdict::Accepted,
         ]
     );
@@ -2544,7 +2561,10 @@ fn a_prompter_that_does_not_run_the_check_never_sees_it() {
     );
     assert_eq!(
         harness.approver.verdicts()[0],
-        proto::Verdict::Rejected { message: "Type the master password.".to_owned() }
+        proto::Verdict::Rejected {
+            message: "Type the master password.".to_owned(),
+            reason: Some(proto::Rejection::TypeMasterPassword)
+        }
     );
 
     harness.approver.set_runs_quick_unlock(true);
@@ -2598,7 +2618,10 @@ fn turning_quick_unlock_on_still_needs_the_password() {
     assert_eq!(
         harness.approver.verdicts(),
         [
-            proto::Verdict::Rejected { message: "Type the master password.".to_owned() },
+            proto::Verdict::Rejected {
+                message: "Type the master password.".to_owned(),
+                reason: Some(proto::Rejection::TypeMasterPassword)
+            },
             proto::Verdict::Accepted,
         ]
     );
@@ -2720,7 +2743,10 @@ fn a_secret_question_goes_to_the_terminal_only_when_no_dialog_can_open() {
     assert_eq!(
         terminal.verdicts(),
         [
-            proto::Verdict::Rejected { message: "Wrong master password. Try again.".to_owned() },
+            proto::Verdict::Rejected {
+                message: "Wrong master password. Try again.".to_owned(),
+                reason: Some(proto::Rejection::WrongMasterPassword)
+            },
             proto::Verdict::Accepted,
         ]
     );
@@ -3411,8 +3437,14 @@ fn windows_hello_cannot_stand_in_for_a_gate_that_wants_the_master_password() {
     assert_eq!(
         harness.approver.verdicts(),
         [
-            proto::Verdict::Rejected { message: SECRET_OWED_AFTER_QUICK_UNLOCK.to_owned() },
-            proto::Verdict::Rejected { message: "Wrong master password. Try again.".to_owned() },
+            proto::Verdict::Rejected {
+                message: SECRET_OWED_AFTER_QUICK_UNLOCK.to_owned(),
+                reason: None
+            },
+            proto::Verdict::Rejected {
+                message: "Wrong master password. Try again.".to_owned(),
+                reason: Some(proto::Rejection::WrongMasterPassword)
+            },
             proto::Verdict::Accepted,
         ],
         "(one dialog): expected the password asked for after the check, and checked"
@@ -3442,8 +3474,11 @@ fn a_check_that_does_not_unlock_leaves_the_password_without_a_wrong_try() {
     assert_eq!(
         verdicts[..2],
         [
-            proto::Verdict::Rejected { message: "Windows Hello was cancelled.".to_owned() },
-            proto::Verdict::Rejected { message: QUICK_UNLOCK_SPENT.to_owned() },
+            proto::Verdict::Rejected {
+                message: "Windows Hello was cancelled.".to_owned(),
+                reason: None
+            },
+            proto::Verdict::Rejected { message: QUICK_UNLOCK_SPENT.to_owned(), reason: None },
         ],
         "(after the check): expected the check's line, then the spent line | received: {verdicts:?}"
     );
@@ -3469,7 +3504,10 @@ fn a_check_answered_after_a_lock_is_thrown_away_and_the_password_still_unlocks()
 
     assert_eq!(
         harness.approver.verdicts()[0],
-        proto::Verdict::Rejected { message: FakeVaultQuickUnlock::SUPERSEDED.to_owned() }
+        proto::Verdict::Rejected {
+            message: FakeVaultQuickUnlock::SUPERSEDED.to_owned(),
+            reason: None
+        }
     );
     assert_eq!(
         hello.records()[0].outcome,
@@ -4838,8 +4876,8 @@ fn a_device_key_that_wants_a_pin_asks_in_the_dialog_again_after_a_wrong_one_and_
     assert_eq!(
         harness.approver.verdicts(),
         [
-            proto::Verdict::Rejected { message: "Wrong PIN. Tries left: 7.".into() },
-            proto::Verdict::Rejected { message: "Type the PIN.".into() },
+            proto::Verdict::Rejected { message: "Wrong PIN. Tries left: 7.".into(), reason: None },
+            proto::Verdict::Rejected { message: "Type the PIN.".into(), reason: None },
             proto::Verdict::Accepted,
         ],
         "(verdicts): expected a wrong PIN and an empty one sent back to the field"

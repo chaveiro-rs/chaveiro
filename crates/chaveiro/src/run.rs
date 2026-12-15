@@ -1961,6 +1961,7 @@ mod tests {
             subject: TerminalSubject::Other,
             code_source: None,
             rejected: None,
+            rejection: None,
             details: Vec::new(),
             detail_messages: Vec::new(),
             vault: None,

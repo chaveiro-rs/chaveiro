@@ -156,7 +156,7 @@ fn converse(
                 Judgement::Accept
             }
             Err(LoginError::WrongCredentials) => {
-                Judgement::Wrong("Wrong email or master password. Try again.".to_owned())
+                Judgement::Wrong(prompt::Rejection::WrongLoginSecret.into())
             }
             Err(error) => stop(error),
         }
@@ -185,7 +185,7 @@ fn converse(
         match vault.service.login(email, &password, Some(&code), accept_kdf_change) {
             Ok(()) => Judgement::Accept,
             Err(LoginError::WrongCode) => {
-                Judgement::Wrong("That code was not accepted. Try again.".to_owned())
+                Judgement::Wrong(prompt::Rejection::CodeNotAccepted.into())
             }
             Err(LoginError::CodeRequired(_)) => Judgement::Stop(
                 "(login): expected the server to accept the code | received: a request for \
@@ -376,7 +376,7 @@ pub(crate) fn login_with_api_key(
             match vault.service.finish_api_key_login(&pending, &attempt, accept_kdf_change) {
                 Ok(()) => Judgement::Accept,
                 Err(LoginError::WrongCredentials) => {
-                    Judgement::Wrong("Wrong master password. Try again.".to_owned())
+                    Judgement::Wrong(prompt::Rejection::WrongMasterPassword.into())
                 }
                 Err(error) => {
                     kdf_changed.set(matches!(error, LoginError::KdfChanged(_)));

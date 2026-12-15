@@ -100,14 +100,14 @@ impl PinAsker for PinDialog<'_> {
             let Some(secret) =
                 response.secret.as_ref().filter(|secret| !secret.expose().is_empty())
             else {
-                return proto::Verdict::Rejected { message: PIN_REQUIRED.to_owned() };
+                return super::Said::words(PIN_REQUIRED).rejected();
             };
             match check(secret.expose().as_bytes()) {
                 PinCheck::Accepted => {
                     taken = true;
                     proto::Verdict::Accepted
                 }
-                PinCheck::Rejected(message) => proto::Verdict::Rejected { message },
+                PinCheck::Rejected(message) => super::Said::words(message).rejected(),
                 // The authenticator ends the question and says why itself.
                 PinCheck::Stop => {
                     declined = true;

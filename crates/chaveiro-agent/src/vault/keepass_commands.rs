@@ -38,7 +38,7 @@ pub(crate) const CREATE_DATABASE: &str = "create database";
 pub(crate) const CHANGE_MASTER_KEY: &str = "change master key";
 
 /// What the dialog says when the new password is empty.
-const EMPTY_NEW_PASSWORD: &str = "Type a password: the database needs one.";
+const EMPTY_NEW_PASSWORD: prompt::Rejection = prompt::Rejection::EmptyNewPassword;
 
 /// A record about the database at `path`, on behalf of `caller`.
 fn database_event(
@@ -99,7 +99,7 @@ pub(crate) fn create(
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
             let password = response.secret.as_ref().map_or("", prompt::Secret::expose);
             if password.is_empty() {
-                return Judgement::Retry(EMPTY_NEW_PASSWORD.to_owned());
+                return Judgement::Retry(EMPTY_NEW_PASSWORD.into());
             }
             // The derivation and the write, while the dialog waits: a failure shows in it.
             match create_database(&new, password, &SystemSteps::new()) {
@@ -256,7 +256,7 @@ pub(crate) fn change_key(
             &mut |response| {
                 let typed = response.secret.as_ref().map_or("", prompt::Secret::expose);
                 if typed.is_empty() {
-                    return Judgement::Retry(EMPTY_NEW_PASSWORD.to_owned());
+                    return Judgement::Retry(EMPTY_NEW_PASSWORD.into());
                 }
                 new_password = Some(Zeroizing::new(typed.to_owned()));
                 Judgement::Accept

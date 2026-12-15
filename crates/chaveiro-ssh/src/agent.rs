@@ -44,7 +44,7 @@ mod pin_dialog;
 mod question;
 mod unlock;
 
-pub use question::{Judgement, Question, QuestionOutcome};
+pub use question::{Judgement, Question, QuestionOutcome, Said};
 pub use unlock::{KeyUnlockRefusal, KeyUnlocked};
 
 /// Wrong secrets tolerated in one dialog before the request is denied.
@@ -1676,16 +1676,14 @@ impl Agent {
             if check_offered && let Some(answer) = &response.quick_unlock {
                 // The check is answered once; after it only the secret is left.
                 let Some(pending) = started.take() else {
-                    return proto::Verdict::Rejected { message: QUICK_UNLOCK_SPENT.to_owned() };
+                    return Said::words(QUICK_UNLOCK_SPENT).rejected();
                 };
                 return match pending.finish(answer, unlock_record.clone()) {
                     // Unlocking is not approving: a gate that wants the secret typed for
                     // each use still wants it, and the dialog stays open for it. A click
                     // the gate wants is the press that started the check.
                     Ok(_) if self.secret_owed_after_quick_unlock(entry, described, requester) => {
-                        proto::Verdict::Rejected {
-                            message: SECRET_OWED_AFTER_QUICK_UNLOCK.to_owned(),
-                        }
+                        Said::words(SECRET_OWED_AFTER_QUICK_UNLOCK).rejected()
                     }
                     Ok(material) => {
                         approved = Some(Approved {
@@ -1697,9 +1695,7 @@ impl Agent {
                         proto::Verdict::Accepted
                     }
                     // Not a wrong answer: the user goes on with the secret.
-                    Err(QuickUnlockRefusal::Fallback(line)) => {
-                        proto::Verdict::Rejected { message: line }
-                    }
+                    Err(QuickUnlockRefusal::Fallback(line)) => Said::words(line).rejected(),
                     Err(QuickUnlockRefusal::Key(error)) => {
                         stopped = Some((AuditOutcome::Failed, unlock_reason(&error)));
                         proto::Verdict::Cancelled
@@ -1717,9 +1713,7 @@ impl Agent {
                     let Some(secret) =
                         response.secret.as_ref().filter(|secret| !secret.expose().is_empty())
                     else {
-                        return proto::Verdict::Rejected {
-                            message: secret_required_message(plan.ask).to_owned(),
-                        };
+                        return Said::from(secret_required(plan.ask)).rejected();
                     };
                     KeyAtHand::unlock(entry, Some(secret.expose())).map(|key| {
                         let retain = plan
@@ -1746,9 +1740,7 @@ impl Agent {
                         stopped = Some((AuditOutcome::Denied, "too-many-attempts"));
                         proto::Verdict::Cancelled
                     } else {
-                        proto::Verdict::Rejected {
-                            message: wrong_secret_message(plan.ask).to_owned(),
-                        }
+                        Said::from(wrong_secret(plan.ask)).rejected()
                     }
                 }
                 Err(error) => {
@@ -1883,10 +1875,10 @@ fn subject_of(entry: &KeyEntry) -> proto::Subject {
     }
 }
 
-const fn wrong_secret_message(ask: Ask) -> &'static str {
+const fn wrong_secret(ask: Ask) -> proto::Rejection {
     match ask {
-        Ask::MasterPassword => "Wrong master password. Try again.",
-        Ask::Passphrase | Ask::Confirm => "Wrong passphrase. Try again.",
+        Ask::MasterPassword => proto::Rejection::WrongMasterPassword,
+        Ask::Passphrase | Ask::Confirm => proto::Rejection::WrongPassphrase,
     }
 }
 
@@ -1904,10 +1896,10 @@ const SECRET_OWED_AFTER_QUICK_UNLOCK: &str =
 /// after a quick unlock answered the dialog, wants the secret typed.
 const GATE_TIGHTENED: &str = "gate-tightened";
 
-const fn secret_required_message(ask: Ask) -> &'static str {
+const fn secret_required(ask: Ask) -> proto::Rejection {
     match ask {
-        Ask::MasterPassword => "Type the master password.",
-        Ask::Passphrase | Ask::Confirm => "Type the passphrase.",
+        Ask::MasterPassword => proto::Rejection::TypeMasterPassword,
+        Ask::Passphrase | Ask::Confirm => proto::Rejection::TypePassphrase,
     }
 }
 

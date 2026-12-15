@@ -22,7 +22,7 @@ use chaveiro_proto::{
 };
 use zeroize::Zeroizing;
 
-use crate::terminal_detail::detail_lines;
+use crate::terminal_detail::{detail_lines, rejection_line};
 
 /// Asks on `device` what the agent wants to know.
 pub struct TerminalPrompter<D> {
@@ -43,7 +43,7 @@ impl<D: TerminalDevice> TerminalPrompter<D> {
     /// told, and the answer is a refusal the agent no longer reads; the agent's own
     /// response then says why it stopped waiting.
     pub fn answer(&mut self, ask: &TerminalAsk, gave_up: DaemonGaveUp<'_>) -> TerminalAnswer {
-        if let Some(rejected) = &ask.rejected {
+        if let Some(rejected) = rejection_line(ask) {
             // The answer was typed already; failing to say why it was refused changes
             // nothing about what to do next.
             let _ = self.device.write_text(&format!("{rejected}\n"));
@@ -430,6 +430,7 @@ mod tests {
             subject,
             code_source: None,
             rejected: None,
+            rejection: None,
             details: Vec::new(),
             detail_messages: Vec::new(),
             vault: None,
@@ -630,6 +631,7 @@ mod tests {
         let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("s3cret\n"));
         let again = TerminalAsk {
             rejected: Some("Wrong passphrase. Try again.".into()),
+            rejection: None,
             ..ask(TerminalSecret::Passphrase, work_key())
         };
 
@@ -646,6 +648,40 @@ mod tests {
             "(passphrase): expected every read with echo off"
         );
         assert!(!device.hidden, "(after the read): expected echo back on");
+    }
+
+    /// #397: the reason the last answer failed is worded in the user's language, and an ask
+    /// with the English sentence only (an older agent) still shows that sentence.
+    #[test]
+    fn the_reason_the_last_answer_failed_is_worded_in_the_users_language() {
+        let shown_for = |ask: &TerminalAsk, language| {
+            with_language(language, || {
+                let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("s3cret\n"));
+                prompter.answer(ask, &still_waiting);
+                prompter.device.shown
+            })
+        };
+        let new_agent = TerminalAsk {
+            rejected: Some("Wrong passphrase. Try again.".into()),
+            rejection: Some(chaveiro_proto::Rejection::WrongPassphrase),
+            ..ask(TerminalSecret::Passphrase, work_key())
+        };
+        let old_agent = TerminalAsk { rejection: None, ..new_agent.clone() };
+
+        assert!(
+            shown_for(&new_agent, Language::BrazilianPortuguese)
+                .starts_with("Frase secreta incorreta. Tente de novo.\n"),
+            "(new agent, pt-BR): expected the reason worded in Portuguese"
+        );
+        assert!(
+            shown_for(&new_agent, Language::English).starts_with("Wrong passphrase. Try again.\n"),
+            "(new agent, English): expected the agent's own sentence"
+        );
+        assert!(
+            shown_for(&old_agent, Language::BrazilianPortuguese)
+                .starts_with("Wrong passphrase. Try again.\n"),
+            "(older agent, pt-BR): expected the English sentence it sent, as it came"
+        );
     }
 
     #[test]
