@@ -166,16 +166,19 @@ to ask for it. Remove the passphrase with `ssh-keygen -p -N "" -f <path>`; the k
 device is unchanged. `chaveiro ssh import` does not take a security key file, since the
 vault stores private keys and this one has none.
 
-Windows and Linux serve security keys so far. Windows asks the system's WebAuthn service,
+Windows, Linux and macOS serve security keys. Windows asks the system's WebAuthn service,
 which shows its own touch prompt. Linux speaks CTAP to the key over its `/dev/hidraw*` node,
 which needs [a rule that lets your user open it](security.md#security-keys-on-linux), and
-the key blinks for the touch. On macOS the entry is reported under `problems` with the
-reason, and the other keys are served. A key made with `verify-required` signs on Linux
-on a device that checks you itself, or after you type its PIN in the approval dialog; with
-no display to show it, the key is refused. See
-[Keys a device keeps](security.md#keys-a-device-keeps) for what is checked, and the recipes
-for [Windows](security.md#trying-a-security-key-on-windows) and
-[Linux](security.md#trying-a-security-key-on-linux) to try one.
+the key blinks for the touch. macOS speaks the same CTAP through IOKit's HID manager, which
+may need the agent [allowed under Input Monitoring](security.md#security-keys-on-macos);
+that, and signing with a real key, have not been checked on a Mac yet. On any other system
+the entry is reported under `problems` with the reason, and the other keys are served. A key
+made with `verify-required` signs on Linux and macOS on a device that checks you itself, or
+after you type its PIN in the approval dialog; with no display to show it, the key is
+refused. See [Keys a device keeps](security.md#keys-a-device-keeps) for what is checked, and
+the recipes for [Windows](security.md#trying-a-security-key-on-windows),
+[Linux](security.md#trying-a-security-key-on-linux) and
+[macOS](security.md#trying-a-security-key-on-macos) to try one.
 
 ### TPM keys
 
