@@ -1,0 +1,4 @@
+[
+  {"id": "6e1a0c06-3b7d-4f20-8a11-c0d2e4f60a06", "name": "Old VPN", "type": "login", "subtitle": "ana.souza", "uris": ["https://vpn.work.example"]},
+  {"id": "6e1a0c07-3b7d-4f20-8a11-c0d2e4f60a07", "name": "Staging login", "type": "login", "subtitle": "ana@work.example", "uris": ["https://staging.work.example"]}
+]

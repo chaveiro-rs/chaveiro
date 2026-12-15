@@ -309,6 +309,22 @@ fn delete_folder_for_good_warning() -> &'static str {
     )
 }
 
+fn restore_history_warning() -> &'static str {
+    tr!("The item as it is now goes into its history, so restoring that version brings it back.")
+}
+
+fn remove_history_warning() -> &'static str {
+    tr!(
+        "The versions deleted are gone for good, and so are the passwords in them. Nothing restores them."
+    )
+}
+
+fn empty_trash_warning() -> &'static str {
+    tr!(
+        "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
+    )
+}
+
 fn move_deletes_warning() -> &'static str {
     tr!(
         "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
@@ -411,6 +427,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         request.action,
         Action::DeleteItem
             | Action::DeleteFolder { .. }
+            | Action::EmptyTrash { .. }
+            | Action::RemoveHistory { .. }
             | Action::MoveItem { deletes_for_good: true, .. }
     );
     // A password typed for a source the user did not approve may go to whoever chose it.
@@ -480,6 +498,29 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         | Action::TrashFolder { .. }
         | Action::DeleteFolder { .. }
         | Action::RestoreFolder { .. } => folder_facts(&request.action, &request.subject),
+        Action::EmptyTrash { items, folders } => empty_trash_facts(*items, *folders),
+        Action::RestoreHistory { number, saved, fields } => {
+            let mut lines = vec![history_version_fact(*number, saved.as_deref())];
+            if !fields.is_empty() {
+                lines.push(Fact {
+                    label: tr!("Changes"),
+                    value: fields.join(", "),
+                    caution: false,
+                });
+            }
+            lines
+        }
+        Action::RemoveHistory { number, versions, saved } => match number {
+            // What goes is the cost of the write: it reads as one.
+            Some(number) => {
+                vec![Fact { caution: true, ..history_version_fact(*number, saved.as_deref()) }]
+            }
+            None => vec![Fact {
+                label: tr!("Versions deleted"),
+                value: versions.to_string(),
+                caution: true,
+            }],
+        },
         _ => Vec::new(),
     };
     // Beside several vaults the daemon names the one meant: first, since the rest of the
@@ -554,10 +595,14 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
                 tr!("Save")
             }
             Action::TrashItem | Action::TrashFolder { .. } => tr!("Move to trash"),
-            Action::DeleteItem | Action::DeleteFolder { .. } => tr!("Delete for good"),
-            Action::RestoreItem | Action::RestoreSshKey { .. } | Action::RestoreFolder { .. } => {
-                tr!("Restore")
+            Action::DeleteItem | Action::DeleteFolder { .. } | Action::RemoveHistory { .. } => {
+                tr!("Delete for good")
             }
+            Action::EmptyTrash { .. } => tr!("Empty for good"),
+            Action::RestoreItem
+            | Action::RestoreSshKey { .. }
+            | Action::RestoreFolder { .. }
+            | Action::RestoreHistory { .. } => tr!("Restore"),
             Action::RenameFolder { .. } => tr!("Rename"),
             Action::EnableQuickUnlock { .. } => tr!("Turn on"),
             Action::CreateDatabase { .. } => tr!("Create"),
@@ -813,7 +858,53 @@ fn headline(action: &Action, subject: &Subject) -> String {
             }
             _ => tr!("Restore a folder from the trash?").into(),
         },
+        Action::EmptyTrash { .. } => match subject {
+            Subject::Database { path } => {
+                tr!("Empty the recycle bin of {name} for good?", name = file_name_of(path))
+            }
+            _ => tr!("Empty the recycle bin for good?").into(),
+        },
+        Action::RestoreHistory { number, .. } => match subject {
+            Subject::VaultItem { item } | Subject::VaultField { item, .. } => tr!(
+                "Restore version {number} of \u{201c}{item}\u{201d}?",
+                number = number,
+                item = item
+            ),
+            _ => tr!("Restore an earlier version of an item?").into(),
+        },
+        Action::RemoveHistory { number: Some(number), .. } => match subject {
+            Subject::VaultItem { item } | Subject::VaultField { item, .. } => tr!(
+                "Delete version {number} of \u{201c}{item}\u{201d} for good?",
+                number = number,
+                item = item
+            ),
+            _ => tr!("Delete an earlier version of an item for good?").into(),
+        },
+        Action::RemoveHistory { number: None, .. } => match subject {
+            Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
+                tr!("Delete the earlier versions of \u{201c}{item}\u{201d} for good?", item = item)
+            }
+            _ => tr!("Delete the earlier versions of an item for good?").into(),
+        },
     }
+}
+
+/// The version of an item a history write is about, and when it was saved.
+fn history_version_fact(number: u32, saved: Option<&str>) -> Fact {
+    let value = match saved {
+        Some(saved) => tr!("{number}, saved {saved}", number = number, saved = saved),
+        None => number.to_string(),
+    };
+    Fact { label: tr!("Version"), value, caution: false }
+}
+
+/// The lines of emptying the recycle bin: what goes, which is the cost of the write, so each
+/// reads as one.
+fn empty_trash_facts(items: u32, folders: u32) -> Vec<Fact> {
+    vec![
+        Fact { label: tr!("Items deleted"), value: items.to_string(), caution: true },
+        Fact { label: tr!("Folders deleted"), value: folders.to_string(), caution: true },
+    ]
 }
 
 /// The lines of a folder write: the folder, then what is done to it or what it holds.
@@ -1802,6 +1893,12 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         Some(delete_for_good_warning())
     } else if matches!(action, Action::DeleteFolder { .. }) {
         Some(delete_folder_for_good_warning())
+    } else if matches!(action, Action::EmptyTrash { .. }) {
+        Some(empty_trash_warning())
+    } else if matches!(action, Action::RestoreHistory { .. }) {
+        Some(restore_history_warning())
+    } else if matches!(action, Action::RemoveHistory { .. }) {
+        Some(remove_history_warning())
     } else if let Action::MoveItem { deletes_for_good, looser, .. } = action {
         let words = [
             deletes_for_good.then_some(move_deletes_warning()),
@@ -1876,6 +1973,11 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
         Ask::MasterPassword => Some(match &request.subject {
             Subject::Vault { account, .. } => {
                 tr!("Master password for {account}", account = account)
+            }
+            // The password of the database as it is, as for a key change, unless the dialog
+            // is about its contents.
+            Subject::Database { .. } if matches!(request.action, Action::EmptyTrash { .. }) => {
+                tr!("Master password").to_owned()
             }
             Subject::Database { .. } => tr!("Current master password").to_owned(),
             Subject::SshKey { .. }
@@ -3051,6 +3153,128 @@ mod tests {
         assert_eq!(folder_lines(&view)[1], ("Holds", "4 items", true));
         assert_eq!(view.emblem, Emblem::Caution);
         assert!(view.starts_on_deny(), "(delete for good): expected the keyboard on deny");
+    }
+
+    #[test]
+    fn restoring_a_version_names_the_fields_it_changes_and_never_a_value() {
+        let view = describe(&vault_write_request(
+            Ask::Confirm,
+            Action::RestoreHistory {
+                number: 2,
+                saved: Some("2026-12-01 10:00:00 UTC".into()),
+                fields: vec!["password".into(), "notes".into()],
+            },
+        ));
+
+        assert_eq!(view.headline, "Restore version 2 of \u{201c}GitHub\u{201d}?");
+        assert_eq!((view.approve_label, view.decline_label), ("Restore", "Deny"));
+        assert_eq!(
+            folder_lines(&view),
+            [
+                ("Version", "2, saved 2026-12-01 10:00:00 UTC", false),
+                ("Changes", "password, notes", false)
+            ]
+        );
+        assert_eq!(view.warning, restore_history_warning());
+        assert_eq!(view.emblem, Emblem::Vault, "(restore): an undoable write is no caution");
+        assert!(!view.starts_on_deny(), "(restore): expected the keyboard on the answer");
+        // A version the file gives no time for is named by its number alone.
+        let undated = describe(&vault_write_request(
+            Ask::Confirm,
+            Action::RestoreHistory { number: 1, saved: None, fields: vec!["password".into()] },
+        ));
+        assert_eq!(folder_lines(&undated)[0], ("Version", "1", false));
+    }
+
+    #[test]
+    fn deleting_versions_for_good_counts_them_and_is_read_before_it_is_approved() {
+        let all = describe(&vault_write_request(
+            Ask::Confirm,
+            Action::RemoveHistory { number: None, versions: 4, saved: None },
+        ));
+        assert_eq!(all.headline, "Delete the earlier versions of \u{201c}GitHub\u{201d} for good?");
+        assert_eq!((all.approve_label, all.decline_label), ("Delete for good", "Deny"));
+        assert_eq!(folder_lines(&all), [("Versions deleted", "4", true)]);
+        assert_eq!(all.warning, remove_history_warning());
+        assert!(all.warning.contains("Nothing restores them"), "received: {}", all.warning);
+        assert_eq!(all.emblem, Emblem::Caution);
+        assert!(all.starts_on_deny(), "(delete for good): expected the keyboard on deny");
+
+        let one = describe(&vault_write_request(
+            Ask::Confirm,
+            Action::RemoveHistory {
+                number: Some(3),
+                versions: 1,
+                saved: Some("2026-11-20 08:30:00 UTC".into()),
+            },
+        ));
+        assert_eq!(one.headline, "Delete version 3 of \u{201c}GitHub\u{201d} for good?");
+        assert_eq!(folder_lines(&one), [("Version", "3, saved 2026-11-20 08:30:00 UTC", true)]);
+        assert!(one.starts_on_deny());
+    }
+
+    #[test]
+    fn a_history_write_without_an_item_still_says_what_it_does() {
+        let about_nothing = |action| PromptRequest {
+            subject: Subject::Vault { account: "ana".into(), server: "s".into() },
+            ..vault_write_request(Ask::Confirm, action)
+        };
+        for (action, headline) in [
+            (
+                Action::RestoreHistory { number: 1, saved: None, fields: Vec::new() },
+                "Restore an earlier version of an item?",
+            ),
+            (
+                Action::RemoveHistory { number: Some(1), versions: 1, saved: None },
+                "Delete an earlier version of an item for good?",
+            ),
+            (
+                Action::RemoveHistory { number: None, versions: 2, saved: None },
+                "Delete the earlier versions of an item for good?",
+            ),
+        ] {
+            assert_eq!(describe(&about_nothing(action)).headline, headline);
+        }
+    }
+
+    fn empty_trash_request(ask: Ask) -> PromptRequest {
+        PromptRequest {
+            subject: Subject::Database { path: "~/vaults/home.kdbx".into() },
+            ..vault_write_request(ask, Action::EmptyTrash { items: 4, folders: 1 })
+        }
+    }
+
+    #[test]
+    fn emptying_the_trash_counts_the_items_and_folders_and_is_read_before_it_is_approved() {
+        let view = describe(&empty_trash_request(Ask::Confirm));
+
+        assert_eq!(view.headline, "Empty the recycle bin of home.kdbx for good?");
+        assert_eq!(view.subject, "~/vaults/home.kdbx");
+        assert_eq!((view.approve_label, view.decline_label), ("Empty for good", "Deny"));
+        let counts: Vec<_> = view
+            .facts
+            .iter()
+            .take_while(|fact| fact.label != "From")
+            .map(|fact| (fact.label, fact.value.as_str(), fact.caution))
+            .collect();
+        assert_eq!(counts, [("Items deleted", "4", true), ("Folders deleted", "1", true)]);
+        assert_eq!(view.warning, empty_trash_warning());
+        assert!(view.warning.contains("cannot be restored"), "received: {}", view.warning);
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert!(view.starts_on_deny(), "(empty the trash): expected the keyboard on deny");
+    }
+
+    #[test]
+    fn emptying_the_trash_without_a_database_still_says_what_it_does_and_asks_plainly() {
+        let nameless = PromptRequest {
+            subject: Subject::Vault { account: "ana@example.com".into(), server: "x".into() },
+            ..empty_trash_request(Ask::MasterPassword)
+        };
+        assert_eq!(describe(&nameless).headline, "Empty the recycle bin for good?");
+
+        let view = describe(&empty_trash_request(Ask::MasterPassword));
+
+        assert_eq!(view.secret_label.as_deref(), Some("Master password"));
     }
 
     #[test]

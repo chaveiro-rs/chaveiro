@@ -2276,7 +2276,7 @@ fn the_move_to_menu_opens_on_a_click_and_chooses_with_the_keyboard() {
 }
 
 /// What a KeePass database cannot do, as the requests that would ask for it.
-const DATABASE_REFUSES: [&str; 14] = [
+const DATABASE_REFUSES: [&str; 16] = [
     "vault-login",
     "vault-login-api-key",
     "vault-logout",
@@ -2291,6 +2291,8 @@ const DATABASE_REFUSES: [&str; 14] = [
     "vault-trashed",
     "vault-edit-note",
     "vault-generate-password",
+    "vault-history-restore",
+    "vault-trash-empty",
 ];
 
 /// The window over the `keepass` fixture behind a recorder, its gate off so a secret comes
@@ -2557,6 +2559,173 @@ fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The history panel of a KeePass entry and the emptying of its recycle bin, in each language:
+/// the entry's versions with their times and the fields they differ in, a version selected
+/// with what Restore does, the restore and the emptying waiting for the agent's dialog and
+/// withdrawn, and the notice after the bin was emptied; every one draws at every width.
+#[test]
+fn the_history_panel_and_the_emptying_of_the_bin_show_in_each_language() {
+    in_each_language(the_history_panel_and_the_emptying_of_the_bin_show_in_one_language);
+}
+
+fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let daemon = RecordingDaemon::over_fixture(
+        "keepass",
+        |scenario| {
+            scenario.gate = Some("none".into());
+            // Long enough to look at the waiting line; the test withdraws each request.
+            scenario.dialog_ms = 60_000;
+        },
+        Duration::ZERO,
+    );
+    let window = FixtureWindow::open_over(
+        &display,
+        "keepass".to_owned(),
+        Arc::clone(&daemon) as Arc<dyn Daemon>,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    window
+        .settle("database list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    actions.invoke_select_row(row_named(&app, ui::Kind::Login, "Intranet"));
+    window
+        .settle("Intranet selected", |app| app.get_has_detail() && app.get_history_offered())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let failures = window.render_widths("detail with the History button");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_history_open(true);
+    window
+        .settle("history panel", |app| {
+            app.get_history_open()
+                && !app.get_history_loading()
+                && app.get_history_rows().row_count() == 2
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (password_word, version_word) = match chaveiro_i18n::language() {
+        chaveiro_i18n::Language::BrazilianPortuguese => ("senha", "Versão"),
+        _ => ("password", "Version"),
+    };
+    let rows: Vec<(String, String)> = app
+        .get_history_rows()
+        .iter()
+        .map(|row| (row.label.to_string(), row.differs.to_string()))
+        .collect();
+    assert!(
+        rows.iter()
+            .all(|(label, differs)| label.starts_with(version_word)
+                && differs.contains(password_word)),
+        "(history rows, {}): expected \"{version_word} n\" naming the password | received: {rows:?}",
+        chaveiro_i18n::language().tag()
+    );
+    let failures = window.render_widths("history panel");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_history_select(0);
+    window
+        .settle("a version selected", |app| {
+            app.get_history_selected() == 0 && app.get_history_can_restore()
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        app.get_history_restore_note().contains(password_word),
+        "(version 1 selected, {}): expected the note to name the password | received: {}",
+        chaveiro_i18n::language().tag(),
+        app.get_history_restore_note()
+    );
+    let failures = window.render_widths("history panel, a version selected");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_history_restore();
+    window
+        .settle("restore waiting for the dialog", |app| app.get_write_waiting())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        app.get_write_wait_text().contains("Intranet") && !app.get_history_can_restore(),
+        "(restore waiting): expected the line to name the item and no second restore | received: {}",
+        app.get_write_wait_text()
+    );
+    let failures = window.render_widths("history panel, waiting for the dialog");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    actions.invoke_withdraw_write();
+    window
+        .settle("restore withdrawn", |app| !app.get_write_waiting() && !app.get_notice().is_empty())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let failures = window.render_widths("history panel, restore withdrawn");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    actions.invoke_history_open(false);
+    window
+        .settle("history closed", |app| !app.get_history_open())
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    actions.invoke_show_trash(true);
+    window
+        .settle("trash", |app| {
+            app.get_trash_shown() && app.get_item_count() == 2 && app.get_trash_empty_offered()
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(app.get_can_empty_trash(), "(trash read): expected Empty the recycle bin enabled");
+    let failures = window.render_widths("trash with Empty the recycle bin");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    actions.invoke_empty_trash();
+    window
+        .settle("emptying waiting for the dialog", |app| {
+            app.get_write_waiting() && app.get_trash_emptying()
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let failures = window.render_widths("trash, emptying waiting for the dialog");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    actions.invoke_withdraw_write();
+    window
+        .settle("emptying withdrawn", |app| !app.get_write_waiting() && !app.get_trash_emptying())
+        .unwrap_or_else(|error| panic!("{error}"));
+    drop(window);
+
+    // The dialog answers at once: the bin is emptied, and the notice says how much went.
+    let (window, daemon) = database_window(&display, "keepass");
+    window
+        .settle("database list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    actions.invoke_show_trash(true);
+    window
+        .settle("trash", |app| {
+            app.get_trash_shown() && app.get_item_count() == 2 && app.get_can_empty_trash()
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    actions.invoke_empty_trash();
+    window
+        .settle("bin emptied", |app| {
+            app.get_item_count() == 0 && !app.get_notice().is_empty() && !app.get_trash_emptying()
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (items_word, folder_word) = match chaveiro_i18n::language() {
+        chaveiro_i18n::Language::BrazilianPortuguese => ("2 itens", "1 pasta"),
+        _ => ("2 items", "1 folder"),
+    };
+    assert!(
+        app.get_notice().contains(items_word) && app.get_notice().contains(folder_word),
+        "(after emptying, {}): expected \"{items_word}\" and \"{folder_word}\" | received: {}",
+        chaveiro_i18n::language().tag(),
+        app.get_notice()
+    );
+    let failures = window.render_widths("trash, bin emptied");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let names: Vec<&str> = daemon.requests().iter().map(|(_, name)| *name).collect();
+    assert!(
+        names.contains(&"vault-trash-empty"),
+        "(emptying): expected the request asked of the daemon | received: {names:?}"
+    );
+}
+
 /// A database with no recycle bin words the remove button and the line that waits for the
 /// agent's dialog as a delete for good, in each language.
 #[test]
@@ -2728,6 +2897,8 @@ fn an_unlocked_database_offers_no_write_sync_or_login_and_asks_the_daemon_for_no
     actions.invoke_trash_item();
     actions.invoke_restore_item();
     actions.invoke_show_trash(true);
+    actions.invoke_empty_trash();
+    actions.invoke_history_restore();
     actions.invoke_switch_quick_unlock();
     actions.invoke_show_section(ui::Section::Keys);
     window

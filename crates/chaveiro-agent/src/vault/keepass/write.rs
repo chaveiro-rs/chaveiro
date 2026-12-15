@@ -35,13 +35,14 @@ use std::sync::Arc;
 
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
-    Applied, Change, CompositeKey, Context, EditError, Editor, EntryEdit, GroupEdit, GroupSummary,
-    Header, KdbxError, NewEntry, NewGroup, ParseLimits, Saved, Uuid,
+    Applied, Change, CompositeKey, Context, Difference, EditError, Editor, EntryEdit, GroupEdit,
+    GroupSummary, Header, KdbxError, NewEntry, NewGroup, ParseLimits, Saved, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
     ReplaceSteps, files_left_behind, replace_file, resolve_link,
 };
+use chaveiro_proto::VaultHistoryField;
 use sha2::{Digest, Sha256};
 
 use super::entries::{ReadEntries, field_references};
@@ -57,8 +58,9 @@ use super::{
     transform_limits, unix_now,
 };
 use crate::vault::{
-    ChosenFolder, EditableItem, FolderListing, FolderWrite, ItemExtras, SentWrite, SyncError,
-    VaultError, VaultWrite, VaultWriting, WriteDone, WriteError, WriteSend,
+    ChosenFolder, EditableItem, FolderListing, FolderWrite, HistoryVersion, HistoryWrite,
+    ItemExtras, SentWrite, SyncError, VaultError, VaultWrite, VaultWriting, WriteDone, WriteError,
+    WriteSend,
 };
 
 impl VaultWriting for KeePassAccount {
@@ -213,6 +215,59 @@ impl VaultWriting for KeePassAccount {
             | FolderWrite::Restore { id } => id.to_owned(),
         };
         self.start_planned(planned, item_id)
+    }
+
+    fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
+        if self.unlocked.is_none() {
+            return Err(WriteError::NotUnlocked(
+                "(vault trash): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        }
+        // The bin is looked up in whichever file the write lands in, so nothing of it is
+        // planned here: the editor empties the bin it finds, and refuses when another
+        // program changed what is in it since the file was read.
+        self.start_planned(Planned { change: Change::EmptyRecycleBin, place: None }, String::new())
+    }
+
+    /// What each earlier version differs in, read from the file opened for it: the strings
+    /// are compared in place and only their names come out. The open editor is wiped when
+    /// it is dropped at the end of the call.
+    fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault history): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let uuid = uuid_of_id(item_id)?;
+        let editor =
+            unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
+        Ok(editor
+            .history_differences(uuid)
+            .into_iter()
+            .map(|version| HistoryVersion {
+                saved: version.modified,
+                differs: version.differs.into_iter().map(history_field_of).collect(),
+            })
+            .collect())
+    }
+
+    fn start_history_write(&mut self, write: HistoryWrite<'_>) -> Result<WriteSend, WriteError> {
+        if self.unlocked.is_none() {
+            return Err(WriteError::NotUnlocked(
+                "(vault history): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        }
+        let (id, change) = match write {
+            HistoryWrite::Restore { id, index } => {
+                (id, Change::RestoreHistory { uuid: uuid_of_id(id)?, index })
+            }
+            HistoryWrite::Remove { id, index } => {
+                (id, Change::RemoveHistory { uuid: uuid_of_id(id)?, index })
+            }
+        };
+        // The entry was looked up by the caller. The editor refuses one the file no longer
+        // has, or one in the recycle bin, when the change is applied to the file as it is.
+        self.start_planned(Planned { change, place: None }, id.to_owned())
     }
 
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
@@ -920,6 +975,23 @@ fn expect_type(id: &str, found: ItemType, wanted: ItemType) -> Result<(), WriteE
     Err(WriteError::Refused(format!(
         "(vault item {id}): expected {wanted:?} content | received: the entry is a {found:?}"
     )))
+}
+
+/// The part of an entry that [`Difference`] names, as the protocol words it.
+fn history_field_of(difference: Difference) -> VaultHistoryField {
+    match difference {
+        Difference::String(key) => match key.as_str() {
+            "Title" => VaultHistoryField::Title,
+            "UserName" => VaultHistoryField::UserName,
+            "Password" => VaultHistoryField::Password,
+            "URL" => VaultHistoryField::Url,
+            "Notes" => VaultHistoryField::Notes,
+            _ => VaultHistoryField::Custom { name: key },
+        },
+        Difference::Attachment(name) => VaultHistoryField::Attachment { name },
+        Difference::Tags => VaultHistoryField::Tags,
+        Difference::Other => VaultHistoryField::Other,
+    }
 }
 
 fn edit_failure(error: EditError) -> WriteError {

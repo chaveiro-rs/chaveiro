@@ -21,26 +21,46 @@ use crate::test_support::{DialogAnswer, ScriptedDialog};
 ///
 /// ```text
 /// Root
-///   Work            build-server
+///   Work            build-server        (with two history items, with `with_history`)
 ///     Servers       prod-box            (and `deploy`, an SSH key, with `ssh_key`)
 ///   Home
 ///     Servers
-///   Recycle Bin     (with `bin`)
+///   Recycle Bin     (with `bin`; `late` in it, with `late_in_bin`)
 ///     Old           stale
 /// ```
 #[derive(Clone, Copy)]
-struct Shape {
-    with_bin: bool,
-    work: &'static str,
-    home: &'static str,
-    with_ssh_key: bool,
+pub(super) struct Shape {
+    pub(super) with_bin: bool,
+    pub(super) work: &'static str,
+    pub(super) home: &'static str,
+    pub(super) with_ssh_key: bool,
+    pub(super) with_history: bool,
+    /// With `with_history`: the oldest history item gone, as another client leaves it.
+    pub(super) oldest_trimmed: bool,
+    pub(super) late_in_bin: bool,
+    /// The password of `build-server` as it is now.
+    pub(super) build_password: &'static str,
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Self { with_bin: true, work: "Work", home: "Home", with_ssh_key: false }
+        Self {
+            with_bin: true,
+            work: "Work",
+            home: "Home",
+            with_ssh_key: false,
+            with_history: false,
+            oldest_trimmed: false,
+            late_in_bin: false,
+            build_password: "pw-build",
+        }
     }
 }
+
+/// The password of the oldest history item `with_history` gives `build-server`, and of the
+/// one after it: two values nothing else in the database holds.
+pub(super) const OLDEST_PASSWORD: &str = "pw-build-oldest";
+pub(super) const NEWER_PASSWORD: &str = "pw-build-newer";
 
 const BIN_UUID: [u8; 16] = [9; 16];
 const WORK_UUID: [u8; 16] = [10; 16];
@@ -51,9 +71,20 @@ fn group(uuid: [u8; 16], name: &str, entries: Vec<TestEntry>, groups: Vec<TestGr
     TestGroup { uuid, name: name.to_owned(), entries, groups }
 }
 
-fn database_of_folders(shape: Shape) -> Vec<u8> {
+pub(super) fn database_of_folders(shape: Shape) -> Vec<u8> {
     let mut writer = Kdbx4Writer::new();
-    let mut work_entries = vec![TestEntry::login(21, "build-server", "ci", "pw-build")];
+    let mut build = TestEntry::login(21, "build-server", "ci", shape.build_password);
+    if shape.with_history {
+        // As a client writes them: the entry's own identifier, the oldest item first.
+        build.history = vec![
+            TestEntry::login(21, "build-server", "ci", OLDEST_PASSWORD),
+            TestEntry::login(21, "build-server", "ci-bot", NEWER_PASSWORD),
+        ];
+        if shape.oldest_trimmed {
+            build.history.remove(0);
+        }
+    }
+    let mut work_entries = vec![build];
     if shape.with_ssh_key {
         let key_text = ssh_fixture("id_ed25519_plain");
         work_entries.push(ssh_entry(&mut writer, 24, "deploy", "", &key_text, Vec::new()));
@@ -71,7 +102,12 @@ fn database_of_folders(shape: Shape) -> Vec<u8> {
     if shape.with_bin {
         let old =
             group([13; 16], "Old", vec![TestEntry::login(23, "stale", "x", "pw-old")], vec![]);
-        groups.push(group(BIN_UUID, "Recycle Bin", Vec::new(), vec![old]));
+        let late = if shape.late_in_bin {
+            vec![TestEntry::login(26, "late", "x", "pw-late")]
+        } else {
+            Vec::new()
+        };
+        groups.push(group(BIN_UUID, "Recycle Bin", late, vec![old]));
     }
     let root = TestGroup { uuid: [1; 16], name: "Root".into(), entries: Vec::new(), groups };
     let mut protector = writer.protector();
@@ -81,21 +117,21 @@ fn database_of_folders(shape: Shape) -> Vec<u8> {
 }
 
 /// A daemon whose vault is the database of [`Shape`], asked as a client would.
-struct FolderDaemon {
-    daemon: Daemon,
-    dialog: ScriptedDialog,
-    sandbox: Sandbox,
-    database: PathBuf,
+pub(super) struct FolderDaemon {
+    pub(super) daemon: Daemon,
+    pub(super) dialog: ScriptedDialog,
+    pub(super) sandbox: Sandbox,
+    pub(super) database: PathBuf,
 }
 
 impl FolderDaemon {
-    fn start(label: &str, shape: Shape, answers: &[DialogAnswer]) -> Self {
+    pub(super) fn start(label: &str, shape: Shape, answers: &[DialogAnswer]) -> Self {
         Self::start_with(label, "", true, &database_of_folders(shape), answers)
     }
 
     /// `extra` is added to the configuration; the vault is left locked when `unlocked` is
     /// not set.
-    fn start_with(
+    pub(super) fn start_with(
         label: &str,
         extra: &str,
         unlocked: bool,
@@ -130,7 +166,7 @@ impl FolderDaemon {
         Self { daemon, dialog, sandbox, database }
     }
 
-    fn call(&self, request: &Request) -> Response {
+    pub(super) fn call(&self, request: &Request) -> Response {
         let requester = Requester::default();
         let caller = Caller {
             requester: &requester,
@@ -144,7 +180,7 @@ impl FolderDaemon {
     }
 
     /// The audit records of writes.
-    fn writes_audited(&self) -> Vec<String> {
+    pub(super) fn writes_audited(&self) -> Vec<String> {
         fs::read_to_string(self.sandbox.options.paths.audit_log())
             .unwrap_or_default()
             .lines()
@@ -154,7 +190,7 @@ impl FolderDaemon {
     }
 
     /// The database as the file holds it now, opened as a client would.
-    fn file(&self) -> KeePassAccount {
+    pub(super) fn file(&self) -> KeePassAccount {
         let mut account = KeePassAccount::open(
             KeePassLocation {
                 database: self.database.clone(),
@@ -179,7 +215,7 @@ fn written_folder(response: Response) -> VaultFolderWritten {
     }
 }
 
-fn refusal_reason(response: Response, code: ErrorCode) -> (String, String) {
+pub(super) fn refusal_reason(response: Response, code: ErrorCode) -> (String, String) {
     match response {
         Response::Error(error) => {
             assert_eq!(error.code, code, "(error code): received: {error:?}");
@@ -203,7 +239,7 @@ fn folder_of_item(account: &KeePassAccount, item: &str) -> Option<String> {
 }
 
 /// The only question the dialog was shown.
-fn only_question(dialog: &ScriptedDialog) -> prompt::PromptRequest {
+pub(super) fn only_question(dialog: &ScriptedDialog) -> prompt::PromptRequest {
     let mut shown = dialog.shown();
     assert_eq!(shown.len(), 1, "(dialog): expected one question | received: {shown:?}");
     shown.remove(0)

@@ -1,0 +1,9 @@
+{
+  "6e1a0c01-3b7d-4f20-8a11-c0d2e4f60a01": [
+    {"saved": "2026-10-02T13:20:00.000Z", "differs": [{"field": "password"}, {"field": "url"}]},
+    {"saved": "2026-11-14T09:05:30.000Z", "differs": [{"field": "password"}]}
+  ],
+  "6e1a0c02-3b7d-4f20-8a11-c0d2e4f60a02": [
+    {"saved": "2026-11-30T18:45:10.000Z", "differs": [{"field": "title"}, {"field": "user-name"}, {"field": "notes"}]}
+  ]
+}

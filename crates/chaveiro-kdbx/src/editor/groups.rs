@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 
 use super::{
-    Applied, Context, EditError, Editor, EntryContent, GroupEdit, GroupSummary, NewGroup,
-    element_uuid, insert_before_subgroups, not_found_entry, parse_uuid_text, times_element,
-    touch_location, touch_modified, uuid_text,
+    Applied, Context, Difference, EditError, Editor, EntryContent, GroupEdit, GroupSummary,
+    HistoryDifferences, NewGroup, element_uuid, insert_before_subgroups, not_found_entry,
+    parse_uuid_text, times_element, touch_location, touch_modified, uuid_text,
 };
 use crate::limits::ParseLimits;
 use crate::model::Uuid;
@@ -330,6 +330,60 @@ impl Editor {
             }
         }
         Ok(Applied::Changed)
+    }
+
+    /// What each history item of entry `uuid` has that the entry does not, oldest item first
+    /// as [`Editor::history_of`] lists them: the names of what differs, never what it holds.
+    /// Empty for an entry that is not there or has no history.
+    ///
+    /// The comparison runs over the opened strings in place and keeps no copy of a value
+    /// beyond the wiped ones the editor already makes for comparing two copies of an entry.
+    #[must_use]
+    pub fn history_differences(&self, uuid: Uuid) -> Vec<HistoryDifferences> {
+        let Some(current) = self.entry(uuid) else { return Vec::new() };
+        let now = self.content_of(current);
+        let now_comparable = self.comparable(current, RESTORE_KEEPS);
+        Self::history_items(current)
+            .into_iter()
+            .map(|item| {
+                let then = self.content_of(item);
+                let mut differs = Vec::new();
+                // Keys in the order the entry has them, then those only the item has.
+                let keys = now.strings.iter().chain(&then.strings).map(|(key, _, _)| key.as_str());
+                let mut seen: Vec<&str> = Vec::new();
+                for key in keys {
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    seen.push(key);
+                    if now.string(key) != then.string(key) {
+                        differs.push(Difference::String(key.to_owned()));
+                    }
+                }
+                let mut named: Vec<&str> = Vec::new();
+                for (name, _) in now.attachments.iter().chain(&then.attachments) {
+                    if named.contains(&name.as_str()) {
+                        continue;
+                    }
+                    named.push(name);
+                    if now.attachment(name) != then.attachment(name) {
+                        differs.push(Difference::Attachment(name.clone()));
+                    }
+                }
+                if now.tags != then.tags {
+                    differs.push(Difference::Tags);
+                }
+                // What a restore would also change: the icon, the colours, the auto-type.
+                if differs.is_empty() && self.comparable(item, RESTORE_KEEPS) != now_comparable {
+                    differs.push(Difference::Other);
+                }
+                let modified = item
+                    .child("Times")
+                    .and_then(|times| times.child_text("LastModificationTime"))
+                    .and_then(|text| crate::time::parse_time(&text));
+                HistoryDifferences { modified, differs }
+            })
+            .collect()
     }
 
     // ----- groups -----

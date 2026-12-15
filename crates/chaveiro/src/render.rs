@@ -18,9 +18,10 @@ use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
     KeepassCreated, KeepassKeyChanged, MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey,
     SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten,
-    VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow,
-    VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultWritten,
-    local_time_words, parse_rfc3339_utc, utc_time_words,
+    VaultHistory, VaultHistoryField, VaultHistoryWritten, VaultItem, VaultItemType,
+    VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow, VaultSourceApproved,
+    VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied, VaultWritten, local_time_words,
+    parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -800,6 +801,139 @@ pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -
             now_at = now_at
         ),
     };
+    text.push('\n');
+    if let Some(problem) = &answer.sync_problem {
+        text.push_str(&tr!(
+            "The server has it, but this device does not show it yet: {problem}. \
+             `chaveiro vault sync` brings it.\n",
+            problem = problem
+        ));
+    }
+    text
+}
+
+/// What a history write did, for [`vault_history_written`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryChange {
+    /// `vault history restore`.
+    Restored,
+    /// `vault history remove`.
+    Removed,
+}
+
+/// A field of a version, in words. Names, never values: the answer holds none.
+fn history_field_words(field: &VaultHistoryField) -> String {
+    match field {
+        VaultHistoryField::Title => tr!("title").to_owned(),
+        VaultHistoryField::UserName => tr!("user name").to_owned(),
+        VaultHistoryField::Password => tr!("password").to_owned(),
+        VaultHistoryField::Url => tr!("URL").to_owned(),
+        VaultHistoryField::Notes => tr!("notes").to_owned(),
+        VaultHistoryField::Custom { name } => tr!("field {name}", name = name),
+        VaultHistoryField::Attachment { name } => tr!("attachment {name}", name = name),
+        VaultHistoryField::Tags => tr!("tags").to_owned(),
+        VaultHistoryField::Other => tr!("other settings").to_owned(),
+    }
+}
+
+/// `chaveiro vault history <item>`: the earlier versions, oldest first, with when each was
+/// saved in local time and the fields it differs from the item in. A version never shows a
+/// value, only which fields would change if it were restored.
+#[must_use]
+pub fn vault_history(style: Style, history: &VaultHistory, offsets: &dyn UtcOffsets) -> String {
+    if history.versions.is_empty() {
+        return tr!("{item} has no earlier versions.\n", item = history.item);
+    }
+    let header = [
+        tr!("column title" => "VERSION"),
+        tr!("column title" => "SAVED"),
+        tr!("column title" => "DIFFERS IN"),
+    ];
+    let mut rows =
+        vec![header.iter().map(|title| ((*title).to_owned(), Some(Tone::Dim))).collect()];
+    for version in &history.versions {
+        let saved = version
+            .saved
+            .as_deref()
+            .and_then(parse_rfc3339_utc)
+            .and_then(|instant| instant.duration_since(UNIX_EPOCH).ok())
+            .map(|since_epoch| since_epoch.as_secs())
+            .map_or_else(
+                || "-".to_owned(),
+                |seconds| match offsets.utc_offset_at(seconds) {
+                    Some(offset) => local_time_words(seconds, offset),
+                    None => utc_time_words(seconds),
+                },
+            );
+        let differs = if version.differs.is_empty() {
+            tr!("nothing: it equals the item").to_owned()
+        } else {
+            version.differs.iter().map(history_field_words).collect::<Vec<_>>().join(", ")
+        };
+        rows.push(vec![
+            (version.number.to_string(), Some(Tone::Strong)),
+            (saved, None),
+            (differs, None),
+        ]);
+    }
+    table(style, &rows)
+}
+
+/// `chaveiro vault history restore` and `remove`: what the write did to the versions.
+#[must_use]
+pub fn vault_history_written(change: HistoryChange, answer: &VaultHistoryWritten) -> String {
+    let mut text = match (change, answer.number) {
+        (HistoryChange::Restored, number) => tr!(
+            "Restored version {number} of {item}. The item as it was is now version {versions}, \
+             so restoring that one undoes this.",
+            number = number.unwrap_or_default(),
+            item = answer.item,
+            versions = answer.versions
+        ),
+        (HistoryChange::Removed, Some(number)) => trn!(
+            "Deleted version {number} of {item} for good; {versions} earlier version remains.",
+            "Deleted version {number} of {item} for good; {versions} earlier versions remain.",
+            u64::from(answer.versions),
+            number = number,
+            item = answer.item,
+            versions = answer.versions
+        ),
+        (HistoryChange::Removed, None) => trn!(
+            "Deleted the {count} earlier version of {item} for good.",
+            "Deleted the {count} earlier versions of {item} for good.",
+            u64::from(answer.removed),
+            count = answer.removed,
+            item = answer.item
+        ),
+    };
+    text.push('\n');
+    if let Some(problem) = &answer.sync_problem {
+        text.push_str(&tr!(
+            "The server has it, but this device does not show it yet: {problem}. \
+             `chaveiro vault sync` brings it.\n",
+            problem = problem
+        ));
+    }
+    text
+}
+
+/// `chaveiro vault trash empty`: what was deleted for good.
+#[must_use]
+pub fn vault_trash_emptied(answer: &VaultTrashEmptied) -> String {
+    let items =
+        trn!("{count} item", "{count} items", u64::from(answer.items), count = answer.items);
+    let folders = trn!(
+        "{count} folder",
+        "{count} folders",
+        u64::from(answer.folders),
+        count = answer.folders
+    );
+    let mut text = tr!(
+        "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore \
+         them.",
+        items = items,
+        folders = folders
+    );
     text.push('\n');
     if let Some(problem) = &answer.sync_problem {
         text.push_str(&tr!(
@@ -3232,6 +3366,40 @@ mod tests {
     }
 
     #[test]
+    fn a_trash_emptied_answer_counts_what_went_in_each_language() {
+        let answer = |items, folders| VaultTrashEmptied { items, folders, sync_problem: None };
+        assert_eq!(
+            vault_trash_emptied(&answer(1, 1)),
+            "Emptied the recycle bin: deleted 1 item and 1 folder for good; nothing can \
+             restore them.\n"
+        );
+        assert_eq!(
+            vault_trash_emptied(&answer(4, 0)),
+            "Emptied the recycle bin: deleted 4 items and 0 folders for good; nothing can \
+             restore them.\n"
+        );
+        let offline =
+            VaultTrashEmptied { items: 2, folders: 0, sync_problem: Some("offline".into()) };
+        assert!(
+            vault_trash_emptied(&offline).ends_with(
+                "The server has it, but this device does not show it yet: offline. \
+                 `chaveiro vault sync` brings it.\n"
+            ),
+            "(sync problem): expected it named"
+        );
+        let portuguese =
+            rendered_in(Language::BrazilianPortuguese, || vault_trash_emptied(&answer(1, 3)));
+        assert!(
+            portuguese.contains("ixeira")
+                && portuguese.contains("1 item")
+                && portuguese.contains("3 pastas")
+                && portuguese != vault_trash_emptied(&answer(1, 3)),
+            "(pt-BR): expected a translation that counts 1 item and 3 pastas | received: \
+             {portuguese}"
+        );
+    }
+
+    #[test]
     fn a_folder_write_answer_names_the_folder_and_where_it_went_in_each_language() {
         let answer = |now_at: Option<&str>, deleted_for_good, sync_problem: Option<&str>| {
             VaultFolderWritten {
@@ -3279,6 +3447,105 @@ mod tests {
                     && portuguese.contains(word)
                     && (deleted_for_good || !portuguese.contains("de vez")),
                 "({change:?}, pt-BR): expected a translation that names the folder and {word} | \
+                 received: {portuguese}"
+            );
+        }
+    }
+
+    fn history_of_two() -> VaultHistory {
+        use chaveiro_proto::VaultHistoryVersion;
+        VaultHistory {
+            id: "a1".into(),
+            item: "GitHub".into(),
+            versions: vec![
+                VaultHistoryVersion {
+                    number: 1,
+                    saved: Some("2026-12-07T17:09:14.000Z".into()),
+                    differs: vec![
+                        VaultHistoryField::Password,
+                        VaultHistoryField::Custom { name: "Pin".into() },
+                    ],
+                },
+                VaultHistoryVersion { number: 2, saved: None, differs: Vec::new() },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_history_lists_each_version_with_its_local_time_and_the_fields_it_differs_in() {
+        assert_eq!(
+            vault_history(Style::PLAIN, &history_of_two(), &SummerTimeAtSix),
+            "VERSION  SAVED                          DIFFERS IN\n\
+             1        2026-12-07 14:09:14 UTC-03:00  password, field Pin\n\
+             2        -                              nothing: it equals the item\n"
+        );
+        // Without an offset the time stays in UTC, said so.
+        assert!(
+            vault_history(Style::PLAIN, &history_of_two(), &UnknownOffsets)
+                .contains("2026-12-07 17:09:14 UTC "),
+            "(no offset): expected the UTC time"
+        );
+        let none = VaultHistory { versions: Vec::new(), ..history_of_two() };
+        assert_eq!(
+            vault_history(Style::PLAIN, &none, &UnknownOffsets),
+            "GitHub has no earlier versions.\n"
+        );
+    }
+
+    #[test]
+    fn the_history_reads_in_portuguese_with_the_field_names_translated() {
+        let portuguese = rendered_in(Language::BrazilianPortuguese, || {
+            vault_history(Style::PLAIN, &history_of_two(), &SummerTimeAtSix)
+        });
+        for word in ["VERSÃO", "SALVA", "senha", "campo Pin", "idêntica"] {
+            assert!(
+                portuguese.contains(word),
+                "(pt-BR): expected {word:?} | received: {portuguese}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_history_write_says_what_it_did_to_the_versions_in_each_language() {
+        let answer = |number, removed, versions| VaultHistoryWritten {
+            item: "GitHub".into(),
+            number,
+            removed,
+            versions,
+            sync_problem: None,
+        };
+        assert_eq!(
+            vault_history_written(HistoryChange::Restored, &answer(Some(1), 0, 3)),
+            "Restored version 1 of GitHub. The item as it was is now version 3, so restoring \
+             that one undoes this.\n"
+        );
+        assert_eq!(
+            vault_history_written(HistoryChange::Removed, &answer(Some(2), 1, 1)),
+            "Deleted version 2 of GitHub for good; 1 earlier version remains.\n"
+        );
+        assert_eq!(
+            vault_history_written(HistoryChange::Removed, &answer(Some(2), 1, 4)),
+            "Deleted version 2 of GitHub for good; 4 earlier versions remain.\n"
+        );
+        assert_eq!(
+            vault_history_written(HistoryChange::Removed, &answer(None, 3, 0)),
+            "Deleted the 3 earlier versions of GitHub for good.\n"
+        );
+        for (change, written, english_word, word) in [
+            (HistoryChange::Restored, answer(Some(1), 0, 3), "Restored", "estaurada"),
+            (HistoryChange::Removed, answer(Some(2), 1, 1), "Deleted", "de vez"),
+            (HistoryChange::Removed, answer(None, 3, 0), "Deleted", "de vez"),
+        ] {
+            let english = vault_history_written(change, &written);
+            let portuguese = rendered_in(Language::BrazilianPortuguese, || {
+                vault_history_written(change, &written)
+            });
+            assert!(
+                english.contains(english_word)
+                    && portuguese != english
+                    && portuguese.contains("GitHub")
+                    && portuguese.contains(word),
+                "({change:?}, pt-BR): expected a translation that names the item and {word:?} | \
                  received: {portuguese}"
             );
         }

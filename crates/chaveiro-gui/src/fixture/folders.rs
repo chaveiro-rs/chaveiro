@@ -72,6 +72,16 @@ impl FolderTree {
         }
     }
 
+    /// How many folders the recycle bin holds, those it holds inside them included.
+    pub(super) fn bin_count(&self) -> usize {
+        self.bin.iter().map(|binned| binned.held_folders.len().max(1)).sum()
+    }
+
+    /// Deletes everything in the recycle bin for good.
+    pub(super) fn empty_bin(&mut self) {
+        self.bin.clear();
+    }
+
     /// What `vault-folders` answers: the live folders with the items below each, then the
     /// ones in the bin.
     fn listed(&self, items: &[VaultItem]) -> Vec<VaultFolder> {

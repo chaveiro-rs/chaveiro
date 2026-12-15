@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The history panel of a KeePass entry, in the detail's place: the earlier versions the
+// agent lists, with when each was saved and which fields it differs from the item in, and
+// Restore for the selected one. Every word comes from the host. The panel shows names of
+// fields and times, never a value: an old password stays in the database.
+//
+// Restore goes to the agent, which asks in its own dialog and names the fields that change;
+// the footer says so while it waits, and Withdraw (or Esc) then withdraws the request.
+//
+// With the keyboard: Tab moves through the list's rows and the button, and Escape closes the
+// panel (or withdraws while the dialog is up).
+
+import { ListView, ScrollView, Spinner } from "std-widgets.slint";
+import { Theme } from "@chaveiro/theme.slint";
+import { Actions, App, HistoryRow } from "globals.slint";
+import { Setting } from "policy.slint";
+import { FoldersFooter } from "folders.slint";
+import { FlatButton, Icons } from "widgets.slint";
+
+// One earlier version: its number, when it was saved, and what it differs in.
+component HistoryLine inherits Rectangle {
+    in property <HistoryRow> version;
+    in property <bool> selected;
+    callback clicked();
+
+    min-height: 48px;
+    accessible-role: list-item;
+    accessible-label: root.version.label;
+    accessible-description: root.version.saved + ", " + root.version.differs;
+    accessible-item-selected: root.selected;
+
+    Rectangle {
+        x: 4px;
+        y: 1px;
+        width: parent.width - 8px;
+        height: parent.height - 2px;
+        border-radius: 6px;
+        background: root.selected ? Theme.brass-wash : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: 100ms; }
+
+        if root.selected: Rectangle {
+            x: 0;
+            width: 3px;
+            height: 18px;
+            border-radius: 1.5px;
+            background: Theme.brass;
+        }
+
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 10px;
+            padding-top: 5px;
+            padding-bottom: 5px;
+            spacing: 2px;
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+                Text {
+                    text: root.version.label;
+                    color: Theme.text;
+                    font-size: Theme.secondary;
+                    font-weight: root.selected ? 600 : 400;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.version.saved;
+                    color: Theme.faint;
+                    font-size: Theme.caption;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+
+            Text {
+                text: root.version.differs;
+                color: Theme.muted;
+                font-size: Theme.caption;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The button that brings the selected version back.
+component HistoryRestoreLine inherits HorizontalLayout {
+    alignment: start;
+
+    FlatButton {
+        icon: Icons.restore;
+        label: @tr("Restore");
+        emphasized: App.history-can-restore;
+        enabled: App.history-can-restore;
+        clicked => {
+            Actions.history-restore();
+        }
+    }
+}
+
+export component HistoryPanel inherits Rectangle {
+    // The keyboard comes into the panel, so Esc closes it.
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (App.write-waiting) {
+                    Actions.withdraw-write();
+                } else {
+                    Actions.history-open(false);
+                }
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                padding-left: Theme.gap-large;
+                padding-right: Theme.gap-medium;
+                padding-top: Theme.gap-medium;
+                padding-bottom: Theme.gap;
+                spacing: Theme.gap-medium;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("History of {}", App.history-item-name);
+                    color: Theme.text;
+                    font-size: Theme.heading;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: text;
+                }
+
+                FlatButton {
+                    icon: Icons.close;
+                    label: @tr("Close");
+                    show-label: false;
+                    hint: "Esc";
+                    enabled: !App.write-waiting;
+                    clicked => {
+                        Actions.history-open(false);
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding-left: Theme.gap-large;
+                    padding-right: Theme.gap-large;
+                    padding-top: Theme.gap;
+                    padding-bottom: Theme.gap-large;
+                    spacing: Theme.gap-wide;
+                    alignment: start;
+
+                    Text {
+                        text: @tr("The earlier versions of this entry, oldest first. They show which fields differ from the entry now, never what those fields held.");
+                        color: Theme.muted;
+                        font-size: Theme.caption;
+                        wrap: word-wrap;
+                    }
+
+                    if App.history-loading: HorizontalLayout {
+                        spacing: Theme.gap;
+                        Spinner {
+                            width: 14px;
+                            height: 14px;
+                            indeterminate: true;
+                        }
+                        Text {
+                            text: @tr("Reading the earlier versions…");
+                            color: Theme.muted;
+                            font-size: Theme.secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if App.history-problem != "": Text {
+                        text: App.history-problem;
+                        color: Theme.danger;
+                        font-size: Theme.secondary;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+
+                    if App.history-empty-text != "": Text {
+                        text: App.history-empty-text;
+                        color: Theme.muted;
+                        font-size: Theme.secondary;
+                        wrap: word-wrap;
+                    }
+
+                    if App.history-rows.length > 0: Rectangle {
+                        // Room for a few versions, then the list scrolls inside its box.
+                        height: min(App.history-rows.length * 48px + 4px, 244px);
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: Theme.surface;
+
+                        ListView {
+                            x: 0px;
+                            y: 2px;
+                            width: parent.width;
+                            height: parent.height - 4px;
+                            accessible-label: @tr("Earlier versions of the entry");
+                            for row[index] in App.history-rows: HistoryLine {
+                                version: row;
+                                selected: index == App.history-selected;
+                                clicked => {
+                                    Actions.history-select(index);
+                                }
+                            }
+                        }
+                    }
+
+                    // A source that is only read, or an agent without the request, gets no
+                    // button: the panel then only lists.
+                    if App.history-selected >= 0 && App.writes-offered && App.history-restore-offered: Setting {
+                        title: @tr("RESTORE");
+                        note: App.history-restore-note;
+                        HistoryRestoreLine { }
+                    }
+                }
+            }
+
+            if App.write-waiting: FoldersFooter { }
+        }
+    }
+}

@@ -137,6 +137,27 @@ pub enum Job {
         /// What it does.
         what: FolderWrite,
     },
+    /// The earlier versions of a KeePass entry: which fields each differs in, never a value.
+    FetchHistory {
+        /// The item's full id.
+        item_id: String,
+    },
+    /// Brings an earlier version of a KeePass entry back; the daemon asks in its dialog
+    /// first.
+    WriteHistory {
+        /// Which write of the window this is, as for [`Job::WriteItem`].
+        write: u64,
+        /// The item's full id.
+        item_id: String,
+        /// The version to bring back, 1 for the oldest, as the list numbers them.
+        number: u32,
+    },
+    /// Deletes everything in the recycle bin of a KeePass database for good; the daemon
+    /// asks in its dialog first, saying how much goes.
+    EmptyTrash {
+        /// Which write of the window this is, as for [`Job::WriteItem`].
+        write: u64,
+    },
     /// A new window in place of this one, which then ends: see
     /// [`crate::model::AppModel::replacement_if_due`].
     ReplaceWindow,
@@ -422,6 +443,13 @@ impl Job {
             // Like the items: in the background, never asking for the master password.
             Self::FetchFolders => Request::VaultFolders { prompt: false },
             Self::WriteFolder { what, .. } => what.request(),
+            Self::FetchHistory { item_id } => {
+                Request::VaultHistory { item: item_id.clone(), prompt: false }
+            }
+            Self::WriteHistory { item_id, number, .. } => {
+                Request::VaultHistoryRestore { item: item_id.clone(), number: *number }
+            }
+            Self::EmptyTrash { .. } => Request::VaultTrashEmpty,
             Self::ReplaceWindow => Request::ReplaceWindow,
             // Not sent through `call`: see `run_job`.
             Self::CheckStanding => Request::Watch,
@@ -447,6 +475,9 @@ impl Job {
             | Self::WriteItem { .. }
             | Self::FetchFolders
             | Self::WriteFolder { .. }
+            | Self::FetchHistory { .. }
+            | Self::WriteHistory { .. }
+            | Self::EmptyTrash { .. }
             | Self::CreateSshKey { .. } => true,
             Self::LockVaults
             | Self::LockKeys { .. }
@@ -467,7 +498,9 @@ impl Job {
         match self {
             Self::WriteItem { write, .. }
             | Self::CreateSshKey { write, .. }
-            | Self::WriteFolder { write, .. } => Some(*write),
+            | Self::WriteFolder { write, .. }
+            | Self::WriteHistory { write, .. }
+            | Self::EmptyTrash { write } => Some(*write),
             _ => None,
         }
     }
@@ -1286,6 +1319,13 @@ mod tests {
             Job::FetchFolders.is_vault_scoped() && folders.is_vault_scoped(),
             "(folders): expected the folder jobs for the folder's vault"
         );
+        for job in [
+            Job::FetchHistory { item_id: "1".into() },
+            Job::WriteHistory { write: 3, item_id: "1".into(), number: 1 },
+            Job::EmptyTrash { write: 4 },
+        ] {
+            assert!(job.is_vault_scoped(), "(job {job:?}): expected the item's own vault");
+        }
         for agent_wide in [
             Job::LockVaults,
             Job::LockKeys { key: None },
@@ -1688,6 +1728,12 @@ mod tests {
                 "vault-restore",
             ),
             (Job::FetchFolders, "vault-folders"),
+            (Job::FetchHistory { item_id: "1".into() }, "vault-history"),
+            (
+                Job::WriteHistory { write: 9, item_id: "1".into(), number: 2 },
+                "vault-history-restore",
+            ),
+            (Job::EmptyTrash { write: 10 }, "vault-trash-empty"),
             (
                 Job::WriteFolder {
                     write: 8,
@@ -1739,7 +1785,9 @@ mod tests {
                     || name.starts_with("vault-edit")
                     || name == "vault-trash"
                     || name == "vault-restore"
-                    || name.starts_with("vault-folder-"),
+                    || name.starts_with("vault-folder-")
+                    || name == "vault-history-restore"
+                    || name == "vault-trash-empty",
                 "(job {name}): expected only writes to be withdrawable"
             );
         }

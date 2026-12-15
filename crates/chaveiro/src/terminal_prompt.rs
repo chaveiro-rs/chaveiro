@@ -229,6 +229,12 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
                 "Master password, to restore SSH key {item} from the trash and serve it again: ",
                 item = item
             ),
+            TerminalAction::RestoreHistory => {
+                tr!("Master password, to restore an earlier version of {item}: ", item = item)
+            }
+            TerminalAction::RemoveHistory => {
+                tr!("Master password, to delete earlier versions of {item} for good: ", item = item)
+            }
             _ => tr!("Master password, for {item}: ", item = item),
         },
         (TerminalSecret::MasterPassword, TerminalSubject::VaultFolder { folder }) => {
@@ -256,9 +262,12 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
                 _ => tr!("Master password, for the folder {folder}: ", folder = folder),
             }
         }
-        (TerminalSecret::MasterPassword, TerminalSubject::Database { path }) => {
-            tr!("Current master password of {path}: ", path = path)
-        }
+        (TerminalSecret::MasterPassword, TerminalSubject::Database { path }) => match ask.action {
+            TerminalAction::EmptyTrash => {
+                tr!("Master password, to empty the recycle bin of {path} for good: ", path = path)
+            }
+            _ => tr!("Current master password of {path}: ", path = path),
+        },
         (TerminalSecret::MasterPassword, _) => tr!("Master password: ").to_owned(),
         (TerminalSecret::NewPassword, TerminalSubject::Database { path }) => {
             tr!("New master password for {path}: ", path = path)
@@ -966,6 +975,78 @@ mod tests {
                     tag = language.tag()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_prompts_for_a_history_write_name_the_item_in_each_language() {
+        let history = |action| TerminalAsk {
+            action,
+            ..ask(
+                TerminalSecret::MasterPassword,
+                TerminalSubject::VaultItem { item: "GitHub".into() },
+            )
+        };
+        for (action, expected) in [
+            (
+                TerminalAction::RestoreHistory,
+                "Master password, to restore an earlier version of GitHub: ",
+            ),
+            (
+                TerminalAction::RemoveHistory,
+                "Master password, to delete earlier versions of GitHub for good: ",
+            ),
+        ] {
+            let asked = history(action);
+            assert_eq!(
+                with_language(Language::English, || prompt_for(&asked)).as_deref(),
+                Some(expected),
+                "(prompt for {action:?})"
+            );
+            for language in Language::ALL {
+                let prompt = with_language(language, || prompt_for(&asked)).unwrap_or_default();
+                assert!(
+                    prompt.contains("GitHub") && prompt.ends_with(": ") && !prompt.contains('{'),
+                    "({tag}): expected a prompt ending in \": \" with the item filled | \
+                     received: {prompt:?}",
+                    tag = language.tag()
+                );
+                assert!(
+                    language == Language::English || prompt != expected,
+                    "({tag}): expected words that differ from English | received: {prompt:?}",
+                    tag = language.tag()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_prompt_for_emptying_the_trash_names_the_database_in_each_language() {
+        let emptying = TerminalAsk {
+            action: TerminalAction::EmptyTrash,
+            ..ask(
+                TerminalSecret::MasterPassword,
+                TerminalSubject::Database { path: "~/vault.kdbx".into() },
+            )
+        };
+        let english = with_language(Language::English, || prompt_for(&emptying));
+        assert_eq!(
+            english.as_deref(),
+            Some("Master password, to empty the recycle bin of ~/vault.kdbx for good: ")
+        );
+        for language in Language::ALL {
+            let prompt = with_language(language, || prompt_for(&emptying)).unwrap_or_default();
+            assert!(
+                prompt.contains("~/vault.kdbx") && prompt.ends_with(": ") && !prompt.contains('{'),
+                "({tag}): expected a prompt ending in \": \" with the path filled | received: \
+                 {prompt:?}",
+                tag = language.tag()
+            );
+            assert!(
+                language == Language::English || Some(prompt.as_str()) != english.as_deref(),
+                "({tag}): expected words that differ from English | received: {prompt:?}",
+                tag = language.tag()
+            );
         }
     }
 

@@ -40,8 +40,8 @@ use chaveiro_gui::settings_page::{
 };
 use chaveiro_gui::tray::{self, TrayPresence};
 use chaveiro_gui::view::{
-    self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, FoldersView, Tone,
-    VaultScreen, View,
+    self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, FoldersView, HistoryView,
+    Tone, VaultScreen, View,
 };
 use chaveiro_gui::worker::{self, Event, EventSink, FieldPurpose, Job, Poller, Watcher};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
@@ -396,6 +396,29 @@ fn connect_login_actions(actions: &Actions<'_>) {
         };
         with_shell(|shell| shell.update(|model, _| model.change_folder(action)));
     });
+    actions.on_history_open(|open| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                if open {
+                    return model.open_history();
+                }
+                model.close_history();
+                Vec::new()
+            })
+        });
+    });
+    actions.on_history_select(|index| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.select_history_version(usize::try_from(index).unwrap_or(usize::MAX));
+                Vec::new()
+            })
+        });
+    });
+    actions.on_history_restore(|| {
+        with_shell(|shell| shell.update(|model, _| model.restore_history_version()));
+    });
+    actions.on_empty_trash(|| with_shell(|shell| shell.update(|model, _| model.empty_trash())));
     // The name and the favorite belong to whichever form is open.
     actions.on_form_text(move |what, index, text| {
         let text = text.to_string();
@@ -769,6 +792,8 @@ struct Shell {
     settings: SettingsRows,
     /// The lists of the folders panel, kept for the same reason.
     folders: FolderRows,
+    /// The list of the history panel, kept for the same reason.
+    history: HistoryRows,
     /// The window was closed; the process waits for the clipboard to be cleared.
     closing: Cell<bool>,
     /// Whether the window has a tray icon, and so whether closing hides it there.
@@ -826,6 +851,7 @@ impl Shell {
             new_key: NewKeyRows::default(),
             settings: SettingsRows::default(),
             folders: FolderRows::default(),
+            history: HistoryRows::default(),
             closing: Cell::new(false),
             presence: Cell::new(TrayPresence::Off),
             tray: RefCell::new(None),
@@ -947,6 +973,7 @@ impl Shell {
         self.new_key.attach(&app);
         self.settings.attach(&app);
         self.folders.attach(&app);
+        self.history.attach(&app);
     }
 
     /// Runs `change` on the model, carries out what it asks for, and shows the result.
@@ -1334,6 +1361,10 @@ impl Shell {
         app.set_write_waiting(writes.waiting);
         app.set_write_wait_text(writes.wait_text.as_str().into());
         self.folders.show(&app, &vault.folders);
+        self.history.show(&app, &vault.history);
+        app.set_trash_empty_offered(writes.empty_trash_offered);
+        app.set_can_empty_trash(writes.can_empty_trash);
+        app.set_trash_emptying(writes.emptying);
         // The login form first: closed, it says the form waits for nothing, and the item
         // form, when it is the one open, says otherwise after it.
         self.login_form.show(&app, vault.editor.as_ref());
@@ -1845,6 +1876,45 @@ impl FolderRows {
         app.set_folder_remove_note(view.remove_note.as_str().into());
         app.set_folder_can_restore(view.can_restore);
         app.set_folder_restore_note(view.restore_note.as_str().into());
+    }
+}
+
+/// The list of the history panel, kept from one frame to the next so that it keeps its
+/// scroll.
+#[derive(Default)]
+struct HistoryRows {
+    rows: Rc<VecModel<ui::HistoryRow>>,
+}
+
+impl HistoryRows {
+    fn attach(&self, app: &App<'_>) {
+        app.set_history_rows(ModelRc::from(
+            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::HistoryRow>>
+        ));
+    }
+
+    fn show(&self, app: &App<'_>, view: &HistoryView) {
+        app.set_history_offered(view.offered);
+        app.set_history_open(view.open);
+        app.set_history_item_name(view.item_name.as_str().into());
+        app.set_history_loading(view.loading);
+        app.set_history_problem(view.problem.as_str().into());
+        app.set_history_empty_text(view.empty_text.as_str().into());
+        sync_rows(
+            &self.rows,
+            view.rows
+                .iter()
+                .map(|row| ui::HistoryRow {
+                    label: row.label.as_str().into(),
+                    saved: row.saved.as_str().into(),
+                    differs: row.differs.as_str().into(),
+                })
+                .collect(),
+        );
+        app.set_history_selected(view.selected.map_or(-1, count));
+        app.set_history_restore_offered(view.restore_offered);
+        app.set_history_can_restore(view.can_restore);
+        app.set_history_restore_note(view.restore_note.as_str().into());
     }
 }
 

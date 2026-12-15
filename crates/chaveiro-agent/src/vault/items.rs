@@ -155,6 +155,11 @@ impl Refusal {
     pub(super) fn new(reason: &'static str, message: String) -> Self {
         Self { reason, error: ControlError::new(ErrorCode::Failed, message) }
     }
+
+    /// The client's error, carrying the reason.
+    pub(super) fn into_error(self) -> ControlError {
+        self.error.with_reason(self.reason)
+    }
 }
 
 /// The name an item is shown by: its own, or its id when the name did not decrypt.

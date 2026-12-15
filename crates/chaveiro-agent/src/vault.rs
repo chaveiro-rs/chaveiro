@@ -44,7 +44,9 @@ use crate::keys::{KeyProblem, LoadedKeys};
 pub(crate) mod approve_source;
 pub mod client;
 pub(crate) mod commands;
+pub(crate) mod empty_trash;
 pub(crate) mod folders;
+pub(crate) mod history;
 pub(crate) mod items;
 pub mod keepass;
 pub(crate) mod keepass_commands;
@@ -300,6 +302,16 @@ pub(crate) enum CheckedTrashError {
     Write(WriteError),
 }
 
+/// Why [`VaultService::write_if_unchanged`] wrote nothing, or failed to.
+#[derive(Debug)]
+pub(crate) enum CheckedWriteError {
+    /// What the user was asked about is not what the vault holds now, or could not be
+    /// checked; nothing was written.
+    Changed(String),
+    /// The write itself failed.
+    Write(WriteError),
+}
+
 /// A folder a write names, as the vault knows it: [`VaultWriting::folder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChosenFolder {
@@ -499,6 +511,26 @@ fn no_folder_writes() -> WriteError {
     WriteError::Refused(
         "(vault folders): expected a KeePass database, whose folders are groups | received: a \
          vault whose folders are not changed from here"
+            .to_owned(),
+    )
+}
+
+/// Why a vault that cannot delete its trash for good from here, which is every vault but a
+/// KeePass database, refuses to.
+fn no_trash_emptying() -> WriteError {
+    WriteError::Refused(
+        "(vault trash): expected a KeePass database, whose recycle bin is emptied from here | \
+         received: a vault whose trash is not emptied from here"
+            .to_owned(),
+    )
+}
+
+/// Why a vault that keeps no history of its items to read or change from here, which is every
+/// vault but a KeePass database, refuses to.
+fn no_item_history() -> WriteError {
+    WriteError::Refused(
+        "(vault history): expected a KeePass database, whose entries keep earlier versions | \
+         received: a vault whose item history is not read or changed from here"
             .to_owned(),
     )
 }
@@ -943,6 +975,41 @@ pub enum PlannedWrite<'a> {
     },
     /// Change a folder.
     Folder(FolderWrite<'a>),
+    /// Delete everything in the trash for good.
+    EmptyTrash,
+    /// Change the earlier versions of an item.
+    History(HistoryWrite<'a>),
+}
+
+/// One earlier version of an item, as [`VaultWriting::history`] lists it: what it differs in,
+/// never what that held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryVersion {
+    /// When it was saved, in seconds since the Unix epoch; `None` when the file does not say.
+    pub saved: Option<i64>,
+    /// What it differs from the item as it is now in, in the item's order.
+    pub differs: Vec<chaveiro_proto::VaultHistoryField>,
+}
+
+/// A change to the earlier versions of an item. A version is named by its place in the list
+/// [`VaultWriting::history`] gives, counted from 0 for the oldest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryWrite<'a> {
+    /// Give item `id` the fields of version `index`; the item as it is now becomes the
+    /// newest version.
+    Restore {
+        /// The item.
+        id: &'a str,
+        /// The version.
+        index: usize,
+    },
+    /// Delete version `index` of item `id`, or every version for `None`.
+    Remove {
+        /// The item.
+        id: &'a str,
+        /// The version; `None` for all of them.
+        index: Option<usize>,
+    },
 }
 
 /// A folder of a vault that keeps its items in folders, as [`VaultWriting::folders`] lists
@@ -1344,6 +1411,39 @@ pub trait VaultWriting {
     fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
         let _ = write;
         Err(no_folder_writes())
+    }
+
+    /// Like [`VaultWriting::start_write`], for deleting everything in the trash for good,
+    /// recording each deletion so that another client of the file does not bring it back.
+    /// The trash as the file holds it when the write lands is what goes, unless another
+    /// program changed it since it was read, which refuses the write by the rule of
+    /// [`VaultWriting::start_write`].
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that cannot delete for good from here (the
+    /// default), and those of [`VaultWriting::start_write`].
+    fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
+        Err(no_trash_emptying())
+    }
+
+    /// The earlier versions of item `item_id`, oldest first, by what each differs in.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that keeps no history to read from here (the
+    /// default); [`WriteError::NotUnlocked`] and [`WriteError::ItemMissing`] otherwise.
+    fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
+        let _ = item_id;
+        Err(no_item_history())
+    }
+
+    /// Like [`VaultWriting::start_write`], for a change to the earlier versions of an item.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that does not change them (the default), and
+    /// those of [`VaultWriting::start_write`].
+    fn start_history_write(&mut self, write: HistoryWrite<'_>) -> Result<WriteSend, WriteError> {
+        let _ = write;
+        Err(no_item_history())
     }
 
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
@@ -1912,6 +2012,28 @@ impl VaultService {
         })
     }
 
+    /// Writes `plan` once `unchanged` finds the vault as the dialog described it. The sync
+    /// turn is held from the check to the end of the write, so no other write or sync of
+    /// this vault comes between them; a vault that syncs is synced first, so the check
+    /// reads what the vault holds now, not what it held when the user was asked.
+    ///
+    /// # Errors
+    /// [`CheckedWriteError::Changed`] when the sync fails, and what `unchanged` returns,
+    /// with nothing written; [`CheckedWriteError::Write`] for the write's own failures.
+    pub(crate) fn write_if_unchanged(
+        &self,
+        plan: &PlannedWrite<'_>,
+        unchanged: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Written, CheckedWriteError> {
+        let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.sync_in_turn().map_err(|error| {
+            CheckedWriteError::Changed(format!("the vault did not sync before the check: {error}"))
+        })?;
+        unchanged().map_err(CheckedWriteError::Changed)?;
+        let written = self.write_in_turn(plan);
+        self.sealer_checked(written).map_err(CheckedWriteError::Write)
+    }
+
     /// [`VaultService::write`], before a failure is looked into.
     fn write_once(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1971,6 +2093,8 @@ impl VaultService {
                 PlannedWrite::Trash { id } => writer.start_write(VaultWrite::Trash { id })?,
                 PlannedWrite::Restore { id } => writer.start_write(VaultWrite::Restore { id })?,
                 PlannedWrite::Folder(folder) => writer.start_folder_write(*folder)?,
+                PlannedWrite::EmptyTrash => writer.start_empty_trash()?,
+                PlannedWrite::History(history) => writer.start_history_write(*history)?,
             }
         };
         let sent = send();
@@ -2713,6 +2837,15 @@ impl VaultService {
     /// The refusal of a vault that is not written, and those of [`VaultWriting::folders`].
     pub fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
         writing(self.account().as_mut())?.folders()
+    }
+
+    /// The earlier versions of item `item_id` of the unlocked vault, as
+    /// [`VaultWriting::history`].
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of [`VaultWriting::history`].
+    pub fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
+        writing(self.account().as_mut())?.history(item_id)
     }
 
     /// The folder a write's `folder` names, as [`VaultWriting::folder`].
@@ -6037,6 +6170,26 @@ pub(crate) mod tests {
             "(changed): expected Changed with the check's words | received: {trashed:?}"
         );
         assert!(server.writes().is_empty(), "(changed): expected nothing written");
+    }
+
+    #[test]
+    fn a_checked_write_syncs_first_and_writes_nothing_when_the_check_finds_a_change() {
+        let (service, _changes, server) = service_with_a_login();
+        let syncs_before = server.syncs_started();
+        let changed = || Err("the bin holds 4 items now, not the 3 shown".to_owned());
+        let written = service.write_if_unchanged(&PlannedWrite::Trash { id: "login-1" }, &changed);
+        assert!(
+            matches!(&written, Err(CheckedWriteError::Changed(reason)) if reason.contains("not the 3")),
+            "(changed): expected Changed with the check's words | received: {written:?}"
+        );
+        assert_eq!(server.syncs_started(), syncs_before + 1, "(changed): expected a sync first");
+        assert!(server.writes().is_empty(), "(changed): expected nothing written");
+
+        let unchanged = || Ok(());
+        let written =
+            service.write_if_unchanged(&PlannedWrite::Trash { id: "login-1" }, &unchanged);
+        assert!(written.is_ok(), "(unchanged): received: {written:?}");
+        assert_eq!(server.writes(), ["trash login-1"]);
     }
 
     #[test]

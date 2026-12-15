@@ -500,6 +500,55 @@ pub enum Request {
     ///
     /// A daemon older than this request answers [`ErrorCode::UnknownRequest`].
     VaultApproveSource,
+    /// Deletes everything in the recycle bin of the KeePass database for good, recording a
+    /// deleted object for each item and folder so that a client syncing the file does not
+    /// bring them back. The vault has to be unlocked. The dialog says how many items and
+    /// folders go, and starts on the answer that keeps them; the answer is
+    /// [`Response::VaultTrashEmptied`]. An empty bin is refused before the dialog, and so
+    /// is an account on a server: its client has no way to delete for good.
+    ///
+    /// A daemon older than this request answers [`ErrorCode::UnknownRequest`], so a client
+    /// offers it only to a daemon whose [`DaemonStatus::capabilities`] list
+    /// `vault-trash-empty`.
+    VaultTrashEmpty,
+    /// The earlier versions of an item of the KeePass database, oldest first, answered with
+    /// [`Response::VaultHistory`]: when each was saved and which fields it differs from the
+    /// item in, never what those fields held. A locked vault is unlocked first, unless
+    /// `prompt` is false, as for [`Request::VaultItems`]. An account on a server answers an
+    /// error: its history is not read from here.
+    ///
+    /// A daemon older than the history requests answers [`ErrorCode::UnknownRequest`], so a
+    /// client offers them only to a daemon whose [`DaemonStatus::capabilities`] list
+    /// `vault-history`.
+    VaultHistory {
+        /// The item, by id, a prefix of it or its name, as for [`Request::VaultGet`].
+        item: String,
+        /// As for [`Request::VaultItems`].
+        #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
+        prompt: bool,
+    },
+    /// Brings an earlier version of an item of the KeePass database back: the item takes its
+    /// fields, and the item as it is now goes into the history, so that restoring again
+    /// undoes it. The dialog names the fields that change, and asks first, as for any write;
+    /// the answer is [`Response::VaultHistoryWritten`]. A version the item already equals is
+    /// refused before the dialog.
+    VaultHistoryRestore {
+        /// The item, as for [`Request::VaultHistory`].
+        item: String,
+        /// The version, as [`VaultHistoryVersion::number`] gives it.
+        number: u32,
+    },
+    /// Deletes one earlier version of an item of the KeePass database, or all of them with
+    /// no `number`, for good: the passwords in them go too. The dialog says which and asks
+    /// first, starting on the answer that keeps them; the answer is
+    /// [`Response::VaultHistoryWritten`]. The item itself is not changed.
+    VaultHistoryRemove {
+        /// The item, as for [`Request::VaultHistory`].
+        item: String,
+        /// The version, as [`VaultHistoryVersion::number`] gives it; `None` for every one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u32>,
+    },
     /// Locks every key and ends the daemon.
     Stop,
     /// Turns the connection into a subscription: after [`Response::Watching`] the daemon
@@ -566,6 +615,10 @@ impl Request {
             Self::VaultFolderRemove { .. } => "vault-folder-remove",
             Self::VaultFolderRestore { .. } => "vault-folder-restore",
             Self::VaultApproveSource => "vault-approve-source",
+            Self::VaultTrashEmpty => "vault-trash-empty",
+            Self::VaultHistory { .. } => "vault-history",
+            Self::VaultHistoryRestore { .. } => "vault-history-restore",
+            Self::VaultHistoryRemove { .. } => "vault-history-remove",
             Self::Stop => "stop",
             Self::Watch => "watch",
             Self::OpenWindow => "open-window",
@@ -594,6 +647,7 @@ impl Request {
             | Self::VaultItems { prompt: false, .. }
             | Self::VaultTrashed { prompt: false, .. }
             | Self::VaultFolders { prompt: false }
+            | Self::VaultHistory { prompt: false, .. }
             | Self::VaultGet { prompt: false, .. }
             | Self::VaultGeneratePassword { .. }
             | Self::Stop
@@ -614,6 +668,7 @@ impl Request {
             | Self::VaultItems { prompt: true, .. }
             | Self::VaultTrashed { prompt: true, .. }
             | Self::VaultFolders { prompt: true }
+            | Self::VaultHistory { prompt: true, .. }
             | Self::VaultGet { prompt: true, .. }
             // A dialog, then a write and a sync that each wait on the server.
             | Self::VaultCreateLogin { .. }
@@ -635,6 +690,9 @@ impl Request {
             | Self::VaultFolderRestore { .. }
             // A password typed at a terminal, then a key derivation.
             | Self::VaultApproveSource
+            | Self::VaultTrashEmpty
+            | Self::VaultHistoryRestore { .. }
+            | Self::VaultHistoryRemove { .. }
             // A dialog, then a key derivation and a write to disk.
             | Self::VaultKeepassCreate { .. }
             | Self::VaultKeepassChangeKey { .. } => AnswerWait::OnPerson,
@@ -761,6 +819,13 @@ pub enum Response {
     /// [`Request::VaultFolderRemove`] and [`Request::VaultFolderRestore`]: the file holds the
     /// change.
     VaultFolderWritten(VaultFolderWritten),
+    /// Answer to [`Request::VaultTrashEmpty`]: the recycle bin is empty in the file.
+    VaultTrashEmptied(VaultTrashEmptied),
+    /// Answer to [`Request::VaultHistory`].
+    VaultHistory(VaultHistory),
+    /// Answer to [`Request::VaultHistoryRestore`] and [`Request::VaultHistoryRemove`]: the
+    /// file holds the change.
+    VaultHistoryWritten(VaultHistoryWritten),
     /// Answer to [`Request::VaultQuickUnlockStatus`], [`Request::VaultQuickUnlockEnable`]
     /// and [`Request::VaultQuickUnlockDisable`].
     VaultQuickUnlock(VaultQuickUnlock),
@@ -2335,6 +2400,97 @@ pub struct VaultFolderWritten {
     pub sync_problem: Option<String>,
 }
 
+/// Answer to [`Request::VaultTrashEmpty`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultTrashEmptied {
+    /// How many items were deleted, those in the folders of the bin included.
+    pub items: u32,
+    /// How many folders were deleted, those in the folders of the bin included.
+    pub folders: u32,
+    /// Why the vault on this device does not show the write yet, as for
+    /// [`VaultWritten::sync_problem`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_problem: Option<String>,
+}
+
+/// Answer to [`Request::VaultHistory`]: what the earlier versions of an item differ in. A
+/// value never travels in it, so that a list shows no old password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultHistory {
+    /// The item's id.
+    pub id: String,
+    /// The item's name.
+    pub item: String,
+    /// The versions, oldest first. Empty for an item that was never changed.
+    pub versions: Vec<VaultHistoryVersion>,
+}
+
+/// One earlier version of an item, for [`VaultHistory`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultHistoryVersion {
+    /// What a request names it by: 1 for the oldest. A version goes on keeping its number
+    /// as the item is changed, since a new one comes last; a removal renumbers the ones
+    /// after it.
+    pub number: u32,
+    /// When it was saved, RFC 3339 in UTC; absent when the file does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<String>,
+    /// What it differs from the item in as it is now, in the order of the item's fields.
+    /// Empty for a version equal to the item.
+    pub differs: Vec<VaultHistoryField>,
+}
+
+/// A part of an item that an earlier version holds otherwise, for [`VaultHistoryVersion`]:
+/// the part, never its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "field", rename_all = "kebab-case")]
+pub enum VaultHistoryField {
+    /// The item's name.
+    Title,
+    /// The user name.
+    UserName,
+    /// The password.
+    Password,
+    /// The address.
+    Url,
+    /// The notes.
+    Notes,
+    /// A custom field, by its name.
+    Custom {
+        /// The field's name.
+        name: String,
+    },
+    /// An attachment, by its name: present in one and not the other, or with other bytes.
+    Attachment {
+        /// The attachment's name.
+        name: String,
+    },
+    /// The tags.
+    Tags,
+    /// Something else of the entry, such as its icon, colours, expiry or auto-type. Also what
+    /// a newer daemon names that this one does not know.
+    #[serde(other)]
+    Other,
+}
+
+/// Answer to [`Request::VaultHistoryRestore`] and [`Request::VaultHistoryRemove`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultHistoryWritten {
+    /// The item's name.
+    pub item: String,
+    /// The version restored or removed; absent when a removal took every one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// How many versions a removal deleted; 0 for a restore.
+    pub removed: u32,
+    /// How many versions the item has now.
+    pub versions: u32,
+    /// Why the vault on this device does not show the write yet, as for
+    /// [`VaultWritten::sync_problem`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_problem: Option<String>,
+}
+
 /// An SSH key item to create, for [`Request::VaultCreateSshKey`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultNewSshKey {
@@ -2942,6 +3098,16 @@ pub enum TerminalAction {
     /// in the subject. A client older than it reads [`TerminalAction::Other`], and shows the
     /// details above a plain master password prompt.
     ApproveSource,
+    /// Delete everything in the recycle bin of the KeePass database in the subject, for
+    /// good; the ask's details say how much. A client older than it reads
+    /// [`TerminalAction::Other`].
+    EmptyTrash,
+    /// Bring an earlier version of the item in the subject back; the ask's details say
+    /// which and what changes. A client older than it reads [`TerminalAction::Other`].
+    RestoreHistory,
+    /// Delete earlier versions of the item in the subject for good; the ask's details say
+    /// which. A client older than it reads [`TerminalAction::Other`].
+    RemoveHistory,
     /// An action from a newer daemon.
     #[serde(other)]
     Other,
@@ -3355,7 +3521,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 49] = [
+const KNOWN_REQUESTS: [&str; 53] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -3401,6 +3567,10 @@ const KNOWN_REQUESTS: [&str; 49] = [
     "vault-folder-remove",
     "vault-folder-restore",
     "vault-approve-source",
+    "vault-trash-empty",
+    "vault-history",
+    "vault-history-restore",
+    "vault-history-remove",
     "stop",
     "watch",
     "open-window",
@@ -3910,6 +4080,12 @@ mod tests {
             Request::VaultFolderRemove { folder: "Work/Bank".into() },
             Request::VaultFolderRestore { folder: "Bank".into() },
             Request::VaultApproveSource,
+            Request::VaultTrashEmpty,
+            Request::VaultHistory { item: "GitHub".into(), prompt: true },
+            Request::VaultHistory { item: "GitHub".into(), prompt: false },
+            Request::VaultHistoryRestore { item: "GitHub".into(), number: 2 },
+            Request::VaultHistoryRemove { item: "GitHub".into(), number: Some(1) },
+            Request::VaultHistoryRemove { item: "GitHub".into(), number: None },
             Request::Stop,
             Request::Watch,
             Request::OpenWindow,
@@ -3991,6 +4167,93 @@ mod tests {
             })),
             "{\"response\":\"vault-folder-written\",\"folder\":\"Work/Bank\",\"items\":2,\
              \"deleted_for_good\":true}\n"
+        );
+    }
+
+    #[test]
+    fn emptying_the_trash_and_its_answer_have_a_stable_wire_form() {
+        assert_eq!(
+            request_line(&Request::VaultTrashEmpty),
+            "{\"version\":1,\"request\":\"vault-trash-empty\"}\n"
+        );
+        assert_eq!(
+            Request::VaultTrashEmpty.answer_wait(),
+            AnswerWait::OnPerson,
+            "(empty the trash): expected a wait on the person, as for the other writes"
+        );
+        let mut line = Vec::new();
+        write_response(
+            &mut line,
+            &Response::VaultTrashEmptied(VaultTrashEmptied {
+                items: 4,
+                folders: 1,
+                sync_problem: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "{\"response\":\"vault-trash-emptied\",\"items\":4,\"folders\":1}\n"
+        );
+    }
+
+    #[test]
+    fn history_requests_and_their_answers_have_a_stable_wire_form() {
+        let line = |response: &Response| {
+            let mut line = Vec::new();
+            write_response(&mut line, response).unwrap();
+            String::from_utf8(line).unwrap()
+        };
+        assert_eq!(
+            request_line(&Request::VaultHistory { item: "GitHub".into(), prompt: false }),
+            "{\"version\":1,\"request\":\"vault-history\",\"item\":\"GitHub\",\"prompt\":false}\n"
+        );
+        assert_eq!(
+            request_line(&Request::VaultHistoryRestore { item: "GitHub".into(), number: 2 }),
+            "{\"version\":1,\"request\":\"vault-history-restore\",\"item\":\"GitHub\",\
+             \"number\":2}\n"
+        );
+        assert_eq!(
+            request_line(&Request::VaultHistoryRemove { item: "GitHub".into(), number: None }),
+            "{\"version\":1,\"request\":\"vault-history-remove\",\"item\":\"GitHub\"}\n"
+        );
+        assert_eq!(
+            line(&Response::VaultHistory(VaultHistory {
+                id: "0a0a".into(),
+                item: "GitHub".into(),
+                versions: vec![VaultHistoryVersion {
+                    number: 1,
+                    saved: Some("2026-12-01T10:00:00.000Z".into()),
+                    differs: vec![
+                        VaultHistoryField::Password,
+                        VaultHistoryField::Custom { name: "Pin".into() },
+                    ],
+                }],
+            })),
+            "{\"response\":\"vault-history\",\"id\":\"0a0a\",\"item\":\"GitHub\",\"versions\":[{\
+             \"number\":1,\"saved\":\"2026-12-01T10:00:00.000Z\",\"differs\":[{\"field\":\"password\"},{\
+             \"field\":\"custom\",\"name\":\"Pin\"}]}]}\n"
+        );
+        assert_eq!(
+            line(&Response::VaultHistoryWritten(VaultHistoryWritten {
+                item: "GitHub".into(),
+                number: None,
+                removed: 2,
+                versions: 0,
+                sync_problem: None,
+            })),
+            "{\"response\":\"vault-history-written\",\"item\":\"GitHub\",\"removed\":2,\
+             \"versions\":0}\n"
+        );
+        // A field a newer daemon names reads as something else, not as a failure.
+        assert_eq!(
+            serde_json::from_str::<VaultHistoryField>(r#"{"field":"a-newer-part"}"#).unwrap(),
+            VaultHistoryField::Other
+        );
+        // A prompt is the default, so a client that leaves it out gets the dialog.
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"request":"vault-history","item":"a"}"#).unwrap(),
+            Request::VaultHistory { item: "a".into(), prompt: true }
         );
     }
 
@@ -5965,6 +6228,45 @@ mod tests {
                 deleted_for_good: true,
                 sync_problem: Some("the file changed on disk".into()),
             }),
+            Response::VaultTrashEmptied(VaultTrashEmptied {
+                items: 4,
+                folders: 1,
+                sync_problem: None,
+            }),
+            Response::VaultTrashEmptied(VaultTrashEmptied {
+                items: 0,
+                folders: 2,
+                sync_problem: Some("the file changed on disk".into()),
+            }),
+            Response::VaultHistory(VaultHistory {
+                id: "0a0a".into(),
+                item: "GitHub".into(),
+                versions: vec![
+                    VaultHistoryVersion {
+                        number: 1,
+                        saved: Some("2026-12-01T10:00:00.000Z".into()),
+                        differs: vec![
+                            VaultHistoryField::Password,
+                            VaultHistoryField::Custom { name: "Pin".into() },
+                        ],
+                    },
+                    VaultHistoryVersion { number: 2, saved: None, differs: Vec::new() },
+                ],
+            }),
+            Response::VaultHistoryWritten(VaultHistoryWritten {
+                item: "GitHub".into(),
+                number: Some(2),
+                removed: 0,
+                versions: 3,
+                sync_problem: None,
+            }),
+            Response::VaultHistoryWritten(VaultHistoryWritten {
+                item: "GitHub".into(),
+                number: None,
+                removed: 2,
+                versions: 0,
+                sync_problem: Some("the file changed on disk".into()),
+            }),
             Response::KeepassCreated(KeepassCreated {
                 path: "/home/ana/vault.kdbx".into(),
                 key_file: Some("/home/ana/vault.keyx".into()),
@@ -6361,13 +6663,18 @@ mod tests {
                 | "vault-folder-remove"
                 | "vault-folder-restore"
                 | "vault-approve-source"
+                | "vault-trash-empty"
+                | "vault-history-restore"
+                | "vault-history-remove"
                 | "vault-keepass-create"
                 | "vault-keepass-change-key" => AnswerWait::OnPerson,
-                "vault-items" | "vault-trashed" | "vault-get" | "vault-folders" => {
+                "vault-items" | "vault-trashed" | "vault-get" | "vault-folders"
+                | "vault-history" => {
                     let asks = matches!(
                         request,
                         Request::VaultItems { prompt: true, .. }
                             | Request::VaultFolders { prompt: true }
+                            | Request::VaultHistory { prompt: true, .. }
                             | Request::VaultTrashed { prompt: true, .. }
                             | Request::VaultGet { prompt: true, .. }
                     );

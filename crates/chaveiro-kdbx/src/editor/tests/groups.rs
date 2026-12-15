@@ -350,6 +350,143 @@ fn history_items_are_removed_one_at_a_time_or_all_at_once() {
     assert!(matches!(editor.apply(&one, &context()), Err(EditError::NotFound(_))));
 }
 
+fn string_difference(key: &str) -> Difference {
+    Difference::String(key.to_owned())
+}
+
+#[test]
+fn a_history_item_names_each_field_that_differs_from_the_entry_and_none_of_their_values() {
+    let editor = fixture().editor();
+
+    let history = editor.history_differences(uuid(MAIL));
+
+    assert_eq!(history.len(), 2, "(history items of Mail): expected two | received: {history:?}");
+    // The oldest item only has a title and a password: it differs in those, and lacks the
+    // user name, the notes, both custom strings and both attachments the entry has.
+    let expected = vec![
+        string_difference("Title"),
+        string_difference("UserName"),
+        string_difference("Password"),
+        string_difference("Notes"),
+        string_difference("Pin"),
+        string_difference("Plain"),
+        Difference::Attachment("a.txt".into()),
+        Difference::Attachment("b.txt".into()),
+    ];
+    assert_eq!(history[0].differs, expected, "(oldest item): names in the entry's order");
+    assert_eq!(history[1].differs, expected, "(second item)");
+    assert_eq!(history[0].modified, Some(CREATED));
+    let printed = format!("{history:?}");
+    for value in ["pw-1", "pw-2", "mail-pw", "1234", "a note"] {
+        assert!(
+            !printed.contains(value),
+            "(differences printed): expected no value | received: {value} in {printed}"
+        );
+    }
+    assert!(editor.history_differences(uuid(BANK)).is_empty(), "(entry without history)");
+    assert!(editor.history_differences(uuid(0x55)).is_empty(), "(entry that is not there)");
+}
+
+#[test]
+fn a_history_item_that_the_last_edit_pushed_differs_only_in_what_the_edit_changed() {
+    let mut editor = fixture().editor();
+    editor.apply(&password_edit("changed-pw"), &context()).unwrap();
+
+    let history = editor.history_differences(uuid(MAIL));
+
+    assert_eq!(history.len(), 3);
+    assert_eq!(
+        history[2].differs,
+        vec![string_difference("Password")],
+        "(item pushed by the edit): expected the password alone"
+    );
+    assert_eq!(history[2].modified, Some(CREATED));
+}
+
+#[test]
+fn a_restored_item_differs_in_nothing_and_the_replaced_state_in_what_it_had() {
+    let mut editor = fixture().editor();
+    editor.apply(&Change::RestoreHistory { uuid: uuid(MAIL), index: 0 }, &context()).unwrap();
+
+    let history = editor.history_differences(uuid(MAIL));
+
+    assert_eq!(history.len(), 3);
+    assert!(
+        history[0].differs.is_empty(),
+        "(restored item): expected nothing to differ | received: {:?}",
+        history[0].differs
+    );
+    assert!(
+        history[2].differs.contains(&string_difference("Password")),
+        "(state the restore replaced): expected the password to differ | received: {:?}",
+        history[2].differs
+    );
+}
+
+#[test]
+fn a_string_that_differs_only_in_protection_is_named() {
+    let mut editor = fixture().editor();
+    let unprotect_pin = Change::Edit {
+        uuid: uuid(MAIL),
+        edit: EntryEdit {
+            set_fields: vec![NewField::new("Pin", "1234").protected(false)],
+            ..EntryEdit::default()
+        },
+    };
+    editor.apply(&unprotect_pin, &context()).unwrap();
+
+    let history = editor.history_differences(uuid(MAIL));
+
+    assert_eq!(
+        history[2].differs,
+        vec![string_difference("Pin")],
+        "(item with the same PIN text, protected): expected the PIN alone"
+    );
+}
+
+#[test]
+fn tags_and_attachments_that_differ_are_named() {
+    let mut editor = fixture().editor();
+    let change = Change::Edit {
+        uuid: uuid(MAIL),
+        edit: EntryEdit {
+            tags: Some(vec!["work".into()]),
+            remove_attachments: vec!["a.txt".into()],
+            ..EntryEdit::default()
+        },
+    };
+    editor.apply(&change, &context()).unwrap();
+
+    let history = editor.history_differences(uuid(MAIL));
+
+    assert_eq!(
+        history[2].differs,
+        vec![Difference::Attachment("a.txt".into()), Difference::Tags],
+        "(item before the tags and attachment changed)"
+    );
+}
+
+#[test]
+fn a_difference_outside_the_strings_is_named_as_something_else() {
+    let mut editor = fixture().editor();
+    editor.apply(&note_edit(MAIL, "changed"), &context()).unwrap();
+    editor.apply(&note_edit(MAIL, "a note"), &context()).unwrap();
+    assert!(
+        editor.history_differences(uuid(MAIL))[2].differs.is_empty(),
+        "(item equal to the entry again): expected no difference"
+    );
+    let path = editor.entry_path(uuid(MAIL)).unwrap();
+    editor.element_at_mut(&path).unwrap().set_child_text("IconID", "9");
+
+    let history = editor.history_differences(uuid(MAIL));
+
+    assert_eq!(
+        history[2].differs,
+        vec![Difference::Other],
+        "(item that differs from the entry in its icon alone)"
+    );
+}
+
 // ----- over another client's save -----
 
 /// The file as read, and the file another client saved since with `other` applied.

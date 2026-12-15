@@ -242,6 +242,50 @@ pub struct VaultView {
     pub search_elsewhere: bool,
     /// The folders panel of a KeePass database.
     pub folders: FoldersView,
+    /// The history panel of a KeePass entry.
+    pub history: HistoryView,
+}
+
+/// One earlier version in the history panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRowView {
+    /// Its number, 1 for the oldest.
+    pub number: String,
+    /// "Version 2".
+    pub label: String,
+    /// When it was saved, in local time; or that the file does not say.
+    pub saved: String,
+    /// The fields it differs from the item in, or that it equals the item.
+    pub differs: String,
+}
+
+/// The history panel: the earlier versions of the selected KeePass entry, with Restore.
+/// Field names and times only: no version's value reaches the window.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HistoryView {
+    /// The toolbar button shows: the source is a database whose agent lists history, and an
+    /// item is selected.
+    pub offered: bool,
+    /// The panel is on screen, in the detail's place.
+    pub open: bool,
+    /// The name of the item.
+    pub item_name: String,
+    /// The list is being read.
+    pub loading: bool,
+    /// Why the list could not be read; empty when it could.
+    pub problem: String,
+    /// What the empty list says; empty when there is a list, or while it loads.
+    pub empty_text: String,
+    /// The versions, oldest first.
+    pub rows: Vec<HistoryRowView>,
+    /// The selected row.
+    pub selected: Option<usize>,
+    /// The panel shows Restore: the source takes writes and the agent restores versions.
+    pub restore_offered: bool,
+    /// Restore may be sent.
+    pub can_restore: bool,
+    /// What Restore does to the selected version, before the dialog asks.
+    pub restore_note: String,
 }
 
 /// One folder in the folders panel.
@@ -359,6 +403,13 @@ pub struct WritesView {
     pub deletes_for_good: bool,
     /// The selected item of the trash may be restored.
     pub can_restore: bool,
+    /// The trash of a database is shown, and the agent deletes it for good: the toolbar has
+    /// "Empty the recycle bin".
+    pub empty_trash_offered: bool,
+    /// "Empty the recycle bin" may be sent now.
+    pub can_empty_trash: bool,
+    /// Its dialog is up.
+    pub emptying: bool,
     /// Why the selected item cannot be changed here, or why nothing can; empty when it
     /// can. The detail shows it beside the disabled buttons.
     pub blocked: String,
