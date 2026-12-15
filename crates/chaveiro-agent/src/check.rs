@@ -24,7 +24,7 @@ use crate::daemon::{read_configuration_silently, require_config_file};
 use crate::helpers::{InstallWarning, SystemInstallAccess, install_warnings};
 use crate::keys::load_file_keys;
 use crate::machine_notes::{
-    NoteContext, everything_locks_on_suspend, machine_lines, machine_notes,
+    AF_ALG_BACKEND, NoteContext, everything_locks_on_suspend, machine_lines, machine_notes,
 };
 use crate::vault::keepass::KeePassAccount;
 
@@ -185,6 +185,9 @@ pub fn machine_report(config_file: &Path, home: &Path, stored_dirs: &[&Path]) ->
         ),
         credential_files: None,
         suspend_wait: None,
+        // The backend the agent would register, found as `sealing_report` does.
+        sealed_in_kernel: chaveiro_platform::sealing::detect_memory_sealer()
+            .is_ok_and(|sealer| sealer.backend() == AF_ALG_BACKEND),
     };
     machine_lines(&machine_notes(&read_machine_settings(stored_dirs), &context))
 }

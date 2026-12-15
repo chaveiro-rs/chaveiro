@@ -262,6 +262,48 @@ pub fn ptrace_restriction(files: &dyn SystemFiles) -> SettingReading {
     }
 }
 
+/// The kernel lockdown mode, from `/sys/kernel/security/lockdown`, which lists the modes
+/// with the active one in brackets: `none [integrity] confidentiality`. On is
+/// `confidentiality`, the mode that keeps root from reading the kernel's memory, where the
+/// AF_ALG session keys lie. `none` and `integrity` are off. A file that is missing
+/// (securityfs not mounted, no lockdown LSM), cannot be read or lists no known mode is
+/// unknown.
+#[must_use]
+pub fn kernel_lockdown(files: &dyn SystemFiles) -> SettingReading {
+    const LOCKDOWN: &str = "/sys/kernel/security/lockdown";
+    let setting = MachineSetting::KernelLockdown;
+    let text = match files.read_text(Path::new(LOCKDOWN)) {
+        Ok(text) => text,
+        Err(error) => {
+            return SettingReading::new(
+                setting,
+                SettingState::Unknown,
+                format!("{LOCKDOWN} cannot be read: {error}"),
+            );
+        }
+    };
+    let mut selected = text
+        .split_whitespace()
+        .filter_map(|mode| mode.strip_prefix('[').and_then(|mode| mode.strip_suffix(']')));
+    match (selected.next(), selected.next()) {
+        (Some("confidentiality"), None) => {
+            SettingReading::new(setting, SettingState::On, "lockdown confidentiality")
+        }
+        (Some(mode @ ("none" | "integrity")), None) => {
+            SettingReading::new(setting, SettingState::Off, format!("lockdown {mode}"))
+        }
+        _ => SettingReading::new(
+            setting,
+            SettingState::Unknown,
+            format!(
+                "(lockdown): expected one of none, integrity or confidentiality in brackets | \
+                 received: {:?}",
+                text.trim()
+            ),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -532,6 +574,56 @@ mod tests {
         for (files, expected) in cases {
             let reading = ptrace_restriction(&files);
             assert_eq!(reading.state, expected, "(ptrace_scope): received {reading:?}");
+        }
+    }
+
+    #[test]
+    fn kernel_lockdown_on_off_and_unknown() {
+        const LOCKDOWN: &str = "/sys/kernel/security/lockdown";
+        let cases = [
+            ("confidentiality", "none integrity [confidentiality]\n", SettingState::On),
+            ("integrity", "none [integrity] confidentiality\n", SettingState::Off),
+            ("none", "[none] integrity confidentiality\n", SettingState::Off),
+            ("no mode selected", "none integrity confidentiality\n", SettingState::Unknown),
+            ("two modes selected", "[none] [integrity] confidentiality\n", SettingState::Unknown),
+            ("an unknown mode", "none integrity [paranoid]\n", SettingState::Unknown),
+            ("an empty file", "", SettingState::Unknown),
+        ];
+        for (case, text, expected) in cases {
+            let reading = kernel_lockdown(&FakeSystemFiles::default().text(LOCKDOWN, text));
+            assert_eq!(
+                reading.state, expected,
+                "({case}): expected {expected:?} | received: {reading:?}"
+            );
+            assert_eq!(reading.setting, MachineSetting::KernelLockdown);
+        }
+        let on = kernel_lockdown(
+            &FakeSystemFiles::default().text(LOCKDOWN, "none integrity [confidentiality]\n"),
+        );
+        assert_eq!(on.detail, "lockdown confidentiality");
+        let integrity = kernel_lockdown(
+            &FakeSystemFiles::default().text(LOCKDOWN, "none [integrity] confidentiality\n"),
+        );
+        assert_eq!(integrity.detail, "lockdown integrity", "(off names the mode)");
+    }
+
+    #[test]
+    fn kernel_lockdown_is_unknown_when_the_file_is_missing_or_unreadable() {
+        let unreadable = FakeSystemFiles {
+            failing: Some(io::ErrorKind::PermissionDenied),
+            ..Default::default()
+        };
+        for (case, files) in [("missing", FakeSystemFiles::default()), ("unreadable", unreadable)] {
+            let reading = kernel_lockdown(&files);
+            assert_eq!(
+                reading.state,
+                SettingState::Unknown,
+                "({case}): expected Unknown | received: {reading:?}"
+            );
+            assert!(
+                reading.detail.starts_with("/sys/kernel/security/lockdown cannot be read"),
+                "({case}): expected the file named | received: {reading:?}"
+            );
         }
     }
 

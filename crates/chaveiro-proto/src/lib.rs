@@ -1116,7 +1116,8 @@ pub struct VaultRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineNote {
     /// Which setting: `disk-encryption`, `swap-encryption`, `hibernation`,
-    /// `ptrace-restriction`, `integrity-protection`, `credential-store` or `suspend-wait`.
+    /// `ptrace-restriction`, `kernel-lockdown`, `integrity-protection`, `credential-store`
+    /// or `suspend-wait`.
     pub setting: String,
     /// `on`, `off` or `unknown`: whether the setting is on, or could not be read.
     pub state: String,
