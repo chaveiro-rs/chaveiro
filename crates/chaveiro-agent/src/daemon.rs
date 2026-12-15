@@ -39,7 +39,7 @@ use chaveiro_ssh::origin::Transport;
 use crate::audit_log::{AuditLimits, AuditLog};
 use crate::baseline::{
     ApprovedPrompter, ConfigBaseline, KeyFileWatch, MacKey, Offer, SystemBaselineFile, VAULT_LABEL,
-    WarningWitness,
+    WarningWitness, account_identity,
 };
 use crate::control::{Caller, serve_control};
 use crate::diagnostics;
@@ -893,11 +893,16 @@ impl DaemonState {
     /// default one, or the first, seals it: one key, so one vault, authenticates it.
     fn vault_key_for_baseline(&self) -> Option<MacKey> {
         let vault = self.default_or_first_vault()?;
-        if !vault.service.state().is_unlocked() {
+        // The account is the one the session holds, not the file's: a login may name
+        // another email than the configuration, or the file may name none (#375).
+        let crate::vault::VaultState::Unlocked { email, .. } = vault.service.state() else {
             return None;
-        }
+        };
         let derived = vault.service.derived_key(VAULT_LABEL)?;
-        Some(MacKey::of_vault(&vault.source, derived))
+        Some(
+            MacKey::of_vault(&vault.source, derived)
+                .with_account(account_identity(&vault.configured_source, &email)),
+        )
     }
 
     /// The keys `config` names and the ones the vault holds, as they stand now, without

@@ -1556,6 +1556,27 @@ the baseline, and a second vault would only be another way past it. The baseline
 which, so a start knows which unlock checks it. A KeePass database opened by
 a key file alone has no such secret and gives no key.
 
+The key is named after the server (or the database path), not the account, so another
+account of the same server derives a key under the same name. A master key change of the
+vault seals the baseline again with the new key, at once, so a restart finds it trusted:
+for the account the baseline names, or the account that derived the key the agent holds
+now. A different key under the same name from another account, as after changing `email`
+in the file or logging in with another email, does not: the agent drops it, leaves the
+baseline as it is, and signs nothing with it later either, whatever the baseline's state,
+since a program that knows its own account's key could otherwise forge a baseline that
+verifies. That account seals the baseline once a dialog approves its source (the warning
+of its vault's dialog, or a reload). The account is the one the session holds, not the
+file's `email`, and an account with no email never counts. A change of email on the
+account itself, made in the server, keeps the user key, and so the key and the baseline.
+Emails compare trimmed and in lowercase, as the KDF takes them as a salt (no Unicode
+normalization: two spellings of one character count as two accounts, which refuses a
+reseal rather than allowing one). Only what concerns the vault the key is of counts: an
+approval of another vault's source, or a baseline that names another vault's account, does
+not vouch for it, and a baseline from before sources were recorded, which names the server
+alone, vouches for no account of it. A KeePass database has no account: a different
+database written at the same path, with another password, cannot be told apart from a
+master key change of the one the baseline names.
+
 What a start does:
 
 - Until an unlock yields the key the baseline names, each key is served with the stricter of
