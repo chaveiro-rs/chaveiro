@@ -994,6 +994,12 @@ runs as root.
   signature, with the touch the key's flags require, and no other device is. A second key
   that does not hold the credential never blinks, and one that does but comes later is left
   alone.
+  - This trusts every FIDO device that is plugged in to say truthfully whether it holds the
+    key, as OpenSSH does. A device that answers "yes" to every check and comes first in node
+    order gets the real request, and so the touch prompt; it cannot sign for the key, so
+    `sshd` refuses what it returns. That is a denial of service a plugged-in device can cause
+    (the request fails, and so does every one after it until the device is removed), not a
+    bypass: the signature that is accepted can only come from the key.
 - The request is the same as on Windows: the key's application, the key handle as the one
   allowed credential, and the SHA-256 of the bytes to sign as the client data hash, so the
   signature is the one `sshd` checks. It waits up to 30 s for the touch, while the key
