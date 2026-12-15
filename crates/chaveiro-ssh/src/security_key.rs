@@ -614,7 +614,37 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use super::Authenticator;
+    use super::ctap::authenticator::HidAuthenticator;
+    use super::ctap::iokit::system_authenticator;
+
+    /// The FIDO devices of this Mac, through one `IOHIDManager` that starts with the first
+    /// security key. One authenticator serves every key, so that its one-request-at-a-time
+    /// guard covers them all: the devices are shared, and a second request would find them
+    /// busy. A manager that did not start is tried again at the next key, once the user
+    /// has allowed the agent under Input Monitoring.
+    pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
+        static SYSTEM: Mutex<Option<Arc<HidAuthenticator>>> = Mutex::new(None);
+        let mut slot = SYSTEM.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(system) = &*slot {
+            return Ok(Arc::clone(system) as Arc<dyn Authenticator>);
+        }
+        let system = Arc::new(system_authenticator().map_err(|error| {
+            format!(
+                "(security key): expected the IOKit HID manager to start | received: {error}; \
+                 see \"Security keys on macOS\" in docs/security.md"
+            )
+        })?);
+        *slot = Some(Arc::clone(&system));
+        Ok(system as Arc<dyn Authenticator>)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod platform {
     use std::sync::Arc;
 
@@ -623,7 +653,7 @@ mod platform {
     pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
         Err(format!(
             "(security key): expected an authenticator for this system | received: none on {}; \
-             security keys are served on Windows and Linux only for now",
+             security keys are served on Windows, Linux and macOS only",
             std::env::consts::OS
         ))
     }

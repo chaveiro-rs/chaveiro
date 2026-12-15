@@ -75,6 +75,31 @@ pub fn is_fido_descriptor(descriptor: &[u8]) -> bool {
     first_usage(descriptor) == Some((FIDO_USAGE_PAGE, FIDO_USAGE_CTAPHID))
 }
 
+/// Where the FIDO devices of a system come from: the nodes the opener can open.
+pub trait HidDiscovery: Send + Sync {
+    /// The nodes of the FIDO devices that are plugged in, in the order they are asked. At
+    /// most a bounded number are listed, from a bounded number read; none when the system
+    /// has no such device or cannot list them.
+    fn devices(&self) -> Vec<PathBuf>;
+
+    /// What a user whose request was refused access to a device has to do, as the end of the
+    /// message that says so.
+    fn permission_advice(&self) -> String;
+}
+
+impl HidDiscovery for Discovery {
+    fn devices(&self) -> Vec<PathBuf> {
+        Self::devices(self)
+    }
+
+    fn permission_advice(&self) -> String {
+        "Give your user access to the security key with a udev rule (a `uaccess` tag for \
+         hidraw devices of FIDO keys), then unplug the key and plug it in again; see \
+         \"Security keys on Linux\" in docs/security.md"
+            .to_owned()
+    }
+}
+
 /// Where the hidraw devices of a system are listed, and where their nodes are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
@@ -298,6 +323,23 @@ mod tests {
         system.add("hidrawX", FIDO_DESCRIPTOR);
 
         assert!(system.discovery().devices().is_empty());
+    }
+
+    #[test]
+    fn the_hidraw_discovery_serves_the_same_devices_through_the_trait_and_advises_a_udev_rule() {
+        let system = FakeSysfs::new("through-trait");
+        system.add("hidraw3", FIDO_DESCRIPTOR);
+        system.add("hidraw1", KEYBOARD_DESCRIPTOR);
+        let discovery: Box<dyn HidDiscovery> = Box::new(system.discovery());
+
+        assert_eq!(discovery.devices(), [system.node("hidraw3")]);
+        let advice = discovery.permission_advice();
+        assert!(
+            advice.contains("udev rule")
+                && advice.contains("uaccess")
+                && advice.contains("Security keys on Linux"),
+            "(advice): expected the udev rule and the docs section | received: {advice}"
+        );
     }
 
     #[test]
