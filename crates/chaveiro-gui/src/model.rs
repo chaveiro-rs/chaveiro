@@ -18,9 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaveiro_i18n::{tr, trn};
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, Response, SecretText, SshKey,
-    SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultFolderWritten, VaultItem,
-    VaultItemType, VaultMoved, VaultQuickUnlock, VaultRow, VaultState, VaultStatus, VaultWritten,
-    capability,
+    SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultFolderWritten,
+    VaultHistoryWritten, VaultItem, VaultItemType, VaultMoved, VaultQuickUnlock, VaultRow,
+    VaultState, VaultStatus, VaultTrashEmptied, VaultWritten, capability,
 };
 
 use crate::activity::{ActivityFilter, ActivityLog};
@@ -29,6 +29,7 @@ use crate::custom_fields::CustomEdit;
 use crate::daemon::DaemonError;
 use crate::fields::{FieldLook, FieldSource, FieldSpec, fields_of, item_type_words};
 use crate::folder_panel::{FolderAction, FolderGates, FolderPanel, FolderWriting};
+use crate::history_panel::{HistoryGates, HistoryPanel, HistoryWriting};
 use crate::item_editor::{ItemEdit, ItemEditor, ItemKind};
 use crate::key_creator::{KeyCreator, NewKeyEdit};
 use crate::login_editor::{LoginEdit, LoginEditor};
@@ -441,6 +442,10 @@ pub struct AppModel {
     moving: Option<Moving>,
     /// The folders panel of a KeePass database, and the folder write whose dialog is up.
     folder_panel: FolderPanel,
+    /// The history panel of a KeePass entry, and the restore whose dialog is up.
+    history_panel: HistoryPanel,
+    /// The write of "Empty the recycle bin" whose dialog is up.
+    emptying: Option<u64>,
     /// The item to select once the list is read again: the one just saved.
     select_after_fetch: Option<String>,
 
@@ -510,6 +515,8 @@ impl AppModel {
             requests_made: 0,
             moving: None,
             folder_panel: FolderPanel::default(),
+            history_panel: HistoryPanel::default(),
+            emptying: None,
             select_after_fetch: None,
             activity: ActivityLog::default(),
             settings: SettingsPage::default(),
@@ -886,7 +893,10 @@ impl AppModel {
             }
             // The field asked for went with its vault; a request of the vault shown now is
             // not this one's to end.
-            Job::GetField { .. } | Job::FetchTrash | Job::FetchFolders => Vec::new(),
+            Job::GetField { .. }
+            | Job::FetchTrash
+            | Job::FetchFolders
+            | Job::FetchHistory { .. } => Vec::new(),
             // Switching vaults waits for these, so they end here only if the vault went
             // away meanwhile: the notice they leave is still the user's to read.
             _ => self.finished(job, outcome, now),
@@ -1017,6 +1027,8 @@ impl AppModel {
         self.close_idle_login_editor();
         self.close_idle_key_creator();
         self.folder_panel.forget();
+        self.history_panel.forget();
+        self.emptying = None;
         self.select_after_fetch = None;
     }
 
@@ -1084,6 +1096,14 @@ impl AppModel {
             Job::WriteFolder { write, what } => {
                 self.folder_write_finished(write, &what, outcome, now)
             }
+            Job::FetchHistory { item_id } => {
+                self.history_arrived(&item_id, outcome);
+                Vec::new()
+            }
+            Job::WriteHistory { write, item_id, number } => {
+                self.history_write_finished(write, &item_id, number, outcome, now)
+            }
+            Job::EmptyTrash { write } => self.trash_emptied(write, outcome, now),
             // Lock all holds no action slot: its answer only asks how things are now.
             Job::LockVaults => self.vaults_locked(outcome, now),
             Job::Login { .. } | Job::Unlock | Job::Lock | Job::Sync => {
@@ -1854,12 +1874,14 @@ impl AppModel {
         }
     }
 
-    /// A write waits for the daemon's dialog: a form's save, a trash or a restore, or a
-    /// change to a folder.
+    /// A write waits for the daemon's dialog: a form's save, a trash or a restore, a
+    /// change to a folder, a version brought back, or the recycle bin emptied.
     fn write_waiting(&self) -> bool {
         self.moving.is_some()
             || self.form_waiting_write().is_some()
             || self.folder_panel.writing().is_some()
+            || self.history_panel.writing().is_some()
+            || self.emptying.is_some()
     }
 
     /// The write whose dialog the open form waits for.
@@ -1912,6 +1934,7 @@ impl AppModel {
     pub fn open_new_login(&mut self) {
         if self.can_open_new() {
             self.folder_panel.close();
+            self.history_panel.close();
             self.login_editor = Some(
                 LoginEditor::new_login()
                     .taking_kinds(self.takes_kinds())
@@ -1925,6 +1948,7 @@ impl AppModel {
     pub fn open_new_item(&mut self, kind: ItemKind) {
         if self.can_open_new() && self.creates(kind) {
             self.folder_panel.close();
+            self.history_panel.close();
             self.item_editor = Some(
                 ItemEditor::new_item(kind)
                     .taking_kinds(self.takes_kinds())
@@ -1961,6 +1985,7 @@ impl AppModel {
         // The form takes the panel's place beside the list.
         if self.form_open() {
             self.folder_panel.close();
+            self.history_panel.close();
         }
     }
 
@@ -2130,6 +2155,16 @@ impl AppModel {
             self.vault_notice = Some(Notice::lasting(Tone::Neutral, text));
             return vec![Effect::Withdraw(moving.write)];
         }
+        if let Some(writing) = self.history_panel.write_ended() {
+            self.vault_notice =
+                Some(Notice::lasting(Tone::Neutral, tr!("Withdrawn: nothing restored.")));
+            return vec![Effect::Withdraw(writing.write)];
+        }
+        if let Some(write) = self.emptying.take() {
+            self.vault_notice =
+                Some(Notice::lasting(Tone::Neutral, tr!("Withdrawn: nothing deleted.")));
+            return vec![Effect::Withdraw(write)];
+        }
         if let Some(writing) = self.folder_panel.write_ended() {
             let text = match (writing.action, writing.for_good) {
                 (FolderAction::Rename, _) => tr!("Withdrawn: no folder renamed."),
@@ -2172,8 +2207,9 @@ impl AppModel {
             if self.form_open() || self.write_waiting() || !self.unlocked() || !self.restores() {
                 return Vec::new();
             }
-            // The trash lists items, not folders: the panel is for the vault's own items.
+            // The trash lists items, not folders: the panels are for the vault's own items.
             self.folder_panel.close();
+            self.history_panel.close();
             let vault = std::mem::take(&mut self.catalog);
             let vault_selected = self.selected.take();
             self.trash = Some(TrashListing {
@@ -2375,6 +2411,292 @@ impl AppModel {
         }
     }
 
+    // The history of a KeePass entry.
+
+    /// Whether the history panel may be on: an unlocked database whose agent lists history,
+    /// shown on its own items rather than the trash. Names of fields and times only: no
+    /// old value passes through the panel.
+    fn history_listed(&self) -> bool {
+        self.unlocked()
+            && self.offers().is_database()
+            && self.trash.is_none()
+            && self.capable("vault-history") == Some(true)
+    }
+
+    /// What the panel's action may do now: the vault takes writes, the agent knows the
+    /// request, no form is open and no write waits.
+    fn history_gates(&self) -> HistoryGates {
+        HistoryGates {
+            can_open: self.history_listed() && self.selected_item().is_some(),
+            restore_offered: self.history_listed()
+                && self.offers().write()
+                && self.capable("vault-history-restore") == Some(true),
+            can_restore: self.history_listed()
+                && self.offers().write()
+                && self.capable("vault-history-restore") == Some(true)
+                && self.write_block(None, false).is_none()
+                && !self.write_waiting()
+                && !self.form_open(),
+        }
+    }
+
+    /// Opens the history panel on the selected item, in the detail's place, and reads its
+    /// versions.
+    pub fn open_history(&mut self) -> Vec<Effect> {
+        if self.history_panel.is_open() || !self.history_gates().can_open || self.form_open() {
+            return Vec::new();
+        }
+        let Some(item) = self.selected_item() else { return Vec::new() };
+        let (id, name) = (item.id.clone(), display_name(item));
+        if self.folder_panel.writing().is_none() {
+            self.folder_panel.close();
+        }
+        self.history_panel.open(&id, &name);
+        self.vault_notice = None;
+        vec![Effect::Run(Job::FetchHistory { item_id: id })]
+    }
+
+    /// Closes the history panel, unless its restore waits for the dialog: that one is
+    /// withdrawn first.
+    pub fn close_history(&mut self) {
+        if self.history_panel.writing().is_none() {
+            self.history_panel.close();
+        }
+    }
+
+    /// Selects the version at `index` of the panel's list.
+    pub fn select_history_version(&mut self, index: usize) {
+        self.history_panel.select(index);
+    }
+
+    /// Brings the selected version back. The daemon's dialog names the fields that change
+    /// and is the confirmation: the window asks nothing of its own.
+    pub fn restore_history_version(&mut self) -> Vec<Effect> {
+        if !self.history_gates().can_restore {
+            return Vec::new();
+        }
+        let (Some(item_id), Some(item), Some(number)) = (
+            self.history_panel.item_id().map(str::to_owned),
+            self.history_panel.item_name().map(str::to_owned),
+            self.history_panel.restorable(),
+        ) else {
+            return Vec::new();
+        };
+        let write = self.next_request();
+        self.history_panel.write_started(HistoryWriting { write, number, item });
+        self.vault_notice = None;
+        vec![Effect::Run(Job::WriteHistory { write, item_id, number })]
+    }
+
+    /// The answer to the read of the versions.
+    fn history_arrived(&mut self, item_id: &str, outcome: Result<Response, DaemonError>) {
+        // Closed, locked or switched meanwhile, or opened on another item: nothing waits for it.
+        if self.history_panel.item_id() != Some(item_id) {
+            return;
+        }
+        self.history_panel.arrived(match outcome {
+            Ok(Response::VaultHistory(history)) => Ok(history.versions),
+            Ok(_) => Err(answered_otherwise_words().to_owned()),
+            Err(error) => Err(words::refusal_words(tr!("list the earlier versions"), &error)),
+        });
+    }
+
+    /// The answer to bringing a version back. One that went through is followed whether or
+    /// not its wait was withdrawn: the dialog may have been answered a moment before.
+    fn history_write_finished(
+        &mut self,
+        write: u64,
+        item_id: &str,
+        number: u32,
+        outcome: Result<Response, DaemonError>,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let ours = self.history_panel.writing().is_some_and(|writing| writing.write == write);
+        if ours {
+            self.history_panel.write_ended();
+        }
+        let mut effects = vec![Effect::PollNow];
+        // The versions and the item are read again: the restore moved the item into them.
+        let read_again = |model: &mut Self, effects: &mut Vec<Effect>| {
+            effects.extend(model.fetch_items_now());
+            if model.history_panel.item_id() == Some(item_id) {
+                model.history_panel.reading();
+                effects.push(Effect::Run(Job::FetchHistory { item_id: item_id.to_owned() }));
+            }
+        };
+        match outcome {
+            Ok(Response::VaultHistoryWritten(written)) => {
+                read_again(self, &mut effects);
+                self.vault_notice = Some(Self::history_restored_notice(&written, number, now));
+            }
+            Ok(_) => {
+                if ours {
+                    self.vault_notice =
+                        Some(Notice::lasting(Tone::Danger, answered_otherwise_words()));
+                }
+            }
+            Err(error) => {
+                if let DaemonError::Refused(refusal) = &error {
+                    // What the window shows is old: another client saved, or changed the
+                    // versions, or the file could not be read.
+                    if matches!(
+                        refusal.reason.as_deref(),
+                        Some("conflict" | "unavailable" | "unknown-version" | "nothing-to-change")
+                    ) {
+                        read_again(self, &mut effects);
+                    }
+                }
+                if ours {
+                    let (tone, text) =
+                        words::write_failure_words(WriteKind::HistoryRestore, &error);
+                    self.vault_notice = Some(Notice::lasting(tone, text));
+                }
+            }
+        }
+        effects
+    }
+
+    /// What the vault line says after a version was brought back.
+    fn history_restored_notice(written: &VaultHistoryWritten, number: u32, now: Instant) -> Notice {
+        let item = &written.item;
+        if let Some(problem) = &written.sync_problem {
+            return Notice::lasting(
+                Tone::Caution,
+                tr!(
+                    "Restored version {number} of {item}, but this device shows it only after \
+                     the next sync: {problem}",
+                    number = number,
+                    item = item,
+                    problem = problem
+                ),
+            );
+        }
+        Notice::passing(
+            Tone::Good,
+            tr!(
+                "Restored version {number} of {item}; the item as it was is the newest version \
+                 now.",
+                number = number,
+                item = item
+            ),
+            now,
+        )
+    }
+
+    // Emptying the recycle bin of a KeePass database.
+
+    /// Whether the window offers "Empty the recycle bin" for the vault: an unlocked
+    /// database that takes writes, whose agent deletes the bin for good.
+    fn empty_trash_offered(&self) -> bool {
+        self.unlocked()
+            && self.offers().write()
+            && self.offers().is_database()
+            && self.capable("vault-trash-empty") == Some(true)
+    }
+
+    /// Whether "Empty the recycle bin" may go now: the trash is shown and read, and nothing
+    /// waits for a dialog.
+    fn can_empty_trash(&self) -> bool {
+        self.trash.as_ref().is_some_and(|trash| !trash.loading)
+            && self.empty_trash_offered()
+            && !self.write_waiting()
+    }
+
+    /// Deletes everything in the recycle bin for good. The daemon's dialog says how much
+    /// goes and is the confirmation: the window asks nothing of its own.
+    pub fn empty_trash(&mut self) -> Vec<Effect> {
+        if !self.can_empty_trash() || self.form_open() {
+            return Vec::new();
+        }
+        let write = self.next_request();
+        self.emptying = Some(write);
+        self.vault_notice = None;
+        vec![Effect::Run(Job::EmptyTrash { write })]
+    }
+
+    /// The answer to emptying the recycle bin. One that went through is followed whether or
+    /// not its wait was withdrawn.
+    fn trash_emptied(
+        &mut self,
+        write: u64,
+        outcome: Result<Response, DaemonError>,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let ours = self.emptying == Some(write);
+        if ours {
+            self.emptying = None;
+        }
+        let mut effects = vec![Effect::PollNow];
+        // The trash on screen and the folders list what the bin held: both are read again.
+        let read_again = |model: &mut Self, effects: &mut Vec<Effect>| {
+            if let Some(trash) = &mut model.trash {
+                trash.loading = true;
+                effects.push(Effect::Run(Job::FetchTrash));
+            }
+            effects.extend(model.fetch_items_now());
+            effects.extend(model.read_folders_now());
+        };
+        match outcome {
+            Ok(Response::VaultTrashEmptied(emptied)) => {
+                read_again(self, &mut effects);
+                self.vault_notice = Some(Self::trash_emptied_notice(&emptied, now));
+            }
+            Ok(_) => {
+                if ours {
+                    self.vault_notice =
+                        Some(Notice::lasting(Tone::Danger, answered_otherwise_words()));
+                }
+            }
+            Err(error) => {
+                if let DaemonError::Refused(refusal) = &error
+                    && matches!(
+                        refusal.reason.as_deref(),
+                        Some("conflict" | "unavailable" | "nothing-to-empty")
+                    )
+                {
+                    read_again(self, &mut effects);
+                }
+                if ours {
+                    let (tone, text) = words::write_failure_words(WriteKind::TrashEmpty, &error);
+                    self.vault_notice = Some(Notice::lasting(tone, text));
+                }
+            }
+        }
+        effects
+    }
+
+    /// What the vault line says after the recycle bin was emptied.
+    fn trash_emptied_notice(emptied: &VaultTrashEmptied, now: Instant) -> Notice {
+        if let Some(problem) = &emptied.sync_problem {
+            return Notice::lasting(
+                Tone::Caution,
+                tr!(
+                    "Emptied the recycle bin, but this device shows it only after the next \
+                     sync: {problem}",
+                    problem = problem
+                ),
+            );
+        }
+        let items =
+            trn!("{count} item", "{count} items", u64::from(emptied.items), count = emptied.items);
+        let folders = trn!(
+            "{count} folder",
+            "{count} folders",
+            u64::from(emptied.folders),
+            count = emptied.folders
+        );
+        Notice::passing(
+            Tone::Good,
+            tr!(
+                "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can \
+                 restore them.",
+                items = items,
+                folders = folders
+            ),
+            now,
+        )
+    }
+
     /// Opens the folders panel in the detail's place, with the folder the list is filtered
     /// to selected, and reads the folders. A form that is open keeps its place and says why
     /// the panel did not open: it holds the folder name of its item as it was read, and a
@@ -2396,6 +2718,8 @@ impl AppModel {
             FolderFilter::Named(path) => Some(path.clone()),
             FolderFilter::All | FolderFilter::Unfiled => None,
         };
+        // One panel takes the detail's place at a time.
+        self.close_history();
         self.folder_panel.open(filtered.as_deref());
         self.vault_notice = None;
         vec![Effect::Run(Job::FetchFolders)]
@@ -2822,6 +3146,30 @@ impl AppModel {
         if let Some(writing) = self.folder_panel.writing() {
             return writing.wait_words(master);
         }
+        if let Some(HistoryWriting { number, item, .. }) = self.history_panel.writing() {
+            return if master {
+                tr!(
+                    "Type the master password in the chaveiro dialog to restore version \
+                     {number} of {item}…",
+                    number = number,
+                    item = item
+                )
+            } else {
+                tr!(
+                    "Approve in the chaveiro dialog to restore version {number} of {item}…",
+                    number = number,
+                    item = item
+                )
+            };
+        }
+        if self.emptying.is_some() {
+            return if master {
+                tr!("Type the master password in the chaveiro dialog to empty the recycle bin for good…")
+                    .to_owned()
+            } else {
+                tr!("Approve in the chaveiro dialog to empty the recycle bin for good…").to_owned()
+            };
+        }
         // One whole sentence for each answer and action, so no language has to glue pieces.
         match &self.moving {
             Some(Moving { item_id, to: Some(to), .. }) => {
@@ -2895,6 +3243,9 @@ impl AppModel {
                 Vec::new()
             },
             can_restore: item_free && self.trash.is_some(),
+            empty_trash_offered: self.trash.is_some() && self.empty_trash_offered(),
+            can_empty_trash: unlocked && !waiting && !self.form_open() && self.can_empty_trash(),
+            emptying: self.emptying.is_some(),
             deletes_for_good,
             blocked: Self::write_block_words(
                 edit_block.as_ref(),
@@ -3494,6 +3845,7 @@ impl AppModel {
             // The detail of the item takes the panel's place; a panel with a write waiting
             // stays, for its Withdraw.
             self.close_folders();
+            self.close_history();
             return Vec::new();
         }
         let Some((vault, id)) = self.other_item_at(index - self.catalog.len()) else {
@@ -4262,6 +4614,7 @@ impl AppModel {
             marks_vaults: self.marks_vaults(),
             search_elsewhere: self.vault_to_search_from().is_some(),
             folders: self.folder_panel.view(&self.folder_gates()),
+            history: self.history_panel.view(self.history_gates()),
         }
     }
 

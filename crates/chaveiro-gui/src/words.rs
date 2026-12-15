@@ -609,9 +609,19 @@ pub enum WriteKind {
     FolderDelete,
     /// A folder brought back from the recycle bin.
     FolderRestore,
+    /// An earlier version of an item brought back.
+    HistoryRestore,
+    /// The recycle bin emptied for good.
+    TrashEmpty,
 }
 
 impl WriteKind {
+    /// The write changes the database as a file and not one server's item: a folder, the
+    /// history of an item, or the recycle bin. Its conflict is the whole file's.
+    const fn is_database_write(self) -> bool {
+        self.is_folder() || matches!(self, Self::HistoryRestore | Self::TrashEmpty)
+    }
+
     /// The write changes a folder, not an item.
     const fn is_folder(self) -> bool {
         matches!(
@@ -746,7 +756,10 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
         WriteKind::Save => tr!("Not saved"),
         WriteKind::Trash => tr!("Not moved to the trash"),
         WriteKind::Delete | WriteKind::FolderDelete => tr!("Not deleted"),
-        WriteKind::Restore | WriteKind::FolderRestore => tr!("Not restored"),
+        WriteKind::Restore | WriteKind::FolderRestore | WriteKind::HistoryRestore => {
+            tr!("Not restored")
+        }
+        WriteKind::TrashEmpty => tr!("Not emptied"),
         WriteKind::NewKey => tr!("Not created"),
         WriteKind::Move | WriteKind::FolderMove => tr!("Not moved"),
         WriteKind::FolderRename => tr!("Not renamed"),
@@ -764,7 +777,9 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
         | WriteKind::FolderMove
         | WriteKind::FolderRemove
         | WriteKind::FolderDelete
-        | WriteKind::FolderRestore => tr!("try again"),
+        | WriteKind::FolderRestore
+        | WriteKind::HistoryRestore
+        | WriteKind::TrashEmpty => tr!("try again"),
         WriteKind::NewKey => tr!("create it again"),
     };
     let DaemonError::Refused(refusal) = error else {
@@ -780,6 +795,8 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
             WriteKind::FolderRemove => tr!("move the folder to the recycle bin"),
             WriteKind::FolderDelete => tr!("delete the folder for good"),
             WriteKind::FolderRestore => tr!("restore the folder"),
+            WriteKind::HistoryRestore => tr!("restore the version"),
+            WriteKind::TrashEmpty => tr!("empty the recycle bin"),
         };
         return (Tone::Danger, refusal_words(doing, error));
     };
@@ -850,14 +867,35 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
                 | "nothing-to-change"
                 | "name-taken"
                 | "named-by-entry"
-                | "not-a-keepass-database",
+                | "not-a-keepass-database"
+                | "no-history"
+                | "unknown-version"
+                | "nothing-to-empty",
             ),
-        ) if kind.is_folder() => (
+        ) if kind.is_database_write() => (
             Tone::Caution,
             tr!(
                 "{not_done}: nothing changed.\n{message}",
                 not_done = not_done,
                 message = refusal.message
+            ),
+        ),
+        (_, Some("conflict")) if kind == WriteKind::HistoryRestore => (
+            Tone::Caution,
+            tr!(
+                "{not_done}: the item changed in the database since this window read it, so \
+                 nothing was written. The versions are read again; look at them, then {again}.",
+                not_done = not_done,
+                again = again
+            ),
+        ),
+        (_, Some("conflict")) if kind == WriteKind::TrashEmpty => (
+            Tone::Caution,
+            tr!(
+                "{not_done}: the recycle bin changed in the database since this window read it, \
+                 so nothing was deleted. Look at the trash again, then {again}.",
+                not_done = not_done,
+                again = again
             ),
         ),
         (_, Some("conflict")) if kind.is_folder() => (
@@ -873,6 +911,16 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
             tr!(
                 "{not_done}: the database could not be read or written. The folders are read \
                  again; look at them before you {again}.\n{message}",
+                not_done = not_done,
+                again = again,
+                message = refusal.message
+            ),
+        ),
+        (_, Some("unavailable")) if kind.is_database_write() => (
+            Tone::Danger,
+            tr!(
+                "{not_done}: the database could not be read or written. Look at it again before \
+                 you {again}.\n{message}",
                 not_done = not_done,
                 again = again,
                 message = refusal.message
@@ -1151,6 +1199,97 @@ mod tests {
             );
             assert_eq!(
                 text.contains(cli_hint),
+                shows_message,
+                "({kind:?}): expected the agent's message {} | received: {text:?}",
+                if shows_message { "shown" } else { "left out" }
+            );
+        }
+    }
+
+    #[test]
+    fn history_and_recycle_bin_failures_name_the_action_and_show_the_agents_message_only_where_it_helps()
+     {
+        let hint = "`chaveiro vault history` lists them";
+        let message = format!("(vault history restore \"Intranet\"): expected a version | {hint}");
+        let with_reason = |code: ErrorCode, reason: &str| {
+            DaemonError::Refused(ControlError::new(code, message.clone()).with_reason(reason))
+        };
+        let cases = [
+            (
+                WriteKind::HistoryRestore,
+                with_reason(ErrorCode::Failed, "unknown-version"),
+                Tone::Caution,
+                "Not restored: nothing changed.\n(vault history restore",
+                true,
+            ),
+            (
+                WriteKind::HistoryRestore,
+                with_reason(ErrorCode::Failed, "nothing-to-change"),
+                Tone::Caution,
+                "Not restored: nothing changed.",
+                true,
+            ),
+            (
+                WriteKind::HistoryRestore,
+                with_reason(ErrorCode::Failed, "conflict"),
+                Tone::Caution,
+                "Not restored: the item changed in the database since this window read it, so \
+                 nothing was written. The versions are read again",
+                false,
+            ),
+            (
+                WriteKind::HistoryRestore,
+                with_reason(ErrorCode::Failed, "unavailable"),
+                Tone::Danger,
+                "Not restored: the database could not be read or written. Look at it again \
+                 before you try again.",
+                true,
+            ),
+            (
+                WriteKind::HistoryRestore,
+                with_reason(ErrorCode::NotApproved, "user-denied"),
+                Tone::Neutral,
+                "Not restored: denied in the dialog.",
+                false,
+            ),
+            (
+                WriteKind::TrashEmpty,
+                with_reason(ErrorCode::Failed, "nothing-to-empty"),
+                Tone::Caution,
+                "Not emptied: nothing changed.",
+                true,
+            ),
+            (
+                WriteKind::TrashEmpty,
+                with_reason(ErrorCode::Failed, "conflict"),
+                Tone::Caution,
+                "Not emptied: the recycle bin changed in the database since this window read \
+                 it, so nothing was deleted.",
+                false,
+            ),
+            (
+                WriteKind::TrashEmpty,
+                with_reason(ErrorCode::NotApproved, "user-denied"),
+                Tone::Neutral,
+                "Not emptied: denied in the dialog.",
+                false,
+            ),
+            (
+                WriteKind::TrashEmpty,
+                DaemonError::Failed("(socket): broken pipe".into()),
+                Tone::Danger,
+                "empty the recycle bin",
+                false,
+            ),
+        ];
+        for (kind, error, tone, words, shows_message) in cases {
+            let (got_tone, text) = write_failure_words(kind, &error);
+            assert!(
+                got_tone == tone && text.contains(words),
+                "({kind:?}, {error:?}): expected {tone:?} with {words:?} | received: {got_tone:?}, {text:?}"
+            );
+            assert_eq!(
+                text.contains(hint),
                 shows_message,
                 "({kind:?}): expected the agent's message {} | received: {text:?}",
                 if shows_message { "shown" } else { "left out" }

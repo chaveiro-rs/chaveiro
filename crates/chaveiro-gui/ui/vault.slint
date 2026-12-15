@@ -10,6 +10,7 @@ import { PaneDivider, Badge, FlatButton, Icons, StatePanel, Tones } from "widget
 import { LoginForm } from "login.slint";
 import { ItemForm } from "item.slint";
 import { FoldersPanel } from "folders.slint";
+import { HistoryPanel } from "history.slint";
 
 // State the window's parts share without the host: requests to put the keyboard in the
 // search field, with text typed elsewhere to add to it, and to open the New menu.
@@ -940,6 +941,7 @@ component UnlockedVault inherits VerticalLayout {
     property <int> selected-row: App.selected-row;
     property <bool> form-open: App.form-open;
     property <bool> folders-open: App.folders-open;
+    property <bool> history-open: App.history-open;
     // The footer's counts: all the items, or how many of them the search leaves. The
     // plural follows the total, as "2 of 1" cannot happen.
     property <string> item-counts: App.visible-count == App.item-count ? @tr("{n} item" | "{n} items" % App.item-count) : @tr("{} of {n} item" | "{} of {n} items" % App.item-count, App.visible-count);
@@ -955,6 +957,12 @@ component UnlockedVault inherits VerticalLayout {
     // Likewise when the folders panel closes.
     changed folders-open => {
         if (!root.folders-open) {
+            search.focus();
+        }
+    }
+
+    changed history-open => {
+        if (!root.history-open) {
             search.focus();
         }
     }
@@ -1069,6 +1077,52 @@ component UnlockedVault inherits VerticalLayout {
             }
         }
 
+        // The history of the selected KeePass entry. The icon alone, as for the folders.
+        if App.history-offered: VerticalLayout {
+            alignment: center;
+            FlatButton {
+                icon: Icons.restore;
+                label: @tr("History");
+                show-label: false;
+                tip: @tr("Earlier versions of this entry, and restoring one");
+                toggle: true;
+                on: App.history-open;
+                clicked => {
+                    Actions.history-open(!App.history-open);
+                }
+            }
+        }
+
+        // In the trash of a database: delete everything in it for good. The agent's dialog
+        // says how much goes and confirms; while it is up, the button gives way to Withdraw.
+        if App.trash-empty-offered && !App.trash-emptying: VerticalLayout {
+            alignment: center;
+            FlatButton {
+                icon: Icons.trash;
+                label: @tr("Empty the recycle bin");
+                show-label: root.expanded-toolbar;
+                tip: @tr("Delete everything in the recycle bin for good");
+                enabled: App.can-empty-trash;
+                clicked => {
+                    Actions.empty-trash();
+                }
+            }
+        }
+
+        if App.trash-emptying: VerticalLayout {
+            alignment: center;
+            FlatButton {
+                icon: Icons.close;
+                label: @tr("Withdraw");
+                show-label: root.expanded-toolbar;
+                tip: App.write-wait-text;
+                spoken: @tr("Withdraw the request and close the dialog");
+                clicked => {
+                    Actions.withdraw-write();
+                }
+            }
+        }
+
         // New: the login button and the menu of the other kinds. A source that is only read
         // has neither.
         if App.writes-offered: NewItemMenu {
@@ -1174,7 +1228,7 @@ component UnlockedVault inherits VerticalLayout {
             detail := DetailPane {
                 width: parent.width;
                 height: parent.height;
-                visible: App.has-detail && !App.form-open && !App.folders-open;
+                visible: App.has-detail && !App.form-open && !App.folders-open && !App.history-open;
                 back => {
                     search.focus();
                 }
@@ -1182,6 +1236,11 @@ component UnlockedVault inherits VerticalLayout {
 
             // Over the detail, like the forms; Esc closes it.
             if App.folders-open: FoldersPanel {
+                width: parent.width;
+                height: parent.height;
+            }
+
+            if App.history-open: HistoryPanel {
                 width: parent.width;
                 height: parent.height;
             }

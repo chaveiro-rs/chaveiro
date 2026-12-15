@@ -23,6 +23,7 @@
 //! | `secrets.json` | made-up field values by item id: `{"<id>": {"password": "..."}}` |
 //! | `trash.json` | the answer to `vault-trashed`: the items in the trash; none when absent |
 //! | `audit.json` | the answer to `audit-tail`: records, oldest first; none when absent |
+//! | `history.json` | the earlier versions of KeePass entries by item id, oldest first: `{"<id>": [{"saved": "<RFC 3339>", "differs": [{"field": "password"}]}]}`; none when absent |
 //! | `folders.json` | the folders of a KeePass database, the empty ones and those in the recycle bin too; the folders of the items when absent |
 //!
 //! The secrets are invented for the fixtures and protect nothing. The records of
@@ -37,7 +38,8 @@
 //! `vault-trashed`, and passwords come from `chaveiro-passgen`, the agent's generator. The
 //! scenario names the items the account would not write and the edits the server takes for
 //! a conflict, so those answers can be seen. A KeePass database also lists, renames, moves,
-//! removes and restores its folders, and a Bitwarden vault refuses those as the agent does.
+//! removes and restores its folders, lists the history of an entry and restores a version of
+//! it, and empties its recycle bin for good; a Bitwarden vault refuses those as the agent does.
 //!
 //! Quick unlock is off and available unless the scenario says otherwise, whatever system
 //! the fixture runs on; turning it on waits for the dialog, as an unlock does. An agent
@@ -49,6 +51,7 @@
 //! settings requests.
 
 mod folders;
+mod history;
 pub mod several_vaults;
 
 use std::collections::HashMap;
@@ -171,13 +174,18 @@ const ITEM_TYPE_REQUESTS: [&str; 8] = [
     "vault-trashed",
 ];
 
-/// The requests an agent older than the folders of a KeePass database does not know.
-const FOLDER_REQUESTS: [&str; 5] = [
+/// The requests an agent older than the folders, the history and the emptied recycle bin of
+/// a KeePass database does not know.
+const DATABASE_REQUESTS: [&str; 9] = [
     "vault-folders",
     "vault-folder-rename",
     "vault-folder-move",
     "vault-folder-remove",
     "vault-folder-restore",
+    "vault-history",
+    "vault-history-restore",
+    "vault-history-remove",
+    "vault-trash-empty",
 ];
 
 /// The canned data and what the session changed in it.
@@ -196,6 +204,8 @@ struct FixtureState {
     items: Vec<VaultItem>,
     /// The folders of a KeePass database, which a folder write changes with its items.
     folders: folders::FolderTree,
+    /// The earlier versions of the entries of a KeePass database, by item id.
+    histories: history::Histories,
     /// The items in the trash, which keep their secrets for a restore.
     trash: Vec<VaultItem>,
     /// Every item's made-up values by id, the trash's included. Besides the secrets by
@@ -489,6 +499,10 @@ impl FixtureDaemon {
             None => folders::FolderTree::default(),
         };
         folders.include_folders_of(&items);
+        let histories: history::Histories = match find_file(&directories, "history.json") {
+            Some(path) => read_json(&path, "the history of the entries")?,
+            None => history::Histories::new(),
+        };
         let mut items = items;
         let mut trash: Vec<VaultItem> = match find_file(&directories, "trash.json") {
             Some(path) => read_json(&path, "a list of vault items")?,
@@ -567,6 +581,7 @@ impl FixtureDaemon {
                 keys,
                 items,
                 folders,
+                histories,
                 trash,
                 secrets,
                 audit,
@@ -1363,7 +1378,7 @@ impl FixtureDaemon {
                 listed.retain(|name| {
                     !ITEM_TYPE_REQUESTS.contains(&name.as_str())
                         && !QUICK_UNLOCK_REQUESTS.contains(&name.as_str())
-                        && !FOLDER_REQUESTS.contains(&name.as_str())
+                        && !DATABASE_REQUESTS.contains(&name.as_str())
                 });
             }
             status.capabilities = Some(listed);
@@ -2804,6 +2819,9 @@ impl FixtureDaemon {
             | Request::VaultFolderMove { .. }
             | Request::VaultFolderRemove { .. }
             | Request::VaultFolderRestore { .. }
+            | Request::VaultHistoryRestore { .. }
+            | Request::VaultHistoryRemove { .. }
+            | Request::VaultTrashEmpty
                 if !vault.supports.write =>
             {
                 refused(chaveiro_proto::SourceOperation::Write)
@@ -3031,6 +3049,9 @@ impl FixtureDaemon {
             | Request::VaultFolderMove { .. }
             | Request::VaultFolderRemove { .. }
             | Request::VaultFolderRestore { .. }
+            | Request::VaultHistory { .. }
+            | Request::VaultHistoryRestore { .. }
+            | Request::VaultTrashEmpty
                 if self.scenario.without_events || self.scenario.without_item_types =>
             {
                 Err(refusal(
@@ -3055,13 +3076,15 @@ impl FixtureDaemon {
             Request::VaultFolderRestore { folder } => {
                 self.write_folder(&folders::FolderChange::Restore { folder }, withdrawal)
             }
+            Request::VaultHistory { item, .. } => self.list_history(item),
+            Request::VaultHistoryRestore { item, number } => {
+                self.restore_history(item, *number, withdrawal)
+            }
+            Request::VaultTrashEmpty => self.empty_trash(withdrawal),
             // The window sends none of these: they are commands of the CLI.
             Request::VaultKeepassCreate { .. }
             | Request::VaultKeepassChangeKey { .. }
             | Request::VaultApproveSource
-            | Request::VaultTrashEmpty
-            | Request::VaultHistory { .. }
-            | Request::VaultHistoryRestore { .. }
             | Request::VaultHistoryRemove { .. }
             | Request::VaultMove { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,

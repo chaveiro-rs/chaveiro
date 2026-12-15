@@ -331,6 +331,51 @@ msgid_plural "Moves the folder and the {count} items in it to the recycle bin, w
 msgstr[0] "Move a pasta e o {count} item dentro dela para a lixeira, de onde esta lista pode restaurá-la."
 msgstr[1] "Move a pasta e os {count} itens dentro dela para a lixeira, de onde esta lista pode restaurá-la."
 
+msgid "{item} has no earlier versions."
+msgstr "{item} não tem versões anteriores."
+
+msgid "This version is the same as the item now: nothing to restore."
+msgstr "Esta versão é igual ao item agora: não há o que restaurar."
+
+msgid "The item as it is now goes into the history, so the restore can be undone. Brings back: {fields}."
+msgstr "O item como está agora vai para o histórico, então dá para desfazer a restauração. Traz de volta: {fields}."
+
+msgid "time not recorded"
+msgstr "hora não registrada"
+
+msgid "Version {number}"
+msgstr "Versão {number}"
+
+msgid "same as now"
+msgstr "igual ao atual"
+
+msgid "title"
+msgstr "título"
+
+msgid "user name"
+msgstr "nome de usuário"
+
+msgid "password"
+msgstr "senha"
+
+msgid "URL"
+msgstr "URL"
+
+msgid "notes"
+msgstr "notas"
+
+msgid "field {name}"
+msgstr "campo {name}"
+
+msgid "attachment {name}"
+msgstr "anexo {name}"
+
+msgid "tags"
+msgstr "etiquetas"
+
+msgid "other settings"
+msgstr "outras configurações"
+
 msgid "Optional"
 msgstr "Opcional"
 
@@ -931,6 +976,26 @@ msgstr "Retirado: nenhuma pasta foi restaurada."
 msgid "list the trash"
 msgstr "listar a lixeira"
 
+msgid "list the earlier versions"
+msgstr "listar as versões anteriores"
+
+msgid "Restored version {number} of {item}, but this device shows it only after the next sync: {problem}"
+msgstr "Versão {number} de {item} restaurada, mas este dispositivo só a mostra depois da próxima sincronização: {problem}"
+
+msgid "Restored version {number} of {item}; the item as it was is the newest version now."
+msgstr "Versão {number} de {item} restaurada; o item como era agora é a versão mais recente."
+
+msgid "Emptied the recycle bin, but this device shows it only after the next sync: {problem}"
+msgstr "Lixeira esvaziada, mas este dispositivo só mostra isso depois da próxima sincronização: {problem}"
+
+msgid "{count} folder"
+msgid_plural "{count} folders"
+msgstr[0] "{count} pasta"
+msgstr[1] "{count} pastas"
+
+msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
+msgstr "Lixeira esvaziada: {items} e {folders} excluídos de vez; nada pode restaurá-los."
+
 msgid "Save or cancel the open form first: it holds a folder name that a change to the folders would leave behind."
 msgstr "Salve ou cancele antes o formulário aberto: ele guarda o nome de uma pasta que uma mudança nas pastas deixaria para trás."
 
@@ -985,6 +1050,18 @@ msgstr "{item} movido para {to}; o original em {from} foi excluído de vez."
 
 msgid "Moved {item} to {to}; the original is in the trash of {from}."
 msgstr "{item} movido para {to}; o original está na lixeira de {from}."
+
+msgid "Type the master password in the chaveiro dialog to restore version {number} of {item}…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para restaurar a versão {number} de {item}…"
+
+msgid "Approve in the chaveiro dialog to restore version {number} of {item}…"
+msgstr "Aprove no diálogo do chaveiro para restaurar a versão {number} de {item}…"
+
+msgid "Type the master password in the chaveiro dialog to empty the recycle bin for good…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para esvaziar a lixeira de vez…"
+
+msgid "Approve in the chaveiro dialog to empty the recycle bin for good…"
+msgstr "Aprove no diálogo do chaveiro para esvaziar a lixeira de vez…"
 
 msgid "the item"
 msgstr "o item"
@@ -2094,6 +2171,9 @@ msgstr "Não apagado"
 msgid "Not restored"
 msgstr "Não restaurado"
 
+msgid "Not emptied"
+msgstr "Não esvaziada"
+
 msgid "Not created"
 msgstr "Não criada"
 
@@ -2142,6 +2222,12 @@ msgstr "apagar a pasta de vez"
 msgid "restore the folder"
 msgstr "restaurar a pasta"
 
+msgid "restore the version"
+msgstr "restaurar a versão"
+
+msgid "empty the recycle bin"
+msgstr "esvaziar a lixeira"
+
 msgid "{not_done}: denied in the dialog."
 msgstr "{not_done}: negado no diálogo."
 
@@ -2163,11 +2249,20 @@ msgstr "{not_done}: nenhuma conta está conectada neste dispositivo. Entre antes
 msgid "{not_done}: the folder is no longer where this window listed it. The list is read again."
 msgstr "{not_done}: a pasta não está mais onde esta janela a listou. A lista é lida de novo."
 
+msgid "{not_done}: the item changed in the database since this window read it, so nothing was written. The versions are read again; look at them, then {again}."
+msgstr "{not_done}: o item mudou no banco de dados desde que esta janela o leu, então nada foi gravado. As versões são lidas de novo; confira-as e depois {again}."
+
+msgid "{not_done}: the recycle bin changed in the database since this window read it, so nothing was deleted. Look at the trash again, then {again}."
+msgstr "{not_done}: a lixeira mudou no banco de dados desde que esta janela a leu, então nada foi apagado. Veja a lixeira de novo e depois {again}."
+
 msgid "{not_done}: the database changed elsewhere since this window read it, so nothing was written. The folders are read again; make the change again."
 msgstr "{not_done}: o banco de dados mudou em outro lugar desde que esta janela o leu, então nada foi gravado. As pastas são lidas de novo; faça a alteração outra vez."
 
 msgid "{not_done}: the database could not be read or written. The folders are read again; look at them before you {again}.\n{message}"
 msgstr "{not_done}: não foi possível ler ou gravar o banco de dados. As pastas são lidas de novo; confira-as antes de {again}.\n{message}"
+
+msgid "{not_done}: the database could not be read or written. Look at it again before you {again}.\n{message}"
+msgstr "{not_done}: não foi possível ler ou gravar o banco de dados. Confira-o de novo antes de {again}.\n{message}"
 
 msgid "{not_done}: the item changed on another device since the last sync. Sync (Ctrl+R) to bring the newer version, then make the change again."
 msgstr "{not_done}: o item mudou em outro dispositivo desde a última sincronização. Sincronize (Ctrl+R) para trazer a versão mais nova e, depois, faça a alteração de novo."
@@ -2389,6 +2484,18 @@ msgstr "Um campo que o item já tem mantém o nome e o tipo; digite um valor, ou
 msgid "Add a field"
 msgstr "Adicionar um campo"
 
+msgid "History of {}"
+msgstr "Histórico de {}"
+
+msgid "The earlier versions of this entry, oldest first. They show which fields differ from the entry now, never what those fields held."
+msgstr "As versões anteriores desta entrada, da mais antiga à mais recente. Mostram quais campos diferem da entrada agora, nunca o que esses campos continham."
+
+msgid "Reading the earlier versions…"
+msgstr "Lendo as versões anteriores…"
+
+msgid "Earlier versions of the entry"
+msgstr "Versões anteriores da entrada"
+
 msgid "Remove the {}"
 msgstr "Remover {}"
 
@@ -2507,9 +2614,6 @@ msgstr "NOME DE USUÁRIO"
 
 msgid "PASSWORD"
 msgstr "SENHA"
-
-msgid "password"
-msgstr "senha"
 
 msgid "Hide"
 msgstr "Ocultar"
@@ -2757,6 +2861,18 @@ msgstr "Buscar no cofre"
 
 msgid "Rename, move, remove and restore the database's folders"
 msgstr "Renomear, mover, remover e restaurar as pastas do banco de dados"
+
+msgid "History"
+msgstr "Histórico"
+
+msgid "Earlier versions of this entry, and restoring one"
+msgstr "Versões anteriores desta entrada e restauração de uma delas"
+
+msgid "Empty the recycle bin"
+msgstr "Esvaziar a lixeira"
+
+msgid "Delete everything in the recycle bin for good"
+msgstr "Exclui de vez tudo o que há na lixeira"
 
 msgid "Syncing"
 msgstr "Sincronizando"

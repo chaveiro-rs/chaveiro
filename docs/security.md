@@ -2144,7 +2144,12 @@ When the vault is a KeePass database file, the above holds with these difference
   card's last four digits, is worked out at the read. Every other value is sealed: the
   password, the notes, custom fields (shown or hidden), the strings of a TOTP seed, a
   card's number and code, an identity's numbers, and every attachment, SSH keys included.
-  The earlier versions of an entry, its history, are not held at all. A `vault get` opens
+  The earlier versions of an entry, its history, are not held at all: `vault history` and
+  the window's History panel open the file for the one request, compare each version's
+  strings with the entry's inside the editor, and answer with when each was saved and the
+  names of the fields that differ, never a value. A restore or a removal of history goes
+  through the write dialog, which names the fields and starts a removal on the answer that
+  keeps them. A `vault get` opens
   the one value it asks for, a TOTP code the strings of its seed, a signature the key's
   attachment and the password that may be its passphrase, and an edit every string of the
   entry it changes. Each copy is wiped once the request is answered, except the value of a

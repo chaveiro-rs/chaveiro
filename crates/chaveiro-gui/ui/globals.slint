@@ -210,6 +210,16 @@ export struct FolderRow {
     trashed: bool,
 }
 
+// One earlier version of a KeePass entry, in the history panel.
+export struct HistoryRow {
+    // "Version 2".
+    label: string,
+    // When it was saved, in local time.
+    saved: string,
+    // The fields it differs from the entry in, or that it is the same.
+    differs: string,
+}
+
 export global App {
     // Zero follows the window. Keep manual widths across section changes.
     in-out property <length> sidebar-size;
@@ -342,6 +352,29 @@ export global App {
     in property <string> folder-remove-note;
     in property <bool> folder-can-restore;
     in property <string> folder-restore-note;
+
+    // The history panel of a KeePass entry, in the detail's place while it is open. It is
+    // offered when the source is a database whose agent lists history and an item is
+    // selected. Field names and times only: no old value reaches the window.
+    in property <bool> history-offered;
+    in property <bool> history-open;
+    in property <string> history-item-name;
+    in property <bool> history-loading;
+    in property <string> history-problem;
+    in property <string> history-empty-text;
+    in property <[HistoryRow]> history-rows;
+    in property <int> history-selected: -1;
+    // The agent restores versions and the source takes writes: the button is there.
+    in property <bool> history-restore-offered;
+    in property <bool> history-can-restore;
+    in property <string> history-restore-note;
+
+    // "Empty the recycle bin", in the toolbar while the trash is shown: offered where the
+    // agent deletes for good, enabled when nothing waits, and replaced by Withdraw while its
+    // dialog is up.
+    in property <bool> trash-empty-offered;
+    in property <bool> can-empty-trash;
+    in property <bool> trash-emptying;
 
     // The login form, in the detail's place while it is open. The form of a note, a card or
     // an identity shares `form-open` and the properties of the title, the name, the
@@ -565,6 +598,13 @@ export global Actions {
     callback folder-rename-text(string);
     callback folder-choose-target(int);
     callback folder-change(string);
+    // The history panel: open (true) or close (false) it, select the version at an index
+    // of `App.history-rows`, and ask the agent to restore it.
+    callback history-open(bool);
+    callback history-select(int);
+    callback history-restore();
+    // Deletes everything in the recycle bin for good, after the agent's dialog.
+    callback empty-trash();
     // Lists the trash (true) or the vault's items (false).
     callback show-trash(bool);
     // The item form: typed text of the field of a key, the choice at an index of its

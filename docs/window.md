@@ -157,7 +157,9 @@ file again when it changes, and the list follows. Reading, searching and copying
 and the SSH keys of the file, work as for an account. With an agent that does not write
 to databases yet, the window offers none of the writes. The folders of the file, empty ones
 and those in the recycle bin included, can be renamed, moved, removed and restored; see
-[The folders of a KeePass database](#the-folders-of-a-keepass-database).
+[The folders of a KeePass database](#the-folders-of-a-keepass-database). An entry's earlier
+versions can be listed and brought back, and the recycle bin emptied for good; see [The
+history of a KeePass entry](#the-history-of-a-keepass-entry) and [The trash](#the-trash).
 
 **SSH keys.** Every key the agent serves: its name, type and fingerprint, whether it lives in
 a key file or the vault, whether it is unlocked and for how long, what each use requires,
@@ -338,6 +340,16 @@ to the vault's items and selects the item. SSH key items come back the same way;
 asks nothing of its own. New items and edits are off while the trash is shown. An agent
 that does not list `vault-trashed` and `vault-restore` leaves Trash out of the filter.
 
+In a [KeePass database](#what-it-shows) the toolbar also has **Empty the recycle bin** while
+the trash is shown, as `chaveiro vault trash empty` does: it deletes everything in the bin
+for good, the folders in it too, and records the deletions in the file as KeePassXC does,
+so a program that syncs the file deletes them as well. The agent's dialog says how many
+items and folders go, starts on the answer that keeps them, and waits with **Withdraw** in
+the button's place. Once it went through, the window reads the trash again and says how many
+items and folders were deleted. The button is absent for a Bitwarden account, for a database
+an older agent only reads, and for an agent that does not list `vault-trash-empty`; it is
+off while another write waits.
+
 ## The folders of a KeePass database
 
 The **Folders** button in the toolbar of an unlocked [KeePass
@@ -375,6 +387,28 @@ leave behind. So the panel does not open, and no change goes through, while a fo
 the window says to save or cancel the form first. Opening a form closes the panel. After a
 change, **New login** and **Edit** wait until the items have been read again, a moment, so
 a form never starts from the old path.
+
+## The history of a KeePass entry
+
+The **History** button in the toolbar of an unlocked [KeePass database](#what-it-shows),
+beside the selected entry, opens its earlier versions in the detail's place (`Esc` closes
+it), as `chaveiro vault history` lists them. Each row is a version, oldest first, with when
+it was saved in local time and the fields it differs from the entry now: title, user name,
+password, URL, notes, a custom field or attachment by name, tags, or other settings. The
+list never shows what a field held, so an old password stays in the database. An entry that
+was never changed says so. A Bitwarden account has no such button, nor does an agent that
+does not list `vault-history`, and selecting another entry or opening the folders or a form
+closes the panel.
+
+Select a version to see what **Restore** brings back. The entry as it is now goes into its
+history first, so restoring the version it replaced undoes the change. A version equal to the
+entry has nothing to restore, and the button stays off with the reason under it. Restore goes
+through the agent's dialog, which names the fields that change, and waits with **Withdraw**
+(`Esc`); afterwards the window reads the entry and its versions again and says which version
+came back, or the agent's reason, for instance when another program changed the file meanwhile
+and nothing was written. A database an older agent only reads still lists the versions, with
+no Restore. Deleting versions is a command-line job (`chaveiro vault history remove`): the
+window does not offer it.
 
 ## New SSH keys
 
