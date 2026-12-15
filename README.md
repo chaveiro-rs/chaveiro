@@ -224,6 +224,7 @@ leftover and safe to delete.
 | `chaveiro-platform` | Paths, local IPC, memory pinning, process hardening, credentials. |
 | `chaveiro-clipboard` | Copying a secret with the sensitive-content hints, and clearing it. |
 | `chaveiro-proto` | The control channel between the daemon and its clients. |
+| `chaveiro-test-alloc` | Tests only: the allocator of the tests that look for secrets left in freed memory. |
 | `chaveiro-ssh-parse`, `chaveiro-peercred`, `chaveiro-session`, `chaveiro-prompt-proto`, `chaveiro-passgen`, `chaveiro-totp` | Reusable libraries: the ssh-agent wire format, the identity of a socket peer, session lock events, the prompter contract, the password generator, TOTP codes. |
 
 The text the dialog, the window and the command line show comes from gettext catalogs in

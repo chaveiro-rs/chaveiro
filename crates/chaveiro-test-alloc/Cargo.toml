@@ -1,0 +1,19 @@
+[package]
+name = "chaveiro-test-alloc"
+description = "The global allocator of the tests that look for secrets left in freed memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+# Permissive, so that chaveiro-prompt-proto's tests can use it too.
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+zeroize = { workspace = true }
+
+[dev-dependencies]
+zeroize = { workspace = true, features = ["alloc"] }
+
+[lints]
+workspace = true

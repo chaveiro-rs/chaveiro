@@ -1003,6 +1003,7 @@ dependencies = [
 name = "chaveiro-prompt-proto"
 version = "0.1.0"
 dependencies = [
+ "chaveiro-test-alloc",
  "serde",
  "serde_json",
  "zeroize",
@@ -1014,6 +1015,7 @@ version = "0.1.0"
 dependencies = [
  "chaveiro-core",
  "chaveiro-prompt-proto",
+ "chaveiro-test-alloc",
  "serde",
  "serde_json",
  "zeroize",
@@ -1047,6 +1049,13 @@ dependencies = [
 [[package]]
 name = "chaveiro-ssh-parse"
 version = "0.1.0"
+
+[[package]]
+name = "chaveiro-test-alloc"
+version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "chaveiro-totp"
