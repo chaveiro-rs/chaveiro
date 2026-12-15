@@ -1032,6 +1032,7 @@ fn approving_a_warning_approves_its_source_and_not_one_shown_alike() {
         quick_unlock_notice: None,
         vault: Some("default".to_owned()),
         unapproved_source: Some(default_notice),
+        pin_tries_left: None,
         timeout_ms: 1000,
     };
     witness.ask(&request, &|| false, &mut |_| proto::Verdict::Accepted);

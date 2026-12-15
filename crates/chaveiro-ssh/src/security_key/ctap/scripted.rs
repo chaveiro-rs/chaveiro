@@ -18,6 +18,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use aes::Aes256;
+use aes::cipher::block_padding::NoPadding;
+use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
+use hkdf::Hkdf;
+use hmac::{Hmac, KeyInit, Mac};
+use p256::elliptic_curve::Generate;
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
 
 use super::cbor::{self, Value};
@@ -106,6 +114,11 @@ pub(crate) enum Event {
     GetAssertion { user_presence: bool, user_verification: bool, hash: [u8; 32] },
     /// `U2F_AUTHENTICATE` with this control byte.
     U2fAuthenticate { control: u8 },
+    /// `authenticatorClientPIN` with this subcommand, under this PIN/UV auth protocol.
+    ClientPin { subcommand: u64, protocol: u64 },
+    /// A getAssertion that carried a `pinUvAuthParam`, and whether it was the MAC the device
+    /// issued its token for.
+    PinProof { protocol: u64, valid: bool },
     /// `CTAPHID_CANCEL`.
     Cancel,
     /// A request the device answered with an error, and why.
@@ -141,11 +154,93 @@ enum PendingRequest {
     GetAssertion { credential: Vec<u8>, hash: [u8; 32], user_verification: bool },
 }
 
+/// How many wrong PINs in a row the device takes before it wants to be plugged in again.
+const WRONG_PINS_BEFORE_AUTH_BLOCK: u8 = 3;
+/// The tries a device's PIN has when it is not wrong.
+pub(crate) const PIN_TRIES: u8 = 8;
+/// The token a device gives for the right PIN.
+const PIN_TOKEN: [u8; 32] = [0x42; 32];
+
+/// What the device has of a PIN.
+enum PinSupport {
+    /// No `clientPin` option at all: a device that cannot have a PIN.
+    Unsupported,
+    /// The option is there and false: a PIN can be set, and none is.
+    NotSet,
+    /// A PIN is set.
+    Set(PinState),
+}
+
+/// The device's side of the PIN/UV auth protocols, written from the specification with
+/// its own calls to the primitives and not through the client's code.
+struct PinState {
+    /// The first 16 bytes of the SHA-256 of the PIN.
+    hash_left: [u8; 16],
+    /// The protocols it lists, in its order of preference; empty lists none, as CTAP 2.0
+    /// devices do.
+    protocols: Vec<u64>,
+    /// Whether it has the option `pinUvAuthToken`, and so the subcommand with permissions.
+    token_permissions: bool,
+    retries: u8,
+    /// Wrong PINs since the device was plugged in.
+    wrong_in_a_row: u8,
+    /// The device's key for the next agreement; replaced after a wrong PIN.
+    agreement_key: Option<SecretKey>,
+    /// The protocol the token was issued under, once it has been.
+    token_protocol: Option<u64>,
+    /// The `minPINLength` the device reports in GetInfo, when it does.
+    min_pin_length: Option<u64>,
+}
+
+/// The AES key of a PIN/UV auth protocol, from the ECDH point's x coordinate.
+fn pin_aes_key(protocol: u64, point_x: &[u8]) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    if protocol == 1 {
+        key.copy_from_slice(&Sha256::digest(point_x));
+    } else {
+        Hkdf::<Sha256>::new(Some(&[0u8; 32]), point_x).expand(b"CTAP2 AES key", &mut key).unwrap();
+    }
+    key
+}
+
+/// Opens what `protocol` encrypted: protocol 2 has its IV in front.
+fn pin_decrypt(protocol: u64, key: &[u8; 32], data: &[u8]) -> Option<Vec<u8>> {
+    let (iv, body) =
+        if protocol == 1 { (&[0u8; 16][..], data) } else { data.split_at_checked(16)? };
+    let mut buffer = body.to_vec();
+    cbc::Decryptor::<Aes256>::new_from_slices(key, iv)
+        .ok()?
+        .decrypt_padded::<NoPadding>(&mut buffer)
+        .ok()?;
+    Some(buffer)
+}
+
+/// What `protocol` sends of `data`: protocol 2 puts its IV in front.
+fn pin_encrypt(protocol: u64, key: &[u8; 32], data: &[u8]) -> Vec<u8> {
+    let iv = if protocol == 1 { [0u8; 16] } else { [0x24; 16] };
+    let mut buffer = data.to_vec();
+    let length = buffer.len();
+    cbc::Encryptor::<Aes256>::new_from_slices(key, &iv)
+        .unwrap()
+        .encrypt_padded::<NoPadding>(&mut buffer, length)
+        .unwrap();
+    if protocol == 1 { buffer } else { [iv.to_vec(), buffer].concat() }
+}
+
+/// The MAC `protocol` sends: protocol 1 keeps 16 bytes.
+fn pin_mac(protocol: u64, key: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
+    mac.update(message);
+    let full = mac.finalize().into_bytes().to_vec();
+    if protocol == 1 { full[..16].to_vec() } else { full }
+}
+
 struct State {
     signer: Arc<ScriptedAuthenticator>,
     handles: Vec<Vec<u8>>,
     capabilities: u8,
     built_in_user_verification: bool,
+    pin: PinSupport,
     touch: Touch,
     next_channel: u32,
     channels: Vec<u32>,
@@ -183,6 +278,7 @@ impl ScriptedHidDevice {
                 // CBOR and wink, as a YubiKey says.
                 capabilities: CAPABILITY_CBOR | 0x01,
                 built_in_user_verification: false,
+                pin: PinSupport::Unsupported,
                 touch: Touch::After(0),
                 next_channel: 0x1000_0001,
                 channels: Vec::new(),
@@ -236,6 +332,65 @@ impl ScriptedHidDevice {
     pub(crate) fn with_built_in_user_verification(self) -> Self {
         self.state().built_in_user_verification = true;
         self
+    }
+
+    /// Gives the device the PIN `pin`, which it takes under the PIN/UV auth `protocols` it
+    /// lists in that order (none: a CTAP 2.0 device) and, with `token_permissions`, also
+    /// under the subcommand that asks for permissions.
+    pub(crate) fn with_pin(self, pin: &str, protocols: &[u64], token_permissions: bool) -> Self {
+        let digest = Sha256::digest(pin.as_bytes());
+        let mut hash_left = [0u8; 16];
+        hash_left.copy_from_slice(&digest[..16]);
+        self.state().pin = PinSupport::Set(PinState {
+            hash_left,
+            protocols: protocols.to_vec(),
+            token_permissions,
+            retries: PIN_TRIES,
+            wrong_in_a_row: 0,
+            agreement_key: None,
+            token_protocol: None,
+            min_pin_length: None,
+        });
+        self
+    }
+
+    /// Makes the device report `minimum` as its `minPINLength`.
+    pub(crate) fn with_min_pin_length(self, minimum: u64) -> Self {
+        if let PinSupport::Set(pin) = &mut self.state().pin {
+            pin.min_pin_length = Some(minimum);
+        }
+        self
+    }
+
+    /// Makes the device one that can have a PIN and has none.
+    pub(crate) fn with_pin_not_set(self) -> Self {
+        self.state().pin = PinSupport::NotSet;
+        self
+    }
+
+    /// The tries the PIN has left, or `None` for a device with no PIN set.
+    pub(crate) fn pin_tries_left(&self) -> Option<u8> {
+        match &self.state().pin {
+            PinSupport::Set(pin) => Some(pin.retries),
+            _ => None,
+        }
+    }
+
+    /// Leaves the PIN with `tries` tries.
+    pub(crate) fn with_pin_tries(self, tries: u8) -> Self {
+        if let PinSupport::Set(pin) = &mut self.state().pin {
+            pin.retries = tries;
+        }
+        self
+    }
+
+    /// The device is unplugged and plugged in again: it takes PINs once more after a run of
+    /// wrong ones.
+    pub(crate) fn power_cycle(&self) {
+        if let PinSupport::Set(pin) = &mut self.state().pin {
+            pin.wrong_in_a_row = 0;
+            pin.token_protocol = None;
+        }
     }
 
     pub(crate) fn touched(self, touch: Touch) -> Self {
@@ -463,20 +618,165 @@ impl State {
         match command {
             0x04 => {
                 self.events.push(Event::GetInfo);
-                let options = Value::Map(vec![
+                let mut options = vec![
                     (Value::Text("up".into()), Value::Bool(true)),
                     (Value::Text("uv".into()), Value::Bool(self.built_in_user_verification)),
-                ]);
-                let info = Value::Map(vec![
+                ];
+                let mut info = vec![
                     (Value::Unsigned(1), Value::Array(vec![Value::Text("FIDO_2_0".into())])),
                     (Value::Unsigned(3), Value::Bytes(vec![0; 16])),
-                    (Value::Unsigned(4), options),
-                ]);
-                let answer = cbor_answer(0, Some(&info));
+                ];
+                match &self.pin {
+                    PinSupport::Unsupported => {}
+                    PinSupport::NotSet => {
+                        options.push((Value::Text("clientPin".into()), Value::Bool(false)));
+                    }
+                    PinSupport::Set(pin) => {
+                        options.push((Value::Text("clientPin".into()), Value::Bool(true)));
+                        if pin.token_permissions {
+                            options.push((Value::Text("pinUvAuthToken".into()), Value::Bool(true)));
+                        }
+                        if !pin.protocols.is_empty() {
+                            let protocols = pin.protocols.iter().copied().map(Value::Unsigned);
+                            info.push((Value::Unsigned(6), Value::Array(protocols.collect())));
+                        }
+                        if let Some(minimum) = pin.min_pin_length {
+                            info.push((Value::Unsigned(0x0d), Value::Unsigned(minimum)));
+                        }
+                    }
+                }
+                info.push((Value::Unsigned(4), Value::Map(options)));
+                let answer = cbor_answer(0, Some(&Value::Map(info)));
                 self.queue(channel, COMMAND_CBOR, &answer);
             }
+            0x06 => self.handle_client_pin(channel, parameters),
             0x02 => self.handle_get_assertion(channel, parameters),
             other => reject(self, 0x01, &format!("CTAP2 command {other:#04x}")),
+        }
+    }
+
+    fn handle_client_pin(&mut self, channel: u32, parameters: &[u8]) {
+        let answer = match cbor::decode(parameters) {
+            Ok(map) => self.client_pin_answer(&map),
+            Err(_) => {
+                self.events
+                    .push(Event::Rejected("the clientPIN parameters are not CBOR".to_owned()));
+                cbor_answer(0x12, None)
+            }
+        };
+        self.queue(channel, COMMAND_CBOR, &answer);
+    }
+
+    /// The device's answer to one `authenticatorClientPIN` request.
+    fn client_pin_answer(&mut self, map: &Value) -> Vec<u8> {
+        let protocol = map.get_unsigned_key(1).and_then(Value::as_unsigned);
+        let subcommand = map.get_unsigned_key(2).and_then(Value::as_unsigned);
+        let (Some(protocol), Some(subcommand)) = (protocol, subcommand) else {
+            // CTAP2_ERR_MISSING_PARAMETER.
+            return cbor_answer(0x14, None);
+        };
+        self.events.push(Event::ClientPin { subcommand, protocol });
+        let pin = match &mut self.pin {
+            PinSupport::Set(pin) => pin,
+            // The device has no PIN to check: CTAP2_ERR_PIN_NOT_SET for what needs one.
+            PinSupport::NotSet => return cbor_answer(Status::PIN_NOT_SET.0, None),
+            PinSupport::Unsupported => return cbor_answer(0x01, None),
+        };
+        let speaks = if pin.protocols.is_empty() {
+            protocol == 1
+        } else {
+            pin.protocols.contains(&protocol)
+        };
+        if !speaks {
+            // CTAP1_ERR_INVALID_PARAMETER.
+            return cbor_answer(0x02, None);
+        }
+        match subcommand {
+            1 => cbor_answer(
+                0,
+                Some(&Value::Map(vec![(Value::Unsigned(3), Value::Unsigned(pin.retries.into()))])),
+            ),
+            2 => {
+                let key = pin.agreement_key.get_or_insert_with(|| {
+                    SecretKey::try_generate_from_rng(&mut getrandom::SysRng).unwrap()
+                });
+                let point = key.public_key().to_sec1_point(false);
+                let bytes = point.as_bytes();
+                let cose = Value::Map(vec![
+                    (Value::Unsigned(1), Value::Unsigned(2)),
+                    (Value::Unsigned(3), Value::Negative(24)),
+                    (Value::Negative(0), Value::Unsigned(1)),
+                    (Value::Negative(1), Value::Bytes(bytes[1..33].to_vec())),
+                    (Value::Negative(2), Value::Bytes(bytes[33..65].to_vec())),
+                ]);
+                cbor_answer(0, Some(&Value::Map(vec![(Value::Unsigned(1), cose)])))
+            }
+            5 | 9 => {
+                if subcommand == 9 && !pin.token_permissions {
+                    // CTAP2_ERR_INVALID_SUBCOMMAND.
+                    return cbor_answer(0x3e, None);
+                }
+                if subcommand == 9 {
+                    let permissions = map.get_unsigned_key(9).and_then(Value::as_unsigned);
+                    let rp_id = map.get_unsigned_key(10);
+                    // The permission `ga` (0x02) and the relying party the key was made for.
+                    let wanted = Value::Text(APPLICATION.to_owned());
+                    if permissions.is_none_or(|bits| bits & 0x02 == 0) || rp_id != Some(&wanted) {
+                        return cbor_answer(0x02, None);
+                    }
+                }
+                if pin.retries == 0 {
+                    return cbor_answer(Status::PIN_BLOCKED.0, None);
+                }
+                if pin.wrong_in_a_row >= WRONG_PINS_BEFORE_AUTH_BLOCK {
+                    return cbor_answer(Status::PIN_AUTH_BLOCKED.0, None);
+                }
+                let platform_key = map.get_unsigned_key(3).and_then(|cose| {
+                    let coordinate = |index: u64| {
+                        cose.as_map()?.iter().find_map(|(key, value)| match key {
+                            Value::Negative(found) if *found == index => value.as_bytes(),
+                            _ => None,
+                        })
+                    };
+                    let point = [&[4u8][..], coordinate(1)?, coordinate(2)?].concat();
+                    PublicKey::from_sec1_bytes(&point).ok()
+                });
+                let pin_hash_enc = map.get_unsigned_key(6).and_then(Value::as_bytes);
+                let (Some(platform_key), Some(pin_hash_enc), Some(key)) =
+                    (platform_key, pin_hash_enc, pin.agreement_key.take())
+                else {
+                    // CTAP2_ERR_PIN_AUTH_INVALID: no agreement under way, or a request that
+                    // does not say with whom.
+                    return cbor_answer(0x33, None);
+                };
+                let shared =
+                    p256::ecdh::diffie_hellman(key.to_nonzero_scalar(), platform_key.as_affine());
+                let aes_key = pin_aes_key(protocol, shared.raw_secret_bytes());
+                let given = pin_decrypt(protocol, &aes_key, pin_hash_enc);
+                if given.as_deref() == Some(&pin.hash_left[..]) {
+                    pin.retries = PIN_TRIES;
+                    pin.wrong_in_a_row = 0;
+                    pin.token_protocol = Some(protocol);
+                    let sealed = pin_encrypt(protocol, &aes_key, &PIN_TOKEN);
+                    return cbor_answer(
+                        0,
+                        Some(&Value::Map(vec![(Value::Unsigned(2), Value::Bytes(sealed))])),
+                    );
+                }
+                // A wrong PIN costs a try, and the device makes a new key for the next one.
+                pin.retries = pin.retries.saturating_sub(1);
+                pin.wrong_in_a_row += 1;
+                let status = if pin.retries == 0 {
+                    Status::PIN_BLOCKED
+                } else if pin.wrong_in_a_row >= WRONG_PINS_BEFORE_AUTH_BLOCK {
+                    Status::PIN_AUTH_BLOCKED
+                } else {
+                    Status::PIN_INVALID
+                };
+                cbor_answer(status.0, None)
+            }
+            // CTAP2_ERR_INVALID_SUBCOMMAND.
+            _ => cbor_answer(0x3e, None),
         }
     }
 
@@ -522,6 +822,25 @@ impl State {
             self.queue(channel, COMMAND_CBOR, &answer);
             return;
         };
+        // A request that carries a pinUvAuthParam is verified by it: the device checks the MAC
+        // with the token it issued.
+        let mut pin_verified = false;
+        if let Some(param) = map.get_unsigned_key(6).and_then(Value::as_bytes) {
+            let protocol = map.get_unsigned_key(7).and_then(Value::as_unsigned).unwrap_or(1);
+            let valid = matches!(
+                &self.pin,
+                PinSupport::Set(pin) if pin.token_protocol == Some(protocol)
+                    && param == pin_mac(protocol, &PIN_TOKEN, &hash)
+            );
+            self.events.push(Event::PinProof { protocol, valid });
+            if !valid {
+                // CTAP2_ERR_PIN_AUTH_INVALID.
+                let answer = cbor_answer(0x33, None);
+                self.queue(channel, COMMAND_CBOR, &answer);
+                return;
+            }
+            pin_verified = true;
+        }
         if user_verification && !self.built_in_user_verification {
             // Without a built-in check, the device wants a PIN token.
             let answer = cbor_answer(0x36, None);
@@ -531,7 +850,7 @@ impl State {
         let request = PendingRequest::GetAssertion {
             credential: credential.clone(),
             hash,
-            user_verification,
+            user_verification: user_verification || pin_verified,
         };
         if user_presence {
             self.pending = Some(Pending { channel, request, reads: 0 });

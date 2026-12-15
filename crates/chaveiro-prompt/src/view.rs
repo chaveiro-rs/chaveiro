@@ -1958,6 +1958,9 @@ fn quick_unlock_age(max_age_seconds: u64) -> String {
     }
 }
 
+/// The PIN dialog says how many tries are left once there are this many or fewer.
+const PIN_TRIES_WORTH_SHOWING: u8 = 3;
+
 fn secret_label(request: &PromptRequest) -> Option<String> {
     match request.ask {
         Ask::Confirm => None,
@@ -1970,6 +1973,21 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             _ => tr!("Passphrase").to_owned(),
         }),
         Ask::NewPassword => Some(tr!("New master password").to_owned()),
+        Ask::Pin => Some(match (&request.subject, request.pin_tries_left) {
+            // The last tries are the ones to be careful with: a typo on the last one blocks
+            // the key until it is reset.
+            (Subject::SshKey { name, .. }, Some(left)) if left <= PIN_TRIES_WORTH_SHOWING => {
+                trn!(
+                    "PIN for {name} ({count} try left)",
+                    "PIN for {name} ({count} tries left)",
+                    u64::from(left),
+                    name = name,
+                    count = left
+                )
+            }
+            (Subject::SshKey { name, .. }, _) => tr!("PIN for {name}", name = name),
+            _ => tr!("PIN").to_owned(),
+        }),
         Ask::MasterPassword => Some(match &request.subject {
             Subject::Vault { account, .. } => {
                 tr!("Master password for {account}", account = account)
@@ -2113,6 +2131,7 @@ mod tests {
             quick_unlock_notice: None,
             vault: None,
             unapproved_source: None,
+            pin_tries_left: None,
             timeout_ms: 100_000,
         }
     }
@@ -2140,6 +2159,40 @@ mod tests {
         // The button repeats the verb of the headline.
         assert_eq!(view.approve_label, "Log in");
         assert_eq!(view.burst_label, None);
+    }
+
+    #[test]
+    fn a_pin_request_names_the_key_and_asks_for_a_secret_that_stays_hidden() {
+        let request = PromptRequest { ask: Ask::Pin, retention: None, ..login_request() };
+
+        let view = describe(&request);
+
+        assert_eq!(view.secret_label.as_deref(), Some("PIN for work"));
+        assert!(!view.secret_shown, "(PIN field): expected the typing to be masked");
+        assert_eq!(view.confirm_label, None, "(PIN field): expected a single field");
+        assert!(view.retention.is_empty(), "(PIN): expected no retention to offer");
+    }
+
+    #[test]
+    fn a_pin_request_with_few_tries_left_says_how_many() {
+        let label = |tries_left: Option<u8>| {
+            describe(&PromptRequest {
+                ask: Ask::Pin,
+                retention: None,
+                pin_tries_left: tries_left,
+                ..login_request()
+            })
+            .secret_label
+        };
+
+        assert_eq!(label(Some(1)).as_deref(), Some("PIN for work (1 try left)"));
+        assert_eq!(label(Some(3)).as_deref(), Some("PIN for work (3 tries left)"));
+        assert_eq!(
+            label(Some(4)).as_deref(),
+            Some("PIN for work"),
+            "(4 tries): expected no count while there is room"
+        );
+        assert_eq!(label(None).as_deref(), Some("PIN for work"));
     }
 
     #[test]

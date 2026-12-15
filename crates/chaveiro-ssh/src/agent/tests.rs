@@ -20,6 +20,7 @@ use crate::hosts::HostResolver;
 use crate::key::tests::{FixtureKey, PASSPHRASE, fixture_public_blob};
 use crate::key::{FileKeySource, KeySource, StartedQuickUnlock};
 use crate::origin::tests::{bind_contents, host_private_key, login_data, sshsig_data};
+use crate::security_key::pin::{PinAsked, PinCheck, PinQuestion};
 
 const EIGHT_HOURS: Duration = Duration::from_secs(8 * 3600);
 
@@ -4488,6 +4489,8 @@ struct ScriptedDevice {
     client_leaves_next: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the client of a request has gone: what the test's `cancelled` returns.
     client_gone: Arc<std::sync::atomic::AtomicBool>,
+    /// The PIN the device wants before it signs, when it is a key that verifies the user.
+    pin: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl ScriptedDevice {
@@ -4501,6 +4504,7 @@ impl ScriptedDevice {
             requests: Arc::default(),
             client_leaves_next: Arc::default(),
             client_gone: Arc::default(),
+            pin: Arc::default(),
         };
         (device, public)
     }
@@ -4540,6 +4544,38 @@ impl SigningSource for ScriptedDevice {
             return Err(error);
         }
         sign(&self.material, data, flags).map_err(|error| DeviceError::Failed(error.to_string()))
+    }
+
+    fn sign_asking(
+        &self,
+        data: &[u8],
+        flags: SignFlags,
+        cancelled: &dyn Fn() -> bool,
+        pins: &dyn PinAsker,
+    ) -> Result<Vec<u8>, DeviceError> {
+        let Some(pin) = *self.pin.lock().unwrap() else {
+            return self.sign(data, flags, cancelled);
+        };
+        if !pins.can_ask() {
+            return Err(DeviceError::Failed(
+                "the key wants its PIN and there is no dialog to ask it in".into(),
+            ));
+        }
+        let asked = pins.ask(&PinQuestion { retries: Some(8) }, cancelled, &mut |typed| {
+            if typed == pin.as_bytes() {
+                PinCheck::Accepted
+            } else {
+                PinCheck::Rejected("Wrong PIN. Tries left: 7.".into())
+            }
+        });
+        match asked {
+            PinAsked::Done => self.sign(data, flags, cancelled),
+            PinAsked::Declined | PinAsked::Cancelled => {
+                Err(DeviceError::Refused("the PIN was not given".into()))
+            }
+            PinAsked::TimedOut => Err(DeviceError::TimedOut("the PIN was not typed".into())),
+            PinAsked::Failed(reason) => Err(DeviceError::Failed(reason)),
+        }
     }
 }
 
@@ -4767,4 +4803,144 @@ fn a_security_key_signs_a_login_through_the_agent_that_sshd_would_accept() {
             "({label})"
         );
     }
+}
+
+// A device key that wants its PIN.
+
+/// Turns `device` into one that wants `pin` before it signs, as a verify-required security
+/// key does: it asks the dialog it is given and signs only for the PIN it holds.
+fn wanting_pin(device: &ScriptedDevice, pin: &'static str) {
+    *device.pin.lock().unwrap() = Some(pin);
+}
+
+#[test]
+fn a_device_key_that_wants_a_pin_asks_in_the_dialog_again_after_a_wrong_one_and_signs() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    wanting_pin(&device, "482913");
+    let data = sshsig_data("git");
+    harness.approver.script(Dialog::Answers(vec![
+        Answer::secret("111111"),
+        Answer::approve(),
+        Answer::secret("482913"),
+    ]));
+
+    assert_signed(&call(&mut harness.local(), sign_request(&blob, &data, 0)), &blob, &data);
+
+    let requests = harness.approver.requests();
+    assert_eq!(requests.len(), 1, "(dialogs): expected one dialog for all the tries");
+    assert_eq!(requests[0].ask, proto::Ask::Pin);
+    assert!(
+        matches!(&requests[0].subject, proto::Subject::SshKey { name, .. } if name == "work"),
+        "(subject): expected the key the PIN is for | received: {:?}",
+        requests[0].subject
+    );
+    assert_eq!(requests[0].retention, None, "(retention): a PIN is never kept");
+    assert_eq!(
+        harness.approver.verdicts(),
+        [
+            proto::Verdict::Rejected { message: "Wrong PIN. Tries left: 7.".into() },
+            proto::Verdict::Rejected { message: "Type the PIN.".into() },
+            proto::Verdict::Accepted,
+        ],
+        "(verdicts): expected a wrong PIN and an empty one sent back to the field"
+    );
+    let events = harness.audit.events();
+    assert_eq!(harness.audit.last().outcome, AuditOutcome::Allowed);
+    for pin in ["482913", "111111"] {
+        assert!(
+            !format!("{events:?}{requests:?}").contains(pin),
+            "(PIN {pin}): expected no trace in the audit or the dialog request"
+        );
+    }
+}
+
+#[test]
+fn a_device_key_with_a_gate_and_a_pin_is_clicked_first_and_the_pin_asked_after() {
+    let (harness, device, blob) = device_harness(policy(Gate::Confirm, Retention::Never));
+    wanting_pin(&device, "482913");
+    let data = sshsig_data("git");
+    harness.approver.answer(Answer::approve());
+    harness.approver.answer(Answer::secret("482913"));
+
+    assert_signed(&call(&mut harness.local(), sign_request(&blob, &data, 0)), &blob, &data);
+
+    let asks: Vec<_> = harness.approver.requests().iter().map(|request| request.ask).collect();
+    assert_eq!(asks, [proto::Ask::Confirm, proto::Ask::Pin]);
+    assert_eq!(harness.audit.last().approval.as_deref(), Some("confirm"));
+}
+
+#[test]
+fn a_device_key_that_wants_a_pin_is_refused_with_the_reason_when_no_dialog_can_open() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    wanting_pin(&device, "482913");
+    harness.approver.set_available(Prompter::Unavailable);
+
+    assert_failure(&call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0)));
+
+    assert_eq!(harness.approver.requests(), [], "(dialogs): expected none");
+    let event = harness.audit.last();
+    assert_eq!(event.reason.as_deref(), Some("device-failed"));
+    assert!(
+        event.detail.as_deref().is_some_and(|detail| detail.contains("no dialog")),
+        "(detail): expected the reason | received: {:?}",
+        event.detail
+    );
+}
+
+#[test]
+fn declining_the_pin_dialog_refuses_the_signature_and_the_client_leaving_withdraws_it() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    wanting_pin(&device, "482913");
+    let data = sshsig_data("git");
+
+    harness.approver.answer(Answer::deny());
+    assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+    assert_eq!(device.requests(), Vec::<Vec<u8>>::new(), "(device): expected no signature");
+    assert_eq!(harness.audit.last().outcome, AuditOutcome::Failed);
+
+    harness.approver.script(Dialog::TimedOut);
+    assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+    assert_eq!(harness.audit.last().reason.as_deref(), Some("device-timeout"));
+
+    // A client that is gone before the dialog opens gets no dialog.
+    let before = harness.approver.requests().len();
+    let reply = call_with(&mut harness.local(), &mut sign_request(&blob, &data, 0), &|| true);
+    assert_failure(&reply);
+    assert_eq!(
+        harness.approver.requests().len(),
+        before,
+        "(dialogs): expected none for a gone client"
+    );
+}
+
+#[test]
+fn a_pin_answer_to_another_request_ends_the_question_as_a_failure() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    wanting_pin(&device, "482913");
+    harness.approver.answer(Answer { wrong_id: true, ..Answer::secret("482913") });
+
+    assert_failure(&call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0)));
+
+    assert_eq!(device.requests(), Vec::<Vec<u8>>::new());
+    assert_eq!(harness.audit.last().reason.as_deref(), Some("device-failed"));
+}
+
+#[test]
+fn the_pin_dialog_carries_the_tries_the_key_has_left() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    wanting_pin(&device, "482913");
+    harness.approver.answer(Answer::secret("482913"));
+
+    assert_signed(
+        &call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0)),
+        &blob,
+        &sshsig_data("git"),
+    );
+
+    let requests = harness.approver.requests();
+    assert_eq!(
+        requests[0].pin_tries_left,
+        Some(8),
+        "(request): expected the tries the device reported, in the PIN request"
+    );
 }

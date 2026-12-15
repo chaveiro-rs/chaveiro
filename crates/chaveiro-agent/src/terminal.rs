@@ -216,7 +216,8 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Ask::MasterPassword => TerminalSecret::MasterPassword,
         prompt::Ask::Code => TerminalSecret::Code,
         prompt::Ask::NewPassword => TerminalSecret::NewPassword,
-        prompt::Ask::Confirm => return None,
+        // A security key's PIN is only asked in the dialog: a signature has no terminal.
+        prompt::Ask::Confirm | prompt::Ask::Pin => return None,
     };
     let action = match request.action {
         prompt::Action::Unlock => TerminalAction::Unlock,
@@ -653,6 +654,7 @@ mod tests {
             quick_unlock_notice: None,
             vault: None,
             unapproved_source: None,
+            pin_tries_left: None,
             timeout_ms,
         }
     }
@@ -1373,6 +1375,7 @@ mod tests {
         assert_eq!(several.confirm_word.as_deref(), Some("work"), "(several vaults): {several:?}");
         let approved = terminal_ask(&prompt::PromptRequest {
             unapproved_source: None,
+            pin_tries_left: None,
             ..unapproved_login_request(None)
         })
         .unwrap();

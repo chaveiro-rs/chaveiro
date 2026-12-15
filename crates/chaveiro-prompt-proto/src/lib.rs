@@ -129,6 +129,14 @@ pub struct PromptRequest {
     /// prompter that cannot show the warning cannot take the password either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unapproved_source: Option<UnapprovedVaultSource>,
+    /// For an [`Ask::Pin`] request, how many wrong PINs the key takes before it blocks, when
+    /// the key said. The dialog shows it once it is low, as the last tries are the ones to be
+    /// careful with. Absent for other requests.
+    ///
+    /// Added in version 1 of the contract without a change of number. A prompter built
+    /// before it fails to read a request that carries it, which counts as a denial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_tries_left: Option<u8>,
     /// Milliseconds the user has, counted from when the prompter receives the request. A
     /// relative value keeps the two processes independent of wall-clock adjustments.
     pub timeout_ms: u64,
@@ -276,6 +284,13 @@ pub enum Ask {
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this ask fails to read the request, which counts as a denial.
     NewPassword,
+    /// The PIN of a security key made to verify the user. The subject is the key. Typing it
+    /// is the approval, and the agent may answer with a rejection when the key does not
+    /// take it, so the person tries again in the same dialog.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this ask fails to read the request, which counts as a denial.
+    Pin,
 }
 
 impl Ask {
@@ -1332,6 +1347,7 @@ mod tests {
             quick_unlock_notice: None,
             vault: None,
             unapproved_source: None,
+            pin_tries_left: None,
             timeout_ms: 90_000,
         }
     }
@@ -2077,6 +2093,20 @@ mod tests {
         assert!(Ask::Passphrase.needs_secret());
         assert!(Ask::MasterPassword.needs_secret());
         assert!(Ask::Code.needs_secret());
+        assert!(Ask::Pin.needs_secret(), "(pin): expected a secret in the answer");
+    }
+
+    #[test]
+    fn a_pin_request_is_named_pin_on_the_wire() {
+        let request = PromptRequest { ask: Ask::Pin, ..login_request() };
+
+        let json = serde_json::to_string(&request).unwrap();
+
+        assert!(
+            json.contains(r#""ask":"pin""#),
+            "(wire form): expected ask pin | received: {json}"
+        );
+        assert_eq!(serde_json::from_str::<PromptRequest>(&json).unwrap(), request);
     }
 
     #[test]

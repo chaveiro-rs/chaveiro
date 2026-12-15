@@ -1258,6 +1258,16 @@ msgid "New master password"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "PIN for {name} ({count} try left)"
+msgid_plural "PIN for {name} ({count} tries left)"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "PIN for {name}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Master password for {account}"
 msgstr ""
 

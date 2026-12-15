@@ -3,8 +3,10 @@
 //! The authenticator over a fake `sysfs` and scripted devices: what the user's agent does
 //! when the SSH client asks for a signature, end to end up to the bytes on the wire.
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -15,7 +17,7 @@ use super::*;
 use crate::device::{DeviceError, SigningSource};
 use crate::key::PublicKeyInfo;
 use crate::security_key::ctap::scripted::{
-    APPLICATION, Event, FIDO_DESCRIPTOR, FakeSysfs, Fault, Node, ScriptedHidDevice,
+    APPLICATION, Event, FIDO_DESCRIPTOR, FakeSysfs, Fault, Node, PIN_TRIES, ScriptedHidDevice,
     ScriptedHidOpener, Touch, quick_timing,
 };
 use crate::security_key::tests::{
@@ -818,4 +820,433 @@ fn a_nonce_is_eight_random_bytes_that_differ_between_requests() {
     let second = random_nonce().unwrap();
 
     assert_ne!(first, second, "(nonces): expected two draws to differ");
+}
+
+// The PIN of a verify-required key on a device that checks the user with one.
+
+const PIN: &str = "1234";
+const VERIFY_FLAGS: u8 = FLAG_USER_PRESENCE_REQUIRED | FLAG_USER_VERIFICATION_REQUIRED;
+
+/// What the person at the dialog does next.
+enum Typed {
+    Pin(&'static str),
+    Declines,
+    TimesOut,
+    /// The client leaves while the dialog is open, then the person types this.
+    ClientLeavesThenTypes(&'static str),
+}
+
+/// A named fake of the dialog: a person who does what the script says, and a record of what
+/// the dialog showed.
+struct ScriptedPinDialog {
+    script: Mutex<VecDeque<Typed>>,
+    questions: Mutex<Vec<PinQuestion>>,
+    /// The messages the dialog showed under the field after a PIN was not taken.
+    shown: Mutex<Vec<String>>,
+    client_gone: Arc<AtomicBool>,
+    displayed: bool,
+}
+
+impl ScriptedPinDialog {
+    fn typing(script: Vec<Typed>) -> Self {
+        Self {
+            script: Mutex::new(script.into()),
+            questions: Mutex::default(),
+            shown: Mutex::default(),
+            client_gone: Arc::new(AtomicBool::new(false)),
+            displayed: true,
+        }
+    }
+
+    fn without_a_display() -> Self {
+        Self { displayed: false, ..Self::typing(Vec::new()) }
+    }
+
+    fn client_gone(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.client_gone)
+    }
+
+    fn questions(&self) -> Vec<PinQuestion> {
+        self.questions.lock().unwrap().clone()
+    }
+
+    fn shown(&self) -> Vec<String> {
+        self.shown.lock().unwrap().clone()
+    }
+}
+
+impl PinAsker for ScriptedPinDialog {
+    fn can_ask(&self) -> bool {
+        self.displayed
+    }
+
+    fn ask(
+        &self,
+        question: &PinQuestion,
+        _cancelled: &dyn Fn() -> bool,
+        check: &mut dyn FnMut(&[u8]) -> PinCheck,
+    ) -> PinAsked {
+        self.questions.lock().unwrap().push(question.clone());
+        loop {
+            let next = self.script.lock().unwrap().pop_front();
+            let pin = match next {
+                Some(Typed::Pin(pin)) => pin,
+                Some(Typed::ClientLeavesThenTypes(pin)) => {
+                    self.client_gone.store(true, Ordering::SeqCst);
+                    pin
+                }
+                Some(Typed::TimesOut) => return PinAsked::TimedOut,
+                Some(Typed::Declines) | None => return PinAsked::Declined,
+            };
+            match check(pin.as_bytes()) {
+                PinCheck::Accepted => return PinAsked::Done,
+                PinCheck::Rejected(message) => self.shown.lock().unwrap().push(message),
+                PinCheck::Stop => return PinAsked::Declined,
+            }
+        }
+    }
+}
+
+/// A rig with one PIN device, a key file asking for verification, and the device handle.
+struct PinRig {
+    /// Kept so the fake system stays while the test runs.
+    _rig: Rig,
+    device: ScriptedHidDevice,
+    source: SecurityKeySource,
+    public: PublicKeyInfo,
+    _file: SecurityKeyFixture,
+}
+
+impl PinRig {
+    fn new(label: &str, make: impl FnOnce(ScriptedHidDevice) -> ScriptedHidDevice) -> Self {
+        let signer = Arc::new(ScriptedAuthenticator::ed25519());
+        let device = make(holding(&signer));
+        let rig = Rig::new(label, vec![("hidraw0", Node::Device(device.clone()))]);
+        let (source, public, file) = rig.source(label, &signer, VERIFY_FLAGS);
+        Self { _rig: rig, device, source, public, _file: file }
+    }
+
+    fn sign(&self, dialog: &ScriptedPinDialog) -> Result<Vec<u8>, DeviceError> {
+        let gone = dialog.client_gone();
+        self.source.sign_asking(DATA, SignFlags(0), &move || gone.load(Ordering::SeqCst), dialog)
+    }
+
+    fn pin_subcommands(&self) -> Vec<u64> {
+        self.device
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::ClientPin { subcommand, .. } => Some(subcommand),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn failure(&self, dialog: &ScriptedPinDialog) -> String {
+        match self.sign(dialog) {
+            Err(DeviceError::Failed(message)) => message,
+            other => panic!("(sign): expected a failure with a reason | received: {other:?}"),
+        }
+    }
+
+    fn touches_asked(&self) -> usize {
+        self.device
+            .events()
+            .iter()
+            .filter(|event| matches!(event, Event::GetAssertion { user_presence: true, .. }))
+            .count()
+    }
+}
+
+fn assert_signed_with_verification(rig: &PinRig, signature: &[u8]) {
+    let (flags, _) = verify_as_sshd(&rig.public.blob, DATA, signature, true).unwrap();
+    assert_eq!(
+        flags,
+        AUTHENTICATOR_DATA_USER_PRESENT | AUTHENTICATOR_DATA_USER_VERIFIED,
+        "(flags): expected user presence and user verification"
+    );
+}
+
+#[test]
+fn the_pin_flow_signs_with_each_protocol_and_token_command() {
+    // (the protocols the device lists, whether it has the permissions command, the
+    // subcommands expected, the protocol used)
+    let cases: [(&[u64], bool, [u64; 4], u64); 4] = [
+        (&[1], false, [1, 2, 5, 0], 1),
+        (&[2, 1], false, [1, 2, 5, 0], 2),
+        (&[1], true, [1, 2, 9, 0], 1),
+        (&[2], true, [1, 2, 9, 0], 2),
+    ];
+    for (protocols, permissions, subcommands, protocol) in cases {
+        let rig = PinRig::new("pin-flow", |d| d.with_pin(PIN, protocols, permissions));
+        let dialog = ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]);
+
+        let signature = rig.sign(&dialog).unwrap();
+
+        assert_signed_with_verification(&rig, &signature);
+        assert_eq!(
+            rig.pin_subcommands(),
+            subcommands[..3],
+            "(subcommands, protocols {protocols:?}, permissions {permissions})"
+        );
+        assert!(
+            rig.device.events().contains(&Event::PinProof { protocol, valid: true }),
+            "(proof): expected a valid proof under protocol {protocol} | received: {:?}",
+            rig.device.events()
+        );
+        assert_eq!(dialog.questions(), [PinQuestion { retries: Some(PIN_TRIES) }]);
+        assert_eq!(rig.device.open_handles(), 0);
+    }
+}
+
+#[test]
+fn a_device_that_lists_no_protocol_is_spoken_to_in_protocol_one() {
+    let rig = PinRig::new("pin-ctap20", |d| d.with_pin(PIN, &[], false));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]);
+
+    let signature = rig.sign(&dialog).unwrap();
+
+    assert_signed_with_verification(&rig, &signature);
+}
+
+#[test]
+fn the_assertion_is_asked_for_with_the_proof_in_place_of_the_uv_option() {
+    let rig = PinRig::new("pin-no-uv-option", |d| d.with_pin(PIN, &[2], true));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]);
+
+    rig.sign(&dialog).unwrap();
+
+    assert!(
+        rig.device.events().contains(&Event::GetAssertion {
+            user_presence: true,
+            user_verification: false,
+            hash: sha256(DATA)
+        }),
+        "(request): expected a touch, no uv option | received: {:?}",
+        rig.device.events()
+    );
+}
+
+#[test]
+fn a_wrong_pin_tells_the_dialog_the_tries_left_and_the_next_pin_is_tried_afresh() {
+    let rig = PinRig::new("pin-wrong", |d| d.with_pin(PIN, &[2], true));
+    let dialog =
+        ScriptedPinDialog::typing(vec![Typed::Pin("0000"), Typed::Pin("1111"), Typed::Pin(PIN)]);
+
+    let signature = rig.sign(&dialog).unwrap();
+
+    assert_signed_with_verification(&rig, &signature);
+    assert_eq!(
+        dialog.shown(),
+        ["Wrong PIN. Tries left: 7.", "Wrong PIN. Tries left: 6."],
+        "(dialog messages)"
+    );
+    assert_eq!(
+        rig.pin_subcommands(),
+        [1, 2, 9, 1, 2, 9, 1, 2, 9],
+        "(subcommands): expected a key agreement and a token request per try, and the tries read after each wrong PIN"
+    );
+    assert_eq!(rig.device.pin_tries_left(), Some(PIN_TRIES), "(tries): reset by the right PIN");
+}
+
+#[test]
+fn a_pin_that_is_too_short_is_not_sent_to_the_device() {
+    let rig = PinRig::new("pin-short", |d| d.with_pin(PIN, &[2], true));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin("123"), Typed::Pin(PIN)]);
+
+    rig.sign(&dialog).unwrap();
+
+    assert_eq!(dialog.shown(), ["The PIN has at least 4 characters."]);
+    assert_eq!(
+        rig.pin_subcommands(),
+        [1, 2, 9],
+        "(subcommands): expected one exchange, for the PIN that is long enough"
+    );
+}
+
+#[test]
+fn the_last_wrong_pin_ends_the_question_with_the_blocked_status() {
+    let rig = PinRig::new("pin-last-try", |d| d.with_pin(PIN, &[2], true).with_pin_tries(1));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin("0000"), Typed::Pin(PIN)]);
+
+    let message = rig.failure(&dialog);
+
+    assert!(
+        message.contains("CTAP2_ERR_PIN_BLOCKED") && message.contains("expected"),
+        "(message): expected the blocked status | received: {message}"
+    );
+    assert_eq!(rig.device.pin_tries_left(), Some(0));
+    assert_eq!(rig.touches_asked(), 0, "(touch): expected none after a blocked PIN");
+}
+
+#[test]
+fn a_device_with_no_tries_left_is_refused_before_the_dialog_opens() {
+    let rig = PinRig::new("pin-blocked", |d| d.with_pin(PIN, &[2], true).with_pin_tries(0));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]);
+
+    let message = rig.failure(&dialog);
+
+    assert!(message.contains("CTAP2_ERR_PIN_BLOCKED"), "(message): {message}");
+    assert!(dialog.questions().is_empty(), "(dialog): expected no question for a blocked PIN");
+    assert_eq!(rig.pin_subcommands(), [1], "(subcommands): expected only the tries asked");
+}
+
+#[test]
+fn three_wrong_pins_in_a_row_block_authentication_until_the_device_is_plugged_in_again() {
+    let rig = PinRig::new("pin-auth-blocked", |d| d.with_pin(PIN, &[2], true));
+    let dialog = ScriptedPinDialog::typing(vec![
+        Typed::Pin("0000"),
+        Typed::Pin("1111"),
+        Typed::Pin("2222"),
+        Typed::Pin(PIN),
+    ]);
+
+    let message = rig.failure(&dialog);
+
+    assert!(
+        message.contains("CTAP2_ERR_PIN_AUTH_BLOCKED") && message.contains("plug"),
+        "(message): expected the status and what to do | received: {message}"
+    );
+    assert_eq!(
+        dialog.shown().len(),
+        2,
+        "(dialog): expected two wrong-PIN messages and then the end"
+    );
+
+    // Plugged in again, the right PIN is taken.
+    rig.device.power_cycle();
+    let signature = rig.sign(&ScriptedPinDialog::typing(vec![Typed::Pin(PIN)])).unwrap();
+    assert_signed_with_verification(&rig, &signature);
+}
+
+#[test]
+fn a_device_with_no_pin_set_is_refused_with_the_status_and_no_dialog() {
+    let rig = PinRig::new("pin-not-set", ScriptedHidDevice::with_pin_not_set);
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]);
+
+    let message = rig.failure(&dialog);
+
+    assert!(message.contains("CTAP2_ERR_PIN_NOT_SET"), "(message): {message}");
+    assert!(dialog.questions().is_empty());
+    assert_eq!(rig.touches_asked(), 0);
+}
+
+#[test]
+fn a_device_with_a_pin_and_no_display_is_refused_with_the_reason_and_not_touched() {
+    let rig = PinRig::new("pin-no-display", |d| d.with_pin(PIN, &[2], true));
+
+    let message = rig.failure(&ScriptedPinDialog::without_a_display());
+
+    assert!(
+        message.contains("verify-required") && message.contains("no display"),
+        "(message): expected the reason | received: {message}"
+    );
+    assert_eq!(
+        rig.pin_subcommands(),
+        Vec::<u64>::new(),
+        "(subcommands): expected the device not to be asked"
+    );
+    assert_eq!(rig.touches_asked(), 0);
+}
+
+#[test]
+fn signing_without_a_dialog_to_offer_refuses_a_device_with_a_pin() {
+    let rig = PinRig::new("pin-no-dialog", |d| d.with_pin(PIN, &[2], true));
+
+    let error = rig.source.sign(DATA, SignFlags(0), &never_cancelled).unwrap_err();
+
+    assert!(
+        matches!(&error, DeviceError::Failed(message) if message.contains("no dialog")),
+        "(error): expected the refusal | received: {error:?}"
+    );
+}
+
+#[test]
+fn declining_the_dialog_cancels_the_signature_without_a_touch() {
+    let rig = PinRig::new("pin-declined", |d| d.with_pin(PIN, &[2], true));
+
+    let error = rig.sign(&ScriptedPinDialog::typing(vec![Typed::Declines])).unwrap_err();
+
+    assert!(matches!(error, DeviceError::Refused(_)), "received: {error:?}");
+    assert_eq!(rig.touches_asked(), 0);
+    assert_eq!(rig.device.open_handles(), 0);
+}
+
+#[test]
+fn a_dialog_nobody_answers_times_the_signature_out() {
+    let rig = PinRig::new("pin-timeout", |d| d.with_pin(PIN, &[2], true));
+
+    let error = rig.sign(&ScriptedPinDialog::typing(vec![Typed::TimesOut])).unwrap_err();
+
+    assert!(matches!(error, DeviceError::TimedOut(_)), "received: {error:?}");
+}
+
+#[test]
+fn the_client_leaving_during_the_pin_exchange_cancels_it_and_spends_no_try() {
+    let rig = PinRig::new("pin-client-leaves", |d| d.with_pin(PIN, &[2], true));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::ClientLeavesThenTypes("0000")]);
+
+    let error = rig.sign(&dialog).unwrap_err();
+
+    assert!(matches!(error, DeviceError::Refused(_)), "received: {error:?}");
+    assert_eq!(rig.device.pin_tries_left(), Some(PIN_TRIES), "(tries): expected none spent");
+    assert_eq!(rig.device.open_handles(), 0);
+}
+
+#[test]
+fn a_device_that_lists_only_unknown_protocols_is_refused_with_them_named() {
+    let rig = PinRig::new("pin-protocol-unknown", |d| d.with_pin(PIN, &[3], true));
+
+    let message = rig.failure(&ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]));
+
+    assert!(
+        message.contains("PIN/UV auth protocols") && message.contains("[3]"),
+        "(message): expected the protocols the device listed | received: {message}"
+    );
+}
+
+#[test]
+fn the_pin_is_in_no_error_and_no_debug_output() {
+    let rig = PinRig::new("pin-secret", |d| d.with_pin("987654", &[2], true).with_pin_tries(1));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin("123456")]);
+
+    let message = rig.failure(&dialog);
+
+    for text in [message, format!("{:?}", dialog.shown()), format!("{:?}", dialog.questions())] {
+        assert!(!text.contains("123456"), "(text): expected no PIN | received: {text}");
+    }
+}
+
+#[test]
+fn a_pin_of_two_characters_in_four_bytes_never_reaches_the_device() {
+    let rig = PinRig::new("pin-two-code-points", |d| d.with_pin(PIN, &[2], true));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin("éé"), Typed::Pin(PIN)]);
+
+    rig.sign(&dialog).unwrap();
+
+    assert_eq!(dialog.shown(), ["The PIN has at least 4 characters."]);
+    assert_eq!(
+        rig.pin_subcommands(),
+        [1, 2, 9],
+        "(subcommands): expected one exchange, for the PIN with enough characters"
+    );
+    assert_eq!(rig.device.pin_tries_left(), Some(PIN_TRIES), "(tries): expected none spent");
+}
+
+#[test]
+fn a_pin_shorter_than_the_minimum_the_device_reports_is_not_sent() {
+    let rig = PinRig::new("pin-device-minimum", |d| {
+        d.with_pin("12345678", &[2], true).with_min_pin_length(8)
+    });
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin("1234567"), Typed::Pin("12345678")]);
+
+    rig.sign(&dialog).unwrap();
+
+    assert_eq!(dialog.shown(), ["The PIN has at least 8 characters."]);
+    assert_eq!(
+        rig.pin_subcommands(),
+        [1, 2, 9],
+        "(subcommands): expected the 7-character PIN to stay local"
+    );
+    assert_eq!(rig.device.pin_tries_left(), Some(PIN_TRIES));
 }

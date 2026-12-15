@@ -10,7 +10,8 @@
 //!
 //! - [`discovery`]: which hidraw nodes are FIDO devices, from the kernel's own listing.
 //! - [`ctaphid`]: the 64-byte reports, the channel, keepalives, cancel and every bound.
-//! - [`cbor`], [`ctap2`], [`u2f`]: the commands and answers, as functions of bytes.
+//! - [`cbor`], [`ctap2`], [`client_pin`], [`u2f`]: the commands and answers, as functions of
+//!   bytes; `client_pin` is the PIN/UV auth protocols and the PIN's `pinUvAuthToken`.
 //! - [`authenticator`]: asks each device if it holds the key, and the one that does for
 //!   the signature, as OpenSSH's `sk-usbhid` does.
 //!
@@ -20,6 +21,7 @@
 
 pub mod authenticator;
 pub mod cbor;
+pub mod client_pin;
 pub mod ctap2;
 pub mod ctaphid;
 pub mod discovery;

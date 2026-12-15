@@ -1036,13 +1036,18 @@ dependencies = [
 name = "chaveiro-ssh"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "base64",
+ "cbc",
  "chaveiro-core",
  "chaveiro-platform",
  "chaveiro-prompt-proto",
  "chaveiro-ssh-parse",
+ "chaveiro-test-alloc",
  "getrandom 0.4.4",
+ "hkdf",
  "hmac",
+ "p256",
  "sha1",
  "sha2",
  "signature",
@@ -1691,6 +1696,7 @@ dependencies = [
  "digest",
  "ff",
  "group",
+ "hkdf",
  "hybrid-array",
  "rand_core",
  "sec1",

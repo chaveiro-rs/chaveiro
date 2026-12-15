@@ -11,6 +11,8 @@ use std::fmt;
 
 use chaveiro_ssh_parse::SignFlags;
 
+use crate::security_key::pin::PinAsker;
+
 /// A key that its device signs with.
 pub trait SigningSource: Send + Sync {
     /// Asks the device to sign `data`, the bytes of an ssh-agent sign request, and returns
@@ -33,6 +35,22 @@ pub trait SigningSource: Send + Sync {
         flags: SignFlags,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>, DeviceError>;
+
+    /// [`Self::sign`] for a caller that can ask the user for a PIN, through `pins`, if the
+    /// device wants one. A source whose device never asks for a PIN keeps this default.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sign`].
+    fn sign_asking(
+        &self,
+        data: &[u8],
+        flags: SignFlags,
+        cancelled: &dyn Fn() -> bool,
+        _pins: &dyn PinAsker,
+    ) -> Result<Vec<u8>, DeviceError> {
+        self.sign(data, flags, cancelled)
+    }
 }
 
 /// Why a device gave no signature. Each variant holds the whole message for the user, in

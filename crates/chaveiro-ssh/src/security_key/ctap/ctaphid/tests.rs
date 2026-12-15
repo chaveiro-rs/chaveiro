@@ -557,6 +557,7 @@ fn assertion_request(user_presence: bool) -> Vec<u8> {
         credential_id: crate::security_key::tests::KEY_HANDLE,
         user_presence,
         user_verification: false,
+        pin_uv_auth: None,
     }
     .encode()
 }

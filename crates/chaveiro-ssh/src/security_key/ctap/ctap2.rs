@@ -32,6 +32,19 @@ pub struct GetAssertionRequest<'a> {
     pub user_presence: bool,
     /// The option `uv`, sent when true: the device checks the user itself, with a biometric.
     pub user_verification: bool,
+    /// The proof of a PIN the device accepted, for a key that checks the user with one.
+    pub pin_uv_auth: Option<PinUvAuth>,
+}
+
+/// What a `pinUvAuthToken` makes of a request: the `pinUvAuthParam` and the number of the
+/// protocol it was made with. Neither is secret: the parameter is a MAC of this request's
+/// client data hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinUvAuth {
+    /// The PIN/UV auth protocol, 1 or 2.
+    pub protocol: u64,
+    /// The `pinUvAuthParam`.
+    pub param: Vec<u8>,
 }
 
 impl GetAssertionRequest<'_> {
@@ -46,12 +59,17 @@ impl GetAssertionRequest<'_> {
         if self.user_verification {
             options.push((Value::Text("uv".to_owned()), Value::Bool(true)));
         }
-        let parameters = Value::Map(vec![
+        let mut entries = vec![
             (Value::Unsigned(1), Value::Text(self.rp_id.to_owned())),
             (Value::Unsigned(2), Value::Bytes(self.client_data_hash.to_vec())),
             (Value::Unsigned(3), Value::Array(vec![credential])),
             (Value::Unsigned(5), Value::Map(options)),
-        ]);
+        ];
+        if let Some(auth) = &self.pin_uv_auth {
+            entries.push((Value::Unsigned(6), Value::Bytes(auth.param.clone())));
+            entries.push((Value::Unsigned(7), Value::Unsigned(auth.protocol)));
+        }
+        let parameters = Value::Map(entries);
         let mut command = vec![COMMAND_GET_ASSERTION];
         command.extend_from_slice(&cbor::encode(&parameters));
         command
@@ -67,6 +85,15 @@ impl Status {
     pub const OK: Self = Self(0x00);
     /// `CTAP2_ERR_INVALID_CREDENTIAL`.
     pub const INVALID_CREDENTIAL: Self = Self(0x22);
+    /// `CTAP2_ERR_PIN_INVALID`: the PIN was wrong, and the device counted the try.
+    pub const PIN_INVALID: Self = Self(0x31);
+    /// `CTAP2_ERR_PIN_BLOCKED`: the retries ran out; only a reset of the device helps.
+    pub const PIN_BLOCKED: Self = Self(0x32);
+    /// `CTAP2_ERR_PIN_AUTH_BLOCKED`: too many wrong tries since the device was plugged in;
+    /// unplugging it and plugging it in again allows more.
+    pub const PIN_AUTH_BLOCKED: Self = Self(0x34);
+    /// `CTAP2_ERR_PIN_NOT_SET`: the device has no PIN.
+    pub const PIN_NOT_SET: Self = Self(0x35);
     /// `CTAP2_ERR_OPERATION_DENIED`: the user refused, or the device does.
     pub const OPERATION_DENIED: Self = Self(0x27);
     /// `CTAP2_ERR_KEEPALIVE_CANCEL`: the request was cancelled with `CTAPHID_CANCEL`.
@@ -121,7 +148,7 @@ impl Status {
         }
     }
 
-    /// Whether the status says the key needs its PIN, which this agent cannot give yet.
+    /// Whether the status says the key needs its PIN or another check of the user.
     #[must_use]
     pub const fn needs_pin(self) -> bool {
         matches!(self.0, 0x31..=0x36 | 0x3c | 0x3f)
@@ -137,7 +164,7 @@ impl Status {
             Self::OPERATION_DENIED | Self::KEEPALIVE_CANCEL => AuthenticatorError::Cancelled,
             Self::USER_ACTION_TIMEOUT | Self(0x05 | 0x3a) => AuthenticatorError::TimedOut,
             status if status.needs_pin() => AuthenticatorError::Failed(format!(
-                "the key needs its PIN (CTAP2 status {:#04x}, {}), and the agent does not ask for one yet",
+                "the key needs its PIN (CTAP2 status {:#04x}, {}) and did not accept the request as it was sent",
                 status.0,
                 status.name()
             )),
@@ -201,21 +228,51 @@ pub fn parse_assertion(answer: &[u8]) -> Result<Assertion, AuthenticatorError> {
     })
 }
 
-/// Whether an `authenticatorGetInfo` answer says the device can check the user by itself
-/// (the option `uv` is true), with a fingerprint reader or the like: the only user
-/// verification that needs nothing from the agent.
+/// What an `authenticatorGetInfo` answer says about how the device checks the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// The option `uv` is true: the device checks the user by itself, with a fingerprint
+    /// reader or the like, which needs nothing from the agent.
+    pub built_in_user_verification: bool,
+    /// The option `clientPin`: `None` when the device has no PIN at all, `Some(false)` when
+    /// it has one but none is set, `Some(true)` when a PIN is set.
+    pub client_pin: Option<bool>,
+    /// The option `pinUvAuthToken` is true: the device gives a token limited to the
+    /// permissions asked for (CTAP 2.1), which the older `getPinToken` does not.
+    pub token_permissions: bool,
+    /// The PIN/UV auth protocols the device supports, by its own order of preference. Empty
+    /// when it does not say, which means protocol 1.
+    pub pin_uv_auth_protocols: Vec<u64>,
+    /// `minPINLength` (key 0x0D): the fewest Unicode code points the device's PIN has, when
+    /// it says. A device that does not say takes the 4 CTAP always asks for.
+    pub min_pin_length: Option<u64>,
+}
+
+/// The parts of an `authenticatorGetInfo` answer that say how the device checks the user:
+/// the options (key 4) and the PIN/UV auth protocols (key 6).
 ///
 /// # Errors
 ///
 /// [`AuthenticatorError`] for a status other than OK or an answer that is not a map.
-pub fn parse_built_in_user_verification(answer: &[u8]) -> Result<bool, AuthenticatorError> {
+pub fn parse_device_info(answer: &[u8]) -> Result<DeviceInfo, AuthenticatorError> {
     let map = answer_map(answer)?;
-    // The options are key 4. A device without the option has no built-in check.
-    Ok(map
-        .get_unsigned_key(4)
-        .and_then(|options| options.get_text_key("uv"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false))
+    let option = |name: &str| {
+        map.get_unsigned_key(4)
+            .and_then(|options| options.get_text_key(name))
+            .and_then(Value::as_bool)
+    };
+    let protocols = match map.get_unsigned_key(6) {
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_unsigned).collect(),
+        _ => Vec::new(),
+    };
+    Ok(DeviceInfo {
+        // A device without the option has no built-in check.
+        built_in_user_verification: option("uv").unwrap_or(false),
+        client_pin: option("clientPin"),
+        token_permissions: option("pinUvAuthToken").unwrap_or(false),
+        pin_uv_auth_protocols: protocols,
+        min_pin_length: map.get_unsigned_key(0x0d).and_then(Value::as_unsigned),
+    })
 }
 
 #[cfg(test)]
@@ -229,6 +286,7 @@ mod tests {
             credential_id: &[0xaa, 0xbb, 0xcc],
             user_presence,
             user_verification,
+            pin_uv_auth: None,
         }
         .encode()
     }
@@ -362,6 +420,14 @@ mod tests {
         };
         assert_eq!(message, "CTAP2 status 0xe0 (unknown)");
         assert!(!Status(0x2b).needs_pin() && !Status::NO_CREDENTIALS.needs_pin());
+        for status in [
+            Status::PIN_INVALID,
+            Status::PIN_BLOCKED,
+            Status::PIN_AUTH_BLOCKED,
+            Status::PIN_NOT_SET,
+        ] {
+            assert!(status.needs_pin(), "(status {:#04x}): expected a PIN status", status.0);
+        }
     }
 
     #[test]
@@ -369,16 +435,77 @@ mod tests {
         let info = |options: Vec<(Value, Value)>| {
             answer_with(0, vec![(Value::Unsigned(4), Value::Map(options))])
         };
+        let built_in =
+            |answer: &[u8]| parse_device_info(answer).unwrap().built_in_user_verification;
         let yes = info(vec![(Value::Text("uv".into()), Value::Bool(true))]);
         let off = info(vec![(Value::Text("uv".into()), Value::Bool(false))]);
         let pin_only = info(vec![(Value::Text("clientPin".into()), Value::Bool(true))]);
-        assert!(parse_built_in_user_verification(&yes).unwrap());
-        assert!(!parse_built_in_user_verification(&off).unwrap());
-        assert!(!parse_built_in_user_verification(&pin_only).unwrap());
-        assert!(!parse_built_in_user_verification(&answer_with(0, vec![])).unwrap());
+        assert!(built_in(&yes));
+        assert!(!built_in(&off));
+        assert!(!built_in(&pin_only));
+        assert!(!built_in(&answer_with(0, vec![])));
+        assert_eq!(parse_device_info(&[0x7f]).unwrap_err(), Status(0x7f).into_error());
+    }
+
+    #[test]
+    fn the_device_info_says_whether_a_pin_is_set_and_which_protocols_and_tokens_it_takes() {
+        let info = |options: Vec<(Value, Value)>, protocols: Option<Vec<u64>>| {
+            let mut entries = vec![(Value::Unsigned(4), Value::Map(options))];
+            if let Some(protocols) = protocols {
+                let list = protocols.into_iter().map(Value::Unsigned).collect();
+                entries.push((Value::Unsigned(6), Value::Array(list)));
+            }
+            parse_device_info(&answer_with(0, entries)).unwrap()
+        };
+        let option = |name: &str, value: bool| (Value::Text(name.into()), Value::Bool(value));
+
+        let set =
+            info(vec![option("clientPin", true), option("pinUvAuthToken", true)], Some(vec![2, 1]));
         assert_eq!(
-            parse_built_in_user_verification(&[0x7f]).unwrap_err(),
-            Status(0x7f).into_error()
+            set,
+            DeviceInfo {
+                built_in_user_verification: false,
+                client_pin: Some(true),
+                token_permissions: true,
+                pin_uv_auth_protocols: vec![2, 1],
+                min_pin_length: None,
+            }
         );
+        let with_minimum = parse_device_info(&answer_with(
+            0,
+            vec![
+                (Value::Unsigned(4), Value::Map(vec![])),
+                (Value::Unsigned(0x0d), Value::Unsigned(8)),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(with_minimum.min_pin_length, Some(8), "(minPINLength): expected key 0x0D read");
+        let unset = info(vec![option("clientPin", false)], None);
+        assert_eq!(unset.client_pin, Some(false));
+        assert!(!unset.token_permissions && unset.pin_uv_auth_protocols.is_empty());
+        let without = info(vec![], None);
+        assert_eq!(
+            without.client_pin, None,
+            "(clientPin): expected none for a device without a PIN"
+        );
+    }
+
+    #[test]
+    fn a_request_with_a_pin_proof_carries_the_param_and_the_protocol_after_the_options() {
+        let request = GetAssertionRequest {
+            rp_id: "ssh:",
+            client_data_hash: [0x11; 32],
+            credential_id: &[0xaa],
+            user_presence: true,
+            user_verification: false,
+            pin_uv_auth: Some(PinUvAuth { protocol: 2, param: vec![0x5a; 32] }),
+        };
+        let encoded = request.encode();
+        // Entries 6 (a 32-byte string) and 7 (the protocol) close the map of 6 entries.
+        let mut tail = vec![0x06, 0x58, 0x20];
+        tail.extend_from_slice(&[0x5a; 32]);
+        tail.extend_from_slice(&[0x07, 0x02]);
+        assert!(encoded.ends_with(&tail), "received: {encoded:02x?}");
+        assert_eq!(encoded.get(..2), Some(&[0x02, 0xa6][..]));
     }
 }

@@ -105,6 +105,9 @@ fingerprint.
   so short that the question and the warning scroll too, it starts on Cancel instead, so
   they stay in view; `Page Down` or Tab still reach the list.
 - A wrong passphrase is asked again in the same window.
+- A security key made with `verify-required` asks for its **PIN for** the key in the same
+  kind of window, with a masked field and nothing to keep: every signature asks again. A
+  wrong PIN is asked again in the same window and says how many tries are left.
 - **Keep unlocked** offers the times your policy allows, up to `max_retain`. Arrow keys move
   between them.
 - **Allow this process for 30 s** lets the rest of a run through without a dialog each: the
