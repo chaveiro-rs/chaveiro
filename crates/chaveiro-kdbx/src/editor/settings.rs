@@ -3,9 +3,10 @@
 //! New databases, and the settings of a database: its key, key derivation, cipher,
 //! compression, name, description, recycle bin and history limits.
 
+use super::groups::not_found_group;
 use super::{
     Applied, Context, DEFAULT_HISTORY_MAX_ITEMS, DEFAULT_HISTORY_MAX_SIZE, EditError, Editor,
-    times_element, uuid_text,
+    parse_uuid_text, times_element, uuid_text,
 };
 use crate::crypto::InnerStreamKind;
 use crate::error::KdbxError;
@@ -98,6 +99,11 @@ pub struct SettingsEdit {
     pub description: Option<String>,
     /// Whether removing moves to the recycle bin (on) or deletes for good (off).
     pub recycle_bin: Option<bool>,
+    /// The group that is the recycle bin from now on: a group of the database below the
+    /// root and outside the bin it replaces. What the old bin holds stays where it is, as
+    /// KeePassXC leaves it: the old group becomes an ordinary group, and its entries and
+    /// groups are no longer in the bin.
+    pub recycle_bin_group: Option<Uuid>,
     /// The most history items an entry keeps; negative for no limit.
     pub history_max_items: Option<i64>,
     /// The most bytes an entry's history holds; negative for no limit.
@@ -121,7 +127,8 @@ impl SettingsEdit {
     }
 }
 
-/// The time element KeePass updates with each setting, where it keeps one.
+/// The time element KeePass updates with each setting, where it keeps one. The bin's group
+/// and whether it is used share `RecycleBinChanged`.
 fn changed_element(element: &str) -> Option<&'static str> {
     match element {
         "DatabaseName" => Some("DatabaseNameChanged"),
@@ -333,8 +340,9 @@ impl Editor {
                 "(Meta): expected the database metadata | received: none".into(),
             ));
         }
-        // The key derivation first: it is the setting that can be refused, and nothing is
-        // changed when it is.
+        // What can be refused is checked before anything changes, the bin's group first and
+        // then the key derivation.
+        let new_bin = self.checked_bin_group(edit)?;
         let mut changed = false;
         if let Some(kdf) = edit.kdf
             && self.kdf().ok() != Some(kdf)
@@ -376,11 +384,53 @@ impl Editor {
             }
             changed = true;
         }
+        if let Some(bin) = new_bin {
+            // The entries and groups of the old bin are not touched: they stay in the group
+            // that was the bin, which is an ordinary group from here on.
+            meta.set_child_text("RecycleBinUUID", &uuid_text(bin));
+            meta.set_child_text("RecycleBinChanged", &stamp);
+            changed = true;
+        }
         if !changed {
             return Ok(Applied::Unchanged);
         }
         meta.set_child_text("SettingsChanged", &stamp);
         Ok(Applied::Changed)
+    }
+
+    /// The group `edit` makes the bin when that is a change, `None` when it names none or
+    /// the bin that already is.
+    ///
+    /// # Errors
+    /// [`EditError::NotFound`] for a group the database does not have, and
+    /// [`EditError::Invalid`] for the root group, which cannot be the bin since everything
+    /// would be in it, and for a group inside the current bin: the old bin would then hold
+    /// the new one, and a group cannot be moved into a bin it holds, so the old bin could
+    /// never be deleted.
+    fn checked_bin_group(&self, edit: &SettingsEdit) -> Result<Option<Uuid>, EditError> {
+        let Some(group) = edit.recycle_bin_group else { return Ok(None) };
+        let path = self
+            .group_path(group)
+            .filter(|_| !group.is_nil())
+            .ok_or_else(|| not_found_group(group))?;
+        if path.is_empty() {
+            return Err(EditError::Invalid(format!(
+                "(recycle bin group {group}): expected a group below the root | received: the \
+                 root group"
+            )));
+        }
+        let Some(bin) = self.recycle_bin() else { return Ok(Some(group)) };
+        if bin == group {
+            return Ok(None);
+        }
+        if self.path_is_in_bin(&path, bin) {
+            return Err(EditError::Invalid(format!(
+                "(recycle bin group {group}): expected a group outside the current recycle bin | \
+                 received: one inside it, which would leave the old bin holding the new one; \
+                 restore it first"
+            )));
+        }
+        Ok(Some(group))
     }
 
     pub(super) fn check_edit_settings_against(
@@ -412,6 +462,25 @@ impl Editor {
         {
             if theirs {
                 changed_elsewhere.push(label);
+            }
+        }
+        if let Some(wanted) = edit.recycle_bin_group {
+            // Read as identifiers, not text: the same group is the same bin however a client
+            // spells it.
+            let named = |editor: &Editor| {
+                editor.meta_text("RecycleBinUUID").and_then(|text| parse_uuid_text(&text))
+            };
+            let theirs = named(self);
+            // Nothing to add when they made it the bin too.
+            if theirs != Some(wanted) {
+                if theirs != named(base) {
+                    changed_elsewhere.push("recycle bin group");
+                } else {
+                    // They left the bin as it was. The group must still be there and not
+                    // newly binned, or the change would point the bin at something they
+                    // deleted or put in the bin.
+                    self.check_target_group_against(base, wanted)?;
+                }
             }
         }
         if changed_elsewhere.is_empty() {

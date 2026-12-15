@@ -469,3 +469,233 @@ fn a_header_setting_they_changed_to_something_else_is_a_conflict() {
         assert_eq!(file.apply_over(&base, &name, &context()).unwrap(), Applied::Changed);
     }
 }
+
+/// A group that is no bin, directly under the root.
+const ARCHIVE: u8 = 0x71;
+/// Another one.
+const SHELF: u8 = 0x72;
+/// A group made under `ARCHIVE`.
+const INNER: u8 = 0x73;
+
+fn bin_group_edit(group: u8) -> Change {
+    settings(SettingsEdit { recycle_bin_group: Some(uuid(group)), ..SettingsEdit::default() })
+}
+
+fn add_group_under_root(editor: &mut Editor, id: u8, name: &str) {
+    let change = Change::AddGroup(NewGroup {
+        uuid: uuid(id),
+        parent: Some(uuid(ROOT)),
+        name: name.to_owned(),
+        notes: String::new(),
+        icon: None,
+    });
+    editor.apply(&change, &context()).unwrap();
+}
+
+/// The fixture with the groups `ARCHIVE` and `SHELF` under the root.
+fn with_archive_and_shelf() -> Editor {
+    let mut editor = fixture().editor();
+    add_group_under_root(&mut editor, ARCHIVE, "Archive");
+    add_group_under_root(&mut editor, SHELF, "Shelf");
+    editor
+}
+
+fn refusal_text(result: Result<Applied, EditError>, what: &str) -> String {
+    match result {
+        Err(EditError::Invalid(text) | EditError::NotFound(text) | EditError::Conflict(text)) => {
+            text
+        }
+        other => panic!("({what}): expected a refusal | received: {other:?}"),
+    }
+}
+
+#[test]
+fn another_group_becomes_the_bin_and_what_the_old_bin_holds_stays_in_it() {
+    let mut editor = with_archive_and_shelf();
+    assert!(editor.entry_is_in_bin(uuid(OLD)), "(setup): expected Old in the bin");
+
+    let applied = editor.apply(&bin_group_edit(ARCHIVE), &context()).unwrap();
+
+    assert_eq!(applied, Applied::Changed);
+    let settings = editor.settings().unwrap();
+    assert_eq!(settings.recycle_bin_group, Some(uuid(ARCHIVE)));
+    for (name, value) in [("RecycleBinChanged", stamp(NOW)), ("SettingsChanged", stamp(NOW))] {
+        assert_eq!(editor.meta_text(name).as_deref(), Some(value.as_str()), "(Meta {name})");
+    }
+    // As KeePassXC leaves it: the old bin is a group like any other, with its entry.
+    assert_eq!(editor.group_of(uuid(OLD)), Some(uuid(BIN)));
+    assert!(!editor.entry_is_in_bin(uuid(OLD)), "(Old): expected it out of the bin now");
+    let old_bin = editor.groups().into_iter().find(|group| group.uuid == uuid(BIN)).unwrap();
+    assert!(!old_bin.in_recycle_bin, "(old bin group): expected it an ordinary group");
+    // The next removal goes to the new bin.
+    editor.apply(&Change::Remove { uuid: uuid(MAIL) }, &context()).unwrap();
+    assert_eq!(editor.group_of(uuid(MAIL)), Some(uuid(ARCHIVE)));
+    // The change is saved: the file opens with the new bin, and names it again for nothing.
+    let mut reopened = open_saved(&save(&editor, &fixture().key, 1));
+    assert_eq!(reopened.settings().unwrap().recycle_bin_group, Some(uuid(ARCHIVE)));
+    assert_eq!(reopened.apply(&bin_group_edit(ARCHIVE), &context()).unwrap(), Applied::Unchanged);
+}
+
+#[test]
+fn a_file_that_names_no_bin_takes_the_group_and_makes_none() {
+    let nothing_named = "<RecycleBinEnabled>True</RecycleBinEnabled>\
+                         <HistoryMaxItems>10</HistoryMaxItems>\
+                         <HistoryMaxSize>6291456</HistoryMaxSize>";
+    let mut editor = Fixture::with(rich_writer(), nothing_named).editor();
+    assert_eq!(editor.settings().unwrap().recycle_bin_group, None);
+    let groups_before = editor.groups().len();
+
+    // `WORK` is a group of the fixture below the root.
+    assert_eq!(editor.apply(&bin_group_edit(WORK), &context()).unwrap(), Applied::Changed);
+
+    assert_eq!(editor.settings().unwrap().recycle_bin_group, Some(uuid(WORK)));
+    assert_eq!(editor.groups().len(), groups_before, "(groups): expected none made");
+    assert_eq!(editor.meta_text("RecycleBinChanged").as_deref(), Some(stamp(NOW).as_str()));
+}
+
+#[test]
+fn a_group_that_cannot_be_the_bin_is_refused_and_nothing_else_in_the_edit_changes() {
+    let mut inside_the_bin = with_archive_and_shelf();
+    // `Work` goes to the bin with `Bank` in it.
+    inside_the_bin.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()).unwrap();
+
+    for (label, mut editor, group, expected) in [
+        (
+            "the root group",
+            with_archive_and_shelf(),
+            uuid(ROOT),
+            format!(
+                "(recycle bin group {}): expected a group below the root | received: the root \
+                 group",
+                uuid(ROOT)
+            ),
+        ),
+        (
+            "a group the database does not have",
+            with_archive_and_shelf(),
+            uuid(0x55),
+            "expected a group of the database | received: none".to_owned(),
+        ),
+        (
+            "the nil identifier",
+            with_archive_and_shelf(),
+            Uuid::default(),
+            "expected a group of the database | received: none".to_owned(),
+        ),
+        (
+            "a group inside the current bin",
+            inside_the_bin,
+            uuid(WORK),
+            "expected a group outside the current recycle bin | received: one inside it".to_owned(),
+        ),
+    ] {
+        let before = editor.settings().unwrap();
+        let change = settings(SettingsEdit {
+            recycle_bin_group: Some(group),
+            name: Some("Not renamed".into()),
+            ..SettingsEdit::default()
+        });
+
+        let text = refusal_text(editor.apply(&change, &context()), label);
+
+        assert!(text.contains(&expected), "({label}): expected {expected:?} | received: {text}");
+        assert_eq!(editor.settings().unwrap(), before, "({label}): expected nothing changed");
+        assert_eq!(editor.meta_text("RecycleBinChanged"), None, "({label}): expected no time");
+    }
+}
+
+#[test]
+fn the_group_that_is_the_bin_already_and_a_group_above_it_are_told_apart() {
+    let mut editor = with_archive_and_shelf();
+    // Naming the bin it has changes nothing.
+    assert_eq!(editor.apply(&bin_group_edit(BIN), &context()).unwrap(), Applied::Unchanged);
+    // A bin below `Archive`: `Inner`.
+    let inner = Change::AddGroup(NewGroup {
+        uuid: uuid(INNER),
+        parent: Some(uuid(ARCHIVE)),
+        name: "Inner".into(),
+        notes: String::new(),
+        icon: None,
+    });
+    editor.apply(&inner, &context()).unwrap();
+    assert_eq!(editor.apply(&bin_group_edit(INNER), &context()).unwrap(), Applied::Changed);
+    assert_eq!(editor.apply(&bin_group_edit(INNER), &context()).unwrap(), Applied::Unchanged);
+    // `Archive` holds the bin, which is no group inside it: it may take the bin's place.
+    assert_eq!(editor.apply(&bin_group_edit(ARCHIVE), &context()).unwrap(), Applied::Changed);
+    assert_eq!(editor.settings().unwrap().recycle_bin_group, Some(uuid(ARCHIVE)));
+}
+
+#[test]
+fn a_bin_group_they_set_to_something_else_is_a_conflict_and_to_the_same_adds_nothing() {
+    let base = with_archive_and_shelf();
+    let mut file = base.clone();
+    file.apply(&bin_group_edit(SHELF), &context()).unwrap();
+
+    let conflict = file.clone().apply_over(&base, &bin_group_edit(ARCHIVE), &context());
+    let text = refusal_text(conflict, "the bin group set to another group on both sides");
+    assert!(
+        text.contains("the recycle bin group another program changed"),
+        "(conflict): expected the bin group named | received: {text}"
+    );
+    assert_eq!(
+        file.clone().apply_over(&base, &bin_group_edit(SHELF), &context()).unwrap(),
+        Applied::Unchanged,
+        "(set to what they set): expected nothing to add"
+    );
+    // Whether the bin is used is another setting of theirs: no conflict with the group.
+    let their_switch =
+        settings(SettingsEdit { recycle_bin: Some(false), ..SettingsEdit::default() });
+    let mut switched = base.clone();
+    switched.apply(&their_switch, &context()).unwrap();
+    assert_eq!(
+        switched.apply_over(&base, &bin_group_edit(ARCHIVE), &context()).unwrap(),
+        Applied::Changed
+    );
+}
+
+#[test]
+fn a_group_they_deleted_or_put_in_the_bin_cannot_be_made_the_bin() {
+    let base = with_archive_and_shelf();
+
+    // Moved to the bin since the file was read.
+    let mut binned = base.clone();
+    binned.apply(&Change::RemoveGroup { uuid: uuid(ARCHIVE) }, &context()).unwrap();
+    let text = refusal_text(
+        binned.apply_over(&base, &bin_group_edit(ARCHIVE), &context()),
+        "a group they binned",
+    );
+    assert!(
+        text.contains("a group another program moved to the recycle bin since"),
+        "(binned): expected the move named | received: {text}"
+    );
+
+    // Deleted for good: the bin is off for them, so the group goes with no copy.
+    let mut deleted = base.clone();
+    let off = settings(SettingsEdit { recycle_bin: Some(false), ..SettingsEdit::default() });
+    deleted.apply(&off, &context()).unwrap();
+    deleted.apply(&Change::RemoveGroup { uuid: uuid(ARCHIVE) }, &context()).unwrap();
+    let text = refusal_text(
+        deleted.apply_over(&base, &bin_group_edit(ARCHIVE), &context()),
+        "a group they deleted",
+    );
+    assert!(
+        text.contains("no such group; another program deleted it after the file was read"),
+        "(deleted): expected the deletion named | received: {text}"
+    );
+}
+
+#[test]
+fn a_bin_group_change_still_applies_over_their_unrelated_save() {
+    let base = with_archive_and_shelf();
+    let mut file = base.clone();
+    let their_name = SettingsEdit { name: Some("Theirs".into()), ..SettingsEdit::default() };
+    file.apply(&settings(their_name), &context()).unwrap();
+
+    assert_eq!(
+        file.apply_over(&base, &bin_group_edit(ARCHIVE), &context()).unwrap(),
+        Applied::Changed
+    );
+
+    assert_eq!(file.settings().unwrap().recycle_bin_group, Some(uuid(ARCHIVE)));
+    assert_eq!(file.settings().unwrap().name, "Theirs", "(their name): expected it kept");
+}

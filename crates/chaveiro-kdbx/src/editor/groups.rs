@@ -25,7 +25,7 @@ const RESTORE_KEEPS: &[&str] = &["UUID", "Times", "PreviousParentGroup", "Histor
 /// The XML depth of the root group: `KeePassFile`, `Root`, `Group`.
 const ROOT_GROUP_DEPTH: usize = 3;
 
-fn not_found_group(uuid: Uuid) -> EditError {
+pub(super) fn not_found_group(uuid: Uuid) -> EditError {
     EditError::NotFound(format!(
         "(group {uuid}): expected a group of the database | received: none"
     ))
@@ -628,7 +628,11 @@ impl Editor {
     }
 
     /// The group a change puts something into must still be there, and not newly binned.
-    fn check_target_group_against(&self, base: &Editor, group: Uuid) -> Result<(), EditError> {
+    pub(super) fn check_target_group_against(
+        &self,
+        base: &Editor,
+        group: Uuid,
+    ) -> Result<(), EditError> {
         let Some(path) = self.group_path(group) else { return Err(gone_group(group)) };
         let was_in_bin = base.group_path(group).is_some_and(|path| base.is_in_bin(&path));
         if self.is_in_bin(&path) && !was_in_bin {

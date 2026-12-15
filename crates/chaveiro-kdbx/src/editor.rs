@@ -54,7 +54,8 @@
 //!   the index names a different item; removing a history item: the same for that item;
 //! - adding a group: the other client deleted or binned its parent;
 //! - a settings change: the other client changed a setting this change sets, to something
-//!   else.
+//!   else; for the recycle bin's group, also one that deleted the group the change names,
+//!   or put it in the bin.
 //!
 //! # New databases and their keys
 //!
