@@ -199,7 +199,14 @@ pub fn failure_from_hresult(call: &'static str, hresult: u32) -> TpmFailure {
         => TpmFailure::LockedOut,
         0x8009_0036 // NTE_USER_CANCELLED
         | 0x8007_04C7 // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+        | 0x8010_006E // SCARD_W_CANCELLED_BY_USER
         => TpmFailure::Cancelled,
+        // The same answer a provider that does not open gives: no TPM that is ready to use.
+        0x8009_0030 // NTE_DEVICE_NOT_READY
+        => TpmFailure::NoTpm(format!(
+            "({call}): expected a TPM 2.0 that is ready | received: HRESULT {hresult:#010x}; \
+             this machine has no TPM, or it is off or disabled"
+        )),
         0x8009_0016 // NTE_BAD_KEYSET
         | 0x8009_0019 // NTE_KEYSET_NOT_DEF
         | 0x8009_0011 // NTE_NOT_FOUND
@@ -253,7 +260,15 @@ mod tests {
 
     #[test]
     fn every_hresult_the_provider_answers_maps_to_the_failure_the_agent_acts_on() {
-        let table: [(u32, TpmFailure); 15] = [
+        let table: [(u32, TpmFailure); 17] = [
+            (
+                0x8009_0030,
+                TpmFailure::NoTpm(
+                    "(call): expected a TPM 2.0 that is ready | received: HRESULT 0x80090030; this machine has no TPM, or it is off or disabled"
+                        .to_owned(),
+                ),
+            ),
+            (0x8010_006E, TpmFailure::Cancelled),
             (0x8009_0033, TpmFailure::WrongPin),
             (0x8028_008E, TpmFailure::WrongPin),
             (0x8028_00A2, TpmFailure::WrongPin),
