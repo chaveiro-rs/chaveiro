@@ -152,6 +152,7 @@ impl SeveralVaultsDaemon {
             to: to.to_owned(),
             deleted_for_good: written.deleted_for_good,
             sync_problem: None,
+            merged: false,
         }))
     }
 }
@@ -183,7 +184,7 @@ impl Daemon for SeveralVaultsDaemon {
 
     fn call_in_vault(&self, vault: &str, request: &Request) -> Result<Response, DaemonError> {
         self.record(Some(vault), request);
-        if let Request::VaultMove { item, to } = request {
+        if let Request::VaultMove { item, to, .. } = request {
             return self.move_item(vault, item, to, None);
         }
         self.vault(vault)?.call(request)
@@ -196,7 +197,7 @@ impl Daemon for SeveralVaultsDaemon {
         withdrawal: &Withdrawal,
     ) -> Result<Response, DaemonError> {
         self.record(vault, request);
-        if let Request::VaultMove { item, to } = request {
+        if let Request::VaultMove { item, to, .. } = request {
             let from = vault.unwrap_or(&self.first.0).to_owned();
             return self.move_item(&from, item, to, Some(withdrawal));
         }

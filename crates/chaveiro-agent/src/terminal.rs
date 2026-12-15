@@ -441,11 +441,26 @@ fn approval_lines(sources: &[prompt::VaultSourceApproval]) -> Vec<String> {
 /// What a terminal reads of a move: the two vaults, whose master password is asked for,
 /// and what the dialog would mark.
 fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String> {
-    let prompt::Action::MoveItem { from, to, left_behind, deletes_for_good, looser, .. } = action
+    let prompt::Action::MoveItem { from, to, into, changes, left_behind, deletes_for_good, looser } =
+        action
     else {
         return Vec::new();
     };
     let mut lines = vec![format!("From vault {from:?} to vault {to:?}.")];
+    // A merge changes an item that was already there: name it, and what changes in it, by name.
+    if let Some(into) = into {
+        lines.push(format!("Merged into the item {into:?}."));
+        let named: Vec<&str> = changes
+            .iter()
+            .filter_map(|change| match change {
+                prompt::LoginChange::Named { what } => Some(what.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !named.is_empty() {
+            lines.push(format!("Changes in it: {}.", named.join(", ")));
+        }
+    }
     if let Some(vault) = password_of {
         lines.push(format!("The master password of vault {vault:?} approves it."));
     }
@@ -862,6 +877,7 @@ mod tests {
         let action = prompt::Action::MoveItem {
             from: "home".into(),
             to: "work".into(),
+            into: None,
             changes: Vec::new(),
             left_behind: vec![prompt::LeftBehind::Folder { folder: "Servers".into() }],
             deletes_for_good: true,
@@ -879,6 +895,30 @@ mod tests {
             ]
         );
         assert!(move_lines(&prompt::Action::DeleteItem, None).is_empty());
+    }
+
+    #[test]
+    fn a_merge_reads_as_the_item_it_goes_into_and_the_names_of_what_changes() {
+        let action = prompt::Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("GitHub (work)".into()),
+            changes: vec![
+                prompt::LoginChange::Named { what: "password".into() },
+                prompt::LoginChange::Named { what: "password history".into() },
+            ],
+            left_behind: Vec::new(),
+            deletes_for_good: false,
+            looser: false,
+        };
+        assert_eq!(
+            move_lines(&action, None),
+            [
+                "From vault \"home\" to vault \"work\".",
+                "Merged into the item \"GitHub (work)\".",
+                "Changes in it: password, password history.",
+            ]
+        );
     }
 
     #[test]
@@ -1013,6 +1053,7 @@ mod tests {
         let action = |deletes_for_good| prompt::Action::MoveItem {
             from: "home".into(),
             to: "work".into(),
+            into: None,
             changes: Vec::new(),
             left_behind: vec![
                 prompt::LeftBehind::History { count: 2 },

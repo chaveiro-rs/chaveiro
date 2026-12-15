@@ -250,6 +250,9 @@ msgstr "Confirmar"
 msgid "Change key"
 msgstr "Trocar a chave"
 
+msgid "Merge"
+msgstr "Mesclar"
+
 msgid "Move"
 msgstr "Mover"
 
@@ -375,6 +378,12 @@ msgstr "Trocar a chave mestra de {name}?"
 
 msgid "Change the master key of the database?"
 msgstr "Trocar a chave mestra do banco de dados?"
+
+msgid "Merge “{item}” into “{into}” in the vault {vault}?"
+msgstr "Mesclar “{item}” em “{into}” no cofre {vault}?"
+
+msgid "Merge an item into “{into}” in the vault {vault}?"
+msgstr "Mesclar um item em “{into}” no cofre {vault}?"
 
 msgid "Move “{item}” to the vault {vault}?"
 msgstr "Mover “{item}” para o cofre {vault}?"
@@ -503,6 +512,9 @@ msgstr "Do cofre"
 
 msgid "To vault"
 msgstr "Para o cofre"
+
+msgid "Into item"
+msgstr "No item"
 
 msgid "{count} earlier version"
 msgid_plural "{count} earlier versions"

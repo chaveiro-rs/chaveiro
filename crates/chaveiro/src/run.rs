@@ -13,8 +13,8 @@ use chaveiro_proto::{
     CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, PasswordRules, Problem,
     ProblemKind, Request, Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer,
     TerminalAsk, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldValue, VaultFolder,
-    VaultIdentity, VaultIdentityChanges, VaultItem, VaultLogin, VaultNewSshKey, VaultQuickUnlock,
-    VaultState, capability,
+    VaultIdentity, VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey,
+    VaultQuickUnlock, VaultState, capability,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -1239,8 +1239,9 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
-    if let Command::VaultMove { item, to, .. } = command {
-        return move_in_vault(client, item, to, json, notice, terminal);
+    if let Command::VaultMove { item, to, into, keep, .. } = command {
+        let target = MoveTarget { to, into: into.as_deref(), keep };
+        return move_in_vault(client, item, &target, json, notice, terminal);
     }
     if let Command::VaultKeepassSettingsSet { changes, .. } = command {
         // An agent older than this command answers unknown-request before any dialog.
@@ -1421,12 +1422,22 @@ fn folder_request(command: &Command) -> Option<(Request, render::FolderChange)> 
     })
 }
 
+/// Where `chaveiro vault move` puts the item: the vault, and the item of it to merge into
+/// with what to keep of each field the two hold differently.
+struct MoveTarget<'a> {
+    to: &'a str,
+    into: Option<&'a str>,
+    keep: &'a [VaultMergePick],
+}
+
 /// `chaveiro vault move`: refused before anything is sent when the agent does not list
-/// `vault-move`, then asked of the daemon, which moves the item and asks the user.
+/// `vault-move`, or `vault-merge-preview` for a merge (an older agent would move the item
+/// as a new one and ignore the item it merges into), then asked of the daemon, which moves
+/// the item and asks the user.
 fn move_in_vault<S: Read + Write + Sync>(
     client: &mut Client<S>,
     item: &str,
-    to: &str,
+    target: &MoveTarget<'_>,
     json: bool,
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
@@ -1434,7 +1445,8 @@ fn move_in_vault<S: Read + Write + Sync>(
     let Response::Status(status) = client.call(&Request::Status)? else {
         return Err(Failure::UnexpectedAnswer { request: "status" });
     };
-    if !status.capabilities.unwrap_or_default().iter().any(|name| name == "vault-move") {
+    let capabilities = status.capabilities.unwrap_or_default();
+    if !capabilities.iter().any(|name| name == "vault-move") {
         return Err(Failure::OlderAgent(ControlError::new(
             ErrorCode::UnknownRequest,
             "(vault move): expected an agent that lists vault-move | received: one that does \
@@ -1442,10 +1454,23 @@ fn move_in_vault<S: Read + Write + Sync>(
                 .to_owned(),
         )));
     }
+    if target.into.is_some() && !capabilities.iter().any(|name| name == "vault-merge-preview") {
+        return Err(Failure::OlderAgent(ControlError::new(
+            ErrorCode::UnknownRequest,
+            "(vault move --into): expected an agent that lists vault-merge-preview | received: \
+             one that does not, older than the merge into an item; nothing was sent"
+                .to_owned(),
+        )));
+    }
     if the_dialog_asks(client, terminal.is_some())? {
         notice(write_notice());
     }
-    let request = Request::VaultMove { item: item.to_owned(), to: to.to_owned() };
+    let request = Request::VaultMove {
+        item: item.to_owned(),
+        to: target.to.to_owned(),
+        into: target.into.map(str::to_owned),
+        picks: target.keep.to_vec(),
+    };
     match send(client, &request, terminal)? {
         Response::VaultMoved(answer) if json => Ok(Zeroizing::new(pretty_json(&answer))),
         Response::VaultMoved(answer) => Ok(Zeroizing::new(render::vault_moved(&answer))),
@@ -4366,6 +4391,68 @@ mod tests {
             );
             assert!(!sent.contains("vault-edit-card"), "(older agent): nothing sent | {sent}");
         }
+    }
+
+    #[test]
+    fn a_merge_goes_only_to_an_agent_that_lists_the_merge_preview_and_sends_the_picks() {
+        let command = Command::VaultMove {
+            item: "GitHub".into(),
+            to: "work".into(),
+            into: Some("GitHub (work)".into()),
+            keep: vec![
+                VaultMergePick {
+                    field: "password".into(),
+                    keep: chaveiro_proto::VaultMergeKeep::Source,
+                },
+                VaultMergePick {
+                    field: "field:pin".into(),
+                    keep: chaveiro_proto::VaultMergeKeep::Both,
+                },
+            ],
+            json: false,
+        };
+        let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
+        let status = |capabilities: Option<Vec<String>>| {
+            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
+        };
+        let moved = Response::VaultMoved(chaveiro_proto::VaultMoved {
+            item: "GitHub".into(),
+            from: "home".into(),
+            from_id: "47899195-77aa-4c3e-9b0e-1d2c3b4a5f60".into(),
+            to: "work".into(),
+            to_id: "3f1c2a9e-0000-4000-8000-000000000000".into(),
+            deleted_for_good: false,
+            sync_problem: None,
+            merged: true,
+        });
+
+        let (result, sent, _, _) = converse_write(
+            &command,
+            &[unlocked(), status(Some(chaveiro_proto::capabilities())), moved],
+        );
+        assert!(
+            result.unwrap().starts_with("Merged GitHub into the item 3f1c2a9e of the vault work."),
+            "(merge answer): expected it said as a merge"
+        );
+        assert!(
+            sent.contains(
+                r#""into":"GitHub (work)","picks":[{"field":"password","keep":"source"},{"field":"field:pin","keep":"both"}]"#
+            ),
+            "(request): expected the item and the picks sent | received: {sent}"
+        );
+
+        // An agent that moves but does not list the preview would move it as a new item.
+        let older = vec!["status".to_owned(), "vault-move".to_owned()];
+        let (result, sent, _, _) = converse_write(&command, &[unlocked(), status(Some(older))]);
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.starts_with(
+                "(vault move --into): expected an agent that lists vault-merge-preview | \
+                 received: one that does not"
+            ),
+            "(older agent): received {error}"
+        );
+        assert!(!sent.contains("vault-move"), "(older agent): nothing sent | {sent}");
     }
 
     #[test]

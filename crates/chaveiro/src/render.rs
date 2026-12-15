@@ -1027,12 +1027,21 @@ pub fn vault_trash_emptied(answer: &VaultTrashEmptied) -> String {
 pub fn vault_moved(answer: &VaultMoved) -> String {
     let short = |id: &str| id.chars().take(SHORT_ITEM_ID_LENGTH).collect::<String>();
     let (to_id, from_id) = (short(&answer.to_id), short(&answer.from_id));
-    let mut text = tr!(
-        "Moved {item} to the vault {to} ({to_id}).",
-        item = answer.item,
-        to = answer.to,
-        to_id = to_id
-    );
+    let mut text = if answer.merged {
+        tr!(
+            "Merged {item} into the item {to_id} of the vault {to}.",
+            item = answer.item,
+            to = answer.to,
+            to_id = to_id
+        )
+    } else {
+        tr!(
+            "Moved {item} to the vault {to} ({to_id}).",
+            item = answer.item,
+            to = answer.to,
+            to_id = to_id
+        )
+    };
     text.push(' ');
     text.push_str(&if answer.deleted_for_good {
         tr!(
@@ -3377,7 +3386,13 @@ mod tests {
             to_id: "3f1c2a9e-0000-4000-8000-000000000000".into(),
             deleted_for_good,
             sync_problem: sync_problem.map(str::to_owned),
+            merged: false,
         };
+        assert_eq!(
+            vault_moved(&VaultMoved { merged: true, ..answer(false, None) }),
+            "Merged GitHub into the item 3f1c2a9e of the vault work. The original is in the \
+             trash of home (47899195).\n"
+        );
         assert_eq!(
             vault_moved(&answer(false, None)),
             "Moved GitHub to the vault work (3f1c2a9e). The original is in the trash of home \

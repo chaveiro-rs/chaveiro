@@ -376,9 +376,12 @@ impl ItemWrite {
             }
             Self::Trash { item_id } => Request::VaultTrash { item: item_id.clone() },
             Self::Restore { item_id } => Request::VaultRestore { item: item_id.clone() },
-            Self::MoveTo { item_id, to } => {
-                Request::VaultMove { item: item_id.clone(), to: to.clone() }
-            }
+            Self::MoveTo { item_id, to } => Request::VaultMove {
+                item: item_id.clone(),
+                to: to.clone(),
+                into: None,
+                picks: Vec::new(),
+            },
         }
     }
 

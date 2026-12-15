@@ -9,8 +9,8 @@ use chaveiro_i18n::tr;
 use chaveiro_proto::{
     KeepassSettingsChanges, PasswordRules, SecretText, SshKeyMaterial, VaultCard, VaultCardChanges,
     VaultCustomField, VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultLogin,
-    VaultLoginChanges, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges,
-    VaultSshKeyPolicy,
+    VaultLoginChanges, VaultMergeKeep, VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges,
+    VaultSshKeyChanges, VaultSshKeyPolicy,
 };
 use lexopt::prelude::*;
 use zeroize::Zeroizing;
@@ -125,7 +125,8 @@ pub fn usage() -> String {
         (
             "  vault move <item> --to <vault>",
             tr!("Move an item to another vault, approved once; the original goes\n\
-                 to its vault's trash once the copy reads back"),
+                 to its vault's trash once the copy reads back. With --into, merge it\n\
+                 into an item there instead"),
         ),
         ("  vault restore <item>", tr!("Bring an item back from the trash; asks as vault add")),
         (
@@ -268,7 +269,16 @@ pub fn usage() -> String {
             tr!("List the items in the trash (vault list), or the folders in the\n\
                  recycle bin (vault folder list)"),
         ),
-        ("      --into <folder>", tr!("The folder a moved folder goes into (vault folder move)")),
+        (
+            "      --into <folder|item>",
+            tr!("The folder a moved folder goes into (vault folder move), or the item\n\
+                 of the other vault a moved item merges into (vault move)"),
+        ),
+        (
+            "      --keep <field=side>",
+            tr!("What a merge keeps of a field the two items hold differently: source,\n\
+                 target or both; repeats, one per field (vault move --into)"),
+        ),
         (
             "      --top-level",
             tr!("Move the folder to the top level, out of any folder (vault folder move)"),
@@ -692,13 +702,18 @@ pub enum Command {
         /// Print JSON.
         json: bool,
     },
-    /// `chaveiro vault move <item> --to <vault>`: the item goes to another vault as a new
-    /// item, and the original to its vault's trash.
+    /// `chaveiro vault move <item> --to <vault> [--into <item> [--keep field=source|target|both]...]`:
+    /// the item goes to another vault as a new item, or merged into an item there, and the
+    /// original to its vault's trash.
     VaultMove {
         /// The item's id or name, in the vault `--vault` names.
         item: String,
         /// The vault it goes to.
         to: String,
+        /// `--into`: the item of that vault it merges into; `None` for a new item.
+        into: Option<String>,
+        /// `--keep`: what to keep of each field the two items hold differently.
+        keep: Vec<VaultMergePick>,
         /// Print JSON.
         json: bool,
     },
@@ -1485,6 +1500,34 @@ fn option_value(parser: &mut lexopt::Parser, option: &str, what: &str) -> Result
     value.into_string().map_err(|value| {
         format!("({option}): expected text | received: {value:?}, which is not UTF-8")
     })
+}
+
+/// What `--keep field=source|target|both` says: the field, as the agent names it (`password`,
+/// `notes`, `field:<name>`...), and which value stays. The split is at the last `=`, so a
+/// field name may hold one.
+fn parse_keep(text: &str) -> Result<VaultMergePick, String> {
+    let Some((field, word)) = text.rsplit_once('=') else {
+        return Err(format!(
+            "(--keep): expected field=source, field=target or field=both | received: {text:?}"
+        ));
+    };
+    let keep = match word {
+        "source" => VaultMergeKeep::Source,
+        "target" => VaultMergeKeep::Target,
+        "both" => VaultMergeKeep::Both,
+        _ => {
+            return Err(format!(
+                "(--keep {field}): expected source, target or both after the = | received: \
+                 {word:?}"
+            ));
+        }
+    };
+    if field.is_empty() {
+        return Err(format!(
+            "(--keep): expected a field name before the =, such as password | received: {text:?}"
+        ));
+    }
+    Ok(VaultMergePick { field: field.to_owned(), keep })
 }
 
 /// A shown custom field given as `--field name=value`. A hidden one takes no value on the
@@ -2433,6 +2476,7 @@ pub fn parse_invocation(
     let mut key_file: Option<String> = None;
     let mut move_to: Option<String> = None;
     let mut move_into: Option<String> = None;
+    let mut keeps: Vec<VaultMergePick> = Vec::new();
     let mut top_level = false;
     let (mut no_key_file, mut keep_password) = (false, false);
     // `--source` of `ssh new`, and `--pin` for a TPM key.
@@ -2504,6 +2548,10 @@ pub fn parse_invocation(
                         .to_owned());
                 }
                 move_into = Some(folder);
+            }
+            Long("keep") => {
+                let text = option_value(&mut parser, "--keep", "field=source|target|both")?;
+                keeps.push(parse_keep(&text)?);
             }
             Long("top-level") => top_level = true,
             Long("keep-password") => keep_password = true,
@@ -2693,7 +2741,22 @@ pub fn parse_invocation(
         }
         ["vault", "rm", item] => Command::VaultRm { item: (*item).to_owned(), json },
         ["vault", "move", item] => match move_to.take() {
-            Some(to) => Command::VaultMove { item: (*item).to_owned(), to, json },
+            Some(to) => {
+                let into = move_into.take();
+                if into.is_none() && !keeps.is_empty() {
+                    return Err(format!(
+                        "(--keep): expected it with --into <item>, the item of {to:?} to merge \
+                         into | received: --keep without --into"
+                    ));
+                }
+                Command::VaultMove {
+                    item: (*item).to_owned(),
+                    to,
+                    into,
+                    keep: std::mem::take(&mut keeps),
+                    json,
+                }
+            }
             None => {
                 return Err(format!(
                     "(vault move {item}): expected --to <vault>, the vault the item goes to | \
@@ -2817,6 +2880,9 @@ pub fn parse_invocation(
     // Taken by `vault move` above; left here, it was given to another command.
     if move_to.is_some() {
         return Err(option_misplaced("--to", "vault move", &words));
+    }
+    if !keeps.is_empty() {
+        return Err(option_misplaced("--keep", "vault move", &words));
     }
     // Taken by the KeePass commands above; left here, they were given to another one.
     if key_file.is_some() {
@@ -3491,7 +3557,8 @@ mod tests {
             "vault history <item>",
             "vault history restore <item> <number>",
             "vault history remove <item> [<number>]",
-            "--into <folder>",
+            "--into <folder|item>",
+            "--keep <field=side>",
             "--top-level",
             "--trash",
             "vault generate",
@@ -3970,7 +4037,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             invocation.command,
-            Command::VaultMove { item: "GitHub".into(), to: "work".into(), json: false }
+            Command::VaultMove {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: None,
+                keep: Vec::new(),
+                json: false
+            }
         );
         assert_eq!(invocation.vault.as_deref(), Some("home"));
         assert_eq!(
@@ -3984,6 +4057,72 @@ mod tests {
         );
         assert!(
             parse_all(&["vault", "move", "GitHub", "--to="]).unwrap_err().starts_with("(--to)")
+        );
+    }
+
+    #[test]
+    fn vault_move_into_takes_the_item_and_one_keep_per_field() {
+        assert_eq!(
+            parse_all(&[
+                "vault",
+                "move",
+                "GitHub",
+                "--to",
+                "work",
+                "--into",
+                "GitHub (work)",
+                "--keep",
+                "password=source",
+                "--keep",
+                "field:pin=both",
+                "--keep=notes=target",
+            ]),
+            Ok(Command::VaultMove {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: Some("GitHub (work)".into()),
+                keep: vec![
+                    VaultMergePick { field: "password".into(), keep: VaultMergeKeep::Source },
+                    VaultMergePick { field: "field:pin".into(), keep: VaultMergeKeep::Both },
+                    VaultMergePick { field: "notes".into(), keep: VaultMergeKeep::Target },
+                ],
+                json: false,
+            })
+        );
+        // The split is at the last =, so a field name may hold one.
+        assert_eq!(
+            parse_keep("field:a=b=target"),
+            Ok(VaultMergePick { field: "field:a=b".into(), keep: VaultMergeKeep::Target })
+        );
+        for (given, error) in [
+            (
+                "password",
+                "(--keep): expected field=source, field=target or field=both | received: \"password\"",
+            ),
+            (
+                "password=mine",
+                "(--keep password): expected source, target or both after the = | received: \"mine\"",
+            ),
+            (
+                "=source",
+                "(--keep): expected a field name before the =, such as password | received: \"=source\"",
+            ),
+        ] {
+            assert_eq!(parse_keep(given).unwrap_err(), error);
+        }
+        assert_eq!(
+            parse_all(&["vault", "move", "GitHub", "--to", "work", "--keep", "password=source"])
+                .unwrap_err(),
+            "(--keep): expected it with --into <item>, the item of \"work\" to merge into | \
+             received: --keep without --into"
+        );
+        assert_eq!(
+            parse_all(&["vault", "rm", "GitHub", "--keep", "password=source"]).unwrap_err(),
+            "(--keep): expected it with vault move | received: it with vault rm"
+        );
+        assert_eq!(
+            parse_all(&["vault", "move", "GitHub", "--to", "work", "--keep"]).unwrap_err(),
+            "(--keep): expected field=source|target|both after it | received: nothing"
         );
     }
 

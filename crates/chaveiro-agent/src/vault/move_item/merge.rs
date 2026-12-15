@@ -1,0 +1,592 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The pure half of a merge (#328): which fields two items hold, which differ, and what the
+//! target item holds once the user's picks are applied.
+//!
+//! Nothing here reads a vault or asks anyone. The rows it builds say only whether a field is
+//! in an item and whether the two values are equal, so they are safe to hand to a client; the
+//! merged item carries the values and is wiped when dropped, as every item type is.
+//!
+//! What merges: logins with logins and secure notes with secure notes. A field counts as held
+//! when its value is not empty. A field only one item holds is added to the target; equal
+//! values stay as they are; two held values that differ are a conflict, and the caller picks
+//! per conflict which stays. The addresses of a login are a set: the target's, then the ones
+//! only the source has, and they never conflict. Custom fields are matched by name.
+
+use chaveiro_proto::{VaultMergeField, VaultMergeKeep, VaultMergePick};
+use chaveiro_vault::model::{CustomField, CustomValue, LoginItem, LoginUri, NoteItem, UriMatch};
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
+
+use super::{EditableItem, Refusal};
+
+/// A field of an item a merge compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FieldKey {
+    Username,
+    Password,
+    Totp,
+    Notes,
+    /// An address, counted from 1 over the target's and then the source's only.
+    Uri(usize),
+    /// A custom field, by its name.
+    Custom(String),
+}
+
+impl FieldKey {
+    /// The name a pick and the preview give the field.
+    fn name(&self) -> String {
+        match self {
+            Self::Username => "username".to_owned(),
+            Self::Password => "password".to_owned(),
+            Self::Totp => "totp".to_owned(),
+            Self::Notes => "notes".to_owned(),
+            Self::Uri(number) => format!("uri:{number}"),
+            Self::Custom(name) => format!("field:{name}"),
+        }
+    }
+}
+
+/// What a field holds, for comparing: the kind is part of it, so a hidden field and a shown
+/// one of the same text differ.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held<'a> {
+    Text(&'a str),
+    Hidden(&'a str),
+    Flag(bool),
+}
+
+/// The value of a custom field when it holds one.
+fn held_of(field: &CustomField) -> Option<Held<'_>> {
+    match &field.value {
+        CustomValue::Text(Some(text)) if !text.is_empty() => Some(Held::Text(text)),
+        CustomValue::Hidden(Some(text)) if !text.is_empty() => Some(Held::Hidden(text)),
+        CustomValue::Boolean(Some(flag)) => Some(Held::Flag(*flag)),
+        _ => None,
+    }
+}
+
+/// One item as a merge reads it. Borrows the item: nothing of it is copied.
+struct View<'a> {
+    username: Option<&'a str>,
+    password: Option<&'a str>,
+    totp: Option<&'a str>,
+    notes: Option<&'a str>,
+    /// The addresses that are not empty, the first of each kind only.
+    uris: Vec<(&'a str, Option<UriMatch>)>,
+    /// Every custom field that has a name, in order.
+    fields: Vec<&'a CustomField>,
+}
+
+impl<'a> View<'a> {
+    fn field(&self, name: &str) -> Option<&'a CustomField> {
+        self.fields.iter().copied().find(|field| field.is_named(name))
+    }
+}
+
+/// `value` when it is not empty.
+fn held_text(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.is_empty())
+}
+
+/// What a merge says of why two items do not merge.
+fn not_mergeable(context: &str, expected: &str, received: String) -> Refusal {
+    Refusal::new(
+        "not-mergeable",
+        format!("({context}): expected {expected}, which a merge needs | received: {received}"),
+    )
+}
+
+/// Reads `item` for a merge. `side` names it in a refusal.
+fn view<'a>(
+    item: &'a EditableItem,
+    side: &str,
+    context: &str,
+    source_side: bool,
+) -> Result<View<'a>, Refusal> {
+    let (username, password, totp, notes, uris, fields): (_, _, _, _, &[LoginUri], &[CustomField]) =
+        match item {
+            EditableItem::Login(LoginItem {
+                username,
+                password,
+                totp,
+                notes,
+                uris,
+                fields,
+                ..
+            }) => (
+                held_text(username.as_deref()),
+                held_text(password.as_deref().map(String::as_str)),
+                held_text(totp.as_deref().map(String::as_str)),
+                held_text(notes.as_deref().map(String::as_str)),
+                uris.as_slice(),
+                fields.as_slice(),
+            ),
+            EditableItem::Note(NoteItem { notes, fields, .. }) => (
+                None,
+                None,
+                None,
+                held_text(notes.as_deref().map(String::as_str)),
+                &[],
+                fields.as_slice(),
+            ),
+            other => {
+                return Err(not_mergeable(
+                    context,
+                    "a login or a secure note",
+                    format!("{side} is a {:?} item", other.item_type()),
+                ));
+            }
+        };
+    let mut seen: Vec<(&str, Option<UriMatch>)> = Vec::new();
+    for uri in uris {
+        if let Some(address) = held_text(uri.uri.as_deref())
+            && !seen.contains(&(address, uri.match_type))
+        {
+            seen.push((address, uri.match_type));
+        }
+    }
+    let mut named = Vec::new();
+    for field in fields {
+        let Some(name) = field.name.as_deref() else {
+            // A source field with no name cannot be matched; a target's is left as it is.
+            if source_side {
+                return Err(not_mergeable(
+                    context,
+                    "custom fields that have a name",
+                    format!("a field of {side} without one"),
+                ));
+            }
+            continue;
+        };
+        if named.iter().any(|other: &&CustomField| other.is_named(name)) {
+            return Err(not_mergeable(
+                context,
+                "custom fields with names that differ",
+                format!("{side} has two fields named {name:?}"),
+            ));
+        }
+        named.push(field);
+    }
+    Ok(View { username, password, totp, notes, uris: seen, fields: named })
+}
+
+/// One field of the two items: where it is held and whether the values are equal.
+struct Row {
+    key: FieldKey,
+    in_source: bool,
+    in_target: bool,
+    same: bool,
+}
+
+impl Row {
+    fn conflicts(&self) -> bool {
+        self.in_source && self.in_target && !self.same
+    }
+
+    fn as_field(&self) -> VaultMergeField {
+        VaultMergeField {
+            field: self.key.name(),
+            in_source: self.in_source,
+            in_target: self.in_target,
+            same: self.same,
+        }
+    }
+}
+
+/// The rows of two items, in the order a merge view shows them. A field neither holds has no
+/// row.
+fn rows_of(source: &View<'_>, target: &View<'_>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut single = |key: FieldKey, from_source: Option<&str>, from_target: Option<&str>| {
+        if from_source.is_some() || from_target.is_some() {
+            rows.push(Row {
+                key,
+                in_source: from_source.is_some(),
+                in_target: from_target.is_some(),
+                same: from_source.is_some() && from_source == from_target,
+            });
+        }
+    };
+    single(FieldKey::Username, source.username, target.username);
+    single(FieldKey::Password, source.password, target.password);
+    single(FieldKey::Totp, source.totp, target.totp);
+    single(FieldKey::Notes, source.notes, target.notes);
+    // The addresses are a set: the target's in its order, then the ones only the source has.
+    let mut number = 0;
+    for uri in &target.uris {
+        number += 1;
+        let both = source.uris.contains(uri);
+        rows.push(Row { key: FieldKey::Uri(number), in_source: both, in_target: true, same: both });
+    }
+    for _ in source.uris.iter().filter(|uri| !target.uris.contains(uri)) {
+        number += 1;
+        rows.push(Row {
+            key: FieldKey::Uri(number),
+            in_source: true,
+            in_target: false,
+            same: false,
+        });
+    }
+    let names =
+        target.fields.iter().chain(&source.fields).filter_map(|field| field.name.as_deref());
+    let mut done: Vec<&str> = Vec::new();
+    for name in names {
+        if done.contains(&name) {
+            continue;
+        }
+        done.push(name);
+        let from_source = source.field(name).and_then(held_of);
+        let from_target = target.field(name).and_then(held_of);
+        if from_source.is_some() || from_target.is_some() {
+            rows.push(Row {
+                key: FieldKey::Custom(name.to_owned()),
+                in_source: from_source.is_some(),
+                in_target: from_target.is_some(),
+                same: from_source.is_some() && from_source == from_target,
+            });
+        }
+    }
+    rows
+}
+
+/// What a merge of `source` into `target` would hold, field by field, and never a value.
+///
+/// # Errors
+/// `not-mergeable` for a pair of items that do not merge.
+pub(super) fn preview(
+    source: &EditableItem,
+    target: &EditableItem,
+    context: &str,
+) -> Result<Vec<VaultMergeField>, Refusal> {
+    let (source, target) = views(source, target, context)?;
+    Ok(rows_of(&source, &target).iter().map(Row::as_field).collect())
+}
+
+/// Both items read for a merge: of one type, a login or a note, with their fields told apart.
+fn views<'a>(
+    source: &'a EditableItem,
+    target: &'a EditableItem,
+    context: &str,
+) -> Result<(View<'a>, View<'a>), Refusal> {
+    let source_view = view(source, "the item that moves", context, true)?;
+    let target_view = view(target, "the item it merges into", context, false)?;
+    if source.item_type() != target.item_type() {
+        return Err(not_mergeable(
+            context,
+            "two items of one type",
+            format!("a {:?} item and a {:?} one", source.item_type(), target.item_type()),
+        ));
+    }
+    // A field of the target that shows another field of it holds no value to put one in.
+    for field in &source_view.fields {
+        let name = field.name.as_deref().unwrap_or_default();
+        if target_view
+            .field(name)
+            .is_some_and(|other| matches!(other.value, CustomValue::Linked(_)))
+        {
+            return Err(not_mergeable(
+                context,
+                "a target field that holds a value",
+                format!("the field {name:?} of the item it merges into shows another field"),
+            ));
+        }
+    }
+    Ok((source_view, target_view))
+}
+
+/// The target as the merge leaves it.
+pub(super) struct Merged {
+    /// The target item with the merge applied.
+    pub(super) item: EditableItem,
+    /// A password of the source the target does not keep, for its history.
+    pub(super) earlier_password: Option<Zeroizing<String>>,
+    /// What changes in the target, by name: the lines of the dialog and the audit record.
+    pub(super) changed: Vec<String>,
+}
+
+impl std::fmt::Debug for Merged {
+    /// The names of what changes; no value.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Merged")
+            .field("changed", &self.changed)
+            .field("earlier_password", &self.earlier_password.as_ref().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
+}
+
+/// The `invalid-pick` refusal with `received` in its words.
+fn invalid_pick(context: &str, expected: &str, received: String) -> Refusal {
+    Refusal::new("invalid-pick", format!("({context}): expected {expected} | received: {received}"))
+}
+
+/// The picks by field, checked against the conflicts of `rows`: one pick for each conflict, and
+/// none for anything else.
+fn picks_by_field(
+    rows: &[Row],
+    picks: &[VaultMergePick],
+    context: &str,
+) -> Result<BTreeMap<String, VaultMergeKeep>, Refusal> {
+    let mut chosen: BTreeMap<String, VaultMergeKeep> = BTreeMap::new();
+    for pick in picks {
+        let row = rows.iter().find(|row| row.key.name() == pick.field);
+        match row {
+            None => {
+                return Err(invalid_pick(
+                    context,
+                    "a pick for a field both items hold",
+                    format!("{:?}, which neither item holds", pick.field),
+                ));
+            }
+            Some(row) if !row.conflicts() => {
+                return Err(invalid_pick(
+                    context,
+                    "a pick for a field the two items hold differently",
+                    format!("{:?}, which needs none", pick.field),
+                ));
+            }
+            Some(_) => {}
+        }
+        if chosen.insert(pick.field.clone(), pick.keep).is_some() {
+            return Err(invalid_pick(
+                context,
+                "one pick for each field",
+                format!("{:?} picked twice", pick.field),
+            ));
+        }
+    }
+    let missing: Vec<String> = rows
+        .iter()
+        .filter(|row| row.conflicts())
+        .map(|row| row.key.name())
+        .filter(|name| !chosen.contains_key(name))
+        .collect();
+    if !missing.is_empty() {
+        return Err(invalid_pick(
+            context,
+            "a pick (source, target or both) for every field the two items hold differently",
+            format!("none for {}", missing.join(", ")),
+        ));
+    }
+    Ok(chosen)
+}
+
+/// How the dialog and the audit record name a custom field: as the move names its parts.
+fn custom_words(field: &CustomField) -> String {
+    let kind = match field.value {
+        CustomValue::Hidden(_) => "hidden field",
+        CustomValue::Boolean(_) => "checkbox",
+        CustomValue::Text(_) | CustomValue::Linked(_) => "field",
+    };
+    format!("{kind} {}", field.name.as_deref().unwrap_or_default())
+}
+
+/// What `merge` writes into the target for one field of the source.
+struct Parts<'m> {
+    username: Option<&'m mut Option<String>>,
+    password: Option<&'m mut Option<Zeroizing<String>>>,
+    totp: Option<&'m mut Option<Zeroizing<String>>>,
+    notes: &'m mut Option<Zeroizing<String>>,
+    uris: Option<&'m mut Vec<LoginUri>>,
+    fields: &'m mut Vec<CustomField>,
+}
+
+fn parts_of(item: &mut EditableItem) -> Option<Parts<'_>> {
+    match item {
+        EditableItem::Login(login) => Some(Parts {
+            username: Some(&mut login.username),
+            password: Some(&mut login.password),
+            totp: Some(&mut login.totp),
+            notes: &mut login.notes,
+            uris: Some(&mut login.uris),
+            fields: &mut login.fields,
+        }),
+        EditableItem::Note(note) => Some(Parts {
+            username: None,
+            password: None,
+            totp: None,
+            notes: &mut note.notes,
+            uris: None,
+            fields: &mut note.fields,
+        }),
+        _ => None,
+    }
+}
+
+/// Puts `field` in `fields`, over the one of its name.
+fn put_field(fields: &mut Vec<CustomField>, field: CustomField) {
+    match fields.iter_mut().find(|other| other.name == field.name) {
+        Some(other) => *other = field,
+        None => fields.push(field),
+    }
+}
+
+/// The target as it is once `source` is merged into it and `picks` decide each conflict.
+/// `source_vault` names the vault the source leaves, for the field a pick of `both` adds.
+///
+/// # Errors
+/// `not-mergeable` for items that do not merge, `invalid-pick` for a conflict without a pick,
+/// a pick without a conflict or a pick twice.
+pub(super) fn merge(
+    source: &EditableItem,
+    target: &EditableItem,
+    picks: &[VaultMergePick],
+    source_vault: &str,
+    context: &str,
+) -> Result<Merged, Refusal> {
+    let (source_view, target_view) = views(source, target, context)?;
+    let rows = rows_of(&source_view, &target_view);
+    let chosen = picks_by_field(&rows, picks, context)?;
+
+    let mut item = target.clone();
+    let mut earlier_password = None;
+    let mut changed: Vec<String> = Vec::new();
+    let mut password_history = false;
+    let Some(parts) = parts_of(&mut item) else {
+        return Err(not_mergeable(context, "a login or a secure note", "another type".to_owned()));
+    };
+    let Parts { mut username, mut password, mut totp, notes, mut uris, fields } = parts;
+    // Under `both` a field is added: its name must not be one the item already has.
+    let mut added_names: Vec<String> = Vec::new();
+    let note = |words: String, changed: &mut Vec<String>| {
+        if !changed.contains(&words) {
+            changed.push(words);
+        }
+    };
+
+    for row in &rows {
+        // The target keeps what it holds when the source holds nothing, and what both hold
+        // equally.
+        if !row.in_source || row.same {
+            continue;
+        }
+        let keep = chosen.get(&row.key.name()).copied();
+        if row.in_target && keep == Some(VaultMergeKeep::Target) {
+            if row.key == FieldKey::Password {
+                earlier_password = source_view.password.map(|text| Zeroizing::new(text.to_owned()));
+                password_history = true;
+            }
+            continue;
+        }
+        let from_source = keep == Some(VaultMergeKeep::Source) || !row.in_target;
+        if from_source {
+            match &row.key {
+                FieldKey::Username => {
+                    if let (Some(slot), Some(value)) =
+                        (username.as_deref_mut(), source_view.username)
+                    {
+                        *slot = Some(value.to_owned());
+                    }
+                    note("user name".to_owned(), &mut changed);
+                }
+                FieldKey::Password => {
+                    if let (Some(slot), Some(value)) =
+                        (password.as_deref_mut(), source_view.password)
+                    {
+                        *slot = Some(Zeroizing::new(value.to_owned()));
+                    }
+                    // The password the target held goes to its history in the write.
+                    password_history |= row.in_target;
+                    note("password".to_owned(), &mut changed);
+                }
+                FieldKey::Totp => {
+                    if let (Some(slot), Some(value)) = (totp.as_deref_mut(), source_view.totp) {
+                        *slot = Some(Zeroizing::new(value.to_owned()));
+                    }
+                    note("TOTP".to_owned(), &mut changed);
+                }
+                FieldKey::Notes => {
+                    if let Some(value) = source_view.notes {
+                        *notes = Some(Zeroizing::new(value.to_owned()));
+                    }
+                    note("notes".to_owned(), &mut changed);
+                }
+                FieldKey::Uri(number) => {
+                    // Only a source address the target lacks has this row.
+                    if let Some(list) = uris.as_deref_mut()
+                        && let Some((address, match_type)) =
+                            nth_source_only_uri(&source_view, &target_view, *number)
+                    {
+                        list.push(LoginUri { uri: Some(address.to_owned()), match_type });
+                    }
+                    note("URI".to_owned(), &mut changed);
+                }
+                FieldKey::Custom(name) => {
+                    if let Some(field) = source_view.field(name) {
+                        note(custom_words(field), &mut changed);
+                        put_field(fields, field.clone());
+                    }
+                }
+            }
+            continue;
+        }
+        // Both: the target keeps its value, the source's goes in a field of its own.
+        debug_assert_eq!(keep, Some(VaultMergeKeep::Both));
+        let (display, extra) = match &row.key {
+            FieldKey::Username => (
+                "username".to_owned(),
+                source_view.username.map(|text| CustomValue::Text(Some(text.to_owned()))),
+            ),
+            FieldKey::Password => (
+                "password".to_owned(),
+                source_view
+                    .password
+                    .map(|text| CustomValue::Hidden(Some(Zeroizing::new(text.to_owned())))),
+            ),
+            FieldKey::Totp => (
+                "totp".to_owned(),
+                source_view
+                    .totp
+                    .map(|text| CustomValue::Hidden(Some(Zeroizing::new(text.to_owned())))),
+            ),
+            FieldKey::Notes => (
+                "notes".to_owned(),
+                source_view.notes.map(|text| CustomValue::Text(Some(text.to_owned()))),
+            ),
+            FieldKey::Custom(name) => {
+                (name.clone(), source_view.field(name).map(|field| field.value.clone()))
+            }
+            FieldKey::Uri(_) => {
+                return Err(invalid_pick(
+                    context,
+                    "no pick for an address",
+                    format!("{:?}", row.key.name()),
+                ));
+            }
+        };
+        let new_name = format!("{display} (from {source_vault})");
+        let taken =
+            fields.iter().any(|field| field.is_named(&new_name)) || added_names.contains(&new_name);
+        if taken {
+            return Err(not_mergeable(
+                context,
+                "no field named like the one a pick of both adds",
+                format!("a field named {new_name:?} is already in the item it merges into"),
+            ));
+        }
+        if let Some(value) = extra {
+            let field = CustomField { name: Some(new_name.clone()), value };
+            note(custom_words(&field), &mut changed);
+            fields.push(field);
+            added_names.push(new_name);
+        }
+    }
+    if password_history {
+        changed.push("password history".to_owned());
+    }
+    Ok(Merged { item, earlier_password, changed })
+}
+
+/// The `number`th address of the rows (counted from 1 over the target's, then the source's
+/// only), when it is one of the source's only.
+fn nth_source_only_uri<'a>(
+    source: &View<'a>,
+    target: &View<'a>,
+    number: usize,
+) -> Option<(&'a str, Option<UriMatch>)> {
+    let index = number.checked_sub(target.uris.len() + 1)?;
+    source.uris.iter().filter(|uri| !target.uris.contains(uri)).nth(index).copied()
+}
+
+#[cfg(test)]
+mod tests;

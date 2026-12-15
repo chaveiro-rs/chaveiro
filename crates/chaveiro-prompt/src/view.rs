@@ -533,8 +533,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         Action::CreateDatabase { .. } | Action::ChangeMasterKey { .. } => {
             database_facts(&request.action)
         }
-        Action::MoveItem { from, to, changes, left_behind, looser, .. } => {
-            move_facts(from, to, *looser, changes, left_behind)
+        Action::MoveItem { from, to, into, changes, left_behind, looser, .. } => {
+            move_facts(from, to, into.as_deref(), *looser, changes, left_behind)
         }
         Action::RenameFolder { .. }
         | Action::MoveFolder { .. }
@@ -681,6 +681,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::CreateTpmKey { confirming_pin: true, .. } => tr!("Confirm"),
             Action::CreateTpmKey { confirming_pin: false, .. } => tr!("Create"),
             Action::ChangeMasterKey { .. } => tr!("Change key"),
+            Action::MoveItem { into: Some(_), .. } => tr!("Merge"),
             Action::MoveItem { .. } | Action::MoveFolder { .. } => tr!("Move"),
         },
         decline_label: decline_label(&request.action),
@@ -881,6 +882,23 @@ fn headline(action: &Action, subject: &Subject) -> String {
             }
             _ => tr!("Change the master key of the database?").into(),
         },
+        Action::MoveItem { to, into: Some(into), .. } => match subject {
+            Subject::VaultItem { item } | Subject::VaultField { item, .. } => tr!(
+                "Merge \u{201c}{item}\u{201d} into \u{201c}{into}\u{201d} in the vault {vault}?",
+                item = item,
+                into = into,
+                vault = to
+            ),
+            Subject::SshKey { .. }
+            | Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!(
+                "Merge an item into \u{201c}{into}\u{201d} in the vault {vault}?",
+                into = into,
+                vault = to
+            ),
+        },
         Action::MoveItem { to, .. } => match subject {
             Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
                 tr!("Move \u{201c}{item}\u{201d} to the vault {vault}?", item = item, vault = to)
@@ -1044,6 +1062,7 @@ fn folder_facts(action: &Action, subject: &Subject) -> Vec<Fact> {
 fn move_facts(
     from: &str,
     to: &str,
+    into: Option<&str>,
     looser: bool,
     changes: &[LoginChange],
     left_behind: &[LeftBehind],
@@ -1052,6 +1071,10 @@ fn move_facts(
         Fact { label: tr!("From vault"), value: from.to_owned(), caution: false },
         Fact { label: tr!("To vault"), value: to.to_owned(), caution: looser },
     ];
+    // A merge changes an item that was already there: its name comes before what changes.
+    if let Some(into) = into {
+        facts.push(Fact { label: tr!("Into item"), value: quoted(into), caution: false });
+    }
     facts.extend(login_change_facts(changes));
     for part in left_behind {
         let value = match part {
@@ -3257,6 +3280,7 @@ mod tests {
         let action = |deletes_for_good, looser| Action::MoveItem {
             from: "home".into(),
             to: "work".into(),
+            into: None,
             changes: vec![
                 LoginChange::Username { username: Some("octo".into()) },
                 LoginChange::Named { what: "password".into() },
@@ -3298,6 +3322,57 @@ mod tests {
         );
         assert_eq!(risky.emblem, Emblem::Caution);
         assert!(risky.starts_on_deny(), "(risky move): expected the keyboard on deny");
+    }
+
+    #[test]
+    fn a_merge_names_the_target_item_and_what_changes_in_it_by_name_only() {
+        let merge = Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("GitHub (work)".into()),
+            changes: vec![
+                LoginChange::Named { what: "password".into() },
+                LoginChange::Named { what: "password history".into() },
+            ],
+            left_behind: vec![LeftBehind::History { count: 2 }],
+            deletes_for_good: false,
+            looser: false,
+        };
+        let view = describe(&vault_write_request(Ask::Confirm, merge));
+        assert_eq!(
+            view.headline,
+            "Merge \u{201c}GitHub\u{201d} into \u{201c}GitHub (work)\u{201d} in the vault work?"
+        );
+        assert_eq!((view.approve_label, view.decline_label), ("Merge", "Deny"));
+        let lines: Vec<(&str, &str)> =
+            view.facts.iter().map(|fact| (fact.label, fact.value.as_str())).take(3).collect();
+        assert_eq!(
+            lines,
+            [
+                ("From vault", "home"),
+                ("To vault", "work"),
+                ("Into item", "\u{201c}GitHub (work)\u{201d}"),
+            ],
+            "(merge): expected both vaults, then the item it goes into"
+        );
+        assert!(
+            view.facts.iter().any(|fact| fact.value.contains("password history")),
+            "(merge): expected the target's password history named | received: {:?}",
+            view.facts
+        );
+        // A merge into a vault that guards less is marked as a move to it is.
+        let looser = Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("GitHub (work)".into()),
+            changes: Vec::new(),
+            left_behind: Vec::new(),
+            deletes_for_good: false,
+            looser: true,
+        };
+        let looser = describe(&vault_write_request(Ask::Confirm, looser));
+        assert_eq!(looser.emblem, Emblem::Caution);
+        assert!(looser.starts_on_deny(), "(looser merge): expected the keyboard on deny");
     }
 
     fn folder_write_request(ask: Ask, action: Action) -> PromptRequest {

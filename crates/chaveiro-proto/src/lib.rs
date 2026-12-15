@@ -457,11 +457,50 @@ pub enum Request {
     /// KeePass database) is refused before the dialog. A daemon older than this request
     /// answers [`ErrorCode::UnknownRequest`], so a client offers a move only to a daemon
     /// whose [`DaemonStatus::capabilities`] list `vault-move`.
+    ///
+    /// With `into`, the item is merged into that item of the vault `to` instead of becoming a
+    /// new one: fields only one of the two has are added to the target, equal values are kept
+    /// once, and `picks` decide each field the two hold differently. The dialog names the
+    /// target item and the fields that change, never a value; the daemon then reads both
+    /// items again and refuses the merge with the reason `conflict` if either changed since
+    /// the dialog. A password the target gives up goes to its history, and so does the
+    /// source's when the target's stays. The original is trashed only once the target reads
+    /// back as merged; a failure after the target was written leaves the original in place,
+    /// and the error says so. [`VaultMoved::merged`] marks the answer of a merge.
+    ///
+    /// A daemon older than the merge ignores `into` and `picks` and moves the item as a new
+    /// one, so a client sends them only to a daemon whose [`DaemonStatus::capabilities`]
+    /// list `vault-merge-preview`.
     VaultMove {
         /// The item, named as [`Request::VaultGet`] names one.
         item: String,
         /// The vault it goes to, by its name in the configuration.
         to: String,
+        /// The item of `to` to merge into, named as [`Request::VaultGet`] names one; absent
+        /// for a move as a new item.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+        /// What to keep of each field the two items hold differently. A field with a
+        /// difference needs one, and a field without is refused (`invalid-pick`). Only with
+        /// `into`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        picks: Vec<VaultMergePick>,
+    },
+    /// What a merge of `item` into the item `into` of the vault `to` would hold: the fields
+    /// of both and where each differs, answered with [`Response::VaultMergePreview`]. Both
+    /// vaults have to be unlocked. It opens no dialog, and no value is in the answer, so a
+    /// window can build its merge view without holding a secret of either item: a secret
+    /// shows only as the same or as differing.
+    ///
+    /// Refused as `vault-move` refuses a merge before its dialog (`not-carried`,
+    /// `not-mergeable`, and the rest), so a client learns before it asks the user.
+    VaultMergePreview {
+        /// The item to merge, named as [`Request::VaultGet`] names one.
+        item: String,
+        /// The vault holding the item to merge into.
+        to: String,
+        /// The item of `to`, as for [`Request::VaultMove`].
+        into: String,
     },
     /// The folders of a KeePass database, empty ones and the ones in the recycle bin
     /// included, answered with [`Response::VaultFolders`]. A locked vault is unlocked
@@ -662,6 +701,7 @@ impl Request {
             Self::VaultKeepassCreate { .. } => "vault-keepass-create",
             Self::VaultKeepassChangeKey { .. } => "vault-keepass-change-key",
             Self::VaultMove { .. } => "vault-move",
+            Self::VaultMergePreview { .. } => "vault-merge-preview",
             Self::VaultFolders { .. } => "vault-folders",
             Self::VaultFolderRename { .. } => "vault-folder-rename",
             Self::VaultFolderMove { .. } => "vault-folder-move",
@@ -706,6 +746,8 @@ impl Request {
             | Self::VaultKeepassSettings { prompt: false }
             | Self::VaultGet { prompt: false, .. }
             | Self::VaultGeneratePassword { .. }
+            // Two items read and compared; no dialog, no write.
+            | Self::VaultMergePreview { .. }
             | Self::Stop
             | Self::Watch
             | Self::OpenWindow
@@ -889,6 +931,8 @@ pub enum Response {
     /// Answer to [`Request::VaultMove`]: the item is in the other vault, and the original
     /// left its own.
     VaultMoved(VaultMoved),
+    /// Answer to [`Request::VaultMergePreview`].
+    VaultMergePreview(VaultMergePreview),
     /// Answer to [`Request::VaultFolders`].
     VaultFolders {
         /// The folders: the ones outside the recycle bin in document order, parents before
@@ -2459,6 +2503,85 @@ pub struct VaultMoved {
     /// it did not go through. The writes stand on the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_problem: Option<String>,
+    /// The item was merged into one that was already in `to`: `to_id` is that item's id, not
+    /// a new one's. An older daemon never sets it, and never merges.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub merged: bool,
+}
+
+/// What to keep of one field of a merge that the two items hold differently:
+/// [`Request::VaultMove`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultMergePick {
+    /// The field, as [`VaultMergeField::field`] names it.
+    pub field: String,
+    /// Which value stays.
+    pub keep: VaultMergeKeep,
+}
+
+/// Which value of a field the two items hold differently stays in the merged item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VaultMergeKeep {
+    /// The moved item's value replaces the target's. A password the target had goes to its
+    /// history.
+    Source,
+    /// The target keeps its own value. A password of the moved item goes to the target's
+    /// history.
+    Target,
+    /// The target keeps its own value, and the moved item's goes in a custom field named
+    /// `<field> (from <vault>)`, the vault being the one the item leaves.
+    Both,
+}
+
+impl VaultMergeKeep {
+    /// The word a client says it by: `source`, `target` or `both`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Target => "target",
+            Self::Both => "both",
+        }
+    }
+}
+
+/// Answer to [`Request::VaultMergePreview`]: the fields of two items, never their values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultMergePreview {
+    /// The name of the item that moves.
+    pub item: String,
+    /// The name of the item it would merge into.
+    pub into: String,
+    /// The id of the item it would merge into.
+    pub into_id: String,
+    /// The fields either item holds, in the order a merge view shows them: the user name,
+    /// the password, the TOTP seed, the notes, the URIs and then the custom fields.
+    pub fields: Vec<VaultMergeField>,
+}
+
+/// One field of two items about to merge, for [`VaultMergePreview`]: where it is and whether
+/// the values are equal, never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultMergeField {
+    /// What a [`VaultMergePick`] names the field by: `username`, `password`, `totp`, `notes`,
+    /// `uri:<n>` (counted from 1: the target's addresses in its order, then the moved item's
+    /// that the target lacks) and `field:<name>` for a custom field.
+    pub field: String,
+    /// The moved item holds it.
+    pub in_source: bool,
+    /// The target holds it.
+    pub in_target: bool,
+    /// Both hold it and the values are equal. An address is only ever on one side or equal.
+    pub same: bool,
+}
+
+impl VaultMergeField {
+    /// Both items hold the field with different values: a merge needs a pick for it.
+    #[must_use]
+    pub const fn conflicts(&self) -> bool {
+        self.in_source && self.in_target && !self.same
+    }
 }
 
 /// A folder of a KeePass database, for [`Response::VaultFolders`].
@@ -3750,7 +3873,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 57] = [
+const KNOWN_REQUESTS: [&str; 58] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -3792,6 +3915,7 @@ const KNOWN_REQUESTS: [&str; 57] = [
     "vault-keepass-create",
     "vault-keepass-change-key",
     "vault-move",
+    "vault-merge-preview",
     "vault-folders",
     "vault-folder-rename",
     "vault-folder-move",
@@ -4307,7 +4431,26 @@ mod tests {
                 remove_key_file: true,
                 keep_password: false,
             },
-            Request::VaultMove { item: "GitHub".into(), to: "work".into() },
+            Request::VaultMove {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: None,
+                picks: Vec::new(),
+            },
+            Request::VaultMove {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: Some("GitHub".into()),
+                picks: vec![VaultMergePick {
+                    field: "password".into(),
+                    keep: VaultMergeKeep::Both,
+                }],
+            },
+            Request::VaultMergePreview {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: "GitHub".into(),
+            },
             Request::VaultFolders { prompt: true },
             Request::VaultFolders { prompt: false },
             Request::VaultFolderRename { folder: "Work/Bank".into(), name: "Money".into() },
@@ -4336,11 +4479,22 @@ mod tests {
     #[test]
     fn a_move_and_its_answer_have_a_stable_wire_form() {
         assert_eq!(
-            request_line(&Request::VaultMove { item: "GitHub".into(), to: "work".into() }),
+            request_line(&Request::VaultMove {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: None,
+                picks: Vec::new()
+            }),
             "{\"version\":1,\"request\":\"vault-move\",\"item\":\"GitHub\",\"to\":\"work\"}\n"
         );
         assert_eq!(
-            Request::VaultMove { item: String::new(), to: String::new() }.answer_wait(),
+            Request::VaultMove {
+                item: String::new(),
+                to: String::new(),
+                into: None,
+                picks: Vec::new()
+            }
+            .answer_wait(),
             AnswerWait::OnPerson,
             "(move): expected a wait on the person, as for the other writes"
         );
@@ -4352,6 +4506,7 @@ mod tests {
             to_id: "b2".into(),
             deleted_for_good: false,
             sync_problem: None,
+            merged: false,
         });
         let mut line = Vec::new();
         write_response(&mut line, &moved).unwrap();
@@ -4360,6 +4515,102 @@ mod tests {
             "{\"response\":\"vault-moved\",\"item\":\"GitHub\",\"from\":\"home\",\"from_id\":\"a1\",\
              \"to\":\"work\",\"to_id\":\"b2\"}\n"
         );
+    }
+
+    #[test]
+    fn a_merge_and_its_preview_have_a_stable_wire_form() {
+        assert_eq!(
+            request_line(&Request::VaultMove {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: Some("GitHub (work)".into()),
+                picks: vec![
+                    VaultMergePick { field: "password".into(), keep: VaultMergeKeep::Source },
+                    VaultMergePick { field: "field:pin".into(), keep: VaultMergeKeep::Both },
+                ],
+            }),
+            "{\"version\":1,\"request\":\"vault-move\",\"item\":\"GitHub\",\"to\":\"work\",\
+             \"into\":\"GitHub (work)\",\"picks\":[{\"field\":\"password\",\"keep\":\"source\"},\
+             {\"field\":\"field:pin\",\"keep\":\"both\"}]}\n"
+        );
+        assert_eq!(
+            request_line(&Request::VaultMergePreview {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: "GitHub (work)".into()
+            }),
+            "{\"version\":1,\"request\":\"vault-merge-preview\",\"item\":\"GitHub\",\
+             \"to\":\"work\",\"into\":\"GitHub (work)\"}\n"
+        );
+        // A request from before the merge reads as a move to a new item.
+        assert_eq!(
+            serde_json::from_str::<Request>(
+                r#"{"request":"vault-move","item":"GitHub","to":"work"}"#
+            )
+            .unwrap(),
+            Request::VaultMove {
+                item: "GitHub".into(),
+                to: "work".into(),
+                into: None,
+                picks: Vec::new()
+            }
+        );
+        let preview = Response::VaultMergePreview(VaultMergePreview {
+            item: "GitHub".into(),
+            into: "GitHub (work)".into(),
+            into_id: "b2".into(),
+            fields: vec![
+                VaultMergeField {
+                    field: "password".into(),
+                    in_source: true,
+                    in_target: true,
+                    same: false,
+                },
+                VaultMergeField {
+                    field: "uri:2".into(),
+                    in_source: true,
+                    in_target: false,
+                    same: false,
+                },
+            ],
+        });
+        let mut line = Vec::new();
+        write_response(&mut line, &preview).unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "{\"response\":\"vault-merge-preview\",\"item\":\"GitHub\",\"into\":\"GitHub (work)\",\
+             \"into_id\":\"b2\",\"fields\":[{\"field\":\"password\",\"in_source\":true,\
+             \"in_target\":true,\"same\":false},{\"field\":\"uri:2\",\"in_source\":true,\
+             \"in_target\":false,\"same\":false}]}\n"
+        );
+        let merged = VaultMoved {
+            item: "GitHub".into(),
+            from: "home".into(),
+            from_id: "a1".into(),
+            to: "work".into(),
+            to_id: "b2".into(),
+            deleted_for_good: false,
+            sync_problem: None,
+            merged: true,
+        };
+        assert!(
+            serde_json::to_string(&merged).unwrap().ends_with("\"merged\":true}"),
+            "(merged answer): expected the merged mark on the wire"
+        );
+    }
+
+    #[test]
+    fn only_a_field_both_items_hold_with_different_values_conflicts() {
+        let field = |in_source, in_target, same| VaultMergeField {
+            field: "password".into(),
+            in_source,
+            in_target,
+            same,
+        };
+        assert!(field(true, true, false).conflicts(), "(both, differing): expected a conflict");
+        assert!(!field(true, true, true).conflicts(), "(both, equal): expected none");
+        assert!(!field(true, false, false).conflicts(), "(source only): expected none");
+        assert!(!field(false, true, false).conflicts(), "(target only): expected none");
     }
 
     #[test]
@@ -7047,6 +7298,7 @@ mod tests {
                 | "vault-keepass-create"
                 | "vault-keepass-change-key"
                 | "vault-keepass-settings-set" => AnswerWait::OnPerson,
+                // Read-only, no dialog: the default arm below.
                 "vault-items"
                 | "vault-trashed"
                 | "vault-get"

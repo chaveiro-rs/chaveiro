@@ -29,13 +29,25 @@
 //! `cli_gate` wants a write asked, and marks a target that asks less than the source. The
 //! audit log gets one `write` record about the source item whose purpose starts with `move
 //! to` and names the target vault, the new id and the parts moved by name; never a value.
+//!
+//! # Merging into an item (#328)
+//!
+//! A move may name an item of the target to merge into instead of making a new one. The
+//! picks decide each field the two items hold differently (see [`merge`]); the dialog names
+//! the target item and the fields that change, never a value. The order differs from a new
+//! item's in one place: the target item is *edited*, so it is written with
+//! `VaultService::write_if_unchanged`, which reads both items again under the target's
+//! sync turn and refuses with the reason `conflict` when either is not as the dialog
+//! showed it. The password the target gives up goes to its history, and so does the source's
+//! when the target's stays. As for a new item, the original is trashed only once the target
+//! reads back as merged, and a failure after the target was written leaves it in place.
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::config::{Config, KeySource as ConfiguredSource};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::Gate;
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ControlError, ErrorCode, VaultMoved};
+use chaveiro_proto::{ControlError, ErrorCode, VaultMergePick, VaultMergePreview, VaultMoved};
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_vault::model::{
     CustomField, CustomValue, FieldKind, IdentityItem, ItemType, NoteItem, SecretField, SshKeyItem,
@@ -51,11 +63,13 @@ use super::write::{
     refusal_of, write_failure, write_question,
 };
 use super::{
-    CheckedTrashError, EditableItem, PlannedWrite, VaultItem, VaultSshKey, VaultWrite, WriteError,
-    selects,
+    CheckedTrashError, CheckedWriteError, EditableItem, PlannedWrite, VaultItem, VaultSshKey,
+    VaultWrite, WriteError, Written, selects,
 };
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
+
+mod merge;
 
 /// The command line's name for a move, which its error messages start with.
 const OPERATION: &str = "vault move";
@@ -95,8 +109,9 @@ impl MovedContent {
 /// A move worked out before anything is written: what goes into the target, and what the
 /// dialog and the audit log say of it.
 struct Prepared {
+    /// What the source holds, which a merge reads from and a new item is made of.
     content: MovedContent,
-    /// What the dialog shows of the new item: values only where they are not secret.
+    /// What the dialog shows of the change: values only where they are not secret.
     changes: Vec<prompt::LoginChange>,
     /// What stays with the original.
     left_behind: Vec<prompt::LeftBehind>,
@@ -105,6 +120,33 @@ struct Prepared {
     /// When the source last changed the item, as it dates it, for the check before the
     /// trash.
     revision: Option<String>,
+    /// The merge, when the move goes into an item of the target.
+    merge: Option<Merge>,
+}
+
+/// A merge worked out before anything is written. Wiped when dropped, as the items are.
+#[derive(Debug, PartialEq, Eq)]
+struct Merge {
+    /// The item of the target, as it was read: what the write checks it still is.
+    before: EditableItem,
+    /// What it holds once the merge is applied.
+    merged: EditableItem,
+    /// A password of the source the target does not keep, for its history.
+    earlier_password: Option<Zeroizing<String>>,
+    /// When the target last changed the item, as it dates it.
+    revision: Option<String>,
+}
+
+impl Merge {
+    /// The write that makes item `id` of the target hold the merged item.
+    fn write<'a>(&'a self, id: &'a str) -> VaultWrite<'a> {
+        match (&self.merged, &self.earlier_password) {
+            (EditableItem::Login(item), Some(earlier)) => {
+                VaultWrite::UpdateLoginWithEarlierPassword { id, item, earlier_password: earlier }
+            }
+            (merged, _) => merged.update(id),
+        }
+    }
 }
 
 /// The two vaults of a move and the item, once found.
@@ -113,14 +155,19 @@ struct Route<'a> {
     target: &'a OpenVault,
     /// The item as the source lists it.
     found: VaultItem,
+    /// The item of the target a merge goes into, as the target lists it.
+    into: Option<VaultItem>,
 }
 
-/// Answers `vault-move`: moves `item` of the vault `caller` names to the vault `to`.
+/// Answers `vault-move`: moves `item` of the vault `caller` names to the vault `to`, as a
+/// new item or, with `into`, merged into that item of `to` as `picks` decide.
 pub(crate) fn move_item(
     state: &DaemonState,
     caller: &Caller<'_>,
     item: &str,
     to: &str,
+    into: Option<&str>,
+    picks: &[VaultMergePick],
 ) -> Result<VaultMoved, ControlError> {
     let source = state.vault_for(caller.vault)?;
     let record =
@@ -129,7 +176,10 @@ pub(crate) fn move_item(
             purpose: Some(purpose),
             ..vault_event(AuditAction::Write, outcome, subject, caller)
         };
-    let to_words = format!("move to {to:?}");
+    let to_words = match into {
+        Some(into) => format!("move to {to:?} into {into:?}"),
+        None => format!("move to {to:?}"),
+    };
     let refuse = |subject: &str, id: Option<&str>, refusal: Refusal| {
         state.audit.record(AuditEvent {
             reason: Some(refusal.reason.to_owned()),
@@ -137,6 +187,17 @@ pub(crate) fn move_item(
         });
         refusal.error.with_reason(refusal.reason)
     };
+    if into.is_none() && !picks.is_empty() {
+        let refusal = Refusal::new(
+            "invalid-pick",
+            format!(
+                "({OPERATION} {item:?}): expected picks only for a merge into an item | \
+                 received: {} pick(s) and no item to merge into",
+                picks.len()
+            ),
+        );
+        return Err(refuse(item, None, refusal));
+    }
     let target = state.vault_for(Some(to)).map_err(|error| {
         refuse(item, None, Refusal { reason: "no-vault", error: error.clone() })
     })?;
@@ -153,7 +214,7 @@ pub(crate) fn move_item(
     for vault in [source, target] {
         check_unlocked(vault).map_err(|refusal| refuse(item, None, refusal))?;
     }
-    let route = find(source, target, item).map_err(|refusal| refuse(item, None, refusal))?;
+    let route = find(source, target, item, into).map_err(|refusal| refuse(item, None, refusal))?;
     let name = shown_name(&route.found).to_owned();
     let id = route.found.id.clone();
     // One move of an item at a time: a second would copy it twice.
@@ -162,9 +223,11 @@ pub(crate) fn move_item(
     let config = state.config_in_effect();
     check_no_entry_names(&config, &route).map_err(|refusal| refuse(&name, Some(&id), refusal))?;
     let deletes_for_good = source.service.trash_deletes_for_good();
-    let action = prepare(&route)
+    let action = prepare(&route, picks)
         .map(|prepared| action_of(state, &route, &prepared, deletes_for_good))
         .map_err(|refusal| refuse(&name, Some(&id), refusal))?;
+    // The id of the item the merge goes into, which names it in the audit log from here on.
+    let into_id = route.into.as_ref().map(|into| into.id.clone());
 
     // The dialog. Nothing of the item's secrets is held while it is open: `prepare` is
     // done again once the user approved, and what it read now is wiped already.
@@ -191,9 +254,9 @@ pub(crate) fn move_item(
     for vault in [source, target] {
         check_unlocked(vault).map_err(&refuse_approved)?;
     }
-    let route = find(source, target, &id).map_err(&refuse_approved)?;
+    let route = find(source, target, &id, into_id.as_deref()).map_err(&refuse_approved)?;
     check_no_entry_names(&state.config_in_effect(), &route).map_err(&refuse_approved)?;
-    let prepared = prepare(&route).map_err(&refuse_approved)?;
+    let prepared = prepare(&route, picks).map_err(&refuse_approved)?;
     let deletes_for_good_now = source.service.trash_deletes_for_good();
     if action_of(state, &route, &prepared, deletes_for_good_now) != action {
         return Err(refuse_approved(Refusal::new(
@@ -206,7 +269,11 @@ pub(crate) fn move_item(
         )));
     }
     let parts = prepared.parts.join(", ");
-    let moved_words = |to_id: &str| format!("move to {to:?} as {to_id}: {parts}");
+    let merging = prepared.merge.is_some();
+    let moved_words = |to_id: &str| match &into_id {
+        Some(into_id) => format!("move to {to:?} into {into_id}: {parts}"),
+        None => format!("move to {to:?} as {to_id}: {parts}"),
+    };
     // Once the writes start, each record goes in the logs of both vaults: either one's
     // log shows the move, whichever the user reads.
     let file = |event: AuditEvent| {
@@ -228,9 +295,41 @@ pub(crate) fn move_item(
         });
         error.with_reason(reason)
     };
-    let written = match target.service.write(&prepared.content.planned()) {
+    let attempt = match &prepared.merge {
+        Some(merge) => write_merge(&MergeWrite {
+            state,
+            source,
+            target,
+            id: &id,
+            into_id: into_id.as_deref().unwrap_or_default(),
+            merge,
+            prepared: &prepared,
+            action: &action,
+            picks,
+        }),
+        None => target.service.write(&prepared.content.planned()).map_err(CheckedWriteError::Write),
+    };
+    let written = match attempt {
         Ok(written) => written,
-        Err(error) => {
+        // The target item is not what the dialog showed: nothing was written.
+        Err(CheckedWriteError::Changed(problem)) => {
+            file(AuditEvent {
+                reason: Some("conflict".to_owned()),
+                approval: Some(approval.to_owned()),
+                ..record(AuditOutcome::Refused, &name, Some(&id), to_words.clone())
+            });
+            return Err(ControlError::new(
+                ErrorCode::Failed,
+                format!(
+                    "({OPERATION} {name:?}): expected both items as the dialog showed them | \
+                     received: {problem}; nothing was written and the item stays in vault {:?}, \
+                     run the command again",
+                    source.name
+                ),
+            )
+            .with_reason("conflict"));
+        }
+        Err(CheckedWriteError::Write(error)) => {
             let keyring_problem = target.service.keyring_problem();
             let (reason, failure) = write_failure(
                 OPERATION,
@@ -239,15 +338,23 @@ pub(crate) fn move_item(
                 keyring_problem.as_deref(),
                 &error,
             );
-            // A write that got no answer may have been taken: the target may hold a copy.
+            // A write that got no answer may have been taken: the target may hold it.
             let unanswered = matches!(error, WriteError::Unavailable(_));
             let reason = if unanswered { "target-unanswered" } else { reason };
+            let may_hold = if merging {
+                format!(
+                    "vault {to:?} may hold the merge in its item {} even so",
+                    into_id.as_deref().unwrap_or_default()
+                )
+            } else {
+                format!("vault {to:?} may hold a copy named {name:?} even so")
+            };
             let failure = if unanswered {
                 ControlError::new(
                     failure.code,
                     format!(
-                        "{}; the original stays in vault {:?}, but vault {to:?} may hold a copy \
-                         named {name:?} even so: look there before you move it again",
+                        "{}; the original stays in vault {:?}, but {may_hold}: look there \
+                         before you move it again",
                         failure.message, source.name
                     ),
                 )
@@ -255,8 +362,10 @@ pub(crate) fn move_item(
                 ControlError::new(
                     failure.code,
                     format!(
-                        "{}; the item stays in vault {:?} only, as it was",
-                        failure.message, source.name
+                        "{}; the item stays in vault {:?} only, as it was{}",
+                        failure.message,
+                        source.name,
+                        if merging { ", and the item it merges into is unchanged" } else { "" }
                     ),
                 )
             };
@@ -266,12 +375,18 @@ pub(crate) fn move_item(
     let to_id = written.item_id.clone();
 
     // 2. Read back. Until the target holds what was written, the original stays.
-    if let Err(problem) = read_back(target, &to_id, &prepared.content) {
+    let read = match &prepared.merge {
+        Some(merge) => read_back_item(target, &to_id, &merge.merged),
+        None => read_back(target, &to_id, &prepared.content),
+    };
+    if let Err(problem) = read {
+        let (what, written_as) =
+            if merging { ("item", "the merge") } else { ("new item", "written") };
         let message = format!(
-            "({OPERATION} {name:?}): expected the new item in vault {to:?} to read back as \
-             written | received: {problem}; the original stays in vault {from:?} (item {id}), \
-             and what was written is item {to_id} in {to:?}: look at it there and remove it if \
-             it is wrong",
+            "({OPERATION} {name:?}): expected the {what} in vault {to:?} to read back as \
+             {written_as} | received: {problem}; the original stays in vault {from:?} (item \
+             {id}), and what was written is item {to_id} in {to:?}: look at it there{}",
+            if merging { "" } else { " and remove it if it is wrong" },
             from = source.name,
         );
         return Err(failed(
@@ -294,8 +409,9 @@ pub(crate) fn move_item(
                 "it is no longer in the vault: another move or a trash removed it".to_owned(),
             ));
         }
-        let again = find(source, target, &id)
-            .and_then(|route| prepare(&route))
+        // A merge is read as the source alone: the target holds the merged values by now.
+        let again = find(source, target, &id, None)
+            .and_then(|route| reread_source(&route, merging))
             .map_err(|refusal| changed(refusal.error.message))?;
         if again.content != prepared.content {
             return Err(changed("its content differs from what was copied".to_owned()));
@@ -331,14 +447,28 @@ pub(crate) fn move_item(
     // The secrets are written and checked: wiped now.
     drop(prepared);
     state.rebuild_keys();
+    // Where the item is once the target holds it, for the errors of the trash.
+    let in_both = |from: &str| {
+        if merging {
+            format!(
+                "the item is in both vaults now, as item {id} in {from:?} and merged into item \
+                 {to_id} in {to:?}"
+            )
+        } else {
+            format!(
+                "the item is in both vaults now, as item {id} in {from:?} and item {to_id} in \
+                 {to:?}"
+            )
+        }
+    };
     let trashed = match trashed {
         Ok(trashed) => trashed,
         Err(CheckedTrashError::Changed(problem)) => {
             let message = format!(
                 "({OPERATION} {name:?}): expected the original in vault {from:?} as it was \
-                 copied | received: {problem}; it stays there, so the item is in both vaults \
-                 now, as item {id} in {from:?} and item {to_id} in {to:?}; keep the one you \
-                 want and remove the other",
+                 copied | received: {problem}; it stays there, so {}; keep the one you want and \
+                 remove the other",
+                in_both(&source.name),
                 from = source.name,
             );
             return Err(failed(
@@ -363,9 +493,9 @@ pub(crate) fn move_item(
         Err(CheckedTrashError::Write(error)) => {
             let message = format!(
                 "({OPERATION} {name:?}): expected the original moved to the trash of vault \
-                 {from:?} once vault {to:?} held the item | received: {error}; the item is in \
-                 both vaults now, as item {id} in {from:?} and item {to_id} in {to:?}; remove \
-                 the one in {from:?} with `chaveiro vault rm --vault {from} {id}`",
+                 {from:?} once vault {to:?} held the item | received: {error}; {}; remove the \
+                 one in {from:?} with `chaveiro vault rm --vault {from} {id}`",
+                in_both(&source.name),
                 from = source.name,
             );
             return Err(failed(
@@ -387,6 +517,118 @@ pub(crate) fn move_item(
         to_id,
         deleted_for_good: deletes_for_good_now,
         sync_problem: written.sync_problem.or(trashed.sync_problem),
+        merged: merging,
+    })
+}
+
+/// What [`write_merge`] needs: the move so far.
+struct MergeWrite<'a> {
+    state: &'a DaemonState,
+    source: &'a OpenVault,
+    target: &'a OpenVault,
+    /// The id of the item that moves.
+    id: &'a str,
+    /// The id of the item of the target it merges into.
+    into_id: &'a str,
+    merge: &'a Merge,
+    /// The move as approved.
+    prepared: &'a Prepared,
+    action: &'a prompt::Action,
+    picks: &'a [VaultMergePick],
+}
+
+/// Writes the merge into the target item, once both items are found as the dialog showed
+/// them. The source is synced first, outside the target's sync turn, so that the check
+/// inside it reads the source as the server holds it; the check then reads both items again.
+fn write_merge(write: &MergeWrite<'_>) -> Result<Written, CheckedWriteError> {
+    let MergeWrite { state, source, target, id, into_id, merge, prepared, action, picks } = write;
+    source.service.sync().map_err(|error| {
+        CheckedWriteError::Changed(format!(
+            "vault {:?} did not sync before the check: {error}",
+            source.name
+        ))
+    })?;
+    let unchanged = || -> Result<(), String> {
+        for vault in [source, target] {
+            check_unlocked(vault).map_err(|refusal| refusal.error.message)?;
+        }
+        let route =
+            find(source, target, id, Some(into_id)).map_err(|refusal| refusal.error.message)?;
+        check_no_entry_names(&state.config_in_effect(), &route)
+            .map_err(|refusal| refusal.error.message)?;
+        let again = prepare(&route, picks).map_err(|refusal| refusal.error.message)?;
+        if again.content != prepared.content || again.revision != prepared.revision {
+            return Err("the item that moves changed since the dialog".to_owned());
+        }
+        if again.merge != prepared.merge {
+            return Err("the item it merges into changed since the dialog".to_owned());
+        }
+        if &action_of(state, &route, &again, source.service.trash_deletes_for_good()) != *action {
+            return Err("what the dialog described changed".to_owned());
+        }
+        Ok(())
+    };
+    // The target item as the merge was worked out from: a write that finds another one
+    // writes nothing.
+    let change = |current: EditableItem| {
+        if current == merge.before {
+            Ok(merge.merged.clone())
+        } else {
+            Err(WriteError::Refused(format!(
+                "(vault item {into_id}): expected the item as the merge read it | received: \
+                 another content"
+            )))
+        }
+    };
+    let plan = match &merge.earlier_password {
+        Some(earlier_password) => {
+            PlannedWrite::EditWithEarlierPassword { id: into_id, change: &change, earlier_password }
+        }
+        None => PlannedWrite::Edit { id: into_id, change: &change },
+    };
+    target.service.write_if_unchanged(&plan, &unchanged)
+}
+
+/// Answers `vault-merge-preview`: the fields of `item` of the caller's vault and of the item
+/// `into` of the vault `to`, and where they differ, never a value. Nothing is asked of the
+/// user and nothing is written, so it is refused only as the move would refuse it before its
+/// dialog: for what the two items cannot carry or do not merge.
+pub(crate) fn merge_preview(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    item: &str,
+    to: &str,
+    into: &str,
+) -> Result<VaultMergePreview, ControlError> {
+    let as_error = |refusal: Refusal| refusal.error.with_reason(refusal.reason);
+    let source = state.vault_for(caller.vault)?;
+    let target = state.vault_for(Some(to))?;
+    if target.name == source.name {
+        return Err(as_error(Refusal::new(
+            "same-vault",
+            format!(
+                "({OPERATION} {item:?}): expected another vault than the one the item is in | \
+                 received: {to:?} for both"
+            ),
+        )));
+    }
+    for vault in [source, target] {
+        check_unlocked(vault).map_err(as_error)?;
+    }
+    let route = find(source, target, item, Some(into)).map_err(as_error)?;
+    let Some(into_item) = &route.into else {
+        return Err(ControlError::new(ErrorCode::Failed, "(merge preview): no target item"));
+    };
+    let name = shown_name(&route.found).to_owned();
+    let context = format!("{OPERATION} {name:?} into {:?}", shown_name(into_item));
+    let read = read_source(&route).map_err(as_error)?;
+    let (before, _) = read_target(&route, into_item, &context).map_err(as_error)?;
+    let fields = merge::preview(&read.read, &before, &context).map_err(as_error)?;
+    Ok(VaultMergePreview {
+        item: name,
+        into: shown_name(into_item).to_owned(),
+        into_id: into_item.id.clone(),
+        fields,
     })
 }
 
@@ -425,10 +667,14 @@ impl Drop for MoveInProgress<'_> {
 
 /// The item `asked` names in `source`, refused when the source would not write it or the
 /// daemon does not write its type.
+///
+/// For a merge, also the item `into` names in `target`, refused when the target would not
+/// edit it.
 fn find<'a>(
     source: &'a OpenVault,
     target: &'a OpenVault,
     asked: &str,
+    into: Option<&str>,
 ) -> Result<Route<'a>, Refusal> {
     let items =
         source.service.items().map_err(|error| Refusal::new("unavailable", error.to_string()))?;
@@ -439,7 +685,18 @@ fn find<'a>(
     if found.item_type != ItemType::SshKey {
         refusal_of(&found, OPERATION, WRITTEN_TYPES, found.edit_refusal.as_deref())?;
     }
-    Ok(Route { source, target, found })
+    let into = into
+        .map(|asked| {
+            let items = target
+                .service
+                .items()
+                .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
+            let into = find_item(&items, asked)?.clone();
+            refusal_of(&into, OPERATION, WRITTEN_TYPES, into.edit_refusal.as_deref())?;
+            Ok::<_, Refusal>(into)
+        })
+        .transpose()?;
+    Ok(Route { source, target, found, into })
 }
 
 /// Refuses moving an SSH key item a `[keys.<name>]` entry names in the source vault: the
@@ -479,22 +736,94 @@ fn check_no_entry_names(config: &Config, route: &Route<'_>) -> Result<(), Refusa
     }
 }
 
-/// Reads the item from the source and works out the move, refusing what it cannot carry.
-fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
-    let Route { source, target, found } = route;
-    let name = shown_name(found);
-    let unavailable =
-        |error: String| Refusal::new("unavailable", format!("({OPERATION} {name:?}): {error}"));
-    let not_carried = |expected: &str, received: String| {
-        Refusal::new(
-            "not-carried",
-            format!(
-                "({OPERATION} {name:?}): expected {expected}, which a move does not carry | \
-                 received: {received}; change it in vault {:?} first, or keep the item there",
-                source.name
-            ),
-        )
-    };
+/// Why a move does not carry something of the item that moves.
+fn not_carried(route: &Route<'_>, expected: &str, received: String) -> Refusal {
+    Refusal::new(
+        "not-carried",
+        format!(
+            "({OPERATION} {:?}): expected {expected}, which a move does not carry | received: \
+             {received}; change it in vault {:?} first, or keep the item there",
+            shown_name(&route.found),
+            route.source.name
+        ),
+    )
+}
+
+/// The refusal for a vault that did not answer a read of the item that moves.
+fn unavailable(route: &Route<'_>, error: String) -> Refusal {
+    Refusal::new("unavailable", format!("({OPERATION} {:?}): {error}", shown_name(&route.found)))
+}
+
+/// What the source holds of the item that moves, once what a move cannot carry is refused.
+struct SourceRead {
+    /// The item as an edit reads it.
+    read: EditableItem,
+    /// What stays with the original.
+    left_behind: Vec<prompt::LeftBehind>,
+    /// When the source last changed it, as it dates it.
+    revision: Option<String>,
+}
+
+/// Reads the item from the source and works out the move, refusing what it cannot carry. A
+/// move into an item of the target is a merge; one without is a new item.
+fn prepare(route: &Route<'_>, picks: &[VaultMergePick]) -> Result<Prepared, Refusal> {
+    let read = read_source(route)?;
+    match &route.into {
+        Some(into) => prepare_merge(route, into, read, picks),
+        None => prepare_new(route, read),
+    }
+}
+
+/// What a merge asks of the source's side again, once the target holds the merged item: the
+/// source alone, as [`prepare`] read it.
+struct SourceNow {
+    content: MovedContent,
+    left_behind: Vec<prompt::LeftBehind>,
+    revision: Option<String>,
+}
+
+/// The source's item read again for the check before its trash. A merge does not work the
+/// merge out again, which the target's merged item would no longer match.
+fn reread_source(route: &Route<'_>, merging: bool) -> Result<SourceNow, Refusal> {
+    if merging {
+        let read = read_source(route)?;
+        return Ok(SourceNow {
+            content: MovedContent::Item(read.read),
+            left_behind: merge_left_behind(read.left_behind),
+            revision: read.revision,
+        });
+    }
+    let prepared = prepare(route, &[])?;
+    Ok(SourceNow {
+        content: prepared.content,
+        left_behind: prepared.left_behind,
+        revision: prepared.revision,
+    })
+}
+
+/// What stays with the original of a merge. Not what a new item would say: the target keeps
+/// its own folder, password date and protection, and no passphrase is moved.
+fn merge_left_behind(left_behind: Vec<prompt::LeftBehind>) -> Vec<prompt::LeftBehind> {
+    left_behind
+        .into_iter()
+        .filter(|part| {
+            !matches!(
+                part,
+                prompt::LeftBehind::Folder { .. }
+                    | prompt::LeftBehind::Passphrase
+                    | prompt::LeftBehind::PasswordDate
+                    | prompt::LeftBehind::QualityCheckOff
+                    | prompt::LeftBehind::Protection { .. }
+            )
+        })
+        .collect()
+}
+
+/// Reads the item that moves from the source, refusing what a move cannot carry.
+fn read_source(route: &Route<'_>) -> Result<SourceRead, Refusal> {
+    let Route { source, found, .. } = route;
+    let unavailable = |error: String| unavailable(route, error);
+    let not_carried = |expected: &str, received: String| not_carried(route, expected, received);
     let extras =
         source.service.item_extras(&found.id).map_err(|error| unavailable(error.to_string()))?;
     if extras.attachments > 0 {
@@ -569,6 +898,16 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
             ));
         }
     }
+    Ok(SourceRead { read, left_behind, revision: extras.revision })
+}
+
+/// Works out a move as a new item in the target.
+fn prepare_new(route: &Route<'_>, read: SourceRead) -> Result<Prepared, Refusal> {
+    let Route { source, target, found, into: _ } = route;
+    let name = shown_name(found);
+    let unavailable = |error: String| unavailable(route, error);
+    let not_carried = |expected: &str, received: String| not_carried(route, expected, received);
+    let SourceRead { read, mut left_behind, revision } = read;
     let content = match read {
         EditableItem::SshKey(parts) => {
             let (Some(public_key), Some(fingerprint)) = (&found.public_key, &found.fingerprint)
@@ -662,7 +1001,89 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
         MovedContent::SshKey(_) => None,
     };
     let (changes, parts) = described(&content, folder_name);
-    Ok(Prepared { content, changes, left_behind, parts, revision: extras.revision })
+    Ok(Prepared { content, changes, left_behind, parts, revision, merge: None })
+}
+
+/// Works out a move as a merge into `into`, an item of the target: reads it, applies the
+/// picks, and asks the target whether it would take the result.
+fn prepare_merge(
+    route: &Route<'_>,
+    into: &VaultItem,
+    read: SourceRead,
+    picks: &[VaultMergePick],
+) -> Result<Prepared, Refusal> {
+    let Route { source, target, found, .. } = route;
+    let context = format!("{OPERATION} {:?} into {:?}", shown_name(found), shown_name(into));
+    let (before, revision) = read_target(route, into, &context)?;
+    let merged = merge::merge(&read.read, &before, picks, &source.name, &context)?;
+    let merge::Merged { item: merged, earlier_password, changed } = merged;
+    let merge = Merge { before, merged, earlier_password, revision };
+    // The target must be able to hold the result as it is, and not read part of it as a
+    // field reference to another entry.
+    let refused = |error: WriteError| {
+        Refusal::new(
+            "not-storable",
+            format!(
+                "({OPERATION} {:?} into {:?} in vault {:?}) {error}",
+                shown_name(found),
+                shown_name(into),
+                target.name
+            ),
+        )
+    };
+    target.service.check_create(merge.write(&into.id)).map_err(refused)?;
+    let references = target.service.field_references_in(merge.write(&into.id)).map_err(refused)?;
+    if !references.is_empty() {
+        let named: Vec<String> = references
+            .iter()
+            .map(|key| format!("a field reference in the string {key:?}"))
+            .collect();
+        return Err(not_carried(
+            route,
+            &format!("text that vault {:?} keeps as written, without {{REF:", target.name),
+            named.join(", "),
+        ));
+    }
+    let parts = if changed.is_empty() { vec!["nothing new".to_owned()] } else { changed.clone() };
+    let changes = changed.iter().map(|part| named(part)).collect();
+    Ok(Prepared {
+        content: MovedContent::Item(read.read),
+        changes,
+        left_behind: merge_left_behind(read.left_behind),
+        parts,
+        revision: read.revision,
+        merge: Some(merge),
+    })
+}
+
+/// Reads the item `into` of the target for a merge, refusing what an edit would lose of it.
+/// Returns it with the revision the target dates it with.
+fn read_target(
+    route: &Route<'_>,
+    into: &VaultItem,
+    context: &str,
+) -> Result<(EditableItem, Option<String>), Refusal> {
+    let target = route.target;
+    let unavailable = |error: String| Refusal::new("unavailable", format!("({context}): {error}"));
+    let item =
+        target.service.editable_item(&into.id).map_err(|error| unavailable(error.to_string()))?;
+    // An edit that does not read a part of the item would write it back without it.
+    match unread_part(into, &item) {
+        Unread::Nothing | Unread::Passphrase => {}
+        Unread::Part(part) => {
+            return Err(Refusal::new(
+                "not-mergeable",
+                format!(
+                    "({context}): expected every part of the item in vault {:?} read as an edit \
+                     reads it | received: {part} in a form the agent does not read for an edit",
+                    target.name
+                ),
+            ));
+        }
+    }
+    let extras =
+        target.service.item_extras(&into.id).map_err(|error| unavailable(error.to_string()))?;
+    Ok((item, extras.revision))
 }
 
 /// What the read of an item for an edit leaves out of what its listing says it holds.
@@ -798,6 +1219,7 @@ fn action_of(
     prompt::Action::MoveItem {
         from: route.source.name.clone(),
         to: route.target.name.clone(),
+        into: route.into.as_ref().map(|into| shown_name(into).to_owned()),
         changes: prepared.changes.clone(),
         left_behind: prepared.left_behind.clone(),
         deletes_for_good,
@@ -993,9 +1415,7 @@ fn read_back(target: &OpenVault, to_id: &str, written: &MovedContent) -> Result<
         .editable_item(to_id)
         .map_err(|error| format!("it does not read: {error}"))?;
     match (written, read) {
-        (MovedContent::Item(written), read) => {
-            differing_part(&normalized(written.clone()), &normalized(read))
-        }
+        (MovedContent::Item(written), read) => compared(written, read),
         (MovedContent::SshKey(written), EditableItem::SshKey(read)) => {
             let parts = NoteItem {
                 name: written.name.clone(),
@@ -1033,6 +1453,24 @@ fn read_back(target: &OpenVault, to_id: &str, written: &MovedContent) -> Result<
             Err(format!("an item of another type: {:?}", other.item_type()))
         }
     }
+}
+
+/// Checks that item `to_id` of `target` holds `written`, as [`read_back`] does for a new
+/// item: after a merge, the target item is the merged one.
+///
+/// # Errors
+/// What does not read back, by name and never by value.
+fn read_back_item(target: &OpenVault, to_id: &str, written: &EditableItem) -> Result<(), String> {
+    let read = target
+        .service
+        .editable_item(to_id)
+        .map_err(|error| format!("it does not read: {error}"))?;
+    compared(written, read)
+}
+
+/// `written` against `read`, after the differences of storage that change nothing.
+fn compared(written: &EditableItem, read: EditableItem) -> Result<(), String> {
+    differing_part(&normalized(written.clone()), &normalized(read))
 }
 
 /// The first part in which `written` and `read` differ, by name.

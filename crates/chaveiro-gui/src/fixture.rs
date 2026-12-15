@@ -3100,7 +3100,8 @@ impl FixtureDaemon {
             | Request::VaultHistoryRemove { .. }
             | Request::VaultKeepassSettings { .. }
             | Request::VaultKeepassSettingsSet { .. }
-            | Request::VaultMove { .. } => Err(refusal(
+            | Request::VaultMove { .. }
+            | Request::VaultMergePreview { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,
                 format!(
                     "(request): expected a request the window sends | received: {:?}",

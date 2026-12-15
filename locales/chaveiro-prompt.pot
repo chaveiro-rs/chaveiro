@@ -328,6 +328,10 @@ msgid "Change key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Merge"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Move"
 msgstr ""
 
@@ -493,6 +497,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Change the master key of the database?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Merge “{item}” into “{into}” in the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Merge an item into “{into}” in the vault {vault}?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -663,6 +675,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "To vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Into item"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
