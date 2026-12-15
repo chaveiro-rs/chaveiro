@@ -243,6 +243,9 @@ pub struct DeviceInfo {
     /// The PIN/UV auth protocols the device supports, by its own order of preference. Empty
     /// when it does not say, which means protocol 1.
     pub pin_uv_auth_protocols: Vec<u64>,
+    /// `minPINLength` (key 0x0D): the fewest Unicode code points the device's PIN has, when
+    /// it says. A device that does not say takes the 4 CTAP always asks for.
+    pub min_pin_length: Option<u64>,
 }
 
 /// The parts of an `authenticatorGetInfo` answer that say how the device checks the user:
@@ -268,6 +271,7 @@ pub fn parse_device_info(answer: &[u8]) -> Result<DeviceInfo, AuthenticatorError
         client_pin: option("clientPin"),
         token_permissions: option("pinUvAuthToken").unwrap_or(false),
         pin_uv_auth_protocols: protocols,
+        min_pin_length: map.get_unsigned_key(0x0d).and_then(Value::as_unsigned),
     })
 }
 
@@ -464,8 +468,18 @@ mod tests {
                 client_pin: Some(true),
                 token_permissions: true,
                 pin_uv_auth_protocols: vec![2, 1],
+                min_pin_length: None,
             }
         );
+        let with_minimum = parse_device_info(&answer_with(
+            0,
+            vec![
+                (Value::Unsigned(4), Value::Map(vec![])),
+                (Value::Unsigned(0x0d), Value::Unsigned(8)),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(with_minimum.min_pin_length, Some(8), "(minPINLength): expected key 0x0D read");
         let unset = info(vec![option("clientPin", false)], None);
         assert_eq!(unset.client_pin, Some(false));
         assert!(!unset.token_permissions && unset.pin_uv_auth_protocols.is_empty());

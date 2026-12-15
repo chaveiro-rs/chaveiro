@@ -1216,3 +1216,37 @@ fn the_pin_is_in_no_error_and_no_debug_output() {
         assert!(!text.contains("123456"), "(text): expected no PIN | received: {text}");
     }
 }
+
+#[test]
+fn a_pin_of_two_characters_in_four_bytes_never_reaches_the_device() {
+    let rig = PinRig::new("pin-two-code-points", |d| d.with_pin(PIN, &[2], true));
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin("éé"), Typed::Pin(PIN)]);
+
+    rig.sign(&dialog).unwrap();
+
+    assert_eq!(dialog.shown(), ["The PIN has at least 4 characters."]);
+    assert_eq!(
+        rig.pin_subcommands(),
+        [1, 2, 9],
+        "(subcommands): expected one exchange, for the PIN with enough characters"
+    );
+    assert_eq!(rig.device.pin_tries_left(), Some(PIN_TRIES), "(tries): expected none spent");
+}
+
+#[test]
+fn a_pin_shorter_than_the_minimum_the_device_reports_is_not_sent() {
+    let rig = PinRig::new("pin-device-minimum", |d| {
+        d.with_pin("12345678", &[2], true).with_min_pin_length(8)
+    });
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin("1234567"), Typed::Pin("12345678")]);
+
+    rig.sign(&dialog).unwrap();
+
+    assert_eq!(dialog.shown(), ["The PIN has at least 8 characters."]);
+    assert_eq!(
+        rig.pin_subcommands(),
+        [1, 2, 9],
+        "(subcommands): expected the 7-character PIN to stay local"
+    );
+    assert_eq!(rig.device.pin_tries_left(), Some(PIN_TRIES));
+}

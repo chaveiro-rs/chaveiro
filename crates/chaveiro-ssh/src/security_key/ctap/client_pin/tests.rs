@@ -214,10 +214,45 @@ fn the_pin_hash_is_the_first_16_bytes_of_its_sha256() {
 
 #[test]
 fn a_pin_that_cannot_be_right_is_not_sent_and_the_reason_never_holds_it() {
-    assert_eq!(check_pin_length(b"123"), Err("The PIN has at least 4 characters."));
-    assert_eq!(check_pin_length(&[b'1'; 64]), Err("The PIN has at most 63 bytes."));
-    assert_eq!(check_pin_length(b"1234"), Ok(()));
-    assert_eq!(check_pin_length(&[b'1'; 63]), Ok(()));
+    let short = Err("The PIN has at least 4 characters.".to_owned());
+    assert_eq!(check_pin_length(b"123", None), short);
+    assert_eq!(
+        check_pin_length(&[b'1'; 64], None),
+        Err("The PIN has at most 63 bytes.".to_owned())
+    );
+    assert_eq!(check_pin_length(b"1234", None), Ok(()));
+    assert_eq!(check_pin_length(&[b'1'; 63], None), Ok(()));
+}
+
+#[test]
+fn the_minimum_is_counted_in_code_points_not_bytes() {
+    // Two characters in four bytes: too short, though the byte count reaches 4.
+    assert_eq!(
+        check_pin_length("éé".as_bytes(), None),
+        Err("The PIN has at least 4 characters.".to_owned()),
+        "(PIN \"éé\"): expected 2 code points to be too short"
+    );
+    // One emoji is four bytes and one code point.
+    assert!(check_pin_length("😀".as_bytes(), None).is_err(), "(PIN of one emoji)");
+    assert_eq!(check_pin_length("éééé".as_bytes(), None), Ok(()));
+    assert_eq!(
+        check_pin_length(&[0xff, 0xfe, 0xfd, 0xfc], None),
+        Err("The PIN is not text.".to_owned())
+    );
+}
+
+#[test]
+fn a_minimum_the_device_reports_raises_the_floor_and_a_lower_one_does_not_lower_it() {
+    assert_eq!(
+        check_pin_length(b"123456", Some(8)),
+        Err("The PIN has at least 8 characters.".to_owned())
+    );
+    assert_eq!(check_pin_length(b"12345678", Some(8)), Ok(()));
+    assert_eq!(
+        check_pin_length(b"123", Some(2)),
+        Err("The PIN has at least 4 characters.".to_owned()),
+        "(device minimum 2): expected the CTAP floor of 4 to stand"
+    );
 }
 
 #[test]

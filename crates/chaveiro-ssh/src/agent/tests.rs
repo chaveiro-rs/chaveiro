@@ -4924,3 +4924,23 @@ fn a_pin_answer_to_another_request_ends_the_question_as_a_failure() {
     assert_eq!(device.requests(), Vec::<Vec<u8>>::new());
     assert_eq!(harness.audit.last().reason.as_deref(), Some("device-failed"));
 }
+
+#[test]
+fn the_pin_dialog_carries_the_tries_the_key_has_left() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    wanting_pin(&device, "482913");
+    harness.approver.answer(Answer::secret("482913"));
+
+    assert_signed(
+        &call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0)),
+        &blob,
+        &sshsig_data("git"),
+    );
+
+    let requests = harness.approver.requests();
+    assert_eq!(
+        requests[0].pin_tries_left,
+        Some(8),
+        "(request): expected the tries the device reported, in the PIN request"
+    );
+}

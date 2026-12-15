@@ -261,8 +261,8 @@ impl HidAuthenticator {
         // What the check learned that ends the question: the token, or why there is none.
         let mut outcome: Option<Result<PinUvAuthToken, AuthenticatorError>> = None;
         let asked = pins.ask(&PinQuestion { retries: Some(retries) }, cancelled, &mut |pin| {
-            if let Err(message) = check_pin_length(pin) {
-                return PinCheck::Rejected(message.to_owned());
+            if let Err(message) = check_pin_length(pin, info.min_pin_length) {
+                return PinCheck::Rejected(message);
             }
             let answer =
                 self.exchange_pin(channel, request.application, info, protocol, pin, cancelled);

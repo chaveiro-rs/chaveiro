@@ -33,7 +33,7 @@ pub(super) struct PinDialog<'a> {
 }
 
 impl PinDialog<'_> {
-    fn request(&self, id: &str) -> proto::PromptRequest {
+    fn request(&self, id: &str, question: &PinQuestion) -> proto::PromptRequest {
         let settings = self.agent.settings();
         proto::PromptRequest {
             version: proto::PROTOCOL_VERSION,
@@ -54,6 +54,7 @@ impl PinDialog<'_> {
             quick_unlock_notice: None,
             vault: self.entry.source.vault_name().filter(|_| self.approver.names_vaults()),
             unapproved_source: None,
+            pin_tries_left: question.retries,
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
         }
     }
@@ -66,7 +67,7 @@ impl PinAsker for PinDialog<'_> {
 
     fn ask(
         &self,
-        _question: &PinQuestion,
+        question: &PinQuestion,
         cancelled: &dyn Fn() -> bool,
         check: &mut dyn FnMut(&[u8]) -> PinCheck,
     ) -> PinAsked {
@@ -82,7 +83,7 @@ impl PinAsker for PinDialog<'_> {
             .next_request_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .to_string();
-        let request = self.request(&id);
+        let request = self.request(&id, question);
 
         let mut taken = false;
         let mut declined = false;

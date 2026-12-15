@@ -181,6 +181,7 @@ impl Agent {
             quick_unlock_notice,
             vault: question.vault.filter(|_| approver.names_vaults()),
             unapproved_source: question.unapproved_source,
+            pin_tries_left: None,
             timeout_ms: u64::try_from(self.settings().prompt_timeout.as_millis())
                 .unwrap_or(u64::MAX),
         };

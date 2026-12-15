@@ -188,6 +188,8 @@ struct PinState {
     agreement_key: Option<SecretKey>,
     /// The protocol the token was issued under, once it has been.
     token_protocol: Option<u64>,
+    /// The `minPINLength` the device reports in GetInfo, when it does.
+    min_pin_length: Option<u64>,
 }
 
 /// The AES key of a PIN/UV auth protocol, from the ECDH point's x coordinate.
@@ -347,7 +349,16 @@ impl ScriptedHidDevice {
             wrong_in_a_row: 0,
             agreement_key: None,
             token_protocol: None,
+            min_pin_length: None,
         });
+        self
+    }
+
+    /// Makes the device report `minimum` as its `minPINLength`.
+    pub(crate) fn with_min_pin_length(self, minimum: u64) -> Self {
+        if let PinSupport::Set(pin) = &mut self.state().pin {
+            pin.min_pin_length = Some(minimum);
+        }
         self
     }
 
@@ -628,6 +639,9 @@ impl State {
                         if !pin.protocols.is_empty() {
                             let protocols = pin.protocols.iter().copied().map(Value::Unsigned);
                             info.push((Value::Unsigned(6), Value::Array(protocols.collect())));
+                        }
+                        if let Some(minimum) = pin.min_pin_length {
+                            info.push((Value::Unsigned(0x0d), Value::Unsigned(minimum)));
                         }
                     }
                 }

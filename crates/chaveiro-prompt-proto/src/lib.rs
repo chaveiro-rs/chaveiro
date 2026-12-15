@@ -129,6 +129,14 @@ pub struct PromptRequest {
     /// prompter that cannot show the warning cannot take the password either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unapproved_source: Option<UnapprovedVaultSource>,
+    /// For an [`Ask::Pin`] request, how many wrong PINs the key takes before it blocks, when
+    /// the key said. The dialog shows it once it is low, as the last tries are the ones to be
+    /// careful with. Absent for other requests.
+    ///
+    /// Added in version 1 of the contract without a change of number. A prompter built
+    /// before it fails to read a request that carries it, which counts as a denial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_tries_left: Option<u8>,
     /// Milliseconds the user has, counted from when the prompter receives the request. A
     /// relative value keeps the two processes independent of wall-clock adjustments.
     pub timeout_ms: u64,
@@ -1339,6 +1347,7 @@ mod tests {
             quick_unlock_notice: None,
             vault: None,
             unapproved_source: None,
+            pin_tries_left: None,
             timeout_ms: 90_000,
         }
     }

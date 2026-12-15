@@ -654,6 +654,7 @@ mod tests {
             quick_unlock_notice: None,
             vault: None,
             unapproved_source: None,
+            pin_tries_left: None,
             timeout_ms,
         }
     }
@@ -1374,6 +1375,7 @@ mod tests {
         assert_eq!(several.confirm_word.as_deref(), Some("work"), "(several vaults): {several:?}");
         let approved = terminal_ask(&prompt::PromptRequest {
             unapproved_source: None,
+            pin_tries_left: None,
             ..unapproved_login_request(None)
         })
         .unwrap();

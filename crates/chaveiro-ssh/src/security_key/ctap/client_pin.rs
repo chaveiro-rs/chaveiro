@@ -35,9 +35,9 @@ use crate::security_key::AuthenticatorError;
 pub const COMMAND_CLIENT_PIN: u8 = 0x06;
 /// The permission `ga` of a token: it may authorize `authenticatorGetAssertion`.
 pub const PERMISSION_GET_ASSERTION: u64 = 0x02;
-/// The shortest PIN a device accepts is 4 Unicode code points, and a code point takes at
-/// least one byte.
-pub const PIN_MIN_BYTES: usize = 4;
+/// The shortest PIN CTAP 2.1 allows, in Unicode code points. A device may ask for more
+/// (`minPINLength`).
+pub const PIN_MIN_CODE_POINTS: usize = 4;
 /// The longest PIN, in UTF-8 bytes.
 pub const PIN_MAX_BYTES: usize = 63;
 
@@ -338,11 +338,16 @@ pub fn pin_hash_left(pin: &[u8]) -> Zeroizing<[u8; 16]> {
 /// # Errors
 ///
 /// The sentence the dialog shows.
-pub fn check_pin_length(pin: &[u8]) -> Result<(), &'static str> {
-    if pin.len() < PIN_MIN_BYTES {
-        Err("The PIN has at least 4 characters.")
+pub fn check_pin_length(pin: &[u8], device_minimum: Option<u64>) -> Result<(), String> {
+    let minimum =
+        usize::try_from(device_minimum.unwrap_or(0)).unwrap_or(usize::MAX).max(PIN_MIN_CODE_POINTS);
+    let Ok(text) = std::str::from_utf8(pin) else {
+        return Err("The PIN is not text.".to_owned());
+    };
+    if text.chars().count() < minimum {
+        Err(format!("The PIN has at least {minimum} characters."))
     } else if pin.len() > PIN_MAX_BYTES {
-        Err("The PIN has at most 63 bytes.")
+        Err(format!("The PIN has at most {PIN_MAX_BYTES} bytes."))
     } else {
         Ok(())
     }
