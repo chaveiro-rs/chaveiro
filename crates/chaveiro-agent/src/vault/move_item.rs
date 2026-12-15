@@ -40,6 +40,8 @@ use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_vault::model::{
     CustomField, CustomValue, FieldKind, IdentityItem, ItemType, NoteItem, SecretField, SshKeyItem,
 };
+use std::sync::PoisonError;
+
 use zeroize::Zeroizing;
 
 use super::commands::{audit_outcome_of, judge_master_password, not_answered, vault_event};
@@ -154,6 +156,9 @@ pub(crate) fn move_item(
     let route = find(source, target, item).map_err(|refusal| refuse(item, None, refusal))?;
     let name = shown_name(&route.found).to_owned();
     let id = route.found.id.clone();
+    // One move of an item at a time: a second would copy it twice.
+    let _moving = MoveInProgress::start(state, &source.name, &id)
+        .map_err(|refusal| refuse(&name, Some(&id), refusal))?;
     let config = state.config_in_effect();
     check_no_entry_names(&config, &route).map_err(|refusal| refuse(&name, Some(&id), refusal))?;
     let deletes_for_good = source.service.trash_deletes_for_good();
@@ -235,7 +240,9 @@ pub(crate) fn move_item(
                 &error,
             );
             // A write that got no answer may have been taken: the target may hold a copy.
-            let failure = if matches!(error, WriteError::Unavailable(_)) {
+            let unanswered = matches!(error, WriteError::Unavailable(_));
+            let reason = if unanswered { "target-unanswered" } else { reason };
+            let failure = if unanswered {
                 ControlError::new(
                     failure.code,
                     format!(
@@ -277,16 +284,39 @@ pub(crate) fn move_item(
     // elsewhere since it was read would be lost with it. The source syncs first, and no
     // write of this daemon to it comes between the check and the trash.
     let unchanged = || {
+        let changed = |problem: String| CheckedTrashError::Changed(problem);
+        let listed = source
+            .service
+            .items()
+            .map_err(|error| changed(format!("the vault did not list its items: {error}")))?;
+        if !listed.iter().any(|item| item.id == id) {
+            return Err(CheckedTrashError::Gone(
+                "it is no longer in the vault: another move or a trash removed it".to_owned(),
+            ));
+        }
         let again = find(source, target, &id)
             .and_then(|route| prepare(&route))
-            .map_err(|refusal| refusal.error.message)?;
+            .map_err(|refusal| changed(refusal.error.message))?;
         if again.content != prepared.content {
-            return Err("its content differs from what was copied".to_owned());
+            return Err(changed("its content differs from what was copied".to_owned()));
         }
         if again.revision != prepared.revision {
-            return Err(format!(
+            return Err(changed(format!(
                 "its revision is {:?}, not {:?} as copied",
                 again.revision, prepared.revision
+            )));
+        }
+        // What the dialog promised of the original: where it goes, and what stays with it.
+        if source.service.trash_deletes_for_good() != deletes_for_good_now {
+            return Err(changed(
+                "the vault's trash changed since the dialog: the original would not go where \
+                 it said"
+                    .to_owned(),
+            ));
+        }
+        if again.left_behind != prepared.left_behind {
+            return Err(changed(
+                "what stays with the original changed since the dialog".to_owned(),
             ));
         }
         Ok(())
@@ -307,6 +337,19 @@ pub(crate) fn move_item(
             );
             return Err(failed(
                 "source-changed",
+                moved_words(&to_id),
+                ControlError::new(ErrorCode::Failed, message),
+            ));
+        }
+        Err(CheckedTrashError::Gone(problem)) => {
+            let message = format!(
+                "({OPERATION} {name:?}): expected the original in vault {from:?} to trash it | \
+                 received: {problem}; the item is in vault {to:?} now, as item {to_id}, and no \
+                 longer in {from:?}",
+                from = source.name,
+            );
+            return Err(failed(
+                "source-gone",
                 moved_words(&to_id),
                 ControlError::new(ErrorCode::Failed, message),
             ));
@@ -339,6 +382,39 @@ pub(crate) fn move_item(
         deleted_for_good: deletes_for_good_now,
         sync_problem: written.sync_problem.or(trashed.sync_problem),
     })
+}
+
+/// A move of one item, entered in [`DaemonState::moves_in_progress`] while it runs.
+struct MoveInProgress<'a> {
+    state: &'a DaemonState,
+    item: (String, String),
+}
+
+impl<'a> MoveInProgress<'a> {
+    /// Enters the move of item `id` of vault `vault`; refused while another move of it runs.
+    fn start(state: &'a DaemonState, vault: &str, id: &str) -> Result<Self, Refusal> {
+        let item = (vault.to_owned(), id.to_owned());
+        let mut moving = state.moves_in_progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if moving.contains(&item) {
+            return Err(Refusal::new(
+                "move-in-progress",
+                format!(
+                    "({OPERATION} item {id} of vault {vault:?}): expected no other move of it \
+                     | received: one is running; wait for it to end"
+                ),
+            ));
+        }
+        moving.push(item.clone());
+        Ok(Self { state, item })
+    }
+}
+
+impl Drop for MoveInProgress<'_> {
+    fn drop(&mut self) {
+        let mut moving =
+            self.state.moves_in_progress.lock().unwrap_or_else(PoisonError::into_inner);
+        moving.retain(|item| *item != self.item);
+    }
 }
 
 /// The item `asked` names in `source`, refused when the source would not write it or the
@@ -465,6 +541,16 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
         left_behind.push(prompt::LeftBehind::AutofillOnPageLoad);
     }
     left_behind.extend(extras.settings.iter().cloned());
+    if extras.referenced_by > 0 {
+        // A remove for good leaves the references pointing at nothing.
+        if source.service.trash_deletes_for_good() {
+            return Err(not_carried(
+                "an entry no other entry refers to, in a database without a recycle bin",
+                format!("{} entr(ies) with a field reference to it", extras.referenced_by),
+            ));
+        }
+        left_behind.push(prompt::LeftBehind::References { count: count(extras.referenced_by) });
+    }
     // The read for an edit is a projection: what it leaves out would be lost, and the
     // read-back, which goes through the same projection, would not see it.
     match unread_part(found, &read) {

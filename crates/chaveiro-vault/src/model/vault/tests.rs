@@ -904,6 +904,7 @@ fn item_extras_count_what_the_item_readers_leave_out() {
             reprompt: true,
             autofill_on_page_load: true,
             revision_date: Some("2026-12-01T10:00:00.000Z".to_owned()),
+            unmodelled: Vec::new(),
         }
     );
     assert_eq!(
@@ -936,4 +937,37 @@ fn ssh_key_parts_read_the_name_notes_and_fields_of_an_ssh_key_item_only() {
         }
         other => panic!("(ssh key parts of a note): expected Unreadable | received: {other:?}"),
     }
+}
+
+#[test]
+fn keys_the_client_does_not_model_are_named_and_empty_ones_are_not() {
+    let mut fixture = Fixture::new(false);
+    let mut login = fixture.field_item(
+        "login",
+        1,
+        json!({"name": "GitHub", "login": {"username": "alice", "uris": [{"uri": "https://github.com"}]}}),
+        false,
+    );
+    login["archivedDate"] = json!("2026-12-01T10:00:00.000Z");
+    login["login"]["someNewField"] = json!("kept by a newer client");
+    login["login"]["uris"][0]["someUriSetting"] = json!(1);
+    login["login"]["httpAuthenticationEnabled"] = json!(false);
+    login["login"]["fido2Credentials"] = json!([]);
+    login["deletedDate"] = Value::Null;
+    login["newEmptyList"] = json!([]);
+    let plain =
+        fixture.field_item("plain", 2, json!({"name": "Note", "secureNote": {"type": 0}}), false);
+    let vault = fixture.vault(vec![login, plain]);
+    let mut named = vault.item_extras("login").unwrap().unmodelled;
+    named.sort();
+    assert_eq!(
+        named,
+        ["archivedDate", "login.someNewField", "login.uris[0].someUriSetting"],
+        "(login with keys of a newer client): expected each named by its path, the empty ones not"
+    );
+    assert_eq!(
+        vault.item_extras("plain").unwrap().unmodelled,
+        Vec::<String>::new(),
+        "(a plain note): expected nothing unmodelled"
+    );
 }

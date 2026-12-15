@@ -754,6 +754,12 @@ fn move_facts(
             LeftBehind::AutoType => tr!("the auto-type settings").to_owned(),
             LeftBehind::AutofillOnPageLoad => tr!("autofill on page load").to_owned(),
             LeftBehind::Icon => tr!("the icon").to_owned(),
+            LeftBehind::References { count } => trn!(
+                "{count} entry that refers to this one; it will point at the original in the trash",
+                "{count} entries that refer to this one; they will point at the original in the trash",
+                u64::from(*count),
+                count = count
+            ),
             LeftBehind::Colours => tr!("the colours").to_owned(),
             LeftBehind::PluginData => tr!("the data plugins keep on the entry").to_owned(),
             LeftBehind::QualityCheckOff => {

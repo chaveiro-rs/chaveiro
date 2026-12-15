@@ -1650,39 +1650,41 @@ What it does not cover:
   secrets of the item cross the control channel as described
   [above](#the-control-channel). The command line takes a password from a prompt
   without echo, from standard input, or from the generator, never from an argument.
-- `chaveiro vault move` moves an item to another vault as a new item there. The agent
-  does all of it: no client holds the item's secrets on the way, and its own copies are
-  wiped once written. It writes the target first and reads the new item back; only when
-  it reads back as written does it trash the original, or delete it for good on a KeePass
-  database without a recycle bin, which the dialog says. The read-back goes through the
-  same reader as the first read, so before the dialog the agent also checks the item as
-  read against what its listing says it holds (TOTP, password, notes, user name, URIs,
-  custom fields) and refuses the move on any difference: a part the reader skips would be
-  lost and the read-back would not see it. A KeePass entry is checked string by string
-  and setting by setting against what the reader takes for its type. A part outside that
-  list refuses the move, so a layout the agent does not know is refused, not lost. A target write that fails or does not read back
-  leaves the original as it was, and one that got no answer says the target may hold a
-  copy. Just before the trash the source vault syncs and the original is read again, its
-  Bitwarden revision date included. It is kept when it changed. The vault's write turn is
-  held from that check to the end of the trash, so no write of the agent comes between
-  them. A changed original, or a trash that fails, leaves the item in both vaults, and the
-  answer names both vaults and both ids. The original is never removed before the target
-  holds the item. One dialog asks for both writes, as strictly as the
-  stricter vault's `cli_gate` (the master password, when asked for, is that vault's), and
-  marks a target whose `cli_gate` asks less than the source's, with a warning, starting on
-  Deny. It names both vaults, the item and its fields as a save does, and what stays with
-  the original (earlier versions, tags, an SSH key item's folder). The agent works the
-  move out again after you approve and refuses it if the item or either vault changed
-  meanwhile. Refused before the dialog: a vault that is locked or not written, the same
-  vault twice, an item the source would not write, what a move does not carry
-  (attachments, passkeys, the re-prompt, linked fields, parts the edit reader skips), what
-  the target cannot store,
-  a folder the target lacks, and an SSH key item a `[keys.<name>]` entry names, since the
-  entry would then name an item that is gone and its policy would no longer apply. The
-  audit log records a `write` of the original, with its id, whose purpose reads
-  `move to "<vault>": started` before the target write and `move to "<vault>" as <new id>`
-  with the names of the parts moved at the end; never a value. Each record goes in the
-  log of both vaults.
+- `chaveiro vault move` moves an item to another vault as a new item there. The agent does
+  all of it: no client holds the item's secrets on the way, and its own copies are wiped
+  once written. It writes the target first and reads the new item back; only when it reads
+  back as written does it trash the original, or delete it for good on a KeePass database
+  without a recycle bin, which the dialog says. The read-back goes through the same reader
+  as the first read, so before the dialog the agent also checks the item as read against
+  what its listing says it holds (TOTP, password, notes, user name, URIs, custom fields)
+  and refuses the move on any difference: a part the reader skips would be lost and the
+  read-back would not see it. A KeePass entry is checked string by string and setting by
+  setting against what the reader takes for its type. A part outside that list refuses the
+  move, so a layout the agent does not know is refused, not lost. A Bitwarden item is
+  checked key by key against what the agent models. A target write that fails or does not
+  read back leaves the original as it was, and one that got no answer says the target may
+  hold a copy. Just before the trash the source vault syncs and the original is read
+  again, its Bitwarden revision date included. It is kept when it changed. The vault's
+  write turn is held from that check to the end of the trash, so no write of the agent
+  comes between them. Bitwarden's delete takes no revision to check against, so a change
+  saved on another device between that check and the delete is lost with the original. The
+  delete is a soft delete, which the trash can still undo. A changed original, or a trash
+  that fails, leaves the item in both vaults, and the answer names both vaults and both
+  ids. The original is never removed before the target holds the item. One dialog asks for
+  both writes, as strictly as the stricter vault's `cli_gate` (the master password, when
+  asked for, is that vault's), and marks a target whose `cli_gate` asks less than the
+  source's, with a warning, starting on Deny. It names both vaults, the item and its
+  fields as a save does, and what stays with the original (earlier versions, tags, an SSH
+  key item's folder). The agent works the move out again after you approve and refuses it
+  if the item or either vault changed meanwhile. Refused before the dialog: a vault that
+  is locked or not written, the same vault twice, an item the source would not write, what
+  a move does not carry (attachments, passkeys, the re-prompt, linked fields, parts the
+  edit reader skips), what the target cannot store, a folder the target lacks, and an SSH
+  key item a `[keys.<name>]` entry names, since the entry would then name an item that is
+  gone and its policy would no longer apply. The audit log records a `write` of the
+  original, with its id, whose purpose reads `move to "<vault>": started` before the
+  target write and `move to "<vault>" as <new id>` with the names of the parts moved at
+  the end; never a value. Each record goes in the log of both vaults.
 - `chaveiro ssh new` and `ssh import` save a new SSH key item, with the same approval as a
   login write. The dialog shows the key type, the fingerprint and every setting of the
   policy the key will be served with, defaults included, in words. A setting looser than

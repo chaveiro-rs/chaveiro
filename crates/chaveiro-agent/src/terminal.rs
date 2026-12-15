@@ -339,14 +339,14 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String>
     if *looser {
         lines.push(format!("Vault {to:?} asks less before it releases a secret than {from:?}."));
     }
+    // An original deleted for good keeps nothing.
+    let kept = if *deletes_for_good { "" } else { ", kept with the original" };
     for part in left_behind {
         lines.push(match part {
             prompt::LeftBehind::History { count } => {
-                format!("Not moved: {count} earlier version(s), kept with the original.")
+                format!("Not moved: {count} earlier version(s){kept}.")
             }
-            prompt::LeftBehind::Tags { count } => {
-                format!("Not moved: {count} tag(s), kept with the original.")
-            }
+            prompt::LeftBehind::Tags { count } => format!("Not moved: {count} tag(s){kept}."),
             prompt::LeftBehind::Folder { folder } => {
                 format!("Not moved: the folder {folder:?}; the new item is in none.")
             }
@@ -359,6 +359,10 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String>
                 "Not moved: autofill on page load.".to_owned()
             }
             prompt::LeftBehind::Icon => "Not moved: the icon.".to_owned(),
+            prompt::LeftBehind::References { count } => format!(
+                "Not moved: {count} entr(ies) that refer to this one, which will point at the \
+                 original in the trash."
+            ),
             prompt::LeftBehind::Colours => "Not moved: the colours.".to_owned(),
             prompt::LeftBehind::PluginData => {
                 "Not moved: the data plugins keep on the entry.".to_owned()
@@ -671,6 +675,35 @@ mod tests {
             ]
         );
         assert!(move_lines(&prompt::Action::DeleteItem, None).is_empty());
+    }
+
+    #[test]
+    fn history_left_behind_is_kept_only_by_an_original_that_goes_to_the_trash() {
+        let action = |deletes_for_good| prompt::Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            changes: Vec::new(),
+            left_behind: vec![
+                prompt::LeftBehind::History { count: 2 },
+                prompt::LeftBehind::Tags { count: 1 },
+            ],
+            deletes_for_good,
+            looser: false,
+        };
+        let trashed = move_lines(&action(false), None);
+        assert_eq!(
+            trashed[1..3],
+            [
+                "Not moved: 2 earlier version(s), kept with the original.",
+                "Not moved: 1 tag(s), kept with the original.",
+            ]
+        );
+        let deleted = move_lines(&action(true), None);
+        assert_eq!(
+            deleted[1..3],
+            ["Not moved: 2 earlier version(s).", "Not moved: 1 tag(s)."],
+            "(deleted for good): expected nothing said to be kept"
+        );
     }
 
     #[test]

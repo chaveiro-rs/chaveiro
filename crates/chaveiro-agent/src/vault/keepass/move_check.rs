@@ -17,7 +17,7 @@ use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::Entry;
 use chaveiro_prompt_proto::LeftBehind;
 
-use super::entries::{KeyFacts, OTP_FIELD, custom_fields, is_extra_url};
+use super::entries::{KeyFacts, OTP_FIELD, custom_fields, field_references, is_extra_url};
 use super::typed::is_typed_string;
 
 /// The strings of KeeAgent's passkeys, as KeePassXC names them: `KPEX_PASSKEY_*`.
@@ -51,8 +51,15 @@ pub(super) fn entry_parts(
         .map(|field| field.key.as_str())
         .filter(|key| !is_passkey_string(key))
         .collect();
-    for field in &entry.fields {
+    for (index, field) in entry.fields.iter().enumerate() {
         let name = field.key.as_str();
+        // The read takes the first string of a name: a second one would be lost.
+        let repeated = entry.fields.iter().take(index).any(|earlier| earlier.key == field.key);
+        if repeated && !parts.uncarried.iter().any(|part| part.contains(&format!("{name:?} twice")))
+        {
+            parts.uncarried.push(format!("the string {name:?} twice"));
+            continue;
+        }
         if field.value.is_empty() {
             // Nothing to lose; a protected flag on an empty string protects nothing.
             continue;
@@ -63,6 +70,10 @@ pub(super) fn entry_parts(
             } else {
                 format!("the string {name:?}")
             });
+        } else if field_references(field.value.expose()).next().is_some() {
+            // The copy would keep the text of a reference that points into this database,
+            // or at nothing in the other vault.
+            parts.uncarried.push(format!("a field reference in the string {name:?}"));
         } else if field.protected && matches!(name, "Title" | "UserName" | "URL" | "Notes") {
             // A new entry writes these unprotected.
             parts.left_behind.push(LeftBehind::Protection { string: name.to_owned() });
@@ -126,13 +137,11 @@ mod tests {
     }
 
     fn entry(fields: Vec<Field>) -> Entry {
-        let mut all = vec![
-            string("Title", "Item", false),
-            string("UserName", "", false),
-            string("Password", "", true),
-            string("URL", "", false),
-            string("Notes", "a note", false),
-        ];
+        // Title and Notes, unless `fields` has its own Notes.
+        let mut all = vec![string("Title", "Item", false)];
+        if !fields.iter().any(|field| field.key == "Notes") {
+            all.push(string("Notes", "a note", false));
+        }
         all.extend(fields);
         Entry {
             uuid: Uuid::from_bytes([7; 16]),
@@ -277,7 +286,10 @@ mod tests {
         ]
         .map(str::to_owned)
         .to_vec();
-        let key = KeyFacts { encrypted: true, settings: vec!["UseConfirmConstraintWhenAdding"] };
+        let key = KeyFacts {
+            encrypted: true,
+            settings: vec!["UseConfirmConstraintWhenAdding".to_owned()],
+        };
         let parts = entry_parts(&note, ItemType::SshKey, &elements, Some(&key));
         assert_eq!(
             parts.left_behind,
@@ -296,6 +308,23 @@ mod tests {
                 "the KeePass setting Unknown",
                 "the KeeAgent setting UseConfirmConstraintWhenAdding",
             ]
+        );
+    }
+
+    #[test]
+    fn a_field_reference_or_a_repeated_string_is_not_carried() {
+        let reference =
+            entry(vec![string("Recovery", "{ref:p@i:0123456789ABCDEF0123456789ABCDEF}", true)]);
+        assert_eq!(
+            uncarried(&reference, ItemType::SecureNote, None),
+            ["a field reference in the string \"Recovery\""]
+        );
+        // Two filled Notes: the read takes the first.
+        let repeated =
+            entry(vec![string("Notes", "a note", false), string("Notes", "the second", false)]);
+        assert_eq!(
+            uncarried(&repeated, ItemType::SecureNote, None),
+            ["the string \"Notes\" twice"]
         );
     }
 

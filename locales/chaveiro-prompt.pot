@@ -444,6 +444,12 @@ msgid "the icon"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "{count} entry that refers to this one; it will point at the original in the trash"
+msgid_plural "{count} entries that refer to this one; they will point at the original in the trash"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "the colours"
 msgstr ""
 

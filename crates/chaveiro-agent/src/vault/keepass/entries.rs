@@ -85,7 +85,7 @@ pub(super) struct KeyFacts {
     pub(super) encrypted: bool,
     /// The KeeAgent settings that differ from those a new key entry is written with, by
     /// their KeeAgent names.
-    pub(super) settings: Vec<&'static str>,
+    pub(super) settings: Vec<String>,
 }
 
 /// The SSH key of one entry, as its KeeAgent settings name it.
@@ -395,6 +395,24 @@ impl ReadEntries {
             .collect()
     }
 
+    /// How many other entries, the recycle bin's and the histories' aside, refer to item
+    /// `item_id` with a KeePass field reference (`{REF:<field>@I:<uuid>}`). Each one's
+    /// strings are opened and wiped in turn.
+    pub(super) fn references_to(&self, item_id: &str) -> Result<usize, VaultError> {
+        let index = self.index(item_id)?;
+        let mut count = 0;
+        for (other, held) in self.entries.iter().enumerate() {
+            if other == index || held.shape.in_recycle_bin {
+                continue;
+            }
+            let entry = held.opened(|_, _| true, |_| false)?;
+            if entry.fields.iter().any(|field| refers_to(field.value.expose(), item_id)) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     /// The type of item `item_id` as the listing gives it, and the entry with its strings
     /// opened, for a change to it.
     pub(super) fn typed_entry(&self, item_id: &str) -> Result<(ItemType, Entry), VaultError> {
@@ -573,6 +591,34 @@ impl ReadEntries {
             (entry.in_recycle_bin == trashed).then_some((entry, key))
         })
     }
+}
+
+/// The field references in `text`, `{REF:` up to the next `}`, without the braces, in any
+/// case. Compared in place: a string that may be a secret is not copied.
+pub(super) fn field_references(text: &str) -> impl Iterator<Item = &[u8]> {
+    const START: &[u8] = b"{ref:";
+    let bytes = text.as_bytes();
+    (0..bytes.len()).filter_map(move |start| {
+        let rest = bytes.get(start..)?;
+        if !rest.get(..START.len())?.eq_ignore_ascii_case(START) {
+            return None;
+        }
+        let end = rest.iter().position(|&byte| byte == b'}')?;
+        rest.get(1..end)
+    })
+}
+
+/// Whether `text` holds a field reference (`{REF:<field>@I:<uuid>}`) to the entry of item
+/// id `item_id`.
+pub(super) fn refers_to(text: &str, item_id: &str) -> bool {
+    let target = format!("@i:{item_id}");
+    field_references(text).any(|reference| {
+        reference
+            .len()
+            .checked_sub(target.len())
+            .and_then(|start| reference.get(start..))
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(target.as_bytes()))
+    })
 }
 
 /// The id of an entry as an item: its UUID in 32 lowercase hex digits.
@@ -779,20 +825,32 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
 /// The KeeAgent settings of `settings` that differ from those a new key entry is written
 /// with (see `mapping::keeagent_settings`), by their KeeAgent names. A move writes those
 /// fixed settings, so it would drop each of these.
-fn customized_keeagent_settings(settings: &KeeAgentSettings) -> Vec<&'static str> {
-    let mut customized = Vec::new();
+fn customized_keeagent_settings(settings: &KeeAgentSettings) -> Vec<String> {
+    let mut customized: Vec<String> = Vec::new();
     if settings.add_at_database_open {
-        customized.push("AddAtDatabaseOpen");
+        customized.push("AddAtDatabaseOpen".to_owned());
     }
     if settings.remove_at_database_close {
-        customized.push("RemoveAtDatabaseClose");
+        customized.push("RemoveAtDatabaseClose".to_owned());
     }
     if settings.use_confirm_constraint {
-        customized.push("UseConfirmConstraintWhenAdding");
+        customized.push("UseConfirmConstraintWhenAdding".to_owned());
     }
     if settings.use_lifetime_constraint {
-        customized.push("UseLifetimeConstraintWhenAdding");
+        customized.push("UseLifetimeConstraintWhenAdding".to_owned());
     }
+    // A destination constraint limits where the key may be used: dropped, the key would
+    // be usable anywhere.
+    if settings.use_destination_constraint {
+        customized.push("UseDestinationConstraintWhenAdding".to_owned());
+    }
+    if settings.destination_constraints > 0 {
+        customized.push("DestinationConstraints".to_owned());
+    }
+    if settings.save_attachment_to_temp_file {
+        customized.push("Location/SaveAttachmentToTempFile".to_owned());
+    }
+    customized.extend(settings.unread.iter().cloned());
     customized
 }
 
@@ -1206,6 +1264,33 @@ mod tests {
             freed, 0,
             "(policy read of a key entry): expected no freed copy of its custom string that \
              was not wiped | received: {freed}"
+        );
+    }
+
+    #[test]
+    fn keeagent_settings_a_new_key_entry_lacks_are_each_named() {
+        let written = "<EntrySettings><AllowUseOfSshKey>true</AllowUseOfSshKey>\
+            <Location><SelectedType>attachment</SelectedType>\
+            <AttachmentName>id_ed25519</AttachmentName></Location></EntrySettings>";
+        let plain = KeeAgentSettings::parse(written.as_bytes()).unwrap();
+        assert!(customized_keeagent_settings(&plain).is_empty(), "(a new entry's settings)");
+        let constrained = written.replace(
+            "<Location>",
+            "<UseDestinationConstraintWhenAdding>true</UseDestinationConstraintWhenAdding>\
+             <DestinationConstraints><Constraint><ToHost>git.example</ToHost></Constraint>\
+             </DestinationConstraints><Newer>1</Newer><Location>\
+             <SaveAttachmentToTempFile>true</SaveAttachmentToTempFile>",
+        );
+        let settings = KeeAgentSettings::parse(constrained.as_bytes()).unwrap();
+        assert_eq!(
+            customized_keeagent_settings(&settings),
+            [
+                "UseDestinationConstraintWhenAdding",
+                "DestinationConstraints",
+                "Location/SaveAttachmentToTempFile",
+                "Newer",
+            ],
+            "(a key limited to one host, saved to a temp file, with a newer setting)"
         );
     }
 }

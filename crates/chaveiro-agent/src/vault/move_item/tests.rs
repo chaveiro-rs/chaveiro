@@ -436,9 +436,25 @@ fn an_ssh_key_item_a_key_entry_names_is_refused_with_the_entry() {
 /// A KeePass database under [`MASTER_PASSWORD`] at `path`, without a recycle bin, holding
 /// `entries` in its root group.
 fn keepass_database(path: &std::path::Path, entries: Vec<TestEntry>) {
+    keepass_database_in(path, entries, false);
+}
+
+/// The recycle bin's group, in a database made with one.
+const RECYCLE_BIN: [u8; 16] = [2; 16];
+
+/// [`keepass_database`], with a recycle bin when `recycle_bin` is set.
+fn keepass_database_in(path: &std::path::Path, entries: Vec<TestEntry>, recycle_bin: bool) {
     let writer = Kdbx4Writer::new();
-    let root = TestGroup { uuid: [1; 16], name: "Root".into(), entries, groups: Vec::new() };
-    let xml = database_xml("Moved", None, &root, &mut writer.protector());
+    let bin = TestGroup {
+        uuid: RECYCLE_BIN,
+        name: "Recycle Bin".into(),
+        entries: Vec::new(),
+        groups: Vec::new(),
+    };
+    let groups = if recycle_bin { vec![bin] } else { Vec::new() };
+    let root = TestGroup { uuid: [1; 16], name: "Root".into(), entries, groups };
+    let xml =
+        database_xml("Moved", recycle_bin.then_some(RECYCLE_BIN), &root, &mut writer.protector());
     let key = CompositeKey::new(Some(MASTER_PASSWORD), None).unwrap();
     fs::write(path, writer.write(&key, &xml)).unwrap();
 }
@@ -528,9 +544,19 @@ fn two_databases(
     entries: Vec<TestEntry>,
     answers: &[DialogAnswer],
 ) -> (crate::test_support::TestDirectory, Moving, std::path::PathBuf, std::path::PathBuf) {
+    two_databases_in(label, entries, answers, false)
+}
+
+/// [`two_databases`], `personal` with a recycle bin when `recycle_bin` is set.
+fn two_databases_in(
+    label: &str,
+    entries: Vec<TestEntry>,
+    answers: &[DialogAnswer],
+    recycle_bin: bool,
+) -> (crate::test_support::TestDirectory, Moving, std::path::PathBuf, std::path::PathBuf) {
     let scratch = crate::test_support::TestDirectory::new(label);
     let (personal, work) = (scratch.path().join("personal.kdbx"), scratch.path().join("work.kdbx"));
-    keepass_database(&personal, entries);
+    keepass_database_in(&personal, entries, recycle_bin);
     keepass_database(&work, Vec::new());
     let path_of = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
     let config = format!(
@@ -858,6 +884,11 @@ fn a_target_that_does_not_answer_may_hold_a_copy_and_the_error_says_where() {
         "(no answer): received: {}",
         error.message
     );
+    assert_eq!(
+        error.reason.as_deref(),
+        Some("target-unanswered"),
+        "(no answer): expected a reason of its own, apart from the refusals before any write"
+    );
     assert!(moving.server("home").writes().is_empty());
 }
 
@@ -907,4 +938,156 @@ fn a_target_that_asks_for_a_password_asks_for_its_own() {
     assert_eq!(shown.ask, prompt::Ask::MasterPassword);
     assert_eq!(shown.vault.as_deref(), Some("work"), "(dialog): expected work's password asked");
     assert!(matches!(shown.action, prompt::Action::MoveItem { looser: false, .. }));
+}
+
+#[test]
+fn a_key_a_newer_bitwarden_client_wrote_is_refused_by_name() {
+    let extras = ItemExtras {
+        uncarried: vec!["the key login.someNewField".into(), "the key archivedDate".into()],
+        ..ItemExtras::default()
+    };
+    let home = home_with_github().with_extras("login-1", extras);
+    let moving =
+        Moving::two("move-unmodelled", home, FakeVaultAccount::locked(), &[DialogAnswer::Approve]);
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("not-carried"), "{}", error.message);
+    assert!(
+        error.message.contains("login.someNewField") && error.message.contains("archivedDate"),
+        "(unmodelled keys): expected both named | received: {}",
+        error.message
+    );
+    assert!(moving.shown().is_empty() && moving.server("work").writes().is_empty());
+}
+
+/// A KeePass entry whose uuid is `byte` repeated, as the item id gives it.
+fn id_of(byte: u8) -> String {
+    format!("{byte:02x}").repeat(16)
+}
+
+#[test]
+fn field_references_are_refused_or_named_and_a_repeated_string_is_refused() {
+    let field = |key: &str, value: &str| TestField {
+        key: key.into(),
+        value: value.into(),
+        protected: false,
+    };
+    let target = TestEntry::login(9, "Bank", "ana", PASSWORD);
+    let mut referring = TestEntry::login(8, "Bank PIN", "", "");
+    referring.fields.push(field("Notes", &format!("{{REF:P@I:{}}}", id_of(9).to_uppercase())));
+    let mut holding = TestEntry::login(9, "Bank", "ana", PASSWORD);
+    holding.fields.push(field("Recovery", &format!("{{ref:p@i:{}}}", id_of(8))));
+    let mut repeated = TestEntry::login(9, "Bank", "ana", PASSWORD);
+    repeated.fields.push(field("Notes", "first"));
+    repeated.fields.push(field("Notes", "second"));
+    // Each case: the entries, a recycle bin or not, and what the refusal names.
+    let refused_cases = [
+        (
+            "holds a reference",
+            vec![holding, TestEntry::login(8, "Other", "", "x")],
+            true,
+            "field reference",
+        ),
+        (
+            "referred to, deleted for good",
+            vec![target.clone(), referring.clone()],
+            false,
+            "field reference to it",
+        ),
+        ("a repeated string", vec![repeated], true, "\"Notes\" twice"),
+    ];
+    for (case, entries, bin, named) in refused_cases {
+        let label = format!("move-ref-{}", case.replace([' ', ','], "-"));
+        let (_scratch, moving, personal, _work) =
+            two_databases_in(&label, entries, &[DialogAnswer::Approve], bin);
+        let before = fs::read(&personal).unwrap();
+        let error = refused(moving.move_item("personal", "Bank", "work"));
+        assert_eq!(error.reason.as_deref(), Some("not-carried"), "({case}): {}", error.message);
+        assert!(
+            error.message.contains(named),
+            "({case}): expected {named:?} | received: {}",
+            error.message
+        );
+        assert_eq!(fs::read(&personal).unwrap(), before, "({case}): personal changed");
+    }
+    // Into a recycle bin, the reference still points at the original: named, then moved.
+    let (_scratch, moving, _personal, _work) = two_databases_in(
+        "move-ref-trashed",
+        vec![target, referring],
+        &[DialogAnswer::Approve],
+        true,
+    );
+    moved(moving.move_item("personal", "Bank", "work"));
+    let prompt::Action::MoveItem { left_behind, deletes_for_good, .. } = &moving.shown()[0].action
+    else {
+        panic!("(dialog): expected a move");
+    };
+    assert!(!deletes_for_good, "(a database with a recycle bin)");
+    assert!(
+        left_behind.contains(&prompt::LeftBehind::References { count: 1 }),
+        "(referred to, trashed): expected the reference named | received: {left_behind:?}"
+    );
+}
+
+#[test]
+fn an_original_removed_elsewhere_mid_move_is_reported_gone_not_in_both_vaults() {
+    let moving = Moving::two(
+        "move-gone",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    let server = moving.server("home");
+    server.remove_at_fetch(server.fetches() + 1, "login-1");
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("source-gone"), "{}", error.message);
+    assert!(
+        error.message.contains("no longer in \"home\"") && !error.message.contains("both vaults"),
+        "(gone): expected the item said to be in work only | received: {}",
+        error.message
+    );
+    assert!(moving.server("home").writes().is_empty(), "(home): expected no trash sent");
+}
+
+#[test]
+fn a_second_move_of_an_item_being_moved_is_refused() {
+    let moving = Moving::two(
+        "move-twice",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    // The first move, entered as it would be while its dialog is open.
+    moving.daemon.state().moves_in_progress.lock().unwrap().push(("home".into(), "login-1".into()));
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("move-in-progress"), "{}", error.message);
+    assert!(moving.shown().is_empty() && moving.server("work").writes().is_empty());
+    moving.daemon.state().moves_in_progress.lock().unwrap().clear();
+    moved(moving.move_item("home", "GitHub", "work"));
+    assert!(
+        moving.daemon.state().moves_in_progress.lock().unwrap().is_empty(),
+        "(after the move): expected it no longer in progress"
+    );
+}
+
+#[test]
+fn what_stays_with_the_original_changing_before_the_trash_keeps_it() {
+    let moving = Moving::two(
+        "move-left-behind-changed",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    let server = moving.server("home");
+    server.change_extras_at_fetch(
+        server.fetches() + 1,
+        ItemExtras { history: 4, ..ItemExtras::default() },
+    );
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("source-changed"), "{}", error.message);
+    assert!(
+        error.message.contains("what stays with the original changed"),
+        "(left behind changed): received: {}",
+        error.message
+    );
+    assert!(moving.server("home").writes().is_empty());
 }

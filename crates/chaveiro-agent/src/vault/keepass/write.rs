@@ -112,6 +112,7 @@ impl VaultWriting for KeePassAccount {
             expires: settings.expires,
             auto_type: settings.auto_type_customized,
             uncarried: parts.uncarried,
+            referenced_by: unlocked.entries.references_to(item_id)?,
             settings: parts.left_behind,
             ..ItemExtras::default()
         })

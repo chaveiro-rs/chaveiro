@@ -667,6 +667,7 @@ impl VaultWriting for ClientAccount {
             history: extras.password_history,
             autofill_on_page_load: extras.autofill_on_page_load,
             revision: extras.revision_date,
+            uncarried: extras.unmodelled.iter().map(|key| format!("the key {key}")).collect(),
             ..ItemExtras::default()
         })
     }

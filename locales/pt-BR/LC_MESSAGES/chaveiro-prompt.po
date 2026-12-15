@@ -338,6 +338,11 @@ msgstr "o preenchimento automático ao carregar a página"
 msgid "the icon"
 msgstr "o ícone"
 
+msgid "{count} entry that refers to this one; it will point at the original in the trash"
+msgid_plural "{count} entries that refer to this one; they will point at the original in the trash"
+msgstr[0] "{count} entrada que se refere a esta; ela vai apontar para o original na lixeira"
+msgstr[1] "{count} entradas que se referem a esta; elas vão apontar para o original na lixeira"
+
 msgid "the colours"
 msgstr "as cores"
 

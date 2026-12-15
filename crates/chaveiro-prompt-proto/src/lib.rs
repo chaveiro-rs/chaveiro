@@ -618,6 +618,12 @@ pub enum LeftBehind {
     PluginData,
     /// A KeePass entry's password quality check, turned off.
     QualityCheckOff,
+    /// Field references other KeePass entries hold to the entry: they point at the
+    /// original in the trash once it moves.
+    References {
+        /// How many entries hold one.
+        count: u32,
+    },
     /// The protected flag of a KeePass standard string: the new entry keeps it unprotected.
     Protection {
         /// The string: `Title`, `UserName`, `URL` or `Notes`.

@@ -283,6 +283,8 @@ pub struct ItemExtras {
     /// Settings of a KeePass entry a new entry goes without: an icon, colours, plugin
     /// data. A move names them as left behind.
     pub settings: Vec<proto::LeftBehind>,
+    /// Other KeePass entries whose field references point at this one.
+    pub referenced_by: usize,
 }
 
 /// Why [`VaultService::trash_if_unchanged`] trashed nothing, or failed to.
@@ -290,6 +292,8 @@ pub struct ItemExtras {
 pub(crate) enum CheckedTrashError {
     /// The item is not as it was copied, or could not be checked; nothing was written.
     Changed(String),
+    /// The item is no longer in the vault: another move or a trash took it.
+    Gone(String),
     /// The trash itself failed.
     Write(WriteError),
 }
@@ -1771,20 +1775,24 @@ impl VaultService {
     /// what the server holds now.
     ///
     /// # Errors
-    /// [`CheckedTrashError::Changed`] when the sync or `unchanged` fails, with nothing
-    /// written; [`CheckedTrashError::Write`] for the trash's own failure.
+    /// [`CheckedTrashError::Changed`] when the sync fails, and what `unchanged` returns,
+    /// with nothing written; [`CheckedTrashError::Gone`] for an item the trash finds gone;
+    /// [`CheckedTrashError::Write`] for the trash's other failures.
     pub(crate) fn trash_if_unchanged(
         &self,
         id: &str,
-        unchanged: &dyn Fn() -> Result<(), String>,
+        unchanged: &dyn Fn() -> Result<(), CheckedTrashError>,
     ) -> Result<Written, CheckedTrashError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
         self.sync_in_turn().map_err(|error| {
             CheckedTrashError::Changed(format!("the vault did not sync before the check: {error}"))
         })?;
-        unchanged().map_err(CheckedTrashError::Changed)?;
+        unchanged()?;
         let written = self.write_in_turn(&PlannedWrite::Trash { id });
-        self.sealer_checked(written).map_err(CheckedTrashError::Write)
+        self.sealer_checked(written).map_err(|error| match error {
+            WriteError::ItemMissing(reason) => CheckedTrashError::Gone(reason),
+            other => CheckedTrashError::Write(other),
+        })
     }
 
     /// [`VaultService::write`], before a failure is looked into.
@@ -3383,6 +3391,12 @@ pub(crate) mod tests {
         /// `r1`. `None` dates no item: the item changed on the server without a change the
         /// device reads.
         revision_changes_at_fetch: Mutex<Option<u32>>,
+        /// From this fetch on, every item has these extras: what stays with an item
+        /// changed on the server.
+        extras_from_fetch: Mutex<Option<(u32, ItemExtras)>>,
+        /// From this fetch on, the device no longer lists the item of this id: another
+        /// device trashed it.
+        gone_from_fetch: Mutex<Option<(u32, String)>>,
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
         writes: Mutex<Vec<String>>,
         /// The contents of the items the server took, by id, secrets included, so a test
@@ -3480,6 +3494,17 @@ pub(crate) mod tests {
         /// item changed on the server in a way the device does not read.
         pub(crate) fn change_revision_at_fetch(&self, fetch: u32) {
             *self.revision_changes_at_fetch.lock().unwrap() = Some(fetch);
+        }
+
+        /// Gives every item `extras` from fetch number `fetch` on.
+        pub(crate) fn change_extras_at_fetch(&self, fetch: u32, extras: ItemExtras) {
+            *self.extras_from_fetch.lock().unwrap() = Some((fetch, extras));
+        }
+
+        /// Takes item `id` off the list from fetch number `fetch` on, as a trash on another
+        /// device would.
+        pub(crate) fn remove_at_fetch(&self, fetch: u32, id: &str) {
+            *self.gone_from_fetch.lock().unwrap() = Some((fetch, id.to_owned()));
         }
 
         /// Makes the server store each new item under another name than it was sent with.
@@ -4038,7 +4063,12 @@ pub(crate) mod tests {
             // As the real vault does, an item says which of its secrets hold a value.
             let others =
                 self.other_items.iter().filter(|other| !other.trashed).map(FakeSecretItem::listed);
-            Ok(ssh_keys.chain(others).collect())
+            let gone = self.server.gone_from_fetch.lock().unwrap().clone();
+            let gone = gone.filter(|(fetch, _)| self.server.fetches() >= *fetch).map(|(_, id)| id);
+            Ok(ssh_keys
+                .chain(others)
+                .filter(|item| gone.as_deref() != Some(item.id.as_str()))
+                .collect())
         }
 
         fn trashed_items(&self) -> Result<Vec<VaultItem>, VaultError> {
@@ -4310,6 +4340,11 @@ pub(crate) mod tests {
                 return Err(Self::locked_error());
             }
             let mut extras = self.extras.get(item_id).cloned().unwrap_or_default();
+            if let Some((fetch, changed)) = &*self.server.extras_from_fetch.lock().unwrap()
+                && self.server.fetches() >= *fetch
+            {
+                extras = changed.clone();
+            }
             if let Some(fetch) = *self.server.revision_changes_at_fetch.lock().unwrap() {
                 let revision = if self.server.fetches() >= fetch { "r2" } else { "r1" };
                 extras.revision = Some(revision.to_owned());
@@ -5718,7 +5753,8 @@ pub(crate) mod tests {
     #[test]
     fn a_checked_trash_that_finds_a_change_writes_nothing() {
         let (service, _changes, server) = service_with_a_login();
-        let changed = || Err("its content differs from what was copied".to_owned());
+        let changed =
+            || Err(CheckedTrashError::Changed("its content differs from what was copied".into()));
         let trashed = service.trash_if_unchanged("login-1", &changed);
         assert!(
             matches!(&trashed, Err(CheckedTrashError::Changed(reason)) if reason.contains("differs")),

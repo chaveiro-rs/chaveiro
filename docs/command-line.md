@@ -1018,18 +1018,33 @@ A KeePass entry moves only when the agent knows every part of it. Each string an
 is checked against what the agent reads for the entry's type. Anything else that holds a
 value refuses the move, by name. Examples: a TOTP that KeePass 2 or an older plugin
 stored in its own strings, a password, URL or TOTP on a card or an identity, a user name
-on a card or a note, an override URL, KeeAgent settings other than the ones a new key
-entry gets, a password on an SSH key entry whose key has no passphrase, and settings the
-agent does not know.
+on a card or a note, an override URL, a string that appears twice, a field reference
+(`{REF:...}`), KeeAgent settings other than the ones a new key entry gets (destination
+constraints and the temporary-file option included), a password on an SSH key entry whose
+key has no passphrase, and settings the agent does not know. When other entries refer to
+the moved one, the dialog says their references will point at the original in the recycle
+bin; a database without one refuses the move instead.
+
+A Bitwarden item moves only when the agent models every key it holds: a key a newer
+client added (inside `login`, `card`, `identity` or `sshKey`, or at the top level, such
+as `archivedDate` on an archived item) refuses the move, by name.
 
 When something fails half way, nothing is lost. If the new item cannot be written or
 does not read back as written, the original stays where it was; a write that got no
 answer says the other vault may hold a copy even so. Just before the trash the agent
 syncs the source vault and reads the original again, and keeps it when it changed
 meanwhile: in a part the agent reads, or, in a Bitwarden vault, in its revision date. No
-other write of the agent to that vault runs between that check and the trash. When the original is
-kept that way or cannot be trashed, the answer says the item is in both vaults, with both
-ids.
+other write of the agent to that vault runs between that check and the trash. The trash
+also has to go where the dialog said, and with what it said stays behind. When the
+original is kept that way or cannot be trashed, the answer says the item is in both
+vaults, with both ids. When it is already gone (another move or a trash elsewhere), the
+answer says the item is in the other vault only. A second move of an item is refused
+while the first runs.
+
+The reasons a refused or failed move gives: `same-vault`, `no-vault`, `not-carried`,
+`not-storable`, `named-by-entry`, `invalid-folder`, `move-in-progress`,
+`changed-while-asked`, `target-unanswered` (the other vault may hold a copy),
+`read-back-mismatch`, `source-changed`, `source-gone` and `source-not-removed`.
 
 The password is never an option's value. `vault add` asks for it twice without echo,
 `--secrets-stdin` reads it from standard input with the other secrets (see below),
