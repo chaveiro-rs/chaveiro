@@ -547,10 +547,11 @@ fn argon2_is_refused_for_a_kdbx_3_file_before_the_dialog() {
     );
 }
 
-/// Changes the settings of a database through the daemon the way the CLI does, in two
-/// writes: a move to Argon2d with a cipher, compression and name change (a click), then a
-/// loosening to AES-KDF (the master password). Returns the daemon, whose file is the result.
-fn database_with_changed_settings(label: &str) -> FolderDaemon {
+/// Changes the settings of a database through the daemon the way the CLI does: a move to
+/// Argon2d with a cipher, compression and name change (a click) and, when `then_loosen`,
+/// a loosening to AES-KDF (the master password). Returns the daemon, whose file is the
+/// result.
+fn database_with_changed_settings(label: &str, then_loosen: bool) -> FolderDaemon {
     let running = FolderDaemon::start(
         label,
         Shape::default(),
@@ -567,6 +568,9 @@ fn database_with_changed_settings(label: &str) -> FolderDaemon {
         ..Default::default()
     })));
     assert_eq!(first.changed, ["name", "cipher", "compression", "key-derivation"]);
+    if !then_loosen {
+        return running;
+    }
     let second = changed(running.call(&set(KeepassSettingsChanges {
         kdf: Some("aes-kdf".into()),
         kdf_rounds: Some(100_000),
@@ -582,34 +586,18 @@ fn database_with_changed_settings(label: &str) -> FolderDaemon {
 #[test]
 #[ignore = "needs keepassxc-cli on the PATH; run with --run-ignored only"]
 fn keepassxc_opens_a_database_whose_settings_chaveiro_changed() {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
-    let running = database_with_changed_settings("settings-keepassxc");
-    let mut child = Command::new("keepassxc-cli")
-        .args(["db-info", "--quiet"])
-        .arg(&running.database)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|error| {
-            panic!("(keepassxc-cli): expected it on the PATH | received: {error}")
-        });
-    writeln!(child.stdin.take().unwrap(), "{WRITTEN_PASSWORD}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "(keepassxc-cli db-info): expected it to open the database | received: {} {text} {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        text.contains("Interop") && text.contains("ChaCha20") && text.contains("AES-KDF"),
-        "(keepassxc-cli db-info): expected the name, the cipher and the key derivation we set | \
-         received: {text}"
-    );
+    // After the click the file is Argon2d; after the loosening, AES-KDF.
+    for (then_loosen, kdf_line) in [(false, "KDF: Argon2d"), (true, "KDF: AES (100000 rounds)")] {
+        let running = database_with_changed_settings("settings-keepassxc", then_loosen);
+        let text = keepassxc_db_info(&running.database);
+        assert!(
+            text.contains("Name: Interop")
+                && text.contains("Cipher: ChaCha20")
+                && text.contains(kdf_line),
+            "(keepassxc-cli db-info, loosened: {then_loosen}): expected the name, the cipher and \
+             {kdf_line:?} | received: {text}"
+        );
+    }
 }
 
 /// KeePass 2.62 opens the same database and lists its entries, so the header, the key
@@ -621,19 +609,50 @@ fn keepass_2_opens_a_database_whose_settings_chaveiro_changed() {
     let kpscript = std::env::var("KPSCRIPT").unwrap_or_else(|_| {
         panic!("(KPSCRIPT): expected the path of KPScript.exe | received: unset")
     });
-    let running = database_with_changed_settings("settings-keepass2");
-    let output = std::process::Command::new(&kpscript)
-        .arg("-c:ListEntries")
-        .arg(&running.database)
-        .arg(format!("-pw:{WRITTEN_PASSWORD}"))
-        .output()
+    for (then_loosen, label) in
+        [(false, "settings-keepass2-argon2d"), (true, "settings-keepass2-aes")]
+    {
+        let running = database_with_changed_settings(label, then_loosen);
+        let output = std::process::Command::new(&kpscript)
+            .arg("-c:ListEntries")
+            .arg(&running.database)
+            .arg(format!("-pw:{WRITTEN_PASSWORD}"))
+            .output()
+            .unwrap_or_else(|error| {
+                panic!("(KPScript {kpscript}): expected it to run | received: {error}")
+            });
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("OK: Operation completed successfully.") && text.contains("build-server"),
+            "(KPScript ListEntries): expected the entries of the database | received: {text} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// What `keepassxc-cli db-info` prints for `database`, opened with the test password.
+fn keepassxc_db_info(database: &Path) -> String {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("keepassxc-cli")
+        .args(["db-info", "--quiet"])
+        .arg(database)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap_or_else(|error| {
-            panic!("(KPScript {kpscript}): expected it to run | received: {error}")
+            panic!("(keepassxc-cli): expected it on the PATH | received: {error}")
         });
-    let text = String::from_utf8_lossy(&output.stdout);
+    writeln!(child.stdin.take().unwrap(), "{WRITTEN_PASSWORD}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
-        text.contains("OK: Operation completed successfully.") && text.contains("build-server"),
-        "(KPScript ListEntries): expected the entries of the database | received: {text} {}",
+        output.status.success(),
+        "(keepassxc-cli db-info): expected it to open the database | received: {} {text} {}",
+        output.status,
         String::from_utf8_lossy(&output.stderr)
     );
+    text
 }
