@@ -178,6 +178,7 @@ impl Choices<'_> {
                 recycle_bin: self.pick(&[None, Some(false), Some(true)])?,
                 history_max_items: self.pick(&[None, Some(-1), Some(0), Some(2)])?,
                 history_max_size: self.pick(&[None, Some(-1), Some(10)])?,
+                ..SettingsEdit::default()
             }),
             4 => Change::MoveEntry { uuid, group },
             5 => Change::RestoreHistory { uuid, index: usize::from(self.byte()? % 4) },
