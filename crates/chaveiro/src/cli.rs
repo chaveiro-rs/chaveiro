@@ -329,11 +329,12 @@ pub fn usage() -> String {
         ),
         (
             "      --folder <folder>, --no-folder",
-            tr!("Put the item in a folder, or in none (vault add, vault edit;\n\
-                 --no-folder vault edit only). For a KeePass database the folder\n\
-                 is a group path such as Work/Servers, its missing groups made.\n\
-                 With vault list, list the items of that folder and those under\n\
-                 it, or with --no-folder those in none"),
+            tr!("Put the item in a folder, or in none (vault add, vault edit,\n\
+                 ssh new, ssh import; --no-folder vault edit only). For a\n\
+                 KeePass database the folder is a group path such as\n\
+                 Work/Servers, its missing groups made. With vault list, list\n\
+                 the items of that folder and those under it, or with\n\
+                 --no-folder those in none"),
         ),
         (
             "      --password",
@@ -452,7 +453,7 @@ pub enum Command {
         /// as its policy says.
         keep_for: Option<String>,
     },
-    /// `chaveiro ssh new <name>`.
+    /// `chaveiro ssh new <name> [--folder <path>]`.
     SshNew {
         /// The key to make, with its name and policy.
         key: VaultNewSshKey,
@@ -471,6 +472,8 @@ pub enum Command {
         favorite: bool,
         /// The key's policy.
         policy: VaultSshKeyPolicy,
+        /// The folder the item goes in; `None` for no folder.
+        folder: Option<String>,
         /// Print JSON.
         json: bool,
     },
@@ -1920,8 +1923,6 @@ fn write_option_commands(option: &str) -> &'static str {
         commands
     } else if RULE_OPTIONS.contains(&option) {
         "vault generate, or --generate"
-    } else if option == "--folder" {
-        "vault add, vault edit or vault list"
     } else if option == "--no-folder" {
         "vault edit or vault list"
     } else if EDIT_ONLY_OPTIONS.contains(&option) {
@@ -1932,10 +1933,11 @@ fn write_option_commands(option: &str) -> &'static str {
 }
 
 /// The write options a new SSH key item takes, and the commands that take each.
-const SSH_KEY_ITEM_OPTIONS: [(&str, &str); 3] = [
+const SSH_KEY_ITEM_OPTIONS: [(&str, &str); 4] = [
     ("--name", "vault edit or ssh import"),
     ("--notes", "vault add, vault edit, ssh new or ssh import"),
     ("--favorite", "vault add, vault edit, ssh new or ssh import"),
+    ("--folder", "vault add, vault edit, vault list, ssh new or ssh import"),
 ];
 
 /// The options of a key's type and policy: `ssh new` and `ssh import` take all but
@@ -2071,7 +2073,7 @@ fn ssh_key_command(
     }
     match words {
         ["ssh", "import", file] => {
-            write.refuse_others(&["--name", "--notes", "--favorite"], all_words)?;
+            write.refuse_others(&["--name", "--notes", "--favorite", "--folder"], all_words)?;
             if key.algorithm.is_some() {
                 return Err("(--type): expected it with ssh new | received: it with ssh import, \
                             where the file says the type"
@@ -2083,12 +2085,13 @@ fn ssh_key_command(
                 notes: write.notes,
                 favorite,
                 policy: key.policy,
+                folder: write.folder,
                 json,
             })
         }
         // `ssh new <name>`.
         [_, _, name, ..] => {
-            write.refuse_others(&["--notes", "--favorite"], all_words)?;
+            write.refuse_others(&["--notes", "--favorite", "--folder"], all_words)?;
             let algorithm = key.algorithm.unwrap_or_else(|| "ed25519".to_owned());
             Ok(Command::SshNew {
                 key: VaultNewSshKey {
@@ -2097,6 +2100,7 @@ fn ssh_key_command(
                     notes: write.notes,
                     favorite,
                     policy: key.policy,
+                    folder: write.folder,
                 },
                 json,
             })
@@ -3918,6 +3922,7 @@ mod tests {
                         burst: Some(false),
                         ..VaultSshKeyPolicy::default()
                     },
+                    folder: None,
                 },
                 json: true,
             }
@@ -3958,9 +3963,43 @@ mod tests {
                     burst: Some(true),
                     ..VaultSshKeyPolicy::default()
                 },
+                folder: None,
                 json: false,
             }
         );
+    }
+
+    #[test]
+    fn ssh_new_and_import_take_a_folder_path_and_no_folder_stays_none() {
+        let Ok(Command::SshNew { key, .. }) =
+            parse_all(&["ssh", "new", "laptop", "--folder", "Work/Servers"])
+        else {
+            panic!("(ssh new --folder): expected the command");
+        };
+        assert_eq!(key.folder.as_deref(), Some("Work/Servers"));
+        let Ok(Command::SshImport { folder, .. }) =
+            parse_all(&["ssh", "import", "key", "--folder=Home"])
+        else {
+            panic!("(ssh import --folder): expected the command");
+        };
+        assert_eq!(folder.as_deref(), Some("Home"));
+        let Ok(Command::SshNew { key, .. }) = parse_all(&["ssh", "new", "laptop"]) else {
+            panic!("(ssh new): expected the command");
+        };
+        assert_eq!(key.folder, None, "(ssh new without --folder)");
+
+        // `--no-folder` has nothing to undo on a new key.
+        for words in
+            [&["ssh", "new", "laptop", "--no-folder"][..], &["ssh", "import", "k", "--no-folder"]]
+        {
+            let error = parse_all(words).unwrap_err();
+            assert!(
+                error.starts_with("(--no-folder): expected it with vault edit or vault list"),
+                "({words:?}): received {error}"
+            );
+        }
+        let error = parse_all(&["ssh", "new", "laptop", "--folder"]).unwrap_err();
+        assert_eq!(error, "(--folder): expected a folder after it | received: nothing");
     }
 
     #[test]

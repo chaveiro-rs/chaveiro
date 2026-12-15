@@ -177,6 +177,9 @@ pub struct NewKeyJob {
     pub source: NewKeySource,
     /// The policy settings that differ from the vault default.
     pub policy: VaultSshKeyPolicy,
+    /// The folder the item goes in; `None` for no folder, and always `None` for an agent
+    /// that does not list the feature, whose form does not offer the input.
+    pub folder: Option<String>,
 }
 
 /// Where the key of a [`NewKeyJob`] comes from.
@@ -515,6 +518,7 @@ fn generated_key_request(key: &NewKeyJob) -> Request {
             notes: None,
             favorite: false,
             policy: key.policy.clone(),
+            folder: key.folder.clone(),
         },
     }
 }
@@ -538,6 +542,7 @@ fn new_key_request(key: &NewKeyJob) -> Result<Request, DaemonError> {
             notes: None,
             favorite: false,
             policy: key.policy.clone(),
+            folder: key.folder.clone(),
         },
     })
 }
@@ -1827,7 +1832,34 @@ mod tests {
             name: name.into(),
             source: NewKeySource::Generate,
             policy: VaultSshKeyPolicy { gate: Some("none".into()), ..VaultSshKeyPolicy::default() },
+            folder: None,
         }
+    }
+
+    #[test]
+    fn a_new_key_carries_its_folder_into_the_request_for_either_source() {
+        let keys = OwnerOnlyKeys::new("worker-folder");
+        let filed_import = NewKeyJob {
+            name: String::new(),
+            source: NewKeySource::Import { path: keys.fixture("id_ed25519"), passphrase: None },
+            policy: VaultSshKeyPolicy::default(),
+            folder: Some("Work/Servers".into()),
+        };
+        let filed_generate = NewKeyJob { folder: Some("Work/Servers".into()), ..generated("a") };
+        for (label, job) in [("generate", filed_generate), ("import", filed_import)] {
+            let Ok(Request::VaultCreateSshKey { key }) =
+                (Job::CreateSshKey { write: 1, key: Box::new(job) }).request()
+            else {
+                panic!("({label}): expected a new key request");
+            };
+            assert_eq!(key.folder.as_deref(), Some("Work/Servers"), "({label}): folder");
+        }
+        let Ok(Request::VaultCreateSshKey { key }) =
+            (Job::CreateSshKey { write: 2, key: Box::new(generated("b")) }).request()
+        else {
+            panic!("(no folder): expected a new key request");
+        };
+        assert_eq!(key.folder, None, "(no folder typed)");
     }
 
     #[test]
@@ -1851,6 +1883,7 @@ mod tests {
                     passphrase: Some(SecretText::new("words".into())),
                 },
                 policy: VaultSshKeyPolicy::default(),
+                folder: None,
             }),
         };
         let Ok(Request::VaultCreateSshKey { key }) = job.request() else {
@@ -1882,6 +1915,7 @@ mod tests {
                     passphrase: None,
                 },
                 policy: VaultSshKeyPolicy::default(),
+                folder: None,
             }),
         };
         start_job(&(Arc::clone(&daemon) as Arc<dyn Daemon>), None, job, &sink);

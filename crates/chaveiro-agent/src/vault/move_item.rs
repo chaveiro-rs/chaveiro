@@ -590,7 +590,7 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
                             .to_owned(),
                     )
                 })?;
-            // A new SSH key item takes no folder; the dialog says the item leaves its own.
+            // A moved SSH key item goes in no folder; the dialog says the item leaves its own.
             if let Some(folder) = &found.folder {
                 left_behind.push(prompt::LeftBehind::Folder { folder: folder.clone() });
             }
@@ -603,6 +603,7 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
                 notes,
                 fields,
                 favorite,
+                folder_id: None,
             })
         }
         mut item => {

@@ -61,6 +61,27 @@ fn a_generated_key_needs_a_name_and_sends_only_the_policy_that_differs() {
 }
 
 #[test]
+fn the_folder_input_shows_only_for_an_agent_that_takes_one_and_goes_into_the_job() {
+    let mut creator = KeyCreator::new();
+    assert!(!creator.view().folder_shown, "(agent without the capability): expected no input");
+    typed(&mut creator, vec![NewKeyEdit::Name("deploy".into())]);
+    assert_eq!(creator.save(1).expect("(named key): expected a job").folder, None);
+
+    let mut creator = KeyCreator::new().taking_folders(true);
+    let view = creator.view();
+    assert!(view.folder_shown, "(agent with the capability): expected the input");
+    assert!(!view.folder_placeholder.is_empty(), "(empty input): expected a placeholder");
+    typed(
+        &mut creator,
+        vec![NewKeyEdit::Name("deploy".into()), NewKeyEdit::Folder(" Work/Servers ".into())],
+    );
+    assert_eq!(creator.view().folder, " Work/Servers ");
+    let job = creator.save(2).expect("(named key): expected a job");
+    assert_eq!(job.folder.as_deref(), Some("Work/Servers"), "(typed folder): expected it trimmed");
+    assert_eq!(NewKeyEdit::typed("folder", "Work".into()), Some(NewKeyEdit::Folder("Work".into())));
+}
+
+#[test]
 fn an_import_checks_the_path_and_hands_the_passphrase_to_the_job_once() {
     let mut creator = KeyCreator::new();
     typed(&mut creator, vec![NewKeyEdit::Source(1), NewKeyEdit::Path("id_ed25519".into())]);

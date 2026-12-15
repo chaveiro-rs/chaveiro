@@ -179,6 +179,30 @@ fn an_ssh_key_item_is_created_under_a_fresh_item_key_as_type_5() {
 }
 
 #[test]
+fn an_ssh_key_item_is_created_in_the_folder_it_names() {
+    let harness = Harness::new("write-create-ssh-folder");
+    let mut account = logged_in_with(&harness, &[]);
+    harness.server.expect(Method::Post, CIPHERS, 200, r#"{"id":"new-ssh-2"}"#).expect(
+        Method::Get,
+        SYNC,
+        200,
+        &sync_with(&harness.remote(), &[]),
+    );
+    // `folder-1` is the folder `sync_with` gives the vault.
+    let item = SshKeyItem { folder_id: Some("folder-1".into()), ..sample_ssh_key() };
+
+    let outcome = account.write(VaultWrite::CreateSshKey(&item)).unwrap();
+
+    assert_eq!(outcome.item_id, "new-ssh-2");
+    let body = harness.server.requests()[3].json();
+    assert_eq!(
+        body["folderId"], "folder-1",
+        "(new SSH key body): expected the folder id | received: {body}"
+    );
+    assert_eq!(body["type"], 5, "(item type): expected an SSH key item");
+}
+
+#[test]
 fn an_ssh_key_item_goes_to_the_trash_but_is_not_edited() {
     let harness = Harness::new("write-trash-ssh");
     let ssh_item = harness.remote().ssh_item.clone();
@@ -538,7 +562,13 @@ fn writes_this_client_cannot_make_are_refused_before_sending() {
         private_key: Zeroizing::new("-----BEGIN RSA PRIVATE KEY-----\nx".into()),
         ..sample_ssh_key()
     };
-    let cases: [(VaultWrite<'_>, &str); 11] = [
+    let key_in_unknown_folder =
+        SshKeyItem { folder_id: Some("folder-9".into()), ..sample_ssh_key() };
+    let cases: [(VaultWrite<'_>, &str); 12] = [
+        (
+            VaultWrite::CreateSshKey(&key_in_unknown_folder),
+            "expected the id of one of the vault's folders | received: \"folder-9\"",
+        ),
         (
             VaultWrite::UpdateLogin { id: "trashed-1", item: &named },
             "expected an item outside the trash | received: an item moved to the trash on \

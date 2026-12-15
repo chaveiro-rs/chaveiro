@@ -23,6 +23,7 @@ use chaveiro_proto::{ErrorCode, SecretText, VaultSshKeyCreated};
 use zeroize::Zeroizing;
 
 use crate::daemon::DaemonError;
+use crate::folder_draft::FolderDraft;
 use crate::policy_editor::{ChoiceView, PolicyEdit, PolicyEditor, PolicyEditorView};
 use crate::view::Tone;
 use crate::words::{self, WriteKind};
@@ -45,6 +46,8 @@ pub enum NewKeyEdit {
     Path(String),
     /// The key file's passphrase.
     Passphrase(String),
+    /// The folder the item goes in.
+    Folder(String),
     /// A change to the policy.
     Policy(PolicyEdit),
 }
@@ -57,6 +60,7 @@ impl std::fmt::Debug for NewKeyEdit {
             Self::Name(name) => write!(f, "Name({name:?})"),
             Self::Path(path) => write!(f, "Path({path:?})"),
             Self::Passphrase(_) => f.write_str("Passphrase(<secret>)"),
+            Self::Folder(folder) => write!(f, "Folder({folder:?})"),
             Self::Policy(edit) => write!(f, "Policy({edit:?})"),
         }
     }
@@ -71,6 +75,7 @@ impl NewKeyEdit {
             "name" => Self::Name(text),
             "path" => Self::Path(text),
             "passphrase" => Self::Passphrase(text),
+            "folder" => Self::Folder(text),
             _ => return None,
         })
     }
@@ -131,6 +136,12 @@ pub struct KeyCreatorView {
     pub path_placeholder: String,
     /// The passphrase typed; emptied once sent.
     pub passphrase: Zeroizing<String>,
+    /// The folder typed.
+    pub folder: String,
+    /// The folder input shows: the agent takes a folder for a new key.
+    pub folder_shown: bool,
+    /// What the empty folder input says.
+    pub folder_placeholder: String,
     /// What is wrong with the draft, one problem per line; empty when nothing is.
     pub problems: String,
     /// What Create would do, in words.
@@ -174,6 +185,8 @@ pub struct KeyCreator {
     path: String,
     path_touched: bool,
     passphrase: Zeroizing<String>,
+    /// The folder of the new item; its input shows only for an agent that takes one.
+    folder: FolderDraft,
     policy: PolicyEditor,
     phase: Phase,
 }
@@ -210,9 +223,18 @@ impl KeyCreator {
             path: String::new(),
             path_touched: false,
             passphrase: Zeroizing::new(String::new()),
+            folder: FolderDraft::default(),
             policy: PolicyEditor::for_new_key(),
             phase: Phase::Editing,
         }
+    }
+
+    /// The same form, showing the folder input when `taken`: the agent takes a folder for
+    /// a new key. An older one would save the key in no folder.
+    #[must_use]
+    pub fn taking_folders(mut self, taken: bool) -> Self {
+        self.folder = std::mem::take(&mut self.folder).offering(taken);
+        self
     }
 
     /// The form for an agent that does, or does not, take a key file to decrypt.
@@ -270,6 +292,7 @@ impl KeyCreator {
                 self.path_touched = true;
             }
             NewKeyEdit::Passphrase(text) => self.passphrase = Zeroizing::new(text),
+            NewKeyEdit::Folder(text) => self.folder.type_text(text),
             NewKeyEdit::Policy(edit) => self.policy.apply(edit),
         }
     }
@@ -312,7 +335,12 @@ impl KeyCreator {
         };
         self.phase = Phase::Waiting { write };
         self.policy.hold(true);
-        Some(NewKeyJob { name: self.name.trim().to_owned(), source, policy })
+        Some(NewKeyJob {
+            name: self.name.trim().to_owned(),
+            source,
+            policy,
+            folder: self.folder.created(),
+        })
     }
 
     /// The agent's answer to the Create.
@@ -400,6 +428,9 @@ impl KeyCreator {
             path: self.path.clone(),
             path_placeholder: PATH_EXAMPLE.to_owned(),
             passphrase: self.passphrase.clone(),
+            folder: self.folder.text().to_owned(),
+            folder_shown: self.folder.shown(),
+            folder_placeholder: self.folder.placeholder().to_owned(),
             problems: problems.join("\n"),
             summary,
             can_save: ready && !waiting && !self.created(),

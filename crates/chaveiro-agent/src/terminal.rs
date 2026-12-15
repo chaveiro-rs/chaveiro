@@ -280,7 +280,11 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::CodeSource::NewDevice => TerminalCodeSource::NewDevice,
     });
     let details = match &request.action {
-        prompt::Action::SaveSshKey { policy, .. } => vec![policy_summary(policy)],
+        prompt::Action::SaveSshKey { policy, folder, .. } => {
+            let mut lines = vec![policy_summary(policy)];
+            lines.extend(folder.as_ref().map(|folder| format!("Folder: {folder:?}.")));
+            lines
+        }
         // What the dialog shows: the key, and the policy it is served with again.
         prompt::Action::RestoreSshKey { algorithm, fingerprint, policy } => {
             vec![format!("Key: {algorithm} {fingerprint}"), policy_summary(policy)]
@@ -1195,6 +1199,7 @@ mod tests {
                     setting("retain", "never", false),
                     setting("origins", "[local, wsl]", true),
                 ],
+                folder: None,
             },
             subject: prompt::Subject::VaultItem { item: "laptop".to_owned() },
             ..passphrase_request(10_000)
@@ -1205,6 +1210,28 @@ mod tests {
             ask.details,
             ["Policy: gate none (looser than the default); retain never; origins [local, wsl] \
                  (looser than the default)"]
+        );
+    }
+
+    #[test]
+    fn a_new_ssh_key_in_a_folder_names_the_folder_to_the_terminal() {
+        let request = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::SaveSshKey {
+                algorithm: "ED25519".into(),
+                fingerprint: None,
+                policy: Vec::new(),
+                folder: Some("Work/Servers".into()),
+            },
+            subject: prompt::Subject::VaultItem { item: "laptop".to_owned() },
+            ..passphrase_request(10_000)
+        };
+        let ask = terminal_ask(&request).unwrap();
+        assert_eq!(
+            ask.details.last().map(String::as_str),
+            Some("Folder: \"Work/Servers\"."),
+            "(terminal details): expected the folder last | received: {:?}",
+            ask.details
         );
     }
 

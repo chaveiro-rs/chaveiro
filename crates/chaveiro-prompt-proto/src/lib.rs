@@ -498,6 +498,10 @@ pub enum Action {
         /// in the order the configuration documents them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         policy: Vec<PolicySetting>,
+        /// The folder the item goes in, as the vault names it; `None` for no folder, which
+        /// shows no line. A prompter older than the field shows none either.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
     /// Save the secure note, card or identity in the subject to the vault: a new item, or
     /// changes to one. As [`Action::SaveLogin`], for the other item types.
@@ -2446,6 +2450,7 @@ mod tests {
                 PolicySetting { setting: "gate".into(), value: "none".into(), caution: true },
                 PolicySetting { setting: "retain".into(), value: "never".into(), caution: false },
             ],
+            folder: None,
         };
         let json = serde_json::to_value(&imported).unwrap();
         assert_eq!(
@@ -2460,11 +2465,29 @@ mod tests {
             algorithm: "ED25519".into(),
             fingerprint: None,
             policy: Vec::new(),
+            folder: None,
         };
         assert_eq!(
             serde_json::to_value(generated).unwrap(),
             serde_json::json!({ "type": "save-ssh-key", "algorithm": "ED25519" })
         );
+    }
+
+    #[test]
+    fn a_new_ssh_key_in_a_folder_carries_the_folder_on_the_wire() {
+        let filed = Action::SaveSshKey {
+            algorithm: "ED25519".into(),
+            fingerprint: None,
+            policy: Vec::new(),
+            folder: Some("Work/Servers".into()),
+        };
+        let json = serde_json::to_value(&filed).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "type": "save-ssh-key", "algorithm": "ED25519",
+                "folder": "Work/Servers" })
+        );
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), filed);
     }
 
     #[test]

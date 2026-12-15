@@ -2018,6 +2018,7 @@ impl NewKeyRows {
                 app.set_newkey_passphrase(SharedString::new());
                 app.set_newkey_name(SharedString::new());
                 app.set_newkey_path(SharedString::new());
+                app.set_newkey_folder(SharedString::new());
                 app.set_newkey_created(false);
             }
             app.set_newkey_waiting(false);
@@ -2036,6 +2037,11 @@ impl NewKeyRows {
         if app.get_newkey_passphrase() != form.passphrase.as_str() {
             app.set_newkey_passphrase(form.passphrase.as_str().into());
         }
+        if app.get_newkey_folder() != form.folder.as_str() {
+            app.set_newkey_folder(form.folder.as_str().into());
+        }
+        app.set_newkey_folder_shown(form.folder_shown);
+        app.set_newkey_folder_placeholder(form.folder_placeholder.as_str().into());
         app.set_newkey_name_placeholder(form.name_placeholder.as_str().into());
         app.set_newkey_path_placeholder(form.path_placeholder.as_str().into());
         app.set_newkey_problems(form.problems.as_str().into());

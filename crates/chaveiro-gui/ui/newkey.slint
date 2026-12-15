@@ -194,6 +194,19 @@ export component NewKeyForm inherits VerticalLayout {
         }
     }
 
+    if !App.newkey-created && App.newkey-folder-shown: Setting {
+        title: @tr("FOLDER");
+        KeyLine {
+            text <=> App.newkey-folder;
+            enabled: root.open-for-edits;
+            placeholder-text: App.newkey-folder-placeholder;
+            accessible-label: @tr("Folder of the new key");
+            edited(text) => {
+                Actions.newkey-text("folder", text);
+            }
+        }
+    }
+
     if !App.newkey-created: Setting {
         title: @tr("POLICY");
         note: @tr("The vault default is chosen; change what this key needs.");

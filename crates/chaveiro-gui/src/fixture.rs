@@ -2681,7 +2681,7 @@ impl FixtureDaemon {
                 subtitle: Some(made.fingerprint().to_owned()),
                 uris: Vec::new(),
                 favorite: key.favorite,
-                folder: None,
+                folder: key.folder.clone().filter(|folder| !folder.is_empty()),
                 filled_fields: Some(vec!["public-key".to_owned()]),
                 custom_fields: None,
                 edit_refusal: None,

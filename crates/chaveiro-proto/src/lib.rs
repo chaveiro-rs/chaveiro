@@ -1261,9 +1261,20 @@ pub mod capability {
     /// request is for. A daemon older than it ignores the name and answers for its one
     /// vault, so a client names a vault only to a daemon that lists this.
     pub const VAULT_NAMES: &str = "vault-names";
+    /// The `folder` of a new SSH key ([`VaultNewSshKey::folder`](crate::VaultNewSshKey::folder))
+    /// is read. A daemon older than it saves the key in no folder, so a client sends one
+    /// only to a daemon that lists this.
+    pub const NEW_KEY_FOLDER: &str = "vault-new-key-folder";
     /// Every capability, in the order [`capabilities`](crate::capabilities) lists them.
-    pub const ALL: [&str; 6] =
-        [FIELD_KIND, IMPORT_KEY_FILE, FIELD_ORDER, FOLDER, DATABASE_CARDS, VAULT_NAMES];
+    pub const ALL: [&str; 7] = [
+        FIELD_KIND,
+        IMPORT_KEY_FILE,
+        FIELD_ORDER,
+        FOLDER,
+        DATABASE_CARDS,
+        VAULT_NAMES,
+        NEW_KEY_FOLDER,
+    ];
 }
 
 /// What this version of the daemon supports, for [`DaemonStatus::capabilities`]: every
@@ -2508,6 +2519,12 @@ pub struct VaultNewSshKey {
     /// takes the vault default.
     #[serde(default, skip_serializing_if = "VaultSshKeyPolicy::is_empty")]
     pub policy: VaultSshKeyPolicy,
+    /// The folder the item goes in: its exact name for an account's folder, its group path
+    /// such as `Work/Servers` for a KeePass database. Absent or empty puts it in no folder.
+    /// A daemon older than [`capability::NEW_KEY_FOLDER`] ignores it, so a client sends one
+    /// only to a daemon that lists that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// Where the key of a [`VaultNewSshKey`] comes from.
@@ -5032,6 +5049,7 @@ mod tests {
                 origins: Some(vec!["local".into(), "wsl".into()]),
                 ..VaultSshKeyPolicy::default()
             },
+            folder: None,
         }
     }
 
@@ -5042,7 +5060,25 @@ mod tests {
             notes: Some(SecretText::new("old laptop".into())),
             favorite: true,
             policy: VaultSshKeyPolicy::default(),
+            folder: None,
         }
+    }
+
+    #[test]
+    fn a_new_ssh_key_folder_is_on_the_wire_only_when_given() {
+        let filed = VaultNewSshKey { folder: Some("Work/Servers".into()), ..generated_ssh_key() };
+        let line = request_line(&Request::VaultCreateSshKey { key: filed.clone() });
+        assert!(
+            line.contains(",\"folder\":\"Work/Servers\"}"),
+            "(new key with a folder): expected a folder member | received: {line}"
+        );
+        let back = decode_request(line.trim_end().as_bytes()).unwrap();
+        assert_eq!(back.request, Request::VaultCreateSshKey { key: filed });
+        let bare = request_line(&Request::VaultCreateSshKey { key: generated_ssh_key() });
+        assert!(
+            !bare.contains("folder"),
+            "(new key without a folder): expected no folder member | received: {bare}"
+        );
     }
 
     #[test]
@@ -5057,6 +5093,7 @@ mod tests {
             notes: None,
             favorite: false,
             policy: VaultSshKeyPolicy::default(),
+            folder: None,
         };
         let line = request_line(&Request::VaultCreateSshKey { key: key.clone() });
         assert_eq!(
@@ -6087,7 +6124,7 @@ mod tests {
         let json = serde_json::to_string(&sample_status()).unwrap();
         assert!(
             json.ends_with(
-                r#""vault-field-kind","vault-import-key-file","vault-field-order","vault-folder","vault-database-cards","vault-names"]}"#
+                r#""vault-field-kind","vault-import-key-file","vault-field-order","vault-folder","vault-database-cards","vault-names","vault-new-key-folder"]}"#
             ) && json.contains(r#""capabilities":["status","#),
             "received: {json}"
         );
