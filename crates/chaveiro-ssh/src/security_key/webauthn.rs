@@ -18,7 +18,7 @@ use chaveiro_platform::webauthn::{
     WebAuthnFailure,
 };
 
-use super::{Assertion, AssertionRequest, Authenticator, AuthenticatorError};
+use super::{Assertion, AssertionRequest, Authenticator, AuthenticatorError, OpenRequest};
 
 /// How often the client is looked at while the service waits for the touch.
 const POLL: Duration = Duration::from_millis(50);
@@ -97,25 +97,6 @@ fn assertion_from(raw: RawAssertion) -> Assertion {
     Assertion { authenticator_data: raw.authenticator_data, signature: raw.signature }
 }
 
-/// Marks a request to the service as open, from the moment it is accepted until the
-/// service's call has ended, which can be well after the client stopped waiting for it.
-struct OpenRequest(Arc<AtomicBool>);
-
-impl OpenRequest {
-    /// The mark, or `None` when a request is still open.
-    fn take(flag: &Arc<AtomicBool>) -> Option<Self> {
-        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-            .then(|| Self(Arc::clone(flag)))
-    }
-}
-
-impl Drop for OpenRequest {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
 impl Authenticator for WebAuthnAuthenticator {
     fn get_assertion(
         &self,
@@ -130,11 +111,7 @@ impl Authenticator for WebAuthnAuthenticator {
         // The service holds one request at a time for the process; an earlier one whose
         // client left may still be on its way out.
         let Some(open) = OpenRequest::take(&self.in_flight) else {
-            return Err(AuthenticatorError::Failed(
-                "(security key request): expected no earlier request open | received: a previous \
-                 security key request is still open"
-                    .to_owned(),
-            ));
+            return Err(OpenRequest::refusal());
         };
         let call = call_for(request);
         let id = self.api.new_cancellation_id().map_err(|failure| error_for(&failure))?;

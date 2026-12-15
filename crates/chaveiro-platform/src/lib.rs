@@ -48,6 +48,8 @@
 //! - [`hello`]: Windows Hello, whose signature of a challenge is the key of quick unlock.
 //! - [`webauthn`]: asking a FIDO security key for an assertion through Windows' WebAuthn
 //!   service, which owns the device.
+//! - `hidraw` (Linux only): a FIDO security key's `/dev/hidraw*` node, read and written one
+//!   report at a time with every wait bounded.
 //! - [`termination`]: hearing `SIGTERM`, Ctrl+C and a closing console in time to clean up.
 //! - [`terminal`]: reading a secret from the terminal a command runs in, without echo.
 //! - [`standard_input`]: standard input read without a buffer that would keep a secret,
@@ -70,6 +72,8 @@ pub mod file_identity;
 mod handle_table;
 pub mod hello;
 pub mod helper_file;
+#[cfg(target_os = "linux")]
+pub mod hidraw;
 pub mod install_access;
 pub mod ipc;
 pub mod local_time;

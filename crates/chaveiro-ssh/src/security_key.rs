@@ -21,6 +21,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chaveiro_ssh_parse::wire::Writer;
@@ -568,7 +569,25 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::sync::{Arc, OnceLock};
+
+    use super::Authenticator;
+    use super::ctap::authenticator::HidAuthenticator;
+    use super::ctap::system::system_authenticator;
+
+    /// The FIDO devices of this system, spoken to over hidraw. One authenticator serves
+    /// every key, so that its one-request-at-a-time guard covers them all: the devices
+    /// are shared, and a second request would find them busy.
+    pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
+        static SYSTEM: OnceLock<Arc<HidAuthenticator>> = OnceLock::new();
+        let system = SYSTEM.get_or_init(|| Arc::new(system_authenticator()));
+        Ok(Arc::clone(system) as Arc<dyn Authenticator>)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use std::sync::Arc;
 
@@ -577,9 +596,38 @@ mod platform {
     pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
         Err(format!(
             "(security key): expected an authenticator for this system | received: none on {}; \
-             security keys are served on Windows only for now",
+             security keys are served on Windows and Linux only for now",
             std::env::consts::OS
         ))
+    }
+}
+
+/// Marks a request to a device as open, from the moment it is accepted until the device's
+/// call has ended, which can be well after the client stopped waiting for it. A device
+/// serves one request at a time, so an authenticator refuses another while one is open.
+pub(crate) struct OpenRequest(Arc<AtomicBool>);
+
+impl OpenRequest {
+    /// The mark, or `None` when a request is still open.
+    pub(crate) fn take(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            .then(|| Self(Arc::clone(flag)))
+    }
+
+    /// The refusal of a request that finds one open.
+    pub(crate) fn refusal() -> AuthenticatorError {
+        AuthenticatorError::Failed(
+            "(security key request): expected no earlier request open | received: a previous \
+             security key request is still open"
+                .to_owned(),
+        )
+    }
+}
+
+impl Drop for OpenRequest {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -606,6 +654,7 @@ fn device_error(error: &AuthenticatorError, timeout: Duration) -> DeviceError {
     }
 }
 
+pub mod ctap;
 pub mod webauthn;
 
 #[cfg(test)]

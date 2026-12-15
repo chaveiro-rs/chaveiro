@@ -154,7 +154,19 @@ impl Authenticator for ScriptedAuthenticator {
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Assertion, AuthenticatorError> {
-        let hash = request.client_data_hash();
+        self.assert_hash(request, request.client_data_hash(), cancelled)
+    }
+}
+
+impl ScriptedAuthenticator {
+    /// Signs for `request` as a device does, over `hash` as the client data hash: what a
+    /// device behind a transport sees, which carries the hash and not the data it came from.
+    pub(crate) fn assert_hash(
+        &self,
+        request: &AssertionRequest<'_>,
+        hash: [u8; 32],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Assertion, AuthenticatorError> {
         self.seen.lock().unwrap().push(SeenRequest {
             application: request.application.to_owned(),
             client_data_hash: hash,
@@ -175,8 +187,10 @@ impl Authenticator for ScriptedAuthenticator {
             }
             _ => {}
         }
+        // A device that was not asked for a touch signs without one.
         let mut flags = match scripted {
             Some(Scripted::SignsWithoutTouch) => 0,
+            _ if !request.user_presence => 0,
             _ => AUTHENTICATOR_DATA_USER_PRESENT,
         };
         if request.user_verification
@@ -892,10 +906,11 @@ fn ssh_key_reads_back_what_this_module_encodes() {
 #[test]
 fn only_a_system_with_an_authenticator_offers_one() {
     let offered = platform_authenticator();
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "linux")) {
         assert!(
             offered.is_ok(),
-            "(authenticator on Windows): expected the WebAuthn service | received: {:?}",
+            "(authenticator on {}): expected one | received: {:?}",
+            std::env::consts::OS,
             offered.err()
         );
     } else {
@@ -903,7 +918,7 @@ fn only_a_system_with_an_authenticator_offers_one() {
         assert!(
             reason.starts_with("(security key): expected an authenticator for this system")
                 && reason.contains(std::env::consts::OS)
-                && reason.contains("Windows only for now"),
+                && reason.contains("Windows and Linux only for now"),
             "(authenticator off Windows): expected the reason | received: {reason}"
         );
     }

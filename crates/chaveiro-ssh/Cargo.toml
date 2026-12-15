@@ -17,6 +17,8 @@ chaveiro-core = { workspace = true }
 chaveiro-platform = { workspace = true }
 chaveiro-prompt-proto = { workspace = true }
 chaveiro-ssh-parse = { workspace = true }
+# The nonce of a CTAPHID channel request: other programs using the same key must not share it.
+getrandom = { workspace = true }
 hmac = { workspace = true }
 sha1 = { workspace = true }
 # The application and client data hashes of a FIDO security key's assertion.
