@@ -48,6 +48,7 @@ use crate::reload_approval;
 use crate::requester::requester_of;
 use crate::settings_edit;
 use crate::terminal::{Connection, ConnectionTerminal};
+use crate::vault::approve_source;
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
 use crate::vault::{commands, folders, items, login, move_item, write as vault_write};
@@ -164,11 +165,13 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
                 let caller = Caller {
                     requester: &requester,
                     hung_up: &hung_up,
-                    // Not witnessed: whoever drives the control socket answers it, and
-                    // for a source nobody approved, the only check of the password typed
-                    // is that source's own server, so it approves nothing. The word a
-                    // client types first (`TerminalAsk::confirm_word`) is friction on top of
-                    // that, never a witness: the agent does not learn whether it was typed.
+                    // Not witnessed: whoever drives the control socket answers it. A
+                    // password typed for an unapproved source is checked by that source's
+                    // own server only, so it approves nothing; `vault approve` checks it
+                    // against the key that verified the baseline instead, which only the
+                    // user's master password makes. The word a client types first
+                    // (`TerminalAsk::confirm_word`) is friction on top of that, never a
+                    // witness: the agent does not learn whether it was typed.
                     terminal: incoming.terminal.then_some(&terminal as &dyn Approver),
                     // Asked at each request: the window may have ended since the last.
                     window: state.window.is_window(&requester),
@@ -302,6 +305,10 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
                 Err(error) => Response::Error(error),
             }
         }
+        Request::VaultApproveSource => match approve_source::approve(state, caller) {
+            Ok(approved) => Response::VaultSourceApproved(approved),
+            Err(error) => Response::Error(error),
+        },
         Request::VaultMove { item, to } => match move_item::move_item(state, caller, item, to) {
             Ok(moved) => Response::VaultMoved(moved),
             Err(error) => Response::Error(error),

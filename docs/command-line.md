@@ -145,6 +145,9 @@ chaveiro vault status        The same as vault
 chaveiro vault unlock        Unlock the vault; the agent asks for the master password
 chaveiro vault lock          Lock the vault and every key it holds
 chaveiro vault sync          Bring the vault from the server now
+chaveiro vault approve [<vault>]
+                             Approve a changed vault source at a terminal, on a device
+                             without a display; asks for the master password
 chaveiro vault list [<search>]
                              The items of the vault, without their secrets; --trash
                              lists the trash, --folder one folder
@@ -538,6 +541,14 @@ Master password for ana@example.com on https://vault.example.net:
 
   A `chaveiro` older than the step cannot take it. The agent asks it nothing and the
   command fails, saying to update chaveiro or to answer in the agent's dialog.
+- `chaveiro vault approve [<vault>]` is what does approve such a source without a
+  dialog. It lists each vault and the source it would approve, then asks for the master
+  password of the vault that sealed the baseline, and approves only when that password
+  matches the key that verified the baseline. It works only after this run has unlocked
+  that vault. Otherwise it refuses and says why: the baseline is not checked yet, was
+  sealed by a key file, or the sealing vault's own source changed. A wrong password
+  approves nothing, and a display that can open a dialog gets the dialog instead.
+  [Security](security.md#reloading-the-configuration) has the reasoning.
 
 Signatures are not asked for in a terminal: `ssh` and `git` talk to the agent, not to a
 terminal of yours. With no dialog they are refused; `chaveiro status`, `chaveiro log` and

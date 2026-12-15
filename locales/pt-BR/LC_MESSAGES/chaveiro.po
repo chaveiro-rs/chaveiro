@@ -62,6 +62,9 @@ msgstr "Bloqueia o cofre e todas as chaves dele"
 msgid "Bring the vault from the server now"
 msgstr "Sincroniza o cofre com o servidor agora"
 
+msgid "Approve a changed vault source at this terminal, on a device\nwith no dialog; asks for the master password of the vault that\nchecked the configuration baseline"
+msgstr "Aprova neste terminal a fonte alterada de um cofre, em um dispositivo\nsem diálogo; pede a senha mestra do cofre que conferiu a\nreferência da configuração"
+
 msgid "The items of the vault, without their secrets; with --trash,\nthe items in the trash"
 msgstr "Os itens do cofre, sem os segredos; com --trash, os itens da\nlixeira"
 
@@ -667,6 +670,15 @@ msgstr "Ele também abre com o arquivo de chave {key_file}.\n"
 msgid "Vault synced: {keys} at hand.\n"
 msgstr "Cofre sincronizado: {keys} à mão.\n"
 
+msgid "Approved the vault {vault}, which reads {source}.\n"
+msgstr "Cofre {vault} aprovado, que lê {source}.\n"
+
+msgid "The baseline of the configuration names them now.\n"
+msgstr "A referência da configuração agora os cita.\n"
+
+msgid "Trusted until the agent stops: the baseline of the configuration does not name every one of them, and `chaveiro reload` on a device with a dialog approves the rest.\n"
+msgstr "Confiável até o agente parar: a referência da configuração não cita todos eles, e `chaveiro reload` em um dispositivo com diálogo aprova o restante.\n"
+
 msgid "Saved the new {kind} {item} ({short_id})."
 msgstr "Novo item salvo ({kind}): {item} ({short_id})."
 
@@ -1213,6 +1225,9 @@ msgstr "Frase secreta da chave SSH {name} ({algorithm} {fingerprint}): "
 
 msgid "Passphrase: "
 msgstr "Frase secreta: "
+
+msgid "Master password for {account} on {server}, to approve the sources above: "
+msgstr "Senha mestra de {account} em {server}, para aprovar as fontes acima: "
 
 msgid "Master password for {account} on {server}: "
 msgstr "Senha mestra de {account} em {server}: "

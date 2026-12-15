@@ -385,6 +385,45 @@ fn a_derived_key_comes_from_the_user_key_and_exists_only_while_unlocked() {
 }
 
 #[test]
+fn a_key_derived_from_the_password_is_the_one_the_unlocked_account_holds() {
+    let harness = Harness::new("derived-from-password");
+    let mut account = harness.logged_in();
+    let held = account.derived_key(b"label one").expect("(unlocked account): expected a key");
+
+    let from_password = account.derived_key_for_password(PASSWORD, b"label one").unwrap();
+    assert_eq!(
+        &*from_password, &*held,
+        "(key of the right password, unlocked): expected the key the account holds"
+    );
+    assert_ne!(
+        account.derived_key_for_password(PASSWORD, b"label two").unwrap().as_slice(),
+        held.as_slice(),
+        "(another label): expected another key"
+    );
+    assert_eq!(
+        account.derived_key_for_password("nope", b"label one").unwrap_err(),
+        AccountError::Crypto(CryptoError::WrongPassword),
+        "(wrong password): expected no key"
+    );
+    assert_eq!(account.status(), unlocked(false), "a derivation must not change the state");
+
+    // A locked account holds no key, and its password still names the same one.
+    account.lock();
+    assert_eq!(
+        &*account.derived_key_for_password(PASSWORD, b"label one").unwrap(),
+        &*held,
+        "(key of the right password, locked): expected the key the account held"
+    );
+    assert_eq!(account.status(), locked(false), "a derivation must not unlock the account");
+
+    let never_logged_in = Harness::new("derived-from-password-logged-out");
+    assert_eq!(
+        never_logged_in.open().derived_key_for_password(PASSWORD, b"l").unwrap_err().to_string(),
+        "(derive a key): expected the account locked or unlocked | received: logged out"
+    );
+}
+
+#[test]
 fn check_password_proves_the_password_and_changes_nothing() {
     let harness = Harness::new("check-password");
     let mut account = harness.logged_in();

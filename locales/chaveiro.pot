@@ -80,6 +80,10 @@ msgid "Bring the vault from the server now"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Approve a changed vault source at this terminal, on a device\nwith no dialog; asks for the master password of the vault that\nchecked the configuration baseline"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "The items of the vault, without their secrets; with --trash,\nthe items in the trash"
 msgstr ""
 
@@ -873,6 +877,18 @@ msgid "Vault synced: {keys} at hand.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "Approved the vault {vault}, which reads {source}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The baseline of the configuration names them now.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Trusted until the agent stops: the baseline of the configuration does not name every one of them, and `chaveiro reload` on a device with a dialog approves the rest.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Saved the new {kind} {item} ({short_id})."
 msgstr ""
 
@@ -1582,6 +1598,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Passphrase: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password for {account} on {server}, to approve the sources above: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs

@@ -549,6 +549,18 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         password_after_restart: bool,
     },
+    /// Approve `sources`, vault sources the configuration baseline does not name, on the
+    /// master password of the vault in the subject: the one whose key verified the
+    /// baseline. Asked only at a client's terminal, on a device with no dialog; a prompter
+    /// that is asked it anyway shows what it would approve, and nothing about it differs
+    /// from any other approval of a source.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    ApproveVaultSources {
+        /// Every vault the answer approves, in the order the configuration names them.
+        sources: Vec<VaultSourceApproval>,
+    },
     /// Create the KeePass database in the subject, a file that does not exist yet, under
     /// the password the request asks for ([`Ask::NewPassword`]).
     ///
@@ -900,6 +912,22 @@ pub struct KeyPolicyChanges {
     pub added: bool,
     /// The settings that change, in the order the configuration documents them.
     pub changes: Vec<PolicyChange>,
+}
+
+/// One vault of an [`Action::ApproveVaultSources`], with the source it would be approved to
+/// read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct VaultSourceApproval {
+    /// Name the configuration gives the vault.
+    pub vault: String,
+    /// What it reads, as the configuration writes it: the server and the account, or the
+    /// path of the database. Whole, never cut to fit a line.
+    pub identity: String,
+    /// What the baseline this run verified names for the vault, in the same words: `None`
+    /// for a vault it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<String>,
 }
 
 /// One setting of an [`Action::ChangePolicy`] or an [`Action::ReloadConfiguration`].

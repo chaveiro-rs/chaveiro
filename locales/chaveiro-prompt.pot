@@ -176,6 +176,10 @@ msgid "Vault"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "{vault} reads {identity}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "the client, not chaveiro"
 msgstr ""
 
@@ -209,6 +213,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Load"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Approve"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -381,6 +389,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Turn on quick unlock with Windows Hello?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Approve the source of the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Approve the sources of several vaults?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

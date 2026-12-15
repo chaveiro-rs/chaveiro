@@ -622,6 +622,16 @@ pub struct Account<T, S, C, R> {
 /// [`Account::on_quick_unlock_dropped`]. A failure is its own to report.
 pub type QuickUnlockForget = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// HKDF-SHA256 of `user_key`, with `label` as its context: see [`Account::derived_key`].
+fn derive_from_user_key(user_key: &SymmetricKey, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    // A 32-byte output is far below the HKDF limit, so this cannot fail.
+    hkdf::Hkdf::<sha2::Sha256>::new(None, user_key.material())
+        .expand(label, key.as_mut_slice())
+        .ok()?;
+    Some(key)
+}
+
 /// A generation no other account state in this process had.
 fn next_generation() -> u64 {
     static LAST_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -774,12 +784,41 @@ where
     pub fn derived_key(&self, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
         // Opened for this derivation only.
         let user_key = self.vault()?.keys().user_key().ok()?;
-        let mut key = Zeroizing::new([0u8; 32]);
-        // A 32-byte output is far below the HKDF limit, so this cannot fail.
-        hkdf::Hkdf::<sha2::Sha256>::new(None, user_key.material())
-            .expand(label, key.as_mut_slice())
-            .ok()?;
-        Some(key)
+        derive_from_user_key(&user_key, label)
+    }
+
+    /// The key [`Account::derived_key`] gives for `label`, worked out from `password` and
+    /// the cached account instead of from the keys held in memory: the user key the
+    /// password opens, as an unlock opens it. For a caller that wants to know whether a
+    /// password belongs to the account whose key it holds, without asking the server and
+    /// without taking the account's word: the key differs unless the password opens the
+    /// same user key.
+    ///
+    /// It works for a locked and for an unlocked account, changes nothing and costs one KDF
+    /// run. The key is the caller's to wipe, which dropping it does.
+    ///
+    /// # Errors
+    /// [`CryptoError::WrongPassword`] for a password that does not open the cached user
+    /// key; [`AccountError::WrongState`] when logged out.
+    pub fn derived_key_for_password(
+        &self,
+        password: &str,
+        label: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, AccountError> {
+        let index = match &self.state {
+            State::LoggedOut { .. } => {
+                return Err(self.wrong_state("derive a key", "locked or unlocked"));
+            }
+            State::Locked { index, .. } | State::Unlocked { index, .. } => index,
+        };
+        let kdf = index.kdf.to_kdf()?;
+        let master_key = MasterKey::derive(password, &index.salt, &kdf)?;
+        let user_key = decrypt_user_key(&master_key, &index.wrapped_user_key)?;
+        derive_from_user_key(&user_key, label).ok_or(AccountError::Crypto(CryptoError::Malformed {
+            what: "derived key",
+            expected: "32 bytes of key material",
+            received: "none".to_owned(),
+        }))
     }
 
     /// The unlocked vault.

@@ -136,6 +136,9 @@ msgstr "o agente e o cofre"
 msgid "Vault"
 msgstr "Cofre"
 
+msgid "{vault} reads {identity}"
+msgstr "{vault} lê {identity}"
+
 msgid "the client, not chaveiro"
 msgstr "o cliente, não o chaveiro"
 
@@ -162,6 +165,9 @@ msgstr "Salvar"
 
 msgid "Load"
 msgstr "Carregar"
+
+msgid "Approve"
+msgstr "Aprovar"
 
 msgid "Move to trash"
 msgstr "Mover para a lixeira"
@@ -291,6 +297,12 @@ msgstr "Carregar uma configuração que afrouxa várias chaves ou configuraçõe
 
 msgid "Turn on quick unlock with Windows Hello?"
 msgstr "Ativar desbloqueio por Windows Hello?"
+
+msgid "Approve the source of the vault {vault}?"
+msgstr "Aprovar a fonte do cofre {vault}?"
+
+msgid "Approve the sources of several vaults?"
+msgstr "Aprovar as fontes de vários cofres?"
 
 msgid "Create the KeePass database {name}?"
 msgstr "Criar o banco de dados KeePass {name}?"

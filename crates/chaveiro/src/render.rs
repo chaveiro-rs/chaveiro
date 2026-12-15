@@ -19,8 +19,8 @@ use chaveiro_proto::{
     KeepassCreated, KeepassKeyChanged, MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey,
     SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten,
     VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow,
-    VaultSshKeyCreated, VaultState, VaultStatus, VaultWritten, local_time_words, parse_rfc3339_utc,
-    utc_time_words,
+    VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultWritten,
+    local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -598,6 +598,30 @@ fn toml_string(text: &str) -> String {
 #[must_use]
 pub fn vault_synced(vault: &VaultStatus) -> String {
     tr!("Vault synced: {keys} at hand.\n", keys = ssh_keys_of_the_vault(vault.ssh_keys))
+}
+
+/// `chaveiro vault approve`: each vault now trusted with the source it reads, and whether
+/// the next start trusts them too.
+#[must_use]
+pub fn vault_sources_approved(approved: &VaultSourceApproved) -> String {
+    let mut text = String::new();
+    for source in &approved.approved {
+        text.push_str(&tr!(
+            "Approved the vault {vault}, which reads {source}.\n",
+            vault = source.vault,
+            source = source.source
+        ));
+    }
+    if approved.recorded {
+        text.push_str(tr!("The baseline of the configuration names them now.\n"));
+    } else {
+        text.push_str(tr!(
+            "Trusted until the agent stops: the baseline of the configuration does not name \
+             every one of them, and `chaveiro reload` on a device with a dialog approves the \
+             rest.\n"
+        ));
+    }
+    text
 }
 
 /// What a write did, for [`vault_written`].
@@ -3419,6 +3443,20 @@ mod tests {
         });
         assert_translated_around("vault locked", &[], || vault_locked(&vault));
         assert_translated_around("vault synced", &[], || vault_synced(&vault));
+        for recorded in [true, false] {
+            let approved = VaultSourceApproved {
+                approved: vec![chaveiro_proto::ApprovedVaultSource {
+                    vault: "work".into(),
+                    source: "vault.attacker.example (ana@example.com)".into(),
+                }],
+                recorded,
+            };
+            assert_translated_around(
+                "vault sources approved",
+                &["work", "vault.attacker.example (ana@example.com)"],
+                || vault_sources_approved(&approved),
+            );
+        }
         assert_translated_around("vault logged out", &[], vault_logged_out);
         assert_translated_around("window opened", &[], || window_opened(true));
         assert_translated_around("window opened now", &[], || window_opened(false));

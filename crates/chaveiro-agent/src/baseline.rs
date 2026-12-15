@@ -130,6 +130,11 @@ impl MacKey {
         format!("vault:{source}")
     }
 
+    /// Another handle on the same key, wiped on its own drop.
+    fn duplicate(&self) -> Self {
+        Self { id: self.id.clone(), bytes: self.bytes.clone() }
+    }
+
     /// Whether `current`, the key its source gives now, has taken this one's place: the
     /// same id with other bytes, as after a master key change.
     pub(crate) fn is_replaced_by(&self, current: &Self) -> bool {
@@ -494,6 +499,21 @@ impl Approved {
         }
     }
 
+    /// Records that the vault called `name` reads `identity`, keeping the settings it was
+    /// approved with. False when this record has no such vault: its settings were never
+    /// approved, and a source alone cannot stand for them.
+    fn name_source(&mut self, name: &str, identity: &str) -> bool {
+        let vault = if name == VaultConfig::DEFAULT_NAME {
+            self.vault.as_mut()
+        } else {
+            self.vaults.get_mut(name)
+        };
+        let Some(vault) = vault else { return false };
+        vault.source = Some(identity.to_owned());
+        vault.sealed_label = None;
+        true
+    }
+
     /// This record with only the vaults `keep` keeps; the others then read as added.
     fn only_vaults_where(&self, keep: impl Fn(&str, &ApprovedVault) -> bool) -> Self {
         let mut approved = self.clone();
@@ -790,6 +810,57 @@ pub(crate) struct Report {
     pub(crate) problem: Option<KeyProblem>,
 }
 
+/// The vault a terminal approval of a vault source asks the master password of: the one
+/// whose key verified the baseline in this run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sealing {
+    /// Its name in the configuration.
+    pub(crate) vault: String,
+}
+
+/// Why no vault can vouch, at a terminal, for a source (see [`ConfigBaseline::sealing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SealingRefusal {
+    /// This run verified no baseline: there is none, or this run wrote the one it has.
+    NoBaseline,
+    /// A baseline waits for the first unlock of the key (in words) that checks it.
+    NotYetVerified(String),
+    /// The baseline does not match its authentication code.
+    Tampered,
+    /// A baseline is there and nothing the agent serves could authenticate it, or the file
+    /// is not one this build reads.
+    Unusable,
+    /// A key file's passphrase verified it, or a vault that is not the one this start
+    /// names: there is no master password of the account to ask for.
+    SealedByKeyFile,
+}
+
+impl SealingRefusal {
+    /// The reason the audit log and the control channel give.
+    pub(crate) const REASON: &'static str = "baseline-not-verified";
+
+    /// What was found, in `expected | received` words after the expectation.
+    pub(crate) fn received(&self) -> String {
+        match self {
+            Self::NoBaseline => "no baseline of the configuration that an unlock of this run \
+                                 verified"
+                .to_owned(),
+            Self::NotYetVerified(what) => {
+                format!("a baseline that waits for the first unlock of {what}; unlock it first")
+            }
+            Self::Tampered => "a baseline that does not match its authentication code".to_owned(),
+            Self::Unusable => {
+                "a baseline that nothing the agent serves can authenticate".to_owned()
+            }
+            Self::SealedByKeyFile => {
+                "a baseline that a key file's passphrase verified, with no vault whose master \
+                 password could be asked for"
+                    .to_owned()
+            }
+        }
+    }
+}
+
 /// What offering a key to the baseline came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Offer {
@@ -825,6 +896,11 @@ struct Inner {
     /// The settings of a baseline whose MAC this run verified: the sources it names are
     /// trusted. What a reload approved later does not change it.
     verified: Option<SecuritySettings>,
+    /// The key that verified `verified`, as it was then: a rekeyed vault replaces what
+    /// `keys` holds under its id, and this one stays what the baseline was checked with.
+    /// What a terminal approval of a vault source checks a master password against (see
+    /// [`ConfigBaseline::sealing`]). Set together with `verified`.
+    verified_by: Option<MacKey>,
     /// The (vault name, source identity) pairs a dialog of this run named and the user
     /// approved: a reload that listed the vault, or a dialog that warned about its source
     /// and was approved. Trusted for the rest of the run, whatever the baseline does.
@@ -911,6 +987,7 @@ impl ConfigBaseline {
             unwritten: false,
             first_run: false,
             verified: None,
+            verified_by: None,
             approved_sources: BTreeSet::new(),
             expected_keys: None,
             checking_vault: None,
@@ -1069,6 +1146,102 @@ impl ConfigBaseline {
             let written = self.write(&inner);
             inner.unwritten = !written;
         }
+    }
+
+    /// The vault whose master password a terminal approval of a vault source may ask for:
+    /// the one whose key verified the baseline in this run. Without that there is nothing
+    /// the agent knows to be the user's to check a password against, so the terminal has no
+    /// way to tell the user from a program that answers it (see [`Sealing`]).
+    pub(crate) fn sealing(&self) -> Result<Sealing, SealingRefusal> {
+        let inner = self.inner();
+        let Some(verifier) = &inner.verified_by else {
+            return Err(match &inner.standing {
+                Standing::Waiting { what, .. } => SealingRefusal::NotYetVerified(what.clone()),
+                Standing::Tampered { .. } => SealingRefusal::Tampered,
+                Standing::Unusable(_) | Standing::NoKeyForBaseline => SealingRefusal::Unusable,
+                // Nothing before this run was there to check, or what is there was written by
+                // this run: a start that found no baseline has nothing to vouch for a source.
+                _ => SealingRefusal::NoBaseline,
+            });
+        };
+        if !verifier.is_vault() {
+            return Err(SealingRefusal::SealedByKeyFile);
+        }
+        match &inner.checking_vault {
+            Some((vault, key_id)) if *key_id == verifier.id => Ok(Sealing { vault: vault.clone() }),
+            // Verified by a vault that is not the one this start expects: only the expected
+            // one is taken to be the user's account.
+            _ => Err(SealingRefusal::SealedByKeyFile),
+        }
+    }
+
+    /// Whether `derived`, the key a master password makes, is the very key that verified
+    /// the baseline. The comparison takes the same time whatever the bytes; nothing is kept.
+    pub(crate) fn is_the_verifying_key(&self, derived: &[u8; 32]) -> bool {
+        let inner = self.inner();
+        let Some(verifier) = &inner.verified_by else { return false };
+        // XOR of every byte pair, so a mismatch does not end the comparison early.
+        let differing = verifier
+            .bytes
+            .iter()
+            .zip(derived)
+            .fold(0u8, |differing, (ours, theirs)| differing | (ours ^ theirs));
+        std::hint::black_box(differing) == 0
+    }
+
+    /// Whether the baseline this run verified names `identity` as what the vault called
+    /// `name` reads, and nothing the user approved since stands in for that.
+    pub(crate) fn names_verified(&self, name: &str, identity: &str) -> bool {
+        self.inner()
+            .verified
+            .as_ref()
+            .and_then(|verified| verified.sources.get(name))
+            .is_some_and(|known| known == identity)
+    }
+
+    /// The words that show the user the vault called `name` reading `identity`, whole, and
+    /// the source the baseline this run verified names for it, in words that read apart
+    /// from the first however alike the two sources look. `None` for a vault the baseline
+    /// does not name, or names by its label alone.
+    pub(crate) fn words_of_approval(&self, name: &str, identity: &str) -> (String, Option<String>) {
+        let whole = |identity: &str, fit: Fit| source_words(identity, fit.max(Fit::Whole));
+        let inner = self.inner();
+        let known = inner.verified.as_ref().and_then(|verified| verified.sources.get(name));
+        match known {
+            Some(known) => {
+                let (shown, approved) = source_words::shown_apart(
+                    (identity, |fit| whole(identity, fit)),
+                    (known, |fit| whole(known, fit)),
+                );
+                (shown, Some(approved))
+            }
+            None => (whole(identity, Fit::Whole), None),
+        }
+    }
+
+    /// Notes that the user approved, at a terminal, that the vault called `name` reads
+    /// `identity`: [`ConfigBaseline::approve_source`], and the baseline names that source
+    /// from now on where it already names the vault, so the next start finds it approved
+    /// too. Returns whether the baseline on disk names it now; a vault the baseline never
+    /// knew is trusted for this run only, since its settings were never approved.
+    pub(crate) fn approve_source_at_terminal(&self, name: &str, identity: &str) -> bool {
+        let mut inner = self.inner();
+        inner.approved_sources.insert((name.to_owned(), identity.to_owned()));
+        let named = inner.floor.as_mut().is_some_and(|floor| floor.name_source(name, identity));
+        // A verified baseline whose file this run refused to load is still the one on
+        // disk: what the user approved here is a source, not that file.
+        if !named
+            || inner.unwritten
+            || !matches!(
+                inner.standing,
+                Standing::Recorded | Standing::Verified | Standing::Refused(_)
+            )
+        {
+            return false;
+        }
+        let written = self.write(&inner);
+        inner.unwritten = !written;
+        written
     }
 
     /// Sets what runs once the user approved a warned dialog.
@@ -1308,7 +1481,9 @@ impl ConfigBaseline {
             .is_ok_and(|mac| mac.verify_slice(&stored.mac).is_ok());
         if matches {
             let sealed = stored.approved.sealed_by(&stored.mac_key);
+            let verifier = key.duplicate();
             inner.verified = sealed.settings().ok();
+            inner.verified_by = inner.verified.is_some().then_some(verifier);
             if !inner.unwritten {
                 inner.approved_prompter = sealed.agent.prompter.clone();
             }

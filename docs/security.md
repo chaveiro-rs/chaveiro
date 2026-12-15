@@ -1617,6 +1617,48 @@ What a start does:
   warn, a background quick unlock and a database that needs no password approve nothing;
   each still gets its audit record. Once trusted, a
   source stays trusted for the run, whatever happens to the baseline later.
+- `chaveiro vault approve [<vault>]` is the one approval a terminal can give, for a
+  device with no dialog to give it. It works only once this run has checked the
+  baseline's MAC through an unlock of the vault whose key sealed it, and it asks for
+  that vault's master password. The agent derives a key from the answer on the device,
+  from the account or database it already holds, and approves only when that key equals,
+  compared in constant time, the key that checked the MAC. The derived key and the
+  password are wiped after the check. The question names every vault and full source it
+  would approve, read apart as in the warnings. Why a terminal may do this when it may
+  not approve a source otherwise:
+  - Whoever drives the control socket (any program running as you) can answer the
+    question, but cannot make the check pass without the master password, which the
+    socket never carries to anyone but this check. A password typed for an unapproved
+    source is checked by that source's server, which may be the attacker's; this one is
+    checked against a key the baseline's MAC already proved, so a server or database that
+    accepts any password changes nothing.
+  - An attacker who controls a vault's source learns nothing from it: the password is
+    never sent to a source, and the refusals say only what `chaveiro vault` shows.
+  - A forged baseline fails its MAC and counts as tampered, so the command refuses. A
+    baseline replayed from an older run still verifies (the MAC has no generation, an
+    open gap); the command then approves only the vaults you confirm by typing the
+    password, and only for the sources the baseline names with a name the configuration
+    still holds.
+  - If the sealing vault's own source changed since the baseline, it refuses, since its
+    cache may not be yours. A baseline sealed by a key file, or one not yet checked by an
+    unlock, refuses too, saying why; a reload at a device with a dialog still works.
+  - When the sealing vault's master password changes after the baseline was checked, the
+    answer depends on the backend, and the comparison is always against the key that
+    checked the baseline. A KeePass database derives the key from the typed password
+    and key file without opening the database, so only the password that made the
+    baseline's key proves; a new one does not. A Bitwarden account derives it from the
+    cached account (its KDF settings and wrapped user key). After a master password
+    change elsewhere, once a sync brings the re-wrapped user key, the new password
+    proves, since the user key is the same, and the old one is refused. After a user
+    key rotation neither does, and the command refuses until a baseline is checked
+    again at the next start.
+  - It approves only a vault's source. Gates, retention, origins and every other
+    loosening of a reload stay dialog-only. It refuses while a dialog can open, and with
+    no terminal. Wrong guesses are limited like any secret question.
+  - The approval is durable for a vault the baseline already names; for one it does not
+    know, it holds for this run and `chaveiro reload` at a device with a dialog approves
+    it. The audit log gets a `policy` record with `approval: master-password` and the
+    vaults and full sources approved.
 - What the agent writes as the baseline holds only the vaults whose source is trusted.
   The others are left out, read as added at the next start, and the reload dialog asks
   about them. This holds for every write: the first unlock with no baseline, a reload, a

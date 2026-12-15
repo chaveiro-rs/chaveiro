@@ -464,6 +464,14 @@ impl VaultAccount for ClientAccount {
         self.account.derived_key(label)
     }
 
+    fn derived_key_for_password(
+        &self,
+        password: &str,
+        label: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        self.account.derived_key_for_password(password, label).map_err(|error| vault_error(&error))
+    }
+
     fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
         let vault = self.account.vault().ok_or_else(|| {
             VaultError::Unavailable(

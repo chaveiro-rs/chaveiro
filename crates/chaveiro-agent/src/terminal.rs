@@ -231,6 +231,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::RestoreSshKey { .. } => TerminalAction::RestoreSshKey,
         prompt::Action::CreateDatabase { .. } => TerminalAction::CreateDatabase,
         prompt::Action::ChangeMasterKey { .. } => TerminalAction::ChangeKey,
+        prompt::Action::ApproveVaultSources { .. } => TerminalAction::ApproveSource,
         prompt::Action::MoveItem { .. } | prompt::Action::MoveFolder { .. } => TerminalAction::Move,
         prompt::Action::TrashFolder { .. } => TerminalAction::Trash,
         prompt::Action::DeleteFolder { .. } => TerminalAction::Delete,
@@ -303,6 +304,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
             }
             lines
         }
+        prompt::Action::ApproveVaultSources { sources } => approval_lines(sources),
         prompt::Action::MoveItem { .. } => move_lines(&request.action, request.vault.as_deref()),
         prompt::Action::RenameFolder { .. }
         | prompt::Action::MoveFolder { .. }
@@ -373,6 +375,30 @@ fn unapproved_source_lines(unapproved: &prompt::UnapprovedVaultSource) -> Vec<St
             "Type the secret only if you added this vault yourself.".to_owned(),
         ],
     }
+}
+
+/// What a terminal reads of an approval of vault sources: each vault with the source it
+/// would read, whole, and the one the baseline names for it. The master password asked for
+/// after them is that of the vault that vouches, which is said last.
+fn approval_lines(sources: &[prompt::VaultSourceApproval]) -> Vec<String> {
+    let mut lines = vec![
+        "Approving these makes the agent trust them, and send them the secrets of the vault \
+         that reads them."
+            .to_owned(),
+    ];
+    for source in sources {
+        lines.push(format!("Vault {} would read {}", source.vault, source.identity));
+        lines.push(match &source.approved {
+            Some(approved) => format!("  the baseline you approved names {approved}"),
+            None => "  the baseline you approved does not name this vault".to_owned(),
+        });
+    }
+    lines.push(
+        "Type the master password of the vault that checks the baseline, only if you made \
+         this change yourself."
+            .to_owned(),
+    );
+    lines
 }
 
 /// What a terminal reads of a move: the two vaults, whose master password is asked for,
@@ -739,6 +765,58 @@ mod tests {
             });
         assert!(matches!(outcome, AskOutcome::Cancelled), "received: {outcome:?}");
         assert_eq!((responses.len(), asks.len()), (3, 3));
+    }
+
+    #[test]
+    fn an_approval_of_sources_asks_the_terminal_for_the_vault_that_vouches_and_lists_each_source() {
+        let request = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::ApproveVaultSources {
+                sources: vec![
+                    prompt::VaultSourceApproval {
+                        vault: "work".into(),
+                        identity: "vault.attacker.example (ana@example.com)".into(),
+                        approved: Some("vault.work.example (ana@example.com)".into()),
+                    },
+                    prompt::VaultSourceApproval {
+                        vault: "home".into(),
+                        identity: "~/home.kdbx".into(),
+                        approved: None,
+                    },
+                ],
+            },
+            subject: prompt::Subject::Vault {
+                account: "ana@example.com".into(),
+                server: "vault.example.com".into(),
+            },
+            ..passphrase_request(10_000)
+        };
+
+        let ask = terminal_ask(&request).unwrap();
+
+        assert_eq!(
+            (ask.ask, ask.action, ask.subject),
+            (
+                TerminalSecret::MasterPassword,
+                TerminalAction::ApproveSource,
+                TerminalSubject::Vault {
+                    account: "ana@example.com".into(),
+                    server: "vault.example.com".into()
+                }
+            )
+        );
+        let details = ask.details.join("\n");
+        for expected in [
+            "Vault work would read vault.attacker.example (ana@example.com)",
+            "the baseline you approved names vault.work.example (ana@example.com)",
+            "Vault home would read ~/home.kdbx",
+            "the baseline you approved does not name this vault",
+        ] {
+            assert!(
+                details.contains(expected),
+                "(approval details): expected {expected:?} | received: {details}"
+            );
+        }
     }
 
     #[test]
