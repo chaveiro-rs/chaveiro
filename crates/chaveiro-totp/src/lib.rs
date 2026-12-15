@@ -2,6 +2,7 @@
 
 //! TOTP codes (RFC 6238) from what users store in a login's `totp` field: a base32 secret,
 //! an `otpauth://totp/…` URI, or a `steam://` secret for Steam Guard's 5-character codes.
+//! KeePassXC's spelling of Steam, an `otpauth://` URI with `encoder=steam`, is read too.
 //!
 //! Parsing is as lenient as the official clients: base32 ignores case, padding and any
 //! character outside the alphabet, and drops trailing bits that do not fill a byte; URI
@@ -157,12 +158,15 @@ impl Totp {
             secret: Zeroizing::new(Vec::new()),
         };
         let mut secret = None;
+        let mut steam_encoder = false;
         for pair in query.split('&') {
             let (name, raw) = pair.split_once('=').unwrap_or((pair, ""));
             let decoded = percent_decode(raw);
             let text = std::str::from_utf8(&decoded).unwrap_or_default();
             match name.to_ascii_lowercase().as_str() {
                 "secret" => secret = Some(decode_base32(&decoded)?),
+                // KeePassXC's way to ask for Steam's alphabet; it compares the name exactly.
+                "encoder" => steam_encoder = text == "steam",
                 "algorithm" => {
                     totp.algorithm = match text.to_ascii_lowercase().as_str() {
                         "sha256" => TotpAlgorithm::Sha256,
@@ -185,7 +189,46 @@ impl Totp {
         }
         totp.secret = secret
             .ok_or_else(|| TotpError::malformed("otpauth URI", "a secret parameter", "none"))?;
+        if steam_encoder {
+            // Steam's generator hashes with SHA-1 only. The digit count stays what the URI
+            // says (six when it says nothing), which is how KeePassXC reads it: it writes
+            // `digits=5` beside `encoder=steam`.
+            if totp.algorithm != TotpAlgorithm::Sha1 {
+                return Err(TotpError::unsupported(
+                    "otpauth URI",
+                    "encoder=steam with the SHA-1 algorithm",
+                    format!("encoder=steam with algorithm {:?}", totp.algorithm),
+                ));
+            }
+            totp.algorithm = TotpAlgorithm::Steam;
+        }
         Ok(totp)
+    }
+
+    /// The secret as canonical base32 (RFC 4648 alphabet, no padding): the bytes the parser
+    /// decoded, so spaces, lowercase letters and stray characters of the stored value are
+    /// gone and another program decodes the same secret.
+    #[must_use]
+    pub fn secret_base32(&self) -> Zeroizing<String> {
+        const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        // Sized up front so growing never leaves a copy of the secret behind.
+        let mut out = Zeroizing::new(String::with_capacity(self.secret.len() * 8 / 5 + 2));
+        let (mut buffer, mut bits) = (0u32, 0u32);
+        for byte in self.secret.iter() {
+            buffer = (buffer << 8) | u32::from(*byte);
+            bits += 8;
+            while bits >= 5 {
+                bits -= 5;
+                let index = usize::try_from((buffer >> bits) & 31).unwrap_or(0);
+                out.push(char::from(ALPHABET.get(index).copied().unwrap_or(b'A')));
+            }
+            buffer &= (1 << bits) - 1;
+        }
+        if bits > 0 {
+            let index = usize::try_from((buffer << (5 - bits)) & 31).unwrap_or(0);
+            out.push(char::from(ALPHABET.get(index).copied().unwrap_or(b'A')));
+        }
+        out
     }
 
     /// The hash algorithm.
@@ -430,6 +473,55 @@ mod tests {
             assert_eq!(code.len(), 5);
             assert!(code.bytes().all(|c| STEAM_ALPHABET.contains(&c)), "{}", code.as_str());
         }
+    }
+
+    /// KeePassXC writes Steam as `encoder=steam` with `digits=5`; the codes are those of
+    /// the `steam://` form of the same seed.
+    #[test]
+    fn keepassxc_steam_uri_gives_the_codes_of_the_steam_scheme() {
+        const SEED: &str = "HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ";
+        let scheme = Totp::parse(&format!("steam://{SEED}")).unwrap();
+        let uri = Totp::parse(&format!(
+            "otpauth://totp/Steam%3Ame?secret={SEED}&period=30&digits=5&issuer=Steam&encoder=steam"
+        ))
+        .unwrap();
+        assert_eq!((uri.algorithm(), uri.digits(), uri.period()), (TotpAlgorithm::Steam, 5, 30));
+        for time in [0, 1_672_531_200, 1_700_000_000] {
+            assert_eq!(uri.generate(time).as_str(), scheme.generate(time).as_str(), "at {time}");
+        }
+        assert_eq!(uri.generate(1_672_531_200).as_str(), "7W6CJ");
+    }
+
+    #[test]
+    fn keepassxc_steam_uri_keeps_the_digit_count_it_names_and_needs_sha1() {
+        // KeePassXC reads a URI without `digits` as six, Steam or not.
+        let six = Totp::parse("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&encoder=steam").unwrap();
+        assert_eq!((six.algorithm(), six.digits()), (TotpAlgorithm::Steam, 6));
+        // Only the exact name `steam` selects it, as in KeePassXC.
+        let other = Totp::parse("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&encoder=Steam").unwrap();
+        assert_eq!(other.algorithm(), TotpAlgorithm::Sha1);
+        assert_eq!(
+            Totp::parse("otpauth://totp/x?secret=JBSWY3DP&algorithm=SHA256&encoder=steam")
+                .unwrap_err()
+                .to_string(),
+            "(otpauth URI): expected encoder=steam with the SHA-1 algorithm | received: \
+             encoder=steam with algorithm Sha256"
+        );
+    }
+
+    #[test]
+    fn the_secret_is_given_back_as_canonical_base32() {
+        for seed in [b"12345678901234567890".as_slice(), b"He", b"a", &[0, 255, 7]] {
+            let canonical = base32(seed);
+            for loose in [canonical.clone(), canonical.to_lowercase(), format!("{canonical}===")] {
+                let totp = Totp::parse(&loose).unwrap();
+                assert_eq!(totp.secret_base32().as_str(), canonical, "from {loose:?}");
+            }
+        }
+        // Spaces, a digit outside the alphabet and trailing bits that make no byte go.
+        let totp = Totp::parse("jbsw y3dp-ehpk 3pxp 1!").unwrap();
+        assert_eq!(totp.secret_base32().as_str(), "JBSWY3DPEHPK3PXP");
+        assert_eq!(Totp::parse("PIUDISEQYA").unwrap().secret_base32().as_str(), "PIUDISEQYA");
     }
 
     #[test]
