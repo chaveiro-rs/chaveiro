@@ -21,6 +21,8 @@
 //! - [`quick_unlock`]: the warning and the names quick unlock shares between its parts.
 //! - [`audit`]: the record written for every use and refusal.
 //! - [`display_text`]: the characters a name from another program may not carry into a dialog.
+//! - [`source_words`]: a vault's server or database as the dialogs, the terminal and the
+//!   audit log show it.
 //! - [`secret`]: buffers for key material.
 //! - [`seal`]: secrets kept encrypted in memory under a key a platform backend holds.
 //! - [`vault_item`]: the kind of a vault item, its custom fields and the names of its secrets.
@@ -45,6 +47,7 @@ pub mod refusal_pause;
 pub mod seal;
 pub mod secret;
 pub mod settings_edit;
+pub mod source_words;
 pub mod synced_policy;
 pub mod timestamp;
 pub mod vault_item;

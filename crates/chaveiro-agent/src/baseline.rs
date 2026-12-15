@@ -75,6 +75,7 @@ use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy::{Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent};
 use chaveiro_core::policy_change::{PolicyText, stricter_policy};
 use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::source_words;
 use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_prompt_proto as proto;
 use chaveiro_proto::ProblemKind;
@@ -667,23 +668,23 @@ fn seal(key: &MacKey, approved: &Approved) -> Result<String, String> {
     .map_err(|error| error.to_string())
 }
 
-/// A vault source as [`VaultSource::identity`] writes it, in the words a dialog shows: the
-/// server and, in brackets, the account (`https://vault.example.com (ana@example.com)`), or
-/// the database path. An identity of a kind this build does not know is shown as it is.
+/// A vault source as [`VaultSource::identity`] writes it, in the words a dialog shows, as
+/// [`VaultSource::words`] gives them: the server and, in brackets, the account
+/// (`vault.example.com (ana@example.com)`), or the database path. An identity of a kind
+/// this build does not know is shown cleaned and cut, as a path is.
 fn source_words(identity: &str) -> String {
     if let Some(path) = identity.strip_prefix("keepass ") {
-        return path.to_owned();
+        return source_words::database_words(path);
     }
     if let Some(rest) = identity.strip_prefix("bitwarden ") {
         // The server is a URL, which holds no space; the email follows it, empty when the
         // file names none.
         return match rest.split_once(' ') {
-            Some((server, "")) => server.to_owned(),
-            Some((server, email)) => format!("{server} ({email})"),
-            None => rest.to_owned(),
+            Some((server, email)) => source_words::bitwarden_source_words(server, Some(email)),
+            None => source_words::bitwarden_source_words(rest, None),
         };
     }
-    identity.to_owned()
+    source_words::database_words(identity)
 }
 
 fn to_hex(bytes: &[u8]) -> String {

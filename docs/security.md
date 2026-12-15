@@ -1297,7 +1297,15 @@ What a start does:
   reads: it shows what the vault reads now and, for a vault the baseline knows, what the
   baseline names, starts on Cancel with the password field left for the user to move to,
   keeps its approving button off until its list was read, and does not start Windows
-  Hello on its own. A prompter too old to show this refuses the request. The audit log
+  Hello on its own. A prompter too old to show this refuses the request. A server is
+  shown as the agent reaches it, not as the file spells it: the host in lower case, an
+  internationalized name in its ASCII form (`xn--…`), so a Cyrillic `а` cannot pass for
+  a Latin `a`, the port only when it is not 443 (80 for `http`), the scheme only when it
+  is not `https`, and the path the server's API lives under. A host, a path, an email
+  or a database path too long for the dialog loses its middle to an ellipsis, so both
+  ends stay in view, and characters that hide or reorder text are left out. The
+  terminal, the reload dialog and the audit log show sources in the same words; the
+  whole value stays in the configuration file. The audit log
   gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
   a source in a run. A password login sends nothing to the server, not even the email,
   before its warned dialog is answered. An API key login is refused before the key is

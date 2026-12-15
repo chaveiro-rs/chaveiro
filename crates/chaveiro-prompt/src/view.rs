@@ -2185,8 +2185,8 @@ mod tests {
     #[test]
     fn a_changed_vault_source_names_both_and_holds_the_password_field_back() {
         let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
-            source: "https://evil.example (ana@example.com)".into(),
-            approved: Some("https://vault.example.com (ana@example.com)".into()),
+            source: "evil.example (ana@example.com)".into(),
+            approved: Some("vault.example.com (ana@example.com)".into()),
             unverified: false,
         })));
 
@@ -2196,12 +2196,12 @@ mod tests {
             [
                 Fact {
                     label: "Reads now",
-                    value: "https://evil.example (ana@example.com)".into(),
+                    value: "evil.example (ana@example.com)".into(),
                     caution: true
                 },
                 Fact {
                     label: "Approved",
-                    value: "https://vault.example.com (ana@example.com)".into(),
+                    value: "vault.example.com (ana@example.com)".into(),
                     caution: false
                 },
             ]

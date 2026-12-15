@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
-use crate::config::{Config, VaultConfig, VaultSource, default_file_key_policy};
+use crate::config::{Config, VaultConfig, default_file_key_policy};
 use crate::duration::format_duration;
 use crate::policy::{Gate, KeyPolicy, RelockEvent};
 use crate::policy_change::{PolicyChange, policy_changes};
@@ -97,12 +97,14 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         // user approved pointed at another database or account.
         match (before, after) {
             (None, Some(added)) => {
-                let to = source_text(&added.source);
+                let to = added.source.words();
                 push_change(&mut changes, table.to_owned(), "none".to_owned(), to, true);
             }
             (Some(before), Some(after)) if before.source.identity() != after.source.identity() => {
-                let (from, to) = (source_text(&before.source), source_text(&after.source));
-                push_change(&mut changes, table.to_owned(), from, to, true);
+                let (from, to) = (before.source.words(), after.source.words());
+                // Two sources shown in the same words, such as a server written with and
+                // without its default port, are still a change: compared by identity.
+                changes.push(SettingChange { setting: table.to_owned(), from, to, loosens: true });
             }
             _ => {}
         }
@@ -111,15 +113,6 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         before.push_changes_to(&after, table, &mut changes);
     }
     changes
-}
-
-/// The source of a vault in a dialog row: the database path, or the server with the
-/// account the file names.
-fn source_text(source: &VaultSource) -> String {
-    match source.email() {
-        Some(email) => format!("{} ({email})", source.label()),
-        None => source.label().to_owned(),
-    }
 }
 
 /// Adds the change of `setting` to `changes`, when there is one.
@@ -276,11 +269,15 @@ pub struct SecuritySettings {
     /// The settings of each vault, by its name.
     pub vaults: BTreeMap<String, VaultSettings>,
     /// What each vault reads, by its name, as [`VaultSource::identity`] writes it.
+    ///
+    /// [`VaultSource::identity`]: crate::config::VaultSource::identity
     pub sources: BTreeMap<String, String>,
     /// What names each vault, by its name, as [`VaultSource::label`] writes it. For a vault
     /// of `vaults` with no source, a baseline written before the sources were recorded, it
     /// is the label of the vault whose key sealed that baseline: all the record vouches
     /// for. A vault with neither is one these settings do not know.
+    ///
+    /// [`VaultSource::label`]: crate::config::VaultSource::label
     pub labels: BTreeMap<String, String>,
 }
 
@@ -659,10 +656,25 @@ mod tests {
             changes(&account("me@example.com"), &account("them@example.com")),
             [row(
                 "vault",
-                "https://vault.example.com (me@example.com)",
-                "https://vault.example.com (them@example.com)",
+                "vault.example.com (me@example.com)",
+                "vault.example.com (them@example.com)",
                 true
             )]
+        );
+        // #323: the reload dialog shows a server as the warnings do. A homoglyph host is in
+        // its ASCII form, and a server written another way is a change even when it reads
+        // the same.
+        let server = |server: &str| format!("[vault]\nserver = \"{server}\"\n");
+        assert_eq!(
+            changes(
+                &server("https://vault.example.com"),
+                &server("https://v\u{430}ult.example.com")
+            ),
+            [row("vault", "vault.example.com", "xn--vult-53d.example.com", true)]
+        );
+        assert_eq!(
+            changes(&server("https://vault.example.com"), &server("https://Vault.example.com:443")),
+            [row("vault", "vault.example.com", "vault.example.com", true)]
         );
     }
 

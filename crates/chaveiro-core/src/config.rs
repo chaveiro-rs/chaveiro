@@ -158,6 +158,19 @@ impl VaultSource {
         }
     }
 
+    /// What the vault reads in the words the dialogs, the terminal and the audit log show:
+    /// the server as it is reached and the account in brackets, or the database path. See
+    /// [`crate::source_words`].
+    #[must_use]
+    pub fn words(&self) -> String {
+        match self {
+            Self::Bitwarden { server, email } => {
+                crate::source_words::bitwarden_source_words(server, email.as_deref())
+            }
+            Self::KeePass { path, .. } => crate::source_words::database_words(path),
+        }
+    }
+
     /// The account email the configuration names, for a source that has accounts.
     #[must_use]
     pub fn email(&self) -> Option<&str> {
@@ -858,6 +871,12 @@ fn validate_server(server: &str) -> Result<String, String> {
     } else {
         authority.split(':').next().unwrap_or_default()
     };
+    // An internationalized name is taken: the vault client connects to its ASCII form, and
+    // the dialogs show that form (`xn--…`), so a look-alike letter from another script
+    // does not pass for the server the user approved. One with no ASCII form is no host.
+    if !host.is_ascii() && crate::source_words::ascii_host(host).is_none() {
+        return Err(invalid());
+    }
     let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
     match scheme {
         "https" if !host.is_empty() => Ok(trimmed.to_owned()),
@@ -1426,6 +1445,10 @@ prompt = "tty"
             "http://localhost:8222",
             "http://127.0.0.1:8222/",
             "http://[::1]:8222",
+            // An internationalized name, kept as written: the client and the dialogs
+            // use its ASCII form.
+            "https://b\u{fc}cher.example",
+            "https://v\u{430}ult.example.com",
         ] {
             let config: Config = format!("[vault]\nserver = \"{server}\"\n").parse().unwrap();
             assert_eq!(
@@ -1441,6 +1464,10 @@ prompt = "tty"
             "vault.example.com",
             "ftp://localhost",
             "https://",
+            // A fullwidth `＠` is an `@` to a resolver, and http is for `localhost` as
+            // written, not for a fullwidth look-alike.
+            "https://vault\u{ff20}evil.example",
+            "http://\u{ff4c}ocalhost",
         ] {
             let reported = errors(&format!("[vault]\nserver = \"{server}\"\n"));
             assert_eq!(

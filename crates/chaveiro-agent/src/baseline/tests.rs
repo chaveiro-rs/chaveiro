@@ -244,8 +244,8 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
             )
         ),
         Some(proto::UnapprovedVaultSource {
-            source: "https://evil (ana@example.com)".into(),
-            approved: Some("https://v (ana@example.com)".into()),
+            source: "evil (ana@example.com)".into(),
+            approved: Some("v (ana@example.com)".into()),
             unverified: false
         }),
         "(changed server): expected both"
@@ -268,7 +268,7 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
             &source_of("[vaults.extra]\nserver = \"https://v\"\n", "extra")
         ),
         Some(proto::UnapprovedVaultSource {
-            source: "https://v".into(),
+            source: "v".into(),
             approved: None,
             unverified: false
         }),
@@ -285,7 +285,7 @@ fn a_source_counts_as_approved_only_once_someone_approved_it() {
     let config = config_of(text);
     let source = config.vault("default").unwrap().source.clone();
     let new = Some(proto::UnapprovedVaultSource {
-        source: "https://v".into(),
+        source: "v".into(),
         approved: None,
         unverified: false,
     });
@@ -317,7 +317,7 @@ fn only_a_device_used_before_warns_when_the_baseline_is_missing() {
     let config = config_of("[vault]\nserver = \"https://v\"\n");
     let source = config.vault("default").unwrap().source.clone();
     let new = Some(proto::UnapprovedVaultSource {
-        source: "https://v".into(),
+        source: "v".into(),
         approved: None,
         unverified: false,
     });
@@ -350,10 +350,24 @@ fn only_a_device_used_before_warns_when_the_baseline_is_missing() {
 
 #[test]
 fn a_source_reads_as_its_server_and_account_or_its_database() {
-    assert_eq!(source_words("bitwarden https://v ana@example.com"), "https://v (ana@example.com)");
-    assert_eq!(source_words("bitwarden https://v "), "https://v");
+    assert_eq!(source_words("bitwarden https://v ana@example.com"), "v (ana@example.com)");
+    assert_eq!(source_words("bitwarden https://v "), "v");
     assert_eq!(source_words("keepass ~/my vault.kdbx"), "~/my vault.kdbx");
     assert_eq!(source_words("other thing"), "other thing", "(unknown kind): expected as it is");
+}
+
+/// #323: a baseline's words for a source are the configuration's, so the dialog's
+/// "Approved" line and its "Reads now" line are shown the same way.
+#[test]
+fn a_recorded_source_reads_as_the_configured_one_does() {
+    let config = config_of(
+        "[vault]\nserver = \"https://V\u{430}ult.Example.com:443/\"\nemail = \"ana@example.com\"\n",
+    );
+    let source = &config.vault("default").unwrap().source;
+    assert_eq!(source_words(&source.identity()), source.words());
+    assert_eq!(source.words(), "xn--vult-53d.example.com (ana@example.com)");
+    let long = format!("/home/ana/{}/vault.kdbx", "folder/".repeat(20));
+    assert_eq!(source_words(&format!("keepass {long}")), source_words::database_words(&long));
 }
 
 #[test]
@@ -1965,7 +1979,7 @@ fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
     ask(DialogAnswer::Secret("x"), true, wrong);
     assert!(approved().is_empty(), "(wrong password)");
     ask(DialogAnswer::Secret("x"), true, proto::Verdict::Accepted);
-    assert_eq!(approved(), ["https://v".to_owned()].into(), "(approved and applied)");
+    assert_eq!(approved(), ["v".to_owned()].into(), "(approved and applied)");
 }
 
 /// The label a record from before sources were recorded names is read back out of an

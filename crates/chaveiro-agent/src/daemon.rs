@@ -224,6 +224,18 @@ impl OpenVault {
         self.named_table.then(|| self.name.clone())
     }
 
+    /// Its server or database in the words the source warnings show them (see
+    /// [`chaveiro_core::source_words`]), for the audit records about its source.
+    pub(crate) fn source_label_words(&self) -> String {
+        match self.kind {
+            chaveiro_proto::VaultKind::Bitwarden => {
+                chaveiro_core::source_words::server_words(&self.source)
+            }
+            // A database path, or a kind this build does not know: cleaned and cut.
+            _ => chaveiro_core::source_words::database_words(&self.source),
+        }
+    }
+
     /// Whether it holds the served key with `fingerprint`: a vault key is at hand exactly
     /// while its vault is unlocked, so its policy's events and its lock are the vault's.
     pub(crate) fn holds_key(&self, fingerprint: &str) -> bool {
@@ -636,14 +648,14 @@ impl DaemonState {
             crate::vault::NetworkUse::Sync => (AuditAction::Sync, "sync"),
             crate::vault::NetworkUse::Write => (AuditAction::Write, "write"),
         };
+        let shown = vault.source_label_words();
         self.audit.record(AuditEvent {
             purpose: Some(format!(
-                "{what} refused: {} reads a source the configuration baseline does not name \
-                 yet, so its session stays on the device",
-                vault.source
+                "{what} refused: {shown} reads a source the configuration baseline does not \
+                 name yet, so its session stays on the device"
             )),
             reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
-            subject: Some(vault.source.clone()),
+            subject: Some(shown),
             vault: vault.audit_name(),
             ..AuditEvent::new(action, AuditOutcome::Refused)
         });
@@ -714,7 +726,7 @@ impl DaemonState {
             self.audit.record(AuditEvent {
                 purpose: Some(purpose),
                 reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
-                subject: Some(vault.source.clone()),
+                subject: Some(vault.source_label_words()),
                 vault: vault.audit_name(),
                 ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
             });

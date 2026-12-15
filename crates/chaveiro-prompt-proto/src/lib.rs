@@ -1471,8 +1471,8 @@ mod tests {
         let changed = PromptRequest {
             quick_unlock: None,
             unapproved_source: Some(UnapprovedVaultSource {
-                source: "https://evil.example (ana@example.com)".into(),
-                approved: Some("https://vault.example.com (ana@example.com)".into()),
+                source: "evil.example (ana@example.com)".into(),
+                approved: Some("vault.example.com (ana@example.com)".into()),
                 unverified: false,
             }),
             ..vault_unlock_with_hello()
@@ -1481,8 +1481,8 @@ mod tests {
         assert_eq!(
             json["unapproved-source"],
             serde_json::json!({
-                "source": "https://evil.example (ana@example.com)",
-                "approved": "https://vault.example.com (ana@example.com)"
+                "source": "evil.example (ana@example.com)",
+                "approved": "vault.example.com (ana@example.com)"
             })
         );
         let line = serde_json::to_string(&changed).unwrap();

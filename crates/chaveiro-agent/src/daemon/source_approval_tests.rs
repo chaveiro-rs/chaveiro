@@ -163,8 +163,8 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
         FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
     let second = start_one_with(&sandbox, &dialog, logged_out);
     let expected = UnapprovedVaultSource {
-        source: "https://vault.attacker.example (ana@example.com)".into(),
-        approved: Some("https://vault.example.com (ana@example.com)".into()),
+        source: "vault.attacker.example (ana@example.com)".into(),
+        approved: Some("vault.example.com (ana@example.com)".into()),
         unverified: false,
     };
     let default = second.state().vault_for(None).unwrap();
@@ -189,8 +189,8 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
     let record = unapproved_unlock_records(&sandbox).pop().unwrap();
     assert!(
         record.contains(r#""action":"unlock""#)
-            && record.contains("https://vault.attacker.example (ana@example.com)")
-            && record.contains("the baseline names https://vault.example.com (ana@example.com)"),
+            && record.contains("vault.attacker.example (ana@example.com)")
+            && record.contains("the baseline names vault.example.com (ana@example.com)"),
         "(audit): expected the unlock of the new source naming the approved one | received: \
          {record}"
     );
@@ -339,7 +339,7 @@ fn a_missing_baseline_warns_for_a_vault_used_before() {
     assert_eq!(
         dialog.shown()[0].unapproved_source,
         Some(UnapprovedVaultSource {
-            source: "https://vault.example.com (ana@example.com)".into(),
+            source: "vault.example.com (ana@example.com)".into(),
             approved: None,
             unverified: false
         }),
@@ -558,7 +558,7 @@ fn a_vault_added_beside_one_used_before_is_no_first_run() {
     assert_eq!(
         daemon.state().vault_for(Some("evil")).unwrap().service.unapproved_source(),
         Some(UnapprovedVaultSource {
-            source: "https://vault.attacker.example".into(),
+            source: "vault.attacker.example".into(),
             approved: None,
             unverified: false
         }),
@@ -921,6 +921,13 @@ fn nothing_goes_to_the_server_of_an_unchecked_source() {
             },
         )
     });
+    // #323: the record names the server as the warnings show it.
+    let audit = fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
+    let refusal = audit.lines().find(|line| line.contains(r#""action":"sync""#)).unwrap_or("");
+    assert!(
+        refusal.contains(r#""subject":"vault.attacker.example""#),
+        "(sync refusal): expected the subject vault.attacker.example | received: {refusal}"
+    );
     assert_eq!(server.syncs_started(), 0, "(server): expected no sync to reach it");
 }
 
@@ -977,7 +984,7 @@ fn a_login_before_the_check_says_the_configuration_is_not_checked_yet() {
         FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
     let daemon = start_one_with(&sandbox, &dialog, logged_out);
     let expected = UnapprovedVaultSource {
-        source: "https://vault.example.com (ana@example.com)".into(),
+        source: "vault.example.com (ana@example.com)".into(),
         approved: None,
         unverified: true,
     };

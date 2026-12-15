@@ -7,7 +7,8 @@ use std::fmt;
 use super::ApiError;
 
 /// A validated server base URL: `https://host[:port][/path]`, or `http://` for a loopback
-/// host only. No credentials, query or fragment; no trailing slash.
+/// host only. No credentials, query or fragment; no trailing slash. An internationalized
+/// host name is kept in its ASCII form (`xn--…`).
 ///
 /// The configuration layer validates the user's value too. This check is repeated here
 /// because this is where the master password hash leaves the process.
@@ -48,6 +49,21 @@ impl ServerUrl {
         };
         if host.is_empty() {
             return Err(invalid("a host"));
+        }
+        // An internationalized name is reached by its ASCII form (`xn--…`), the form the
+        // dialogs show: the base keeps that form, so every check below and every request
+        // sees the name the resolver looks up.
+        if !host.is_ascii() {
+            let ascii = chaveiro_core::source_words::ascii_host(host)
+                .ok_or(invalid("a host name with an ASCII form"))?;
+            // The host opens the authority, right after `<scheme>://`.
+            let after_host = trimmed.get(scheme.len() + 3 + host.len()..).unwrap_or_default();
+            let rebuilt = format!("{scheme}://{ascii}{after_host}");
+            // The same checks on the ASCII form, reported against what was written.
+            return Self::parse(&rebuilt).map_err(|error| match error {
+                ApiError::InvalidServerUrl { reason, .. } => invalid(reason),
+                other => other,
+            });
         }
         // `127.0.0.01` reads as loopback here but not to `IpAddr`, and some resolvers
         // read a leading zero as octal. Refused, so every parser sees the same address.
@@ -121,6 +137,10 @@ mod tests {
             ("http://localhost:8222", "http://localhost:8222"),
             ("http://127.0.0.1:8222/", "http://127.0.0.1:8222"),
             ("http://[::1]:8222", "http://[::1]:8222"),
+            // An internationalized name is reached by its ASCII form; a Cyrillic `а`
+            // (U+0430) is not a Latin `a`.
+            ("https://B\u{fc}cher.example:8443/vw/", "https://xn--bcher-kva.example:8443/vw"),
+            ("https://v\u{430}ult.example.com", "https://xn--vult-53d.example.com"),
         ] {
             let url = ServerUrl::parse(input).unwrap();
             assert_eq!(url.as_str(), expected, "input {input}");
@@ -148,6 +168,11 @@ mod tests {
             ("http://127.0.0.01", "IPv4 octets without leading zeros"),
             ("http://127.000.000.001:8222", "IPv4 octets without leading zeros"),
             ("https://010.0.0.1", "IPv4 octets without leading zeros"),
+            ("https://vault\u{ff20}evil.example", "a host name with an ASCII form"),
+            // Checked on the ASCII form: fullwidth digits are digits, a leading zero
+            // included.
+            ("http://\u{ff10}127.0.0.1", "IPv4 octets without leading zeros"),
+            ("http://v\u{430}ult.example.com", "https (http only for a loopback host)"),
         ];
         for (input, reason) in cases {
             let error = ServerUrl::parse(input).unwrap_err();

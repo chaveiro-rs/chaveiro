@@ -363,6 +363,13 @@ export component PromptWindow inherits Window {
     out property <bool> list-overflows: root.facts-scroll || root.upper-scrolls;
     // True when the list is taller than its own box.
     out property <bool> facts-scroll: facts-view.content-height > facts-view.height + 1px;
+    // How tall the list is whole, for the tests: one no taller than the list box's
+    // threshold below is never cut, however short the window.
+    out property <length> facts-content-height: facts-view.content-height;
+    // How far the list's longest unbreakable word reaches past the box's width, for the
+    // tests: zero or less when every line wraps inside the box and nothing is cut at the
+    // right.
+    out property <length> facts-width-overflow: facts-layout.min-width - facts-view.width;
     // True when the question, the warning and the list do not fit above the buttons. The
     // host then starts the keyboard on deny rather than on the list: focusing the list
     // would scroll the question and the warning out of view.
@@ -808,7 +815,7 @@ export component PromptWindow inherits Window {
                                     root.report-list();
                                 }
 
-                                VerticalLayout {
+                                facts-layout := VerticalLayout {
                                     padding: 12px;
                                     spacing: Theme.gap;
                                     for fact in root.facts: FactRow {
