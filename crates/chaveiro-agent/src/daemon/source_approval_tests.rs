@@ -277,6 +277,54 @@ fn a_changed_server_names_both_in_the_login_dialog_and_the_approved_login_is_rec
     assert_eq!(unapproved_unlock_records(&sandbox).len(), 1, "(audit): expected no new record");
 }
 
+/// The account a key offered to the baseline names after the vault unlocked.
+fn account_of_the_baseline_key(daemon: &Daemon) -> Option<String> {
+    let key = daemon.state().vault_key_for_baseline().expect("(baseline key): expected a key");
+    key.account().map(str::to_owned)
+}
+
+/// #375, review: the baseline key names the account the session holds. A login names an
+/// email of its own, which wins over the file's, so the file's email says nothing of whose
+/// key it is.
+#[test]
+fn the_baseline_key_names_the_account_that_logged_in_and_not_the_one_the_file_names() {
+    // The file names `ana`; the server's account, which the login reaches, is `mallory`.
+    let sandbox = Sandbox::new("source-key-account", &server_vault("https://vault.example.com"));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let mallory = FakeVaultAccount::logged_out().with_email("mallory@example.com");
+    let daemon = start_one_with(&sandbox, &dialog, mallory);
+    let logged_in = call(
+        &daemon,
+        None,
+        &Request::VaultLogin {
+            email: Some("mallory@example.com".into()),
+            accept_kdf_change: false,
+        },
+    );
+    assert!(matches!(logged_in, Response::Vault(_)), "(vault login): received: {logged_in:?}");
+    assert_eq!(
+        account_of_the_baseline_key(&daemon).as_deref(),
+        Some("bitwarden https://vault.example.com mallory@example.com"),
+        "(account of the key): expected the session's account, not the file's ana"
+    );
+}
+
+/// #375, review: a file with no email names nobody, so the key names the account that
+/// unlocked, never an empty one that matches anyone.
+#[test]
+fn the_baseline_key_of_a_file_with_no_email_names_the_account_that_unlocked() {
+    let sandbox =
+        Sandbox::new("source-key-no-email", "\n[vault]\nserver = \"https://vault.example.com\"\n");
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_one(&sandbox, &dialog);
+    unlock(&daemon, None);
+    assert_eq!(
+        account_of_the_baseline_key(&daemon).as_deref(),
+        Some("bitwarden https://vault.example.com ana@example.com"),
+        "(account of the key): expected the account that unlocked"
+    );
+}
+
 #[test]
 fn an_approved_source_unlocks_without_a_warning_or_a_record() {
     let config = server_vault("https://vault.example.com");

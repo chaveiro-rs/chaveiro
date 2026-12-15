@@ -1557,14 +1557,19 @@ a key file alone has no such secret and gives no key.
 
 The key is named after the server (or the database path), not the account, so another
 account of the same server derives a key under the same name. A master key change of the
-vault the baseline names seals the baseline again with the new key, at once, so a restart
-finds it trusted. A different key under the same name from an account the baseline does
-not name, as after changing `email` in the file and logging in again, does not: the agent
-drops it, leaves the baseline as it is, and signs nothing with it, since a program that
-knows its own account's key could otherwise forge a baseline that verifies. That account
-seals the baseline once a dialog approves its source (the warning of its vault's dialog,
-or a reload). A change of email on the account itself, made in the server, keeps the user
-key, and so the key and the baseline.
+vault seals the baseline again with the new key, at once, so a restart finds it trusted:
+for the account the baseline names, or the account that derived the key the agent holds
+now. A different key under the same name from another account, as after changing `email`
+in the file or logging in with another email, does not: the agent drops it, leaves the
+baseline as it is, and signs nothing with it later either, whatever the baseline's state,
+since a program that knows its own account's key could otherwise forge a baseline that
+verifies. That account seals the baseline once a dialog approves its source (the warning
+of its vault's dialog, or a reload). The account is the one the session holds, not the
+file's `email`, and an account with no email never counts. A change of email on the
+account itself, made in the server, keeps the user key, and so the key and the baseline.
+A KeePass database has no account: a different database written at the same path, with
+another password, cannot be told apart from a master key change of the one the baseline
+names.
 
 What a start does:
 

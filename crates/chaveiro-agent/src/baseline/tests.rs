@@ -620,7 +620,7 @@ fn a_new_vault_key_under_the_same_id_seals_the_baseline_again() {
 /// The key `byte` makes for the vault called `default`, as the account `email` on the
 /// server of [`DEFAULT_KEY_ID`] derives it: the id is the server alone, whoever the account.
 fn account_key(email: &str, byte: u8) -> MacKey {
-    mac_key(DEFAULT_KEY_ID, byte).with_account(format!("bitwarden https://v {email}"))
+    mac_key(DEFAULT_KEY_ID, byte).with_account(Some(format!("bitwarden https://v {email}")))
 }
 
 const ANA_VAULT: &str = "[vaults.default]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n";
@@ -686,6 +686,100 @@ fn a_new_key_from_an_account_the_user_approved_seals_the_baseline_again() {
     assert_eq!(next.offer(account_key("ana.new@example.com", 9)), Offer::Recorded, "(approved)");
     let later = next_start_checking_the_default_vault(&file, &changed);
     assert_eq!(later.offer(account_key("ana.new@example.com", 9)), Offer::Verified, "(next start)");
+}
+
+/// Review of #378: a foreign key is dropped whatever the standing, or it would sign the
+/// next write: here a reload the user approved after the file was refused.
+#[test]
+fn a_foreign_key_is_never_held_to_sign_a_later_write() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let next = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(next.offer(account_key("ana@example.com", 7)), Offer::Verified, "(start)");
+    next.refused("the file loosens work".to_owned());
+
+    assert_eq!(next.offer(account_key("mallory@example.com", 9)), Offer::Nothing, "(refused)");
+    next.adopt(&config_of(ANA_VAULT), &[]);
+    let later = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(
+        later.offer(account_key("ana@example.com", 7)),
+        Offer::Verified,
+        "(after the approved reload): expected the baseline sealed by the account it names"
+    );
+}
+
+/// Review of #378: a master key change of an account nothing in this run names (a device
+/// with no baseline before, nothing approved) is still a rekey of the same account.
+#[test]
+fn a_master_key_change_of_the_account_the_held_key_came_from_seals_it_again() {
+    let config = config_of(ANA_VAULT);
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    // A device used before whose baseline went missing: not a first run, nothing approved.
+    let baseline = baseline_over(&file, &audit, &config, true);
+    baseline.begin(&config, &[], true, BTreeSet::new(), None);
+    assert_eq!(baseline.offer(account_key("ana@example.com", 7)), Offer::Recorded, "(first key)");
+
+    assert_eq!(
+        baseline.offer(account_key("mallory@example.com", 9)),
+        Offer::Nothing,
+        "(another account): expected it dropped"
+    );
+    assert_eq!(
+        baseline.offer(account_key("ana@example.com", 8)),
+        Offer::Recorded,
+        "(same account, new master key)"
+    );
+    let next = baseline_over(&file, &audit, &config, true);
+    assert_eq!(next.offer(account_key("ana@example.com", 8)), Offer::Verified, "(next start)");
+}
+
+/// Review of #378: an empty email matches whoever logs in, so it never vouches for a key.
+#[test]
+fn a_key_of_an_account_with_no_email_never_seals_the_baseline_again() {
+    let nameless = "[vaults.default]\nserver = \"https://v\"\n";
+    let account = |byte: u8| {
+        mac_key(DEFAULT_KEY_ID, byte).with_account(Some("bitwarden https://v ".to_owned()))
+    };
+    let file = recorded_by_the_default_vault(nameless, 7);
+    let next = next_start_checking_the_default_vault(&file, nameless);
+    assert_eq!(next.offer(account(7)), Offer::Verified, "(start)");
+    assert_eq!(next.offer(account(9)), Offer::Nothing, "(an empty email vouches for nobody)");
+}
+
+#[test]
+fn the_account_of_a_session_is_the_one_it_holds_and_not_the_one_the_file_names() {
+    let named = config_of(ANA_VAULT).vault("default").unwrap().source.clone();
+    let unnamed = config_of("[vaults.default]\nserver = \"https://v\"\n")
+        .vault("default")
+        .unwrap()
+        .source
+        .clone();
+    let keepass = config_of("[vaults.default]\nkind = \"keepass\"\npath = \"~/a.kdbx\"\n")
+        .vault("default")
+        .unwrap()
+        .source
+        .clone();
+    assert_eq!(
+        account_identity(&named, "ANA@example.com").as_deref(),
+        Some("bitwarden https://v ana@example.com"),
+        "(same account, other case): expected the file's own words"
+    );
+    assert_eq!(
+        account_identity(&named, "mallory@example.com").as_deref(),
+        Some("bitwarden https://v mallory@example.com"),
+        "(another account than the file names)"
+    );
+    assert_eq!(
+        account_identity(&unnamed, "mallory@example.com").as_deref(),
+        Some("bitwarden https://v mallory@example.com"),
+        "(a file with no email)"
+    );
+    assert_eq!(account_identity(&named, " "), None, "(a session with no email)");
+    assert_eq!(
+        account_identity(&keepass, "").as_deref(),
+        Some("keepass ~/a.kdbx"),
+        "(a database has no account)"
+    );
 }
 
 #[test]

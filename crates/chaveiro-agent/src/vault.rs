@@ -4093,6 +4093,13 @@ pub(crate) mod tests {
             }
         }
 
+        /// The same account on the server under another email, as one that the file does not
+        /// name.
+        pub(crate) fn with_email(mut self, email: &str) -> Self {
+            self.email = email.to_owned();
+            self
+        }
+
         /// The cached account after the master password changed elsewhere and a sync
         /// brought it: the same user key, now wrapped under `password`.
         pub(crate) fn rewrapped_under(mut self, password: &str) -> Self {

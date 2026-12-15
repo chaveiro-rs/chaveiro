@@ -129,10 +129,17 @@ impl MacKey {
         Self { id: Self::id_of_vault(source), account: None, bytes: derived }
     }
 
-    /// This key, noted as derived by the account `identity` (see [`MacKey::account`]).
-    pub(crate) fn with_account(mut self, identity: String) -> Self {
-        self.account = Some(identity);
+    /// This key, noted as derived by the account `identity` (see [`MacKey::account`]);
+    /// `None` when the account is not known.
+    pub(crate) fn with_account(mut self, identity: Option<String>) -> Self {
+        self.account = identity;
         self
+    }
+
+    /// The account this key was derived by, for tests of what the daemon notes.
+    #[cfg(test)]
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.account.as_deref()
     }
 
     /// The id of the key of the vault named `source`.
@@ -966,7 +973,10 @@ fn account_may_reseal(inner: &Inner, identity: Option<&str>) -> bool {
     if inner.first_run {
         return true;
     }
-    let Some(identity) = identity else { return false };
+    // An empty email matches whoever logs in: it names no account.
+    let Some(identity) = identity.filter(|identity| names_an_account(identity)) else {
+        return false;
+    };
     if inner.approved_sources.iter().any(|(_, approved)| approved == identity) {
         return true;
     }
@@ -974,6 +984,37 @@ fn account_may_reseal(inner: &Inner, identity: Option<&str>) -> bool {
     verified.sources.values().any(|known| known == identity)
         // A record from before sources were recorded names the label alone.
         || verified.labels.values().any(|known| label_of_identity(identity) == Some(known))
+}
+
+/// Whether `identity`, as [`VaultSource::identity`] writes it, names an account: a
+/// Bitwarden source with an empty email names none.
+fn names_an_account(identity: &str) -> bool {
+    match identity.strip_prefix("bitwarden ") {
+        Some(rest) => rest.rsplit(' ').next().is_some_and(|email| !email.is_empty()),
+        None => true,
+    }
+}
+
+/// The identity of the account that unlocked the vault reading `source`, whose server
+/// session is held by `actual_email`: not what the configuration says, since a login may
+/// name another account than the file's (or the file may name none). `None` when the
+/// session names no account.
+pub(crate) fn account_identity(source: &VaultSource, actual_email: &str) -> Option<String> {
+    match source {
+        VaultSource::Bitwarden { server, email } => {
+            let actual = actual_email.trim();
+            if actual.is_empty() {
+                return None;
+            }
+            // The file's own words when it names the same account, so it reads as what
+            // the baseline records.
+            if email.as_deref().is_some_and(|named| named.eq_ignore_ascii_case(actual)) {
+                return Some(source.identity());
+            }
+            Some(format!("bitwarden {server} {actual}"))
+        }
+        VaultSource::KeePass { .. } => Some(source.identity()),
+    }
 }
 
 /// The label within what [`VaultSource::identity`] writes: the server of a Bitwarden
@@ -1495,7 +1536,14 @@ impl ConfigBaseline {
         let rekeyed = inner.keys.get(&id).is_some_and(|held| held.bytes != key.bytes);
         let trusted_now =
             !inner.unwritten && matches!(inner.standing, Standing::Verified | Standing::Recorded);
-        if rekeyed && trusted_now && !account_may_reseal(&inner, key.account.as_deref()) {
+        // The same account anew under a new master key needs no name to be known: it is the
+        // key it replaces, from the same account. Anything else must be an account the
+        // baseline names or the user approved.
+        let same_account = rekeyed
+            && key.account.as_deref().is_some_and(names_an_account)
+            && inner.keys.get(&id).is_some_and(|held| held.account == key.account);
+        // Whatever the standing: a key kept here would sign the next write.
+        if rekeyed && !same_account && !account_may_reseal(&inner, key.account.as_deref()) {
             return Offer::Nothing;
         }
         inner.keys.insert(id.clone(), key);
