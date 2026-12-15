@@ -16,12 +16,12 @@ use chaveiro_platform::local_time::UtcOffsets;
 use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
-    KeepassCreated, KeepassKeyChanged, MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey,
-    SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten,
-    VaultHistory, VaultHistoryField, VaultHistoryWritten, VaultItem, VaultItemType,
-    VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow, VaultSourceApproved,
-    VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied, VaultWritten, local_time_words,
-    parse_rfc3339_utc, utc_time_words,
+    KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged, MachineNote,
+    Problem, SHORT_ITEM_ID_LENGTH, SshKey, SshKeyCertificate, SshKeyCertificateState, SshKeyState,
+    VaultFolder, VaultFolderWritten, VaultHistory, VaultHistoryField, VaultHistoryWritten,
+    VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow,
+    VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
+    VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -518,6 +518,77 @@ pub fn keepass_created(created: &KeepassCreated) -> String {
         "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
     ));
     text.push_str(&settings);
+    text
+}
+
+/// A history limit in words: `none` for -1, else the count.
+fn history_limit_words(limit: i64, bytes: bool) -> String {
+    if limit < 0 {
+        return tr!("no limit").to_owned();
+    }
+    if bytes {
+        // Whole MiB are named as such; anything else in bytes, so the number stays exact.
+        const MIB: i64 = 1024 * 1024;
+        if limit % MIB == 0 {
+            return format!("{} MiB", limit / MIB);
+        }
+        return format!("{limit} B");
+    }
+    limit.to_string()
+}
+
+/// `chaveiro vault keepass settings`: the settings of the database, one per line. Names and
+/// numbers only; the file holds no secret among them.
+#[must_use]
+pub fn keepass_settings(settings: &KeepassSettings) -> String {
+    let on_off = |on: bool| if on { tr!("on") } else { tr!("off") };
+    let bin = match (&settings.recycle_bin_group, settings.recycle_bin) {
+        (Some(group), true) => tr!("on, in {group}", group = group),
+        (None, true) => tr!("on, the folder is made on the first delete").to_owned(),
+        (_, false) => on_off(false).to_owned(),
+    };
+    let rows = [
+        (tr!("Database"), settings.path.clone()),
+        (tr!("Format"), settings.format.clone()),
+        (tr!("Name"), settings.name.clone()),
+        (tr!("Description"), settings.description.clone()),
+        (tr!("Cipher"), settings.cipher.clone()),
+        (tr!("Compression"), settings.compression.clone()),
+        (tr!("Key derivation"), settings.key_derivation.clone()),
+        (tr!("Recycle bin"), bin),
+        (tr!("Versions kept"), history_limit_words(settings.history_max_items, false)),
+        (tr!("History size"), history_limit_words(settings.history_max_size, true)),
+    ];
+    let width = rows.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0);
+    let mut text = String::new();
+    for (label, value) in rows {
+        let padding = " ".repeat(width - label.chars().count());
+        let _ = writeln!(text, "{label}:{padding} {value}");
+    }
+    text
+}
+
+/// `chaveiro vault keepass settings <option>...`: what changed, and what it means.
+#[must_use]
+pub fn keepass_settings_changed(answer: &KeepassSettingsChanged) -> String {
+    let mut text = tr!(
+        "Changed {settings} of {path}.\n",
+        settings = answer.changed.join(", "),
+        path = answer.settings.path
+    );
+    text.push_str(&keepass_settings(&answer.settings));
+    if answer.prunes_history {
+        text.push_str(tr!(
+            "A lower limit deletes the older versions of an item the next time it is saved.\n"
+        ));
+    }
+    if let Some(problem) = &answer.sync_problem {
+        text.push_str(&tr!(
+            "The server has it, but this device does not show it yet: {problem}. \
+             `chaveiro vault sync` brings it.\n",
+            problem = problem
+        ));
+    }
     text
 }
 
@@ -3983,6 +4054,69 @@ mod tests {
         assert_translated_around("keepass created", &["vault.kdbx", "vault.keyx"], || {
             keepass_created(&created_database(Some("/home/ana/vault.keyx"), true))
         });
+    }
+
+    fn sample_keepass_settings() -> KeepassSettings {
+        KeepassSettings {
+            path: "/home/ana/vault.kdbx".into(),
+            format: "KDBX 4.0".into(),
+            name: "Home".into(),
+            description: String::new(),
+            cipher: "aes256".into(),
+            compression: "gzip".into(),
+            key_derivation: "Argon2id, 64 MiB, 10 passes, 2 lanes".into(),
+            kdf: "argon2id".into(),
+            kdf_memory_mib: Some(64),
+            kdf_iterations: Some(10),
+            kdf_parallelism: Some(2),
+            kdf_rounds: None,
+            recycle_bin: true,
+            recycle_bin_group: Some("Recycle Bin".into()),
+            history_max_items: 10,
+            history_max_size: 6 * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn the_settings_are_listed_one_per_line_with_the_limits_in_words() {
+        let shown = keepass_settings(&sample_keepass_settings());
+        assert_eq!(
+            shown,
+            "Database:       /home/ana/vault.kdbx\nFormat:         KDBX 4.0\nName:           \
+             Home\nDescription:    \nCipher:         aes256\nCompression:    gzip\nKey \
+             derivation: Argon2id, 64 MiB, 10 passes, 2 lanes\nRecycle bin:    on, in \
+             Recycle Bin\nVersions kept:  10\nHistory size:   6 MiB\n"
+        );
+        let unlimited = KeepassSettings {
+            recycle_bin: false,
+            history_max_items: -1,
+            history_max_size: -1,
+            ..sample_keepass_settings()
+        };
+        let shown = keepass_settings(&unlimited);
+        assert!(shown.contains("Recycle bin:    off\n"), "{shown}");
+        assert!(shown.contains("Versions kept:  no limit\n"), "{shown}");
+        assert!(shown.contains("History size:   no limit\n"), "{shown}");
+        let odd = KeepassSettings { history_max_size: 1500, ..sample_keepass_settings() };
+        assert!(keepass_settings(&odd).contains("History size:   1500 B\n"));
+    }
+
+    #[test]
+    fn a_changed_setting_is_named_and_a_lower_history_limit_warns() {
+        let answer = KeepassSettingsChanged {
+            changed: vec!["cipher".into(), "history-max-items".into()],
+            settings: sample_keepass_settings(),
+            prunes_history: true,
+            sync_problem: None,
+        };
+        let text = keepass_settings_changed(&answer);
+        assert!(
+            text.starts_with("Changed cipher, history-max-items of /home/ana/vault.kdbx.\n"),
+            "{text}"
+        );
+        assert!(text.contains("deletes the older versions of an item the next time"), "{text}");
+        let quiet = KeepassSettingsChanged { prunes_history: false, ..answer };
+        assert!(!keepass_settings_changed(&quiet).contains("deletes the older"));
     }
 
     #[test]

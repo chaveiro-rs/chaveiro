@@ -140,6 +140,9 @@ msgstr "Cria um novo banco de dados KeePass (KDBX 4, Argon2id). O agente\npede a
 msgid "Change the master key of the KeePass database the agent serves.\nThe agent asks for the current password, then the new one\ntwice unless --keep-password; quick unlock turns off"
 msgstr "Troca a chave mestra do banco de dados KeePass que o agente serve.\nO agente pede a senha atual e depois a nova duas vezes, a menos\nque --keep-password; o desbloqueio rápido é desativado"
 
+msgid "Show the KeePass database's key derivation, cipher, compression,\nname, description, recycle bin and history limits. With an\noption below, change them: the agent asks first, and for the\nmaster password when the key derivation gets cheaper to guess"
+msgstr "Mostra a derivação de chave, a cifra, a compressão, o nome, a\ndescrição, a lixeira e os limites de histórico do banco de dados\nKeePass. Com uma opção abaixo, altera-os: o agente pergunta antes,\ne pede a senha mestra quando a derivação de chave fica mais barata de adivinhar"
+
 msgid "Open the agent's password manager window, or bring it forward"
 msgstr "Abre a janela do gerenciador de senhas do agente ou a traz à frente"
 
@@ -265,6 +268,42 @@ msgstr "Abre o banco de dados só com a senha daqui em diante\n(vault keepass ch
 
 msgid "Keep the master password and change the key file only\n(vault keepass change-key)"
 msgstr "Mantém a senha mestra e troca só o arquivo de chave\n(vault keepass change-key)"
+
+msgid "The database's description (vault keepass settings)"
+msgstr "A descrição do banco de dados (vault keepass settings)"
+
+msgid "aes256, chacha20 or twofish (vault keepass settings)"
+msgstr "aes256, chacha20 ou twofish (vault keepass settings)"
+
+msgid "gzip or none (vault keepass settings)"
+msgstr "gzip ou none (vault keepass settings)"
+
+msgid "argon2id, argon2d or aes-kdf (vault keepass settings). Moving to\na cheaper function, or lowering a number below, asks for the\nmaster password"
+msgstr "argon2id, argon2d ou aes-kdf (vault keepass settings). Trocar por\numa função mais barata, ou baixar um número abaixo, pede a\nsenha mestra"
+
+msgid "Argon2 memory, 1 to 1024 MiB (vault keepass settings)"
+msgstr "Memória do Argon2, de 1 a 1024 MiB (vault keepass settings)"
+
+msgid "Argon2 passes, 1 to 1024; memory times passes is at most\n32768 MiB (vault keepass settings)"
+msgstr "Passagens do Argon2, de 1 a 1024; memória vezes passagens\nno máximo 32768 MiB (vault keepass settings)"
+
+msgid "Argon2 lanes, 1 to 64 (vault keepass settings)"
+msgstr "Pistas do Argon2, de 1 a 64 (vault keepass settings)"
+
+msgid "AES-KDF rounds, 60000 to 1000000000 (vault keepass settings)"
+msgstr "Rodadas do AES-KDF, de 60000 a 1000000000 (vault keepass settings)"
+
+msgid "Start from the KeePassXC defaults: Argon2id, 64 MiB, 10\npasses, 2 lanes (vault keepass settings)"
+msgstr "Parte dos padrões do KeePassXC: Argon2id, 64 MiB, 10\npassagens, 2 pistas (vault keepass settings)"
+
+msgid "Whether deleting moves an item to the recycle bin (vault\nkeepass settings)"
+msgstr "Se apagar move um item para a lixeira (vault\nkeepass settings)"
+
+msgid "How many earlier versions an entry keeps, 0 to 100000, or\nnone (vault keepass settings)"
+msgstr "Quantas versões anteriores uma entrada guarda, de 0 a 100000,\nou none (vault keepass settings)"
+
+msgid "How many MiB of earlier versions an entry keeps, 0 to 1024,\nor none (vault keepass settings)"
+msgstr "Quantos MiB de versões anteriores uma entrada guarda, de 0 a\n1024, ou none (vault keepass settings)"
 
 msgid "How many log entries to show (log; default 20)"
 msgstr "Quantas entradas do registro mostrar (log; padrão 20)"
@@ -652,6 +691,60 @@ msgstr "Banco de dados KeePass {path} criado ({key_derivation}).\n"
 msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
 msgstr "Para o agente servi-lo, ponha estas linhas na configuração e reinicie o agente:\n"
 
+msgid "no limit"
+msgstr "sem limite"
+
+msgid "on"
+msgstr "ligada"
+
+msgid "off"
+msgstr "desligada"
+
+msgid "on, in {group}"
+msgstr "ligada, em {group}"
+
+msgid "on, the folder is made on the first delete"
+msgstr "ligada, a pasta é criada no primeiro apagar"
+
+msgid "Database"
+msgstr "Banco de dados"
+
+msgid "Format"
+msgstr "Formato"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Description"
+msgstr "Descrição"
+
+msgid "Cipher"
+msgstr "Cifra"
+
+msgid "Compression"
+msgstr "Compressão"
+
+msgid "Key derivation"
+msgstr "Derivação de chave"
+
+msgid "Recycle bin"
+msgstr "Lixeira"
+
+msgid "Versions kept"
+msgstr "Versões guardadas"
+
+msgid "History size"
+msgstr "Tamanho do histórico"
+
+msgid "Changed {settings} of {path}.\n"
+msgstr "Alterado {settings} de {path}.\n"
+
+msgid "A lower limit deletes the older versions of an item the next time it is saved.\n"
+msgstr "Um limite menor apaga as versões mais antigas de um item na próxima vez que ele for salvo.\n"
+
+msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
+msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `chaveiro vault sync` o traz.\n"
+
 msgid "Changed the master password of {path}.\n"
 msgstr "Senha mestra de {path} trocada.\n"
 
@@ -711,9 +804,6 @@ msgstr " A senha foi gerada: `chaveiro vault get {short_id}` a imprime."
 
 msgid " Its password was generated: run `chaveiro vault sync`, then `chaveiro vault get {short_id}` prints it."
 msgstr " A senha foi gerada: execute `chaveiro vault sync`; depois `chaveiro vault get {short_id}` a imprime."
-
-msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
-msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `chaveiro vault sync` o traz.\n"
 
 msgid "The recycle bin holds no folders.\n"
 msgstr "A lixeira não guarda nenhuma pasta.\n"
@@ -1368,6 +1458,9 @@ msgstr "Senha mestra, para a pasta {folder}: "
 
 msgid "Master password, to empty the recycle bin of {path} for good: "
 msgstr "Senha mestra, para esvaziar de vez a lixeira de {path}: "
+
+msgid "Master password, to loosen the key derivation of {path}: "
+msgstr "Senha mestra, para enfraquecer a derivação de chave de {path}: "
 
 msgid "Current master password of {path}: "
 msgstr "Senha mestra atual de {path}: "
