@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaveiro_i18n::{tr, trn};
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, Response, SecretText, SshKey,
-    SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultItem, VaultItemType,
+    SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultItem, VaultItemType, VaultMoved,
     VaultQuickUnlock, VaultRow, VaultState, VaultStatus, VaultWritten, capability,
 };
 
@@ -273,6 +273,8 @@ struct Moving {
     /// the line that waits for the dialog says so, as the dialog does. The agent's answer
     /// has the last word on the notice after it.
     for_good: bool,
+    /// The vault the item moves to, for a move to another vault.
+    to: Option<String>,
 }
 
 /// The trash, while the list shows it in place of the vault's items.
@@ -2196,6 +2198,7 @@ impl AppModel {
             then_select: None,
             restore: true,
             for_good: false,
+            to: None,
         });
         self.vault_notice = None;
         vec![Effect::Run(Job::WriteItem { write, what: ItemWrite::Restore { item_id } })]
@@ -2224,9 +2227,67 @@ impl AppModel {
             then_select,
             restore: false,
             for_good: self.trash_deletes_for_good(),
+            to: None,
         });
         self.vault_notice = None;
         vec![Effect::Run(Job::WriteItem { write, what: ItemWrite::Trash { item_id } })]
+    }
+
+    /// The vaults the selected item may move to: beside several, each other one that is
+    /// unlocked and written, when the chosen vault is unlocked too and the agent moves
+    /// items. Empty when the item cannot go anywhere, so the action is not offered.
+    #[must_use]
+    pub fn move_targets(&self) -> Vec<String> {
+        if !self.several_vaults()
+            || self.trash.is_some()
+            || !self.unlocked()
+            || self.capable("vault-move") != Some(true)
+        {
+            return Vec::new();
+        }
+        let chosen = self.chosen_vault_name().unwrap_or_default();
+        self.vault_rows()
+            .iter()
+            .filter(|row| {
+                row.name != chosen
+                    && row.status.state == VaultState::Unlocked
+                    && VaultOffers::of(Some(&row.status)).write()
+            })
+            .map(|row| row.name.clone())
+            .collect()
+    }
+
+    /// Moves the selected item to the vault `to`. The daemon's dialog is the confirmation,
+    /// and the daemon does the move: the window sends the item's id and the vault's name.
+    pub fn move_selected_to(&mut self, to: &str) -> Vec<Effect> {
+        if self.write_waiting()
+            || self.form_open()
+            || !self.move_targets().iter().any(|target| target == to)
+        {
+            return Vec::new();
+        }
+        let Some(item) = self.selected_item() else { return Vec::new() };
+        if self.write_block(Some(item), true).is_some() {
+            return Vec::new();
+        }
+        let item_id = item.id.clone();
+        let then_select = self.selected_position().and_then(|position| {
+            let next = self.visible.get(position + 1);
+            let before = position.checked_sub(1).and_then(|before| self.visible.get(before));
+            next.or(before).and_then(|index| self.catalog.get(*index)).map(|item| item.id.clone())
+        });
+        let write = self.next_request();
+        self.moving = Some(Moving {
+            write,
+            item_id: item_id.clone(),
+            then_select,
+            restore: false,
+            for_good: self.trash_deletes_for_good(),
+            to: Some(to.to_owned()),
+        });
+        self.vault_notice = None;
+        let what = ItemWrite::MoveTo { item_id, to: to.to_owned() };
+        vec![Effect::Run(Job::WriteItem { write, what })]
     }
 
     /// Reads the items again, now or right after the fetch on its way.
@@ -2271,6 +2332,7 @@ impl AppModel {
             ItemWrite::Trash { .. } if asked_to_delete => WriteKind::Delete,
             ItemWrite::Trash { .. } => WriteKind::Trash,
             ItemWrite::Restore { .. } => WriteKind::Restore,
+            ItemWrite::MoveTo { .. } => WriteKind::Move,
             _ => WriteKind::Save,
         };
         let item_id = what.item_id();
@@ -2287,6 +2349,15 @@ impl AppModel {
         };
         let mut effects = vec![Effect::PollNow];
         match outcome {
+            Ok(Response::VaultMoved(moved)) => {
+                effects.extend(self.fetch_items_now());
+                self.drop_listed(&moved.from_id);
+                if then_select.is_some() {
+                    self.select_id(then_select);
+                    self.refilter();
+                }
+                self.vault_notice = Some(Self::moved_notice(&moved, now));
+            }
             Ok(Response::VaultWritten(written)) => {
                 effects.extend(self.fetch_items_now());
                 self.vault_notice = Some(self.written_notice(kind, &written, now));
@@ -2342,7 +2413,10 @@ impl AppModel {
                         _ => {}
                     }
                 }
-                let (tone, text) = words::write_failure_words(kind, &error);
+                let (tone, text) = match what {
+                    ItemWrite::MoveTo { to, .. } => words::move_to_failure_words(to, &error),
+                    _ => words::write_failure_words(kind, &error),
+                };
                 self.write_failed(kind, ours, tone, text);
             }
         }
@@ -2382,6 +2456,39 @@ impl AppModel {
         Notice::passing(Tone::Good, text, now)
     }
 
+    /// What the vault line says after a move went through.
+    fn moved_notice(moved: &VaultMoved, now: Instant) -> Notice {
+        let (item, from, to) = (&moved.item, &moved.from, &moved.to);
+        if let Some(problem) = &moved.sync_problem {
+            return Notice::lasting(
+                Tone::Caution,
+                tr!(
+                    "Moved {item} to {to}, but this device shows the change only after the next \
+                     sync: {problem}",
+                    item = item,
+                    to = to,
+                    problem = problem
+                ),
+            );
+        }
+        let text = if moved.deleted_for_good {
+            tr!(
+                "Moved {item} to {to}; the original in {from} was deleted for good.",
+                item = item,
+                from = from,
+                to = to
+            )
+        } else {
+            tr!(
+                "Moved {item} to {to}; the original is in the trash of {from}.",
+                item = item,
+                from = from,
+                to = to
+            )
+        };
+        Notice::passing(Tone::Good, text, now)
+    }
+
     fn write_failed(&mut self, kind: WriteKind, ours: bool, tone: Tone, text: String) {
         if !ours {
             return;
@@ -2398,6 +2505,14 @@ impl AppModel {
         let master = self.vault().and_then(|vault| vault.cli_gate.as_deref()) == Some("master");
         // One whole sentence for each answer and action, so no language has to glue pieces.
         match &self.moving {
+            Some(Moving { item_id, to: Some(to), .. }) => {
+                let name = self
+                    .catalog
+                    .position_of(item_id)
+                    .and_then(|index| self.catalog.get(index))
+                    .map_or_else(|| tr!("the item").to_owned(), display_name);
+                tr!("Answer the chaveiro dialog to move {name} to {to}…", name = name, to = to)
+            }
             Some(moving) => {
                 let name = self
                     .catalog
@@ -2455,6 +2570,11 @@ impl AppModel {
             can_create_kinds: ItemKind::ALL.map(|kind| can_create && self.creates(kind)),
             can_edit: item_free && edit_block.is_none(),
             can_trash: item_free && trash_block.is_none(),
+            move_targets: if item_free && trash_block.is_none() {
+                self.move_targets()
+            } else {
+                Vec::new()
+            },
             can_restore: item_free && self.trash.is_some(),
             deletes_for_good,
             blocked: Self::write_block_words(

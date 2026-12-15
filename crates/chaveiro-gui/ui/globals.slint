@@ -291,6 +291,8 @@ export global App {
     in property <bool> can-create-identity;
     in property <bool> can-edit;
     in property <bool> can-trash;
+    // The vaults the selected item may move to; empty when it may not move.
+    in property <[string]> move-targets;
     // The trash button deletes for good: the vault has no trash to move the item to.
     in property <bool> trash-deletes-for-good;
     in property <bool> can-restore;
@@ -505,6 +507,8 @@ export global Actions {
     callback edit-item();
     callback trash-item();
     callback restore-item();
+    // Moves the selected item to the vault of this name.
+    callback move-item(string);
     callback withdraw-write();
     // Lists the trash (true) or the vault's items (false).
     callback show-trash(bool);

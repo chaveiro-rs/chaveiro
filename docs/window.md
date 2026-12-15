@@ -265,6 +265,28 @@ A write that still comes back unknown turns them off too.
 The trash button also moves SSH key items to the trash when the agent lists them as
 trashable; Edit stays for the kinds above. With an agent older than that list, only logins.
 
+### Moving an item to another vault
+
+With two or more vaults unlocked, **Move to** beside a selected item lists the other unlocked
+vaults that take writes. Picking one sends the move to the agent, which does it as
+[`chaveiro vault move`](command-line.md#moving-an-item-to-another-vault) does. Its dialog names both
+vaults, what changes on the way and what stays behind. When the agent writes the copy, the
+item leaves the list and the window names both vaults. The original goes to its vault's
+trash, or is deleted for good when that vault has no trash.
+
+The window shows the agent's words when a move fails. A refusal ("not carried", "named by
+an entry", and the like) changes nothing. When the copy did not read back as written, the
+original stays where it was. In two cases the item ends up in both vaults, and the notice
+is red: the original could not be removed, or it changed while the copy was written and the
+agent kept it. Compare the two copies and remove one yourself. When something else
+removed the original during the move, the notice says the item is in the other vault only.
+When the other vault did not answer the write of the copy, or the agent's answer was lost,
+the other vault may hold a copy even so: the notice names it and asks you to sync it and
+look there before you try again. When the window could not reach the agent at all, nothing
+was written, and the notice says only that. A locked vault is named too. Move to is absent with one
+vault, beside a locked vault, in the trash, and with an agent that does not list
+`vault-move`.
+
 The form keeps typed secrets in memory that is wiped when it closes, and clears them from
 the window's fields then. Closing the form, locking the vault and hiding the window in the
 tray all close it, unless its dialog is up.

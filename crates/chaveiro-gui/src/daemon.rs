@@ -30,8 +30,12 @@ pub enum DaemonError {
     /// The agent took no connection, or gave no answer, in the time a client waits for
     /// one: it hangs, or is suspended. The message names what was waited for.
     NoAnswer(String),
-    /// The connection failed, or the answer could not be read.
+    /// The connection failed, or the answer could not be read, once the request may have
+    /// been sent.
     Failed(String),
+    /// The request was not sent: no connection was made, or the daemon cannot take it.
+    /// Nothing reached the agent.
+    NotSent(String),
 }
 
 impl fmt::Display for DaemonError {
@@ -44,7 +48,9 @@ impl fmt::Display for DaemonError {
                 )
             }
             Self::Refused(error) => write!(f, "{error}"),
-            Self::NoAnswer(message) | Self::Failed(message) => f.write_str(message),
+            Self::NoAnswer(message) | Self::Failed(message) | Self::NotSent(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -72,7 +78,7 @@ pub trait Daemon: Send + Sync {
     /// See [`DaemonError`].
     fn call_in_vault(&self, vault: &str, request: &Request) -> Result<Response, DaemonError> {
         let _ = request;
-        Err(DaemonError::Failed(format!(
+        Err(DaemonError::NotSent(format!(
             "(vault {vault:?}): expected a daemon that serves several vaults | received: one \
              that serves one; nothing was sent"
         )))
@@ -233,7 +239,7 @@ impl ControlDaemon {
         let stream = Stream::connect(&self.endpoint)
             .map_err(|error| connect_error(&self.endpoint, &error))?;
         let interrupter = stream.interrupter().map_err(|error| {
-            DaemonError::Failed(format!(
+            DaemonError::NotSent(format!(
                 "(control connection {}): expected a way to bound the wait for the agent | \
                  received: {error}",
                 self.endpoint
@@ -278,7 +284,7 @@ impl Daemon for ControlDaemon {
         let stream = Stream::connect(&self.endpoint)
             .map_err(|error| connect_error(&self.endpoint, &error))?;
         let interrupter = stream.interrupter().map_err(|error| {
-            DaemonError::Failed(format!(
+            DaemonError::NotSent(format!(
                 "(control connection {}): expected a way to withdraw the request | received: {error}",
                 self.endpoint
             ))
@@ -333,7 +339,7 @@ fn connect_error(endpoint: &Endpoint, error: &io::Error) -> DaemonError {
             "{error}; if the agent hangs, `chaveiro stop --force` ends it",
             error = error
         )),
-        _ => DaemonError::Failed(format!(
+        _ => DaemonError::NotSent(format!(
             "(control endpoint {endpoint}): expected to connect | received: {error}"
         )),
     }
@@ -384,6 +390,11 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!("(control endpoint {endpoint}): expected to connect | received: access denied")
+        );
+        // No connection, so no request went out: a move can have written nothing.
+        assert!(
+            matches!(error, DaemonError::NotSent(_)),
+            "(connection denied): expected NotSent | received: {error:?}"
         );
         let refused = io::Error::new(io::ErrorKind::ConnectionRefused, "refused");
         assert!(matches!(connect_error(&endpoint, &refused), DaemonError::NotRunning { .. }));

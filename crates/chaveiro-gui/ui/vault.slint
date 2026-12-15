@@ -313,6 +313,113 @@ component FieldLine inherits Rectangle {
     }
 }
 
+// "Move to", and the menu of the vaults the selected item may go to. The agent asks in its
+// dialog and does the move: the window sends the item's id and the vault's name.
+component MoveToMenu inherits VerticalLayout {
+    in property <bool> show-label;
+    alignment: center;
+
+    // Sends the move to the vault at `index`, and closes the menu.
+    function choose(index: int) {
+        move-menu.close();
+        Actions.move-item(App.move-targets[index]);
+    }
+
+    Rectangle {
+        move-button := FlatButton {
+            icon: Icons.arrow-up;
+            label: @tr("Move to");
+            show-label: root.show-label;
+            spoken: @tr("Move {} to another vault", App.detail-name);
+            clicked => {
+                move-menu.show();
+            }
+        }
+
+        move-menu := PopupWindow {
+            x: move-button.width - self.width;
+            y: move-button.height + 4px;
+            width: 220px;
+            close-policy: close-on-click-outside;
+
+            Rectangle {
+                border-radius: Theme.radius;
+                background: Theme.raised;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                drop-shadow-blur: 16px;
+                drop-shadow-color: Theme.shadow;
+            }
+
+            move-keys := FocusScope {
+                property <int> current: 0;
+                init => {
+                    self.focus();
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) {
+                        self.current = Math.mod(self.current + 1, App.move-targets.length);
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        self.current = Math.mod(self.current - 1 + App.move-targets.length, App.move-targets.length);
+                        return accept;
+                    }
+                    if (event.text == Key.Return || event.text == " ") {
+                        root.choose(self.current);
+                        return accept;
+                    }
+                    if (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab) {
+                        move-menu.close();
+                        move-button.focus();
+                        return accept;
+                    }
+                    accept
+                }
+
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: @tr("Move to vault");
+
+                    for target[index] in App.move-targets: Rectangle {
+                        height: 30px;
+                        border-radius: 4px;
+                        background: index == move-keys.current || target-touch.has-hover ? Theme.hover : transparent;
+                        accessible-role: list-item;
+                        accessible-label: target;
+                        accessible-item-selected: index == move-keys.current;
+                        accessible-action-default => {
+                            root.choose(index);
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: target;
+                                color: Theme.text;
+                                font-size: Theme.secondary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        target-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.choose(index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The selected item: its kind, name and fields. With the keyboard, arrows move between
 // fields, Enter copies, Space shows or hides, Delete moves the item to the trash (or deletes
 // it for good, where the vault has no trash), and Escape goes back to the search. In the
@@ -456,6 +563,11 @@ component DetailPane inherits Rectangle {
                                 clicked => {
                                     Actions.trash-item();
                                 }
+                            }
+                            // Beside several unlocked vaults only: the item's vault and
+                            // another one it may go to.
+                            if App.move-targets.length > 0: MoveToMenu {
+                                show-label: root.width > 640px;
                             }
                         }
                     }
@@ -604,6 +716,16 @@ component QuickUnlockToggle inherits FlatButton {
 }
 
 // The quick unlock toggle alone in a window, at its top left, for the tests that hover it.
+export component MoveToMenuProbe inherits Window {
+    MoveToMenu {
+        x: 0;
+        y: 0;
+        width: 160px;
+        height: 32px;
+        show-label: true;
+    }
+}
+
 export component QuickUnlockToggleProbe inherits Window {
     in property <bool> show-label: true;
     QuickUnlockToggle {
@@ -1182,3 +1304,4 @@ export component VaultPane inherits Rectangle {
         }
     }
 }
+

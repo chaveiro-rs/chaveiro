@@ -1034,6 +1034,62 @@ fn two_vaults_render_in_the_sidebar_and_in_the_search_in_one_language() {
 }
 
 #[test]
+fn move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away() {
+    in_each_language(
+        move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away_in_one_language,
+    );
+}
+
+fn move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away_in_one_language() {
+    use chaveiro_gui::fixture::several_vaults::SeveralVaultsDaemon;
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let open = |name: &str| {
+        FixtureDaemon::open(&fixtures.join(name)).unwrap_or_else(|error| panic!("{error}"))
+    };
+    let daemon = SeveralVaultsDaemon::new(vec![
+        ("work".into(), open("keepass")),
+        ("home-and-the-family-accounts".into(), open("vault")),
+    ])
+    .unwrap_or_else(|message| panic!("{message}"));
+    let window = FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    window
+        .settle("two vaults unlocked", |app| {
+            app.get_vaults().row_count() == 2 && app.get_screen() == ui::Screen::Unlocked
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    actions.invoke_select_row(first_login(&app));
+    window
+        .settle("a login selected", |app| {
+            app.get_has_detail() && app.get_move_targets().row_count() == 1
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let targets: Vec<String> =
+        app.get_move_targets().iter().map(|target| target.to_string()).collect();
+    assert_eq!(targets, ["home-and-the-family-accounts"]);
+    let name = app.get_detail_name().to_string();
+    let mut failures = window.render_widths("Move to beside two unlocked vaults");
+
+    let count = app.get_visible_count();
+    actions.invoke_move_item("home-and-the-family-accounts".into());
+    window
+        .settle("the item moved", |app| !app.get_notice().is_empty())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(app.get_visible_count(), count - 1, "(after the move): expected one row fewer");
+    let notice = app.get_notice().to_string();
+    assert!(
+        notice.contains(&name) && notice.contains("home-and-the-family-accounts"),
+        "(after the move): expected a notice naming {name} and the vault | received: {notice}"
+    );
+    failures.extend(window.render_widths("an item moved to another vault"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn one_vault_keeps_the_one_vault_entry_and_unmarked_rows() {
     let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
     let window = unlocked_vault_window(&display);
@@ -1997,6 +2053,72 @@ fn the_quick_unlock_hint_shows_on_hover_whether_the_toggle_is_labelled_or_not() 
             .dispatch_event(slint::platform::WindowEvent::PointerMoved { position: away });
         render();
     }
+}
+
+/// The Move to menu alone: a click opens it, the arrows move through the vaults, Enter
+/// sends the one chosen and Escape closes it with nothing sent.
+#[test]
+fn the_move_to_menu_opens_on_a_click_and_chooses_with_the_keyboard() {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    display.forget_windows();
+    let probe =
+        ui::MoveToMenuProbe::new().unwrap_or_else(|error| panic!("(move to probe): {error}"));
+    let app = probe.global::<App>();
+    let targets: Vec<SharedString> = ["work", "home", "archive"].map(SharedString::from).to_vec();
+    app.set_move_targets(ModelRc::new(VecModel::from(targets)));
+    app.set_detail_name("GitHub".into());
+    let chosen = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sent = Rc::clone(&chosen);
+    probe.global::<Actions>().on_move_item(move |to| sent.borrow_mut().push(to.to_string()));
+    probe.show().unwrap_or_else(|error| panic!("(move to probe): {error}"));
+    let (width, height) = (420, 240);
+    let render = |place: &str| {
+        display.render(width, height).unwrap_or_else(|error| panic!("({place}): {error}"))
+    };
+    let closed = render("closed").fingerprint;
+    let click = || {
+        let position = slint::LogicalPosition::new(14.0, 16.0);
+        let button = PointerEventButton::Left;
+        probe.window().dispatch_event(WindowEvent::PointerMoved { position });
+        probe.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+        probe.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        slint::platform::update_timers_and_animations();
+    };
+    let press = |key: Key| {
+        let text: SharedString = key.into();
+        probe.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        probe.window().dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    };
+
+    click();
+    let open = render("open").fingerprint;
+    assert_ne!(open, closed, "(move to): expected the menu drawn after a click");
+    // Down twice reaches archive, Up comes back to home.
+    for key in [Key::DownArrow, Key::DownArrow, Key::UpArrow, Key::Return] {
+        press(key);
+    }
+    assert_eq!(*chosen.borrow(), ["home"], "(arrows, then Enter): expected home sent");
+    assert_eq!(render("chosen").fingerprint, closed, "(after Enter): expected the menu closed");
+
+    click();
+    let open_again = render("open again").fingerprint;
+    assert_ne!(open_again, closed, "(second click): expected the menu");
+    press(Key::Escape);
+    assert_eq!(*chosen.borrow(), ["home"], "(Escape): expected nothing more sent");
+    // Escape gives the focus back to the button, so the picture is not the first one.
+    assert_ne!(
+        render("escaped").fingerprint,
+        open_again,
+        "(after Escape): expected the menu closed"
+    );
+    let logged = display.take_log();
+    assert!(
+        logged.is_empty(),
+        "(move to menu): expected Slint to log nothing | received: {logged:?}"
+    );
 }
 
 /// What a KeePass database cannot do, as the requests that would ask for it.
