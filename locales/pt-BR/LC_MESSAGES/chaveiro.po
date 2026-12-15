@@ -299,6 +299,9 @@ msgstr "Parte dos padrões do KeePassXC: Argon2id, 64 MiB, 10\npassagens, 2 pist
 msgid "Whether deleting moves an item to the recycle bin (vault\nkeepass settings)"
 msgstr "Se apagar move um item para a lixeira (vault\nkeepass settings)"
 
+msgid "The folder that is the recycle bin from now on, as vault\nfolder list shows it. What the old bin holds stays there, out\nof the bin (vault keepass settings)"
+msgstr "A pasta que passa a ser a lixeira, como vault folder\nlist a mostra. O que a lixeira antiga guarda continua lá,\nfora da lixeira (vault keepass settings)"
+
 msgid "How many earlier versions an entry keeps, 0 to 100000, or\nnone (vault keepass settings)"
 msgstr "Quantas versões anteriores uma entrada guarda, de 0 a 100000,\nou none (vault keepass settings)"
 
@@ -741,6 +744,9 @@ msgstr "Alterado {settings} de {path}.\n"
 
 msgid "A lower limit deletes the older versions of an item the next time it is saved.\n"
 msgstr "Um limite menor apaga as versões mais antigas de um item na próxima vez que ele for salvo.\n"
+
+msgid "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
+msgstr "O que a lixeira antiga guardava continua na pasta dela, que agora é uma pasta comum.\n"
 
 msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
 msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `chaveiro vault sync` o traz.\n"

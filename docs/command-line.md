@@ -197,7 +197,7 @@ chaveiro vault keepass create <file> [--key-file <file>]
                              Make a new KeePass database; the agent asks for its password
 chaveiro vault keepass change-key [--key-file <file> | --no-key-file] [--keep-password]
                              Change the master key of the KeePass database of the vault
-chaveiro vault keepass settings [--name <text>] [--cipher <name>] [--kdf <name>] [--history-max-items <n>] ...
+chaveiro vault keepass settings [--name <text>] [--cipher <name>] [--kdf <name>] [--recycle-bin-group <path>] [--history-max-items <n>] ...
                              Show the database's settings, or change them; see below
 chaveiro gui                 Open the agent's password manager window, or bring it forward
 chaveiro log                 The latest entries of the audit log, and a check of its hash chain
@@ -933,6 +933,7 @@ Changed key-derivation, history-max-items of /home/ana/vault.kdbx.
 | `--kdf-rounds <n>` | AES-KDF rounds | 60000 to 1000000000 |
 | `--kdf-defaults` | start from KeePassXC's defaults: Argon2id, 64 MiB, 10 passes, 2 lanes | |
 | `--recycle-bin on\|off` | whether deleting moves an entry to the recycle bin | `on`, `off` |
+| `--recycle-bin-group <path>` | the folder that is the recycle bin | a folder of the database, below the top level and outside the current bin; see below |
 | `--history-max-items <n>` | versions an entry keeps | 0 to 100000, or `none` |
 | `--history-max-size <MiB>` | MiB of versions an entry keeps | 0 to 1024, or `none` |
 
@@ -967,8 +968,23 @@ it. This change has no window; it is the command line only.
   saved, not at once; the answer says so.
 - A KDBX 3.1 file keeps AES-KDF: Argon2 needs KDBX 4, and the agent refuses it with
   `invalid-setting`. The file stays KDBX 3.1.
-- The recycle bin's group is shown but not changed here: the editor has no way to point it
-  at another group. `--recycle-bin off` stops using it.
+- **`--recycle-bin-group <path>` makes another folder the recycle bin.** The path is the
+  one `vault folder list` prints (`Archive/Bin`; the folder's id works too), and the
+  settings show it as `Recycle bin: on, in Archive/Bin`, so what is shown goes back
+  unchanged. The folder has to exist: no folder is made, and a database that names none
+  still makes `Recycle Bin` when something is first deleted. It is a click, not a
+  loosening: it makes no password cheaper to guess. What the old bin holds stays where it
+  is, as KeePassXC leaves it: nothing is moved or deleted, the old group is an ordinary
+  folder from then on, and its items are no longer in the recycle bin, so `vault trash
+  empty` does not touch them. The dialog and the answer say so. Refused before any dialog:
+  the top level, which is the root group (`invalid-setting`); a folder inside the current
+  bin (`folder-trashed`), because the old bin would then hold the new one and could not be
+  taken out of the database, so `vault folder restore` it first; a name no folder has
+  (`folder-not-found`) or that several have (`ambiguous-folder`, name one by its id). A
+  folder that already is the bin is `nothing-to-change`; one above it is accepted. If
+  another program renames, moves, deletes or puts the folder in the bin
+  while the dialog is open, or changes the bin itself, the write is refused as a
+  `conflict`. `--recycle-bin off` stops using the bin without choosing another.
 - It is recorded in the audit log as a write with the purpose `change database settings`
   and the names of the settings, never a value.
 - A Bitwarden account has no such command: the agent refuses with

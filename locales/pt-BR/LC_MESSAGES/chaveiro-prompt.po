@@ -762,6 +762,9 @@ msgstr "Compressão"
 msgid "Recycle bin"
 msgstr "Lixeira"
 
+msgid "Recycle bin folder"
+msgstr "Pasta da lixeira"
+
 msgid "Versions kept"
 msgstr "Versões guardadas"
 

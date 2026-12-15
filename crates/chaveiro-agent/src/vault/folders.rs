@@ -341,7 +341,7 @@ fn find_parent<'a>(
     }
 }
 
-fn ambiguous(operation: &str, asked: &str, several: &[&FolderListing]) -> Refusal {
+pub(super) fn ambiguous(operation: &str, asked: &str, several: &[&FolderListing]) -> Refusal {
     let ids: Vec<&str> = several.iter().map(|folder| folder.id.as_str()).collect();
     Refusal::new(
         "ambiguous-folder",
@@ -357,7 +357,7 @@ fn ambiguous(operation: &str, asked: &str, several: &[&FolderListing]) -> Refusa
 /// The folders in the bin, or outside it, that `asked` names: an id, else a path, matched
 /// exactly, and in any case only when nothing matches exactly. One slash at either end is
 /// ignored, as it is for an item's folder.
-fn name_matches<'a>(
+pub(super) fn name_matches<'a>(
     listings: &'a [FolderListing],
     asked: &str,
     in_bin: bool,

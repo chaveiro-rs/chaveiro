@@ -60,9 +60,9 @@ use super::{
     transform_limits, unix_now,
 };
 use crate::vault::{
-    ChosenFolder, DatabaseSettings, EditableItem, FolderListing, FolderWrite, HistoryVersion,
-    HistoryWrite, ItemExtras, SentWrite, SettingsWrite, SyncError, VaultError, VaultWrite,
-    VaultWriting, WriteDone, WriteError, WriteSend,
+    BinFolder, ChosenFolder, DatabaseSettings, EditableItem, FolderListing, FolderWrite,
+    HistoryVersion, HistoryWrite, ItemExtras, SentWrite, SettingsWrite, SyncError, VaultError,
+    VaultWrite, VaultWriting, WriteDone, WriteError, WriteSend,
 };
 
 impl VaultWriting for KeePassAccount {
@@ -957,8 +957,12 @@ fn settings_of(editor: &Editor) -> Result<DatabaseSettings, WriteError> {
         .settings()
         .map_err(|error| WriteError::Unavailable(format!("(database settings): {error}")))?;
     let kdf = cost_of(settings.kdf).map_err(WriteError::Unavailable)?;
-    let bin_name = settings.recycle_bin_group.and_then(|uuid| {
-        editor.groups().into_iter().find(|group| group.uuid == uuid).map(|group| group.name)
+    let bin_folder = settings.recycle_bin_group.and_then(|uuid| {
+        editor
+            .groups()
+            .into_iter()
+            .find(|group| group.uuid == uuid)
+            .map(|group| BinFolder { id: id_of_uuid(group.uuid), path: group.path.join("/") })
     });
     Ok(DatabaseSettings {
         format: format!("KDBX {}", settings.version),
@@ -968,7 +972,7 @@ fn settings_of(editor: &Editor) -> Result<DatabaseSettings, WriteError> {
         compression: compression_name(settings.compression).to_owned(),
         kdf,
         recycle_bin: settings.recycle_bin,
-        recycle_bin_group: bin_name,
+        recycle_bin_group: bin_folder,
         history_max_items: settings.history_max_items,
         history_max_size: settings.history_max_size,
     })
@@ -999,6 +1003,9 @@ fn settings_edit_of(write: SettingsWrite<'_>) -> Result<SettingsEdit, WriteError
         })
         .transpose()?;
     let kdf = write.kdf.map(kdf_of_cost).transpose()?;
+    // The folder was looked up by the caller. The editor refuses one the file no longer
+    // has, the root, or one inside the bin it replaces, when the change is applied.
+    let recycle_bin_group = write.recycle_bin_group.map(uuid_of_id).transpose()?;
     Ok(SettingsEdit {
         name: write.name.map(str::to_owned),
         description: write.description.map(str::to_owned),
@@ -1006,6 +1013,7 @@ fn settings_edit_of(write: SettingsWrite<'_>) -> Result<SettingsEdit, WriteError
         compression,
         kdf,
         recycle_bin: write.recycle_bin,
+        recycle_bin_group,
         history_max_items: write.history_max_items,
         history_max_size: write.history_max_size,
     })
@@ -1223,6 +1231,28 @@ mod settings_tests {
                 "expected {expected:?} | received: {refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_bin_group_goes_to_the_editor_as_the_uuid_its_id_names_and_a_bad_id_is_refused() {
+        let id = id_of_uuid(Uuid::from_bytes([7; 16]));
+
+        let edit = settings_edit_of(SettingsWrite {
+            recycle_bin_group: Some(&id),
+            ..SettingsWrite::default()
+        })
+        .unwrap();
+
+        assert_eq!(edit.recycle_bin_group, Some(Uuid::from_bytes([7; 16])));
+        let refused = settings_edit_of(SettingsWrite {
+            recycle_bin_group: Some("not-an-id"),
+            ..SettingsWrite::default()
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&refused, WriteError::ItemMissing(text) if text.contains("not-an-id")),
+            "(bin group id): expected the id named | received: {refused:?}"
+        );
     }
 
     #[test]

@@ -28,10 +28,12 @@ use chaveiro_proto::{
 };
 
 use super::commands::{logged_out, open_vault, unlock};
+use super::folders::{ambiguous, name_matches};
 use super::items::Refusal;
 use super::write::{Target, approve_about, check_unlocked, write_event, write_failure};
 use super::{
-    CheckedWriteError, DatabaseSettings, PlannedWrite, SettingsWrite, VaultState, WriteError,
+    BinFolder, CheckedWriteError, DatabaseSettings, FolderListing, PlannedWrite, SettingsWrite,
+    VaultState, WriteError,
 };
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -111,6 +113,8 @@ pub(crate) struct Plan {
     pub(crate) changed: Vec<&'static str>,
     /// A history limit is lowered: the older versions go when an item is next saved.
     pub(crate) prunes_history: bool,
+    /// The folder that becomes the recycle bin, as the dialog named it.
+    bin_group: Option<BinFolder>,
 }
 
 /// [`SettingsWrite`] with the strings owned.
@@ -122,6 +126,7 @@ struct OwnedSettingsWrite {
     compression: Option<&'static str>,
     kdf: Option<KdfCost>,
     recycle_bin: Option<bool>,
+    recycle_bin_group: Option<String>,
     history_max_items: Option<i64>,
     history_max_size: Option<i64>,
 }
@@ -135,6 +140,7 @@ impl OwnedSettingsWrite {
             compression: self.compression,
             kdf: self.kdf,
             recycle_bin: self.recycle_bin,
+            recycle_bin_group: self.recycle_bin_group.as_deref(),
             history_max_items: self.history_max_items,
             history_max_size: self.history_max_size,
         }
@@ -316,20 +322,116 @@ fn shown_text(value: &str) -> String {
     if value.is_empty() { "(none)".to_owned() } else { value.to_owned() }
 }
 
+/// Whether `asked` names the folder `bin` is, by its id or its path as `vault folder list`
+/// writes one (one slash at either end ignored, any case).
+fn names_the_bin(bin: &BinFolder, asked: &str) -> bool {
+    let trimmed = asked.strip_prefix('/').unwrap_or(asked);
+    let trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
+    bin.id.eq_ignore_ascii_case(asked) || bin.path.to_lowercase() == trimmed.to_lowercase()
+}
+
+/// The folder `asked` makes the recycle bin, or `None` when it names the bin the file has.
+///
+/// The folders are those of [`VaultService::folders`](super::VaultService::folders), which
+/// leave out the root and the bin, so the root can never be found among them; it is refused
+/// by its name for what it is. A folder inside the current bin is refused too: the old bin
+/// would then hold the new one, and a folder that holds the bin cannot be moved into it, so
+/// the old bin could never be deleted. Choosing the bin is not a loosening: it takes the
+/// click every other setting takes.
+///
+/// # Errors
+/// `invalid-setting` for the top level, `folder-trashed` for a folder in the current bin,
+/// `folder-not-found` for no folder of that name and `ambiguous-folder` for several.
+fn chosen_bin_group<'a>(
+    current: Option<&BinFolder>,
+    asked: &str,
+    folders: &'a [FolderListing],
+) -> Result<Option<&'a FolderListing>, Refusal> {
+    if asked.trim_matches('/').trim().is_empty() {
+        return Err(invalid(
+            "recycle bin group",
+            "a folder below the top level",
+            "the top level, which is the root group: everything would be in the bin",
+        ));
+    }
+    if current.is_some_and(|bin| names_the_bin(bin, asked)) {
+        return Ok(None);
+    }
+    match name_matches(folders, asked, false).as_slice() {
+        [one] => Ok(Some(*one)),
+        [] if name_matches(folders, asked, true).is_empty() => Err(Refusal::new(
+            "folder-not-found",
+            format!(
+                "({OPERATION} --recycle-bin-group {asked:?}): expected a folder of the database \
+                 | received: none; `chaveiro vault folder list` shows them"
+            ),
+        )),
+        [] => Err(Refusal::new(
+            "folder-trashed",
+            format!(
+                "({OPERATION} --recycle-bin-group {asked:?}): expected a folder outside the \
+                 current recycle bin | received: one inside it, which would leave the old bin \
+                 holding the new one; `chaveiro vault folder restore` brings it out first"
+            ),
+        )),
+        several => Err(ambiguous(OPERATION, asked, several)),
+    }
+}
+
+/// Whether `chosen`, the folder the dialog named, is still that folder among `folders`: at
+/// its path, outside the recycle bin.
+///
+/// # Errors
+/// The words of the conflict, for the folder renamed, moved, deleted or put in the bin
+/// while the dialog was open.
+fn chosen_folder_holds(chosen: &BinFolder, folders: &[FolderListing]) -> Result<(), String> {
+    let holds = folders.iter().any(|folder| {
+        folder.id == chosen.id && !folder.trashed && folder.path.join("/") == chosen.path
+    });
+    if holds {
+        return Ok(());
+    }
+    Err(format!(
+        "({OPERATION}): expected the folder {:?} the dialog named, outside the recycle bin | \
+         received: it was renamed, moved, deleted or put in the bin meanwhile; nothing was \
+         written, run it again",
+        chosen.path
+    ))
+}
+
+/// The dialog's words for the recycle bin moving from `from` to `to`: where it goes, and
+/// what happens to what the old bin holds.
+fn bin_group_words(from: Option<&BinFolder>, to: &FolderListing) -> (String, String) {
+    let to_path = to.path.join("/");
+    match from {
+        Some(old) => (
+            old.path.clone(),
+            format!("{to_path} (what is in {} stays there, out of the recycle bin)", old.path),
+        ),
+        None => ("(none)".to_owned(), to_path),
+    }
+}
+
 /// Resolves what a request asks against the settings the file has: validates each value,
 /// leaves out what already holds, and words each change for the dialog.
 ///
+/// `folders` are the folders of the database, which a request for the recycle bin's group
+/// is looked up in; they are left unread when it names none.
+///
 /// # Errors
-/// `invalid-setting` for a value out of range or a combination that means nothing, and
+/// `invalid-setting` for a value out of range or a combination that means nothing, the
+/// refusals of [`chosen_bin_group`] for a bin's group that cannot be, and
 /// `nothing-to-change` when every setting the request names already holds.
 pub(super) fn plan(
     current: &DatabaseSettings,
     asked: &KeepassSettingsChanges,
+    folders: &[FolderListing],
 ) -> Result<Plan, Refusal> {
     let mut write = OwnedSettingsWrite::default();
     let mut lines = Vec::new();
     let mut changed = Vec::new();
     let mut prunes_history = false;
+    let mut bin_group = None;
     let mut line = |setting: &'static str, from: String, to: String, loosens: bool| {
         changed.push(setting);
         lines.push(prompt::PolicyChange { setting: setting.to_owned(), from, to, loosens });
@@ -380,6 +482,15 @@ pub(super) fn plan(
         write.recycle_bin = Some(on);
         line("recycle-bin", on_off(current.recycle_bin), on_off(on), false);
     }
+    if let Some(group) = asked.recycle_bin_group.as_deref()
+        && let Some(folder) = chosen_bin_group(current.recycle_bin_group.as_ref(), group, folders)?
+    {
+        write.recycle_bin_group = Some(folder.id.clone());
+        let (from, to) = bin_group_words(current.recycle_bin_group.as_ref(), folder);
+        // Not a loosening: it asks for the click every other setting takes.
+        line("recycle-bin-group", from, to, false);
+        bin_group = Some(BinFolder { id: folder.id.clone(), path: folder.path.join("/") });
+    }
     if let Some(items) = asked.history_max_items {
         let items = checked_limit("history items", items, MAX_HISTORY_ITEMS, "versions")?;
         if items != current.history_max_items {
@@ -424,7 +535,7 @@ pub(super) fn plan(
             ),
         ));
     }
-    Ok(Plan { write, lines, changed, prunes_history })
+    Ok(Plan { write, lines, changed, prunes_history, bin_group })
 }
 
 /// The settings as the protocol carries them.
@@ -450,7 +561,7 @@ fn settings_answer(vault: &OpenVault, settings: &DatabaseSettings) -> KeepassSet
         kdf_parallelism,
         kdf_rounds,
         recycle_bin: settings.recycle_bin,
-        recycle_bin_group: settings.recycle_bin_group.clone(),
+        recycle_bin_group: settings.recycle_bin_group.as_ref().map(|bin| bin.path.clone()),
         history_max_items: settings.history_max_items,
         history_max_size: settings.history_max_size,
     }
@@ -536,7 +647,15 @@ pub(crate) fn set(
     check_keepass(vault).map_err(|refusal| refuse(&target, refusal))?;
     check_unlocked(vault).map_err(|refusal| refuse(&target, refusal))?;
     let shown = current_settings(vault).map_err(|refusal| refuse(&target, refusal))?;
-    let plan = plan(&shown, asked).map_err(|refusal| refuse(&target, refusal))?;
+    // The folders are read only for a request that names the bin's group.
+    let folders = if asked.recycle_bin_group.is_some() {
+        vault.service.folders().map_err(|error| {
+            refuse(&target, Refusal::new("unavailable", format!("({OPERATION}): {error}")))
+        })?
+    } else {
+        Vec::new()
+    };
+    let plan = plan(&shown, asked, &folders).map_err(|refusal| refuse(&target, refusal))?;
     // The audit record names the settings, never a value.
     target.purpose = format!("change database settings: {}", plan.changed.join(", "));
 
@@ -556,13 +675,20 @@ pub(crate) fn set(
     let unchanged = || {
         let now =
             vault.service.database_settings().map_err(|error| format!("({OPERATION}): {error}"))?;
-        if now == shown {
-            return Ok(());
+        if now != shown {
+            return Err(format!(
+                "({OPERATION}): expected the settings as the dialog showed them | received: they \
+                 changed meanwhile; nothing was written, run it again to see them"
+            ));
         }
-        Err(format!(
-            "({OPERATION}): expected the settings as the dialog showed them | received: they \
-             changed meanwhile; nothing was written, run it again to see them"
-        ))
+        // The folder is no setting, so it is checked on its own: the user approved the bin
+        // being the folder of that path, not whatever the id names after a rename or a move.
+        if let Some(chosen) = &plan.bin_group {
+            let folders =
+                vault.service.folders().map_err(|error| format!("({OPERATION}): {error}"))?;
+            return chosen_folder_holds(chosen, &folders);
+        }
+        Ok(())
     };
     let written = match vault
         .service
@@ -701,22 +827,177 @@ mod tests {
             compression: "gzip".into(),
             kdf: ARGON2ID,
             recycle_bin: true,
-            recycle_bin_group: Some("Recycle Bin".into()),
+            recycle_bin_group: Some(BinFolder { id: "b1".into(), path: "Recycle Bin".into() }),
             history_max_items: 10,
             history_max_size: 6 * 1024 * 1024,
         }
     }
 
     fn planned(asked: KeepassSettingsChanges) -> Plan {
-        plan(&current(), &asked).unwrap_or_else(|refusal| panic!("{}", refusal.error.message))
+        plan(&current(), &asked, &[]).unwrap_or_else(|refusal| panic!("{}", refusal.error.message))
+    }
+
+    fn folder(id: &str, path: &[&str], trashed: bool) -> FolderListing {
+        FolderListing {
+            id: id.to_owned(),
+            parent: None,
+            name: (*path.last().unwrap()).to_owned(),
+            path: path.iter().map(|part| (*part).to_owned()).collect(),
+            items: 0,
+            trashed,
+        }
+    }
+
+    fn folders() -> Vec<FolderListing> {
+        vec![
+            folder("f1", &["Work"], false),
+            folder("f2", &["Work", "Servers"], false),
+            folder("f3", &["Home", "Servers"], false),
+            folder("f4", &["Old"], true),
+        ]
+    }
+
+    fn asks_bin_group(group: &str) -> KeepassSettingsChanges {
+        KeepassSettingsChanges { recycle_bin_group: Some(group.into()), ..Default::default() }
+    }
+
+    fn bin_group_refusal(group: &str) -> Refusal {
+        match plan(&current(), &asks_bin_group(group), &folders()) {
+            Ok(plan) => {
+                panic!("(bin group {group:?}): expected a refusal | received: {:?}", plan.changed)
+            }
+            Err(refusal) => refusal,
+        }
+    }
+
+    #[test]
+    fn a_folder_path_becomes_the_bin_group_as_a_click_with_the_old_bins_contents_said_to_stay() {
+        let plan = plan(&current(), &asks_bin_group("work/SERVERS"), &folders()).unwrap();
+
+        assert_eq!(plan.write.recycle_bin_group.as_deref(), Some("f2"));
+        assert_eq!(plan.changed, ["recycle-bin-group"]);
+        let line = &plan.lines[0];
+        assert!(!line.loosens, "(recycle bin group): expected a click, not a loosening");
+        assert_eq!(line.from, "Recycle Bin");
+        assert_eq!(
+            line.to,
+            "Work/Servers (what is in Recycle Bin stays there, out of the recycle bin)"
+        );
+    }
+
+    #[test]
+    fn a_folder_id_names_the_bin_group_too_and_a_file_without_a_bin_has_no_old_bin_to_say() {
+        let none = DatabaseSettings { recycle_bin_group: None, ..current() };
+
+        let plan = plan(&none, &asks_bin_group("f1"), &folders()).unwrap();
+
+        assert_eq!(plan.write.recycle_bin_group.as_deref(), Some("f1"));
+        assert_eq!((plan.lines[0].from.as_str(), plan.lines[0].to.as_str()), ("(none)", "Work"));
+    }
+
+    #[test]
+    fn the_folder_that_is_the_bin_already_is_nothing_to_change_by_path_or_id() {
+        for asked in ["Recycle Bin", "/recycle bin/", "b1"] {
+            let refusal = bin_group_refusal(asked);
+            assert_eq!(refusal.reason, "nothing-to-change", "({asked:?})");
+        }
+    }
+
+    #[test]
+    fn the_top_level_is_refused_as_the_root_group_the_bin_cannot_be() {
+        for asked in ["", "/", "  "] {
+            let refusal = bin_group_refusal(asked);
+            assert_eq!(refusal.reason, "invalid-setting", "({asked:?})");
+            assert!(
+                refusal.error.message.contains("the top level, which is the root group"),
+                "(root as the bin group): expected the root named | received: {}",
+                refusal.error.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_inside_the_current_bin_is_refused_with_how_to_bring_it_out() {
+        let refusal = bin_group_refusal("Old");
+
+        assert_eq!(refusal.reason, "folder-trashed");
+        assert!(
+            refusal.error.message.contains("old bin holding the new one")
+                && refusal.error.message.contains("vault folder restore"),
+            "(folder in the bin): expected the cycle and the way out | received: {}",
+            refusal.error.message
+        );
+    }
+
+    #[test]
+    fn a_missing_or_ambiguous_folder_is_refused_before_any_dialog() {
+        let missing = bin_group_refusal("Nowhere");
+        assert_eq!(missing.reason, "folder-not-found");
+        assert!(missing.error.message.contains("vault folder list"), "{}", missing.error.message);
+
+        // A name without its parent is no path of any folder.
+        assert_eq!(bin_group_refusal("Servers").reason, "folder-not-found");
+
+        // Two folders of one name in one folder have the same path; their ids tell them apart.
+        let twins = [folder("f5", &["Dup"], false), folder("f6", &["Dup"], false)];
+        let several = match plan(&current(), &asks_bin_group("Dup"), &twins) {
+            Ok(plan) => panic!("(Dup): expected a refusal | received: {:?}", plan.changed),
+            Err(refusal) => refusal,
+        };
+        assert_eq!(several.reason, "ambiguous-folder");
+        assert!(
+            several.error.message.contains("f5") && several.error.message.contains("f6"),
+            "(ambiguous): expected both ids | received: {}",
+            several.error.message
+        );
+        let by_id = plan(&current(), &asks_bin_group("f6"), &twins).unwrap();
+        assert_eq!(by_id.write.recycle_bin_group.as_deref(), Some("f6"));
+    }
+
+    #[test]
+    fn a_bin_group_between_other_settings_takes_its_place_in_the_dialog_order() {
+        let asked = KeepassSettingsChanges {
+            recycle_bin: Some(false),
+            recycle_bin_group: Some("Work".into()),
+            history_max_items: Some(2),
+            ..Default::default()
+        };
+
+        let plan = plan(&current(), &asked, &folders()).unwrap();
+
+        assert_eq!(plan.changed, ["recycle-bin", "recycle-bin-group", "history-max-items"]);
+    }
+
+    #[test]
+    fn the_folder_the_dialog_named_must_hold_when_the_write_lands() {
+        let chosen = BinFolder { id: "f2".into(), path: "Work/Servers".into() };
+        assert_eq!(chosen_folder_holds(&chosen, &folders()), Ok(()));
+
+        let renamed = [folder("f2", &["Work", "Machines"], false)];
+        let moved_to_the_bin = [folder("f2", &["Old", "Servers"], true)];
+        for (label, now) in [
+            ("renamed", &renamed[..]),
+            ("put in the bin", &moved_to_the_bin[..]),
+            ("deleted", &[][..]),
+        ] {
+            let problem = chosen_folder_holds(&chosen, now).unwrap_err();
+            assert!(
+                problem.contains("renamed, moved, deleted or put in the bin meanwhile")
+                    && problem.contains("Work/Servers"),
+                "({label}): expected the conflict naming the folder | received: {problem}"
+            );
+        }
     }
 
     #[test]
     fn the_defaults_reset_the_key_derivation_and_a_raise_is_not_marked() {
         let weaker = DatabaseSettings { kdf: argon2(Argon2Variant::Id, 2, 8, 1), ..current() };
-        let plan =
-            plan(&weaker, &KeepassSettingsChanges { kdf_defaults: true, ..Default::default() })
-                .unwrap();
+        let plan = plan(
+            &weaker,
+            &KeepassSettingsChanges { kdf_defaults: true, ..Default::default() },
+            &[],
+        )
+        .unwrap();
         assert_eq!(plan.write.kdf, Some(ARGON2ID));
         assert_eq!(plan.changed, ["key-derivation"]);
         assert!(!plan.lines[0].loosens, "(defaults over a weaker file): expected a raise");
@@ -761,6 +1042,7 @@ mod tests {
         let from_unlimited = plan(
             &DatabaseSettings { history_max_size: -1, ..current() },
             &KeepassSettingsChanges { history_max_size: Some(1024 * 1024), ..Default::default() },
+            &[],
         )
         .unwrap();
         assert!(from_unlimited.prunes_history, "(a limit where there was none)");
@@ -796,6 +1078,7 @@ mod tests {
                 name: Some("Other".into()),
                 ..Default::default()
             },
+            &[],
         )
         .unwrap();
 

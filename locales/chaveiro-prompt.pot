@@ -1008,6 +1008,10 @@ msgid "Recycle bin"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Recycle bin folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Versions kept"
 msgstr ""
 

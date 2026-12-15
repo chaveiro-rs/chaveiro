@@ -436,6 +436,12 @@ pub fn usage() -> String {
                  keepass settings)"),
         ),
         (
+            "      --recycle-bin-group <path>",
+            tr!("The folder that is the recycle bin from now on, as vault\n\
+                 folder list shows it. What the old bin holds stays there, out\n\
+                 of the bin (vault keepass settings)"),
+        ),
+        (
             "      --history-max-items <n>",
             tr!("How many earlier versions an entry keeps, 0 to 100000, or\n\
                  none (vault keepass settings)"),
@@ -2024,7 +2030,7 @@ const SSH_KEY_OPTIONS: [&str; 10] = [
 
 /// The options `vault keepass settings` takes besides `--name`, which it shares with
 /// `vault edit`.
-const SETTINGS_OPTIONS: [&str; 12] = [
+const SETTINGS_OPTIONS: [&str; 13] = [
     "--description",
     "--cipher",
     "--compression",
@@ -2035,6 +2041,7 @@ const SETTINGS_OPTIONS: [&str; 12] = [
     "--kdf-rounds",
     "--kdf-defaults",
     "--recycle-bin",
+    "--recycle-bin-group",
     "--history-max-items",
     "--history-max-size",
 ];
@@ -2090,6 +2097,9 @@ impl SettingsOptions {
                         return Err(format!("({name}): expected on | off | received: {other:?}"));
                     }
                 });
+            }
+            "--recycle-bin-group" => {
+                changes.recycle_bin_group = Some(option_value(parser, name, "a folder path")?);
             }
             "--history-max-items" => {
                 changes.history_max_items = Some(limit_option(parser, name, 1)?);
@@ -4908,6 +4918,8 @@ mod tests {
                 "4",
                 "--recycle-bin",
                 "off",
+                "--recycle-bin-group",
+                "Archive/Bin",
                 "--history-max-items",
                 "none",
                 "--history-max-size",
@@ -4924,6 +4936,7 @@ mod tests {
                     kdf_iterations: Some(12),
                     kdf_parallelism: Some(4),
                     recycle_bin: Some(false),
+                    recycle_bin_group: Some("Archive/Bin".into()),
                     history_max_items: Some(-1),
                     history_max_size: Some(2 * 1024 * 1024),
                     ..KeepassSettingsChanges::default()
@@ -4979,6 +4992,10 @@ mod tests {
             (
                 &["vault", "keepass", "settings", "--recycle-bin", "maybe"][..],
                 "(--recycle-bin): expected on | off | received: \"maybe\"",
+            ),
+            (
+                &["vault", "keepass", "settings", "--recycle-bin-group"][..],
+                "(--recycle-bin-group): expected a folder path after it | received: nothing",
             ),
             (
                 &["vault", "keepass", "settings", "--history-max-items", "-3"][..],

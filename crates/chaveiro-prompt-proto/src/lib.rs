@@ -740,8 +740,8 @@ pub enum Action {
     /// Change the settings of the KeePass database in the subject: its key derivation,
     /// cipher, compression, name, description, recycle bin or history limits. Each change
     /// is a [`PolicyChange`] whose `setting` is one of `name`, `description`, `cipher`,
-    /// `compression`, `key-derivation`, `recycle-bin`, `history-max-items` and
-    /// `history-max-size`, with its value before and after in words. A change with
+    /// `compression`, `key-derivation`, `recycle-bin`, `recycle-bin-group`,
+    /// `history-max-items` and `history-max-size`, with its value before and after in words. A change with
     /// `loosens` makes the master password cheaper to guess: the prompter marks it and
     /// starts on its refusing button, and the daemon asks for the master password then.
     ///

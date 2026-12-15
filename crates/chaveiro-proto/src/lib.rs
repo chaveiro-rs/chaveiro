@@ -2575,6 +2575,11 @@ pub struct KeepassSettingsChanges {
     /// The recycle bin is used when an item is deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recycle_bin: Option<bool>,
+    /// The folder that is the recycle bin from now on, by its path from the top level as
+    /// [`KeepassSettings::recycle_bin_group`] shows it (or by its folder id), so what is
+    /// shown can be sent back. What the old bin holds stays where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recycle_bin_group: Option<String>,
     /// How many earlier versions an item keeps; -1 for no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_max_items: Option<i64>,
@@ -2616,7 +2621,8 @@ pub struct KeepassSettings {
     pub kdf_rounds: Option<u64>,
     /// The recycle bin is on.
     pub recycle_bin: bool,
-    /// The folder the bin is, by its name; absent when the file names none yet.
+    /// The folder the bin is, by its path from the top level (`Archive/Bin`); absent when
+    /// the file names none yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recycle_bin_group: Option<String>,
     /// How many earlier versions an item keeps; -1 for no limit.
@@ -4378,12 +4384,14 @@ mod tests {
             request_line(&Request::VaultKeepassSettingsSet {
                 changes: KeepassSettingsChanges {
                     kdf_defaults: true,
+                    recycle_bin_group: Some("Archive/Bin".into()),
                     history_max_size: Some(-1),
                     ..KeepassSettingsChanges::default()
                 },
             }),
             "{\"version\":1,\"request\":\"vault-keepass-settings-set\",\"changes\":\
-             {\"kdf_defaults\":true,\"history_max_size\":-1}}\n"
+             {\"kdf_defaults\":true,\"recycle_bin_group\":\"Archive/Bin\",\
+             \"history_max_size\":-1}}\n"
         );
         // A client older than a field leaves it out: the setting stays as it is.
         let read: Request = serde_json::from_str(
