@@ -182,6 +182,11 @@ pub struct AuditEvent {
     /// as they did before a file could name several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<String>,
+    /// What lies behind `reason` when the identifier alone cannot say: the message of a
+    /// device that failed to sign, such as `(security key): expected a touch within 30 s |
+    /// received: none`. Prose for a person, never a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 impl AuditEvent {
@@ -201,6 +206,7 @@ impl AuditEvent {
             process: None,
             certificate: None,
             vault: None,
+            detail: None,
         }
     }
 }
@@ -292,6 +298,25 @@ mod tests {
             *sink.0.lock().unwrap(),
             [AuditEvent::new(AuditAction::Lock, AuditOutcome::Allowed)]
         );
+    }
+
+    #[test]
+    fn a_detail_is_written_only_when_there_is_one_and_older_records_read_without_it() {
+        let plain = AuditEvent::new(AuditAction::Sign, AuditOutcome::Failed);
+        let line = serde_json::to_string(&plain).unwrap();
+        assert!(!line.contains("detail"), "(record without detail): received {line}");
+        assert_eq!(serde_json::from_str::<AuditEvent>(&line).unwrap(), plain);
+
+        let detailed = AuditEvent {
+            detail: Some("(security key): expected a touch | received: none".into()),
+            ..plain
+        };
+        let line = serde_json::to_string(&detailed).unwrap();
+        assert!(
+            line.contains(r#""detail":"(security key): expected a touch | received: none""#),
+            "(record with detail): received {line}"
+        );
+        assert_eq!(serde_json::from_str::<AuditEvent>(&line).unwrap(), detailed);
     }
 
     #[test]

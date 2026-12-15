@@ -23,11 +23,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chaveiro_ssh_parse::SignFlags;
 use chaveiro_ssh_parse::wire::Writer;
+use chaveiro_ssh_parse::{SignData, SignFlags};
 use sha2::{Digest, Sha256};
-use ssh_key::PrivateKey;
+use signature::Verifier;
 use ssh_key::private::KeypairData;
+use ssh_key::{PrivateKey, PublicKey, Signature};
 
 use crate::device::{DeviceError, SigningSource};
 use crate::key::{KeyError, PublicKeyInfo, read_key_file_bytes};
@@ -46,13 +47,17 @@ pub const FLAG_USER_VERIFICATION_REQUIRED: u8 = 0x04;
 
 /// Bit of the authenticator data's flags that says the user touched the device (`UP`).
 pub const AUTHENTICATOR_DATA_USER_PRESENT: u8 = 0x01;
+/// Bit of the authenticator data's flags that says the device checked its PIN or
+/// biometric (`UV`).
+pub const AUTHENTICATOR_DATA_USER_VERIFIED: u8 = 0x04;
 
 /// How long the device is given to be touched before the request gives up.
 pub const TOUCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Length of the authenticator data a signature needs: the application hash, the flags
-/// byte and the counter. Extensions may follow; they are not part of the SSH signature.
-const AUTHENTICATOR_DATA_MINIMUM_LENGTH: usize = 32 + 1 + 4;
+/// Length of the authenticator data an SSH signature carries: the application hash, the
+/// flags byte and the counter. A device may add extensions after them, which the SSH
+/// signature has no room for.
+const AUTHENTICATOR_DATA_LENGTH: usize = 32 + 1 + 4;
 
 /// The two kinds of security key OpenSSH makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +265,8 @@ pub enum AuthenticatorError {
 /// Something that asks a FIDO device for an assertion.
 pub trait Authenticator: Send + Sync {
     /// Asks for an assertion. May wait for a touch, up to [`AssertionRequest::timeout`].
+    /// `cancelled` returns true once the client has gone: an authenticator that can cancel
+    /// its request polls it and gives up, answering [`AuthenticatorError::Cancelled`].
     ///
     /// # Errors
     ///
@@ -267,23 +274,22 @@ pub trait Authenticator: Send + Sync {
     fn get_assertion(
         &self,
         request: &AssertionRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Assertion, AuthenticatorError>;
 }
 
-/// The SSH signature, in wire encoding, that `assertion` makes for a key of `algorithm`
-/// made for `application`.
+/// The SSH signature, in wire encoding, that `assertion` makes for the key of `file`.
 ///
-/// The authenticator data has to be for `application`, and has to show a touch when
-/// `requires_user_presence`: `sshd` would refuse the signature otherwise, so it is refused
-/// here with the reason.
+/// The authenticator data has to be for the key's application, has to show a touch when
+/// the key requires one and the PIN or biometric check when the key requires that, and
+/// has to carry no extensions, which the SSH signature has no room for: `sshd` would
+/// refuse the signature otherwise, so it is refused here with the reason.
 ///
 /// # Errors
 ///
 /// [`DeviceError::Failed`] for an assertion that is not one for this key.
 pub fn signature_from_assertion(
-    algorithm: SecurityKeyAlgorithm,
-    application: &str,
-    requires_user_presence: bool,
+    file: &SecurityKeyFile,
     assertion: &Assertion,
 ) -> Result<Vec<u8>, DeviceError> {
     let failed = |expected: &str, received: String| {
@@ -292,26 +298,39 @@ pub fn signature_from_assertion(
         ))
     };
     let data = &assertion.authenticator_data;
-    let (Some(application_hash), Some(&flags), Some(counter)) =
-        (data.get(..32), data.get(32), data.get(33..AUTHENTICATOR_DATA_MINIMUM_LENGTH))
-    else {
+    // The device signed all of it, and the SSH signature carries only these 37 bytes:
+    // with extensions after them, no verifier could rebuild what was signed.
+    if data.len() != AUTHENTICATOR_DATA_LENGTH {
         return Err(failed(
-            "authenticator data of at least 37 bytes",
+            "authenticator data of 37 bytes (no extensions)",
             format!("{} bytes", data.len()),
         ));
+    }
+    let (Some(application_hash), Some(&flags), Some(counter)) =
+        (data.get(..32), data.get(32), data.get(33..AUTHENTICATOR_DATA_LENGTH))
+    else {
+        return Err(failed("authenticator data of 37 bytes", format!("{} bytes", data.len())));
     };
+    let application = &file.application;
     if application_hash != Sha256::digest(application.as_bytes()).as_slice() {
         return Err(failed(
             &format!("the hash of the application {application:?}"),
             "the hash of another application".to_owned(),
         ));
     }
-    if requires_user_presence && flags & AUTHENTICATOR_DATA_USER_PRESENT == 0 {
+    if file.requires_user_presence() && flags & AUTHENTICATOR_DATA_USER_PRESENT == 0 {
         return Err(failed(
             "the user-present flag",
             format!("flags {flags:#04x} (the device signed without a touch)"),
         ));
     }
+    if file.requires_user_verification() && flags & AUTHENTICATOR_DATA_USER_VERIFIED == 0 {
+        return Err(failed(
+            "the user-verified flag",
+            format!("flags {flags:#04x} (the device signed without its PIN or biometric check)"),
+        ));
+    }
+    let algorithm = file.algorithm;
     let inner = match algorithm {
         SecurityKeyAlgorithm::Ed25519 => {
             if assertion.signature.len() != 64 {
@@ -390,11 +409,18 @@ fn mpint(integer: &[u8]) -> Vec<u8> {
 
 /// A security key served from its `id_*_sk` file, signing through an [`Authenticator`].
 ///
-/// The file is read again for each signature, as a key file is at each unlock, and a file
-/// that now holds another key is refused.
+/// What the file said when the key was listed is what each signature is asked with. The
+/// file is read again for each signature, as a key file is at each unlock, and refused if
+/// it now says anything else: another public key, another handle, other flags or another
+/// application. The device's answer is then checked against the listed public key, so a
+/// signature from another credential is never returned under this key's name.
+///
+/// A key made for an application other than `ssh:` signs only an SSH login or an
+/// `ssh-keygen -Y` signature, as `ssh-agent` does by default: such a key may be one a web
+/// site also uses, whose challenges must not be signed through the agent.
 pub struct SecurityKeySource {
     path: PathBuf,
-    public_blob: Vec<u8>,
+    listed: SecurityKeyFile,
     authenticator: Arc<dyn Authenticator>,
 }
 
@@ -414,36 +440,86 @@ impl SecurityKeySource {
         path: &Path,
         authenticator: Arc<dyn Authenticator>,
     ) -> Result<(Self, PublicKeyInfo), KeyError> {
-        let file = SecurityKeyFile::read(path)?;
-        let source =
-            Self { path: path.to_path_buf(), public_blob: file.public.blob.clone(), authenticator };
-        Ok((source, file.public))
+        let listed = SecurityKeyFile::read(path)?;
+        let public = listed.public.clone();
+        Ok((Self { path: path.to_path_buf(), listed, authenticator }, public))
+    }
+
+    /// Checks that the file still says what it said when the key was listed.
+    fn check_file(&self) -> Result<(), DeviceError> {
+        let path = self.path.display();
+        let file = SecurityKeyFile::read(&self.path).map_err(|error| {
+            DeviceError::KeyUnavailable(format!("(security key file {path}): {error}"))
+        })?;
+        let listed = &self.listed;
+        let changed: Vec<&str> = [
+            ("public key", file.public.blob != listed.public.blob),
+            ("key handle", file.key_handle != listed.key_handle),
+            ("flags", file.flags != listed.flags),
+            ("application", file.application != listed.application),
+        ]
+        .into_iter()
+        .filter_map(|(part, differs)| differs.then_some(part))
+        .collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        Err(DeviceError::KeyChanged(format!(
+            "(security key file {path}): expected the key that was listed | received: a file whose {} changed",
+            changed.join(", ")
+        )))
+    }
+
+    /// Refuses data that a key made for a web application must not sign.
+    fn check_data(&self, data: &[u8]) -> Result<(), DeviceError> {
+        let application = &self.listed.application;
+        if application.starts_with("ssh:") {
+            return Ok(());
+        }
+        match SignData::classify(data) {
+            SignData::UserAuth(_) | SignData::SshSig(_) => Ok(()),
+            SignData::Unrecognized => Err(DeviceError::NotSshData(format!(
+                "(security key for {application:?}): expected an SSH login or an ssh-keygen -Y signature | received: other data, which a key made for an application other than ssh: does not sign"
+            ))),
+        }
+    }
+
+    /// Checks `signature` over `data` with the listed public key, as `sshd` will.
+    fn check_signature(&self, data: &[u8], signature: &[u8]) -> Result<(), DeviceError> {
+        let listed = &self.listed.public;
+        let verified = PublicKey::from_bytes(&listed.blob)
+            .map_err(|error| error.to_string())
+            .and_then(|public_key| {
+                let signature =
+                    Signature::try_from(signature).map_err(|error| error.to_string())?;
+                public_key.key_data().verify(data, &signature).map_err(|error| error.to_string())
+            });
+        verified.map_err(|error| {
+            DeviceError::KeyChanged(format!(
+                "(security key signature): expected one the listed key {} verifies | received: one it does not ({error}); the device signed with another credential",
+                listed.fingerprint
+            ))
+        })
     }
 }
 
 impl SigningSource for SecurityKeySource {
-    fn sign(&self, data: &[u8], _flags: SignFlags) -> Result<Vec<u8>, DeviceError> {
-        let file = SecurityKeyFile::read(&self.path).map_err(|error| {
-            DeviceError::Failed(format!("(security key file {}): {error}", self.path.display()))
-        })?;
-        if file.public.blob != self.public_blob {
-            return Err(DeviceError::KeyChanged(format!(
-                "(security key file {}): expected the key that was listed | received: {}",
-                self.path.display(),
-                file.public.fingerprint
-            )));
-        }
-        let request = file.assertion_request(data);
+    fn sign(
+        &self,
+        data: &[u8],
+        _flags: SignFlags,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, DeviceError> {
+        self.check_data(data)?;
+        self.check_file()?;
+        let request = self.listed.assertion_request(data);
         let assertion = self
             .authenticator
-            .get_assertion(&request)
+            .get_assertion(&request, cancelled)
             .map_err(|error| device_error(&error, request.timeout))?;
-        signature_from_assertion(
-            file.algorithm,
-            &file.application,
-            file.requires_user_presence(),
-            &assertion,
-        )
+        let signature = signature_from_assertion(&self.listed, &assertion)?;
+        self.check_signature(data, &signature)?;
+        Ok(signature)
     }
 }
 

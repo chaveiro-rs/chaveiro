@@ -417,6 +417,19 @@ fn system_log_message(event: &AuditEvent) -> String {
     message
 }
 
+/// The daemon log's line for a record with a detail, such as a device's message when it
+/// could not sign: the reason identifier alone does not say what went wrong.
+fn detail_line(event: &AuditEvent) -> Option<String> {
+    let detail = event.detail.as_deref()?;
+    let subject = event.subject.as_deref().unwrap_or("-");
+    let reason = event.reason.as_deref().unwrap_or("-");
+    Some(format!(
+        "{} with {subject:?} {} ({reason}): {detail}",
+        event.action.as_str(),
+        event.outcome.as_str()
+    ))
+}
+
 /// What to do about a signature refused because no dialog could open, for the daemon's
 /// log: on a machine without a graphical session that is every signature with a locked
 /// key, and the audit reason alone does not say how to get one through.
@@ -442,6 +455,9 @@ impl AuditSink for AuditLog {
     fn record(&self, event: AuditEvent) {
         if let Some(hint) = headless_signature_hint(&event) {
             diagnostics::warning(format_args!("{hint}"));
+        }
+        if let Some(line) = detail_line(&event) {
+            diagnostics::warning(format_args!("{line}"));
         }
         if let Err(error) = self.append(&event, SystemTime::now()) {
             // The request was already decided; losing its record is reported, not fatal.
@@ -511,6 +527,24 @@ mod tests {
         ] {
             assert_eq!(headless_signature_hint(&other), None, "received for {other:?}");
         }
+    }
+
+    #[test]
+    fn a_record_with_a_detail_puts_it_in_the_daemon_log() {
+        let failed = AuditEvent {
+            subject: Some("fido".to_owned()),
+            reason: Some("device-timeout".to_owned()),
+            detail: Some("(security key): expected a touch within 30 s | received: none".into()),
+            ..AuditEvent::new(AuditAction::Sign, AuditOutcome::Failed)
+        };
+
+        assert_eq!(
+            detail_line(&failed).as_deref(),
+            Some(
+                "sign with \"fido\" failed (device-timeout): (security key): expected a touch within 30 s | received: none"
+            )
+        );
+        assert_eq!(detail_line(&AuditEvent { detail: None, ..failed }), None);
     }
 
     struct TemporaryLog {

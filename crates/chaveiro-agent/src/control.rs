@@ -714,6 +714,13 @@ fn unlock_refused(
                  which needs no unlock"
             ),
         ),
+        KeyUnlockRefusal::OnDevice => (
+            ErrorCode::NotAllowed,
+            format!(
+                "{operation}: expected a key file with a passphrase | received: a key its \
+                 device keeps, which signs on the device and needs no unlock"
+            ),
+        ),
         KeyUnlockRefusal::RetainsNothing => {
             let received = match policy {
                 Some(policy) if policy.gate.retypes_secret() => {

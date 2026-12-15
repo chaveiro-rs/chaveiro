@@ -18,13 +18,21 @@ pub trait SigningSource: Send + Sync {
     /// them, so a device of another algorithm may ignore them.
     ///
     /// The call may wait for the user to touch the device or answer its prompt, for as
-    /// long as the device's own timeout allows.
+    /// long as the device's own timeout allows. `cancelled` returns true once the client
+    /// has gone; a source polls it while it waits and gives up when it does. The agent
+    /// discards whatever answer comes after that.
     ///
     /// # Errors
     ///
     /// [`DeviceError`] says whether the device was missing, the user refused or did not
-    /// answer in time, the key changed, or the device failed.
-    fn sign(&self, data: &[u8], flags: SignFlags) -> Result<Vec<u8>, DeviceError>;
+    /// answer in time, the key changed or could not be read, the data is not one this key
+    /// may sign, or the device failed.
+    fn sign(
+        &self,
+        data: &[u8],
+        flags: SignFlags,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, DeviceError>;
 }
 
 /// Why a device gave no signature. Each variant holds the whole message for the user, in
@@ -39,8 +47,15 @@ pub enum DeviceError {
     /// Nobody answered the device before it gave up.
     TimedOut(String),
     /// What backs the key is no longer the key that was listed, such as a file replaced
-    /// by one for another key. Nothing is signed with a key the user did not see.
+    /// by one for another key, or a signature the listed key does not verify. Nothing is
+    /// signed with a key the user did not see.
     KeyChanged(String),
+    /// What backs the key could not be read, such as a file that was deleted.
+    KeyUnavailable(String),
+    /// The key may not sign this data: a security key made for a web application signs
+    /// only SSH logins and `ssh-keygen -Y` signatures, so a web site's challenge cannot be
+    /// passed through the agent.
+    NotSshData(String),
     /// Anything else: the device answered with an error, or its answer did not parse.
     Failed(String),
 }
@@ -54,8 +69,17 @@ impl DeviceError {
             Self::Refused(_) => "device-refused",
             Self::TimedOut(_) => "device-timeout",
             Self::KeyChanged(_) => "key-changed",
+            Self::KeyUnavailable(_) => "key-unavailable",
+            Self::NotSshData(_) => "not-ssh-data",
             Self::Failed(_) => "device-failed",
         }
+    }
+
+    /// The outcome the audit log gives the request: the data refused by the key's own
+    /// restriction is refused, anything else failed.
+    #[must_use]
+    pub const fn is_refusal(&self) -> bool {
+        matches!(self, Self::NotSshData(_))
     }
 }
 
@@ -66,6 +90,8 @@ impl fmt::Display for DeviceError {
             | Self::Refused(message)
             | Self::TimedOut(message)
             | Self::KeyChanged(message)
+            | Self::KeyUnavailable(message)
+            | Self::NotSshData(message)
             | Self::Failed(message) => f.write_str(message),
         }
     }
@@ -84,13 +110,29 @@ mod tests {
             DeviceError::Refused("refused".into()),
             DeviceError::TimedOut("timed out".into()),
             DeviceError::KeyChanged("changed".into()),
+            DeviceError::KeyUnavailable("unreadable".into()),
+            DeviceError::NotSshData("not ssh".into()),
             DeviceError::Failed("failed".into()),
         ];
         let reasons: Vec<&str> = errors.iter().map(DeviceError::audit_reason).collect();
         assert_eq!(
             reasons,
-            ["device-missing", "device-refused", "device-timeout", "key-changed", "device-failed"]
+            [
+                "device-missing",
+                "device-refused",
+                "device-timeout",
+                "key-changed",
+                "key-unavailable",
+                "not-ssh-data",
+                "device-failed"
+            ]
         );
+        let refusals: Vec<&str> = errors
+            .iter()
+            .filter(|error| error.is_refusal())
+            .map(DeviceError::audit_reason)
+            .collect();
+        assert_eq!(refusals, ["not-ssh-data"], "(refused, not failed): expected only not-ssh-data");
         assert_eq!(
             errors[0].to_string(),
             "(security key): expected a device | received: none",

@@ -130,9 +130,10 @@ pub enum KeyError {
         /// The file's permission bits.
         mode: u32,
     },
-    /// A FIDO security key file where a private key was expected: its device signs, so it
-    /// needs `source = "security-key"`.
-    SecurityKeyFile,
+    /// A FIDO security key where a private key was expected: a key file, a vault item or a
+    /// KeePass entry that holds only the handle of a key its device keeps. The message names
+    /// no source to serve it from, since it says the same wherever the key was found.
+    SecurityKey,
     /// A private key where a FIDO security key file was expected. Holds the key's algorithm.
     NotSecurityKeyFile(String),
     /// A security key file with a passphrase. The file holds no secret, only the handle the
@@ -160,8 +161,8 @@ impl fmt::Display for KeyError {
                 f,
                 "(key file): expected permissions that deny group and others (0600) | received: {mode:04o}"
             ),
-            Self::SecurityKeyFile => f.write_str(
-                "(key file): expected a private key | received: a FIDO security key file (set source = \"security-key\" to serve it)",
+            Self::SecurityKey => f.write_str(
+                "(private key): expected a key the agent signs with | received: a FIDO security key, whose private key stays on its device",
             ),
             Self::NotSecurityKeyFile(algorithm) => write!(
                 f,
@@ -537,16 +538,13 @@ pub(crate) fn ensure_supported(private_key: &PrivateKey) -> Result<(), KeyError>
         private_key.public_key().key_data(),
         KeyData::SkEd25519(_) | KeyData::SkEcdsaSha2NistP256(_)
     ) {
-        return Err(KeyError::SecurityKeyFile);
+        return Err(KeyError::SecurityKey);
     }
     match private_key.key_data() {
         KeypairData::Ed25519(_)
         | KeypairData::Ecdsa(_)
         | KeypairData::Rsa(_)
         | KeypairData::Encrypted(_) => Ok(()),
-        KeypairData::SkEd25519(_) | KeypairData::SkEcdsaSha2NistP256(_) => {
-            Err(KeyError::SecurityKeyFile)
-        }
         other => Err(KeyError::UnsupportedAlgorithm(
             other
                 .algorithm()

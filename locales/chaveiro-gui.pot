@@ -2294,6 +2294,30 @@ msgid "Signing failed"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "The device that holds the key was not found"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The device was not touched, or its prompt was cancelled"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The device was not touched in time"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The device could not sign"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "A key made for a web site signs only SSH logins and signatures"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The key signs on its device and has nothing to unlock"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "The agent does not add or remove keys"
 msgstr ""
 

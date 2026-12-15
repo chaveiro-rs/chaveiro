@@ -1188,7 +1188,7 @@ impl Agent {
                     };
                     let approval =
                         if burst_granted && policy.gate != Gate::None { "burst" } else { "none" };
-                    return self.finish(event, &key, data, flags, approval);
+                    return self.finish(event, &key, data, flags, approval, cancelled);
                 }
                 Decision::Ask(_) if turn.is_none() => {
                     // Refused a moment ago: no dialog, and no wait in line for one.
@@ -1277,7 +1277,7 @@ impl Agent {
                         Ask::Passphrase => "passphrase",
                         Ask::MasterPassword => "master-password",
                     };
-                    return self.finish(event, &approved.key, data, flags, approval);
+                    return self.finish(event, &approved.key, data, flags, approval, cancelled);
                 }
             }
         }
@@ -1328,19 +1328,35 @@ impl Agent {
         data: &[u8],
         flags: SignFlags,
         approval: &str,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>, Refusal> {
         event.approval = Some(approval.to_owned());
         let started = Instant::now();
         let signed = match key {
             KeyAtHand::Material(material) => {
                 sign(material, data, flags).map_err(|error| match error {
-                    SignError::Sha1Refused => "sha1-refused",
-                    SignError::CorruptKey(_) => "corrupt-key",
-                    SignError::Failed(_) => "sign-failed",
+                    SignError::Sha1Refused => (AuditOutcome::Failed, "sha1-refused", None),
+                    SignError::CorruptKey(_) => (AuditOutcome::Failed, "corrupt-key", None),
+                    SignError::Failed(_) => (AuditOutcome::Failed, "sign-failed", None),
                 })
             }
             KeyAtHand::Device(device) => {
-                device.sign(data, flags).map_err(|error: DeviceError| error.audit_reason())
+                let signed = device.sign(data, flags, cancelled);
+                // A device can take its time: the client may have gone while it waited
+                // for a touch. Nobody is there to receive the signature, and the record
+                // must not say a key signed for a request that was withdrawn.
+                if cancelled() {
+                    Err((AuditOutcome::Denied, "cancelled", None))
+                } else {
+                    signed.map_err(|error: DeviceError| {
+                        let outcome = if error.is_refusal() {
+                            AuditOutcome::Refused
+                        } else {
+                            AuditOutcome::Failed
+                        };
+                        (outcome, error.audit_reason(), Some(error.to_string()))
+                    })
+                }
             }
         };
         let name = event.subject.as_deref().unwrap_or_default();
@@ -1351,7 +1367,10 @@ impl Agent {
                 self.audit.record(event);
                 Ok(signature)
             }
-            Err(reason) => Err(self.refuse(event, AuditOutcome::Failed, reason)),
+            Err((outcome, reason, detail)) => {
+                event.detail = detail;
+                Err(self.refuse(event, outcome, reason))
+            }
         }
     }
 

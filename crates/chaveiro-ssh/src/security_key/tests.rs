@@ -27,6 +27,15 @@ pub(crate) enum Scripted {
     SignsWithoutTouch,
     /// The device signs for another application.
     SignsFor(&'static str),
+    /// The device signs without its PIN or biometric check, though one was asked for.
+    SignsWithoutVerification,
+    /// The device adds extensions to its authenticator data, and signs them too.
+    SignsWithExtensions,
+    /// The device signs with another credential: the key of this fixture.
+    SignsWithKeyOf(&'static str),
+    /// The client goes away while the device waits for its touch; the device notices
+    /// through `cancelled` and gives up.
+    ClientLeaves,
 }
 
 /// One request as the scripted device saw it.
@@ -84,11 +93,22 @@ impl ScriptedAuthenticator {
     /// The `id_*_sk` file `ssh-keygen` would have written for this device's key, made for
     /// the application `ssh:` with `flags`.
     pub(crate) fn key_file_text(&self, flags: u8) -> String {
+        self.key_file_text_with(flags, "ssh:", KEY_HANDLE)
+    }
+
+    /// The `id_*_sk` file for this device's key made for `application` with `flags`, whose
+    /// handle is `key_handle`.
+    pub(crate) fn key_file_text_with(
+        &self,
+        flags: u8,
+        application: &str,
+        key_handle: &[u8],
+    ) -> String {
         let key_data = match self.key.key_data() {
             KeypairData::Ed25519(keypair) => {
-                let public = ssh_key::public::SkEd25519::new(keypair.public, "ssh:");
+                let public = ssh_key::public::SkEd25519::new(keypair.public, application);
                 KeypairData::SkEd25519(
-                    ssh_key::private::SkEd25519::new(public, flags, KEY_HANDLE).unwrap(),
+                    ssh_key::private::SkEd25519::new(public, flags, key_handle).unwrap(),
                 )
             }
             KeypairData::Ecdsa(keypair) => {
@@ -96,9 +116,9 @@ impl ScriptedAuthenticator {
                 let EcdsaPublicKey::NistP256(point) = public else {
                     panic!("(scripted device key): expected P-256");
                 };
-                let public = ssh_key::public::SkEcdsaSha2NistP256::new(point, "ssh:");
+                let public = ssh_key::public::SkEcdsaSha2NistP256::new(point, application);
                 KeypairData::SkEcdsaSha2NistP256(
-                    ssh_key::private::SkEcdsaSha2NistP256::new(public, flags, KEY_HANDLE).unwrap(),
+                    ssh_key::private::SkEcdsaSha2NistP256::new(public, flags, key_handle).unwrap(),
                 )
             }
             other => {
@@ -109,20 +129,30 @@ impl ScriptedAuthenticator {
         private_key.to_openssh(LineEnding::LF).unwrap().to_string()
     }
 
-    /// What a device signs: its authenticator data for `application`, then the hash.
-    fn signed_message(application: &str, flags: u8, counter: u32, hash: &[u8; 32]) -> Vec<u8> {
-        let mut message = Sha256::digest(application.as_bytes()).to_vec();
-        message.push(flags);
-        message.extend_from_slice(&counter.to_be_bytes());
-        message.extend_from_slice(hash);
-        message
+    /// A device's authenticator data for `application`: the application hash, the flags,
+    /// the counter, and `extensions`.
+    fn authenticator_data(
+        application: &str,
+        flags: u8,
+        counter: u32,
+        extensions: &[u8],
+    ) -> Vec<u8> {
+        let mut data = Sha256::digest(application.as_bytes()).to_vec();
+        data.push(flags);
+        data.extend_from_slice(&counter.to_be_bytes());
+        data.extend_from_slice(extensions);
+        data
     }
 }
+
+/// A CBOR map an authenticator may append as extensions: `{"credProtect": 1}`.
+const EXTENSIONS: &[u8] = b"\xa1\x6bcredProtect\x01";
 
 impl Authenticator for ScriptedAuthenticator {
     fn get_assertion(
         &self,
         request: &AssertionRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Assertion, AuthenticatorError> {
         let hash = request.client_data_hash();
         self.seen.lock().unwrap().push(SeenRequest {
@@ -134,23 +164,46 @@ impl Authenticator for ScriptedAuthenticator {
             timeout: request.timeout,
         });
         let scripted = self.script.lock().unwrap().pop_front();
-        if let Some(Scripted::Fails(error)) = scripted {
-            return Err(error);
+        match &scripted {
+            Some(Scripted::Fails(error)) => return Err(error.clone()),
+            // The touch never comes; the device polls until the client is gone.
+            Some(Scripted::ClientLeaves) => {
+                while !cancelled() {
+                    std::thread::yield_now();
+                }
+                return Err(AuthenticatorError::Cancelled);
+            }
+            _ => {}
         }
-        if request.key_handle != KEY_HANDLE {
-            return Err(AuthenticatorError::CredentialNotFound);
-        }
-        let flags = match scripted {
+        let mut flags = match scripted {
             Some(Scripted::SignsWithoutTouch) => 0,
             _ => AUTHENTICATOR_DATA_USER_PRESENT,
         };
+        if request.user_verification
+            && !matches!(scripted, Some(Scripted::SignsWithoutVerification))
+        {
+            flags |= AUTHENTICATOR_DATA_USER_VERIFIED;
+        }
         let application = match scripted {
             Some(Scripted::SignsFor(other)) => other,
             _ => request.application,
         };
+        let extensions = match scripted {
+            Some(Scripted::SignsWithExtensions) => EXTENSIONS,
+            _ => &[],
+        };
+        let other_key;
+        let key = match scripted {
+            Some(Scripted::SignsWithKeyOf(fixture)) => {
+                other_key = fixture_private_key(fixture);
+                &other_key
+            }
+            _ => &self.key,
+        };
         let counter = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
-        let message = Self::signed_message(application, flags, counter, &hash);
-        let ssh_signature: Signature = self.key.key_data().try_sign(&message).unwrap();
+        let authenticator_data = Self::authenticator_data(application, flags, counter, extensions);
+        let message = [authenticator_data.as_slice(), &hash].concat();
+        let ssh_signature: Signature = key.key_data().try_sign(&message).unwrap();
         let signature = match self.algorithm {
             SecurityKeyAlgorithm::Ed25519 => ssh_signature.as_bytes().to_vec(),
             // A device gives DER; SSH carries two mpints, whose bodies are DER's integers.
@@ -161,8 +214,6 @@ impl Authenticator for ScriptedAuthenticator {
                 der_sequence(&[der_integer(r), der_integer(s)])
             }
         };
-        let mut authenticator_data = message;
-        authenticator_data.truncate(AUTHENTICATOR_DATA_MINIMUM_LENGTH);
         Ok(Assertion { authenticator_data, signature })
     }
 }
@@ -333,15 +384,20 @@ fn a_file_of_another_kind_or_with_a_passphrase_is_refused_with_the_reason() {
 }
 
 #[test]
-fn a_security_key_file_named_as_a_key_file_says_which_source_serves_it() {
+fn a_security_key_where_a_private_key_belongs_is_refused_in_words_true_everywhere() {
+    // The same words for a key file, a vault item's text and a KeePass entry's: none of
+    // them can name a source to serve it from.
+    const REFUSAL: &str = "(private key): expected a key the agent signs with | received: a FIDO security key, whose private key stays on its device";
     let device = ScriptedAuthenticator::ed25519();
     for flags in [0, FLAG_USER_PRESENCE_REQUIRED] {
-        let fixture = SecurityKeyFixture::write("as-file", &device.key_file_text(flags));
+        let text = device.key_file_text(flags);
+        let fixture = SecurityKeyFixture::write("as-file", &text);
         let error = FileKeySource::open(&fixture.path, true).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "(key file): expected a private key | received: a FIDO security key file (set source = \"security-key\" to serve it)"
-        );
+        assert_eq!(error.to_string(), REFUSAL, "(key file, flags {flags})");
+
+        let error = crate::key::inspect_private_key_text(&text).unwrap_err();
+        assert_eq!(error.to_string(), REFUSAL, "(item text, flags {flags})");
+        assert!(!REFUSAL.contains("source"), "(refusal): expected no source named");
     }
 }
 
@@ -376,7 +432,7 @@ fn a_signature_of_each_algorithm_verifies_as_sshd_checks_it() {
         let (source, public, _fixture) = source_for(label, &device, FLAG_USER_PRESENCE_REQUIRED);
         let data = b"session id and userauth request";
 
-        let signature = source.sign(data, SignFlags(0)).unwrap();
+        let signature = source.sign(data, SignFlags(0), &|| false).unwrap();
 
         let (flags, counter) = verify_as_sshd(&public.blob, data, &signature, true)
             .unwrap_or_else(|error| panic!("({label} signature): {error}"));
@@ -399,7 +455,7 @@ fn a_device_that_signed_without_a_touch_is_refused_unless_the_key_allows_it() {
     let device = Arc::new(ScriptedAuthenticator::ed25519());
     let (source, _, _fixture) = source_for("no-touch", &device, FLAG_USER_PRESENCE_REQUIRED);
     device.next(Scripted::SignsWithoutTouch);
-    let error = source.sign(b"data", SignFlags(0)).unwrap_err();
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
     assert_eq!(
         error,
         DeviceError::Failed(
@@ -410,7 +466,7 @@ fn a_device_that_signed_without_a_touch_is_refused_unless_the_key_allows_it() {
 
     let (allowed, public, _allowed_fixture) = source_for("no-touch-allowed", &device, 0);
     device.next(Scripted::SignsWithoutTouch);
-    let signature = allowed.sign(b"data", SignFlags(0)).unwrap();
+    let signature = allowed.sign(b"data", SignFlags(0), &|| false).unwrap();
     assert_eq!(verify_as_sshd(&public.blob, b"data", &signature, false).unwrap().0, 0);
     assert!(
         !device.seen().last().unwrap().user_presence,
@@ -423,7 +479,7 @@ fn an_assertion_for_another_application_is_refused() {
     let device = Arc::new(ScriptedAuthenticator::ecdsa_p256());
     let (source, _, _fixture) = source_for("other-app", &device, FLAG_USER_PRESENCE_REQUIRED);
     device.next(Scripted::SignsFor("https://example.com"));
-    let error = source.sign(b"data", SignFlags(0)).unwrap_err();
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
     assert_eq!(
         error.to_string(),
         "(security key assertion): expected the hash of the application \"ssh:\" | received: the hash of another application"
@@ -467,10 +523,32 @@ fn a_missing_device_a_refused_touch_and_a_timeout_say_so() {
         ),
     ] {
         device.next(Scripted::Fails(scripted.clone()));
-        assert_eq!(source.sign(b"data", SignFlags(0)), Err(expected), "(scripted {scripted:?})");
+        assert_eq!(
+            source.sign(b"data", SignFlags(0), &|| false),
+            Err(expected),
+            "(scripted {scripted:?})"
+        );
     }
     // The device is still there for the next request.
-    assert!(source.sign(b"data", SignFlags(0)).is_ok());
+    assert!(source.sign(b"data", SignFlags(0), &|| false).is_ok());
+}
+
+#[test]
+fn a_client_that_leaves_while_the_device_waits_cancels_the_request() {
+    let device = Arc::new(ScriptedAuthenticator::ed25519());
+    let (source, _, _fixture) = source_for("leaves", &device, FLAG_USER_PRESENCE_REQUIRED);
+    device.next(Scripted::ClientLeaves);
+    let polls = AtomicU32::new(0);
+    // The client is there for the first polls, then gone.
+    let cancelled = || polls.fetch_add(1, Ordering::SeqCst) >= 3;
+
+    let error = source.sign(b"data", SignFlags(0), &cancelled).unwrap_err();
+
+    assert!(matches!(error, DeviceError::Refused(_)), "received: {error:?}");
+    assert!(
+        polls.load(Ordering::SeqCst) >= 4,
+        "(cancelled): expected the device to poll until the client left"
+    );
 }
 
 #[test]
@@ -480,17 +558,129 @@ fn a_file_replaced_by_another_key_is_not_signed_with() {
     let other = ScriptedAuthenticator::ecdsa_p256();
     fs::write(&fixture.path, other.key_file_text(FLAG_USER_PRESENCE_REQUIRED)).unwrap();
 
-    let error = source.sign(b"data", SignFlags(0)).unwrap_err();
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
 
-    assert!(matches!(&error, DeviceError::KeyChanged(_)), "received: {error:?}");
+    assert!(
+        matches!(&error, DeviceError::KeyChanged(message) if message.ends_with("received: a file whose public key changed")),
+        "received: {error:?}"
+    );
     assert_eq!(ed25519.seen(), [], "(device): expected no request for a replaced file");
 
     fs::remove_file(&fixture.path).unwrap();
-    let error = source.sign(b"data", SignFlags(0)).unwrap_err();
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
     assert!(
-        matches!(&error, DeviceError::Failed(message) if message.contains("expected a readable file")),
-        "(deleted file): expected Failed naming the file | received: {error:?}"
+        matches!(&error, DeviceError::KeyUnavailable(message) if message.contains("expected a readable file")),
+        "(deleted file): expected KeyUnavailable naming the file | received: {error:?}"
     );
+    assert_eq!(error.audit_reason(), "key-unavailable");
+}
+
+#[test]
+fn a_file_whose_handle_or_flags_changed_is_not_signed_with() {
+    let device = Arc::new(ScriptedAuthenticator::ed25519());
+    let (source, _, fixture) = source_for("rewritten", &device, FLAG_USER_PRESENCE_REQUIRED);
+    for (label, text, changed) in [
+        (
+            "same public key, another handle",
+            device.key_file_text_with(FLAG_USER_PRESENCE_REQUIRED, "ssh:", b"another handle"),
+            "a file whose key handle changed",
+        ),
+        // Clearing the touch flag would have let a signature without a touch through.
+        ("touch flag cleared", device.key_file_text(0), "a file whose flags changed"),
+    ] {
+        fs::write(&fixture.path, text).unwrap();
+
+        let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
+
+        assert!(
+            matches!(&error, DeviceError::KeyChanged(message) if message.ends_with(changed)),
+            "({label}): expected KeyChanged ending in {changed:?} | received: {error:?}"
+        );
+    }
+    assert_eq!(device.seen(), [], "(device): expected no request for a rewritten file");
+}
+
+#[test]
+fn a_signature_from_another_credential_is_refused_as_a_changed_key() {
+    let device = Arc::new(ScriptedAuthenticator::ed25519());
+    let (source, _, _fixture) = source_for("credential", &device, FLAG_USER_PRESENCE_REQUIRED);
+    device.next(Scripted::SignsWithKeyOf("id_ed25519_plain_second"));
+
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
+
+    assert!(
+        matches!(&error, DeviceError::KeyChanged(message) if message.starts_with("(security key signature): expected one the listed key SHA256:")),
+        "received: {error:?}"
+    );
+}
+
+#[test]
+fn a_verify_required_key_refuses_a_signature_without_the_check() {
+    let device = Arc::new(ScriptedAuthenticator::ecdsa_p256());
+    let flags = FLAG_USER_PRESENCE_REQUIRED | FLAG_USER_VERIFICATION_REQUIRED;
+    let (source, public, _fixture) = source_for("verify", &device, flags);
+
+    let signature = source.sign(b"data", SignFlags(0), &|| false).unwrap();
+    let (signed_flags, _) = verify_as_sshd(&public.blob, b"data", &signature, true).unwrap();
+    assert_eq!(signed_flags, AUTHENTICATOR_DATA_USER_PRESENT | AUTHENTICATOR_DATA_USER_VERIFIED);
+    assert!(device.seen()[0].user_verification, "(request): expected uv asked for");
+
+    device.next(Scripted::SignsWithoutVerification);
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "(security key assertion): expected the user-verified flag | received: flags 0x01 (the device signed without its PIN or biometric check)"
+    );
+}
+
+#[test]
+fn an_assertion_with_extensions_is_refused_since_no_verifier_could_check_it() {
+    let device = Arc::new(ScriptedAuthenticator::ed25519());
+    let (source, _, _fixture) = source_for("extensions", &device, FLAG_USER_PRESENCE_REQUIRED);
+    device.next(Scripted::SignsWithExtensions);
+
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "(security key assertion): expected authenticator data of 37 bytes (no extensions) | received: {} bytes",
+            37 + EXTENSIONS.len()
+        )
+    );
+}
+
+#[test]
+fn a_key_for_a_web_application_signs_only_logins_and_ssh_signatures() {
+    let device = Arc::new(ScriptedAuthenticator::ed25519());
+    let text =
+        device.key_file_text_with(FLAG_USER_PRESENCE_REQUIRED, "webauthn.example", KEY_HANDLE);
+    let fixture = SecurityKeyFixture::write("web", &text);
+    let authenticator: Arc<dyn Authenticator> = Arc::clone(&device) as Arc<dyn Authenticator>;
+    let (source, public) = SecurityKeySource::open(&fixture.path, authenticator).unwrap();
+
+    // A web site's challenge, or anything else that is not SSH's, is refused unasked.
+    let error = source.sign(b"a web site's challenge", SignFlags(0), &|| false).unwrap_err();
+    assert_eq!(error.audit_reason(), "not-ssh-data");
+    assert_eq!(
+        error.to_string(),
+        "(security key for \"webauthn.example\"): expected an SSH login or an ssh-keygen -Y signature | received: other data, which a key made for an application other than ssh: does not sign"
+    );
+    assert_eq!(device.seen(), [], "(device): expected no request for refused data");
+
+    // A login and an ssh-keygen -Y signature are signed.
+    let login = crate::origin::tests::login_data(b"session", "deploy", &public.blob, None);
+    let sshsig = crate::origin::tests::sshsig_data("git");
+    for data in [login, sshsig] {
+        let signature = source.sign(&data, SignFlags(0), &|| false).unwrap();
+        verify_as_sshd(&public.blob, &data, &signature, true).unwrap();
+    }
+    assert_eq!(device.seen().len(), 2);
+    assert_eq!(device.seen()[0].application, "webauthn.example");
+
+    // A key made for ssh: signs whatever it is asked to.
+    let (ssh_source, _, _ssh_fixture) = source_for("ssh-app", &device, FLAG_USER_PRESENCE_REQUIRED);
+    assert!(ssh_source.sign(b"a web site's challenge", SignFlags(0), &|| false).is_ok());
 }
 
 #[test]
@@ -521,27 +711,31 @@ fn a_der_signature_becomes_two_mpints() {
 
 #[test]
 fn short_authenticator_data_or_a_wrong_length_signature_is_refused() {
+    let parse = |device: ScriptedAuthenticator| {
+        SecurityKeyFile::parse(device.key_file_text(FLAG_USER_PRESENCE_REQUIRED).as_bytes())
+            .unwrap()
+    };
+    let ed25519 = parse(ScriptedAuthenticator::ed25519());
+    let p256 = parse(ScriptedAuthenticator::ecdsa_p256());
+
     let short = Assertion { authenticator_data: vec![0; 36], signature: vec![0; 64] };
-    let error =
-        signature_from_assertion(SecurityKeyAlgorithm::Ed25519, "ssh:", false, &short).unwrap_err();
+    let error = signature_from_assertion(&ed25519, &short).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "(security key assertion): expected authenticator data of at least 37 bytes | received: 36 bytes"
+        "(security key assertion): expected authenticator data of 37 bytes (no extensions) | received: 36 bytes"
     );
 
     let mut data = Sha256::digest(b"ssh:").to_vec();
     data.extend_from_slice(&[1, 0, 0, 0, 1]);
     let wrong = Assertion { authenticator_data: data.clone(), signature: vec![0; 63] };
-    let error =
-        signature_from_assertion(SecurityKeyAlgorithm::Ed25519, "ssh:", true, &wrong).unwrap_err();
+    let error = signature_from_assertion(&ed25519, &wrong).unwrap_err();
     assert!(
         error.to_string().contains("expected a 64-byte Ed25519 signature"),
         "received: {error}"
     );
 
     let not_der = Assertion { authenticator_data: data, signature: vec![0; 64] };
-    let error = signature_from_assertion(SecurityKeyAlgorithm::EcdsaP256, "ssh:", true, &not_der)
-        .unwrap_err();
+    let error = signature_from_assertion(&p256, &not_der).unwrap_err();
     assert!(error.to_string().contains("expected a DER ECDSA signature"), "received: {error}");
 }
 
@@ -593,7 +787,7 @@ fn sshsig_signature(
         .string(b"")
         .string(b"sha512")
         .string(&sha2::Sha512::digest(message));
-    let signature = source.sign(&signed, SignFlags(0)).unwrap();
+    let signature = source.sign(&signed, SignFlags(0), &|| false).unwrap();
     let mut blob = b"SSHSIG".to_vec();
     Writer::new(&mut blob)
         .u32(1)
@@ -684,7 +878,7 @@ fn ssh_keygen_verifies_a_security_key_signature_made_through_the_source() {
 fn ssh_key_reads_back_what_this_module_encodes() {
     let device = Arc::new(ScriptedAuthenticator::ecdsa_p256());
     let (source, public, _fixture) = source_for("roundtrip", &device, FLAG_USER_PRESENCE_REQUIRED);
-    let signature = source.sign(b"data", SignFlags(0)).unwrap();
+    let signature = source.sign(b"data", SignFlags(0), &|| false).unwrap();
     let parsed = Signature::try_from(signature.as_slice()).unwrap();
     assert_eq!(parsed.algorithm().as_str(), SK_ECDSA_P256);
     assert!(matches!(

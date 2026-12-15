@@ -4484,6 +4484,10 @@ struct ScriptedDevice {
     material: Arc<SecretBytes>,
     outcomes: Arc<Mutex<VecDeque<Option<DeviceError>>>>,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The next request's client goes away while the device waits for its touch.
+    client_leaves_next: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the client of a request has gone: what the test's `cancelled` returns.
+    client_gone: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ScriptedDevice {
@@ -4495,6 +4499,8 @@ impl ScriptedDevice {
             material: Arc::new(file.unlock(None).unwrap()),
             outcomes: Arc::default(),
             requests: Arc::default(),
+            client_leaves_next: Arc::default(),
+            client_gone: Arc::default(),
         };
         (device, public)
     }
@@ -4504,14 +4510,32 @@ impl ScriptedDevice {
         self.outcomes.lock().unwrap().push_back(Some(error));
     }
 
+    /// The client of the next request goes away while the device waits, and the device
+    /// signs all the same: a touch that came late.
+    fn client_leaves_during_next(&self) {
+        self.client_leaves_next.store(true, Ordering::SeqCst);
+    }
+
+    fn client_gone(&self) -> bool {
+        self.client_gone.load(Ordering::SeqCst)
+    }
+
     fn requests(&self) -> Vec<Vec<u8>> {
         self.requests.lock().unwrap().clone()
     }
 }
 
 impl SigningSource for ScriptedDevice {
-    fn sign(&self, data: &[u8], flags: SignFlags) -> Result<Vec<u8>, DeviceError> {
+    fn sign(
+        &self,
+        data: &[u8],
+        flags: SignFlags,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, DeviceError> {
         self.requests.lock().unwrap().push(data.to_vec());
+        if self.client_leaves_next.swap(false, Ordering::SeqCst) {
+            self.client_gone.store(true, Ordering::SeqCst);
+        }
         if let Some(Some(error)) = self.outcomes.lock().unwrap().pop_front() {
             return Err(error);
         }
@@ -4580,23 +4604,99 @@ fn a_device_key_without_a_gate_signs_with_no_dialog_even_headless() {
 fn a_refused_or_missing_device_fails_the_request_with_its_reason_and_the_agent_goes_on() {
     let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
     let data = sshsig_data("git");
-    for (error, reason) in [
-        (DeviceError::Missing("unplugged".into()), "device-missing"),
-        (DeviceError::Refused("no".into()), "device-refused"),
-        (DeviceError::TimedOut("late".into()), "device-timeout"),
-        (DeviceError::Failed("broken".into()), "device-failed"),
+    for (error, outcome, reason) in [
+        (DeviceError::Missing("unplugged".into()), AuditOutcome::Failed, "device-missing"),
+        (DeviceError::Refused("no".into()), AuditOutcome::Failed, "device-refused"),
+        (DeviceError::TimedOut("late".into()), AuditOutcome::Failed, "device-timeout"),
+        (DeviceError::KeyChanged("swapped".into()), AuditOutcome::Failed, "key-changed"),
+        (DeviceError::KeyUnavailable("deleted".into()), AuditOutcome::Failed, "key-unavailable"),
+        (DeviceError::NotSshData("web".into()), AuditOutcome::Refused, "not-ssh-data"),
+        (DeviceError::Failed("broken".into()), AuditOutcome::Failed, "device-failed"),
     ] {
+        let detail = error.to_string();
         device.fail_next(error);
         assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
         let event = harness.audit.last();
         assert_eq!(
-            (event.outcome, event.reason.as_deref()),
-            (AuditOutcome::Failed, Some(reason)),
-            "(audit of a device failure): expected Failed {reason}"
+            (event.outcome, event.reason.as_deref(), event.detail.as_deref()),
+            (outcome, Some(reason), Some(detail.as_str())),
+            "(audit of a device failure): expected {outcome:?} {reason} with the device's message"
         );
     }
-    // The next request finds the device again.
+    // The next request finds the device again, and its record has no detail.
     assert_signed(&call(&mut harness.local(), sign_request(&blob, &data, 0)), &blob, &data);
+    assert_eq!(harness.audit.last().detail, None);
+}
+
+#[test]
+fn a_signature_the_device_gives_after_the_client_left_is_discarded_and_recorded_as_cancelled() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    let data = sshsig_data("git");
+    device.client_leaves_during_next();
+
+    let reply = call_with(&mut harness.local(), &mut sign_request(&blob, &data, 0), &|| {
+        device.client_gone()
+    });
+
+    assert_failure(&reply);
+    assert_eq!(device.requests().len(), 1, "(device): expected the request to reach it");
+    let event = harness.audit.last();
+    assert_eq!(
+        (event.outcome, event.reason.as_deref()),
+        (AuditOutcome::Denied, Some("cancelled")),
+        "(late touch): expected the withdrawn request recorded as cancelled, not allowed"
+    );
+}
+
+#[test]
+fn a_device_key_the_user_refuses_never_reaches_the_device() {
+    let (harness, device, blob) = device_harness(policy(Gate::Confirm, Retention::Never));
+    let data = sshsig_data("git");
+    harness.approver.answer(Answer::deny());
+
+    assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+
+    assert_eq!(device.requests(), Vec::<Vec<u8>>::new(), "(device): expected no request");
+    assert_eq!(harness.audit.last().reason.as_deref(), Some("user-denied"));
+}
+
+#[test]
+fn a_device_key_is_held_to_its_origin_rules_before_the_device_is_asked() {
+    // A local-only key, with no gate: only the origin rules stand between the request
+    // and the device.
+    let mut local_only = policy(Gate::None, Retention::Never);
+    local_only.origins = vec![OriginRule::Local];
+    let (harness, device, blob) = device_harness(local_only);
+
+    // Through a forwarded agent.
+    let mut forwarded = harness.agent.connect(Transport::Local, requester(7, "ssh", true));
+    let bind =
+        extension_request("session-bind@openssh.com", &bind_contents("host_ed25519", b"hop", true));
+    assert_eq!(call(&mut forwarded, bind), [SUCCESS]);
+    assert_failure(&call(&mut forwarded, sign_request(&blob, &sshsig_data("git"), 0)));
+    let event = harness.audit.last();
+    assert_eq!(
+        (
+            event.reason.as_deref(),
+            event.origin.as_deref().map(|origin| origin.starts_with("forwarded:"))
+        ),
+        (Some("origin-not-allowed"), Some(true)),
+        "(forwarded request to a local-only device key)"
+    );
+
+    // A login from an ssh that sends no session bind: its origin is unknown.
+    let mut unbound = harness.agent.connect(Transport::Local, requester(8, "ssh", true));
+    let data = login_data(b"session-1", "deploy", &blob, None);
+    assert_failure(&call(&mut unbound, sign_request(&blob, &data, 0)));
+    let event = harness.audit.last();
+    assert_eq!(
+        (event.reason.as_deref(), event.origin.as_deref()),
+        (Some("origin-not-allowed"), Some("unknown")),
+        "(unbound login to a local-only device key)"
+    );
+
+    assert_eq!(device.requests(), Vec::<Vec<u8>>::new(), "(device): expected no request");
+    assert_eq!(harness.approver.requests(), [], "(dialogs): expected none");
 }
 
 #[test]
@@ -4612,9 +4712,10 @@ fn a_device_key_has_no_secret_to_check_or_unlock() {
     let unlocked =
         harness.agent.unlock_key("work", None, &requester(7, "chaveiro", false), None, &|| false);
     assert!(
-        matches!(unlocked, Err(KeyUnlockRefusal::Unprotected)),
-        "(unlock of a device key): expected Unprotected | received: {unlocked:?}"
+        matches!(unlocked, Err(KeyUnlockRefusal::OnDevice)),
+        "(unlock of a device key): expected OnDevice | received: {unlocked:?}"
     );
+    assert_eq!(harness.audit.last().reason.as_deref(), Some("on-device"));
     assert_eq!(harness.approver.requests(), [], "(dialogs): expected none");
 }
 
