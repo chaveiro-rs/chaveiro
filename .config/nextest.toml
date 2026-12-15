@@ -5,10 +5,13 @@ fail-fast = false
 
 # Eight processes take turns on Credential Manager, a quarter of a second per change. A
 # test killed on timeout skips its cleanup and leaves its entries in the user's store, so
-# this one gets room.
+# this one gets room. Every chaveiro process shares the one write mutex, so other tests
+# writing Credential Manager beside it, on a loaded machine, kept a child waiting past
+# the mutex's 5 s and failed its write (#336): it runs alone.
 [[profile.default.overrides]]
 filter = 'package(chaveiro-platform) & test(concurrent_writers_in_several_processes)'
 slow-timeout = { period = "60s", terminate-after = 3 }
+threads-required = "num-test-threads"
 
 # The official-client test starts a container per CLI call and takes over a minute.
 [[profile.default.overrides]]
