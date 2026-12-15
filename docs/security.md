@@ -985,8 +985,9 @@ authenticate command. Nothing is linked but the standard library and `libc`, and
 runs as root.
 
 - The devices are the entries of `/sys/class/hidraw/` whose report descriptor names usage
-  page 0xF1D0, usage 0x01: the kernel's own listing, with no `udev` library. At most 64
-  entries are looked at, and a descriptor over 4 KiB is skipped.
+  page 0xF1D0, usage 0x01: the kernel's own listing, with no `udev` library. The
+  descriptors of at most 256 entries are read, lowest number first, whatever their number, and
+  at most 16 devices are asked; a descriptor over 4 KiB is skipped.
 - Each device is asked, in node order, whether it holds the key: a request without a touch
   (a CTAP2 assertion with `up` false and a hash of zeros, or U2F's check-only
   authenticate), as OpenSSH's `sk-usbhid` does. The first that holds it is asked for the

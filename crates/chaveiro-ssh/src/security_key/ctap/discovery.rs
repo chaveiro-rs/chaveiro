@@ -21,9 +21,15 @@ pub const FIDO_USAGE_CTAPHID: u32 = 0x01;
 /// The longest report descriptor the kernel accepts (`HID_MAX_DESCRIPTOR_SIZE`). A longer
 /// file is not one.
 const MAX_DESCRIPTOR: u64 = 4096;
-/// How many hidraw entries are looked at. A machine has a handful; a flood of fake ones
-/// must not make each signature read thousands of files.
-const MAX_ENTRIES: usize = 64;
+/// How many hidraw entries have their descriptor read, lowest number first. A machine has a
+/// handful, numbered from 0 up (a number can pass 64 on a machine whose devices came and
+/// went); a flood of fake ones must not make each signature read thousands of files. The
+/// limit applies to entries read, not to FIDO devices found, so keyboards and mice with
+/// lower numbers do not hide a key.
+const MAX_ENTRIES_READ: usize = 256;
+/// How many FIDO devices are returned, so that a flood of fake keys does not make each
+/// signature ask thousands of devices.
+const MAX_DEVICES: usize = 16;
 
 /// The first usage page and the first usage a HID report descriptor names, which is where a
 /// FIDO device puts `0xF1D0` and `0x01`. `None` when the descriptor names no usage page
@@ -92,7 +98,8 @@ impl Discovery {
 
     /// The nodes of the FIDO devices, in the order of their numbers (`hidraw2` before
     /// `hidraw10`). An entry whose descriptor cannot be read, or is not a FIDO device's, is
-    /// not listed; neither is anything when the system has no hidraw at all.
+    /// not listed; neither is anything when the system has no hidraw at all. At most 256
+    /// descriptors are read and 16 devices listed.
     #[must_use]
     pub fn devices(&self) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&self.sysfs_hidraw) else {
@@ -109,12 +116,13 @@ impl Discovery {
         numbered.sort();
         numbered
             .into_iter()
-            .take(MAX_ENTRIES)
+            .take(MAX_ENTRIES_READ)
             .filter(|(_, name)| {
                 read_descriptor(&self.sysfs_hidraw.join(name).join("device/report_descriptor"))
                     .is_some_and(|descriptor| is_fido_descriptor(&descriptor))
             })
             .map(|(_, name)| self.device_nodes.join(name))
+            .take(MAX_DEVICES)
             .collect()
     }
 }
@@ -251,13 +259,45 @@ mod tests {
     }
 
     #[test]
-    fn a_flood_of_entries_is_cut_at_the_limit() {
+    fn a_flood_of_keys_is_cut_at_the_limit_of_devices() {
         let system = FakeSysfs::new("flood");
-        for number in 0..(MAX_ENTRIES + 20) {
+        for number in 0..(MAX_DEVICES + 20) {
             system.add(&format!("hidraw{number}"), FIDO_DESCRIPTOR);
         }
 
-        assert_eq!(system.discovery().devices().len(), MAX_ENTRIES);
+        let devices = system.discovery().devices();
+
+        assert_eq!(devices.len(), MAX_DEVICES);
+        // The lowest numbers are the ones kept.
+        assert_eq!(devices.last(), Some(&system.node(&format!("hidraw{}", MAX_DEVICES - 1))));
+    }
+
+    #[test]
+    fn a_key_behind_more_than_64_other_nodes_is_found() {
+        let system = FakeSysfs::new("behind-many");
+        for number in (0..100).filter(|number| *number != 64) {
+            system.add(&format!("hidraw{number}"), KEYBOARD_DESCRIPTOR);
+        }
+        system.add("hidraw64", FIDO_DESCRIPTOR);
+        system.add("hidraw100", FIDO_DESCRIPTOR);
+
+        assert_eq!(
+            system.discovery().devices(),
+            [system.node("hidraw64"), system.node("hidraw100")]
+        );
+    }
+
+    #[test]
+    fn a_flood_of_entries_is_read_only_up_to_the_limit() {
+        let system = FakeSysfs::new("flood-read");
+        for number in 0..MAX_ENTRIES_READ {
+            system.add(&format!("hidraw{number}"), KEYBOARD_DESCRIPTOR);
+        }
+        // Past the entries that are read, a key is not looked for.
+        system.add(&format!("hidraw{MAX_ENTRIES_READ}"), FIDO_DESCRIPTOR);
+        system.add("hidrawX", FIDO_DESCRIPTOR);
+
+        assert!(system.discovery().devices().is_empty());
     }
 
     #[test]
