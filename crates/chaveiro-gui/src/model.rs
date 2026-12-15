@@ -2426,13 +2426,22 @@ impl AppModel {
     }
 
     /// The selected item may be merged into an item of another vault: the agent compares
-    /// items and merges them, and the item is a login or a secure note, the two kinds that
-    /// merge. A client must check the capability first: an agent without it would move the
-    /// item as a new one and ignore the item to merge into.
+    /// items and merges them, and the item is a login, secure note, card, identity or SSH key
+    /// item, the kinds that merge. (Whether the item to merge into is of the same kind, and
+    /// for SSH keys holds the same key, is the agent's to check: the preview refuses.) A
+    /// client must check the capability first: an agent without it would move the item as a
+    /// new one and ignore the item to merge into.
     fn merge_selectable(&self) -> bool {
         self.capable("vault-merge-preview") == Some(true)
             && self.selected_item().is_some_and(|item| {
-                matches!(item.item_type, VaultItemType::Login | VaultItemType::SecureNote)
+                matches!(
+                    item.item_type,
+                    VaultItemType::Login
+                        | VaultItemType::SecureNote
+                        | VaultItemType::Card
+                        | VaultItemType::Identity
+                        | VaultItemType::SshKey
+                )
             })
     }
 

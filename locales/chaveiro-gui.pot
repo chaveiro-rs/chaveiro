@@ -259,23 +259,23 @@ msgstr ""
 msgid "Notes"
 msgstr ""
 
-#: crates/chaveiro-gui/src/fields.rs
+#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Card number"
 msgstr ""
 
-#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Security code"
 msgstr ""
 
-#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Social security number"
 msgstr ""
 
-#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Passport number"
 msgstr ""
 
-#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/fields.rs crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Licence number"
 msgstr ""
 
@@ -507,11 +507,11 @@ msgstr ""
 msgid "Four digits, as 2031"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Cardholder name"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Brand"
 msgstr ""
 
@@ -532,39 +532,39 @@ msgctxt "honorific"
 msgid "Title"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "First name"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Middle name"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Last name"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Company"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Email"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Phone"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Address line 1"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Address line 2"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Address line 3"
 msgstr ""
 
@@ -576,11 +576,11 @@ msgstr ""
 msgid "State or province"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Postal code"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/merge_panel.rs
 msgid "Country"
 msgstr ""
 
@@ -1086,6 +1086,18 @@ msgid "{to} holds no secure notes to merge into."
 msgstr ""
 
 #: crates/chaveiro-gui/src/merge_panel.rs
+msgid "{to} holds no cards to merge into."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "{to} holds no identities to merge into."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "{to} holds no SSH key items to merge into."
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
 msgid "{to} holds no logins to merge into."
 msgstr ""
 
@@ -1133,6 +1145,22 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/merge_panel.rs
 msgid "One-time password (TOTP)"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "Expiry date"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "Title"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "City"
+msgstr ""
+
+#: crates/chaveiro-gui/src/merge_panel.rs
+msgid "State"
 msgstr ""
 
 #: crates/chaveiro-gui/src/merge_panel.rs
@@ -2950,7 +2978,7 @@ msgid "Not merged: the picks do not match the fields that differ now. Nothing ch
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "Not merged: only a login merges into a login and a secure note into a secure note, and neither item may hold two fields of one name. Nothing changed.\n{message}"
+msgid "Not merged: an item merges only into one of its own kind (and two SSH key items only when they hold the same key), and neither item may hold two fields of one name. Nothing changed.\n{message}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

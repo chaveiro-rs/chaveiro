@@ -86,19 +86,27 @@ impl FixtureDaemon {
     }
 }
 
-/// The comparison of `source` with `target`: a login with a login or a secure note with a
-/// secure note, as the agent merges them.
+/// The comparison of `source` with `target`: an item with one of its own kind, for the kinds
+/// the agent merges. The fixture compares the fields it holds for every kind: the notes, the
+/// addresses and the custom fields, and a login's own.
 pub(super) fn compare(
     source: &MergeSide,
     target: &MergeSide,
 ) -> Result<VaultMergePreview, DaemonError> {
-    let mergeable = matches!(source.item_type, VaultItemType::Login | VaultItemType::SecureNote);
+    let mergeable = matches!(
+        source.item_type,
+        VaultItemType::Login
+            | VaultItemType::SecureNote
+            | VaultItemType::Card
+            | VaultItemType::Identity
+            | VaultItemType::SshKey
+    );
     if !mergeable || source.item_type != target.item_type {
         return Err(failed(
             "not-mergeable",
             format!(
-                "(vault merge {:?}): expected a login into a login or a secure note into a \
-                 secure note | received: {:?} into {:?}",
+                "(vault merge {:?}): expected two items of one kind that merge | received: \
+                 {:?} into {:?}",
                 source.name, source.item_type, target.item_type
             ),
         ));
@@ -278,17 +286,28 @@ mod tests {
     }
 
     #[test]
-    fn only_a_login_with_a_login_or_a_note_with_a_note_compares() {
+    fn only_an_item_with_one_of_its_own_kind_that_merges_compares() {
         let login = side("a", VaultItemType::Login, &[]);
         let note = side("b", VaultItemType::SecureNote, &[]);
         let card = side("c", VaultItemType::Card, &[]);
-        for (source, target) in [(&login, &note), (&card, &card)] {
+        let passport = side("p", VaultItemType::Passport, &[]);
+        for (source, target) in [(&login, &note), (&card, &note), (&passport, &passport)] {
             let Err(DaemonError::Refused(refusal)) = compare(source, target) else {
                 panic!("(compare): expected a refusal");
             };
             assert_eq!(refusal.reason.as_deref(), Some("not-mergeable"));
         }
-        assert!(compare(&note, &side("d", VaultItemType::SecureNote, &[])).is_ok());
+        for kind in [
+            VaultItemType::SecureNote,
+            VaultItemType::Card,
+            VaultItemType::Identity,
+            VaultItemType::SshKey,
+        ] {
+            assert!(
+                compare(&side("d", kind, &[]), &side("e", kind, &[])).is_ok(),
+                "({kind:?} into {kind:?}): expected a comparison"
+            );
+        }
     }
 
     #[test]
