@@ -26,8 +26,6 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use zeroize::Zeroizing;
 
 use crate::crypto::InnerStream;
@@ -36,6 +34,7 @@ use crate::error::KdbxError;
 use crate::gzip::{gunzip, gzip_compress};
 use crate::limits::ParseLimits;
 use crate::model::SecretBytes;
+use crate::wiped::WipedText;
 use crate::xml::{Event, XmlReader};
 
 /// An attachment of the pool, with the flags the KDBX 4 inner header gives it.
@@ -460,21 +459,17 @@ pub(crate) fn write_tree(
     references: &HashMap<String, String>,
     kdbx3: Option<&Kdbx3Meta<'_>>,
 ) -> Result<Zeroizing<String>, KdbxError> {
-    let mut writer = TreeWriter {
-        out: Zeroizing::new(String::from(
-            "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n",
-        )),
-        stream,
-        references,
-        kdbx3,
-    };
+    let mut writer = TreeWriter { out: WipedText::new(), stream, references, kdbx3 };
+    writer.out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n");
     writer.element(root, &mut Vec::new())?;
     writer.out.push('\n');
-    Ok(writer.out)
+    Ok(writer.out.into_inner())
 }
 
 struct TreeWriter<'w> {
-    out: Zeroizing<String>,
+    /// The document: every value the file does not protect is in it as plain text, so it
+    /// grows without leaving an unwiped block behind.
+    out: WipedText,
     stream: &'w mut InnerStream,
     references: &'w HashMap<String, String>,
     kdbx3: Option<&'w Kdbx3Meta<'w>>,
@@ -505,7 +500,7 @@ impl TreeWriter<'_> {
         if protected {
             let mut bytes = Zeroizing::new(element.text().into_bytes());
             self.stream.apply(&mut bytes)?;
-            self.out.push_str(&STANDARD.encode(&*bytes));
+            self.out.push_base64(&bytes);
         } else if let (true, Some(kdbx3)) = (is_meta, self.kdbx3) {
             path.push(&element.name);
             self.meta_children(element, path, kdbx3)?;
@@ -630,7 +625,9 @@ impl TreeWriter<'_> {
                 self.stream.apply(&mut bytes)?;
             }
             self.out.push('>');
-            self.out.push_str(&STANDARD.encode(&*bytes));
+            // Straight into the document: a `String` of the base64 would be a plain copy of
+            // the attachment, freed as it stands.
+            self.out.push_base64(&bytes);
             self.out.push_str("</Binary>");
         }
         self.out.push_str("</Binaries>");
@@ -658,7 +655,7 @@ fn is_xml_character(character: char) -> bool {
         || character >= '\u{10000}'
 }
 
-fn escape_text(out: &mut String, text: &str) {
+fn escape_text(out: &mut WipedText, text: &str) {
     for character in text.chars().filter(|character| is_xml_character(*character)) {
         match character {
             '&' => out.push_str("&amp;"),
@@ -671,7 +668,7 @@ fn escape_text(out: &mut String, text: &str) {
     }
 }
 
-fn escape_attribute(out: &mut String, text: &str) {
+fn escape_attribute(out: &mut WipedText, text: &str) {
     for character in text.chars().filter(|character| is_xml_character(*character)) {
         match character {
             '&' => out.push_str("&amp;"),
@@ -689,6 +686,9 @@ fn escape_attribute(out: &mut String, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
     use super::*;
     use crate::crypto::InnerStreamKind;
 

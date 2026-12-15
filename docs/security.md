@@ -2477,7 +2477,10 @@ When the vault is a KeePass database file, the above holds with these difference
   dropped, and gzips it with a compressor that is wiped too, as its window and buffers
   hold a copy of what it read. The gzip member is a reversible encoding of the payload, so
   it is built in one wiped buffer that moves into a bigger one rather than growing in
-  place, and a test looks for a slice of that stream in freed memory.
+  place, and a test looks for a slice of that stream in freed memory. The document a
+  save writes holds every value the file does not protect, and in a KDBX 3.1 file the
+  attachments as base64, so it grows the same way and the base64 goes straight into it,
+  with no text of its own.
 - When the system sealer stops working while the database is unlocked, nothing sealed
   opens any more. The agent logs why and locks the vault, which a new unlock seals again.
 - A locked database lists its SSH keys from a record in the cache directory
