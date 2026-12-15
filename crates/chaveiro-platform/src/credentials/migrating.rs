@@ -41,8 +41,9 @@ pub(super) trait MigrationTarget: CredentialStore {
 /// credentials, so two processes do not normally race.
 ///
 /// When an entry is in both stores, `current` wins by default: the legacy copy is a leftover
-/// of a migration that did not finish. [`legacy_wins_conflicts`](Self::legacy_wins_conflicts)
-/// reverses that for a legacy store that an older program keeps writing to.
+/// of a migration that did not finish. On macOS, `legacy_wins_conflicts` sets
+/// [`legacy_wins`](Self::legacy_wins) to reverse that for a legacy store that an older
+/// program keeps writing to. The method is not linked: Linux builds leave it out.
 #[derive(Debug)]
 pub(super) struct MigratingStore<Current, Legacy> {
     current: Current,

@@ -252,7 +252,7 @@ impl Approver for ApprovedPrompter {
 
 /// Every dialog goes through this: it tells the baseline which warnings about a vault's
 /// source the user approved a dialog past, the only way an unlock vouches for a source
-/// (see [`ConfigBaseline::vouch_for`]).
+/// (see [`ConfigBaseline::approve_warning`]).
 pub(crate) struct WarningWitness {
     inner: Box<dyn Approver>,
     baseline: Arc<ConfigBaseline>,

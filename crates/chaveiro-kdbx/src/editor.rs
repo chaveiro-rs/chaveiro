@@ -24,7 +24,8 @@
 //!   entry the item's fields, attachments and settings under its own identifier and times.
 //!
 //! Nothing here reads the clock or a random source: the caller passes the time and a spare
-//! identifier in a [`Context`], and the seeds of a save in [`Seeds`].
+//! identifier in a [`Context`], and the random bytes for a save's seeds through the
+//! `fill_random` of [`Editor::save`].
 //!
 //! # A file that changed meanwhile
 //!

@@ -12,7 +12,7 @@
 //! - a random 32-byte *challenge*, which the provider turns into its secret: the same
 //!   challenge gives the same secret on the same device and user, and no other input does;
 //! - `created_at`: when the envelope was made, which takes the master password
-//!   ([`Account::enable_quick_unlock`]);
+//!   ([`Account::enable_quick_unlock`](super::Account::enable_quick_unlock));
 //! - an unlock count, kept only when [`QuickUnlockLimits::max_unlocks`] is set;
 //! - the user key, as the text form of an `EncString` (type 2) under the *wrapping key*.
 //!
