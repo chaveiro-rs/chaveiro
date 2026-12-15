@@ -41,6 +41,10 @@ mod token_store;
 mod write;
 
 use cache::{CacheDir, CacheIndex, CacheProblem, CachedSshKey, FORMAT, uuid_v4};
+
+/// The file an account's cache directory holds from the moment it is opened: the
+/// device id, kept across logouts. Anything else in the directory comes from a login.
+pub const DEVICE_ID_FILE: &str = cache::DEVICE_ID;
 pub use quick_unlock::{
     Availability, CHALLENGE_LEN, DEFAULT_MAX_AGE_SECONDS, EnableQuickUnlockTicket,
     EnabledQuickUnlock, FakeQuickUnlockProvider, MIN_SECRET_LEN, OpenedQuickUnlockKey,

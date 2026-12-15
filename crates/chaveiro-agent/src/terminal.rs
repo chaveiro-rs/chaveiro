@@ -281,7 +281,46 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
     };
     // Present only beside several vaults: the daemon names the vault by the dialog's rule.
     let vault = request.vault.clone();
+    // Read first, before anything about the action: where the secret is about to go.
+    let details = request
+        .unapproved_source
+        .as_ref()
+        .map(unapproved_source_lines)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(details)
+        .collect();
     Some(TerminalAsk { ask, action, subject, code_source, rejected: None, details, vault })
+}
+
+/// What a terminal reads of a vault source the user has not approved: the dialog's
+/// warning, in English, as the terminal's other lines are.
+fn unapproved_source_lines(unapproved: &prompt::UnapprovedVaultSource) -> Vec<String> {
+    match &unapproved.approved {
+        Some(approved) => vec![
+            format!(
+                "Warning: this vault now reads {}. The configuration you last approved had it \
+                 read {approved}.",
+                unapproved.source
+            ),
+            "Type the secret only if you made this change yourself.".to_owned(),
+        ],
+        None if unapproved.unverified => vec![
+            format!(
+                "Warning: the configuration file names this vault, which reads {}, but the agent \
+                 has not yet checked that you approved it, and a program could have written it.",
+                unapproved.source
+            ),
+            "Type the secret only if you expected to type it here.".to_owned(),
+        ],
+        None => vec![
+            format!(
+                "Warning: no configuration you approved names this vault, which reads {}.",
+                unapproved.source
+            ),
+            "Type the secret only if you added this vault yourself.".to_owned(),
+        ],
+    }
 }
 
 /// What a terminal reads of the key file a database will need: where it is, and whether
@@ -426,6 +465,7 @@ mod tests {
             quick_unlock: None,
             quick_unlock_notice: None,
             vault: None,
+            unapproved_source: None,
             timeout_ms,
         }
     }
@@ -852,6 +892,57 @@ mod tests {
         );
         assert_eq!(key_file_lines(Some("/k.keyx"), false), ["Key file: /k.keyx"]);
         assert!(key_file_lines(None, true).is_empty(), "(no key file): expected no line");
+    }
+
+    /// #301: a terminal reads where the secret goes first, as the dialog shows it.
+    #[test]
+    fn an_unapproved_vault_source_is_the_first_thing_a_terminal_reads() {
+        let changed = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::ChangeMasterKey {
+                new_password: false,
+                key_file: None,
+                key_file_new: false,
+                remove_key_file: false,
+            },
+            subject: prompt::Subject::Database { path: "/home/ana/other.kdbx".to_owned() },
+            unapproved_source: Some(prompt::UnapprovedVaultSource {
+                source: "/home/ana/other.kdbx".to_owned(),
+                approved: Some("/home/ana/vault.kdbx".to_owned()),
+                unverified: false,
+            }),
+            ..passphrase_request(10_000)
+        };
+        assert_eq!(
+            terminal_ask(&changed).unwrap().details,
+            [
+                "Warning: this vault now reads /home/ana/other.kdbx. The configuration you last \
+                 approved had it read /home/ana/vault.kdbx.",
+                "Type the secret only if you made this change yourself.",
+                "The master password stays.",
+            ]
+        );
+        let new = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::Login,
+            subject: prompt::Subject::Vault {
+                account: "ana@example.com".to_owned(),
+                server: "https://v".to_owned(),
+            },
+            unapproved_source: Some(prompt::UnapprovedVaultSource {
+                source: "https://v".to_owned(),
+                approved: None,
+                unverified: false,
+            }),
+            ..passphrase_request(10_000)
+        };
+        assert_eq!(
+            terminal_ask(&new).unwrap().details,
+            [
+                "Warning: no configuration you approved names this vault, which reads https://v.",
+                "Type the secret only if you added this vault yourself.",
+            ]
+        );
     }
 
     #[test]

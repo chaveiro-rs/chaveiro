@@ -1,0 +1,1 @@
+{"version":1,"id":"52","ask":"master-password","subject":{"type":"vault","account":"ana@example.com","server":"https://vault.example.com"},"action":{"type":"login"},"origin":{"type":"local"},"process":{"pid":3020,"name":"chaveiro","ancestors":["pwsh"]},"unapproved-source":{"source":"https://vault.example.com (ana@example.com)","unverified":true},"timeout-ms":100000}

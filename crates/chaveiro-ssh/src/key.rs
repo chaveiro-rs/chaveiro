@@ -229,6 +229,13 @@ pub trait KeySource: Send + Sync {
         let _ = give_up;
         QuickUnlockOffer::default()
     }
+
+    /// The source the key comes from, when the configuration the user last approved does
+    /// not name it: a dialog that asks for the source's secret says so before anything is
+    /// typed. `None` by default, and for a source the user approved.
+    fn unapproved_source(&self) -> Option<proto::UnapprovedVaultSource> {
+        None
+    }
 }
 
 /// What the dialog that asks for a source's secret is offered besides the field: see

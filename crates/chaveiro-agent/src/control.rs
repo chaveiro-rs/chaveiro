@@ -162,6 +162,9 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
                 let caller = Caller {
                     requester: &requester,
                     hung_up: &hung_up,
+                    // Not witnessed: whoever drives the control socket answers it, and
+                    // for a source nobody approved, the only check of the password typed
+                    // is that source's own server, so it approves nothing.
                     terminal: incoming.terminal.then_some(&terminal as &dyn Approver),
                     // Asked at each request: the window may have ended since the last.
                     window: state.window.is_window(&requester),

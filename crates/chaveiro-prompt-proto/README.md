@@ -91,6 +91,27 @@ The other outcomes are `cancelled`, `unavailable`, `credential-gone` and `failed
 the first with a `reason`. A daemon that cannot use the answer rejects it with a message,
 and the prompter shows the password field.
 
+A request that takes a vault's master password or new password may carry
+`unapproved-source`: the vault reads a server, account or database that no configuration
+the user approved names, and whoever pointed it there may be waiting for the password.
+`source` is what it reads now; `approved`, left out for a vault no approved configuration
+names, is what it read there:
+
+```json
+{"unapproved-source":{"source":"https://vault.example.net (ana@example.com)",
+ "approved":"https://vault.example.com (ana@example.com)"}}
+```
+
+`unverified: true`, with no `approved`, says the configuration file names this source,
+but the agent has not yet checked that the user approved it: a program could have
+written it. The field is left out when false.
+
+A prompter shows both before the password field, as a warning, and makes going on a
+deliberate step: the stock prompter starts on its refusing button and keeps its approving
+one off until the list was read. Unlike `quick-unlock`, every prompter gets the field. One
+built before it fails to read the request, so the password is never typed into a dialog
+that cannot warn.
+
 Any program
 that honors the contract can replace
 the stock prompter: a GNOME Shell system prompt, a Win32 dialog, a terminal UI.

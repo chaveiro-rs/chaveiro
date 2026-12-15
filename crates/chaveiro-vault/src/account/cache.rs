@@ -27,7 +27,7 @@ use crate::crypto::encoding::hex_encode;
 use crate::model::wire::{AccountKeyRecord, KdfRecord};
 
 const INDEX: &str = "index.json";
-const DEVICE_ID: &str = "device-id";
+pub(crate) const DEVICE_ID: &str = "device-id";
 /// Version of the index layout; another value reads as a foreign cache.
 pub(crate) const FORMAT: u32 = 1;
 

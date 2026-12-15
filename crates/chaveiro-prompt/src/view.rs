@@ -13,7 +13,7 @@ use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
     Action, Ask, CodeSource, ItemKind, KeyPolicyChanges, KeySource, LoginCertificate, LoginChange,
-    Origin, PolicyChange, PolicySetting, Process, PromptRequest, Subject,
+    Origin, PolicyChange, PolicySetting, Process, PromptRequest, Subject, UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -93,6 +93,10 @@ pub struct PromptView {
     /// its Windows Hello waits for the button, whose press is the approval a click on
     /// Sign would give.
     pub hello_starts_unpressed: bool,
+    /// True when the request is about a vault whose source the user has not approved (see
+    /// [`PromptRequest::unapproved_source`]): the password field does not take the keyboard
+    /// as the dialog opens, so typing it is a step of its own.
+    pub source_unapproved: bool,
 }
 
 impl PromptView {
@@ -100,10 +104,12 @@ impl PromptView {
     ///
     /// Enter approves a routine request, because that is what the user does many times a
     /// day. A request marked for caution has to be read first, so there Enter denies. With
-    /// a password field the question does not arise: the keyboard starts in the field.
+    /// a password field the keyboard starts in the field, unless the vault's source is not
+    /// one the user approved: a password typed out of habit would go to it, so the user
+    /// moves to the field once they read where it goes.
     #[must_use]
     pub fn starts_on_deny(&self) -> bool {
-        self.emblem == Emblem::Caution && self.secret_label.is_none()
+        self.emblem == Emblem::Caution && (self.secret_label.is_none() || self.source_unapproved)
     }
 
     /// True when the approving buttons stay disabled until the end of the list of facts has
@@ -297,6 +303,51 @@ fn reload_warning() -> &'static str {
     )
 }
 
+/// What the dialog of a vault whose source the user has not approved warns of, before
+/// `other`, the warning it has anyway: the source may be someone else's, waiting for the
+/// password. The sources themselves open the list (see [`unapproved_source_facts`]): in
+/// the sentence, a long server or path would push the field off a small screen.
+fn with_source_warning(unapproved: Option<&UnapprovedVaultSource>, other: String) -> String {
+    let Some(unapproved) = unapproved else { return other };
+    let source = if unapproved.approved.is_some() {
+        changed_source_warning()
+    } else if unapproved.unverified {
+        unverified_source_warning()
+    } else {
+        new_source_warning()
+    };
+    if other.is_empty() { source.to_owned() } else { format!("{source} {other}") }
+}
+
+fn changed_source_warning() -> &'static str {
+    tr!(
+        "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
+    )
+}
+
+fn unverified_source_warning() -> &'static str {
+    tr!(
+        "The configuration file names this vault, but the agent has not yet checked that you approved it, and a program could have written it. Go on only if you expected to type this password here."
+    )
+}
+
+fn new_source_warning() -> &'static str {
+    tr!(
+        "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
+    )
+}
+
+/// The lines that open the list of a vault whose source the user has not approved: what it
+/// reads now, and what the configuration they last approved had it read.
+fn unapproved_source_facts(unapproved: &UnapprovedVaultSource) -> Vec<Fact> {
+    let mut facts =
+        vec![Fact { label: tr!("Reads now"), value: unapproved.source.clone(), caution: true }];
+    if let Some(approved) = &unapproved.approved {
+        facts.push(Fact { label: tr!("Approved"), value: approved.clone(), caution: false });
+    }
+    facts
+}
+
 /// Describes `request` in the words the window shows.
 #[must_use]
 pub fn describe(request: &PromptRequest) -> PromptView {
@@ -329,13 +380,16 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
     };
     // Nothing brings a deleted item back: the dialog is read first, as one that loosens.
     let deletes_for_good = matches!(request.action, Action::DeleteItem);
-    let emblem = if unusual_origin || unrecognized || loosening || deletes_for_good {
-        Emblem::Caution
-    } else if matches!(request.subject, Subject::SshKey { .. }) {
-        Emblem::Key
-    } else {
-        Emblem::Vault
-    };
+    // A password typed for a source the user did not approve may go to whoever chose it.
+    let source_unapproved = request.unapproved_source.is_some();
+    let emblem =
+        if unusual_origin || unrecognized || loosening || deletes_for_good || source_unapproved {
+            Emblem::Caution
+        } else if matches!(request.subject, Subject::SshKey { .. }) {
+            Emblem::Key
+        } else {
+            Emblem::Vault
+        };
 
     // A policy edit is read change by change, before anything about who asked; a reload
     // key by key, each followed by its changes.
@@ -375,6 +429,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
     if let Some(vault) = &request.vault {
         facts.insert(0, Fact { label: tr!("Vault"), value: vault.clone(), caution: false });
     }
+    // Where the secret goes comes before anything else in the list, the vault included.
+    if let Some(unapproved) = &request.unapproved_source {
+        facts.splice(0..0, unapproved_source_facts(unapproved));
+    }
     facts.push(origin_fact(&request.origin));
     if let Some(process) = &request.process {
         facts.push(process_fact(process, &request.origin));
@@ -411,7 +469,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         subject: subject_line(&request.subject),
         emblem,
         facts,
-        warning: warning(&request.origin, &request.action, unrecognized, loosening),
+        warning: with_source_warning(
+            request.unapproved_source.as_ref(),
+            warning(&request.origin, &request.action, unrecognized, loosening),
+        ),
         secret_label,
         confirm_label: (request.ask == Ask::NewPassword)
             .then(|| tr!("The new master password again").to_owned()),
@@ -444,7 +505,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             .quick_unlock
             .as_ref()
             .is_some_and(|check| check.mode == chaveiro_prompt_proto::QuickUnlockMode::Unlock),
-        hello_starts_unpressed: matches!(request.action, Action::Unlock),
+        // Windows Hello would unlock what the user has not read about yet: it waits for its
+        // button, as the password waits for its field.
+        hello_starts_unpressed: matches!(request.action, Action::Unlock) && !source_unapproved,
+        source_unapproved,
         burst_label: burst_label(request),
         burst_hello_label: burst_hello_label(request).filter(|_| burst_starts_hello(request)),
     }
@@ -1705,6 +1769,7 @@ mod tests {
             quick_unlock: None,
             quick_unlock_notice: None,
             vault: None,
+            unapproved_source: None,
             timeout_ms: 100_000,
         }
     }
@@ -2002,6 +2067,135 @@ mod tests {
         assert_eq!(view.approve_label, "Unlock");
         assert_eq!(view.decline_label, "Cancel");
         assert_eq!(view.quick_unlock_notice, "", "(no notice): expected no line");
+        assert!(!view.source_unapproved && !view.starts_on_deny(), "(approved source)");
+    }
+
+    /// A vault login whose source the user approved, then the same login after the file
+    /// pointed the vault at another server.
+    fn unapproved_vault_login(unapproved: Option<UnapprovedVaultSource>) -> PromptRequest {
+        let mut request = login_request();
+        request.ask = Ask::MasterPassword;
+        request.action = Action::Login;
+        request.retention = None;
+        request.subject = Subject::Vault {
+            account: "ana@example.com".into(),
+            server: "https://evil.example".into(),
+        };
+        request.unapproved_source = unapproved;
+        request
+    }
+
+    #[test]
+    fn a_changed_vault_source_names_both_and_holds_the_password_field_back() {
+        let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
+            source: "https://evil.example (ana@example.com)".into(),
+            approved: Some("https://vault.example.com (ana@example.com)".into()),
+            unverified: false,
+        })));
+
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert_eq!(
+            view.facts[..2],
+            [
+                Fact {
+                    label: "Reads now",
+                    value: "https://evil.example (ana@example.com)".into(),
+                    caution: true
+                },
+                Fact {
+                    label: "Approved",
+                    value: "https://vault.example.com (ana@example.com)".into(),
+                    caution: false
+                },
+            ]
+        );
+        assert_eq!(
+            view.warning,
+            "The configuration file now points this vault elsewhere than you approved, and \
+             whoever did may be waiting for your password. Go on only if you made this change \
+             yourself."
+        );
+        // The deliberate step: the keyboard starts on Cancel, not in the field, and the list
+        // must be read before Log in answers.
+        assert!(view.secret_label.is_some(), "(login): expected a password field");
+        assert!(view.starts_on_deny(), "(changed source): expected the keyboard on Cancel");
+        assert!(view.must_read_to_end(), "(changed source): expected the reading gate");
+        assert_eq!(view.keyboard_hint(false), "Enter or Esc to cancel");
+    }
+
+    /// Fifth review of #310, P3-a: a source the configuration read at start names, not
+    /// checked yet, is not called one no configuration names.
+    #[test]
+    fn an_unverified_vault_source_says_the_configuration_is_not_checked_yet() {
+        let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
+            source: "https://vault.example.com".into(),
+            approved: None,
+            unverified: true,
+        })));
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert_eq!(
+            view.warning,
+            "The configuration file names this vault, but the agent has not yet checked that you \
+             approved it, and a program could have written it. Go on only if you expected to type \
+             this password here."
+        );
+        assert!(view.starts_on_deny(), "(unverified source): expected the keyboard on Cancel");
+    }
+
+    #[test]
+    fn a_new_vault_source_says_no_approved_configuration_names_it() {
+        let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
+            source: "~/work.kdbx".into(),
+            approved: None,
+            unverified: false,
+        })));
+
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert_eq!(
+            view.facts[0],
+            Fact { label: "Reads now", value: "~/work.kdbx".into(), caution: true }
+        );
+        assert!(
+            view.facts.iter().all(|fact| fact.label != "Approved"),
+            "(new source): expected no approved line | received: {:?}",
+            view.facts
+        );
+        assert_eq!(
+            view.warning,
+            "No configuration you approved names this vault, and whoever added it may be \
+             waiting for your password. Go on only if you added it yourself."
+        );
+        assert!(view.starts_on_deny(), "(new source): expected the keyboard on Cancel");
+    }
+
+    #[test]
+    fn an_unapproved_source_keeps_its_other_warning_and_waits_for_windows_hellos_button() {
+        let mut request = unapproved_vault_login(Some(UnapprovedVaultSource {
+            source: "~/work.kdbx".into(),
+            approved: None,
+            unverified: false,
+        }));
+        request.action = Action::Unlock;
+        request.origin = Origin::Unknown;
+        request.quick_unlock = Some(chaveiro_prompt_proto::QuickUnlock {
+            mode: chaveiro_prompt_proto::QuickUnlockMode::Unlock,
+            credential: "chaveiro-quick-unlock-0123456789abcdef".into(),
+            challenge: "AAEC".into(),
+        });
+
+        let view = describe(&request);
+
+        assert!(
+            view.warning.ends_with(unknown_origin_warning()),
+            "(unknown origin): expected its warning after the source's | received: {}",
+            view.warning
+        );
+        assert!(view.offers_hello, "(quick unlock): expected Windows Hello on offer");
+        assert!(
+            !view.opens_on_hello(true),
+            "(unapproved source): expected Windows Hello to wait for its button"
+        );
+        assert!(view.offers_hello_button(true));
     }
 
     #[test]

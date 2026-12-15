@@ -135,6 +135,7 @@ fn converse(
             quick_unlock: None,
             quick_unlock_notice: None,
             vault: state.vault_name_for_dialog(vault),
+            unapproved_source: vault.service.unapproved_source(),
         };
         state.agent.ask_question(question, caller.terminal, caller.hung_up, judge)
     };
@@ -286,6 +287,49 @@ pub(crate) fn login_with_api_key(
     ) {
         return Ok(status_of(state, vault));
     }
+    // The key goes to the server before any dialog could warn (#301), so a source no
+    // approved configuration names gets no key at all.
+    if let Some(unapproved) = vault.service.unapproved_source() {
+        let account =
+            held_account(vault).or_else(|| state.vault_email(&vault.name)).unwrap_or_default();
+        state.audit.record(AuditEvent {
+            reason: Some(crate::daemon::UNAPPROVED_SOURCE_REASON.to_owned()),
+            subject: Some(account).filter(|account| !account.is_empty()),
+            purpose: Some(if unapproved.unverified {
+                format!(
+                    "API key login refused: the configuration file names {}, but the agent has \
+                     not yet checked that you approved it",
+                    unapproved.source
+                )
+            } else {
+                format!(
+                    "API key login refused: no configuration you approved names {}",
+                    unapproved.source
+                )
+            }),
+            ..vault_event(AuditAction::Login, AuditOutcome::Refused, "", caller)
+        });
+        return Err(ControlError::new(
+            ErrorCode::NotApproved,
+            if unapproved.unverified {
+                format!(
+                    "(vault login): expected a vault source the agent checked you approved | \
+                     received: {}, which the configuration file names, but the agent has not \
+                     yet checked that you approved it, and a program could have written it. \
+                     Run `chaveiro reload` to approve the file, then log in again.",
+                    unapproved.source
+                )
+            } else {
+                format!(
+                    "(vault login): expected a vault source a configuration you approved names \
+                     | received: {}. Run `chaveiro reload` to approve the file if you made the \
+                     change, then log in again.",
+                    unapproved.source
+                )
+            },
+        )
+        .with_reason(crate::daemon::UNAPPROVED_SOURCE_REASON));
+    }
 
     let pending = match vault.service.start_api_key_login(key) {
         Ok(pending) => pending,
@@ -327,6 +371,7 @@ pub(crate) fn login_with_api_key(
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault.service.unapproved_source(),
     };
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {

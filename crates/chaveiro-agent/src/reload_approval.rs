@@ -92,6 +92,12 @@ impl Loosening {
             let served = SecuritySettings::of(&in_effect);
             in_effect.vaults.retain(|vault| approved.knows_vault(&vault.name, &served));
         }
+        // So is a vault whose source no approved configuration names (#301): with no
+        // baseline, a garbled or a forged one, the floor is the file itself, so a reload
+        // that loosens nothing else would approve the source unasked, and seal it.
+        // A baseline not verified yet is not taken at its word either: a forged one would
+        // be approved, and sealed, by a reload that loosens nothing else.
+        in_effect.vaults.retain(|vault| state.baseline.trusts(&vault.name, &vault.source));
         let mut settings: Vec<SettingChange> =
             setting_changes(&in_effect, new).into_iter().filter(|change| change.loosens).collect();
         settings.extend(prompter_change(state, new));
@@ -331,6 +337,7 @@ fn ask_about_reload(
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: None,
+        unapproved_source: None,
     };
     // No terminal: a loosening reload is approved in the daemon's own dialog or not at all.
     state.agent.ask_question(question, None, caller.hung_up, &mut |response| proof.judge(response))

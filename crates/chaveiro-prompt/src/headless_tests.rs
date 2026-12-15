@@ -451,6 +451,50 @@ fn a_long_caution_list_takes_the_keyboard_on_a_normal_screen() {
     );
 }
 
+/// A dialog that takes the password of a vault whose source the user has not approved
+/// opens with the keyboard on Cancel, not in the password field, at every height: a
+/// password typed out of habit lands nowhere, and the user moves to the field once they
+/// read where it goes. Its warning shows above the list.
+#[test]
+fn an_unapproved_vault_source_starts_the_keyboard_on_cancel() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let failures = in_each_language(|| {
+        let mut failures = Vec::new();
+        for name in [
+            "vault-login-changed-source.json",
+            "vault-login-unverified-source.json",
+            "keepass-change-key-new-source.json",
+        ] {
+            for limit in [view::dialog_height_limit(None), view::dialog_height_limit(Some(0.0))] {
+                let place = format!("(request {name}, limit {limit} px) as it opens");
+                let (window, prompt_view) = match open_armed(&display, name, limit) {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        failures.push(error);
+                        continue;
+                    }
+                };
+                let (on_deny, warning) = (window.get_deny_focused(), window.get_warning());
+                if !prompt_view.source_unapproved || !on_deny || warning.is_empty() {
+                    failures.push(format!(
+                        "{place}: expected an unapproved source, the keyboard on Cancel and a \
+                         warning | received: unapproved {}, on Cancel {on_deny}, warning \
+                         {warning:?}",
+                        prompt_view.source_unapproved
+                    ));
+                }
+                for message in display.take_log() {
+                    failures.push(format!(
+                        "{place}: expected Slint to log nothing | received: {message}"
+                    ));
+                }
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// An unlock with Windows Hello opens on it: the password field gives way to the waiting
 /// line and the line that says to cancel Windows Hello for the password. There is no button
 /// that would close Windows Hello's prompt (issue 92), so Enter changes nothing, and Unlock

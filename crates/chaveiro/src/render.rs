@@ -2685,6 +2685,7 @@ mod tests {
             (AuditAction::Mutate, "mutate"),
             (AuditAction::Policy, "policy"),
             (AuditAction::Write, "write"),
+            (AuditAction::Sync, "sync"),
             (AuditAction::Helper, "helper"),
             (AuditAction::Unknown, "unknown"),
         ];

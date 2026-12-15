@@ -1680,6 +1680,12 @@ msgstr "Editar a política de {key}"
 msgid "Edit a key's policy"
 msgstr "Editar a política de uma chave"
 
+msgid "Refuse a write to {server}"
+msgstr "Recusar uma gravação em {server}"
+
+msgid "Refuse a sync with {server}"
+msgstr "Recusar uma sincronização com {server}"
+
 msgid "Create {item}"
 msgstr "Criar {item}"
 
@@ -1691,6 +1697,12 @@ msgstr "Apagar {item} de vez"
 
 msgid "Change the vault"
 msgstr "Alterar o cofre"
+
+msgid "Sync with {server}"
+msgstr "Sincronizar com {server}"
+
+msgid "Sync the vault"
+msgstr "Sincronizar o cofre"
 
 msgid "Refuse {program}"
 msgstr "Recusar {program}"

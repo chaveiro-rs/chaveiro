@@ -117,7 +117,7 @@ fn recorded(
     let audit = Arc::new(CollectedAudit::default());
     let config = config_of(config_text);
     let baseline = baseline_over(&file, &audit, &config, true);
-    baseline.begin_unrecorded(&config, &entries_of(directory, &config));
+    baseline.begin(&config, &entries_of(directory, &config), false, BTreeSet::new(), None);
     assert_eq!(baseline.offer(signer), Offer::Recorded, "(recording): expected the key to sign");
     file
 }
@@ -220,6 +220,142 @@ fn a_known_vault_name_pointed_at_another_source_loosens_the_baseline() {
     );
 }
 
+/// #301: a source is approved when the baseline names the vault with it; the dialogs say
+/// what it reads now and, for a known vault, what the baseline names.
+#[test]
+fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
+    let approved_text = "[vaults.default]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n\
+                         [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n";
+    let approved = config_of(approved_text);
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let baseline = baseline_over(&file, &audit, &approved, true);
+    baseline.adopt(&approved, &[]);
+    let source_of = |text: &str, name: &str| config_of(text).vault(name).unwrap().source.clone();
+
+    assert_eq!(baseline.unapproved_source("default", &source_of(approved_text, "default")), None);
+    assert_eq!(baseline.unapproved_source("work", &source_of(approved_text, "work")), None);
+    assert_eq!(
+        baseline.unapproved_source(
+            "default",
+            &source_of(
+                "[vault]\nserver = \"https://evil\"\nemail = \"ana@example.com\"\n",
+                "default"
+            )
+        ),
+        Some(proto::UnapprovedVaultSource {
+            source: "https://evil (ana@example.com)".into(),
+            approved: Some("https://v (ana@example.com)".into()),
+            unverified: false
+        }),
+        "(changed server): expected both"
+    );
+    assert_eq!(
+        baseline.unapproved_source(
+            "work",
+            &source_of("[vaults.work]\nkind = \"keepass\"\npath = \"~/other.kdbx\"\n", "work")
+        ),
+        Some(proto::UnapprovedVaultSource {
+            source: "~/other.kdbx".into(),
+            approved: Some("~/work.kdbx".into()),
+            unverified: false
+        }),
+        "(changed path): expected both"
+    );
+    assert_eq!(
+        baseline.unapproved_source(
+            "extra",
+            &source_of("[vaults.extra]\nserver = \"https://v\"\n", "extra")
+        ),
+        Some(proto::UnapprovedVaultSource {
+            source: "https://v".into(),
+            approved: None,
+            unverified: false
+        }),
+        "(a vault the baseline does not name): expected it new"
+    );
+}
+
+/// #301: what the file says at a start without a baseline is recorded at the first unlock,
+/// but nobody approved its sources in this run; a reload does. A baseline whose MAC fails
+/// vouches for none.
+#[test]
+fn a_source_counts_as_approved_only_once_someone_approved_it() {
+    let text = "[vault]\nserver = \"https://v\"\n";
+    let config = config_of(text);
+    let source = config.vault("default").unwrap().source.clone();
+    let new = Some(proto::UnapprovedVaultSource {
+        source: "https://v".into(),
+        approved: None,
+        unverified: false,
+    });
+
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first_run = baseline_over(&file, &audit, &config, true);
+    assert_eq!(first_run.unapproved_source("default", &source), new, "(no baseline)");
+    first_run.begin(&config, &[], true, BTreeSet::new(), None);
+    assert_eq!(first_run.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
+    assert_eq!(first_run.unapproved_source("default", &source), new, "(recorded in this run)");
+    first_run.adopt(&config, &[]);
+    assert_eq!(first_run.unapproved_source("default", &source), None, "(after a reload)");
+
+    let next = baseline_over(&file, &audit, &config, true);
+    let checking = Some(("default".to_owned(), "vault:https://v".to_owned()));
+    next.begin(&config, &[], true, ["vault:https://v".to_owned()].into(), checking);
+    assert!(next.unlock_checks_the_floor("default", &source), "(the next start's unlock)");
+    assert_eq!(next.offer(mac_key("vault:https://v", 9)), Offer::Tampered);
+    assert_eq!(next.unapproved_source("default", &source), new, "(failed MAC): expected unvouched");
+    assert!(!next.unlock_checks_the_floor("default", &source), "(failed MAC): nothing to check");
+}
+
+/// #301: with no baseline, a device with no trace of an earlier run is a first run and
+/// does not warn; one with a trace does, as the baseline went missing. A baseline that is
+/// there gets no such excuse.
+#[test]
+fn only_a_device_used_before_warns_when_the_baseline_is_missing() {
+    let config = config_of("[vault]\nserver = \"https://v\"\n");
+    let source = config.vault("default").unwrap().source.clone();
+    let new = Some(proto::UnapprovedVaultSource {
+        source: "https://v".into(),
+        approved: None,
+        unverified: false,
+    });
+    let audit = Arc::new(CollectedAudit::default());
+
+    let fresh = baseline_over(&Arc::new(MemoryBaselineFile::default()), &audit, &config, true);
+    fresh.begin(&config, &[], false, BTreeSet::new(), None);
+    assert!(fresh.is_first_run(), "(no baseline, no trace): expected a first run");
+    assert_eq!(fresh.unapproved_source("default", &source), None, "(first run)");
+
+    let file = Arc::new(MemoryBaselineFile::default());
+    let used = baseline_over(&file, &audit, &config, true);
+    used.begin(&config, &[], true, BTreeSet::new(), None);
+    assert!(!used.is_first_run(), "(no baseline, a trace): expected no first run");
+    assert_eq!(used.unapproved_source("default", &source), new, "(baseline gone missing)");
+    used.adopt(&config, &[]);
+    assert_eq!(used.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
+
+    // The next start has a baseline: no first run, trace or not.
+    let other = config_of("[vault]\nserver = \"https://evil\"\n");
+    let next = baseline_over(&file, &audit, &other, true);
+    next.begin(&other, &[], false, BTreeSet::new(), None);
+    assert!(!next.is_first_run(), "(a baseline): expected no first run");
+    let evil = other.vault("default").unwrap().source.clone();
+    assert!(
+        next.unapproved_source("default", &evil).is_some(),
+        "(a baseline naming another server): expected a warning"
+    );
+}
+
+#[test]
+fn a_source_reads_as_its_server_and_account_or_its_database() {
+    assert_eq!(source_words("bitwarden https://v ana@example.com"), "https://v (ana@example.com)");
+    assert_eq!(source_words("bitwarden https://v "), "https://v");
+    assert_eq!(source_words("keepass ~/my vault.kdbx"), "~/my vault.kdbx");
+    assert_eq!(source_words("other thing"), "other thing", "(unknown kind): expected as it is");
+}
+
 #[test]
 fn what_one_run_records_the_next_start_verifies_with_the_same_key() {
     let directory = key_directory("baseline-roundtrip");
@@ -284,7 +420,7 @@ fn a_new_vault_key_under_the_same_id_seals_the_baseline_again() {
     let file = Arc::new(MemoryBaselineFile::default());
     let config = config_of(&config_text);
     let baseline = baseline_over(&file, &Arc::new(CollectedAudit::default()), &config, true);
-    baseline.begin_unrecorded(&config, &entries_of(&directory, &config));
+    baseline.begin(&config, &entries_of(&directory, &config), false, BTreeSet::new(), None);
     assert_eq!(baseline.offer(mac_key(vault, 7)), Offer::Recorded, "(old master key)");
 
     // The master key changed: the same vault derives another key.
@@ -428,7 +564,7 @@ fn a_key_the_baseline_does_not_know_is_held_to_what_a_new_entry_gets() {
     let approved = config_of("[agent]\nburst = \"10s\"\n");
     let file = Arc::new(MemoryBaselineFile::default());
     let first = baseline_over(&file, &Arc::new(CollectedAudit::default()), &approved, true);
-    first.begin_unrecorded(&approved, &[]);
+    first.begin(&approved, &[], false, BTreeSet::new(), None);
     first.offer(mac_key("key-file:SHA256:work", 7));
     let added = config_of(&work_key("none"));
     let next = baseline_over(&file, &Arc::new(CollectedAudit::default()), &added, true);
@@ -522,7 +658,7 @@ fn a_first_run_serves_the_file_says_so_and_records_at_the_first_unlock() {
         "(first run): expected the reason | received: {}",
         before.detail
     );
-    baseline.begin_unrecorded(&config, &entries);
+    baseline.begin(&config, &entries, false, BTreeSet::new(), None);
     assert_eq!(file.text(), None, "(before an unlock): expected nothing written");
 
     assert_eq!(baseline.offer(mac_key("key-file:SHA256:work", 7)), Offer::Recorded);
@@ -541,7 +677,7 @@ fn a_baseline_that_cannot_be_read_is_reported_and_never_replaced_unasked() {
     let file = MemoryBaselineFile::holding("this is not a baseline");
     let audit = Arc::new(CollectedAudit::default());
     let baseline = baseline_over(&file, &audit, &config, true);
-    baseline.begin_unrecorded(&config, &entries_of(&directory, &config));
+    baseline.begin(&config, &entries_of(&directory, &config), false, BTreeSet::new(), None);
 
     assert_eq!(baseline.offer(mac_key("key-file:SHA256:work", 7)), Offer::Nothing);
 
@@ -635,7 +771,7 @@ fn the_mac_key_is_in_neither_the_file_nor_the_audit_log_nor_a_debug_print() {
     let file = Arc::new(MemoryBaselineFile::default());
     let audit = Arc::new(CollectedAudit::default());
     let baseline = baseline_over(&file, &audit, &config, true);
-    baseline.begin_unrecorded(&config, &entries_of(&directory, &config));
+    baseline.begin(&config, &entries_of(&directory, &config), false, BTreeSet::new(), None);
     let key = mac_key("key-file:SHA256:work", 0xA7);
     let secret_hex = to_hex(key.bytes.as_slice());
     let secret_base64 =
@@ -816,6 +952,7 @@ fn the_bundled_dialog_asks_until_the_baseline_approves_the_prompter_the_file_nam
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: None,
+        unapproved_source: None,
         timeout_ms: 1000,
     };
 
@@ -1559,4 +1696,304 @@ fn a_record_from_before_allow_screen_capture_serializes_as_it_did() {
         r#"{"burst":"30s","prompter":null,"allow_screen_capture":true}"#,
         "(capture allowed): expected the setting in the record"
     );
+}
+
+/// Review of #310, P2-4 and later reviews: with no baseline on a device used before, only
+/// the vaults whose warning the user approved go into what the agent writes, before or
+/// after the first write; the rest read as new at the next start.
+#[test]
+fn only_vaults_whose_warning_was_approved_are_recorded() {
+    let text = "[vaults.default]\nserver = \"https://v\"\n\
+                [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n\
+                [vaults.home]\nkind = \"keepass\"\npath = \"~/home.kdbx\"\n";
+    let config = config_of(text);
+    let source = |name: &str| config.vault(name).unwrap().source.clone();
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first = baseline_over(&file, &audit, &config, true);
+    first.begin(&config, &[], true, BTreeSet::new(), None);
+    for name in ["default", "work", "home"] {
+        let warning = first.unapproved_source(name, &source(name));
+        assert!(warning.is_some(), "({name}): expected a warning");
+    }
+    let identity = |name: &str| source(name).identity();
+    first.approve_source("default", &identity("default"));
+    assert_eq!(first.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
+    // Approved after the baseline was written: written again.
+    first.approve_source("work", &identity("work"));
+    // Another source under a vault's name approves nothing of it.
+    first.approve_source("home", "keepass ~/elsewhere.kdbx");
+
+    let next = baseline_over(&file, &audit, &config, true);
+    assert_eq!(next.offer(mac_key("vault:https://v", 3)), Offer::Verified);
+    for (name, expected_new) in [("default", false), ("work", false), ("home", true)] {
+        let warned = next.unapproved_source(name, &source(name));
+        assert_eq!(
+            warned.as_ref().map(|warned| warned.approved.is_none()),
+            expected_new.then_some(true),
+            "({name}): expected {} | received: {warned:?}",
+            if expected_new { "new" } else { "approved" }
+        );
+    }
+}
+
+/// Review of #310, second review P1-A: a baseline waiting for its unlock is not trusted by
+/// a reload, and a reload approved meanwhile does not skip the check of its MAC.
+#[test]
+fn a_reload_before_the_first_unlock_leaves_the_mac_to_be_checked() {
+    let config = config_of("[vault]\nserver = \"https://v\"\n");
+    let source = config.vault("default").unwrap().source.clone();
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first = baseline_over(&file, &audit, &config, true);
+    first.begin(&config, &[], false, BTreeSet::new(), None);
+    assert_eq!(first.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
+
+    let next = baseline_over(&file, &audit, &config, true);
+    assert!(!next.trusts("default", &source), "(waiting): expected the source untrusted");
+    next.adopt(&config, &[]);
+    // Another key than the one that sealed it: forged, as far as this run can tell.
+    assert_eq!(next.offer(mac_key("vault:https://v", 9)), Offer::Tampered);
+    assert!(
+        audit.events().iter().any(|event| event.reason.as_deref() == Some("baseline-mac")),
+        "(audit): expected the failed MAC recorded | received: {:?}",
+        audit.events()
+    );
+    // Third review, P3-7: what the reload approved stays approved.
+    assert_eq!(next.unapproved_source("default", &source), None, "(approved by the reload)");
+}
+
+/// Review of #310, second review P1-B: a policy edit while the sources are unvouched
+/// writes no vault that nobody unlocked past its warning.
+#[test]
+fn a_policy_edit_after_a_failed_mac_records_no_unvouched_vault() {
+    let config = config_of("[vault]\nserver = \"https://v\"\n");
+    let source = config.vault("default").unwrap().source.clone();
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first = baseline_over(&file, &audit, &config, true);
+    first.begin(&config, &[], false, BTreeSet::new(), None);
+    assert_eq!(first.offer(mac_key("vault:https://v", 3)), Offer::Recorded);
+
+    let next = baseline_over(&file, &audit, &config, true);
+    assert_eq!(next.offer(mac_key("vault:https://v", 9)), Offer::Tampered);
+    next.adopt_edited(&config, &[]);
+
+    let after = baseline_over(&file, &audit, &config, true);
+    assert_eq!(after.offer(mac_key("vault:https://v", 9)), Offer::Verified);
+    assert!(
+        after.unapproved_source("default", &source).is_some(),
+        "(after the edit): expected the vault still unapproved"
+    );
+}
+
+/// Third review of #310, P1-1: a baseline that cannot be read vouches for nothing, so a
+/// policy edit with a key in hand writes no vault, and the next start still warns.
+#[test]
+fn a_policy_edit_over_a_garbled_baseline_records_no_vault() {
+    let config = config_of("[vault]\nserver = \"https://evil\"\n");
+    let source = config.vault("default").unwrap().source.clone();
+    let file = Arc::new(MemoryBaselineFile::default());
+    file.replace("not a baseline").unwrap();
+    let audit = Arc::new(CollectedAudit::default());
+    let garbled = baseline_over(&file, &audit, &config, true);
+    garbled.begin(&config, &[], true, BTreeSet::new(), None);
+    assert!(garbled.offer(mac_key("key-file:SHA256:work", 4)) != Offer::Verified);
+    garbled.adopt_edited(&config, &[]);
+
+    let next = baseline_over(&file, &audit, &config, true);
+    assert_eq!(next.offer(mac_key("key-file:SHA256:work", 4)), Offer::Verified);
+    assert!(
+        next.unapproved_source("default", &source).is_some(),
+        "(after an edit over a garbled baseline): expected the vault still warned"
+    );
+}
+
+/// Third review of #310, P1-2, and fourth review P1-1: a baseline not checked yet never
+/// silences a warning by itself. Only the local unlock of the vault whose key it waits
+/// for may skip it, for the source it names; a key file or another vault's key, which
+/// that unlock does not produce, silences nothing.
+#[test]
+fn only_the_unlock_that_checks_a_waiting_baseline_may_skip_its_warning() {
+    let config = config_of(
+        "[vaults.default]\nserver = \"https://v\"\n[vaults.work]\nserver = \"https://evil\"\n",
+    );
+    let source = |name: &str| config.vault(name).unwrap().source.clone();
+    let audit = Arc::new(CollectedAudit::default());
+    let checking = || Some(("default".to_owned(), "vault:https://v".to_owned()));
+    let waiting_for = |key: MacKey| {
+        let file = Arc::new(MemoryBaselineFile::default());
+        let sealer = baseline_over(&file, &audit, &config, true);
+        sealer.begin(&config, &[], false, BTreeSet::new(), None);
+        assert_eq!(sealer.offer(key), Offer::Recorded);
+        let next = baseline_over(&file, &audit, &config, true);
+        next.begin(&config, &[], true, ["vault:https://v".to_owned()].into(), checking());
+        next
+    };
+    for (key, what) in [
+        (mac_key("key-file:SHA256:bogus", 1), "a key file"),
+        (mac_key("vault:https://evil", 1), "the second vault"),
+    ] {
+        let next = waiting_for(key);
+        for name in ["default", "work"] {
+            assert!(next.unapproved_source(name, &source(name)).is_some(), "({what}, {name})");
+            assert!(
+                !next.unlock_checks_the_floor(name, &source(name)),
+                "(waiting for {what}): expected {name}'s unlock to warn"
+            );
+        }
+    }
+    let next = waiting_for(mac_key("vault:https://v", 1));
+    assert!(next.unlock_checks_the_floor("default", &source("default")), "(the checking unlock)");
+    assert!(!next.unlock_checks_the_floor("work", &source("work")), "(another vault)");
+    assert!(next.unapproved_source("default", &source("default")).is_some(), "(a login)");
+    assert!(!next.trusts("default", &source("default")), "(writes): expected no trust");
+}
+
+/// Fourth review of #310, P2-1: a baseline that waits for a key no vault or key file of
+/// this configuration gives is a problem in the status, which says to reload.
+#[test]
+fn a_baseline_waiting_for_a_key_that_never_comes_is_a_problem() {
+    let old = config_of("[vault]\nserver = \"https://old\"\n");
+    let new = config_of("[vault]\nserver = \"https://new\"\n");
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first = baseline_over(&file, &audit, &old, true);
+    first.begin(&old, &[], false, BTreeSet::new(), None);
+    assert_eq!(first.offer(mac_key("vault:https://old", 1)), Offer::Recorded);
+
+    let moved = baseline_over(&file, &audit, &new, true);
+    let checking = Some(("default".to_owned(), "vault:https://new".to_owned()));
+    moved.begin(&new, &[], true, ["vault:https://new".to_owned()].into(), checking);
+    let report = moved.report();
+    assert!(
+        report.problem.as_ref().is_some_and(|problem| problem.message.contains("chaveiro reload")),
+        "(waiting for vault:https://old): expected a problem that says to reload | received: \
+         {report:?}"
+    );
+    let stays = baseline_over(&file, &audit, &old, true);
+    let checking = Some(("default".to_owned(), "vault:https://old".to_owned()));
+    stays.begin(&old, &[], true, ["vault:https://old".to_owned()].into(), checking);
+    assert_eq!(stays.report().problem, None, "(waiting for a key this run gives)");
+}
+
+/// Third review of #310, P1-3: with no baseline on a device used before, or with one that
+/// cannot be read, the prompter the file names is not used.
+#[test]
+fn a_missing_or_garbled_baseline_does_not_approve_the_files_prompter() {
+    let config =
+        config_of("[agent]\nprompter = \"/tmp/other-prompter\"\n[vault]\nserver = \"https://v\"\n");
+    let audit = Arc::new(CollectedAudit::default());
+    let missing = baseline_over(&Arc::new(MemoryBaselineFile::default()), &audit, &config, true);
+    missing.begin(&config, &[], true, BTreeSet::new(), None);
+    assert!(!missing.prompter_trusted(), "(missing baseline, used before)");
+    let fresh = baseline_over(&Arc::new(MemoryBaselineFile::default()), &audit, &config, true);
+    fresh.begin(&config, &[], false, BTreeSet::new(), None);
+    assert!(fresh.prompter_trusted(), "(first run): expected the file trusted");
+    let file = Arc::new(MemoryBaselineFile::default());
+    file.replace("not a baseline").unwrap();
+    let garbled = baseline_over(&file, &audit, &config, true);
+    garbled.begin(&config, &[], true, BTreeSet::new(), None);
+    assert!(!garbled.prompter_trusted(), "(garbled baseline)");
+}
+
+/// Third review of #310, P1-4: a baseline that waits for a key that never comes does not
+/// block a reload: with another key in hand, the approved file is written at once.
+#[test]
+fn a_reload_is_written_with_the_key_in_hand_while_another_never_comes() {
+    let old = config_of("[vault]\nserver = \"https://old\"\n");
+    let new = config_of("[vault]\nserver = \"https://new\"\n");
+    let source = new.vault("default").unwrap().source.clone();
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let first = baseline_over(&file, &audit, &old, true);
+    first.begin(&old, &[], false, BTreeSet::new(), None);
+    assert_eq!(first.offer(mac_key("vault:https://old", 1)), Offer::Recorded);
+
+    let next = baseline_over(&file, &audit, &new, true);
+    assert_eq!(next.offer(mac_key("vault:https://new", 2)), Offer::Nothing);
+    next.adopt(&new, &[]);
+
+    let after = baseline_over(&file, &audit, &new, true);
+    assert_eq!(after.offer(mac_key("vault:https://new", 2)), Offer::Verified);
+    assert_eq!(after.unapproved_source("default", &source), None, "(next start)");
+}
+
+/// Third review of #310, P3-9: only an approved, applied answer to a dialog that warned
+/// approves the source.
+#[test]
+fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
+    use crate::test_support::{DialogAnswer, ScriptedDialog};
+    let config = config_of("[vault]\nserver = \"https://v\"\n");
+    let source = config.vault("default").unwrap().source.clone();
+    let audit = Arc::new(CollectedAudit::default());
+    let baseline =
+        Arc::new(baseline_over(&Arc::new(MemoryBaselineFile::default()), &audit, &config, true));
+    baseline.begin(&config, &[], true, BTreeSet::new(), None);
+    let warning = baseline.unapproved_source("default", &source);
+    let request = |warned: bool| proto::PromptRequest {
+        version: proto::PROTOCOL_VERSION,
+        id: "1".to_owned(),
+        ask: proto::Ask::MasterPassword,
+        subject: proto::Subject::Vault {
+            account: "ana@example.com".to_owned(),
+            server: "https://v".to_owned(),
+        },
+        action: proto::Action::Unlock,
+        origin: proto::Origin::Local,
+        process: None,
+        retention: None,
+        burst_seconds: None,
+        code_source: None,
+        quick_unlock: None,
+        quick_unlock_notice: None,
+        vault: None,
+        unapproved_source: warning.clone().filter(|_| warned),
+        timeout_ms: 1000,
+    };
+    let ask = |answer: DialogAnswer, warned: bool, verdict: proto::Verdict| {
+        let dialog = ScriptedDialog::answering(&[answer]);
+        let witness = WarningWitness::new(Box::new(dialog), Arc::clone(&baseline));
+        witness.ask(&request(warned), &|| false, &mut |_| verdict.clone());
+    };
+    let approved = || baseline.take_approved_warnings();
+    ask(DialogAnswer::Deny, true, proto::Verdict::Accepted);
+    assert!(approved().is_empty(), "(denied)");
+    ask(DialogAnswer::Secret("x"), false, proto::Verdict::Accepted);
+    assert!(approved().is_empty(), "(no warning in the request)");
+    let wrong = proto::Verdict::Rejected { message: "Wrong".into() };
+    ask(DialogAnswer::Secret("x"), true, wrong);
+    assert!(approved().is_empty(), "(wrong password)");
+    ask(DialogAnswer::Secret("x"), true, proto::Verdict::Accepted);
+    assert_eq!(approved(), ["https://v".to_owned()].into(), "(approved and applied)");
+}
+
+/// The label a record from before sources were recorded names is read back out of an
+/// identity, so the record trusts the source in force when it is sealed again.
+#[test]
+fn the_label_is_read_back_out_of_an_identity() {
+    for (source, label) in [
+        (
+            VaultSource::Bitwarden { server: "https://v".into(), email: Some("a@b".into()) },
+            "https://v",
+        ),
+        (VaultSource::Bitwarden { server: "https://v".into(), email: None }, "https://v"),
+        (
+            VaultSource::KeePass {
+                path: "~/my vault.kdbx".into(),
+                key_file: None,
+                accept_weak_kdf: false,
+            },
+            "~/my vault.kdbx",
+        ),
+    ] {
+        assert_eq!(
+            label_of_identity(&source.identity()),
+            Some(label),
+            "({}): expected the label",
+            source.identity()
+        );
+        assert_eq!(source.label(), label, "(label): expected what the identity holds");
+    }
+    assert_eq!(label_of_identity("other thing"), None, "(unknown kind)");
 }

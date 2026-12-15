@@ -1559,6 +1559,8 @@ impl Agent {
             quick_unlock,
             quick_unlock_notice: notice,
             vault: entry.source.vault_name().filter(|_| approver.names_vaults()),
+            // Only a dialog that takes the source's secret warns about where it goes.
+            unapproved_source: entry.source.unapproved_source().filter(|_| dialog_unlocks),
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
         };
 

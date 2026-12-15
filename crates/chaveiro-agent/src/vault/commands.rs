@@ -327,7 +327,9 @@ pub(crate) fn sync_unattended(vault: &OpenVault) {
         return;
     }
     // Asked last: the watch reports a change once, and only an unlocked vault can use it.
-    if watch.is_some_and(|watch| !watch.has_newer_copy()) {
+    // Not asked for a sync about to be refused, which would take the change with it and
+    // leave nothing for the sync held back until the source is approved.
+    if !vault.service.refuses_network() && watch.is_some_and(|watch| !watch.has_newer_copy()) {
         return;
     }
     match vault.service.sync() {
@@ -380,6 +382,7 @@ pub(crate) fn unlock(
         quick_unlock: check,
         quick_unlock_notice: notice,
         vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault.service.unapproved_source_for_unlock(),
     };
     let mut quick_unlocked = false;
     let outcome =
@@ -623,6 +626,7 @@ pub(crate) fn enable_quick_unlock(
         )),
         quick_unlock_notice: None,
         vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault.service.unapproved_source_for_unlock(),
     };
     let mut pending = Some(pending);
     let mut enabled = false;
@@ -927,6 +931,10 @@ mod tests {
             name: "default".into(),
             named_table: false,
             source: "https://vault.example.com".into(),
+            configured_source: chaveiro_core::config::VaultSource::Bitwarden {
+                server: "https://vault.example.com".into(),
+                email: None,
+            },
             kind: chaveiro_proto::VaultKind::Bitwarden,
             service,
             quick_unlock: Arc::new(FakeQuickUnlockSystem::default()),

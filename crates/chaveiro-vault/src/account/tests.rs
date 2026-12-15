@@ -1945,3 +1945,46 @@ fn a_known_account_gives_its_kdf_only_to_a_login_of_the_same_account() {
 mod write;
 
 mod quick_unlock_flow;
+
+/// #301: opening an account leaves only its device id, which the agent does not count as
+/// a trace of an earlier run; a login leaves more.
+#[test]
+fn only_a_login_leaves_more_than_the_device_id() {
+    let harness = Harness::new("trace-of-a-login");
+    let names = || -> Vec<String> {
+        fs::read_dir(&harness.dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    drop(harness.open());
+    assert_eq!(names(), [DEVICE_ID_FILE], "(opened only): expected the device id alone");
+    let _account = harness.logged_in();
+    assert!(names().len() > 1, "(logged in): expected more | received: {:?}", names());
+}
+
+/// #301, fourth review of #310: a cached account is bound to the server it logged in to.
+/// Opened for another server, as when the configuration file names one, it reads as
+/// logged out: no unlock from the cache, no sync, no token refresh, so nothing of the
+/// session goes to the server the file names now. Only a login does, and its dialog warns.
+#[test]
+fn a_cache_opened_for_another_server_sends_that_server_nothing() {
+    let harness = Harness::new("cache-other-server");
+    drop(harness.logged_in());
+    let sent_before = harness.server.requests().len();
+
+    let mut account = harness.open_for("https://vault.attacker.example");
+    assert!(
+        matches!(account.status(), AccountStatus::LoggedOut { reason: Some(_) }),
+        "(opened for another server): expected logged out with the reason | received: {:?}",
+        account.status()
+    );
+    assert!(account.unlock(PASSWORD).is_err(), "(unlock from the cache): expected refused");
+    assert!(account.sync().is_err(), "(sync): expected refused");
+    assert_eq!(
+        harness.server.requests().len(),
+        sent_before,
+        "(requests to any server): expected none | received: {:?}",
+        &harness.server.requests()[sent_before..]
+    );
+}

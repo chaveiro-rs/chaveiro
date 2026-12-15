@@ -1276,10 +1276,94 @@ What a start does:
   other; when a key file sealed it, for no vault at all, so the first unlock after the
   upgrade asks about the vault once. At the unlock that verifies it, when the file loosens
   nothing, it is sealed again with what each vault reads.
-- A `[agent].prompter` that the baseline does not name is not used: the bundled dialog asks
-  until the baseline is verified and names it. Before that the baseline cannot be checked,
-  so what it says about the prompter is not believed. A file that names another prompter
-  counts as loosening, even when nothing else changed.
+- Holding the settings is not enough for such a vault: its login or unlock dialog takes a
+  master password, which a file that points `[vault]` at a server of its own would
+  collect. So every dialog that takes a vault's master password or new password
+  (login, unlock, the use of a vault key while the vault is locked, turning quick unlock
+  on, and a KeePass database's new key, or the creation of the file a vault reads) says
+  so before anything is typed, while the baseline does not name the vault with what it
+  reads: it shows what the vault reads now and, for a vault the baseline knows, what the
+  baseline names, starts on Cancel with the password field left for the user to move to,
+  keeps its approving button off until its list was read, and does not start Windows
+  Hello on its own. A prompter too old to show this refuses the request. The audit log
+  gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
+  a source in a run. A password login sends nothing to the server, not even the email,
+  before its warned dialog is answered. An API key login is refused before the key is
+  sent, since the key goes before any dialog; the audit log gets a refused `login` with
+  the same reason.
+- One rule decides which sources are trusted, and every warning and every write of the
+  baseline follows it. A vault's source is trusted when a baseline whose MAC this run
+  checked names that vault with that source, or when a dialog of this run named that
+  vault with that source and you approved it. Two dialogs do: the reload dialog, which
+  lists every vault whose source is not trusted as added, even when nothing else loosens;
+  and the vault's own dialog, approved past the warning and with the password accepted.
+  A client's terminal never approves a source, not even with the password: whoever
+  drives the control socket answers it, and for a source nobody approved, the only check
+  of that password is the source's own server or database, which may be the attacker's.
+  On a device with no graphical session, a vault whose source changed therefore stays
+  unapproved: it unlocks at the terminal past the warning, but the agent sends nothing
+  to its server (no sync, no token refresh, no write) until a dialog approves it or an
+  unlock verifies a baseline that names it. The approval goes to the vault that
+  was unlocked, by its name and full source (kind, server and email, or path), and every
+  dialog's warning is refreshed at once. A wrong password, Cancel, a dialog that did not
+  warn, a background quick unlock and a database that needs no password approve nothing;
+  each still gets its audit record. Once trusted, a
+  source stays trusted for the run, whatever happens to the baseline later.
+- What the agent writes as the baseline holds only the vaults whose source is trusted.
+  The others are left out, read as added at the next start, and the reload dialog asks
+  about them. This holds for every write: the first unlock with no baseline, a reload, a
+  policy edit, and one over a baseline that cannot be read or whose MAC failed.
+- A baseline read at start, before its MAC is checked, counts for one dialog only: the
+  unlock of the default vault (or the first) from what the device holds, when the
+  baseline waits for that vault's key and names it with the source it reads. That unlock
+  produces the key and checks the MAC before the password goes anywhere: unlocking a
+  Bitwarden account from its cache uses no network, and a KeePass unlock reads the file.
+  The session the cache holds stays on the device too: while the source of a vault on a
+  server is not trusted, the agent sends nothing to the server, no sync, no token refresh
+  and no write, and the audit log records the first refusal of the run, as it happens, as
+  a refused `sync` or `write` with the reason `unapproved-source`. A KeePass database has
+  no server and no session, so its reads and writes go on. The server named in the cache index is no protection here, since
+  any program running as you can edit that file. A sync held back this way runs once the
+  baseline verifies or you approve the source.
+  While the baseline read at start names the source and is not checked yet, a login
+  dialog, and the refusal of an API key login, say exactly that rather than that no
+  configuration names the vault.
+  Every dialog whose secret leaves the device warns until the MAC is checked: a login
+  (password or API key), whose password hash goes to the server, a KeePass database
+  created or given a new key, and a write that unlocks first. So does every dialog of any
+  other vault, and every dialog when the baseline names a key file's key or another
+  vault's, which no unlock of the vault that seals it produces. Nothing is written or
+  reloaded on an unchecked baseline's word. A reload approved while a baseline waits is
+  written at once when a key is held.
+- A baseline that waits for a key no vault or key file of the file gives (the vault
+  moved to another server while the agent was stopped, or the key file is gone) is never
+  checked, so what you approve in the dialogs lasts for the run only and the warning comes
+  back at the next start. `chaveiro status` lists it as a `configuration` problem that
+  says to run `chaveiro reload`, whose approval is written with the key in hand.
+- With no baseline, the agent decides once for the device whether this is a first run, from
+  what was there before the start opened anything. Every vault cache under the cache
+  directory counts, whatever the file names now, so renaming a vault's table does not hide
+  one: `vault` and each directory under `vaults`, when it holds anything but the device id
+  a Bitwarden account writes as soon as it is opened. Any audit history counts too, the
+  rotated files included, so pushing records out of the live file does not hide it. A path
+  that cannot be checked counts as a trace. With no trace anywhere, the start is a first
+  run: every source is trusted, no dialog warns, and the debug log says so. A first
+  install would otherwise warn on every new user's first login and teach them to click
+  through it. With any trace, the missing baseline is suspicious and every vault's dialogs
+  warn as above.
+- A first run needs no baseline, so faking one always takes getting rid of the baseline,
+  which is already the limit below, and then every trace with it: every vault cache
+  (which also ends the sessions, so the next login asks for the password again), every
+  audit file, or starting the agent with `CHAVEIRO_CACHE_DIR` or `CHAVEIRO_STATE_DIR`
+  pointing at empty directories, which hides the baseline and the traces at once. A faked
+  first run gets that: the first login takes the password without a warning, and the
+  baseline it writes approves the file.
+- A `[agent].prompter` is used only once a verified baseline names it or a reload approves
+  it; until then the bundled dialog asks. That goes for a baseline not checked yet, one
+  that cannot be read, and no baseline on a device used before; only a first run takes the
+  file's prompter as written. So the dialog whose approval trusts a source is always the
+  bundled one or one you approved. A file that names another prompter counts as loosening,
+  even when nothing else changed.
 - At that unlock the agent checks the HMAC. If it holds and the file loosens something, the
   reload dialog opens with the proofs a reload takes: approved, the file is loaded and
   becomes the baseline; refused, the stricter set stays in force and `chaveiro status` says
@@ -1305,7 +1389,9 @@ What this still does not stop:
 - A program running as you that deletes or garbles the baseline, and loosens the file, then
   restarts the agent, gets the file loaded: with no usable baseline there is nothing to hold
   it to. It shows in `chaveiro status` (not verified, and why), and a garbled baseline is
-  also a problem there, but nothing asks.
+  also a problem there, but nothing asks. When it also removes the vault's trace (see the
+  first run above), that vault's next login takes the password without the warning about
+  its source, and the baseline that login writes approves the source.
 - An older baseline put back replays. The HMAC covers the content and the name of the key
   and no generation, so a program that kept a copy from when your settings were looser can
   restore it together with the old file and restart the agent: the baseline verifies,
@@ -1318,7 +1404,13 @@ What this still does not stop:
   no vault, trust the file as it stands: there is nothing to hold it to.
 - Until the first unlock the baseline cannot be authenticated, so it is believed only for
   what cannot harm: it can make the agent stricter, never looser. A forged baseline that
-  names the attacker's prompter does not get it used.
+  names the attacker's prompter does not get it used. The vault sources it names are the
+  exception, for the one local unlock above. A forged baseline that names the attacker's
+  server and claims that server's vault key lets the cached unlock go without a warning;
+  that unlock sends nothing, and checks the MAC (it fails, the audit log says so, and
+  later dialogs warn). A login to that server warns, since its password hash would leave
+  the device before any check. An older baseline put back with its file names only
+  sources you once approved.
 - The derived key sits in the agent's memory, with the keys the agent already holds there;
   hardening protects both alike.
 - A vault key the agent did not serve before is not compared: its policy is bounded by

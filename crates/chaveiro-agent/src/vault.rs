@@ -1398,7 +1398,8 @@ struct LockRequests {
 /// The account, shared by the control channel and the keys the agent serves.
 ///
 /// Lock order: `login_turn`, `sync_turn` or `quick_turn` first, then `account`, then the
-/// small locks (`lock_requests`, `warnings`, `sync_problem`, `last_used`). A turn is never
+/// small locks (`lock_requests`, `warnings`, `sync_problem`, `last_used`,
+/// `source_approval`). A turn is never
 /// taken while the account is held, and no two turns are held together.
 ///
 /// A write takes `sync_turn`, as a sync does, because a write ends with a sync. Two of
@@ -1457,6 +1458,46 @@ pub struct VaultService {
     /// The source's look at whether it holds a newer copy, asked for once as the
     /// capabilities are.
     newer_copy_watch: Option<Arc<dyn NewerCopyWatch>>,
+    /// Whether the configuration the user last approved names the vault's source, as the
+    /// daemon last found. A small lock, taken after the account.
+    source_approval: Mutex<SourceApproval>,
+    /// Told of the first sync or write refused in a run for an unapproved source, as it
+    /// is refused: the daemon writes it to the audit log.
+    refusal_auditor: Mutex<Option<RefusalAuditor>>,
+}
+
+/// What [`VaultService::on_network_refusal`] is told: what was refused, and the source.
+pub(crate) type RefusalAuditor = Box<dyn Fn(NetworkUse, &str) + Send + Sync>;
+
+/// What a vault sends its server, as [`VaultService::first_network_refusal`] names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NetworkUse {
+    /// A sync, with its token refresh.
+    Sync,
+    /// A write of an item, and the sync after it.
+    Write,
+}
+
+/// What [`VaultService::unapproved_source`] reads.
+#[derive(Debug, Default)]
+struct SourceApproval {
+    /// What the dialogs show while the source is not approved.
+    notice: Option<proto::UnapprovedVaultSource>,
+    /// The audit log has the first unlock of the unapproved source.
+    unlock_recorded: bool,
+    /// The vault was seen locked while its source was unapproved, so an unlock since then
+    /// went through the warning. A source that becomes unapproved while the vault is open,
+    /// as when a baseline fails its MAC, was unlocked without one: that is no first unlock.
+    seen_locked: bool,
+    /// The unlock of this vault checks the baseline read at start, which names its source,
+    /// so the dialog of a local unlock does not warn (see
+    /// [`VaultService::unapproved_source_for_unlock`]).
+    unlock_checks_the_floor: bool,
+    /// A sync or a write was refused for the unapproved source, and none was tried since:
+    /// one is due once the source is approved.
+    network_refused: bool,
+    /// The audit log has the first refusal of the run.
+    network_refusal_recorded: bool,
 }
 
 impl fmt::Debug for VaultService {
@@ -1506,6 +1547,8 @@ impl VaultService {
             password_since_start: std::sync::atomic::AtomicBool::new(false),
             capabilities,
             newer_copy_watch,
+            source_approval: Mutex::new(SourceApproval::default()),
+            refusal_auditor: Mutex::new(None),
         })
     }
 
@@ -1621,6 +1664,9 @@ impl VaultService {
     }
 
     fn sync_once(&self) -> Result<(), SyncError> {
+        if let Some(refusal) = self.network_refusal(NetworkUse::Sync) {
+            return Err(SyncError::Unavailable(refusal));
+        }
         // Each guard is dropped at the end of its statement or block, so the fetch runs
         // unlocked.
         let fetch = {
@@ -1659,6 +1705,9 @@ impl VaultService {
     /// [`VaultService::write`], before a failure is looked into.
     fn write_once(&self, plan: &PlannedWrite<'_>) -> Result<Written, WriteError> {
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(refusal) = self.network_refusal(NetworkUse::Write) {
+            return Err(WriteError::Refused(refusal));
+        }
         let send = {
             let mut account = self.account();
             // Before the state: a source that never writes says so locked or unlocked.
@@ -2001,6 +2050,120 @@ impl VaultService {
 
     fn password_proved(&self) {
         self.password_since_start.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The vault's source, while the configuration the user last approved does not name
+    /// it: every dialog that takes its master password, a key or a new password says so.
+    #[must_use]
+    pub fn unapproved_source(&self) -> Option<proto::UnapprovedVaultSource> {
+        self.source_approval().notice.clone()
+    }
+
+    /// As [`VaultService::unapproved_source`], for a dialog whose password unlocks the
+    /// vault from what the device holds and goes nowhere else. `None` while that unlock
+    /// checks the baseline read at start that names this source: a forged one is caught
+    /// before any secret leaves the device. A login, a database written or created, never
+    /// take this: their secret leaves first.
+    #[must_use]
+    pub fn unapproved_source_for_unlock(&self) -> Option<proto::UnapprovedVaultSource> {
+        let approval = self.source_approval();
+        approval.notice.clone().filter(|_| !approval.unlock_checks_the_floor)
+    }
+
+    fn source_approval(&self) -> MutexGuard<'_, SourceApproval> {
+        self.source_approval.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets what [`VaultService::unapproved_source`] says: the daemon follows the baseline
+    /// of the configuration. `None` once the user approved the source.
+    pub(crate) fn set_unapproved_source(
+        &self,
+        notice: Option<proto::UnapprovedVaultSource>,
+        unlock_checks_the_floor: bool,
+    ) {
+        // Read first: the state takes the account's lock, which comes before this one.
+        let locked = !self.state().is_unlocked();
+        let mut approval = self.source_approval();
+        if notice.is_none() {
+            // A source that becomes unapproved again is another first unlock.
+            approval.unlock_recorded = false;
+            approval.seen_locked = false;
+        } else if locked {
+            approval.seen_locked = true;
+        }
+        approval.notice = notice;
+        approval.unlock_checks_the_floor = unlock_checks_the_floor;
+    }
+
+    /// Why nothing may go to the server now: the source is not approved. Unchecked, the
+    /// cache index that names the server is a file any program running as the user can
+    /// edit, and the session it holds would go wherever the file points: so no sync, no
+    /// token refresh and no write until the baseline is verified or the user approves the
+    /// source in a dialog. `None` when the source is approved.
+    fn network_refusal(&self, refused: NetworkUse) -> Option<String> {
+        // Only a source that talks to a server has a session to keep: a KeePass database
+        // is read and written on the device.
+        if !self.capabilities.login {
+            return None;
+        }
+        let (refusal, first) = {
+            let mut approval = self.source_approval();
+            let source = approval.notice.as_ref()?.source.clone();
+            approval.network_refused = true;
+            let first = !approval.network_refusal_recorded;
+            approval.network_refusal_recorded = true;
+            (source, first)
+        };
+        if first
+            && let Some(audit) =
+                &*self.refusal_auditor.lock().unwrap_or_else(PoisonError::into_inner)
+        {
+            audit(refused, &refusal);
+        }
+        Some(format!(
+            "(vault server): expected a source the configuration you approved names before \
+             the session goes to it | received: {refusal}, not approved yet; nothing was sent \
+             until an unlock verifies the configuration baseline or you approve the source in \
+             the agent's dialog; a terminal cannot approve it"
+        ))
+    }
+
+    /// Whether a sync or a write would be refused now, for an unapproved source.
+    pub(crate) fn refuses_network(&self) -> bool {
+        self.capabilities.login && self.source_approval().notice.is_some()
+    }
+
+    /// Sets what is told of the first sync or write refused in a run.
+    pub(crate) fn on_network_refusal(&self, audit: RefusalAuditor) {
+        *self.refusal_auditor.lock().unwrap_or_else(PoisonError::into_inner) = Some(audit);
+    }
+
+    /// True when a sync was refused for the unapproved source and the source is approved
+    /// now: the sync it held back is due. Clears the note.
+    pub(crate) fn take_held_back_sync(&self) -> bool {
+        let mut approval = self.source_approval();
+        let due = approval.network_refused && approval.notice.is_none();
+        if due {
+            approval.network_refused = false;
+        }
+        due
+    }
+
+    /// The unapproved source of an unlocked vault, the first time it is asked for since
+    /// the source became unapproved: the audit log records that unlock once. `None` for an
+    /// approved source, a locked vault, and every later time.
+    pub(crate) fn first_unapproved_unlock(&self) -> Option<proto::UnapprovedVaultSource> {
+        if !self.state().is_unlocked() {
+            return None;
+        }
+        let mut approval = self.source_approval();
+        // An unlock whose dialog did not warn is no unlock past the warning.
+        if approval.unlock_recorded || !approval.seen_locked || approval.unlock_checks_the_floor {
+            return None;
+        }
+        let notice = approval.notice.clone()?;
+        approval.unlock_recorded = true;
+        Some(notice)
     }
 
     /// Turns quick unlock off, as [`VaultQuickUnlocking::disable_quick_unlock`].
@@ -2453,6 +2616,11 @@ impl KeySource for VaultKeySource {
 
     fn is_ready(&self) -> bool {
         self.service.state().is_unlocked()
+    }
+
+    fn unapproved_source(&self) -> Option<chaveiro_prompt_proto::UnapprovedVaultSource> {
+        // Asked only by the dialog that unlocks the vault for a key.
+        self.service.unapproved_source_for_unlock()
     }
 
     fn unlock(&self, secret: Option<&str>) -> Result<SecretBytes, UnlockError> {
@@ -2937,6 +3105,8 @@ pub(crate) mod tests {
         /// list names an item's folder by the id it was written with.
         folders: Vec<String>,
         server: Arc<FakeVaultServer>,
+        /// No login: see [`FakeVaultAccount::on_the_device`].
+        on_the_device: bool,
     }
 
     #[derive(Clone)]
@@ -3411,7 +3581,15 @@ pub(crate) mod tests {
                 certificates: BTreeMap::new(),
                 folders: Vec::new(),
                 server: Arc::new(FakeVaultServer::default()),
+                on_the_device: false,
             }
+        }
+
+        /// The same account as a database on the device, as a KeePass one is: it has no
+        /// login, so no server to keep a session from.
+        pub(crate) fn on_the_device(mut self) -> Self {
+            self.on_the_device = true;
+            self
         }
 
         /// The same account with folders `names`, which a write may name.
@@ -3733,7 +3911,7 @@ pub(crate) mod tests {
         }
 
         fn login_capability(&mut self) -> Option<&mut dyn VaultLogin> {
-            Some(self)
+            if self.on_the_device { None } else { Some(self) }
         }
 
         fn sync_capability(&mut self) -> Option<&mut dyn VaultSync> {
@@ -4283,6 +4461,68 @@ pub(crate) mod tests {
     }
 
     const SERVER: &str = "[vault]\nserver = \"https://vault.example.com\"\n";
+
+    /// Sixth review of #310, P3-e: a sync refused while the source is unapproved is due,
+    /// once, after the source is approved.
+    #[test]
+    fn a_sync_refused_for_an_unapproved_source_is_due_once_it_is_approved() {
+        let (service, _changes) = service(FakeVaultAccount::locked().already_unlocked());
+        let notice = proto::UnapprovedVaultSource {
+            source: "https://evil".into(),
+            approved: None,
+            unverified: false,
+        };
+        service.set_unapproved_source(Some(notice), false);
+        assert!(!service.take_held_back_sync(), "(nothing refused yet)");
+        let refused = service.sync();
+        assert!(
+            matches!(&refused, Err(SyncError::Unavailable(why)) if why.contains("(vault server)")),
+            "(sync while unapproved): expected refused | received: {refused:?}"
+        );
+        assert!(!service.take_held_back_sync(), "(still unapproved): expected nothing due");
+        service.set_unapproved_source(None, false);
+        assert!(service.take_held_back_sync(), "(approved): expected the held-back sync due");
+        assert!(!service.take_held_back_sync(), "(taken): expected it due once");
+    }
+
+    /// Sixth review of #310, P3-b: a source with no server, as a KeePass database, has no
+    /// session to keep: its syncs and writes go on while its source is unapproved.
+    #[test]
+    fn a_source_on_the_device_syncs_while_unapproved() {
+        let account = FakeVaultAccount::locked().already_unlocked().on_the_device();
+        let server = account.server();
+        let (service, _changes) = service(account);
+        let notice = proto::UnapprovedVaultSource {
+            source: "~/work.kdbx".into(),
+            approved: None,
+            unverified: false,
+        };
+        service.set_unapproved_source(Some(notice), false);
+        assert!(!service.refuses_network(), "(on the device): expected no refusal");
+        service.sync().unwrap();
+        assert_eq!(server.syncs_started(), 1, "(on the device): expected the sync made");
+    }
+
+    #[test]
+    fn a_source_unapproved_while_the_vault_is_open_waits_for_an_unlock_to_record() {
+        // Review of #310, P3-6: the vault was opened before its source became unapproved,
+        // so no unlock went through the warning yet.
+        let (service, _changes) = service(FakeVaultAccount::locked());
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        let notice = proto::UnapprovedVaultSource {
+            source: "https://evil".into(),
+            approved: None,
+            unverified: false,
+        };
+        service.set_unapproved_source(Some(notice.clone()), false);
+        assert_eq!(service.first_unapproved_unlock(), None, "(open before the warning)");
+
+        service.lock("user");
+        service.set_unapproved_source(Some(notice.clone()), false);
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        assert_eq!(service.first_unapproved_unlock(), Some(notice), "(unlocked through it)");
+        assert_eq!(service.first_unapproved_unlock(), None, "(recorded once)");
+    }
 
     #[test]
     fn password_unlocks_a_locked_vault_and_is_only_checked_against_an_unlocked_one() {

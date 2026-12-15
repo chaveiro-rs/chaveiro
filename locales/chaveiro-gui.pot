@@ -2214,6 +2214,14 @@ msgid "Edit a key's policy"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Refuse a write to {server}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Refuse a sync with {server}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Create {item}"
 msgstr ""
 
@@ -2227,6 +2235,14 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "Change the vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Sync with {server}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Sync the vault"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

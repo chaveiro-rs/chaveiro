@@ -2246,6 +2246,10 @@ fn approve(
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault
+            .service
+            .unapproved_source()
+            .filter(|_| ask == prompt::Ask::MasterPassword),
     };
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {

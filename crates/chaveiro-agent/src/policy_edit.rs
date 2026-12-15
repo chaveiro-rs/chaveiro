@@ -438,6 +438,7 @@ fn ask_about_edit(
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: None,
+        unapproved_source: None,
     };
     // No terminal: a policy edit is approved in the daemon's own dialog or not at all.
     state.agent.ask_question(question, None, caller.hung_up, &mut |response| match (ask, item) {

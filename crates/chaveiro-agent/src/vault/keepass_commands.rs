@@ -89,6 +89,9 @@ pub(crate) fn create(
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: None,
+        // The file a vault reads whose source the user has not approved: the new password
+        // would protect a database someone else chose.
+        unapproved_source: state.unapproved_source_of_database(Path::new(path)),
     };
     let mut created = None;
     let outcome =
@@ -211,6 +214,7 @@ pub(crate) fn change_key(
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault.service.unapproved_source(),
     };
     let not_approved = |outcome: QuestionOutcome, wanted: &str| {
         if outcome.is_worth_recording() {

@@ -132,6 +132,26 @@ msgid "The configuration file was edited, and it makes these keys or settings as
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The configuration file names this vault, but the agent has not yet checked that you approved it, and a program could have written it. Go on only if you expected to type this password here."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Reads now"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Approved"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Settings"
 msgstr ""
 

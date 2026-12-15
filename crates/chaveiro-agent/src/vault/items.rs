@@ -302,6 +302,11 @@ fn ask_about_reveal(
         quick_unlock: None,
         quick_unlock_notice: None,
         vault: state.vault_name_for_dialog(vault),
+        // A master password asked here unlocks a locked vault.
+        unapproved_source: vault
+            .service
+            .unapproved_source_for_unlock()
+            .filter(|_| ask == prompt::Ask::MasterPassword),
     };
     state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| match ask {
         prompt::Ask::MasterPassword => judge_master_password(vault, response),

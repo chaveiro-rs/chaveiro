@@ -68,7 +68,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::config::{Config, VaultConfig, default_file_key_policy};
+use chaveiro_core::config::{Config, VaultConfig, VaultSource, default_file_key_policy};
 use chaveiro_core::config_loosening::{SecuritySettings, VaultSettings};
 use chaveiro_core::duration::{format_duration, parse_duration};
 use chaveiro_core::engine::{Prompter, Protection};
@@ -121,7 +121,12 @@ impl MacKey {
     /// The key of the vault named `source`, from what `VaultAccount::derived_key` gave for
     /// [`VAULT_LABEL`].
     pub(crate) fn of_vault(source: &str, derived: Zeroizing<[u8; 32]>) -> Self {
-        Self { id: format!("vault:{source}"), bytes: derived }
+        Self { id: Self::id_of_vault(source), bytes: derived }
+    }
+
+    /// The id of the key of the vault named `source`.
+    pub(crate) fn id_of_vault(source: &str) -> String {
+        format!("vault:{source}")
     }
 
     /// Whether `current`, the key its source gives now, has taken this one's place: the
@@ -242,6 +247,55 @@ impl Approver for ApprovedPrompter {
 
     fn names_vaults(&self) -> bool {
         self.in_use().names_vaults()
+    }
+}
+
+/// Every dialog goes through this: it tells the baseline which warnings about a vault's
+/// source the user approved a dialog past, the only way an unlock vouches for a source
+/// (see [`ConfigBaseline::vouch_for`]).
+pub(crate) struct WarningWitness {
+    inner: Box<dyn Approver>,
+    baseline: Arc<ConfigBaseline>,
+}
+
+impl WarningWitness {
+    pub(crate) fn new(inner: Box<dyn Approver>, baseline: Arc<ConfigBaseline>) -> Self {
+        Self { inner, baseline }
+    }
+}
+
+impl Approver for WarningWitness {
+    fn available(&self) -> Prompter {
+        self.inner.available()
+    }
+
+    fn ask(
+        &self,
+        request: &proto::PromptRequest,
+        cancelled: &dyn Fn() -> bool,
+        respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
+    ) -> AskOutcome {
+        let warned = request.unapproved_source.as_ref().map(|source| source.source.as_str());
+        self.inner.ask(request, cancelled, &mut |response| {
+            let approved = response.decision == proto::Decision::Approve;
+            let verdict = respond(response);
+            // Only an answer that was applied: a wrong password approves nothing.
+            if let Some(words) = warned
+                && approved
+                && verdict == proto::Verdict::Accepted
+            {
+                self.baseline.approve_warning(words);
+            }
+            verdict
+        })
+    }
+
+    fn runs_quick_unlock(&self) -> bool {
+        self.inner.runs_quick_unlock()
+    }
+
+    fn names_vaults(&self) -> bool {
+        self.inner.names_vaults()
     }
 }
 
@@ -433,6 +487,16 @@ impl Approved {
         }
     }
 
+    /// This record with only the vaults `keep` keeps; the others then read as added.
+    fn only_vaults_where(&self, keep: impl Fn(&str, &ApprovedVault) -> bool) -> Self {
+        let mut approved = self.clone();
+        if approved.vault.as_ref().is_some_and(|vault| !keep(VaultConfig::DEFAULT_NAME, vault)) {
+            approved.vault = None;
+        }
+        approved.vaults.retain(|name, vault| keep(name, vault));
+        approved
+    }
+
     /// The settings outside the keys.
     fn settings(&self) -> Result<SecuritySettings, String> {
         let burst = parse_duration(&self.agent.burst)
@@ -584,6 +648,14 @@ fn mac_of(key: &MacKey, mac_key_id: &str, approved: &Approved) -> Result<HmacSha
 }
 
 /// The text of the file for `approved` signed with `key`.
+/// A baseline of `config` sealed with made-up bytes under the key id `key_id`: what a
+/// program that cannot know the user's keys writes to forge one.
+#[cfg(test)]
+pub(crate) fn forged_baseline(config: &Config, key_id: &str) -> String {
+    let key = MacKey { id: key_id.to_owned(), bytes: Zeroizing::new([7; 32]) };
+    seal(&key, &Approved::of(config, &[])).expect("(forged baseline): expected it sealed")
+}
+
 fn seal(key: &MacKey, approved: &Approved) -> Result<String, String> {
     let mac = mac_of(key, &key.id, approved)?.finalize().into_bytes();
     serde_json::to_string_pretty(&StoredFile {
@@ -593,6 +665,25 @@ fn seal(key: &MacKey, approved: &Approved) -> Result<String, String> {
         mac: to_hex(&mac),
     })
     .map_err(|error| error.to_string())
+}
+
+/// A vault source as [`VaultSource::identity`] writes it, in the words a dialog shows: the
+/// server and, in brackets, the account (`https://vault.example.com (ana@example.com)`), or
+/// the database path. An identity of a kind this build does not know is shown as it is.
+fn source_words(identity: &str) -> String {
+    if let Some(path) = identity.strip_prefix("keepass ") {
+        return path.to_owned();
+    }
+    if let Some(rest) = identity.strip_prefix("bitwarden ") {
+        // The server is a URL, which holds no space; the email follows it, empty when the
+        // file names none.
+        return match rest.split_once(' ') {
+            Some((server, "")) => server.to_owned(),
+            Some((server, email)) => format!("{server} ({email})"),
+            None => rest.to_owned(),
+        };
+    }
+    identity.to_owned()
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -713,6 +804,59 @@ struct Inner {
     held_back: bool,
     /// True while what `floor` holds is not on disk, for lack of a key.
     unwritten: bool,
+    /// True when this start found no baseline and nothing on the device shows an earlier
+    /// run (see [`device_used_before`](crate::daemon)): every source is trusted, and the
+    /// first unlock records the file as it stands. Decided once for the device.
+    first_run: bool,
+    /// The settings of a baseline whose MAC this run verified: the sources it names are
+    /// trusted. What a reload approved later does not change it.
+    verified: Option<SecuritySettings>,
+    /// The (vault name, source identity) pairs a dialog of this run named and the user
+    /// approved: a reload that listed the vault, or a dialog that warned about its source
+    /// and was approved. Trusted for the rest of the run, whatever the baseline does.
+    approved_sources: BTreeSet<(String, String)>,
+    /// The ids of the keys this run can produce: the key of the vault that seals the
+    /// baseline, and of each key file with a passphrase. A baseline that waits for another
+    /// one is never checked, which the status says.
+    expected_keys: Option<BTreeSet<String>>,
+    /// The vault whose unlock checks a baseline that waits for its key, by name, with the
+    /// id of that key: the default vault, or the first.
+    checking_vault: Option<(String, String)>,
+    /// The sources, in the words the dialogs showed, of warnings the user approved since
+    /// the daemon last looked: it approves each vault warned in those words that is now
+    /// unlocked (see [`ConfigBaseline::take_approved_warnings`]).
+    approved_warnings: BTreeSet<String>,
+}
+
+/// Whether the vault called `name`, reading `identity` (or, for a record from before
+/// sources were recorded, named by `label`), is trusted: see [`ConfigBaseline::trusts`].
+fn trusts(inner: &Inner, name: &str, identity: Option<&str>, label: Option<&str>) -> bool {
+    if inner.first_run {
+        return true;
+    }
+    if identity.is_some_and(|identity| {
+        inner.approved_sources.contains(&(name.to_owned(), identity.to_owned()))
+    }) {
+        return true;
+    }
+    let Some(verified) = &inner.verified else { return false };
+    match (verified.sources.get(name), verified.labels.get(name)) {
+        (Some(known), _) => identity == Some(known.as_str()),
+        // A record from before sources were recorded names the label alone.
+        (None, Some(known)) => {
+            label.or_else(|| identity.and_then(label_of_identity)) == Some(known)
+        }
+        (None, None) => false,
+    }
+}
+
+/// The label within what [`VaultSource::identity`] writes: the server of a Bitwarden
+/// account (`bitwarden <server> <email>`), the path of a KeePass database.
+fn label_of_identity(identity: &str) -> Option<&str> {
+    if let Some(rest) = identity.strip_prefix("bitwarden ") {
+        return rest.split(' ').next();
+    }
+    identity.strip_prefix("keepass ")
 }
 
 /// The baseline of the configuration and what a restart does with it. See the module docs.
@@ -722,6 +866,9 @@ pub(crate) struct ConfigBaseline {
     /// `agent.prompter` as the file wrote it at start: the one that is used once approved.
     started_prompter: Option<String>,
     inner: Mutex<Inner>,
+    /// What runs once the user approved a warned dialog: the daemon's look at the vaults,
+    /// which approves the one unlocked and refreshes every dialog's warning.
+    on_approved_warning: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl fmt::Debug for ConfigBaseline {
@@ -748,7 +895,14 @@ impl ConfigBaseline {
             approved_prompter: started_prompter.clone(),
             held_back: false,
             unwritten: false,
+            first_run: false,
+            verified: None,
+            approved_sources: BTreeSet::new(),
+            expected_keys: None,
+            checking_vault: None,
+            approved_warnings: BTreeSet::new(),
         };
+        let on_approved_warning = Mutex::new(None);
         let read = file
             .read()
             .map_err(|error| {
@@ -787,10 +941,13 @@ impl ConfigBaseline {
                     subject: Some(AUDIT_SUBJECT.to_owned()),
                     ..AuditEvent::new(AuditAction::Policy, AuditOutcome::Refused)
                 });
+                // Nothing was approved that the agent can read: the file's prompter is not
+                // believed either.
+                inner.approved_prompter = None;
                 inner.standing = Standing::Unusable(why);
             }
         }
-        Self { file, audit, started_prompter, inner: Mutex::new(inner) }
+        Self { file, audit, started_prompter, inner: Mutex::new(inner), on_approved_warning }
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -840,24 +997,166 @@ impl ConfigBaseline {
         self.inner().floor.as_ref().is_some_and(|floor| floor.is_loosened_by(config, entries))
     }
 
-    /// At start, with no baseline to hold the file to: takes what the file says as what is
-    /// in force, to be recorded at the first unlock. With a baseline, or one that cannot be
-    /// read or used, nothing changes: the user has not approved anything yet.
-    pub(crate) fn begin_unrecorded(&self, config: &Config, entries: &[KeyEntry]) {
+    /// At start: notes which keys `expected_keys` this run can produce and whether anything
+    /// on the device shows an earlier run (`used_before`). With no baseline to hold the file
+    /// to, takes what the file says as what is in force, to be recorded at the first
+    /// unlock. Without a trace of an earlier run that is a first run; with one, the
+    /// baseline went missing, and the prompter the file names is not believed. With a
+    /// baseline, or one that cannot be read or used, nothing else changes.
+    pub(crate) fn begin(
+        &self,
+        config: &Config,
+        entries: &[KeyEntry],
+        used_before: bool,
+        expected_keys: BTreeSet<String>,
+        checking_vault: Option<(String, String)>,
+    ) {
         let mut inner = self.inner();
+        inner.expected_keys = Some(expected_keys);
+        inner.checking_vault = checking_vault;
         if inner.standing == Standing::NoBaseline {
             inner.floor = Some(Approved::of(config, entries));
             inner.unwritten = true;
+            inner.first_run = !used_before;
+            if used_before {
+                inner.approved_prompter = None;
+            }
         }
+    }
+
+    /// Whether this is a first run: no baseline, and no trace of an earlier one.
+    pub(crate) fn is_first_run(&self) -> bool {
+        self.inner().first_run
+    }
+
+    /// Whether this run verified a baseline's MAC.
+    #[cfg(test)]
+    pub(crate) fn has_verified(&self) -> bool {
+        self.inner().verified.is_some()
+    }
+
+    /// Whether the vault called `name`, reading `source`, is trusted: the one rule every
+    /// warning and every write follows. A source is trusted on a first run; when a
+    /// baseline whose MAC this run verified names it; or when a dialog of this run named
+    /// that vault with that source and the user approved it.
+    pub(crate) fn trusts(&self, name: &str, source: &VaultSource) -> bool {
+        trusts(&self.inner(), name, Some(&source.identity()), Some(source.label()))
+    }
+
+    /// Notes that a dialog the user approved named the vault called `name` with `source`:
+    /// a reload that listed it, or a warning about it. Written at once into a baseline
+    /// already written in this run, so it reads as approved at the next start.
+    pub(crate) fn approve_source(&self, name: &str, identity: &str) {
+        let mut inner = self.inner();
+        if !inner.approved_sources.insert((name.to_owned(), identity.to_owned())) {
+            return;
+        }
+        if !inner.unwritten && matches!(inner.standing, Standing::Recorded | Standing::Verified) {
+            let written = self.write(&inner);
+            inner.unwritten = !written;
+        }
+    }
+
+    /// Sets what runs once the user approved a warned dialog.
+    pub(crate) fn on_approved_warning(&self, run: Box<dyn Fn() + Send + Sync>) {
+        *self.on_approved_warning.lock().unwrap_or_else(PoisonError::into_inner) = Some(run);
+    }
+
+    /// Notes that the user approved a dialog that warned about `words`, as the dialog
+    /// showed them, and that the answer was applied. Which vault it was is decided by the
+    /// daemon: the one warned in those words that the answer unlocked.
+    pub(crate) fn approve_warning(&self, words: &str) {
+        self.inner().approved_warnings.insert(words.to_owned());
+        if let Some(run) = &*self.on_approved_warning.lock().unwrap_or_else(PoisonError::into_inner)
+        {
+            run();
+        }
+    }
+
+    /// The words of the warnings approved since the last call.
+    pub(crate) fn take_approved_warnings(&self) -> BTreeSet<String> {
+        std::mem::take(&mut self.inner().approved_warnings)
+    }
+
+    /// Whether the dialog of a local unlock of the vault called `name`, reading `source`,
+    /// may skip the warning: the baseline read at start, not checked yet, names that vault
+    /// with that source, and waits for the key this very unlock produces, so the unlock
+    /// checks it. Only a secret that stays on the device may go to such a dialog: an
+    /// unlock from the cache, never a login or a database written.
+    pub(crate) fn unlock_checks_the_floor(&self, name: &str, source: &VaultSource) -> bool {
+        let inner = self.inner();
+        let Standing::Waiting { key_id, .. } = &inner.standing else { return false };
+        if inner.checking_vault.as_ref() != Some(&(name.to_owned(), key_id.clone())) {
+            return false;
+        }
+        inner.floor.as_ref().and_then(|floor| floor.settings().ok()).is_some_and(|settings| {
+            match settings.sources.get(name) {
+                Some(known) => *known == source.identity(),
+                // A record from before sources were recorded names the label alone.
+                None => settings.labels.get(name).is_some_and(|known| known == source.label()),
+            }
+        })
+    }
+
+    /// What the dialogs of the vault called `name`, which reads `source`, say about it
+    /// before they take a password: `None` for a trusted source (see
+    /// [`ConfigBaseline::trusts`]), else what it reads now and what the baseline names.
+    ///
+    /// A baseline read at start and not checked yet does not count: only the dialog of a
+    /// local unlock may take its word (see [`ConfigBaseline::unlock_checks_the_floor`]).
+    pub(crate) fn unapproved_source(
+        &self,
+        name: &str,
+        source: &VaultSource,
+    ) -> Option<proto::UnapprovedVaultSource> {
+        let inner = self.inner();
+        let (identity, label) = (source.identity(), source.label());
+        if trusts(&inner, name, Some(&identity), Some(label)) {
+            return None;
+        }
+        let floor = inner.floor.as_ref().and_then(|floor| floor.settings().ok());
+        let named = |settings: &SecuritySettings| {
+            settings.vaults.contains_key(name).then(|| {
+                settings
+                    .sources
+                    .get(name)
+                    .map(|known| (known == &identity, source_words(known)))
+                    .or_else(|| {
+                        settings.labels.get(name).map(|known| (known == label, known.clone()))
+                    })
+            })
+        };
+        let in_floor = floor.as_ref().and_then(named).flatten();
+        // The baseline read at start names this very source but is not checked yet: the
+        // dialogs say that, not that no configuration names it.
+        let unverified = inner.verified.is_none()
+            && matches!(inner.standing, Standing::Waiting { .. })
+            && in_floor.as_ref().is_some_and(|(same, _)| *same);
+        // The words of what was approved: the verified baseline's, else the floor's.
+        let approved = inner
+            .verified
+            .as_ref()
+            .and_then(named)
+            .flatten()
+            .or(in_floor)
+            .filter(|(same, _)| !same)
+            .map(|(_, words)| words);
+        Some(proto::UnapprovedVaultSource { source: source_words(&identity), approved, unverified })
     }
 
     /// Takes `config` and the key files `entries` serve for it as what the user approved:
     /// a reload that loosened nothing or that they allowed. The prompter it names is
     /// approved with the rest, which is why a reload asks about one it has not seen.
     /// Written at once when a key is held to sign it, else at the next unlock.
+    ///
+    /// The reload dialog listed every vault not trusted, so every vault `config` names is
+    /// approved. A policy edit's [`ConfigBaseline::adopt_edited`] approves none.
     pub(crate) fn adopt(&self, config: &Config, entries: &[KeyEntry]) {
         let mut inner = self.inner();
         inner.approved_prompter.clone_from(&config.agent.prompter);
+        for vault in &config.vaults {
+            inner.approved_sources.insert((vault.name.clone(), vault.source.identity()));
+        }
         self.take_as_approved(inner, Approved::of(config, entries));
     }
 
@@ -875,10 +1174,15 @@ impl ConfigBaseline {
 
     fn take_as_approved(&self, mut inner: MutexGuard<'_, Inner>, approved: Approved) {
         inner.floor = Some(approved);
-        inner.stored = None;
         inner.held_back = false;
         let written = self.write(&inner);
         inner.unwritten = !written;
+        // Not written, a baseline that waits for its unlock keeps waiting: that unlock
+        // still checks its MAC before writing over it.
+        if !written && matches!(inner.standing, Standing::Waiting { .. }) {
+            return;
+        }
+        inner.stored = None;
         inner.standing = match (&inner.standing, written) {
             (Standing::Verified | Standing::Refused(_), true) => Standing::Verified,
             (_, true) => Standing::Recorded,
@@ -888,10 +1192,14 @@ impl ConfigBaseline {
         };
     }
 
-    /// Signs the floor with the key that signs and writes it. False when there is no key
-    /// or the write failed.
+    /// Signs the floor with the key that signs and writes it, with only the vaults whose
+    /// source is trusted: the others read as added at the next start. False when there is
+    /// no key or the write failed.
     fn write(&self, inner: &Inner) -> bool {
         let Some(approved) = &inner.floor else { return false };
+        let approved = &approved.only_vaults_where(|name, vault| {
+            trusts(inner, name, vault.source.as_deref(), vault.sealed_label.as_deref())
+        });
         // The vault's key when there is one, else the first key file by fingerprint.
         let Some(key) =
             inner.keys.values().find(|key| key.is_vault()).or_else(|| inner.keys.values().next())
@@ -928,23 +1236,23 @@ impl ConfigBaseline {
             inner.unwritten = !written;
             return if written { Offer::Recorded } else { Offer::Nothing };
         }
-        if inner.unwritten {
+        let waits_for_this =
+            matches!(&inner.standing, Standing::Waiting { key_id, .. } if *key_id == id);
+        if !waits_for_this {
+            if !inner.unwritten {
+                return Offer::Nothing;
+            }
             let written = self.write(&inner);
             inner.unwritten = !written;
-            if written {
-                inner.standing = match inner.standing {
-                    Standing::Verified | Standing::Refused(_) => Standing::Verified,
-                    _ => Standing::Recorded,
-                };
-                return Offer::Recorded;
+            if !written {
+                return Offer::Nothing;
             }
-            return Offer::Nothing;
-        }
-        let Standing::Waiting { key_id, .. } = &inner.standing else {
-            return Offer::Nothing;
-        };
-        if *key_id != id {
-            return Offer::Nothing;
+            inner.stored = None;
+            inner.standing = match inner.standing {
+                Standing::Verified | Standing::Refused(_) => Standing::Verified,
+                _ => Standing::Recorded,
+            };
+            return Offer::Recorded;
         }
         let (Some(stored), Some(key)) = (&inner.stored, inner.keys.get(&id)) else {
             return Offer::Nothing;
@@ -952,10 +1260,18 @@ impl ConfigBaseline {
         let matches = mac_of(key, &stored.mac_key, &stored.approved)
             .is_ok_and(|mac| mac.verify_slice(&stored.mac).is_ok());
         if matches {
-            inner.approved_prompter =
-                inner.floor.as_ref().and_then(|floor| floor.agent.prompter.clone());
+            let sealed = stored.approved.sealed_by(&stored.mac_key);
+            inner.verified = sealed.settings().ok();
+            if !inner.unwritten {
+                inner.approved_prompter = sealed.agent.prompter.clone();
+            }
             inner.stored = None;
             inner.standing = Standing::Verified;
+            // What a reload approved while the baseline waited, now that it is checked.
+            if inner.unwritten {
+                let written = self.write(&inner);
+                inner.unwritten = !written;
+            }
             Offer::Verified
         } else {
             self.audit.record(AuditEvent {
@@ -967,6 +1283,7 @@ impl ConfigBaseline {
                 ..AuditEvent::new(AuditAction::Policy, AuditOutcome::Refused)
             });
             inner.stored = None;
+            inner.first_run = false;
             inner.standing = Standing::Tampered { key_id: id };
             Offer::Tampered
         }
@@ -1048,6 +1365,17 @@ impl ConfigBaseline {
                 let detail = format!(
                     "not verified: the baseline cannot be used, so the configuration is served \
                      as the file says: {why}"
+                );
+                (false, detail.clone(), problem(&detail))
+            }
+            Standing::Waiting { key_id, what }
+                if inner.expected_keys.as_ref().is_some_and(|keys| !keys.contains(key_id)) =>
+            {
+                let detail = format!(
+                    "not verified: the baseline waits for {what} ({key_id}), which no vault or \
+                     key file of this configuration unlocks, so it is never checked and what \
+                     you approve is not recorded; run `chaveiro reload` to load what you \
+                     approve{bundled_note}"
                 );
                 (false, detail.clone(), problem(&detail))
             }

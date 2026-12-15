@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use chaveiro_core::audit::AuditSink;
+use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::config::{
     Config, ConfigErrors, VaultConfig, VaultSource, WindowConfig, database_key, expand_home,
 };
@@ -36,6 +36,7 @@ use chaveiro_ssh::origin::Transport;
 use crate::audit_log::{AuditLimits, AuditLog};
 use crate::baseline::{
     ApprovedPrompter, ConfigBaseline, KeyFileWatch, MacKey, Offer, SystemBaselineFile, VAULT_LABEL,
+    WarningWitness,
 };
 use crate::control::{Caller, serve_control};
 use crate::diagnostics;
@@ -57,6 +58,10 @@ use crate::vault::{
 use crate::window::{ProgramWindowLauncher, WindowLauncher, WindowSlot};
 use chaveiro_proto::{ControlError, ErrorCode};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The reason of the record of the first unlock of a vault whose source the baseline of the
+/// configuration does not name.
+pub(crate) const UNAPPROVED_SOURCE_REASON: &str = "unapproved-source";
 
 /// What the daemon needs to know to start.
 #[derive(Debug, Clone)]
@@ -196,6 +201,9 @@ pub(crate) struct OpenVault {
     /// What names it: the server's URL or the path of the database file, as the
     /// configuration wrote it then.
     pub(crate) source: String,
+    /// Where it reads from, as the configuration said at start: what the baseline of the
+    /// configuration has to name before its dialogs stop warning about it.
+    pub(crate) configured_source: VaultSource,
     /// What kind of source it comes from.
     pub(crate) kind: chaveiro_proto::VaultKind,
     pub(crate) service: Arc<VaultService>,
@@ -255,6 +263,14 @@ pub(crate) struct DaemonState {
     /// vault holds the account and the login that takes it are one step, so two logins to
     /// one account in two vaults cannot both pass the check.
     pub(crate) vault_login: Mutex<()>,
+    /// Held across [`DaemonState::follow_source_approvals`]: two threads that each work
+    /// out a vault's warning and then set it would otherwise leave the older answer set.
+    source_approvals: Mutex<()>,
+    /// Something on the device showed an earlier run before this start opened anything
+    /// (see [`device_used_before`]).
+    used_before_start: bool,
+    /// The state itself, for work it hands to a thread of its own.
+    myself: OnceLock<std::sync::Weak<DaemonState>>,
     problems: Mutex<Vec<KeyProblem>>,
     pub(crate) started: SystemTime,
     started_at: Instant,
@@ -582,8 +598,123 @@ impl DaemonState {
         if self.vault_key_for_baseline().is_some_and(|current| key.is_replaced_by(&current)) {
             return;
         }
-        if self.baseline.offer(key) == Offer::Verified {
+        // The unlock that gives the key went through the warning, if any: the baseline it
+        // writes records that vault.
+        self.follow_source_approvals();
+        let offered = self.baseline.offer(key);
+        // A baseline that failed its MAC vouches for no source any more.
+        self.follow_source_approvals();
+        if offered == Offer::Verified {
             self.check_file_against_baseline();
+        }
+    }
+
+    /// The unapproved source of the vault that reads the database at `path`, for the dialog
+    /// that creates it: see [`crate::vault::VaultService::unapproved_source`]. `None` when
+    /// no vault reads that file, or the one that does is approved. Paths compare as the
+    /// start compares two vaults' databases.
+    pub(crate) fn unapproved_source_of_database(
+        &self,
+        path: &Path,
+    ) -> Option<chaveiro_prompt_proto::UnapprovedVaultSource> {
+        let wanted = database_key(&canonical_file(path).to_string_lossy());
+        self.vaults
+            .iter()
+            .find(|vault| {
+                database_file_key(&vault.configured_source, &self.options.home).as_ref()
+                    == Some(&wanted)
+            })
+            .and_then(|vault| vault.service.unapproved_source())
+    }
+
+    /// Records the first sync or write of a run refused for `vault`'s unapproved source.
+    fn record_network_refusal(&self, vault: &OpenVault, refused: crate::vault::NetworkUse) {
+        let (action, what) = match refused {
+            crate::vault::NetworkUse::Sync => (AuditAction::Sync, "sync"),
+            crate::vault::NetworkUse::Write => (AuditAction::Write, "write"),
+        };
+        self.audit.record(AuditEvent {
+            purpose: Some(format!(
+                "{what} refused: {} reads a source the configuration baseline does not name \
+                 yet, so its session stays on the device",
+                vault.source
+            )),
+            reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
+            subject: Some(vault.source.clone()),
+            vault: vault.audit_name(),
+            ..AuditEvent::new(action, AuditOutcome::Refused)
+        });
+    }
+
+    /// The daemon itself, for work it hands to a thread of its own.
+    fn myself(&self) -> Option<Arc<Self>> {
+        self.myself.get().and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Tells each vault whether the baseline names its source, for the dialogs that take
+    /// its secrets, and records the first unlock of a vault whose source it does not name.
+    /// Called after each change of the baseline and each change of a vault.
+    fn follow_source_approvals(&self) {
+        let _one_at_a_time = self.source_approvals.lock().unwrap_or_else(PoisonError::into_inner);
+        let approved_warnings = self.baseline.take_approved_warnings();
+        for vault in &self.vaults {
+            // A warned dialog the user approved approves the vault it unlocked, by its
+            // name and source: another vault shown in the same words stays warned.
+            if let Some(shown) = vault.service.unapproved_source()
+                && approved_warnings.contains(&shown.source)
+                && vault.service.state().is_unlocked()
+            {
+                self.baseline.approve_source(&vault.name, &vault.configured_source.identity());
+            }
+            let unapproved = self.baseline.unapproved_source(&vault.name, &vault.configured_source);
+            let unlock_checks_the_floor = unapproved.is_some()
+                && self.baseline.unlock_checks_the_floor(&vault.name, &vault.configured_source);
+            if self.baseline.is_first_run() {
+                diagnostics::debug(format_args!(
+                    "vault {}: no baseline and no trace of an earlier run on this device, \
+                     taken as a first run: its dialogs do not warn about its source",
+                    vault.source
+                ));
+            }
+            // The unlock is judged by the warning in force when it was made: approving that
+            // warning may have trusted the source since.
+            let unlocked_past = vault.service.first_unapproved_unlock();
+            vault.service.set_unapproved_source(unapproved, unlock_checks_the_floor);
+            // The baseline was verified, or the user approved the source, since a sync was
+            // held back: the first sync after a restart can come before the unlock's key
+            // checks the baseline. Apart from this thread, which may be a dialog's.
+            if vault.service.take_held_back_sync() {
+                let index = self.vaults.iter().position(|open| std::ptr::eq(open, vault));
+                if let (Some(index), Some(state)) = (index, self.myself()) {
+                    let _ = chaveiro_core::secret::scrubbing_thread("vault-held-sync").spawn(
+                        move || {
+                            if let Some(vault) = state.vaults.get(index) {
+                                commands::sync_unattended(vault);
+                            }
+                        },
+                    );
+                }
+            }
+            let Some(unapproved) = unlocked_past else { continue };
+            let purpose = match &unapproved.approved {
+                Some(approved) => format!(
+                    "first unlock of a source the configuration baseline does not name: it \
+                     reads {} and the baseline names {approved}",
+                    unapproved.source
+                ),
+                None => format!(
+                    "first unlock of a source the configuration baseline does not name: it \
+                     reads {} and the baseline names no such vault",
+                    unapproved.source
+                ),
+            };
+            self.audit.record(AuditEvent {
+                purpose: Some(purpose),
+                reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
+                subject: Some(vault.source.clone()),
+                vault: vault.audit_name(),
+                ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
+            });
         }
     }
 
@@ -624,7 +755,29 @@ impl DaemonState {
     /// an unlock verifies the baseline.
     fn apply_at_start(&self, file: Config, text: Option<String>) {
         let entries = self.keys_of(&file).entries;
-        self.baseline.begin_unrecorded(&file, &entries);
+        // The keys this run can produce: the key of the vault that seals the baseline, and
+        // each key file's with a passphrase. A baseline that waits for another one is never
+        // checked.
+        // Taken from the file, not from the vaults that opened: a default vault that failed
+        // to open still names the key the baseline waits for, and its own problem says why
+        // the unlock does not come.
+        let checking_vault = file
+            .vaults
+            .iter()
+            .find(|vault| vault.name == VaultConfig::DEFAULT_NAME)
+            .or_else(|| file.vaults.first())
+            .map(|vault| (vault.name.clone(), MacKey::id_of_vault(vault.source.label())));
+        let expected_keys = checking_vault
+            .iter()
+            .map(|(_, key_id)| key_id.clone())
+            .chain(
+                entries
+                    .iter()
+                    .filter(|entry| entry.source.protection() == Protection::Passphrase)
+                    .map(|entry| format!("key-file:{}", entry.public.fingerprint)),
+            )
+            .collect();
+        self.baseline.begin(&file, &entries, self.used_before_start, expected_keys, checking_vault);
         self.baseline.set_held_back(self.baseline.is_loosened_by(&file, &entries));
         drop(entries);
         self.apply(self.baseline.hold_back_config(file), text, Serving::HeldToBaseline);
@@ -672,6 +825,7 @@ impl DaemonState {
             Serving::Edited => self.baseline.adopt_edited(config, &loaded.entries),
             Serving::HeldToBaseline => self.baseline.hold_back_entries(&mut loaded.entries),
         }
+        self.follow_source_approvals();
         self.offer_vault_key_to_baseline();
         loaded.problems.extend(self.fixed_at_start_problems(config));
         for problem in &loaded.problems {
@@ -927,6 +1081,39 @@ pub(crate) fn vault_cache_dir(cache_dir: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// Whether anything on the device shows an earlier run, before this start opens
+/// anything: then a missing baseline is suspicious rather than a first run.
+///
+/// Every vault cache under `cache_dir` counts, whatever the file names now, so renaming a
+/// vault's table does not hide one: `vault`, and each directory under `vaults`, holding
+/// anything but the device id a Bitwarden account writes when it is opened. Any audit
+/// history counts too, the rotated files included, so pushing records out of the live
+/// file does not hide one either. What cannot be checked counts: a doubt warns.
+pub(crate) fn device_used_before(cache_dir: &Path, audit_log: &Path) -> bool {
+    let exists = |path: &Path| !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound);
+    let holds_more_than_a_device_id = |directory: &Path| match fs::read_dir(directory) {
+        Ok(entries) => entries.into_iter().any(|entry| {
+            entry.map_or(true, |entry| entry.file_name() != chaveiro_vault::account::DEVICE_ID_FILE)
+        }),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    };
+    let audit_history = fs::metadata(audit_log).map_or_else(
+        |error| error.kind() != io::ErrorKind::NotFound,
+        |metadata| metadata.len() > 0,
+    ) || (1..=AuditLimits::default().rotated_files).any(|index| {
+        let mut name = audit_log.as_os_str().to_owned();
+        name.push(format!(".{index}"));
+        exists(Path::new(&name))
+    });
+    let named_vaults = match fs::read_dir(cache_dir.join("vaults")) {
+        Ok(entries) => entries
+            .into_iter()
+            .any(|entry| entry.map_or(true, |entry| holds_more_than_a_device_id(&entry.path()))),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    };
+    audit_history || named_vaults || holds_more_than_a_device_id(&cache_dir.join("vault"))
+}
+
 /// Opens the vault `configured` names. A vault that cannot be opened is a problem to
 /// report, never a reason not to serve the key files or the other vaults.
 fn open_vault(
@@ -1028,6 +1215,7 @@ fn open_vault(
                     name: configured.name.clone(),
                     named_table: configured.table != "vault",
                     source,
+                    configured_source: configured.source.clone(),
                     kind,
                     service,
                     quick_unlock,
@@ -1051,10 +1239,20 @@ fn open_vault(
 /// `None` for a source that is no file.
 fn database_file_key(source: &VaultSource, home: &Path) -> Option<String> {
     let VaultSource::KeePass { path, .. } = source else { return None };
-    let expanded = expand_home(path, home);
-    // A file that is not there yet is compared by its path.
-    let file = fs::canonicalize(&expanded).unwrap_or(expanded);
-    Some(database_key(&file.to_string_lossy()))
+    Some(database_key(&canonical_file(&expand_home(path, home)).to_string_lossy()))
+}
+
+/// `path` as the file system names it. A file that is not there yet, such as a database
+/// `vault keepass create` is about to write, is named by its directory as the file system
+/// names it and its own name; a path whose directory is not there either, as written.
+fn canonical_file(path: &Path) -> PathBuf {
+    if let Ok(file) = fs::canonicalize(path) {
+        return file;
+    }
+    match (path.parent().map(fs::canonicalize), path.file_name()) {
+        (Some(Ok(directory)), Some(name)) => directory.join(name),
+        _ => path.to_owned(),
+    }
 }
 
 /// The failure of `configured`, whose database the vault of the table `other` opened
@@ -1409,6 +1607,8 @@ impl Daemon {
         let control_listener = listen(&options.paths.control)?;
 
         let audit_path = options.paths.audit_log();
+        // Before this run writes to it.
+        let used_before_start = device_used_before(&options.paths.cache_dir, &audit_path);
         let audit = Arc::new(
             AuditLog::open_mirrored(&audit_path, AuditLimits::default(), system_log)
                 .map_err(|error| StartError::AuditLog { path: audit_path, error })?,
@@ -1542,7 +1742,7 @@ impl Daemon {
                 prompt_timeout: config.agent.prompt_timeout,
                 burst: config.agent.burst,
             },
-            approver,
+            Box::new(WarningWitness::new(approver, Arc::clone(&baseline))) as Box<dyn Approver>,
             Box::new(Arc::clone(&audit)),
             Box::new(Arc::clone(&hosts)),
             Box::new(SystemClock),
@@ -1581,6 +1781,8 @@ impl Daemon {
             config_text: Mutex::new(None),
             policy_edit: Mutex::new(()),
             vault_login: Mutex::new(()),
+            source_approvals: Mutex::new(()),
+            used_before_start,
             problems: Mutex::new(Vec::new()),
             started: SystemTime::now(),
             started_at: Instant::now(),
@@ -1594,7 +1796,28 @@ impl Daemon {
             baseline,
             baseline_keys: Mutex::new(baseline_keys),
             suspend_wait: OnceLock::new(),
+            myself: OnceLock::new(),
         });
+        let _ = state.myself.set(Arc::downgrade(&state));
+        // A refused sync or write is recorded as it is refused.
+        for (index, vault) in state.vaults.iter().enumerate() {
+            let auditor = Arc::downgrade(&state);
+            vault.service.on_network_refusal(Box::new(move |refused, _| {
+                if let Some(state) = auditor.upgrade()
+                    && let Some(vault) = state.vaults.get(index)
+                {
+                    state.record_network_refusal(vault, refused);
+                }
+            }));
+        }
+        // An approved warned dialog approves the vault it unlocked, and every dialog's
+        // warning is refreshed at once, the ssh-sign path's included.
+        let approvals = Arc::downgrade(&state);
+        state.baseline.on_approved_warning(Box::new(move || {
+            if let Some(state) = approvals.upgrade() {
+                state.follow_source_approvals();
+            }
+        }));
         // Follows the unlocks apart from the threads that unlock: what the baseline asks
         // the user must not wait for a dialog that is open, and the dialog's unlock must
         // not wait for the answer. It does not keep the daemon alive.
@@ -1863,6 +2086,9 @@ fn timing_line(timing: SignTiming<'_>) -> String {
 
 #[cfg(test)]
 mod several_vaults_tests;
+
+#[cfg(test)]
+mod source_approval_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
