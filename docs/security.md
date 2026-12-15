@@ -2199,7 +2199,7 @@ than the agent understands. The rules, in the order a save follows them:
    custom data, binaries, history, icons, deleted objects, the metadata of other clients)
    is written back as it was read. The key derivation (Argon2d, Argon2id or AES-KDF, at
    the file's cost), the cipher (AES-256, ChaCha20 or Twofish) and the inner stream cipher
-   stay the file's own, and so does the format: a KDBX 3.1 file is saved as KDBX 3.1, with
+   stay the file's own (only a settings change, below, alters them), and so does the format: a KDBX 3.1 file is saved as KDBX 3.1, with
    its attachments in the XML metadata, and a change only KDBX 4 can hold is refused rather
    than turning the file into KDBX 4. Attachments a client stored inside an entry move to
    the file's attachment pool, where every client reads them. A file you made read-only is
@@ -2252,6 +2252,31 @@ and `HistoryMaxSize`, and its modification time is set. An SSH key created here 
 unencrypted OpenSSH attachment in the encrypted database, as for an account. The key
 file, the password and [quick unlock](#quick-unlock) work after a save as before it:
 the key they derive is the composite key, not the file's seeds.
+
+A change of the database's settings
+([`vault keepass settings`](command-line.md#settings-of-a-keepass-database)) is a save that
+may rewrite the header: it is the one command that changes the key derivation, the cipher
+and the compression, which every other save leaves as the file has them. The key derivation
+is written with a new seed and the same composite key, so the password keeps opening it,
+and the copy is opened again with that key before it takes the database's place.
+- **Loosening takes the master password.** A change that lowers the Argon2 memory, passes
+  or lanes, lowers the AES-KDF rounds, or moves Argon2id to Argon2d or to AES-KDF makes a
+  stolen copy of the file cheaper to attack. The agent's dialog says so and asks for the
+  master password, whatever the vault's CLI gate says, and the agent derives the key again
+  from it and compares in constant time before it writes; the password is not kept. A
+  program that reaches the agent and can click Approve therefore cannot weaken the file.
+  A change that only raises the cost, and any other setting, takes a click. A request that
+  mixes both is a loosening.
+- **Limits.** The values are bounded by what the agent opens a file with (Argon2 memory 1
+  to 1024 MiB, 1 to 1024 passes, 1 to 64 lanes, memory times passes at most 32768 MiB;
+  AES-KDF 60000 to 1000000000 rounds; 100000 versions and 1 GiB of history), so a request
+  cannot name a cost that makes the file refuse to open or the agent spend minutes or
+  gigabytes deriving it. A file already weaker than the limits keeps its own values until
+  a request changes them.
+- **What is shown is what is written.** The write runs only if the file still holds the
+  settings the dialog listed, before and after the dialog, and refuses with the reason
+  `conflict` otherwise. A program that saved meanwhile and changed a setting this change
+  also sets stops it, writing nothing; what it changed elsewhere is kept.
 
 A change of master key ([`vault keepass change-key`](command-line.md#a-new-database-or-a-new-master-key))
 is a save with three differences. The current password has to make the key the vault is
