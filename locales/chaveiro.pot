@@ -1847,6 +1847,246 @@ msgstr ""
 msgid "The agent locked its keys and is stopping.\n"
 msgstr ""
 
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Policy: {settings}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Folder: {folder}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Key: {algorithm} {fingerprint}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Key file: {path} (made now: keep a copy, the database opens only with it)"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Key file: {path}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Key derivation: {key_derivation}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The master password stays."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The database will need no key file."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Approving these makes the agent trust them, and send them the secrets of the vault that reads them."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Vault {vault} would read {identity}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "the baseline you approved names {approved}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "the baseline you approved does not name this vault"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the master password of the vault that checks the baseline, only if you made this change yourself."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "From vault {from} to vault {to}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Merged into the item {item}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Changes in it: {changes}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The master password of vault {vault} approves it."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Vault {to} asks less before it releases a secret than {from}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Vault {vault} has no trash: the original is deleted for good once the copy reads back."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "New name: {name}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Into the folder {folder}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "To the top level."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The folder holds {items} item(s)."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The database has no recycle bin turned on: the folder and everything in it are deleted for good."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The recycle bin holds {items} item(s) and {folders} folder(s)."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "All of it is deleted for good: nothing can restore it afterwards."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Version {number}, saved {saved}, changes: {fields}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Version {number}, changes: {fields}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The item as it is now goes into its history."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "{setting}: {from} -> {to} (loosens)"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "{setting}: {from} -> {to}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Version {number}, saved {saved}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Version {number}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "All {versions} earlier version(s)."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Deleted for good, with the passwords in them: nothing can restore them."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Warning: this vault now reads {source}. The configuration you last approved had it read {approved}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Warning: the configuration file names this vault, which reads {source}, but the agent has not yet checked that you approved it, and a program could have written it."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Warning: no configuration you approved names this vault, which reads {source}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the secret only if you made this change yourself."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the secret only if you expected to type it here."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the secret only if you added this vault yourself."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "{setting} {value} (looser than the default)"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "{setting} {value}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: {count} earlier version(s), kept with the original."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: {count} earlier version(s)."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: {count} tag(s), kept with the original."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: {count} tag(s)."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the folder {folder}; the new item is in none."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the key's passphrase; the key arrives without one."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the expiry date."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the auto-type settings."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: autofill on page load."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: when the password last changed; the new item dates none."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the icon."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: {count} entr(ies) that refer to this one, which will point at the original in the trash."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the colours."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the data plugins keep on the entry."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the password quality check, turned off; the new entry has it on."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the protection of {string}; the new entry keeps it unprotected."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not moved: the {what}; the item it merges into keeps its own."
+msgstr ""
+
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Vault: {vault}\n"
 msgstr ""
