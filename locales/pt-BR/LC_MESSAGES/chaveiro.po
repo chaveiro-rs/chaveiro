@@ -83,6 +83,21 @@ msgstr "Move um item para outro cofre, com uma aprovação; o original vai\npara
 msgid "Bring an item back from the trash; asks as vault add"
 msgstr "Restaura um item da lixeira; pede como vault add"
 
+msgid "The folders of a KeePass database and how many items each holds;\nwith --trash, the folders in its recycle bin"
+msgstr "As pastas de um banco de dados KeePass e quantos itens cada uma guarda;\ncom --trash, as pastas da lixeira dele"
+
+msgid "Rename a folder of a KeePass database; the agent asks first. A\nfolder is named by its path, such as Work/Servers, or its id"
+msgstr "Renomeia uma pasta de um banco de dados KeePass; o agente pergunta antes.\nUma pasta se nomeia pelo caminho, como Work/Servers, ou pelo id"
+
+msgid "Move a folder into another with --into <folder>, or to the top\nlevel with --top-level; the agent asks first"
+msgstr "Move uma pasta para dentro de outra com --into <pasta>, ou para o nível\nsuperior com --top-level; o agente pergunta antes"
+
+msgid "Move a folder and what it holds to the recycle bin, or delete it\nfor good where the database has none; the agent asks first"
+msgstr "Move uma pasta e o que ela guarda para a lixeira, ou a apaga de vez\nonde o banco de dados não tem lixeira; o agente pergunta antes"
+
+msgid "Bring a folder back from the recycle bin; the agent asks first"
+msgstr "Restaura uma pasta da lixeira; o agente pergunta antes"
+
 msgid "Print a new random password; needs no agent"
 msgstr "Imprime uma nova senha aleatória; não precisa do agente"
 
@@ -137,8 +152,8 @@ msgstr "Deixa de iniciá-lo no login (um agente em execução continua)"
 msgid "The agent asks in its dialog. With no graphical session it asks in this terminal\ninstead, for a passphrase, the master password or a login code."
 msgstr "O agente pergunta no próprio diálogo. Sem sessão gráfica, ele pergunta neste\nterminal, para uma frase secreta, a senha mestra ou um código de login."
 
-msgid "A KeePass database has no account to log in to, so vault login and logout do not\napply. vault add, edit, rm, restore, ssh new and ssh import write to the file. The\nagent reads it again by itself when it changes, and a save that meets another\nprogram's save keeps both or says why it cannot."
-msgstr "Um banco de dados KeePass não tem conta em que entrar, então vault login e logout não\nse aplicam. vault add, edit, rm, restore, ssh new e ssh import gravam no arquivo. O\nagente lê o arquivo de novo sozinho quando ele muda, e uma gravação que encontra a de\noutro programa mantém as duas ou diz por que não pode."
+msgid "A KeePass database has no account to log in to, so vault login and logout do not\napply. vault add, edit, rm, restore, folder rename, move, remove and restore, ssh\nnew and ssh import write to the file. The agent reads it again by itself when it\nchanges, and a save that meets another program's save keeps both or says why it\ncannot."
+msgstr "Um banco de dados KeePass não tem conta em que entrar, então vault login e logout não\nse aplicam. vault add, edit, rm, restore, folder rename, move, remove e restore, ssh\nnew e ssh import gravam no arquivo. O agente lê o arquivo de novo sozinho quando ele\nmuda, e uma gravação que encontra a de outro programa mantém as duas ou diz por que\nnão pode."
 
 msgid "Options:"
 msgstr "Opções:"
@@ -146,14 +161,20 @@ msgstr "Opções:"
 msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in the configuration; without it, the vault called default,\nor the only one. vault lock without it locks every vault"
 msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome na configuração; sem ela, o cofre chamado default, ou o\núnico. vault lock sem ela bloqueia todos os cofres"
 
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault keepass, log)"
-msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault keepass, log)"
+msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault keepass, log)"
 
 msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks"
 msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta"
 
-msgid "List the items in the trash (vault list)"
-msgstr "Lista os itens da lixeira (vault list)"
+msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
+msgstr "Lista os itens da lixeira (vault list), ou as pastas da\nlixeira (vault folder list)"
+
+msgid "The folder a moved folder goes into (vault folder move)"
+msgstr "A pasta para dentro da qual vai a pasta movida (vault folder move)"
+
+msgid "Move the folder to the top level, out of any folder (vault folder move)"
+msgstr "Move a pasta para o nível superior, para fora de qualquer pasta (vault folder move)"
 
 msgid "Put the field on the clipboard, out of its history where the\nsystem allows, instead of printing it; the command then waits\nand takes it off after clipboard_clear (vault get)"
 msgstr "Põe o campo na área de transferência, fora do histórico dela onde o\nsistema permitir, em vez de imprimi-lo; o comando então espera e o\nretira após clipboard_clear (vault get)"
@@ -670,6 +691,39 @@ msgstr " A senha foi gerada: execute `chaveiro vault sync`; depois `chaveiro vau
 msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
 msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `chaveiro vault sync` o traz.\n"
 
+msgid "The recycle bin holds no folders.\n"
+msgstr "A lixeira não guarda nenhuma pasta.\n"
+
+msgid "The database has no folders.\n"
+msgstr "O banco de dados não tem pastas.\n"
+
+msgctxt "column title"
+msgid "FOLDER"
+msgstr "PASTA"
+
+msgctxt "column title"
+msgid "ITEMS"
+msgstr "ITENS"
+
+msgid "Renamed the folder {folder} to {now_at}."
+msgstr "Pasta {folder} renomeada para {now_at}."
+
+msgid "Moved the folder {folder} to {now_at}."
+msgstr "Pasta {folder} movida para {now_at}."
+
+msgid "Deleted the folder {folder} and its {count} item for good; it cannot be restored."
+msgid_plural "Deleted the folder {folder} and its {count} items for good; it cannot be restored."
+msgstr[0] "Pasta {folder} e {count} item dela apagados de vez; não dá para restaurar."
+msgstr[1] "Pasta {folder} e {count} itens dela apagados de vez; não dá para restaurar."
+
+msgid "Moved the folder {folder} and its {count} item to the recycle bin; `{restore_command}` brings it back."
+msgid_plural "Moved the folder {folder} and its {count} items to the recycle bin; `{restore_command}` brings it back."
+msgstr[0] "Pasta {folder} e {count} item dela movidos para a lixeira; `{restore_command}` os traz de volta."
+msgstr[1] "Pasta {folder} e {count} itens dela movidos para a lixeira; `{restore_command}` os traz de volta."
+
+msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
+msgstr "Pasta {folder} restaurada da lixeira; agora está em {now_at}."
+
 msgid "Moved {item} to the vault {to} ({to_id})."
 msgstr "{item} movido para o cofre {to} ({to_id})."
 
@@ -1180,6 +1234,24 @@ msgstr "Senha mestra, para restaurar a chave SSH {item} da lixeira e servi-la de
 
 msgid "Master password, for {item}: "
 msgstr "Senha mestra, para {item}: "
+
+msgid "Master password, to rename the folder {folder}: "
+msgstr "Senha mestra, para renomear a pasta {folder}: "
+
+msgid "Master password, to move the folder {folder}: "
+msgstr "Senha mestra, para mover a pasta {folder}: "
+
+msgid "Master password, to move the folder {folder} to the trash: "
+msgstr "Senha mestra, para mover a pasta {folder} para a lixeira: "
+
+msgid "Master password, to delete the folder {folder} for good: "
+msgstr "Senha mestra, para apagar a pasta {folder} de vez: "
+
+msgid "Master password, to restore the folder {folder} from the trash: "
+msgstr "Senha mestra, para restaurar a pasta {folder} da lixeira: "
+
+msgid "Master password, for the folder {folder}: "
+msgstr "Senha mestra, para a pasta {folder}: "
 
 msgid "Current master password of {path}: "
 msgstr "Senha mestra atual de {path}: "

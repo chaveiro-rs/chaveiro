@@ -2021,7 +2021,12 @@ than the agent understands. The rules, in the order a save follows them:
      the other program deleted, binned or moved the entry, or deleted or binned the group
      it goes to, and a group the folder path needs stops when the other program deleted
      or binned its parent. A group of the same name the other program made is used rather
-     than made twice. A file saved under another password is never written over.
+     than made twice. A [folder command](command-line.md#folders-of-a-keepass-database)
+     follows the same rule: a rename stops when the other program gave the group another
+     name, a move or a removal when it moved, binned or deleted the group (or deleted or
+     binned the group a move goes into), a restore when it already restored it, and a
+     removal for good when what the group holds changed since the dialog showed it. A file
+     saved under another password is never written over.
    - Just before the rename it compares the file's stamp once more, and refuses if it
      moved.
    After the rename it reads the file back: if it is not the bytes it wrote, it says so.

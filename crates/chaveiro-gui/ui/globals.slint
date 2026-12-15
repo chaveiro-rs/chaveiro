@@ -196,6 +196,20 @@ export struct Problem {
     message: string,
 }
 
+// One folder of a KeePass database, in the folders panel.
+export struct FolderRow {
+    // The last name of its path.
+    name: string,
+    // The path, as the agent names the folder.
+    path: string,
+    // How many folders it is inside.
+    depth: int,
+    // "3 items".
+    items: string,
+    // It is in the recycle bin.
+    trashed: bool,
+}
+
 export global App {
     // Zero follows the window. Keep manual widths across section changes.
     in-out property <length> sidebar-size;
@@ -301,6 +315,33 @@ export global App {
     // A write waits for the agent's dialog, and what to do meanwhile.
     in property <bool> write-waiting;
     in property <string> write-wait-text;
+
+    // The folders panel of a KeePass database, in the detail's place while it is open. It
+    // is offered when the source is a database file whose agent lists folders.
+    in property <bool> folders-offered;
+    in property <bool> folders-open;
+    in property <bool> folders-loading;
+    // Why the list could not be read; empty when it could.
+    in property <string> folders-problem;
+    in property <string> folders-empty-text;
+    in property <[FolderRow]> folder-rows;
+    in property <int> folder-selected: -1;
+    in property <string> folder-selected-name;
+    in property <bool> folder-selected-trashed;
+    // Two-way, like the form's inputs: the box writes what the user types, the host what it
+    // keeps.
+    in-out property <string> folder-rename-text;
+    in property <string> folder-rename-problem;
+    in property <bool> folder-can-rename;
+    // The places the selected folder may move to, and the chosen one.
+    in property <[string]> folder-targets;
+    in-out property <int> folder-target;
+    in property <bool> folder-can-move;
+    in property <string> folder-move-note;
+    in property <bool> folder-can-remove;
+    in property <string> folder-remove-note;
+    in property <bool> folder-can-restore;
+    in property <string> folder-restore-note;
 
     // The login form, in the detail's place while it is open. The form of a note, a card or
     // an identity shares `form-open` and the properties of the title, the name, the
@@ -510,6 +551,14 @@ export global Actions {
     // Moves the selected item to the vault of this name.
     callback move-item(string);
     callback withdraw-write();
+    // The folders panel: open (true) or close (false) it, select the folder at an index of
+    // `App.folder-rows`, type the new name, choose the place to move to at an index of
+    // `App.folder-targets`, and ask the agent for "rename", "move", "remove" or "restore".
+    callback folders-open(bool);
+    callback folder-select(int);
+    callback folder-rename-text(string);
+    callback folder-choose-target(int);
+    callback folder-change(string);
     // Lists the trash (true) or the vault's items (false).
     callback show-trash(bool);
     // The item form: typed text of the field of a key, the choice at an index of its

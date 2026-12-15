@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The folders panel of a KeePass database, in the detail's place: the folders as the agent
+// lists them (empty ones and those in the recycle bin included), and rename, move, remove
+// and restore for the selected one. Every word comes from the host, which also decides what
+// is on: the panel shows group names and counts, never a secret.
+//
+// Each change goes to the agent, which asks in its own dialog; the footer says so while it
+// waits, and Withdraw (or Esc) then withdraws the request.
+//
+// With the keyboard: Tab moves through the list's rows, the inputs and the buttons, Enter in
+// the name box renames, and Escape closes the panel (or withdraws while the dialog is up).
+
+import { ComboBox, LineEdit, ListView, ScrollView, Spinner } from "std-widgets.slint";
+import { Theme } from "@chaveiro/theme.slint";
+import { Actions, App, FolderRow } from "globals.slint";
+import { Setting } from "policy.slint";
+import { FlatButton, Icons } from "widgets.slint";
+
+// One folder of the list: its name, indented by how deep it is, and what is in it.
+component FolderLine inherits Rectangle {
+    in property <FolderRow> folder;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 32px;
+    accessible-role: list-item;
+    accessible-label: root.folder.path;
+    accessible-description: root.folder.trashed ? @tr("{}, in the recycle bin", root.folder.items) : root.folder.items;
+    accessible-item-selected: root.selected;
+
+    Rectangle {
+        x: 4px;
+        y: 1px;
+        width: parent.width - 8px;
+        height: parent.height - 2px;
+        border-radius: 6px;
+        background: root.selected ? Theme.brass-wash : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: 100ms; }
+
+        if root.selected: Rectangle {
+            x: 0;
+            width: 3px;
+            height: 18px;
+            border-radius: 1.5px;
+            background: Theme.brass;
+        }
+
+        HorizontalLayout {
+            padding-left: 10px + root.folder.depth * 14px;
+            padding-right: 10px;
+            spacing: Theme.gap;
+
+            if root.folder.trashed: VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: Icons.trash;
+                    colorize: Theme.faint;
+                    accessible-role: none;
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.folder.name;
+                color: root.folder.trashed ? Theme.muted : Theme.text;
+                font-size: Theme.secondary;
+                font-weight: root.selected ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.folder.items;
+                color: Theme.faint;
+                font-size: Theme.caption;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The name input and its button.
+component RenameLine inherits HorizontalLayout {
+    in property <bool> enabled: true;
+    spacing: Theme.gap-tight;
+
+    LineEdit {
+        horizontal-stretch: 1;
+        min-width: 80px;
+        text <=> App.folder-rename-text;
+        enabled: root.enabled;
+        accessible-label: @tr("New name of the folder");
+        edited(text) => {
+            Actions.folder-rename-text(text);
+        }
+        accepted => {
+            Actions.folder-change("rename");
+        }
+    }
+
+    FlatButton {
+        icon: Icons.pencil;
+        label: @tr("Rename");
+        emphasized: App.folder-can-rename;
+        enabled: App.folder-can-rename;
+        clicked => {
+            Actions.folder-change("rename");
+        }
+    }
+}
+
+// The place to move to and its button.
+component MoveLine inherits HorizontalLayout {
+    in property <bool> enabled: true;
+    spacing: Theme.gap-tight;
+
+    ComboBox {
+        horizontal-stretch: 1;
+        min-width: 80px;
+        model: App.folder-targets;
+        current-index <=> App.folder-target;
+        enabled: root.enabled;
+        accessible-label: @tr("Folder to move it to");
+        selected => {
+            Actions.folder-choose-target(self.current-index);
+        }
+    }
+
+    FlatButton {
+        icon: Icons.arrow-down;
+        label: @tr("Move");
+        enabled: App.folder-can-move;
+        clicked => {
+            Actions.folder-change("move");
+        }
+    }
+}
+
+// The button that removes the folder: to the recycle bin, or for good where there is none.
+component RemoveLine inherits HorizontalLayout {
+    alignment: start;
+
+    FlatButton {
+        icon: Icons.trash;
+        label: App.trash-deletes-for-good ? @tr("Delete for good") : @tr("Move to the recycle bin");
+        enabled: App.folder-can-remove;
+        clicked => {
+            Actions.folder-change("remove");
+        }
+    }
+}
+
+// The button that brings a folder back out of the recycle bin.
+component RestoreLine inherits HorizontalLayout {
+    alignment: start;
+
+    FlatButton {
+        icon: Icons.restore;
+        label: @tr("Restore");
+        emphasized: App.folder-can-restore;
+        enabled: App.folder-can-restore;
+        clicked => {
+            Actions.folder-change("restore");
+        }
+    }
+}
+
+// The four lines of the panel's actions alone in a window, for the tests that measure how
+// narrow they can be: none may ask for more than the detail pane has at the smallest window.
+export component FolderLinesProbe inherits Window {
+    out property <length> widest-minimum: max(max(rename-line.min-width, move-line.min-width), max(remove-line.min-width, restore-line.min-width));
+
+    VerticalLayout {
+        rename-line := RenameLine { }
+        move-line := MoveLine { }
+        remove-line := RemoveLine { }
+        restore-line := RestoreLine { }
+    }
+}
+
+// The wait for the agent's dialog, and Withdraw; pinned under the panel while it waits.
+component FoldersFooter inherits Rectangle {
+    background: Theme.surface;
+
+    Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.hairline;
+    }
+
+    VerticalLayout {
+        padding-left: Theme.gap-large;
+        padding-right: Theme.gap-large;
+        padding-top: Theme.gap-medium;
+        padding-bottom: Theme.gap;
+        spacing: Theme.gap;
+
+        Rectangle {
+            min-height: 44px;
+            border-radius: 6px;
+            background: Theme.track;
+
+            VerticalLayout {
+                padding: Theme.gap;
+                alignment: start;
+
+                Text {
+                    text: App.write-wait-text;
+                    color: Theme.brass;
+                    font-size: Theme.caption;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+            height: 30px;
+
+            Spinner {
+                width: 14px;
+                height: 14px;
+                indeterminate: true;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            FlatButton {
+                icon: Icons.close;
+                label: @tr("Withdraw");
+                hint: "Esc";
+                spoken: @tr("Withdraw the request and close the dialog");
+                clicked => {
+                    Actions.withdraw-write();
+                }
+            }
+        }
+    }
+}
+
+export component FoldersPanel inherits Rectangle {
+    // Nothing changes while the dialog is up: the request is what the agent was sent.
+    property <bool> open-for-edits: !App.write-waiting;
+
+    // The keyboard comes into the panel, so Esc closes it.
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (App.write-waiting) {
+                    Actions.withdraw-write();
+                } else {
+                    Actions.folders-open(false);
+                }
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                padding-left: Theme.gap-large;
+                padding-right: Theme.gap-medium;
+                padding-top: Theme.gap-medium;
+                padding-bottom: Theme.gap;
+                spacing: Theme.gap-medium;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Folders");
+                    color: Theme.text;
+                    font-size: Theme.heading;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: text;
+                }
+
+                FlatButton {
+                    icon: Icons.close;
+                    label: @tr("Close");
+                    show-label: false;
+                    hint: "Esc";
+                    enabled: root.open-for-edits;
+                    clicked => {
+                        Actions.folders-open(false);
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding-left: Theme.gap-large;
+                    padding-right: Theme.gap-large;
+                    padding-top: Theme.gap;
+                    padding-bottom: Theme.gap-large;
+                    spacing: Theme.gap-wide;
+                    alignment: start;
+
+                    Text {
+                        text: @tr("The folders as the database holds them, empty ones and those in the recycle bin included.");
+                        color: Theme.muted;
+                        font-size: Theme.caption;
+                        wrap: word-wrap;
+                    }
+
+                    if App.folders-loading: HorizontalLayout {
+                        spacing: Theme.gap;
+                        Spinner {
+                            width: 14px;
+                            height: 14px;
+                            indeterminate: true;
+                        }
+                        Text {
+                            text: @tr("Reading the folders…");
+                            color: Theme.muted;
+                            font-size: Theme.secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if App.folders-problem != "": Text {
+                        text: App.folders-problem;
+                        color: Theme.danger;
+                        font-size: Theme.secondary;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+
+                    if App.folders-empty-text != "": Text {
+                        text: App.folders-empty-text;
+                        color: Theme.muted;
+                        font-size: Theme.secondary;
+                        wrap: word-wrap;
+                    }
+
+                    if App.folder-rows.length > 0: Rectangle {
+                        // Room for a few folders, then the list scrolls inside its box.
+                        height: min(App.folder-rows.length * 32px + 4px, 196px);
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: Theme.surface;
+
+                        ListView {
+                            x: 0px;
+                            y: 2px;
+                            width: parent.width;
+                            height: parent.height - 4px;
+                            accessible-label: @tr("Folders of the database");
+                            for row[index] in App.folder-rows: FolderLine {
+                                folder: row;
+                                selected: index == App.folder-selected;
+                                clicked => {
+                                    Actions.folder-select(index);
+                                }
+                            }
+                        }
+                    }
+
+                    if App.folder-selected >= 0: Text {
+                        text: App.folder-selected-name;
+                        color: Theme.text;
+                        font-size: Theme.body;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+
+                    // A source that is only read, or an agent without the request, gets no
+                    // buttons: the panel then only lists.
+                    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered: Setting {
+                        title: @tr("RENAME");
+                        note: @tr("One name: not empty, and no /.");
+                        RenameLine {
+                            enabled: root.open-for-edits;
+                        }
+
+                        if App.folder-rename-problem != "": Text {
+                            text: App.folder-rename-problem;
+                            color: Theme.danger;
+                            font-size: Theme.caption;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                        }
+                    }
+
+                    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered && App.folder-targets.length > 0: Setting {
+                        title: @tr("MOVE TO");
+                        MoveLine {
+                            enabled: root.open-for-edits;
+                        }
+                    }
+
+                    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered && App.folder-targets.length == 0 && App.folder-move-note != "": Text {
+                        text: App.folder-move-note;
+                        color: Theme.faint;
+                        font-size: Theme.caption;
+                        wrap: word-wrap;
+                    }
+
+                    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered: Setting {
+                        title: App.trash-deletes-for-good ? @tr("DELETE") : @tr("REMOVE");
+                        note: App.folder-remove-note;
+                        RemoveLine { }
+                    }
+
+                    if App.folder-selected >= 0 && App.folder-selected-trashed && App.writes-offered: Setting {
+                        title: @tr("RESTORE");
+                        note: App.folder-restore-note;
+                        RestoreLine { }
+                    }
+                }
+            }
+
+            if App.write-waiting: FoldersFooter { }
+        }
+    }
+}

@@ -108,6 +108,26 @@ msgid "Bring an item back from the trash; asks as vault add"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "The folders of a KeePass database and how many items each holds;\nwith --trash, the folders in its recycle bin"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Rename a folder of a KeePass database; the agent asks first. A\nfolder is named by its path, such as Work/Servers, or its id"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Move a folder into another with --into <folder>, or to the top\nlevel with --top-level; the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Move a folder and what it holds to the recycle bin, or delete it\nfor good where the database has none; the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Bring a folder back from the recycle bin; the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Print a new random password; needs no agent"
 msgstr ""
 
@@ -180,7 +200,7 @@ msgid "The agent asks in its dialog. With no graphical session it asks in this t
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "A KeePass database has no account to log in to, so vault login and logout do not\napply. vault add, edit, rm, restore, ssh new and ssh import write to the file. The\nagent reads it again by itself when it changes, and a save that meets another\nprogram's save keeps both or says why it cannot."
+msgid "A KeePass database has no account to log in to, so vault login and logout do not\napply. vault add, edit, rm, restore, folder rename, move, remove and restore, ssh\nnew and ssh import write to the file. The agent reads it again by itself when it\nchanges, and a save that meets another program's save keeps both or says why it\ncannot."
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -192,7 +212,7 @@ msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault keepass, log)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -200,7 +220,15 @@ msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); th
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "List the items in the trash (vault list)"
+msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "The folder a moved folder goes into (vault folder move)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Move the folder to the top level, out of any folder (vault folder move)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -877,6 +905,48 @@ msgid "The server has it, but this device does not show it yet: {problem}. `chav
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "The recycle bin holds no folders.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The database has no folders.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "column title"
+msgid "FOLDER"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "column title"
+msgid "ITEMS"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Renamed the folder {folder} to {now_at}."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Moved the folder {folder} to {now_at}."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Deleted the folder {folder} and its {count} item for good; it cannot be restored."
+msgid_plural "Deleted the folder {folder} and its {count} items for good; it cannot be restored."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Moved the folder {folder} and its {count} item to the recycle bin; `{restore_command}` brings it back."
+msgid_plural "Moved the folder {folder} and its {count} items to the recycle bin; `{restore_command}` brings it back."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Moved {item} to the vault {to} ({to_id})."
 msgstr ""
 
@@ -1540,6 +1610,30 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password, for {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to rename the folder {folder}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to move the folder {folder}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to move the folder {folder} to the trash: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to delete the folder {folder} for good: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to restore the folder {folder} from the trash: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, for the folder {folder}: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs

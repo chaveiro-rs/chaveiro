@@ -31,6 +31,8 @@
 //! - [`login_editor`]: the form that creates and edits a login.
 //! - [`item_editor`]: the form that creates and edits a secure note, a card or an identity.
 //! - [`custom_fields`]: the custom fields both forms edit.
+//! - [`folder_panel`]: the folders of a KeePass database, and renaming, moving, removing and
+//!   restoring one.
 
 /// The translations of the window's text, Rust and Slint alike. `tr!` of this crate and of
 /// the executable reads it; the executable names it as `crate::CATALOG` too.
@@ -53,6 +55,7 @@ pub mod fields;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 pub mod folder_draft;
+pub mod folder_panel;
 pub mod item_editor;
 pub mod key_creator;
 pub mod login_editor;

@@ -240,6 +240,69 @@ pub struct VaultView {
     pub marks_vaults: bool,
     /// The vault shown is not unlocked and another is: typing starts a search there.
     pub search_elsewhere: bool,
+    /// The folders panel of a KeePass database.
+    pub folders: FoldersView,
+}
+
+/// One folder in the folders panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRowView {
+    /// The last name of its path: `Servers` for `Work/Servers`.
+    pub name: String,
+    /// The path, as the agent names the folder.
+    pub path: String,
+    /// How many folders it is inside: 0 at the top level.
+    pub depth: usize,
+    /// "3 items": what is in it, folders below it included.
+    pub items: String,
+    /// It is in the recycle bin.
+    pub trashed: bool,
+}
+
+/// The folders panel: the folders as the agent lists them, and the changes it offers to
+/// the selected one. Group names and counts only.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FoldersView {
+    /// The toolbar button shows: the source is a database file whose agent lists folders.
+    pub offered: bool,
+    /// The panel is on screen, in the detail's place.
+    pub open: bool,
+    /// The list is being read.
+    pub loading: bool,
+    /// Why the list could not be read; empty when it could.
+    pub problem: String,
+    /// What the empty list says; empty when there is a list, or while it loads.
+    pub empty_text: String,
+    /// The folders, a folder before what is in it, those in the recycle bin last.
+    pub rows: Vec<FolderRowView>,
+    /// The selected row.
+    pub selected: Option<usize>,
+    /// The selected folder's path.
+    pub selected_name: String,
+    /// The selected folder is in the recycle bin.
+    pub selected_trashed: bool,
+    /// What the rename input holds.
+    pub rename_text: String,
+    /// Why that name cannot be sent; empty when it can, or when nothing was typed to judge.
+    pub rename_problem: String,
+    /// Rename may be sent.
+    pub can_rename: bool,
+    /// The places the selected folder may move to; the first may be the top level.
+    pub targets: Vec<String>,
+    /// The chosen one, as an index of `targets`.
+    pub target: usize,
+    /// Move may be sent.
+    pub can_move: bool,
+    /// Why Move has nowhere to go; empty otherwise.
+    pub move_note: String,
+    /// Remove may be sent.
+    pub can_remove: bool,
+    /// What Remove does to this folder, before the dialog asks: the recycle bin, or for good.
+    pub remove_note: String,
+    /// Restore may be sent.
+    pub can_restore: bool,
+    /// What Restore does to a folder in the recycle bin.
+    pub restore_note: String,
 }
 
 /// One vault in the sidebar.

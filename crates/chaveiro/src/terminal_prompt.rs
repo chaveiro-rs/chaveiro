@@ -187,6 +187,31 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             ),
             _ => tr!("Master password, for {item}: ", item = item),
         },
+        (TerminalSecret::MasterPassword, TerminalSubject::VaultFolder { folder }) => {
+            match ask.action {
+                TerminalAction::Rename => {
+                    tr!("Master password, to rename the folder {folder}: ", folder = folder)
+                }
+                TerminalAction::Move => {
+                    tr!("Master password, to move the folder {folder}: ", folder = folder)
+                }
+                TerminalAction::Trash => {
+                    tr!(
+                        "Master password, to move the folder {folder} to the trash: ",
+                        folder = folder
+                    )
+                }
+                TerminalAction::Delete => tr!(
+                    "Master password, to delete the folder {folder} for good: ",
+                    folder = folder
+                ),
+                TerminalAction::Restore => tr!(
+                    "Master password, to restore the folder {folder} from the trash: ",
+                    folder = folder
+                ),
+                _ => tr!("Master password, for the folder {folder}: ", folder = folder),
+            }
+        }
         (TerminalSecret::MasterPassword, TerminalSubject::Database { path }) => {
             tr!("Current master password of {path}: ", path = path)
         }
@@ -647,6 +672,50 @@ mod tests {
             Some("Senha mestra, para apagar GitHub de vez: "),
             "(delete prompt, pt-BR): expected the deletion in words"
         );
+    }
+
+    #[test]
+    fn the_prompts_for_a_folder_write_name_the_folder_in_each_language() {
+        let folder = |action| TerminalAsk {
+            action,
+            ..ask(
+                TerminalSecret::MasterPassword,
+                TerminalSubject::VaultFolder { folder: "Work/Bank".into() },
+            )
+        };
+        let english = [
+            (TerminalAction::Rename, "Master password, to rename the folder Work/Bank: "),
+            (TerminalAction::Move, "Master password, to move the folder Work/Bank: "),
+            (TerminalAction::Trash, "Master password, to move the folder Work/Bank to the trash: "),
+            (TerminalAction::Delete, "Master password, to delete the folder Work/Bank for good: "),
+            (
+                TerminalAction::Restore,
+                "Master password, to restore the folder Work/Bank from the trash: ",
+            ),
+            (TerminalAction::Unlock, "Master password, for the folder Work/Bank: "),
+        ];
+        for (action, expected) in english {
+            let asked = folder(action);
+            assert_eq!(
+                with_language(Language::English, || prompt_for(&asked)).as_deref(),
+                Some(expected),
+                "(prompt for {action:?})"
+            );
+            for language in Language::ALL {
+                let prompt = with_language(language, || prompt_for(&asked)).unwrap_or_default();
+                assert!(
+                    prompt.contains("Work/Bank") && prompt.ends_with(": ") && !prompt.contains('{'),
+                    "({tag}): expected a prompt ending in \": \" with the folder filled | \
+                     received: {prompt:?}",
+                    tag = language.tag()
+                );
+                assert!(
+                    language == Language::English || prompt != expected,
+                    "({tag}): expected words that differ from English | received: {prompt:?}",
+                    tag = language.tag()
+                );
+            }
+        }
     }
 
     #[test]

@@ -296,9 +296,57 @@ fn old_agent_walk() -> Vec<Step> {
         .collect()
 }
 
+/// The row of the folders panel for the folder at `path`, in or out of the recycle bin; -1
+/// for none.
+fn folder_row(app: &App<'_>, path: &str, trashed: bool) -> i32 {
+    let rows = app.get_folder_rows();
+    rows.iter().position(|row| row.path == path && row.trashed == trashed).map_or(-1, count)
+}
+
+/// Whether the folders panel is open and has read its folders.
+fn folders_read(app: &App<'_>) -> bool {
+    app.get_folders_open() && !app.get_folders_loading() && app.get_folder_rows().row_count() > 0
+}
+
+/// The steps through the folders panel of a database the agent writes to: the list, a folder,
+/// a folder in the recycle bin, and a change waiting for the agent's dialog, which is then
+/// withdrawn.
+const FOLDERS_PANEL_WALK: &[Step] = &[
+    step("folders panel", |actions, _| actions.invoke_folders_open(true), folders_read),
+    step(
+        "folders panel, a folder selected",
+        |actions, app| actions.invoke_folder_select(folder_row(app, "Work", false)),
+        |app| app.get_folder_selected() >= 0 && !app.get_folder_selected_trashed(),
+    ),
+    step(
+        "folders panel, a folder in the recycle bin",
+        |actions, app| actions.invoke_folder_select(folder_row(app, "Old projects", true)),
+        |app| app.get_folder_selected_trashed() && app.get_folder_can_restore(),
+    ),
+    step(
+        "folders panel, waiting for the dialog",
+        |actions, app| {
+            actions.invoke_folder_select(folder_row(app, "Archive", false));
+            actions.invoke_folder_rename_text("Past".into());
+            actions.invoke_folder_change("rename".into());
+        },
+        |app| app.get_write_waiting(),
+    ),
+    close(
+        "withdrawing the folder change",
+        |actions, _| actions.invoke_withdraw_write(),
+        |app| !app.get_write_waiting(),
+    ),
+    close(
+        "closing the folders panel",
+        |actions, _| actions.invoke_folders_open(false),
+        |app| !app.get_folders_open(),
+    ),
+];
+
 /// Every screen of an unlocked KeePass database an older agent only reads: the list, an
-/// item, the keys and the log. The forms, the trash and the new key form are absent, so the
-/// walk has none.
+/// item, the folders panel without a way to change them, the keys and the log. The forms, the
+/// trash and the new key form are absent, so the walk has none.
 fn keepass_walk() -> Vec<Step> {
     vec![
         step("database list", nothing, |app| {
@@ -308,6 +356,21 @@ fn keepass_walk() -> Vec<Step> {
             "database detail",
             |actions, app| actions.invoke_select_row(first_login(app)),
             |app| app.get_has_detail(),
+        ),
+        step(
+            "folders panel, read only",
+            |actions, _| actions.invoke_folders_open(true),
+            folders_read,
+        ),
+        step(
+            "folders panel, read only, a folder selected",
+            |actions, app| actions.invoke_folder_select(folder_row(app, "Work", false)),
+            |app| app.get_folder_selected() >= 0,
+        ),
+        close(
+            "closing the folders panel",
+            |actions, _| actions.invoke_folders_open(false),
+            |app| !app.get_folders_open(),
         ),
         step(
             "ssh keys",
@@ -337,6 +400,7 @@ fn writable_keepass_walk() -> Vec<Step> {
         .filter(|step| from_the_vault_walk.clone().any(|name| name == step.screen))
         .copied()
         .collect();
+    steps.extend_from_slice(FOLDERS_PANEL_WALK);
     steps.extend([
         step(
             "ssh keys",
@@ -2325,6 +2389,255 @@ fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good_in_one_
     window
         .settle("withdrawn", |app| !app.get_write_waiting())
         .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The narrowest the detail pane gets: the list stops 361 px short of the pane, less its
+/// 1 px divider, and the panel pads each side by 24 px.
+const FOLDER_ACTIONS_ROOM: f32 = 361.0 - 1.0 - 2.0 * 24.0;
+
+/// The folders panel's actions never ask for more room than the detail pane has at the
+/// smallest window, in either wording of the remove button.
+#[test]
+fn the_folder_actions_fit_the_narrowest_detail_pane() {
+    in_each_language(the_folder_actions_fit_the_narrowest_detail_pane_in_one_language);
+}
+
+fn the_folder_actions_fit_the_narrowest_detail_pane_in_one_language() {
+    HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    for deletes_for_good in [false, true] {
+        let probe = ui::FolderLinesProbe::new()
+            .unwrap_or_else(|error| panic!("(folder lines probe): {error}"));
+        chaveiro_gui::select_slint_language();
+        probe.global::<App>().set_trash_deletes_for_good(deletes_for_good);
+        probe.window().set_size(slint::PhysicalSize::new(FOLDER_ACTIONS_ROOM as u32, 200));
+        slint::platform::update_timers_and_animations();
+        let widest = probe.get_widest_minimum();
+        assert!(
+            widest <= FOLDER_ACTIONS_ROOM,
+            "(folder actions, {}, delete for good {deletes_for_good}): expected each line to fit \
+             {FOLDER_ACTIONS_ROOM} px | received: one asks for {widest} px",
+            chaveiro_i18n::language().tag()
+        );
+    }
+}
+
+/// The folders panel of a database the agent writes to, in each language: the folders as the
+/// agent lists them (an empty one and one in the recycle bin among them), what a selected
+/// folder offers and why a name is refused, a change that went through with its notice, and a
+/// folder in the recycle bin offering Restore alone; every one draws at every width.
+#[test]
+fn the_folders_panel_shows_its_controls_and_notices_in_each_language() {
+    in_each_language(the_folders_panel_shows_its_controls_and_notices_in_one_language);
+}
+
+fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let (window, _daemon) = database_window(&display, "keepass");
+    window
+        .settle("database list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    assert!(app.get_folders_offered(), "(database the agent writes): expected the Folders button");
+    let failures = window.render_widths("database list with the Folders button");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_folders_open(true);
+    window.settle("folders panel", folders_read).unwrap_or_else(|error| panic!("{error}"));
+    let names: Vec<String> = app.get_folder_rows().iter().map(|row| row.path.to_string()).collect();
+    assert_eq!(
+        names,
+        ["Archive", "Home", "Work", "Work/Reports", "Old projects"],
+        "(folder rows): expected the empty folders and the bin's in the list"
+    );
+    let failures = window.render_widths("folders panel");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_folder_select(folder_row(&app, "Work", false));
+    window
+        .settle("a folder selected", |app| app.get_folder_selected() >= 0)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (bin_word, delete_word) = match chaveiro_i18n::language() {
+        chaveiro_i18n::Language::BrazilianPortuguese => ("lixeira", "apagar de vez"),
+        _ => ("recycle bin", "for good"),
+    };
+    assert!(
+        app.get_folder_can_move()
+            && app.get_folder_can_remove()
+            && !app.get_folder_can_rename()
+            && app.get_folder_remove_note().contains(bin_word)
+            && !app.get_folder_remove_note().contains(delete_word),
+        "(Work selected, {}): expected Move and Remove on, Rename waiting for a name, and the \
+         remove note naming the bin | received: {}",
+        chaveiro_i18n::language().tag(),
+        app.get_folder_remove_note()
+    );
+    let failures = window.render_widths("folders panel, a folder selected");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_folder_rename_text("a/b".into());
+    window
+        .settle("a name with a slash", |app| !app.get_folder_rename_problem().is_empty())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        !app.get_folder_can_rename(),
+        "(name with a slash): expected Rename off | received: on"
+    );
+    let failures = window.render_widths("folders panel, a name that is refused");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_folder_rename_text("Job".into());
+    actions.invoke_folder_change("rename".into());
+    window
+        .settle("the rename went through", |app| {
+            !app.get_write_waiting()
+                && !app.get_notice().is_empty()
+                && app.get_folder_selected() >= 0
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        app.get_notice().contains("Job"),
+        "(after the rename): expected the notice to name the new path | received: {}",
+        app.get_notice()
+    );
+    let failures = window.render_widths("folders panel, a folder renamed");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_folder_select(folder_row(&app, "Old projects", true));
+    window
+        // Restore comes on once the lists have been read again after the rename.
+        .settle("a folder in the recycle bin", |app| {
+            app.get_folder_selected_trashed() && app.get_folder_can_restore()
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        app.get_folder_can_restore() && !app.get_folder_can_remove() && !app.get_folder_can_move(),
+        "(folder in the recycle bin): expected Restore on, Remove and Move off | received: \
+         restore {}, remove {}, move {}",
+        app.get_folder_can_restore(),
+        app.get_folder_can_remove(),
+        app.get_folder_can_move()
+    );
+    let failures = window.render_widths("folders panel, a folder in the recycle bin");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A database with no recycle bin words the remove button and the line that waits for the
+/// agent's dialog as a delete for good, in each language.
+#[test]
+fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good() {
+    in_each_language(
+        a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good_in_one_language,
+    );
+}
+
+fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good_in_one_language() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let daemon = RecordingDaemon::over_fixture(
+        "keepass",
+        |scenario| {
+            scenario.gate = Some("none".into());
+            // Long enough to look at the waiting line; the test withdraws the request.
+            scenario.dialog_ms = 60_000;
+            scenario.trash_deletes_for_good = true;
+        },
+        Duration::ZERO,
+    );
+    let window = FixtureWindow::open_over(
+        &display,
+        "keepass".to_owned(),
+        Arc::clone(&daemon) as Arc<dyn Daemon>,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    window
+        .settle("database list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    actions.invoke_folders_open(true);
+    window.settle("folders panel", folders_read).unwrap_or_else(|error| panic!("{error}"));
+    actions.invoke_folder_select(folder_row(&app, "Work", false));
+    window
+        .settle("a folder selected", |app| app.get_folder_selected() >= 0)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (says_delete, says_bin) = match chaveiro_i18n::language() {
+        chaveiro_i18n::Language::BrazilianPortuguese => ("de vez", "lixeira"),
+        _ => ("for good", "recycle bin"),
+    };
+    let note = app.get_folder_remove_note().to_string();
+    // The note explains itself by saying the database has no recycle bin, so it names the
+    // bin; what it must say is that the folder goes for good.
+    assert!(
+        note.contains(says_delete),
+        "(remove note, no recycle bin, {}): expected \"{says_delete}\" | received: {note}",
+        chaveiro_i18n::language().tag()
+    );
+    let failures = window.render_widths("folders panel, delete for good");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_folder_change("remove".into());
+    window
+        .settle("waiting for the dialog", |app| app.get_write_waiting())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let waiting = app.get_write_wait_text().to_string();
+    assert!(
+        waiting.contains(says_delete) && !waiting.contains(says_bin),
+        "(waiting line, no recycle bin, {}): expected \"{says_delete}\" and no \"{says_bin}\" | \
+         received: {waiting}",
+        chaveiro_i18n::language().tag()
+    );
+    let failures = window.render_widths("folders panel, waiting for the dialog, delete for good");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    actions.invoke_withdraw_write();
+    window
+        .settle("withdrawn", |app| !app.get_write_waiting())
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A Bitwarden vault shows no Folders button, and an older agent that only reads the database
+/// shows the folders without a control that changes them.
+#[test]
+fn a_bitwarden_vault_has_no_folders_button_and_a_read_only_database_has_no_folder_action() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let window = unlocked_vault_window(&display);
+    assert!(
+        !window.window.global::<App>().get_folders_offered(),
+        "(Bitwarden vault): expected no Folders button"
+    );
+    drop(window);
+
+    let (window, daemon) = database_window(&display, "keepass-read-only");
+    window
+        .settle("database list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    actions.invoke_folders_open(true);
+    window.settle("folders panel", folders_read).unwrap_or_else(|error| panic!("{error}"));
+    actions.invoke_folder_select(folder_row(&app, "Work", false));
+    window
+        .settle("a folder selected", |app| app.get_folder_selected() >= 0)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        !app.get_writes_offered()
+            && !app.get_folder_can_rename()
+            && !app.get_folder_can_move()
+            && !app.get_folder_can_remove(),
+        "(read-only database): expected no folder action"
+    );
+    actions.invoke_folder_change("remove".into());
+    window.pump(Duration::from_millis(300));
+    let names: Vec<&str> = daemon.requests().iter().map(|(_, name)| *name).collect();
+    assert!(
+        !names.iter().any(|name| name.starts_with("vault-folder-")),
+        "(read-only database): expected no folder write asked of the daemon | received: {names:?}"
+    );
 }
 
 /// An unlocked database an older agent reads shows no way to write, sync, log in or turn

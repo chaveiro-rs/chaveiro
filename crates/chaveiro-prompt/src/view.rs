@@ -303,6 +303,12 @@ fn delete_for_good_warning() -> &'static str {
     )
 }
 
+fn delete_folder_for_good_warning() -> &'static str {
+    tr!(
+        "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
+    )
+}
+
 fn move_deletes_warning() -> &'static str {
     tr!(
         "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
@@ -401,7 +407,9 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
     // Nothing brings a deleted item back: the dialog is read first, as one that loosens.
     let deletes_for_good = matches!(
         request.action,
-        Action::DeleteItem | Action::MoveItem { deletes_for_good: true, .. }
+        Action::DeleteItem
+            | Action::DeleteFolder { .. }
+            | Action::MoveItem { deletes_for_good: true, .. }
     );
     // A password typed for a source the user did not approve may go to whoever chose it.
     let source_unapproved = request.unapproved_source.is_some();
@@ -448,6 +456,11 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         Action::MoveItem { from, to, changes, left_behind, looser, .. } => {
             move_facts(from, to, *looser, changes, left_behind)
         }
+        Action::RenameFolder { .. }
+        | Action::MoveFolder { .. }
+        | Action::TrashFolder { .. }
+        | Action::DeleteFolder { .. }
+        | Action::RestoreFolder { .. } => folder_facts(&request.action, &request.subject),
         _ => Vec::new(),
     };
     // Beside several vaults the daemon names the one meant: first, since the rest of the
@@ -520,13 +533,16 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::SaveLogin { .. } | Action::SaveSshKey { .. } | Action::SaveItem { .. } => {
                 tr!("Save")
             }
-            Action::TrashItem => tr!("Move to trash"),
-            Action::DeleteItem => tr!("Delete for good"),
-            Action::RestoreItem | Action::RestoreSshKey { .. } => tr!("Restore"),
+            Action::TrashItem | Action::TrashFolder { .. } => tr!("Move to trash"),
+            Action::DeleteItem | Action::DeleteFolder { .. } => tr!("Delete for good"),
+            Action::RestoreItem | Action::RestoreSshKey { .. } | Action::RestoreFolder { .. } => {
+                tr!("Restore")
+            }
+            Action::RenameFolder { .. } => tr!("Rename"),
             Action::EnableQuickUnlock { .. } => tr!("Turn on"),
             Action::CreateDatabase { .. } => tr!("Create"),
             Action::ChangeMasterKey { .. } => tr!("Change key"),
-            Action::MoveItem { .. } => tr!("Move"),
+            Action::MoveItem { .. } | Action::MoveFolder { .. } => tr!("Move"),
         },
         decline_label: decline_label(&request.action),
         offers_hello: request
@@ -609,18 +625,20 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 item = item
             ),
             Subject::VaultItem { item } => tr!("Reveal \u{201c}{item}\u{201d}?", item = item),
-            Subject::Vault { .. } | Subject::Configuration { .. } | Subject::Database { .. } => {
-                tr!("Reveal the vault?").into()
-            }
+            Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Reveal the vault?").into(),
         },
         Action::Unlock => match subject {
             Subject::SshKey { name, .. } => tr!("Unlock the key {name}?", name = name),
             Subject::VaultField { item, .. } | Subject::VaultItem { item } => {
                 tr!("Unlock {item}?", item = item)
             }
-            Subject::Vault { .. } | Subject::Configuration { .. } | Subject::Database { .. } => {
-                tr!("Unlock the vault?").into()
-            }
+            Subject::Vault { .. }
+            | Subject::Configuration { .. }
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Unlock the vault?").into(),
         },
         Action::Login => match subject {
             Subject::Vault { server, .. } => tr!("Log in to {server}?", server = server),
@@ -628,7 +646,8 @@ fn headline(action: &Action, subject: &Subject) -> String {
             | Subject::VaultField { .. }
             | Subject::VaultItem { .. }
             | Subject::Configuration { .. }
-            | Subject::Database { .. } => tr!("Log in?").into(),
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Log in?").into(),
         },
         Action::ChangePolicy { .. } => match subject {
             Subject::SshKey { name, .. } => tr!("Change the policy of {name}?", name = name),
@@ -636,7 +655,8 @@ fn headline(action: &Action, subject: &Subject) -> String {
             | Subject::VaultItem { .. }
             | Subject::Vault { .. }
             | Subject::Configuration { .. }
-            | Subject::Database { .. } => tr!("Change a policy?").into(),
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Change a policy?").into(),
         },
         Action::SaveLogin { new, .. } => save_headline(SavedKind::Login, *new, subject),
         Action::SaveItem { kind, new, .. } => save_headline(SavedKind::of(*kind), *new, subject),
@@ -647,7 +667,8 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::SshKey { .. }
             | Subject::Vault { .. }
             | Subject::Configuration { .. }
-            | Subject::Database { .. } => tr!("Restore an item from the trash?").into(),
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Restore an item from the trash?").into(),
         },
         // Once restored the key signs again, under its policy: the headline says so.
         Action::RestoreSshKey { .. } => match subject {
@@ -658,7 +679,8 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::SshKey { .. }
             | Subject::Vault { .. }
             | Subject::Configuration { .. }
-            | Subject::Database { .. } => {
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => {
                 tr!("Restore an SSH key from the trash and serve it again?").into()
             }
         },
@@ -669,7 +691,8 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::SshKey { .. }
             | Subject::Vault { .. }
             | Subject::Configuration { .. }
-            | Subject::Database { .. } => tr!("Save a new SSH key?").into(),
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Save a new SSH key?").into(),
         },
         Action::TrashItem => match subject {
             Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
@@ -678,7 +701,8 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::SshKey { .. }
             | Subject::Vault { .. }
             | Subject::Configuration { .. }
-            | Subject::Database { .. } => tr!("Move an item to the trash?").into(),
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Move an item to the trash?").into(),
         },
         Action::DeleteItem => match subject {
             Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
@@ -687,7 +711,8 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::SshKey { .. }
             | Subject::Vault { .. }
             | Subject::Configuration { .. }
-            | Subject::Database { .. } => tr!("Delete an item for good?").into(),
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Delete an item for good?").into(),
         },
         Action::ReloadConfiguration { keys, settings, .. } => {
             match (keys.as_slice(), settings.is_empty()) {
@@ -720,9 +745,83 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::SshKey { .. }
             | Subject::Vault { .. }
             | Subject::Configuration { .. }
-            | Subject::Database { .. } => tr!("Move an item to the vault {vault}?", vault = to),
+            | Subject::Database { .. }
+            | Subject::VaultFolder { .. } => tr!("Move an item to the vault {vault}?", vault = to),
+        },
+        // The folder is named in the headline between quotation marks, since a name is
+        // whatever its owner typed.
+        Action::RenameFolder { to } => match subject {
+            Subject::VaultFolder { folder } => tr!(
+                "Rename the folder \u{201c}{folder}\u{201d} to \u{201c}{name}\u{201d}?",
+                folder = folder,
+                name = to
+            ),
+            _ => tr!("Rename a folder to \u{201c}{name}\u{201d}?", name = to),
+        },
+        Action::MoveFolder { into } => match (subject, into) {
+            (Subject::VaultFolder { folder }, Some(into)) => tr!(
+                "Move the folder \u{201c}{folder}\u{201d} into \u{201c}{into}\u{201d}?",
+                folder = folder,
+                into = into
+            ),
+            (Subject::VaultFolder { folder }, None) => {
+                tr!("Move the folder \u{201c}{folder}\u{201d} to the top level?", folder = folder)
+            }
+            _ => tr!("Move a folder?").into(),
+        },
+        Action::TrashFolder { .. } => match subject {
+            Subject::VaultFolder { folder } => tr!(
+                "Move the folder \u{201c}{folder}\u{201d} and its items to the trash?",
+                folder = folder
+            ),
+            _ => tr!("Move a folder to the trash?").into(),
+        },
+        Action::DeleteFolder { .. } => match subject {
+            Subject::VaultFolder { folder } => tr!(
+                "Delete the folder \u{201c}{folder}\u{201d} and its items for good?",
+                folder = folder
+            ),
+            _ => tr!("Delete a folder for good?").into(),
+        },
+        Action::RestoreFolder { .. } => match subject {
+            Subject::VaultFolder { folder } => {
+                tr!("Restore the folder \u{201c}{folder}\u{201d} from the trash?", folder = folder)
+            }
+            _ => tr!("Restore a folder from the trash?").into(),
         },
     }
+}
+
+/// The lines of a folder write: the folder, then what is done to it or what it holds.
+fn folder_facts(action: &Action, subject: &Subject) -> Vec<Fact> {
+    let folder = match subject {
+        Subject::VaultFolder { folder } => {
+            Some(Fact { label: tr!("Folder"), value: folder.clone(), caution: false })
+        }
+        _ => None,
+    };
+    let items = |count: u32| Fact {
+        label: tr!("Holds"),
+        value: trn!("{count} item", "{count} items", u64::from(count), count = count),
+        caution: false,
+    };
+    let rest = match action {
+        Action::RenameFolder { to } => {
+            Fact { label: tr!("New name"), value: to.clone(), caution: false }
+        }
+        Action::MoveFolder { into } => Fact {
+            label: tr!("Into"),
+            value: into.clone().unwrap_or_else(|| tr!("the top level").to_owned()),
+            caution: false,
+        },
+        Action::TrashFolder { items: count } | Action::RestoreFolder { items: count } => {
+            items(*count)
+        }
+        // What goes with it is the cost of the write: it reads as one.
+        Action::DeleteFolder { items: count } => Fact { caution: true, ..items(*count) },
+        _ => return Vec::new(),
+    };
+    folder.into_iter().chain(std::iter::once(rest)).collect()
 }
 
 /// The lines of a move: the vault the item leaves and the one it goes to, marked when that
@@ -886,7 +985,8 @@ fn save_headline(kind: SavedKind, new: bool, subject: &Subject) -> String {
         Subject::SshKey { .. }
         | Subject::Vault { .. }
         | Subject::Configuration { .. }
-        | Subject::Database { .. } => None,
+        | Subject::Database { .. }
+        | Subject::VaultFolder { .. } => None,
     };
     match (kind, new, item) {
         (SavedKind::Login, true, Some(item)) => {
@@ -1282,6 +1382,7 @@ fn subject_line(subject: &Subject) -> String {
         Subject::VaultItem { item } => tr!("{item} \u{b7} vault", item = item),
         Subject::Vault { account, server } => format!("{account} \u{b7} {server}"),
         Subject::Configuration { path } | Subject::Database { path } => path.clone(),
+        Subject::VaultFolder { folder } => tr!("{folder} \u{b7} folder", folder = folder),
     }
 }
 
@@ -1674,6 +1775,8 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
             .join(" ");
     } else if matches!(action, Action::DeleteItem) {
         Some(delete_for_good_warning())
+    } else if matches!(action, Action::DeleteFolder { .. }) {
+        Some(delete_folder_for_good_warning())
     } else if let Action::MoveItem { deletes_for_good, looser, .. } = action {
         let words = [
             deletes_for_good.then_some(move_deletes_warning()),
@@ -1753,6 +1856,7 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             Subject::SshKey { .. }
             | Subject::VaultField { .. }
             | Subject::VaultItem { .. }
+            | Subject::VaultFolder { .. }
             | Subject::Configuration { .. } => tr!("Master password").to_owned(),
         }),
         Ask::Code => Some(match &request.code_source {
@@ -2826,6 +2930,139 @@ mod tests {
         );
         assert_eq!(risky.emblem, Emblem::Caution);
         assert!(risky.starts_on_deny(), "(risky move): expected the keyboard on deny");
+    }
+
+    fn folder_write_request(ask: Ask, action: Action) -> PromptRequest {
+        PromptRequest {
+            subject: Subject::VaultFolder { folder: "Work/Bank".into() },
+            ..vault_write_request(ask, action)
+        }
+    }
+
+    /// The labelled lines of `view` before who asked.
+    fn folder_lines(view: &PromptView) -> Vec<(&'static str, &str, bool)> {
+        view.facts
+            .iter()
+            .take_while(|fact| fact.label != "From")
+            .map(|fact| (fact.label, fact.value.as_str(), fact.caution))
+            .collect()
+    }
+
+    #[test]
+    fn renaming_a_folder_names_it_and_its_new_name() {
+        let view = describe(&folder_write_request(
+            Ask::Confirm,
+            Action::RenameFolder { to: "Money".into() },
+        ));
+        assert_eq!(
+            view.headline,
+            "Rename the folder \u{201c}Work/Bank\u{201d} to \u{201c}Money\u{201d}?"
+        );
+        assert_eq!(view.subject, "Work/Bank \u{b7} folder");
+        assert_eq!((view.approve_label, view.decline_label), ("Rename", "Deny"));
+        assert_eq!(
+            folder_lines(&view),
+            [("Folder", "Work/Bank", false), ("New name", "Money", false)]
+        );
+        assert_eq!((view.emblem, view.warning.as_str()), (Emblem::Vault, ""));
+    }
+
+    #[test]
+    fn moving_a_folder_names_where_it_goes_or_the_top_level() {
+        let into = describe(&folder_write_request(
+            Ask::Confirm,
+            Action::MoveFolder { into: Some("Home".into()) },
+        ));
+        assert_eq!(
+            into.headline,
+            "Move the folder \u{201c}Work/Bank\u{201d} into \u{201c}Home\u{201d}?"
+        );
+        assert_eq!((into.approve_label, into.decline_label), ("Move", "Deny"));
+        assert_eq!(folder_lines(&into), [("Folder", "Work/Bank", false), ("Into", "Home", false)]);
+        let top = describe(&folder_write_request(Ask::Confirm, Action::MoveFolder { into: None }));
+        assert_eq!(top.headline, "Move the folder \u{201c}Work/Bank\u{201d} to the top level?");
+        assert_eq!(
+            folder_lines(&top),
+            [("Folder", "Work/Bank", false), ("Into", "the top level", false)]
+        );
+    }
+
+    #[test]
+    fn trashing_and_restoring_a_folder_count_what_goes_with_it() {
+        let trashed =
+            describe(&folder_write_request(Ask::Confirm, Action::TrashFolder { items: 3 }));
+        assert_eq!(
+            trashed.headline,
+            "Move the folder \u{201c}Work/Bank\u{201d} and its items to the trash?"
+        );
+        assert_eq!((trashed.approve_label, trashed.decline_label), ("Move to trash", "Deny"));
+        assert_eq!(
+            folder_lines(&trashed),
+            [("Folder", "Work/Bank", false), ("Holds", "3 items", false)]
+        );
+        assert_eq!((trashed.emblem, trashed.warning.as_str()), (Emblem::Vault, ""));
+        let one = describe(&folder_write_request(Ask::Confirm, Action::RestoreFolder { items: 1 }));
+        assert_eq!(one.headline, "Restore the folder \u{201c}Work/Bank\u{201d} from the trash?");
+        assert_eq!((one.approve_label, one.decline_label), ("Restore", "Deny"));
+        assert_eq!(folder_lines(&one)[1], ("Holds", "1 item", false));
+    }
+
+    #[test]
+    fn deleting_a_folder_for_good_says_so_and_is_read_before_it_is_approved() {
+        let view = describe(&folder_write_request(Ask::Confirm, Action::DeleteFolder { items: 4 }));
+        assert_eq!(
+            view.headline,
+            "Delete the folder \u{201c}Work/Bank\u{201d} and its items for good?"
+        );
+        assert_eq!((view.approve_label, view.decline_label), ("Delete for good", "Deny"));
+        assert!(
+            !view.headline.contains("trash") && !view.approve_label.contains("trash"),
+            "(delete for good): expected no promise of a trash | received: {:?} / {:?}",
+            view.headline,
+            view.approve_label
+        );
+        assert_eq!(view.warning, delete_folder_for_good_warning());
+        assert!(view.warning.contains("cannot be restored"), "received: {}", view.warning);
+        assert_eq!(folder_lines(&view)[1], ("Holds", "4 items", true));
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert!(view.starts_on_deny(), "(delete for good): expected the keyboard on deny");
+    }
+
+    #[test]
+    fn a_folder_write_that_names_no_folder_still_says_what_it_does() {
+        let nameless = |action| PromptRequest {
+            subject: Subject::Vault { account: "ana@example.com".into(), server: "x".into() },
+            ..vault_write_request(Ask::Confirm, action)
+        };
+        let headlines: Vec<String> = [
+            Action::RenameFolder { to: "Money".into() },
+            Action::MoveFolder { into: None },
+            Action::TrashFolder { items: 1 },
+            Action::DeleteFolder { items: 1 },
+            Action::RestoreFolder { items: 1 },
+        ]
+        .into_iter()
+        .map(|action| describe(&nameless(action)).headline)
+        .collect();
+        assert_eq!(
+            headlines,
+            [
+                "Rename a folder to \u{201c}Money\u{201d}?",
+                "Move a folder?",
+                "Move a folder to the trash?",
+                "Delete a folder for good?",
+                "Restore a folder from the trash?",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_write_that_needs_the_master_password_asks_for_it_plainly() {
+        let view = describe(&folder_write_request(
+            Ask::MasterPassword,
+            Action::RenameFolder { to: "Money".into() },
+        ));
+        assert_eq!(view.secret_label.as_deref(), Some("Master password"));
     }
 
     #[test]

@@ -17,9 +17,10 @@ use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
     KeepassCreated, KeepassKeyChanged, MachineNote, Problem, SHORT_ITEM_ID_LENGTH, SshKey,
-    SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultItem, VaultItemType,
-    VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow, VaultSshKeyCreated, VaultState,
-    VaultStatus, VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
+    SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten,
+    VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow,
+    VaultSshKeyCreated, VaultState, VaultStatus, VaultWritten, local_time_words, parse_rfc3339_utc,
+    utc_time_words,
 };
 
 /// How to decorate the text.
@@ -664,6 +665,117 @@ pub fn vault_written(written: Written, answer: &VaultWritten, generated: bool) -
         )),
         (false, _) => {}
     }
+    text.push('\n');
+    if let Some(problem) = &answer.sync_problem {
+        text.push_str(&tr!(
+            "The server has it, but this device does not show it yet: {problem}. \
+             `chaveiro vault sync` brings it.\n",
+            problem = problem
+        ));
+    }
+    text
+}
+
+/// `chaveiro vault folder list`: the folders `trash` picked, with how many items each holds
+/// with the folders under it. The paths are the ones the other folder commands take.
+#[must_use]
+pub fn vault_folders(style: Style, folders: &[VaultFolder], trash: bool) -> String {
+    if folders.is_empty() {
+        return if trash {
+            tr!("The recycle bin holds no folders.\n").to_owned()
+        } else {
+            tr!("The database has no folders.\n").to_owned()
+        };
+    }
+    let header = [tr!("column title" => "FOLDER"), tr!("column title" => "ITEMS")];
+    let mut rows =
+        vec![header.iter().map(|title| ((*title).to_owned(), Some(Tone::Dim))).collect()];
+    for folder in folders {
+        rows.push(vec![
+            (folder.path.clone(), Some(Tone::Strong)),
+            (folder.items.to_string(), None),
+        ]);
+    }
+    table(style, &rows)
+}
+
+/// What a folder write did, for [`vault_folder_written`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderChange {
+    /// `vault folder rename`.
+    Renamed,
+    /// `vault folder move`.
+    Moved,
+    /// `vault folder remove`.
+    Removed,
+    /// `vault folder restore`.
+    Restored,
+}
+
+/// `text` as one word of a command the user may copy: quoted when it holds anything a shell
+/// splits or expands, which a folder name may.
+fn command_word(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text.chars().all(|character| {
+            character.is_alphanumeric() || matches!(character, '/' | '_' | '-' | '.')
+        });
+    if plain {
+        return text.to_owned();
+    }
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        if matches!(character, '"' | '\\' | '$' | '`') {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// `chaveiro vault folder rename`, `move`, `remove` and `restore`.
+#[must_use]
+pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -> String {
+    let folder = &answer.folder;
+    // The agent always says where the folder is now unless it deleted it; the old path is
+    // the fallback for an answer that does not.
+    let now_at = answer.now_at.as_deref().unwrap_or(folder);
+    let count = u64::from(answer.items);
+    let mut text = match change {
+        FolderChange::Renamed => {
+            tr!("Renamed the folder {folder} to {now_at}.", folder = folder, now_at = now_at)
+        }
+        FolderChange::Moved => {
+            tr!("Moved the folder {folder} to {now_at}.", folder = folder, now_at = now_at)
+        }
+        // A database with no recycle bin deletes: there is nothing to restore from, so the
+        // answer must not name `vault folder restore`.
+        FolderChange::Removed if answer.deleted_for_good => trn!(
+            "Deleted the folder {folder} and its {count} item for good; it cannot be restored.",
+            "Deleted the folder {folder} and its {count} items for good; it cannot be restored.",
+            count,
+            folder = folder,
+            count = answer.items
+        ),
+        // The command is a placeholder: the catalog check refuses a message that names one
+        // argument twice, and the command is not translated anyway.
+        FolderChange::Removed => trn!(
+            "Moved the folder {folder} and its {count} item to the recycle bin; \
+             `{restore_command}` brings it back.",
+            "Moved the folder {folder} and its {count} items to the recycle bin; \
+             `{restore_command}` brings it back.",
+            count,
+            folder = folder,
+            count = answer.items,
+            restore_command = format!("chaveiro vault folder restore {}", command_word(now_at))
+        ),
+        FolderChange::Restored => tr!(
+            "Brought the folder {folder} back from the recycle bin; it is now {now_at}.",
+            folder = folder,
+            now_at = now_at
+        ),
+    };
     text.push('\n');
     if let Some(problem) = &answer.sync_problem {
         text.push_str(&tr!(
@@ -3057,6 +3169,108 @@ mod tests {
             trashed_items(Style::PLAIN, &items, None),
             vault_items(Style::PLAIN, &items, None)
         );
+    }
+
+    #[test]
+    fn the_folder_listing_is_a_table_and_says_when_there_is_nothing_to_list() {
+        assert_eq!(vault_folders(Style::PLAIN, &[], false), "The database has no folders.\n");
+        assert_eq!(vault_folders(Style::PLAIN, &[], true), "The recycle bin holds no folders.\n");
+        let folders = [
+            VaultFolder { path: "Work".into(), items: 3, trashed: false },
+            VaultFolder { path: "Work/Servers".into(), items: 12, trashed: false },
+        ];
+        let text = vault_folders(Style::PLAIN, &folders, false);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "(folder table): expected a header and two rows | {text}");
+        assert!(
+            lines[0].starts_with("FOLDER") && lines[0].trim_end().ends_with("ITEMS"),
+            "(folder table header): expected FOLDER and ITEMS | received: {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].starts_with("Work ") && lines[1].trim_end().ends_with('3'),
+            "(folder table row): expected Work and 3 | received: {}",
+            lines[1]
+        );
+        assert!(
+            lines[2].starts_with("Work/Servers") && lines[2].trim_end().ends_with("12"),
+            "(folder table row): expected Work/Servers and 12 | received: {}",
+            lines[2]
+        );
+        let portuguese = rendered_in(Language::BrazilianPortuguese, || {
+            vault_folders(Style::PLAIN, &folders, false)
+        });
+        assert!(
+            portuguese.starts_with("PASTA") && portuguese.contains("Work/Servers"),
+            "(folder table, pt-BR): expected the translated header and the paths | \
+             received: {portuguese}"
+        );
+    }
+
+    #[test]
+    fn a_folder_write_answer_names_the_folder_and_where_it_went_in_each_language() {
+        let answer = |now_at: Option<&str>, deleted_for_good, sync_problem: Option<&str>| {
+            VaultFolderWritten {
+                folder: "Work/Old Servers".into(),
+                now_at: now_at.map(str::to_owned),
+                items: 1,
+                deleted_for_good,
+                sync_problem: sync_problem.map(str::to_owned),
+            }
+        };
+        // One item reads in the singular, and a path that a shell would split is quoted in
+        // the command that brings the folder back.
+        assert_eq!(
+            vault_folder_written(FolderChange::Removed, &answer(Some("Old Servers"), false, None)),
+            "Moved the folder Work/Old Servers and its 1 item to the recycle bin; `chaveiro \
+             vault folder restore \"Old Servers\"` brings it back.\n"
+        );
+        assert_eq!(
+            vault_folder_written(
+                FolderChange::Renamed,
+                &answer(Some("Work/Racks"), false, Some("offline"))
+            ),
+            "Renamed the folder Work/Old Servers to Work/Racks.\nThe server has it, but this \
+             device does not show it yet: offline. `chaveiro vault sync` brings it.\n"
+        );
+        let deleted = vault_folder_written(FolderChange::Removed, &answer(None, true, None));
+        assert!(
+            !deleted.contains("recycle bin") && !deleted.contains("restore \""),
+            "(remove, no recycle bin): expected no promise of a restore | received: {deleted}"
+        );
+        for (change, now_at, deleted_for_good, word) in [
+            (FolderChange::Renamed, Some("Work/Racks"), false, "Work/Racks"),
+            (FolderChange::Moved, Some("Racks"), false, "Racks"),
+            (FolderChange::Removed, Some("Old Servers"), false, "lixeira"),
+            (FolderChange::Removed, None, true, "de vez"),
+            (FolderChange::Restored, Some("Work/Old Servers"), false, "lixeira"),
+        ] {
+            let portuguese = rendered_in(Language::BrazilianPortuguese, || {
+                vault_folder_written(change, &answer(now_at, deleted_for_good, None))
+            });
+            let english = vault_folder_written(change, &answer(now_at, deleted_for_good, None));
+            assert!(
+                portuguese != english
+                    && portuguese.contains("Work/Old Servers")
+                    && portuguese.contains(word)
+                    && (deleted_for_good || !portuguese.contains("de vez")),
+                "({change:?}, pt-BR): expected a translation that names the folder and {word} | \
+                 received: {portuguese}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_word_of_a_command_is_quoted_when_a_shell_would_split_or_expand_it() {
+        for (text, word) in [
+            ("Work/Servers", "Work/Servers"),
+            ("Old Servers", "\"Old Servers\""),
+            ("a$b", "\"a\\$b\""),
+            ("say \"hi\"", "\"say \\\"hi\\\"\""),
+            ("", "\"\""),
+        ] {
+            assert_eq!(command_word(text), word, "(command_word {text:?})");
+        }
     }
 
     /// Renders `output` in `language`, the way the process would after startup.

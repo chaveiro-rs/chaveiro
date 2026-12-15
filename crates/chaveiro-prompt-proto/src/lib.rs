@@ -345,6 +345,17 @@ pub enum Subject {
         /// Where the file is, as the daemon names it.
         path: String,
     },
+    /// A folder of a KeePass database, for an [`Action::RenameFolder`],
+    /// [`Action::MoveFolder`], [`Action::TrashFolder`], [`Action::DeleteFolder`] or
+    /// [`Action::RestoreFolder`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this subject fails to read the request, which counts as a denial.
+    VaultFolder {
+        /// The folder's path, the names of its groups below the root with `/` between them.
+        /// For a folder in the recycle bin, the path below the bin.
+        folder: String,
+    },
 }
 
 /// Where an SSH key is stored.
@@ -601,6 +612,52 @@ pub enum Action {
         /// item ends up less guarded. The prompter should mark it, as a loosening.
         #[serde(default, skip_serializing_if = "is_false")]
         looser: bool,
+    },
+    /// Rename the folder in the subject. Its items and subfolders stay in it.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    RenameFolder {
+        /// The new name, one name and not a path.
+        to: String,
+    },
+    /// Move the folder in the subject, with everything in it, into another folder or to the
+    /// top level.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    MoveFolder {
+        /// The folder it goes into, as the subject names a folder; `None` for the top level.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+    },
+    /// Move the folder in the subject to the database's recycle bin, with everything in it,
+    /// from where it can be restored.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    TrashFolder {
+        /// How many items the folder and the folders under it hold.
+        items: u32,
+    },
+    /// Delete the folder in the subject for good, with everything in it: the database has
+    /// no recycle bin turned on to move it to, so nothing can restore it. The prompter
+    /// should say so plainly and mark the request as destructive, as for
+    /// [`Action::DeleteItem`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    DeleteFolder {
+        /// How many items the folder and the folders under it hold.
+        items: u32,
+    },
+    /// Bring the folder in the subject back from the recycle bin, with everything in it.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    RestoreFolder {
+        /// How many items the folder and the folders under it hold.
+        items: u32,
     },
 }
 
@@ -2159,6 +2216,41 @@ mod tests {
             serde_json::to_value(&plain).unwrap(),
             serde_json::json!({ "type": "move-item", "from": "home", "to": "work" })
         );
+    }
+
+    #[test]
+    fn folder_writes_have_a_stable_wire_form() {
+        let subject = Subject::VaultFolder { folder: "Work/Bank".into() };
+        assert_eq!(
+            serde_json::to_value(&subject).unwrap(),
+            serde_json::json!({ "type": "vault-folder", "folder": "Work/Bank" })
+        );
+        for (action, json) in [
+            (
+                Action::RenameFolder { to: "Money".into() },
+                serde_json::json!({ "type": "rename-folder", "to": "Money" }),
+            ),
+            (
+                Action::MoveFolder { into: Some("Home".into()) },
+                serde_json::json!({ "type": "move-folder", "into": "Home" }),
+            ),
+            (Action::MoveFolder { into: None }, serde_json::json!({ "type": "move-folder" })),
+            (
+                Action::TrashFolder { items: 3 },
+                serde_json::json!({ "type": "trash-folder", "items": 3 }),
+            ),
+            (
+                Action::DeleteFolder { items: 0 },
+                serde_json::json!({ "type": "delete-folder", "items": 0 }),
+            ),
+            (
+                Action::RestoreFolder { items: 2 },
+                serde_json::json!({ "type": "restore-folder", "items": 2 }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");
+            assert_eq!(serde_json::from_value::<Action>(json).unwrap(), action);
+        }
     }
 
     #[test]

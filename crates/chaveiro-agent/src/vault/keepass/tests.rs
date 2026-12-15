@@ -939,6 +939,8 @@ fn a_database_is_described_by_its_header_alone() {
 mod totp;
 mod write;
 
+mod folders;
+
 pub(crate) mod rekey;
 
 mod sealed;

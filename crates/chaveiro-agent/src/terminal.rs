@@ -213,7 +213,11 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::RestoreSshKey { .. } => TerminalAction::RestoreSshKey,
         prompt::Action::CreateDatabase { .. } => TerminalAction::CreateDatabase,
         prompt::Action::ChangeMasterKey { .. } => TerminalAction::ChangeKey,
-        prompt::Action::MoveItem { .. } => TerminalAction::Move,
+        prompt::Action::MoveItem { .. } | prompt::Action::MoveFolder { .. } => TerminalAction::Move,
+        prompt::Action::TrashFolder { .. } => TerminalAction::Trash,
+        prompt::Action::DeleteFolder { .. } => TerminalAction::Delete,
+        prompt::Action::RestoreFolder { .. } => TerminalAction::Restore,
+        prompt::Action::RenameFolder { .. } => TerminalAction::Rename,
         prompt::Action::SshLogin { .. }
         | prompt::Action::SshSignature { .. }
         | prompt::Action::SshUnrecognized => TerminalAction::Other,
@@ -242,6 +246,9 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         }
         prompt::Subject::VaultItem { item } => TerminalSubject::VaultItem { item: item.clone() },
         prompt::Subject::Database { path } => TerminalSubject::Database { path: path.clone() },
+        prompt::Subject::VaultFolder { folder } => {
+            TerminalSubject::VaultFolder { folder: folder.clone() }
+        }
     };
     let code_source = request.code_source.as_ref().map(|source| match source {
         prompt::CodeSource::Authenticator => TerminalCodeSource::Authenticator,
@@ -279,6 +286,11 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
             lines
         }
         prompt::Action::MoveItem { .. } => move_lines(&request.action, request.vault.as_deref()),
+        prompt::Action::RenameFolder { .. }
+        | prompt::Action::MoveFolder { .. }
+        | prompt::Action::TrashFolder { .. }
+        | prompt::Action::DeleteFolder { .. }
+        | prompt::Action::RestoreFolder { .. } => folder_lines(&request.action),
         _ => Vec::new(),
     };
     // Present only beside several vaults: the daemon names the vault by the dialog's rule.
@@ -388,6 +400,28 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String>
         ));
     }
     lines
+}
+
+/// What a terminal reads of a folder write: what is done to the folder, as the dialog's facts
+/// say it, and what goes for good.
+fn folder_lines(action: &prompt::Action) -> Vec<String> {
+    match action {
+        prompt::Action::RenameFolder { to } => vec![format!("New name: {to:?}.")],
+        prompt::Action::MoveFolder { into: Some(into) } => {
+            vec![format!("Into the folder {into:?}.")]
+        }
+        prompt::Action::MoveFolder { into: None } => vec!["To the top level.".to_owned()],
+        prompt::Action::TrashFolder { items } | prompt::Action::RestoreFolder { items } => {
+            vec![format!("The folder holds {items} item(s).")]
+        }
+        prompt::Action::DeleteFolder { items } => vec![
+            format!("The folder holds {items} item(s)."),
+            "The database has no recycle bin turned on: the folder and everything in it are \
+             deleted for good."
+                .to_owned(),
+        ],
+        _ => Vec::new(),
+    }
 }
 
 /// What a terminal reads of the key file a database will need: where it is, and whether
@@ -678,6 +712,67 @@ mod tests {
             ]
         );
         assert!(move_lines(&prompt::Action::DeleteItem, None).is_empty());
+    }
+
+    #[test]
+    fn a_folder_write_asks_the_terminal_naming_the_folder_and_what_is_done_to_it() {
+        let folder = prompt::Subject::VaultFolder { folder: "Work/Bank".to_owned() };
+        for (action, expected, details) in [
+            (
+                prompt::Action::RenameFolder { to: "Money".into() },
+                TerminalAction::Rename,
+                vec!["New name: \"Money\".".to_owned()],
+            ),
+            (
+                prompt::Action::MoveFolder { into: Some("Home".into()) },
+                TerminalAction::Move,
+                vec!["Into the folder \"Home\".".to_owned()],
+            ),
+            (
+                prompt::Action::MoveFolder { into: None },
+                TerminalAction::Move,
+                vec!["To the top level.".to_owned()],
+            ),
+            (
+                prompt::Action::TrashFolder { items: 3 },
+                TerminalAction::Trash,
+                vec!["The folder holds 3 item(s).".to_owned()],
+            ),
+            (
+                prompt::Action::RestoreFolder { items: 0 },
+                TerminalAction::Restore,
+                vec!["The folder holds 0 item(s).".to_owned()],
+            ),
+            (
+                prompt::Action::DeleteFolder { items: 2 },
+                TerminalAction::Delete,
+                vec![
+                    "The folder holds 2 item(s).".to_owned(),
+                    "The database has no recycle bin turned on: the folder and everything in it \
+                     are deleted for good."
+                        .to_owned(),
+                ],
+            ),
+        ] {
+            let request = prompt::PromptRequest {
+                ask: prompt::Ask::MasterPassword,
+                action: action.clone(),
+                subject: folder.clone(),
+                ..passphrase_request(10_000)
+            };
+            let ask = terminal_ask(&request).unwrap();
+            assert_eq!(
+                (ask.ask, ask.action, ask.subject, ask.details),
+                (
+                    TerminalSecret::MasterPassword,
+                    expected,
+                    TerminalSubject::VaultFolder { folder: "Work/Bank".to_owned() },
+                    details
+                ),
+                "(terminal ask for {action:?})"
+            );
+        }
+        assert!(folder_lines(&prompt::Action::TrashItem).is_empty());
     }
 
     #[test]

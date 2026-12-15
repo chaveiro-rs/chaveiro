@@ -12,9 +12,9 @@ use chaveiro_passgen as generator;
 use chaveiro_proto::{
     CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, PasswordRules, Problem,
     ProblemKind, Request, Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer,
-    TerminalAsk, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldValue, VaultIdentity,
-    VaultIdentityChanges, VaultItem, VaultLogin, VaultNewSshKey, VaultQuickUnlock, VaultState,
-    capability,
+    TerminalAsk, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldValue, VaultFolder,
+    VaultIdentity, VaultIdentityChanges, VaultItem, VaultLogin, VaultNewSshKey, VaultQuickUnlock,
+    VaultState, capability,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -292,6 +292,11 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultRm { .. }
             | Command::VaultMove { .. }
             | Command::VaultRestore { .. }
+            | Command::VaultFolderList { .. }
+            | Command::VaultFolderRename { .. }
+            | Command::VaultFolderMove { .. }
+            | Command::VaultFolderRemove { .. }
+            | Command::VaultFolderRestore { .. }
             | Command::SshNew { .. }
             | Command::SshImport { .. }
             | Command::VaultKeepassCreate { .. }
@@ -1179,11 +1184,30 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Command::VaultRm { json, .. } => ("vault rm", *json),
         Command::VaultMove { json, .. } => ("vault move", *json),
         Command::VaultRestore { json, .. } => ("vault restore", *json),
+        Command::VaultFolderRename { json, .. } => ("vault folder rename", *json),
+        Command::VaultFolderMove { json, .. } => ("vault folder move", *json),
+        Command::VaultFolderRemove { json, .. } => ("vault folder remove", *json),
+        Command::VaultFolderRestore { json, .. } => ("vault folder restore", *json),
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
     if let Command::VaultMove { item, to, .. } = command {
         return move_in_vault(client, item, to, json, notice, terminal);
+    }
+    if let Some((request, change)) = folder_request(command) {
+        // An agent older than the folder commands answers unknown-request before any dialog.
+        if the_dialog_asks(client, terminal.is_some())? {
+            notice(write_notice());
+        }
+        return match send(client, &request, terminal)? {
+            Response::VaultFolderWritten(answer) if json => {
+                Ok(Zeroizing::new(pretty_json(&answer)))
+            }
+            Response::VaultFolderWritten(answer) => {
+                Ok(Zeroizing::new(render::vault_folder_written(change, &answer)))
+            }
+            _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
+        };
     }
     let orders_fields = match command {
         Command::VaultEdit { changes, .. } => changes.field_order.is_some(),
@@ -1265,6 +1289,28 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         }
         _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
     }
+}
+
+/// The request a folder write command sends, and what its answer is about; `None` for any
+/// other command.
+fn folder_request(command: &Command) -> Option<(Request, render::FolderChange)> {
+    Some(match command {
+        Command::VaultFolderRename { folder, name, .. } => (
+            Request::VaultFolderRename { folder: folder.clone(), name: name.clone() },
+            render::FolderChange::Renamed,
+        ),
+        Command::VaultFolderMove { folder, into, .. } => (
+            Request::VaultFolderMove { folder: folder.clone(), parent: into.clone() },
+            render::FolderChange::Moved,
+        ),
+        Command::VaultFolderRemove { folder, .. } => {
+            (Request::VaultFolderRemove { folder: folder.clone() }, render::FolderChange::Removed)
+        }
+        Command::VaultFolderRestore { folder, .. } => {
+            (Request::VaultFolderRestore { folder: folder.clone() }, render::FolderChange::Restored)
+        }
+        _ => return None,
+    })
 }
 
 /// `chaveiro vault move`: refused before anything is sent when the agent does not list
@@ -1443,6 +1489,11 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_vault(client, notice, offers_terminal)?;
             Request::VaultGet { item: item.clone(), field: field.clone(), prompt: true }
         }
+        // The agent lists every folder; `--trash` picks among them here.
+        Command::VaultFolderList { .. } => {
+            announce_a_locked_vault(client, notice, offers_terminal)?;
+            Request::VaultFolders { prompt: true }
+        }
         Command::VaultKeepassCreate { path, key_file, .. } => {
             let path = absolute_file("vault keepass create", path)?;
             let key_file =
@@ -1484,6 +1535,10 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultRm { .. }
         | Command::VaultMove { .. }
         | Command::VaultRestore { .. }
+        | Command::VaultFolderRename { .. }
+        | Command::VaultFolderMove { .. }
+        | Command::VaultFolderRemove { .. }
+        | Command::VaultFolderRestore { .. }
         | Command::SshNew { .. }
         | Command::SshImport { .. }
         | Command::VaultGenerate { .. } => {
@@ -1544,6 +1599,11 @@ pub fn execute<S: Read + Write + Sync>(
             Command::VaultList { search, folder, json: false, .. },
             Response::VaultItems { items },
         ) => render::vault_items(style, &in_folder(items, folder.as_deref()), search.as_deref()),
+        (Command::VaultFolderList { trash, json }, Response::VaultFolders { folders }) => {
+            let shown: Vec<VaultFolder> =
+                folders.into_iter().filter(|folder| folder.trashed == *trash).collect();
+            if *json { pretty_json(&shown) } else { render::vault_folders(style, &shown, *trash) }
+        }
         (Command::VaultGet { json: true, .. }, Response::VaultField(field)) => {
             return Ok(released_field_json(&ReleasedField::pin(field)));
         }
@@ -1896,6 +1956,171 @@ mod tests {
             sent.ends_with("{\"version\":1,\"request\":\"vault-trashed\"}\n"),
             "(vault list --trash): expected a vault-trashed request | received: {sent}"
         );
+    }
+
+    fn folder_listing() -> Response {
+        Response::VaultFolders {
+            folders: vec![
+                VaultFolder { path: "Work".into(), items: 3, trashed: false },
+                VaultFolder { path: "Work/Servers".into(), items: 1, trashed: false },
+                VaultFolder { path: "Old".into(), items: 0, trashed: true },
+            ],
+        }
+    }
+
+    #[test]
+    fn folder_list_asks_for_the_folders_and_shows_those_the_trash_flag_picks() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let list = |trash, json| Command::VaultFolderList { trash, json };
+
+        let (result, sent, _) =
+            converse(&list(false, false), &[unlocked.clone(), folder_listing()]);
+        let text = result.unwrap();
+        assert!(
+            text.contains("Work/Servers") && !text.contains("Old"),
+            "(vault folder list): expected the folders outside the recycle bin | received: {text}"
+        );
+        assert!(
+            sent.ends_with("{\"version\":1,\"request\":\"vault-folders\"}\n"),
+            "(vault folder list): expected a vault-folders request | received: {sent}"
+        );
+
+        let (result, _, _) = converse(&list(true, false), &[unlocked.clone(), folder_listing()]);
+        let text = result.unwrap();
+        assert!(
+            text.contains("Old") && !text.contains("Work"),
+            "(vault folder list --trash): expected the recycle bin's folders | received: {text}"
+        );
+
+        let (result, _, _) = converse(&list(false, true), &[unlocked, folder_listing()]);
+        let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+        assert_eq!(
+            printed,
+            serde_json::json!([
+                {"path": "Work", "items": 3},
+                {"path": "Work/Servers", "items": 1}
+            ])
+        );
+    }
+
+    #[test]
+    fn folder_list_in_a_locked_vault_announces_the_dialog() {
+        let list = Command::VaultFolderList { trash: false, json: false };
+        let locked = Response::Vault(sample_vault(VaultState::Locked));
+        let (result, _, notices) = converse(&list, &[locked, folder_listing()]);
+        result.unwrap();
+        assert_eq!(notices, [unlock_notice()]);
+    }
+
+    fn folder_written_answer(now_at: Option<&str>, deleted_for_good: bool) -> Response {
+        Response::VaultFolderWritten(chaveiro_proto::VaultFolderWritten {
+            folder: "Work/Servers".into(),
+            now_at: now_at.map(str::to_owned),
+            items: 2,
+            deleted_for_good,
+            sync_problem: None,
+        })
+    }
+
+    #[test]
+    fn each_folder_write_sends_its_request_and_says_what_happened() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let cases = [
+            (
+                Command::VaultFolderRename {
+                    folder: "Work/Servers".into(),
+                    name: "Racks".into(),
+                    json: false,
+                },
+                "{\"version\":1,\"request\":\"vault-folder-rename\",\"folder\":\"Work/Servers\",\
+                 \"name\":\"Racks\"}\n",
+                folder_written_answer(Some("Work/Racks"), false),
+                "Renamed the folder Work/Servers to Work/Racks.\n",
+            ),
+            (
+                Command::VaultFolderMove { folder: "Work/Servers".into(), into: None, json: false },
+                "{\"version\":1,\"request\":\"vault-folder-move\",\"folder\":\"Work/Servers\"}\n",
+                folder_written_answer(Some("Servers"), false),
+                "Moved the folder Work/Servers to Servers.\n",
+            ),
+            (
+                Command::VaultFolderMove {
+                    folder: "Servers".into(),
+                    into: Some("Home".into()),
+                    json: false,
+                },
+                "{\"version\":1,\"request\":\"vault-folder-move\",\"folder\":\"Servers\",\
+                 \"parent\":\"Home\"}\n",
+                folder_written_answer(Some("Home/Servers"), false),
+                "Moved the folder Work/Servers to Home/Servers.\n",
+            ),
+            (
+                Command::VaultFolderRemove { folder: "Work/Servers".into(), json: false },
+                "{\"version\":1,\"request\":\"vault-folder-remove\",\"folder\":\"Work/Servers\"}\n",
+                folder_written_answer(Some("Servers"), false),
+                "Moved the folder Work/Servers and its 2 items to the recycle bin; \
+                 `chaveiro vault folder restore Servers` brings it back.\n",
+            ),
+            (
+                Command::VaultFolderRemove { folder: "Work/Servers".into(), json: false },
+                "{\"version\":1,\"request\":\"vault-folder-remove\",\"folder\":\"Work/Servers\"}\n",
+                folder_written_answer(None, true),
+                "Deleted the folder Work/Servers and its 2 items for good; it cannot be \
+                 restored.\n",
+            ),
+            (
+                Command::VaultFolderRestore { folder: "Servers".into(), json: false },
+                "{\"version\":1,\"request\":\"vault-folder-restore\",\"folder\":\"Servers\"}\n",
+                folder_written_answer(Some("Work/Servers"), false),
+                "Brought the folder Work/Servers back from the recycle bin; it is now \
+                 Work/Servers.\n",
+            ),
+        ];
+        for (command, request, answer, said) in cases {
+            let (sent, prompts, result) = write_typing(&command, &[], &[unlocked.clone(), answer]);
+            assert_eq!(result.unwrap(), said, "({command:?})");
+            assert!(
+                sent.ends_with(request),
+                "({command:?}): expected the request {request} | received: {sent}"
+            );
+            assert!(prompts.is_empty(), "({command:?}): expected nothing typed | {prompts:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_write_in_json_prints_the_answer_and_a_locked_vault_sends_nothing() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let remove = Command::VaultFolderRemove { folder: "Work/Servers".into(), json: true };
+        let (_, _, result) =
+            write_typing(&remove, &[], &[unlocked, folder_written_answer(Some("Servers"), false)]);
+        let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+        assert_eq!(
+            printed,
+            serde_json::json!({"folder": "Work/Servers", "now_at": "Servers", "items": 2})
+        );
+
+        let locked = Response::Vault(sample_vault(VaultState::Locked));
+        let (sent, _, result) = write_typing(&remove, &[], &[locked]);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "(vault folder remove): expected an unlocked vault | received: locked; `chaveiro \
+             vault unlock` first"
+        );
+        assert_eq!(sent.lines().count(), 1, "(locked): expected only the status asked: {sent}");
+    }
+
+    #[test]
+    fn a_folder_write_to_a_database_that_is_not_written_to_asks_nothing() {
+        let rename = Command::VaultFolderRename {
+            folder: "Work".into(),
+            name: "Office".into(),
+            json: false,
+        };
+        let (result, sent, notices, asked) =
+            converse_write(&rename, &[database(VaultState::Unlocked)]);
+        assert_eq!(result.unwrap_err().to_string(), NOT_WRITTEN_TO);
+        assert!(notices.is_empty() && asked.is_empty(), "received: {notices:?} {asked:?}");
+        assert_eq!(sent.lines().count(), 1, "received: {sent}");
     }
 
     #[test]

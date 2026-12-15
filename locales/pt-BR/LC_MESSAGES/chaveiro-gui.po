@@ -263,6 +263,74 @@ msgstr "Sem pasta"
 msgid "Optional, such as Work/Servers"
 msgstr "Opcional, como Trabalho/Servidores"
 
+msgid "Type the master password in the chaveiro dialog to rename the folder {folder}…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para renomear a pasta {folder}…"
+
+msgid "Type the master password in the chaveiro dialog to move the folder {folder}…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para mover a pasta {folder}…"
+
+msgid "Type the master password in the chaveiro dialog to move the folder {folder} to the recycle bin…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para mover a pasta {folder} para a lixeira…"
+
+msgid "Type the master password in the chaveiro dialog to delete the folder {folder} for good…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para apagar de vez a pasta {folder}…"
+
+msgid "Type the master password in the chaveiro dialog to restore the folder {folder}…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para restaurar a pasta {folder}…"
+
+msgid "Approve in the chaveiro dialog to rename the folder {folder}…"
+msgstr "Aprove no diálogo do chaveiro para renomear a pasta {folder}…"
+
+msgid "Approve in the chaveiro dialog to move the folder {folder}…"
+msgstr "Aprove no diálogo do chaveiro para mover a pasta {folder}…"
+
+msgid "Approve in the chaveiro dialog to move the folder {folder} to the recycle bin…"
+msgstr "Aprove no diálogo do chaveiro para mover a pasta {folder} para a lixeira…"
+
+msgid "Approve in the chaveiro dialog to delete the folder {folder} for good…"
+msgstr "Aprove no diálogo do chaveiro para apagar de vez a pasta {folder}…"
+
+msgid "Approve in the chaveiro dialog to restore the folder {folder}…"
+msgstr "Aprove no diálogo do chaveiro para restaurar a pasta {folder}…"
+
+msgid "Top level"
+msgstr "Nível superior"
+
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] "{count} item"
+msgstr[1] "{count} itens"
+
+msgid "The name cannot be empty."
+msgstr "O nome não pode ficar vazio."
+
+msgid "The name cannot contain a /: it is one name, not a path."
+msgstr "O nome não pode ter uma /: é um nome só, não um caminho."
+
+msgid "Another folder in the same place already has this name."
+msgstr "Outra pasta no mesmo lugar já tem este nome."
+
+msgid "There is no other folder to move it to."
+msgstr "Não há outra pasta para onde movê-la."
+
+msgid "This database has no folders."
+msgstr "Este banco de dados não tem pastas."
+
+msgid "In the recycle bin with {count} item. Restoring puts it back in the folder it was removed from."
+msgid_plural "In the recycle bin with {count} items. Restoring puts it back in the folder it was removed from."
+msgstr[0] "Na lixeira com {count} item. Restaurar a devolve à pasta de onde foi removida."
+msgstr[1] "Na lixeira com {count} itens. Restaurar a devolve à pasta de onde foi removida."
+
+msgid "Deletes the folder and the {count} item in it for good: this database has no recycle bin."
+msgid_plural "Deletes the folder and the {count} items in it for good: this database has no recycle bin."
+msgstr[0] "Apaga de vez a pasta e o {count} item dentro dela: este banco de dados não tem lixeira."
+msgstr[1] "Apaga de vez a pasta e os {count} itens dentro dela: este banco de dados não tem lixeira."
+
+msgid "Moves the folder and the {count} item in it to the recycle bin, where this list can restore it."
+msgid_plural "Moves the folder and the {count} items in it to the recycle bin, where this list can restore it."
+msgstr[0] "Move a pasta e o {count} item dentro dela para a lixeira, de onde esta lista pode restaurá-la."
+msgstr[1] "Move a pasta e os {count} itens dentro dela para a lixeira, de onde esta lista pode restaurá-la."
+
 msgid "Optional"
 msgstr "Opcional"
 
@@ -845,8 +913,51 @@ msgstr "Retirado: nada foi apagado."
 msgid "Withdrawn: nothing moved to the trash."
 msgstr "Retirado: nada foi movido para a lixeira."
 
+msgid "Withdrawn: no folder renamed."
+msgstr "Retirado: nenhuma pasta foi renomeada."
+
+msgid "Withdrawn: no folder moved."
+msgstr "Retirado: nenhuma pasta foi movida."
+
+msgid "Withdrawn: no folder moved to the recycle bin."
+msgstr "Retirado: nenhuma pasta foi movida para a lixeira."
+
+msgid "Withdrawn: no folder deleted."
+msgstr "Retirado: nenhuma pasta foi apagada."
+
+msgid "Withdrawn: no folder restored."
+msgstr "Retirado: nenhuma pasta foi restaurada."
+
 msgid "list the trash"
 msgstr "listar a lixeira"
+
+msgid "Save or cancel the open form first: it holds a folder name that a change to the folders would leave behind."
+msgstr "Salve ou cancele antes o formulário aberto: ele guarda o nome de uma pasta que uma mudança nas pastas deixaria para trás."
+
+msgid "list the folders"
+msgstr "listar as pastas"
+
+msgid "Changed the folder {folder}, but this device shows the change only after the next sync: {problem}"
+msgstr "A pasta {folder} foi alterada, mas este dispositivo só mostra a mudança depois da próxima sincronização: {problem}"
+
+msgid "Renamed the folder {folder} to {now_at}."
+msgstr "Pasta {folder} renomeada para {now_at}."
+
+msgid "Moved the folder {folder} to {now_at}."
+msgstr "Pasta {folder} movida para {now_at}."
+
+msgid "Deleted the folder {folder} and its {count} item for good; it cannot be restored."
+msgid_plural "Deleted the folder {folder} and its {count} items for good; it cannot be restored."
+msgstr[0] "Pasta {folder} e o {count} item dela apagados de vez; não podem ser restaurados."
+msgstr[1] "Pasta {folder} e os {count} itens dela apagados de vez; não podem ser restaurados."
+
+msgid "Moved the folder {folder} and its {count} item to the recycle bin; the folders list can restore it."
+msgid_plural "Moved the folder {folder} and its {count} items to the recycle bin; the folders list can restore it."
+msgstr[0] "Pasta {folder} e o {count} item dela movidos para a lixeira; a lista de pastas pode restaurá-la."
+msgstr[1] "Pasta {folder} e os {count} itens dela movidos para a lixeira; a lista de pastas pode restaurá-la."
+
+msgid "Restored the folder {folder} to {now_at}."
+msgstr "Pasta {folder} restaurada para {now_at}."
 
 msgid "The server took the change to {name}, but this device shows it only after the next sync: {problem}"
 msgstr "O servidor aceitou a alteração em {name}, mas este dispositivo só a mostra depois da próxima sincronização: {problem}"
@@ -1983,6 +2094,12 @@ msgstr "Não restaurado"
 msgid "Not created"
 msgstr "Não criada"
 
+msgid "Not renamed"
+msgstr "Não renomeada"
+
+msgid "Not moved to the recycle bin"
+msgstr "Não movida para a lixeira"
+
 msgid "save again"
 msgstr "salvar novamente"
 
@@ -2007,6 +2124,21 @@ msgstr "restaurar"
 msgid "create the key"
 msgstr "criar a chave"
 
+msgid "rename the folder"
+msgstr "renomear a pasta"
+
+msgid "move the folder"
+msgstr "mover a pasta"
+
+msgid "move the folder to the recycle bin"
+msgstr "mover a pasta para a lixeira"
+
+msgid "delete the folder for good"
+msgstr "apagar a pasta de vez"
+
+msgid "restore the folder"
+msgstr "restaurar a pasta"
+
 msgid "{not_done}: denied in the dialog."
 msgstr "{not_done}: negado no diálogo."
 
@@ -2024,6 +2156,15 @@ msgstr "{not_done}: o cofre está bloqueado. Desbloqueie-o antes de {again}."
 
 msgid "{not_done}: no account is logged in on this device. Log in, then {again}."
 msgstr "{not_done}: nenhuma conta está conectada neste dispositivo. Entre antes de {again}."
+
+msgid "{not_done}: the folder is no longer where this window listed it. The list is read again."
+msgstr "{not_done}: a pasta não está mais onde esta janela a listou. A lista é lida de novo."
+
+msgid "{not_done}: the database changed elsewhere since this window read it, so nothing was written. The folders are read again; make the change again."
+msgstr "{not_done}: o banco de dados mudou em outro lugar desde que esta janela o leu, então nada foi gravado. As pastas são lidas de novo; faça a alteração outra vez."
+
+msgid "{not_done}: the database could not be read or written. The folders are read again; look at them before you {again}.\n{message}"
+msgstr "{not_done}: não foi possível ler ou gravar o banco de dados. As pastas são lidas de novo; confira-as antes de {again}.\n{message}"
 
 msgid "{not_done}: the item changed on another device since the last sync. Sync (Ctrl+R) to bring the newer version, then make the change again."
 msgstr "{not_done}: o item mudou em outro dispositivo desde a última sincronização. Sincronize (Ctrl+R) para trazer a versão mais nova e, depois, faça a alteração de novo."
@@ -2130,6 +2271,66 @@ msgid "{n} problem"
 msgid_plural "{n} problems"
 msgstr[0] "{n} problema"
 msgstr[1] "{n} problemas"
+
+msgid "{}, in the recycle bin"
+msgstr "{}, na lixeira"
+
+msgid "New name of the folder"
+msgstr "Novo nome da pasta"
+
+msgid "Rename"
+msgstr "Renomear"
+
+msgid "Folder to move it to"
+msgstr "Pasta para onde movê-la"
+
+msgid "Move"
+msgstr "Mover"
+
+msgid "Delete for good"
+msgstr "Apagar de vez"
+
+msgid "Move to the recycle bin"
+msgstr "Mover para a lixeira"
+
+msgid "Restore"
+msgstr "Restaurar"
+
+msgid "Withdraw"
+msgstr "Retirar"
+
+msgid "Withdraw the request and close the dialog"
+msgstr "Retirar a solicitação e fechar o diálogo"
+
+msgid "Folders"
+msgstr "Pastas"
+
+msgid "The folders as the database holds them, empty ones and those in the recycle bin included."
+msgstr "As pastas como o banco de dados as guarda, com as vazias e as da lixeira."
+
+msgid "Reading the folders…"
+msgstr "Lendo as pastas…"
+
+msgid "Folders of the database"
+msgstr "Pastas do banco de dados"
+
+msgid "RENAME"
+msgstr "RENOMEAR"
+
+msgid "One name: not empty, and no /."
+msgstr "Um nome só: não vazio e sem /."
+
+msgid "MOVE TO"
+msgstr "MOVER PARA"
+
+msgid "DELETE"
+msgstr "APAGAR"
+
+msgid "REMOVE"
+msgstr "REMOVER"
+
+msgid "RESTORE"
+msgstr "RESTAURAR"
 
 msgid "Move up"
 msgstr "Mover para cima"
@@ -2289,14 +2490,8 @@ msgstr "Gerar outra senha"
 msgid "Enter saves · Esc cancels"
 msgstr "Enter salva · Esc cancela"
 
-msgid "Withdraw"
-msgstr "Retirar"
-
 msgid "Cancel"
 msgstr "Cancelar"
-
-msgid "Withdraw the request and close the dialog"
-msgstr "Retirar a solicitação e fechar o diálogo"
 
 msgid "Save"
 msgstr "Salvar"
@@ -2506,9 +2701,6 @@ msgstr "Mover para o cofre"
 msgid "{} · {}"
 msgstr "{} · {}"
 
-msgid "Restore"
-msgstr "Restaurar"
-
 msgid "Restore {} from the trash"
 msgstr "Restaurar {} da lixeira"
 
@@ -2517,9 +2709,6 @@ msgstr "Editar"
 
 msgid "Edit {}"
 msgstr "Editar {}"
-
-msgid "Delete for good"
-msgstr "Apagar de vez"
 
 msgid "Delete {} for good"
 msgstr "Apagar {} de vez"
@@ -2562,6 +2751,9 @@ msgstr[1] "Buscar {n} itens"
 
 msgid "Search the vault"
 msgstr "Buscar no cofre"
+
+msgid "Rename, move, remove and restore the database's folders"
+msgstr "Renomear, mover, remover e restaurar as pastas do banco de dados"
 
 msgid "Syncing"
 msgstr "Sincronizando"

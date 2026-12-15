@@ -127,6 +127,16 @@ pub enum Job {
         /// The key, boxed to keep every job small.
         key: Box<NewKeyJob>,
     },
+    /// The folders of a KeePass database, empty ones and those in its recycle bin included.
+    /// Group names and counts only: no secret.
+    FetchFolders,
+    /// A write to a folder of a KeePass database; the daemon asks in its dialog first.
+    WriteFolder {
+        /// Which write of the window this is, as for [`Job::WriteItem`].
+        write: u64,
+        /// What it does.
+        what: FolderWrite,
+    },
     /// A new window in place of this one, which then ends: see
     /// [`crate::model::AppModel::replacement_if_due`].
     ReplaceWindow,
@@ -203,6 +213,64 @@ pub enum ItemWrite {
         /// The vault it goes to, by its name in the configuration.
         to: String,
     },
+}
+
+/// What a [`Job::WriteFolder`] does to a folder. A folder is named by its path, as
+/// [`chaveiro_proto::VaultFolder::path`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderWrite {
+    /// Gives the folder a new name: one name, not a path.
+    Rename {
+        /// The folder's path.
+        folder: String,
+        /// Its new name.
+        name: String,
+    },
+    /// Moves the folder, with all it holds, into another folder or to the top level.
+    Move {
+        /// The folder's path.
+        folder: String,
+        /// The folder it goes into; `None` for the top level.
+        parent: Option<String>,
+    },
+    /// Removes the folder with all it holds: to the recycle bin, or for good where the
+    /// database has none.
+    Remove {
+        /// The folder's path.
+        folder: String,
+    },
+    /// Brings a folder back out of the recycle bin.
+    Restore {
+        /// The folder's path below the recycle bin.
+        folder: String,
+    },
+}
+
+impl FolderWrite {
+    /// The request that carries the write out.
+    pub(crate) fn request(&self) -> Request {
+        match self {
+            Self::Rename { folder, name } => {
+                Request::VaultFolderRename { folder: folder.clone(), name: name.clone() }
+            }
+            Self::Move { folder, parent } => {
+                Request::VaultFolderMove { folder: folder.clone(), parent: parent.clone() }
+            }
+            Self::Remove { folder } => Request::VaultFolderRemove { folder: folder.clone() },
+            Self::Restore { folder } => Request::VaultFolderRestore { folder: folder.clone() },
+        }
+    }
+
+    /// The path of the folder the write is about.
+    #[must_use]
+    pub fn folder(&self) -> &str {
+        match self {
+            Self::Rename { folder, .. }
+            | Self::Move { folder, .. }
+            | Self::Remove { folder }
+            | Self::Restore { folder } => folder,
+        }
+    }
 }
 
 /// A new item of a type other than a login, as [`ItemWrite::CreateTyped`] sends it.
@@ -351,6 +419,9 @@ impl Job {
             }
             Self::WriteItem { what, .. } => what.request(),
             Self::FetchTrash => Request::VaultTrashed { search: None, prompt: false },
+            // Like the items: in the background, never asking for the master password.
+            Self::FetchFolders => Request::VaultFolders { prompt: false },
+            Self::WriteFolder { what, .. } => what.request(),
             Self::ReplaceWindow => Request::ReplaceWindow,
             // Not sent through `call`: see `run_job`.
             Self::CheckStanding => Request::Watch,
@@ -374,6 +445,8 @@ impl Job {
             | Self::SetQuickUnlock { .. }
             | Self::GetField { .. }
             | Self::WriteItem { .. }
+            | Self::FetchFolders
+            | Self::WriteFolder { .. }
             | Self::CreateSshKey { .. } => true,
             Self::LockVaults
             | Self::LockKeys { .. }
@@ -392,7 +465,9 @@ impl Job {
     #[must_use]
     pub const fn write_number(&self) -> Option<u64> {
         match self {
-            Self::WriteItem { write, .. } | Self::CreateSshKey { write, .. } => Some(*write),
+            Self::WriteItem { write, .. }
+            | Self::CreateSshKey { write, .. }
+            | Self::WriteFolder { write, .. } => Some(*write),
             _ => None,
         }
     }
@@ -1205,6 +1280,12 @@ mod tests {
         assert!(Job::FetchItems.is_vault_scoped() && Job::Unlock.is_vault_scoped());
         let write = Job::WriteItem { write: 1, what: ItemWrite::Restore { item_id: "1".into() } };
         assert!(write.is_vault_scoped(), "(restore): expected it for the item's vault");
+        let folders =
+            Job::WriteFolder { write: 2, what: FolderWrite::Remove { folder: "Work".into() } };
+        assert!(
+            Job::FetchFolders.is_vault_scoped() && folders.is_vault_scoped(),
+            "(folders): expected the folder jobs for the folder's vault"
+        );
         for agent_wide in [
             Job::LockVaults,
             Job::LockKeys { key: None },
@@ -1215,6 +1296,77 @@ mod tests {
             Job::ReplaceWindow,
         ] {
             assert!(!agent_wide.is_vault_scoped(), "(job {agent_wide:?}): expected no vault");
+        }
+    }
+
+    /// The `keepass` fixture, its dialogs as slow as `dialog_ms` says.
+    fn keepass_fixture(dialog_ms: u64) -> Arc<FixtureDaemon> {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/keepass");
+        Arc::new(
+            FixtureDaemon::with_scenario(&directory, |scenario| scenario.dialog_ms = dialog_ms)
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_folder_write_finishes_with_the_new_path_and_a_withdrawn_one_changes_nothing() {
+        let fixture = keepass_fixture(0);
+        let daemon: Arc<dyn Daemon> = Arc::clone(&fixture) as Arc<dyn Daemon>;
+        let (sink, events) = channel_sink();
+        let job = Job::WriteFolder {
+            write: 3,
+            what: FolderWrite::Rename { folder: "Work".into(), name: "Job".into() },
+        };
+        start_withdrawable_job(&daemon, None, job, Withdrawal::default(), &sink);
+        match events.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::Finished {
+                outcome: Ok(Response::VaultFolderWritten(written)), job, ..
+            }) => {
+                assert_eq!(job.write_number(), Some(3));
+                assert_eq!(written.now_at.as_deref(), Some("Job"), "(rename): the new path");
+            }
+            other => panic!("(rename Work): expected the written folder | received: {other:?}"),
+        }
+
+        // A dialog nobody answers for a minute, withdrawn after the window gave up on it.
+        let slow = keepass_fixture(60_000);
+        let daemon: Arc<dyn Daemon> = Arc::clone(&slow) as Arc<dyn Daemon>;
+        let withdrawal = Withdrawal::default();
+        let job =
+            Job::WriteFolder { write: 4, what: FolderWrite::Remove { folder: "Work".into() } };
+        start_withdrawable_job(&daemon, None, job, withdrawal.clone(), &sink);
+        thread::sleep(Duration::from_millis(100));
+        withdrawal.withdraw();
+        match events.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::Finished { outcome: Err(DaemonError::Refused(refusal)), job, .. }) => {
+                assert_eq!(job.write_number(), Some(4));
+                assert_eq!(refusal.reason.as_deref(), Some("cancelled"));
+            }
+            other => panic!("(withdrawn remove): expected it cancelled | received: {other:?}"),
+        }
+        let Ok(Response::VaultFolders { folders }) =
+            slow.call(&Request::VaultFolders { prompt: false })
+        else {
+            panic!("(vault-folders): expected the folders");
+        };
+        assert!(
+            folders.iter().any(|folder| folder.path == "Work" && !folder.trashed),
+            "(withdrawn remove): expected Work still outside the bin | received: {folders:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_write_names_its_folder_and_its_action() {
+        use crate::folder_panel::FolderAction;
+        let writes = [
+            (FolderWrite::Rename { folder: "A".into(), name: "B".into() }, FolderAction::Rename),
+            (FolderWrite::Move { folder: "A".into(), parent: None }, FolderAction::Move),
+            (FolderWrite::Remove { folder: "A".into() }, FolderAction::Remove),
+            (FolderWrite::Restore { folder: "A".into() }, FolderAction::Restore),
+        ];
+        for (write, action) in writes {
+            assert_eq!(write.folder(), "A", "(folder of {write:?})");
+            assert_eq!(write.action(), action, "(action of {write:?})");
         }
     }
 
@@ -1535,6 +1687,29 @@ mod tests {
                 Job::WriteItem { write: 5, what: ItemWrite::Restore { item_id: "1".into() } },
                 "vault-restore",
             ),
+            (Job::FetchFolders, "vault-folders"),
+            (
+                Job::WriteFolder {
+                    write: 8,
+                    what: FolderWrite::Rename { folder: "Work".into(), name: "Job".into() },
+                },
+                "vault-folder-rename",
+            ),
+            (
+                Job::WriteFolder {
+                    write: 8,
+                    what: FolderWrite::Move { folder: "Work".into(), parent: None },
+                },
+                "vault-folder-move",
+            ),
+            (
+                Job::WriteFolder { write: 8, what: FolderWrite::Remove { folder: "Work".into() } },
+                "vault-folder-remove",
+            ),
+            (
+                Job::WriteFolder { write: 8, what: FolderWrite::Restore { folder: "Old".into() } },
+                "vault-folder-restore",
+            ),
         ];
         let typed = [
             (TypedItem::Note(VaultNote::default()), "vault-create-note"),
@@ -1563,7 +1738,8 @@ mod tests {
                 name.starts_with("vault-create")
                     || name.starts_with("vault-edit")
                     || name == "vault-trash"
-                    || name == "vault-restore",
+                    || name == "vault-restore"
+                    || name.starts_with("vault-folder-"),
                 "(job {name}): expected only writes to be withdrawable"
             );
         }

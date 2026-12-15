@@ -14,11 +14,13 @@ import { ActivityPane } from "activity.slint";
 import { SettingsPane } from "settings.slint";
 import { TrayIcon } from "tray.slint";
 import { CustomLineProbe } from "form.slint";
+import { FolderLinesProbe } from "folders.slint";
 
 // `CustomLineProbe` is exported for the tests that measure a custom field's row on its own,
 // `QuickUnlockToggleProbe` for those that hover the toggle, `MoveToMenuProbe` for those that
-// open the Move to menu and choose in it.
-export { Actions, App, UiState, TrayIcon, CustomLineProbe, ListFooterProbe, MoveToMenuProbe, QuickUnlockToggleProbe }
+// open the Move to menu and choose in it, `FolderLinesProbe` for those that measure how
+// narrow the folders panel's actions can be.
+export { Actions, App, UiState, TrayIcon, CustomLineProbe, FolderLinesProbe, ListFooterProbe, MoveToMenuProbe, QuickUnlockToggleProbe }
 
 component NavItem inherits Rectangle {
     in property <image> icon;

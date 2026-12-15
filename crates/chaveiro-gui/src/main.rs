@@ -26,6 +26,7 @@ use chaveiro_gui::daemon::{ControlDaemon, Daemon, Withdrawal};
 use chaveiro_gui::fields::FieldLook;
 #[cfg(feature = "fixtures")]
 use chaveiro_gui::fixture::FixtureDaemon;
+use chaveiro_gui::folder_panel::FolderAction;
 use chaveiro_gui::item_editor::{ItemEdit, ItemEditorView, ItemKind};
 use chaveiro_gui::key_creator::{KeyCreatorView, NewKeyEdit};
 use chaveiro_gui::login_editor::{LoginEdit, LoginEditorView, SecretSlot};
@@ -38,7 +39,8 @@ use chaveiro_gui::settings_page::{
 };
 use chaveiro_gui::tray::{self, TrayPresence};
 use chaveiro_gui::view::{
-    self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, Tone, VaultScreen, View,
+    self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, FoldersView, Tone,
+    VaultScreen, View,
 };
 use chaveiro_gui::worker::{self, Event, EventSink, FieldPurpose, Job, Poller, Watcher};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
@@ -347,6 +349,52 @@ fn connect_login_actions(actions: &Actions<'_>) {
     });
     actions
         .on_withdraw_write(|| with_shell(|shell| shell.update(|model, _| model.withdraw_write())));
+    actions.on_folders_open(|open| {
+        with_shell(|shell| {
+            shell.update(|model, now| {
+                if open {
+                    return model.open_folders(now);
+                }
+                model.close_folders();
+                Vec::new()
+            })
+        });
+    });
+    actions.on_folder_select(|index| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.select_folder(usize::try_from(index).unwrap_or(usize::MAX));
+                Vec::new()
+            })
+        });
+    });
+    actions.on_folder_rename_text(|text| {
+        let text = text.to_string();
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.type_folder_name(text);
+                Vec::new()
+            })
+        });
+    });
+    actions.on_folder_choose_target(|index| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.choose_folder_target(usize::try_from(index).unwrap_or(usize::MAX));
+                Vec::new()
+            })
+        });
+    });
+    actions.on_folder_change(|action| {
+        let action = match action.as_str() {
+            "rename" => FolderAction::Rename,
+            "move" => FolderAction::Move,
+            "remove" => FolderAction::Remove,
+            "restore" => FolderAction::Restore,
+            _ => return,
+        };
+        with_shell(|shell| shell.update(|model, _| model.change_folder(action)));
+    });
     // The name and the favorite belong to whichever form is open.
     actions.on_form_text(move |what, index, text| {
         let text = text.to_string();
@@ -718,6 +766,8 @@ struct Shell {
     new_key: NewKeyRows,
     /// The rows of the Settings page, kept for the same reason.
     settings: SettingsRows,
+    /// The lists of the folders panel, kept for the same reason.
+    folders: FolderRows,
     /// The window was closed; the process waits for the clipboard to be cleared.
     closing: Cell<bool>,
     /// Whether the window has a tray icon, and so whether closing hides it there.
@@ -774,6 +824,7 @@ impl Shell {
             custom_fields: CustomFieldRows::default(),
             new_key: NewKeyRows::default(),
             settings: SettingsRows::default(),
+            folders: FolderRows::default(),
             closing: Cell::new(false),
             presence: Cell::new(TrayPresence::Off),
             tray: RefCell::new(None),
@@ -894,6 +945,7 @@ impl Shell {
         self.custom_fields.attach(&app);
         self.new_key.attach(&app);
         self.settings.attach(&app);
+        self.folders.attach(&app);
     }
 
     /// Runs `change` on the model, carries out what it asks for, and shows the result.
@@ -1280,6 +1332,7 @@ impl Shell {
         app.set_write_blocked(writes.blocked.as_str().into());
         app.set_write_waiting(writes.waiting);
         app.set_write_wait_text(writes.wait_text.as_str().into());
+        self.folders.show(&app, &vault.folders);
         // The login form first: closed, it says the form waits for nothing, and the item
         // form, when it is the one open, says otherwise after it.
         self.login_form.show(&app, vault.editor.as_ref());
@@ -1724,6 +1777,67 @@ impl CustomFieldRows {
                 .collect()
         };
         sync_rows(&self.rows, rows);
+    }
+}
+
+/// The lists of the folders panel, kept from one frame to the next so that the list keeps
+/// its scroll and the combo box its choice.
+#[derive(Default)]
+struct FolderRows {
+    rows: Rc<VecModel<ui::FolderRow>>,
+    targets: Rc<VecModel<SharedString>>,
+}
+
+impl FolderRows {
+    fn attach(&self, app: &App<'_>) {
+        app.set_folder_rows(ModelRc::from(
+            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::FolderRow>>
+        ));
+        app.set_folder_targets(ModelRc::from(
+            Rc::clone(&self.targets) as Rc<dyn Model<Data = SharedString>>
+        ));
+    }
+
+    fn show(&self, app: &App<'_>, view: &FoldersView) {
+        app.set_folders_offered(view.offered);
+        app.set_folders_open(view.open);
+        app.set_folders_loading(view.loading);
+        app.set_folders_problem(view.problem.as_str().into());
+        app.set_folders_empty_text(view.empty_text.as_str().into());
+        sync_rows(
+            &self.rows,
+            view.rows
+                .iter()
+                .map(|row| ui::FolderRow {
+                    name: row.name.as_str().into(),
+                    path: row.path.as_str().into(),
+                    depth: count(row.depth),
+                    items: row.items.as_str().into(),
+                    trashed: row.trashed,
+                })
+                .collect(),
+        );
+        app.set_folder_selected(view.selected.map_or(-1, count));
+        app.set_folder_selected_name(view.selected_name.as_str().into());
+        app.set_folder_selected_trashed(view.selected_trashed);
+        // The box writes the same text through its two-way binding as the user types; a write
+        // of the model's own text is not a change.
+        if app.get_folder_rename_text() != view.rename_text.as_str() {
+            app.set_folder_rename_text(view.rename_text.as_str().into());
+        }
+        app.set_folder_rename_problem(view.rename_problem.as_str().into());
+        app.set_folder_can_rename(view.can_rename);
+        sync_rows(
+            &self.targets,
+            view.targets.iter().map(|target| target.as_str().into()).collect(),
+        );
+        app.set_folder_target(count(view.target));
+        app.set_folder_can_move(view.can_move);
+        app.set_folder_move_note(view.move_note.as_str().into());
+        app.set_folder_can_remove(view.can_remove);
+        app.set_folder_remove_note(view.remove_note.as_str().into());
+        app.set_folder_can_restore(view.can_restore);
+        app.set_folder_restore_note(view.restore_note.as_str().into());
     }
 }
 

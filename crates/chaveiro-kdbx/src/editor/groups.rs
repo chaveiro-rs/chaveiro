@@ -69,6 +69,7 @@ impl Editor {
                 parent,
                 path: path.clone(),
                 in_recycle_bin: in_bin,
+                entries: group.elements().filter(|child| child.name == "Entry").count(),
             });
             for child in group.elements().filter(|child| child.name == "Group") {
                 let child_name = child.child_text("Name").unwrap_or_default();

@@ -16,6 +16,7 @@ use crate::worker::ItemWrite;
 use crate::worker::poll_once;
 use chaveiro_clipboard::{ClipboardMark, FakeClipboard, Holding};
 
+mod folders;
 mod portuguese;
 mod quick_unlock;
 mod read_only;

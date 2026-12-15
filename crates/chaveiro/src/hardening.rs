@@ -77,6 +77,12 @@ mod tests {
             &["vault", "edit", "GitHub", "--generate"],
             &["vault", "rm", "GitHub"],
             &["vault", "restore", "GitHub"],
+            // The agent may ask for the master password in this terminal.
+            &["vault", "folder", "list"],
+            &["vault", "folder", "rename", "Work", "Office"],
+            &["vault", "folder", "move", "Work", "--top-level"],
+            &["vault", "folder", "remove", "Work"],
+            &["vault", "folder", "restore", "Work"],
             &["vault", "generate"],
             &["ssh", "unlock", "work"],
             &["ssh", "new", "work"],
