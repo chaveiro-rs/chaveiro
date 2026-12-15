@@ -2534,6 +2534,10 @@ msgid "Copied, but the original changed during the move, so it was kept: the ite
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Moved, but the original was removed elsewhere during the move: the item is in the other vault only now.\n{message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "{not_done}: the copy in the other vault did not read back as written. The original is where it was.\n{message}"
 msgstr ""
 
@@ -2558,7 +2562,7 @@ msgid "{not_done}: {to} or the item's own vault is locked. Unlock it, then try a
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "{not_done}: a vault did not answer. The copy may be in {to} even so: sync that vault and look there before you try again.\n{message}"
+msgid "{not_done}: {to} did not answer the write of the copy. The copy may be there even so: sync that vault and look there before you try again.\n{message}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

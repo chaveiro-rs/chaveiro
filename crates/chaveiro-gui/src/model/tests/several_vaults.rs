@@ -629,8 +629,10 @@ fn a_move_left_in_both_vaults_says_so_and_a_refusal_says_why() {
     let cases = [
         ("source-not-removed", "in both vaults", Tone::Danger),
         ("source-changed", "in both vaults", Tone::Danger),
+        ("source-gone", "in the other vault only now", Tone::Caution),
         ("read-back-mismatch", "did not read back", Tone::Danger),
         ("not-carried", "nothing changed", Tone::Caution),
+        ("move-in-progress", "nothing changed", Tone::Caution),
     ];
     for (reason, expected, tone) in cases {
         let (_daemon, mut model, now) = both_unlocked_with_a_selection();
@@ -659,6 +661,9 @@ fn a_move_that_fails_at_the_target_names_it_and_says_what_to_do_there() {
     let locked = ControlError::new(ErrorCode::VaultLocked, "(vault home): locked".to_owned())
         .with_reason("vault-locked");
     let unanswered = ControlError::new(ErrorCode::Failed, "(vault move): no answer".to_owned())
+        .with_reason("target-unanswered");
+    // A vault that did not answer before the copy was written: nothing can be in the target.
+    let unavailable = ControlError::new(ErrorCode::Failed, "(vault move): no list".to_owned())
         .with_reason("unavailable");
     let cases = [
         (
@@ -668,10 +673,16 @@ fn a_move_that_fails_at_the_target_names_it_and_says_what_to_do_there() {
             "home or the item's own vault is locked",
         ),
         (
-            "no answer",
+            "target unanswered",
             DaemonError::Refused(unanswered),
             Tone::Danger,
-            "The copy may be in home even so: sync that vault",
+            "home did not answer the write of the copy. The copy may be there even so",
+        ),
+        (
+            "unavailable before the write",
+            DaemonError::Refused(unavailable),
+            Tone::Danger,
+            "the server did not answer",
         ),
         (
             "answer lost",
@@ -692,5 +703,13 @@ fn a_move_that_fails_at_the_target_names_it_and_says_what_to_do_there() {
             model.view(now).vault.notice.unwrap_or_else(|| panic!("({case}): expected a notice"));
         assert!(text.contains(expected), "({case}): expected {expected:?} | received: {text}");
         assert_eq!(shown_tone, tone, "({case})");
+        // Only a failure at or after the write of the copy may point the user at the target.
+        let names_a_copy = text.contains("copy");
+        assert_eq!(
+            names_a_copy,
+            case != "unavailable before the write" && case != "target locked",
+            "({case}): expected a copy in home mentioned only when one may be there | received: \
+             {text}"
+        );
     }
 }

@@ -615,6 +615,15 @@ fn move_failure_words(
                 message = message
             ),
         ),
+        // Something else removed the original during the move: only the copy is left.
+        "source-gone" => (
+            Tone::Caution,
+            tr!(
+                "Moved, but the original was removed elsewhere during the move: the item is in \
+                 the other vault only now.\n{message}",
+                message = message
+            ),
+        ),
         "read-back-mismatch" => (
             Tone::Danger,
             tr!(
@@ -630,6 +639,7 @@ fn move_failure_words(
         | "named-by-entry"
         | "invalid-folder"
         | "changed-while-asked"
+        | "move-in-progress"
         | "no-vault" => (
             Tone::Caution,
             tr!("{not_done}: nothing changed.\n{message}", not_done = not_done, message = message),
@@ -668,12 +678,13 @@ pub fn move_to_failure_words(to: &str, error: &DaemonError) -> (Tone, String) {
                 message = message
             ),
         ),
-        // A vault did not answer. If it was the write of the copy, the copy may be there.
-        (_, Some("unavailable")) => (
+        // The target did not answer the write of the copy, so the copy may be there. Any
+        // other `unavailable` came before that write and changed nothing.
+        (_, Some("target-unanswered")) => (
             Tone::Danger,
             tr!(
-                "{not_done}: a vault did not answer. The copy may be in {to} even so: sync that \
-                 vault and look there before you try again.\n{message}",
+                "{not_done}: {to} did not answer the write of the copy. The copy may be there \
+                 even so: sync that vault and look there before you try again.\n{message}",
                 not_done = not_done,
                 to = to,
                 message = message

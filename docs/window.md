@@ -278,9 +278,11 @@ The window shows the agent's words when a move fails. A refusal ("not carried", 
 an entry", and the like) changes nothing. When the copy did not read back as written, the
 original stays where it was. In two cases the item ends up in both vaults, and the notice
 is red: the original could not be removed, or it changed while the copy was written and the
-agent kept it. Compare the two copies and remove one yourself. When a vault, or the agent,
-did not answer, the other vault may hold a copy even so: the notice names it and asks you
-to sync it and look there before you try again. A locked vault is named too. Move to is absent with one
+agent kept it. Compare the two copies and remove one yourself. When something else
+removed the original during the move, the notice says the item is in the other vault only.
+When the other vault did not answer the write of the copy, or the agent did not answer at
+all, the other vault may hold a copy even so: the notice names it and asks you to sync it
+and look there before you try again. A locked vault is named too. Move to is absent with one
 vault, beside a locked vault, in the trash, and with an agent that does not list
 `vault-move`.
 

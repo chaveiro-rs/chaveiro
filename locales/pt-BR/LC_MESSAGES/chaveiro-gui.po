@@ -1920,6 +1920,9 @@ msgstr "Movido, mas não foi possível remover o original: o item agora está no
 msgid "Copied, but the original changed during the move, so it was kept: the item is in both vaults now. Compare them and remove one yourself.\n{message}"
 msgstr "Copiado, mas o original mudou durante a movimentação e foi mantido: o item agora está nos dois cofres. Compare os dois e remova um você mesmo.\n{message}"
 
+msgid "Moved, but the original was removed elsewhere during the move: the item is in the other vault only now.\n{message}"
+msgstr "Movido, mas o original foi removido em outro lugar durante a movimentação: agora o item está só no outro cofre.\n{message}"
+
 msgid "{not_done}: the copy in the other vault did not read back as written. The original is where it was.\n{message}"
 msgstr "{not_done}: a cópia no outro cofre não foi lida de volta como foi gravada. O original continua onde estava.\n{message}"
 
@@ -1938,8 +1941,8 @@ msgstr "movê-lo para o outro cofre"
 msgid "{not_done}: {to} or the item's own vault is locked. Unlock it, then try again.\n{message}"
 msgstr "{not_done}: {to} ou o cofre do próprio item está bloqueado. Desbloqueie-o e tente de novo.\n{message}"
 
-msgid "{not_done}: a vault did not answer. The copy may be in {to} even so: sync that vault and look there before you try again.\n{message}"
-msgstr "{not_done}: um cofre não respondeu. A cópia pode estar em {to} mesmo assim: sincronize esse cofre e procure lá antes de tentar de novo.\n{message}"
+msgid "{not_done}: {to} did not answer the write of the copy. The copy may be there even so: sync that vault and look there before you try again.\n{message}"
+msgstr "{not_done}: {to} não respondeu à gravação da cópia. A cópia pode estar lá mesmo assim: sincronize esse cofre e procure lá antes de tentar de novo.\n{message}"
 
 msgid "Not saved"
 msgstr "Não salvo"
