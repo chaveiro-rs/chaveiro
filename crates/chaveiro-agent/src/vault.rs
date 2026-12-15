@@ -899,6 +899,9 @@ pub enum WriteError {
     /// The client does not write this: an organization item, another kind of item, an
     /// account whose items are sealed blobs, an empty name.
     Refused(String),
+    /// More than one folder has the name a write asked for, so which one is meant is not
+    /// known. Nothing is written until the user renames one of them.
+    AmbiguousFolder(String),
     /// The server ended the session: a login comes first.
     LoginRequired(String),
     /// Anything else, in words that name what was expected and what was found. A
@@ -913,6 +916,7 @@ impl fmt::Display for WriteError {
             | Self::ItemMissing(reason)
             | Self::NotUnlocked(reason)
             | Self::Refused(reason)
+            | Self::AmbiguousFolder(reason)
             | Self::LoginRequired(reason)
             | Self::Unavailable(reason) => f.write_str(reason),
         }
@@ -1444,6 +1448,8 @@ pub trait VaultWriting {
     /// # Errors
     /// [`WriteError::Refused`] for a folder this vault has no place for, in `expected |
     /// received` words. The default refuses every folder.
+    /// [`WriteError::AmbiguousFolder`] for a name that more than one folder has: which of
+    /// them is meant is not for the vault to guess.
     fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
         Err(WriteError::Refused(format!(
             "(folder {name:?}): expected a vault that keeps items in folders | received: one \
@@ -3614,8 +3620,8 @@ pub(crate) mod tests {
         /// The folders a write may name. The fake gives each the id of its name, so the
         /// list names an item's folder by the id it was written with.
         folders: Vec<String>,
-        /// Folders with ids of their own, `(id, name)`, as an account keeps them; of two of
-        /// one name, a write names the first, as the real account does.
+        /// Folders with ids of their own, `(id, name)`, as an account keeps them; a write
+        /// that names one of two of one name is refused as ambiguous, as the real account does.
         identified_folders: Vec<(String, String)>,
         /// What items hold beyond their content, by id: none when not set.
         extras: BTreeMap<String, ItemExtras>,
@@ -4145,7 +4151,8 @@ pub(crate) mod tests {
             uris: kept.item.uris.iter().map(LoginUri::new).collect(),
             fields,
             favorite: kept.item.favorite,
-            folder_id: None,
+            // The fake gives each folder the id of its name.
+            folder_id: kept.item.folder.clone(),
         }
     }
 
@@ -4772,10 +4779,22 @@ pub(crate) mod tests {
 
     impl VaultWriting for FakeVaultAccount {
         fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
-            if let Some((id, _)) = self.identified_folders.iter().find(|(_, held)| held == name) {
+            // Bitwarden lets folders share a name; the real account refuses such a name, and
+            // so does this fake, whichever way the folders were given.
+            let mut identified = self.identified_folders.iter().filter(|(_, held)| held == name);
+            let sharing = identified.clone().count()
+                + self.folders.iter().filter(|folder| *folder == name).count();
+            if sharing > 1 {
+                return Err(WriteError::AmbiguousFolder(format!(
+                    "(folder {name:?}): expected a name that one folder has | received: \
+                     {sharing} folders with it"
+                )));
+            }
+            // At most one is left here: two or more were refused above.
+            if let Some((id, _)) = identified.next() {
                 return Ok(ChosenFolder { id: id.clone(), name: name.to_owned() });
             }
-            if self.folders.iter().any(|folder| folder == name) {
+            if sharing == 1 {
                 return Ok(ChosenFolder { id: name.to_owned(), name: name.to_owned() });
             }
             Err(WriteError::Refused(format!(

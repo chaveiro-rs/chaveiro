@@ -405,6 +405,53 @@ fn a_denied_move_writes_nothing() {
     assert!(moving.server("work").writes().is_empty() && moving.server("home").writes().is_empty());
 }
 
+/// An item of the home vault that sits in the folder "Work".
+fn home_with_github_in_work() -> FakeVaultAccount {
+    let in_work = LoginItem { folder_id: Some("Work".into()), ..github() };
+    FakeVaultAccount::locked()
+        .with_folders(&["Work"])
+        .with_content("login-1", &EditableItem::Login(in_work))
+}
+
+/// #385: the item's folder is looked up in the target by its name, and the first of two
+/// folders that share it is no answer.
+#[test]
+fn a_move_into_a_vault_with_two_folders_of_the_items_folder_name_is_refused_before_a_dialog() {
+    let work = FakeVaultAccount::locked().with_folders(&["Work", "Home", "Work"]);
+    let moving = Moving::two("move-ambiguous-folder", home_with_github_in_work(), work, &[]);
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("ambiguous-folder"), "(error): {error:?}");
+    assert!(
+        error.message.contains(
+            "(folder \"Work\"): expected a name that one folder has | received: 2 folders with it"
+        ) && error.message.contains("vault \"work\""),
+        "(message): expected the folder, the count and the target vault | received: {}",
+        error.message
+    );
+    assert!(moving.shown().is_empty(), "(dialog): expected none");
+    assert!(
+        moving.server("work").writes().is_empty() && moving.server("home").writes().is_empty(),
+        "(writes): expected nothing written to either vault"
+    );
+}
+
+#[test]
+fn a_move_into_a_vault_with_one_folder_of_the_items_folder_name_puts_it_there() {
+    let work = FakeVaultAccount::locked().with_folders(&["Work", "Home"]);
+    let moving = Moving::two(
+        "move-unambiguous-folder",
+        home_with_github_in_work(),
+        work,
+        &[DialogAnswer::Approve],
+    );
+    let answer = moved(moving.move_item("home", "GitHub", "work"));
+    let Some(EditableItem::Login(written)) = moving.server("work").written_item(&answer.to_id)
+    else {
+        panic!("(work): expected the moved login");
+    };
+    assert_eq!(written.folder_id.as_deref(), Some("Work"), "(moved login): folder id");
+}
+
 #[test]
 fn a_move_to_a_vault_that_asks_less_is_marked_and_asks_as_the_source_does() {
     let moving = Moving::start(
