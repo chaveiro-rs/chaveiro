@@ -302,6 +302,16 @@ pub(crate) enum CheckedTrashError {
     Write(WriteError),
 }
 
+/// Why [`VaultService::write_if_unchanged`] wrote nothing, or failed to.
+#[derive(Debug)]
+pub(crate) enum CheckedWriteError {
+    /// What the user was asked about is not what the vault holds now, or could not be
+    /// checked; nothing was written.
+    Changed(String),
+    /// The write itself failed.
+    Write(WriteError),
+}
+
 /// A folder a write names, as the vault knows it: [`VaultWriting::folder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChosenFolder {
@@ -2000,6 +2010,28 @@ impl VaultService {
             WriteError::ItemMissing(reason) => CheckedTrashError::Gone(reason),
             other => CheckedTrashError::Write(other),
         })
+    }
+
+    /// Writes `plan` once `unchanged` finds the vault as the dialog described it. The sync
+    /// turn is held from the check to the end of the write, so no other write or sync of
+    /// this vault comes between them; a vault that syncs is synced first, so the check
+    /// reads what the vault holds now, not what it held when the user was asked.
+    ///
+    /// # Errors
+    /// [`CheckedWriteError::Changed`] when the sync fails, and what `unchanged` returns,
+    /// with nothing written; [`CheckedWriteError::Write`] for the write's own failures.
+    pub(crate) fn write_if_unchanged(
+        &self,
+        plan: &PlannedWrite<'_>,
+        unchanged: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Written, CheckedWriteError> {
+        let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.sync_in_turn().map_err(|error| {
+            CheckedWriteError::Changed(format!("the vault did not sync before the check: {error}"))
+        })?;
+        unchanged().map_err(CheckedWriteError::Changed)?;
+        let written = self.write_in_turn(plan);
+        self.sealer_checked(written).map_err(CheckedWriteError::Write)
     }
 
     /// [`VaultService::write`], before a failure is looked into.
@@ -6138,6 +6170,26 @@ pub(crate) mod tests {
             "(changed): expected Changed with the check's words | received: {trashed:?}"
         );
         assert!(server.writes().is_empty(), "(changed): expected nothing written");
+    }
+
+    #[test]
+    fn a_checked_write_syncs_first_and_writes_nothing_when_the_check_finds_a_change() {
+        let (service, _changes, server) = service_with_a_login();
+        let syncs_before = server.syncs_started();
+        let changed = || Err("the bin holds 4 items now, not the 3 shown".to_owned());
+        let written = service.write_if_unchanged(&PlannedWrite::Trash { id: "login-1" }, &changed);
+        assert!(
+            matches!(&written, Err(CheckedWriteError::Changed(reason)) if reason.contains("not the 3")),
+            "(changed): expected Changed with the check's words | received: {written:?}"
+        );
+        assert_eq!(server.syncs_started(), syncs_before + 1, "(changed): expected a sync first");
+        assert!(server.writes().is_empty(), "(changed): expected nothing written");
+
+        let unchanged = || Ok(());
+        let written =
+            service.write_if_unchanged(&PlannedWrite::Trash { id: "login-1" }, &unchanged);
+        assert!(written.is_ok(), "(unchanged): received: {written:?}");
+        assert_eq!(server.writes(), ["trash login-1"]);
     }
 
     #[test]

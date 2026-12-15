@@ -255,22 +255,63 @@ fn a_denied_removal_changes_nothing_and_is_audited_as_denied() {
 }
 
 #[test]
-fn a_restore_stops_when_another_program_changed_the_item_while_the_dialog_was_open() {
+fn a_restore_after_another_program_changed_the_item_puts_their_version_in_the_history() {
     let running = FolderDaemon::start("history-conflict", with_history(), &[DialogAnswer::Approve]);
     let id = history_of(&running, "build-server").id;
     // Another program saves a new password for the item while the user reads the dialog.
+    // The versions the dialog named are the same, so the restore goes on from what the file
+    // holds now, and what it replaces is kept as the newest version.
     let database = running.database.clone();
     let theirs = database_of_folders(Shape { build_password: "pw-theirs", ..with_history() });
     running.dialog.while_open(move || fs::write(&database, theirs).unwrap());
 
+    let done = written(running.call(&restore("build-server", 1)));
+
+    assert_eq!((done.number, done.versions), (Some(1), 3), "(restored over theirs)");
+    assert_eq!(string_of(&running.file(), &id, "Password").as_deref(), Some(OLDEST_PASSWORD));
+}
+
+/// Another program saves the file with the oldest version gone while the dialog is open, so
+/// the number the user approved names the version that was number 2.
+fn while_the_oldest_version_goes(running: &FolderDaemon) {
+    let database = running.database.clone();
+    let theirs = database_of_folders(Shape { oldest_trimmed: true, ..with_history() });
+    running.dialog.while_open(move || fs::write(&database, theirs).unwrap());
+}
+
+#[test]
+fn a_removal_of_a_version_the_numbers_moved_from_is_refused_and_deletes_nothing() {
+    let running =
+        FolderDaemon::start("history-moved-remove", with_history(), &[DialogAnswer::Approve]);
+    while_the_oldest_version_goes(&running);
+
     let (reason, message) =
-        refusal_reason(running.call(&restore("build-server", 1)), ErrorCode::Failed);
+        refusal_reason(running.call(&remove("build-server", Some(2))), ErrorCode::Failed);
 
     assert_eq!(reason, "conflict", "(message): received: {message}");
-    // Their save stands, whole, and nothing was restored over it.
-    assert_eq!(string_of(&running.file(), &id, "Password").as_deref(), Some("pw-theirs"));
+    assert!(
+        message.contains("expected the 2 version(s)") && message.contains("it has 1 now"),
+        "(message): expected the versions shown and found | received: {message}"
+    );
+    let history = history_of(&running, "build-server");
+    assert_eq!(history.versions.len(), 1, "(versions): expected theirs kept | {history:?}");
     let audit = running.writes_audited();
-    assert!(audit.last().is_some_and(|line| line.contains(r#""outcome":"failed""#)), "{audit:?}");
+    assert!(audit.last().is_some_and(|line| line.contains(r#""outcome":"refused""#)), "{audit:?}");
+}
+
+#[test]
+fn a_restore_of_a_version_the_numbers_moved_from_is_refused_and_restores_nothing() {
+    let running =
+        FolderDaemon::start("history-moved-restore", with_history(), &[DialogAnswer::Approve]);
+    let id = history_of(&running, "build-server").id;
+    while_the_oldest_version_goes(&running);
+
+    let (reason, message) =
+        refusal_reason(running.call(&restore("build-server", 2)), ErrorCode::Failed);
+
+    assert_eq!(reason, "conflict", "(message): received: {message}");
+    assert_eq!(string_of(&running.file(), &id, "Password").as_deref(), Some("pw-build"));
+    assert_eq!(history_of(&running, "build-server").versions.len(), 1);
 }
 
 #[test]

@@ -18,14 +18,16 @@
 //! An account on a server keeps no way to delete for good from here: its client has no
 //! permanent delete, so the request says so rather than empty the trash another way.
 
+use std::collections::BTreeSet;
+
 use chaveiro_core::audit::{AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ControlError, VaultKind, VaultTrashEmptied};
+use chaveiro_proto::{ControlError, ErrorCode, VaultKind, VaultTrashEmptied};
 
-use super::PlannedWrite;
 use super::commands::open_vault;
 use super::items::Refusal;
 use super::write::{Target, approve_about, check_unlocked, write_event, write_failure};
+use super::{CheckedWriteError, PlannedWrite};
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -48,7 +50,8 @@ pub(crate) fn empty(
     };
     check_keepass(vault).map_err(refuse)?;
     check_unlocked(vault).map_err(refuse)?;
-    let (items, folders) = bin_contents(vault).map_err(refuse)?;
+    let shown = bin_contents(vault).map_err(refuse)?;
+    let (items, folders) = (shown.items.len(), shown.folders.len());
 
     let action = prompt::Action::EmptyTrash { items: count(items), folders: count(folders) };
     let approval = approve_about(
@@ -61,9 +64,39 @@ pub(crate) fn empty(
         &target,
     )?;
 
-    let written = match vault.service.write(&PlannedWrite::EmptyTrash) {
+    // What goes is what the dialog counted: another client's write or a reload of the file
+    // while the user read it must not add to it.
+    let unchanged = || {
+        let now = match bin_contents(vault) {
+            Ok(now) => now,
+            // Emptied by another client meanwhile.
+            Err(refusal) if refusal.reason == "nothing-to-empty" => {
+                BinContents { items: BTreeSet::new(), folders: BTreeSet::new() }
+            }
+            Err(refusal) => return Err(refusal.error.to_string()),
+        };
+        if now == shown {
+            return Ok(());
+        }
+        Err(format!(
+            "({OPERATION}): expected the recycle bin as the dialog counted it, {items} item(s) \
+             and {folders} folder(s) | received: {} item(s) and {} folder(s) now, or other \
+             ones; nothing was deleted, run it again to see what the bin holds",
+            now.items.len(),
+            now.folders.len()
+        ))
+    };
+    let written = match vault.service.write_if_unchanged(&PlannedWrite::EmptyTrash, &unchanged) {
         Ok(written) => written,
-        Err(error) => {
+        Err(CheckedWriteError::Changed(problem)) => {
+            state.audit.record(AuditEvent {
+                reason: Some("conflict".to_owned()),
+                approval: Some(approval.to_owned()),
+                ..write_event(caller, AuditOutcome::Refused, &target)
+            });
+            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
+        }
+        Err(CheckedWriteError::Write(error)) => {
             let keyring_problem = vault.service.keyring_problem();
             let (reason, failure) = write_failure(
                 OPERATION,
@@ -110,25 +143,40 @@ fn check_keepass(vault: &OpenVault) -> Result<(), Refusal> {
     ))
 }
 
-/// How many items and folders the bin holds, those in its folders included. Refuses an
-/// empty bin: there is nothing to ask about.
-fn bin_contents(vault: &OpenVault) -> Result<(usize, usize), Refusal> {
+/// What the recycle bin holds: the ids of its items and of its folders, those in its
+/// folders included. Compared whole, so a bin that changed while the dialog was open is
+/// told from the one the user was asked about even when the counts agree.
+#[derive(Debug, PartialEq, Eq)]
+struct BinContents {
+    items: BTreeSet<String>,
+    folders: BTreeSet<String>,
+}
+
+/// Reads what the bin holds. Refuses an empty bin: there is nothing to ask about.
+fn bin_contents(vault: &OpenVault) -> Result<BinContents, Refusal> {
     let unavailable = |error: &dyn std::fmt::Display| {
         Refusal::new("unavailable", format!("({OPERATION}): {error}"))
     };
-    let items = vault.service.trashed_items().map_err(|error| unavailable(&error))?.len();
+    let items = vault
+        .service
+        .trashed_items()
+        .map_err(|error| unavailable(&error))?
+        .into_iter()
+        .map(|item| item.id)
+        .collect::<BTreeSet<_>>();
     let folders = vault
         .service
         .folders()
         .map_err(|error| unavailable(&error))?
-        .iter()
+        .into_iter()
         .filter(|folder| folder.trashed)
-        .count();
-    if items == 0 && folders == 0 {
+        .map(|folder| folder.id)
+        .collect::<BTreeSet<_>>();
+    if items.is_empty() && folders.is_empty() {
         return Err(Refusal::new(
             "nothing-to-empty",
             format!("({OPERATION}): expected something in the recycle bin | received: it is empty"),
         ));
     }
-    Ok((items, folders))
+    Ok(BinContents { items, folders })
 }

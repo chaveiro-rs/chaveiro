@@ -123,13 +123,17 @@ fn a_bin_another_program_filled_meanwhile_is_not_emptied() {
         refusal_reason(running.call(&Request::VaultTrashEmpty), ErrorCode::Failed);
 
     assert_eq!(reason, "conflict", "(message): received: {message}");
-    assert!(message.contains("nothing was written"), "(message): received: {message}");
+    assert!(
+        message
+            .contains("as the dialog counted it, 1 item(s) and 1 folder(s) | received: 2 item(s)"),
+        "(message): expected the counts shown and found | received: {message}"
+    );
     // Their save stands, whole: the item they binned is still there.
     let trashed: Vec<String> =
         running.file().trashed_items().unwrap().into_iter().map(|item| item.name).collect();
     assert!(trashed.contains(&"late".to_owned()), "(trash): received: {trashed:?}");
     let audit = running.writes_audited();
-    assert!(audit.last().is_some_and(|line| line.contains(r#""outcome":"failed""#)), "{audit:?}");
+    assert!(audit.last().is_some_and(|line| line.contains(r#""outcome":"refused""#)), "{audit:?}");
 }
 
 #[test]
@@ -145,8 +149,11 @@ fn a_bin_another_program_already_emptied_is_left_as_theirs() {
     };
     running.dialog.while_open(move || fs::write(&database, theirs).unwrap());
 
-    let done = emptied(running.call(&Request::VaultTrashEmpty));
+    // The user approved deleting one item and one folder; nothing is left to be that.
+    let (reason, message) =
+        refusal_reason(running.call(&Request::VaultTrashEmpty), ErrorCode::Failed);
 
-    assert_eq!((done.items, done.folders), (1, 1), "(counts): what the dialog showed");
+    assert_eq!(reason, "conflict", "(message): received: {message}");
+    assert!(message.contains("received: 0 item(s) and 0 folder(s) now"), "(message): {message}");
     assert!(running.file().trashed_items().unwrap().is_empty());
 }

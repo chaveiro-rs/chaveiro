@@ -839,6 +839,10 @@ Emptied the recycle bin: deleted 3 items and 1 folder for good; nothing can rest
 - The write meets another program's save as [every write does](security.md#saving-a-keepass-database),
   and stops, writing nothing, when entries or groups were moved to the bin or changed in
   it after the file was read: look at the bin again, then empty it.
+- It deletes what the dialog counted and nothing else. The agent reads the bin again once
+  you answer, and a bin that holds other items or folders than the ones counted, because
+  another client moved one in or the file was reloaded meanwhile, is refused with the reason
+  `conflict` and nothing is deleted.
 - It is recorded in the audit log as a write with the purpose `empty trash`, naming the
   database and no item.
 - A Bitwarden account has no such command: the client has no delete for good, and its
@@ -879,6 +883,10 @@ with the passwords in them; it starts on Deny.
   A restore stops, writing nothing, when the entry was edited, binned or deleted meanwhile,
   or the version is no longer there; a removal when the entry was deleted or the version
   is no longer there. What the other program changed elsewhere stays.
+- The agent reads the item's versions again once you answer. When they are not the ones the
+  dialog named (another save pushed the oldest one out, or another removal came first, so
+  the number would name a different version), it refuses with the reason `conflict` and
+  changes nothing: list the versions again.
 - It is recorded in the audit log as a write with the purpose `restore history`,
   `delete history version` or `delete history`, naming the item and no value.
 - A Bitwarden account has no such command: the agent refuses with `not-a-keepass-database`.

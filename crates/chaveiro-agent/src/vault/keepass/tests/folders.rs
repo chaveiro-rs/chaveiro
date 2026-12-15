@@ -35,6 +35,8 @@ pub(super) struct Shape {
     pub(super) home: &'static str,
     pub(super) with_ssh_key: bool,
     pub(super) with_history: bool,
+    /// With `with_history`: the oldest history item gone, as another client leaves it.
+    pub(super) oldest_trimmed: bool,
     pub(super) late_in_bin: bool,
     /// The password of `build-server` as it is now.
     pub(super) build_password: &'static str,
@@ -48,6 +50,7 @@ impl Default for Shape {
             home: "Home",
             with_ssh_key: false,
             with_history: false,
+            oldest_trimmed: false,
             late_in_bin: false,
             build_password: "pw-build",
         }
@@ -77,6 +80,9 @@ pub(super) fn database_of_folders(shape: Shape) -> Vec<u8> {
             TestEntry::login(21, "build-server", "ci", OLDEST_PASSWORD),
             TestEntry::login(21, "build-server", "ci-bot", NEWER_PASSWORD),
         ];
+        if shape.oldest_trimmed {
+            build.history.remove(0);
+        }
     }
     let mut work_entries = vec![build];
     if shape.with_ssh_key {

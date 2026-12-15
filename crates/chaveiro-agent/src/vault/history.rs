@@ -33,7 +33,7 @@ use chaveiro_proto::{
 use super::commands::{logged_out, open_vault, unlock};
 use super::items::{Refusal, find_item, shown_name};
 use super::write::{Target, approve_about, check_unlocked, write_event, write_failure};
-use super::{HistoryVersion, HistoryWrite, PlannedWrite, VaultState};
+use super::{CheckedWriteError, HistoryVersion, HistoryWrite, PlannedWrite, VaultState};
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -50,6 +50,14 @@ impl Wanted<'_> {
     const fn item(&self) -> &str {
         match self {
             Self::Restore { item, .. } | Self::Remove { item, .. } => item,
+        }
+    }
+
+    /// The version a request names, if it names one.
+    const fn number(&self) -> Option<u32> {
+        match self {
+            Self::Restore { number, .. } => Some(*number),
+            Self::Remove { number, .. } => *number,
         }
     }
 
@@ -238,12 +246,56 @@ fn carry_out(
     let write = match (wanted, chosen) {
         (Wanted::Restore { .. }, Some(index)) => HistoryWrite::Restore { id, index },
         (Wanted::Remove { .. }, index) => HistoryWrite::Remove { id, index },
-        // A restore always names one version: `check_versions` gave its index.
-        (Wanted::Restore { .. }, None) => HistoryWrite::Remove { id, index: None },
+        // `check_versions` gives a restore the index of its version; without one the
+        // request would turn into the removal of every version.
+        (Wanted::Restore { .. }, None) => {
+            let message = format!(
+                "(vault history restore): internal error, no version index for version {} of \
+                 {:?}; nothing was changed",
+                wanted.number().unwrap_or_default(),
+                target.name
+            );
+            state.audit.record(AuditEvent {
+                reason: Some("internal".to_owned()),
+                approval: Some(approval.to_owned()),
+                ..write_event(caller, AuditOutcome::Failed, &target)
+            });
+            return Err(ControlError::new(ErrorCode::Failed, message).with_reason("internal"));
+        }
     };
-    let written = match vault.service.write(&PlannedWrite::History(write)) {
+    // What goes or comes back is what the dialog named: another write meanwhile can push
+    // the oldest version out or shift the numbers, which would make the number name another
+    // version.
+    let unchanged = || {
+        let now = vault
+            .service
+            .history(&found.id)
+            .map_err(|error| format!("({}): {error}", wanted.operation()))?;
+        if now == versions {
+            return Ok(());
+        }
+        Err(format!(
+            "({}): expected the {} version(s) of {:?} the dialog showed | received: it has {} \
+             now, or other ones; nothing was changed, list them again with \
+             `chaveiro vault history`",
+            wanted.operation(),
+            versions.len(),
+            target.name,
+            now.len()
+        ))
+    };
+    let written = match vault.service.write_if_unchanged(&PlannedWrite::History(write), &unchanged)
+    {
         Ok(written) => written,
-        Err(error) => {
+        Err(CheckedWriteError::Changed(problem)) => {
+            state.audit.record(AuditEvent {
+                reason: Some("conflict".to_owned()),
+                approval: Some(approval.to_owned()),
+                ..write_event(caller, AuditOutcome::Refused, &target)
+            });
+            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
+        }
+        Err(CheckedWriteError::Write(error)) => {
             let keyring_problem = vault.service.keyring_problem();
             let (reason, failure) = write_failure(
                 wanted.operation(),
