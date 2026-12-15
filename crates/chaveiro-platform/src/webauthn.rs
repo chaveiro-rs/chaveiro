@@ -6,7 +6,7 @@
 //! administrator rights cannot open them itself), so a request goes through `webauthn.dll`,
 //! which shows the system's own touch and PIN prompt. [`WebAuthnApi`] is that call, split
 //! from what the SSH side makes of it so both can be tested without a device:
-//! [`SystemWebAuthn`] (Windows only) is the real one, and the types here, the error
+//! `SystemWebAuthn` (Windows only) is the real one, and the types here, the error
 //! classification included, build everywhere.
 //!
 //! The data to sign goes in as the client data: Windows hashes it with SHA-256, which is
