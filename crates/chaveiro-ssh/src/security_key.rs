@@ -636,6 +636,7 @@ fn device_error(error: &AuthenticatorError, timeout: Duration) -> DeviceError {
     }
 }
 
+pub mod ctap;
 pub mod webauthn;
 
 #[cfg(test)]

@@ -154,7 +154,19 @@ impl Authenticator for ScriptedAuthenticator {
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Assertion, AuthenticatorError> {
-        let hash = request.client_data_hash();
+        self.assert_hash(request, request.client_data_hash(), cancelled)
+    }
+}
+
+impl ScriptedAuthenticator {
+    /// Signs for `request` as a device does, over `hash` as the client data hash: what a
+    /// device behind a transport sees, which carries the hash and not the data it came from.
+    pub(crate) fn assert_hash(
+        &self,
+        request: &AssertionRequest<'_>,
+        hash: [u8; 32],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Assertion, AuthenticatorError> {
         self.seen.lock().unwrap().push(SeenRequest {
             application: request.application.to_owned(),
             client_data_hash: hash,
@@ -175,8 +187,10 @@ impl Authenticator for ScriptedAuthenticator {
             }
             _ => {}
         }
+        // A device that was not asked for a touch signs without one.
         let mut flags = match scripted {
             Some(Scripted::SignsWithoutTouch) => 0,
+            _ if !request.user_presence => 0,
             _ => AUTHENTICATOR_DATA_USER_PRESENT,
         };
         if request.user_verification
