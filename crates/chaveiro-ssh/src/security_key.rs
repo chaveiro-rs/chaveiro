@@ -414,7 +414,7 @@ fn der_element(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
 /// `integer`, an unsigned big-endian value, as the body of an SSH `mpint`: no leading zero
 /// bytes, and one zero byte in front when the top bit is set so it does not read as
 /// negative.
-fn mpint(integer: &[u8]) -> Vec<u8> {
+pub(crate) fn mpint(integer: &[u8]) -> Vec<u8> {
     let first_nonzero = integer.iter().position(|&byte| byte != 0).unwrap_or(integer.len());
     let digits = integer.get(first_nonzero..).unwrap_or_default();
     let mut encoded = Vec::with_capacity(digits.len() + 1);

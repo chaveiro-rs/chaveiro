@@ -18,3 +18,4 @@ pub mod new_key;
 pub mod origin;
 pub mod security_key;
 pub mod sign;
+pub mod tpm;
