@@ -40,6 +40,10 @@ pub(super) struct Shape {
     pub(super) late_in_bin: bool,
     /// The password of `build-server` as it is now.
     pub(super) build_password: &'static str,
+    /// The database name, which the settings show.
+    pub(super) database_name: &'static str,
+    /// Key derivation of Argon2id with 4 MiB, 3 passes and 2 lanes, instead of AES-KDF.
+    pub(super) argon2: bool,
 }
 
 impl Default for Shape {
@@ -53,6 +57,8 @@ impl Default for Shape {
             oldest_trimmed: false,
             late_in_bin: false,
             build_password: "pw-build",
+            database_name: "Written",
+            argon2: false,
         }
     }
 }
@@ -73,6 +79,15 @@ fn group(uuid: [u8; 16], name: &str, entries: Vec<TestEntry>, groups: Vec<TestGr
 
 pub(super) fn database_of_folders(shape: Shape) -> Vec<u8> {
     let mut writer = Kdbx4Writer::new();
+    if shape.argon2 {
+        writer.kdf = WriterKdf::Argon2 {
+            variant: chaveiro_kdbx::Argon2Variant::Id,
+            version: 0x13,
+            memory_bytes: 4 * 1024 * 1024,
+            iterations: 3,
+            parallelism: 2,
+        };
+    }
     let mut build = TestEntry::login(21, "build-server", "ci", shape.build_password);
     if shape.with_history {
         // As a client writes them: the entry's own identifier, the oldest item first.
@@ -112,7 +127,7 @@ pub(super) fn database_of_folders(shape: Shape) -> Vec<u8> {
     let root = TestGroup { uuid: [1; 16], name: "Root".into(), entries: Vec::new(), groups };
     let mut protector = writer.protector();
     let bin = shape.with_bin.then_some(BIN_UUID);
-    let xml = database_xml("Written", bin, &root, &mut protector);
+    let xml = database_xml(shape.database_name, bin, &root, &mut protector);
     writer.write(&CompositeKey::new(Some(WRITTEN_PASSWORD), None).unwrap(), &xml)
 }
 

@@ -241,6 +241,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::EmptyTrash { .. } => TerminalAction::EmptyTrash,
         prompt::Action::RestoreHistory { .. } => TerminalAction::RestoreHistory,
         prompt::Action::RemoveHistory { .. } => TerminalAction::RemoveHistory,
+        prompt::Action::ChangeDatabaseSettings { .. } => TerminalAction::ChangeSettings,
         prompt::Action::SshLogin { .. }
         | prompt::Action::SshSignature { .. }
         | prompt::Action::SshUnrecognized => TerminalAction::Other,
@@ -326,6 +327,13 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
                 "The item as it is now goes into its history.".to_owned(),
             ]
         }
+        prompt::Action::ChangeDatabaseSettings { changes } => changes
+            .iter()
+            .map(|change| {
+                let marker = if change.loosens { " (loosens)" } else { "" };
+                format!("{}: {} -> {}{marker}", change.setting, change.from, change.to)
+            })
+            .collect(),
         prompt::Action::RemoveHistory { number, versions, saved } => vec![
             match (number, saved) {
                 (Some(number), Some(saved)) => format!("Version {number}, saved {saved}."),
@@ -951,6 +959,46 @@ mod tests {
                 ]
             ),
             "(terminal ask for emptying the trash)"
+        );
+    }
+
+    #[test]
+    fn a_settings_change_asks_the_terminal_with_a_line_per_setting_and_marks_a_loosening() {
+        let request = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::ChangeDatabaseSettings {
+                changes: vec![
+                    prompt::PolicyChange {
+                        setting: "key-derivation".into(),
+                        from: "Argon2id, 64 MiB".into(),
+                        to: "Argon2id, 16 MiB".into(),
+                        loosens: true,
+                    },
+                    prompt::PolicyChange {
+                        setting: "name".into(),
+                        from: "Home".into(),
+                        to: "Work".into(),
+                        loosens: false,
+                    },
+                ],
+            },
+            subject: prompt::Subject::Database { path: "~/vault.kdbx".to_owned() },
+            ..passphrase_request(10_000)
+        };
+
+        let ask = terminal_ask(&request).unwrap();
+
+        assert_eq!(
+            (ask.ask, ask.action, ask.details),
+            (
+                TerminalSecret::MasterPassword,
+                TerminalAction::ChangeSettings,
+                vec![
+                    "key-derivation: Argon2id, 64 MiB -> Argon2id, 16 MiB (loosens)".to_owned(),
+                    "name: Home -> Work".to_owned(),
+                ]
+            ),
+            "(terminal ask for a settings change)"
         );
     }
 

@@ -2210,6 +2210,12 @@ pub(super) const fn write_question(gate: Gate) -> (prompt::Ask, &'static str) {
 /// password when it loosens the policy of an SSH key, as `chaveiro ssh-set-policy` does: a
 /// click must not hand out what only the password should.
 fn write_question_for(gate: Gate, action: &prompt::Action) -> (prompt::Ask, &'static str) {
+    // A key derivation that costs less to guess at is asked about like a looser key policy.
+    if let prompt::Action::ChangeDatabaseSettings { changes } = action
+        && changes.iter().any(|change| change.loosens)
+    {
+        return (prompt::Ask::MasterPassword, "master-password");
+    }
     let changes = match action {
         prompt::Action::SaveItem { changes, .. } | prompt::Action::SaveLogin { changes, .. } => {
             changes.as_slice()
@@ -3090,6 +3096,35 @@ mod tests {
             assert_eq!(refusal(field), Err(expected.to_owned()));
         }
         assert_eq!(refusal(of_kind("admin", "false", VaultFieldKind::Boolean)), Ok(()));
+    }
+
+    #[test]
+    fn a_settings_change_that_loosens_the_key_derivation_asks_for_the_master_password() {
+        let change = |setting: &str, loosens: bool| prompt::PolicyChange {
+            setting: setting.into(),
+            from: "a".into(),
+            to: "b".into(),
+            loosens,
+        };
+        let action = |changes| prompt::Action::ChangeDatabaseSettings { changes };
+        assert_eq!(
+            write_question_for(Gate::Confirm, &action(vec![change("key-derivation", true)])),
+            (prompt::Ask::MasterPassword, "master-password"),
+            "(a loosened key derivation): expected the master password"
+        );
+        assert_eq!(
+            write_question_for(
+                Gate::Confirm,
+                &action(vec![change("name", false), change("key-derivation", false)])
+            ),
+            (prompt::Ask::Confirm, "confirm"),
+            "(a raised key derivation and a name): expected a click"
+        );
+        assert_eq!(
+            write_question_for(Gate::Master, &action(vec![change("name", false)])),
+            (prompt::Ask::MasterPassword, "master-password"),
+            "(cli_gate master): expected what it asks"
+        );
     }
 
     #[test]
@@ -4327,6 +4362,39 @@ mod tests {
             assert_eq!(running.server.writes(), Vec::<String>::new());
             // The two writes are audited as refused; the read is no write.
             assert_eq!(running.writes_audited().len(), 2, "(audit)");
+        }
+
+        #[test]
+        fn a_bitwarden_vault_refuses_both_settings_requests_and_asks_nothing() {
+            let running = Running::start("settings-bitwarden", "", unlocked_account(), &[]);
+
+            for request in [
+                Request::VaultKeepassSettings { prompt: false },
+                Request::VaultKeepassSettingsSet {
+                    changes: chaveiro_proto::KeepassSettingsChanges {
+                        name: Some("Home".into()),
+                        ..Default::default()
+                    },
+                },
+            ] {
+                let Response::Error(error) = running.call(&request) else {
+                    panic!("({}): expected a refusal", request.name());
+                };
+                assert!(
+                    error.message.contains(
+                        "expected a KeePass database, whose key derivation, cipher and limits \
+                         are set here | received: vault"
+                    ) && error.message.contains("a Bitwarden account"),
+                    "({}): received: {}",
+                    request.name(),
+                    error.message
+                );
+                assert_eq!(error.reason.as_deref(), Some("not-a-keepass-database"));
+            }
+            assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
+            assert_eq!(running.server.writes(), Vec::<String>::new());
+            // The write is audited as refused; the read is no write.
+            assert_eq!(running.writes_audited().len(), 1, "(audit)");
         }
 
         #[test]

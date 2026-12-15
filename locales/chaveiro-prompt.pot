@@ -132,6 +132,10 @@ msgid "This database has its recycle bin turned off, so the folder and every ite
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The item as it is now goes into its history, so restoring that version brings it back."
 msgstr ""
 
@@ -489,6 +493,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Restore a folder from the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Change the settings of {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Change the settings of a database?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -977,6 +989,30 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Setting"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Description"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Cipher"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Compression"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Recycle bin"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Versions kept"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "History size"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

@@ -50,6 +50,7 @@ pub(crate) mod history;
 pub(crate) mod items;
 pub mod keepass;
 pub(crate) mod keepass_commands;
+pub(crate) mod keepass_settings;
 pub(crate) mod login;
 pub(crate) mod move_item;
 pub mod quick_unlock;
@@ -535,6 +536,16 @@ fn no_item_history() -> WriteError {
     )
 }
 
+/// Why a vault with no settings of its own to read or change from here, which is every vault
+/// but a KeePass database, refuses to.
+fn no_database_settings() -> WriteError {
+    WriteError::Refused(
+        "(database settings): expected a KeePass database, whose key derivation, cipher and \
+         limits are set here | received: a vault whose settings are not changed from here"
+            .to_owned(),
+    )
+}
+
 /// The key change of `account`, or why it has none.
 fn key_changing(account: &mut dyn VaultAccount) -> Result<&mut dyn VaultKeyChanging, WriteError> {
     if let Some(reason) = account.write_unavailable() {
@@ -979,6 +990,55 @@ pub enum PlannedWrite<'a> {
     EmptyTrash,
     /// Change the earlier versions of an item.
     History(HistoryWrite<'a>),
+    /// Change the settings of the database.
+    Settings(SettingsWrite<'a>),
+}
+
+/// The settings of a database as [`VaultWriting::database_settings`] reads them: nothing
+/// secret, no seed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSettings {
+    /// The format, as `KDBX 4.0`.
+    pub format: String,
+    /// The database's name.
+    pub name: String,
+    /// The database's description.
+    pub description: String,
+    /// The cipher: `aes256`, `chacha20` or `twofish`.
+    pub cipher: String,
+    /// The compression: `gzip` or `none`.
+    pub compression: String,
+    /// The key derivation.
+    pub kdf: chaveiro_core::kdf::KdfCost,
+    /// The recycle bin is used when an item is deleted.
+    pub recycle_bin: bool,
+    /// The name of the folder the bin is; `None` when the file names none.
+    pub recycle_bin_group: Option<String>,
+    /// How many earlier versions an item keeps; -1 for no limit.
+    pub history_max_items: i64,
+    /// How many bytes of earlier versions an item keeps; -1 for no limit.
+    pub history_max_size: i64,
+}
+
+/// The settings a [`PlannedWrite::Settings`] changes: each `None` is left as the file has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettingsWrite<'a> {
+    /// The database's name.
+    pub name: Option<&'a str>,
+    /// The database's description.
+    pub description: Option<&'a str>,
+    /// The cipher, as [`DatabaseSettings::cipher`] names it.
+    pub cipher: Option<&'a str>,
+    /// The compression, as [`DatabaseSettings::compression`] names it.
+    pub compression: Option<&'a str>,
+    /// The key derivation. The write is refused when the file's format cannot hold it.
+    pub kdf: Option<chaveiro_core::kdf::KdfCost>,
+    /// Whether the recycle bin is used.
+    pub recycle_bin: Option<bool>,
+    /// How many earlier versions an item keeps; -1 for no limit.
+    pub history_max_items: Option<i64>,
+    /// How many bytes of earlier versions an item keeps; -1 for no limit.
+    pub history_max_size: Option<i64>,
 }
 
 /// One earlier version of an item, as [`VaultWriting::history`] lists it: what it differs in,
@@ -1444,6 +1504,27 @@ pub trait VaultWriting {
     fn start_history_write(&mut self, write: HistoryWrite<'_>) -> Result<WriteSend, WriteError> {
         let _ = write;
         Err(no_item_history())
+    }
+
+    /// The settings of the unlocked database, as the file holds them.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that has no such settings (the default);
+    /// [`WriteError::NotUnlocked`] otherwise when it is locked.
+    fn database_settings(&self) -> Result<DatabaseSettings, WriteError> {
+        Err(no_database_settings())
+    }
+
+    /// Like [`VaultWriting::start_write`], for changing the settings of the database. A
+    /// setting the file already has is left as it is, and a request that changes nothing
+    /// writes nothing.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault without such settings (the default) or a value
+    /// the file's format cannot hold, and those of [`VaultWriting::start_write`].
+    fn start_settings_write(&mut self, write: SettingsWrite<'_>) -> Result<WriteSend, WriteError> {
+        let _ = write;
+        Err(no_database_settings())
     }
 
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
@@ -2095,6 +2176,7 @@ impl VaultService {
                 PlannedWrite::Folder(folder) => writer.start_folder_write(*folder)?,
                 PlannedWrite::EmptyTrash => writer.start_empty_trash()?,
                 PlannedWrite::History(history) => writer.start_history_write(*history)?,
+                PlannedWrite::Settings(settings) => writer.start_settings_write(*settings)?,
             }
         };
         let sent = send();
@@ -2846,6 +2928,15 @@ impl VaultService {
     /// The refusal of a vault that is not written, and those of [`VaultWriting::history`].
     pub fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
         writing(self.account().as_mut())?.history(item_id)
+    }
+
+    /// The settings of the unlocked database, as [`VaultWriting::database_settings`].
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of
+    /// [`VaultWriting::database_settings`].
+    pub fn database_settings(&self) -> Result<DatabaseSettings, WriteError> {
+        writing(self.account().as_mut())?.database_settings()
     }
 
     /// The folder a write's `folder` names, as [`VaultWriting::folder`].

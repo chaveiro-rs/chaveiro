@@ -352,7 +352,8 @@ pub enum Subject {
         item: String,
     },
     /// A KeePass database file, for an [`Action::CreateDatabase`], an
-    /// [`Action::ChangeMasterKey`] or an [`Action::EmptyTrash`].
+    /// [`Action::ChangeMasterKey`], an [`Action::EmptyTrash`] or an
+    /// [`Action::ChangeDatabaseSettings`].
     ///
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this subject fails to read the request, which counts as a denial.
@@ -731,6 +732,20 @@ pub enum Action {
         /// all of them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved: Option<String>,
+    },
+    /// Change the settings of the KeePass database in the subject: its key derivation,
+    /// cipher, compression, name, description, recycle bin or history limits. Each change
+    /// is a [`PolicyChange`] whose `setting` is one of `name`, `description`, `cipher`,
+    /// `compression`, `key-derivation`, `recycle-bin`, `history-max-items` and
+    /// `history-max-size`, with its value before and after in words. A change with
+    /// `loosens` makes the master password cheaper to guess: the prompter marks it and
+    /// starts on its refusing button, and the daemon asks for the master password then.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    ChangeDatabaseSettings {
+        /// The settings that change, in the order of the list above.
+        changes: Vec<PolicyChange>,
     },
 }
 
@@ -2375,6 +2390,25 @@ mod tests {
             (
                 Action::RemoveHistory { number: None, versions: 3, saved: None },
                 serde_json::json!({ "type": "remove-history", "versions": 3 }),
+            ),
+            (
+                Action::ChangeDatabaseSettings {
+                    changes: vec![PolicyChange {
+                        setting: "key-derivation".into(),
+                        from: "Argon2id, 64 MiB, 10 iterations, parallelism 2".into(),
+                        to: "Argon2id, 32 MiB, 10 iterations, parallelism 2".into(),
+                        loosens: true,
+                    }],
+                },
+                serde_json::json!({
+                    "type": "change-database-settings",
+                    "changes": [{
+                        "setting": "key-derivation",
+                        "from": "Argon2id, 64 MiB, 10 iterations, parallelism 2",
+                        "to": "Argon2id, 32 MiB, 10 iterations, parallelism 2",
+                        "loosens": true
+                    }]
+                }),
             ),
         ] {
             assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");
