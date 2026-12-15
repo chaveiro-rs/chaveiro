@@ -719,6 +719,18 @@ fn a_totp_the_edit_cannot_stand_for_is_refused_and_both_databases_stay_as_they_w
             vec![field("otp", &format!("otpauth://totp/x?secret={RFC_SHA1_SEED}&period=100000"))],
             "\"otp\"",
         ),
+        // More than eight digits: KeePass 2 shows no code.
+        (
+            "nine digits",
+            vec![field("TimeOtp-Secret-Base32", RFC_SHA1_SEED), field("TimeOtp-Length", "9")],
+            "TimeOtp-Length",
+        ),
+        // A base32 seed with a space in it: KeePass 2 shows no code.
+        (
+            "spaced base32 seed",
+            vec![field("TimeOtp-Secret-Base32", "GEZDGNBV GY3TQOJQ")],
+            "TimeOtp-Secret-Base32",
+        ),
         // A counter-based code has no clock to follow.
         ("KeeOtp counter", vec![field("otp", &format!("key={RFC_SHA1_SEED}&type=Hotp"))], "otp"),
         // Two definitions, two codes: one would be lost.

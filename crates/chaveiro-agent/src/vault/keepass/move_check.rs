@@ -401,7 +401,7 @@ mod tests {
                 "otp with KeePass 2's strings that agree",
                 vec![
                     string("otp", &uri, true),
-                    string("TimeOtp-Secret-Base32", "jbsw y3dp ehpk 3pxp", true),
+                    string("TimeOtp-Secret-Base32", "jbswy3dpehpk3pxp======", true),
                     string("TimeOtp-Length", "8", false),
                     string("TimeOtp-Period", "60", false),
                 ],

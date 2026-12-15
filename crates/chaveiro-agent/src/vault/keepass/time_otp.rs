@@ -19,8 +19,13 @@
 //! length, and base64 takes the standard alphabet only (not `-` and `_`), needs its padding,
 //! and ignores spaces, tabs and line breaks, as .NET's decoder does. KeePass 2 shows a code
 //! for hex with a character that is not a digit, made from something that cannot be
-//! reproduced; that is an error here. Base32 stays as lenient as the rest of this crate reads
-//! it (see [`chaveiro_totp`]), though KeePass 2 refuses spaces in it.
+//! reproduced; that is an error here. Base32 takes `A-Z` and `2-7` in either case, and the `=` of the padding ends
+//! its block of eight characters; any other character, white space included, leaves
+//! KeePass 2 with no code (see `decoded_base32`).
+//!
+//! `TimeOtp-Length` and `TimeOtp-Period` are read with .NET's `uint.TryParse`: a string that
+//! is not a number, is `0` or does not fit 32 bits is replaced with the default, 6 digits and
+//! 30 seconds. More than 8 digits is a number KeePass 2 shows no code for.
 //!
 //! KeePassXC reads only `TimeOtp-Secret-Base32`. It shows no code for an entry that holds
 //! one of the other three alone, and the code of the base32 string where both exist.
@@ -29,7 +34,7 @@ use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use chaveiro_kdbx::Entry;
-use chaveiro_totp::{Totp, base32_encode};
+use chaveiro_totp::base32_encode;
 use zeroize::Zeroizing;
 
 use super::entries::{TIME_OTP_SECRET_BASE32, filled};
@@ -83,7 +88,7 @@ pub(super) fn seed_base32(encoding: SeedEncoding, text: &str) -> Result<Zeroizin
     let bytes = match encoding {
         SeedEncoding::Utf8 => Zeroizing::new(text.as_bytes().to_vec()),
         SeedEncoding::Hex => decoded_hex(text)?,
-        SeedEncoding::Base32 => return canonical_base32(text),
+        SeedEncoding::Base32 => decoded_base32(text)?,
         SeedEncoding::Base64 => decoded_base64(text)?,
     };
     if bytes.is_empty() {
@@ -110,13 +115,87 @@ pub(super) fn seed_strings(entry: &Entry) -> Vec<&'static str> {
     strings
 }
 
-/// Base32 as the parser of this crate reads it: letters and digits only, in either case.
-/// Anything else is dropped before it is read, so it cannot add a parameter to the URI the
-/// seed goes into.
-fn canonical_base32(text: &str) -> Result<Zeroizing<String>, String> {
-    let mut letters = Zeroizing::new(String::with_capacity(text.len()));
-    letters.extend(text.chars().filter(char::is_ascii_alphanumeric));
-    Totp::parse(&letters).map(|totp| totp.secret_base32()).map_err(|error| error.to_string())
+/// Base32 as KeePass 2 reads it, in blocks of eight characters: the letters `A-Z` in either
+/// case and the digits `2-7`, up to the first `=` of the block, after which the rest of that
+/// block is not read, whatever it is. Each block gives its whole bytes and drops the bits
+/// past them, so an `=` in the middle of a string gives the seed of the blocks around it
+/// (a padded string is the ordinary case, with the `=` at the end of its last block). A
+/// character that is no letter of the alphabet, such as `0`, `1`, `8`, `9`, a space or a line
+/// break, before the `=` of its block leaves KeePass 2 with no code, and so it is an error
+/// here.
+///
+/// The error never holds the seed; its position counts UTF-16 units, as .NET does.
+fn decoded_base32(text: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut bytes = Zeroizing::new(Vec::with_capacity(units.len() * 5 / 8));
+    for (block_index, block) in units.chunks(8).enumerate() {
+        let mut buffer = 0u32;
+        let mut bits = 0u32;
+        for (offset, &unit) in block.iter().enumerate() {
+            if unit == u16::from(b'=') {
+                break;
+            }
+            let value = match u8::try_from(unit).map(|byte| byte.to_ascii_uppercase()) {
+                Ok(letter @ b'A'..=b'Z') => letter - b'A',
+                Ok(digit @ b'2'..=b'7') => digit - b'2' + 26,
+                _ => {
+                    return Err(format!(
+                        "expected base32, the letters A-Z and the digits 2-7 | received: \
+                         another character at position {}",
+                        block_index * 8 + offset
+                    ));
+                }
+            };
+            buffer = buffer << 5 | u32::from(value);
+            bits += 5;
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push(u8::try_from(buffer >> bits & 0xff).unwrap_or_default());
+                buffer &= (1 << bits) - 1;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+/// What KeePass 2's `{TIMEOTP}` shows the most digits for.
+pub(super) const MAX_DIGITS: u32 = 8;
+/// The number of digits and the step in seconds when `TimeOtp-Length` and `TimeOtp-Period`
+/// hold nothing KeePass 2 can use.
+const DEFAULT_DIGITS: u32 = 6;
+const DEFAULT_PERIOD: u32 = 30;
+
+/// `text` as .NET's `uint.TryParse` reads it, which KeePass 2 uses for both numbers: white
+/// space around it (space and the control characters tab to carriage return), an optional
+/// `+`, and ASCII digits that fit 32 bits. A number with a `-` is none: KeePass 2 reads only
+/// `-0` of them, as 0, which it replaces with the default as well.
+fn dot_net_uint(text: &str) -> Option<u32> {
+    let is_white = |ch: char| matches!(ch, '\t'..='\r' | ' ');
+    let digits = text.trim_matches(is_white);
+    let digits = digits.strip_prefix('+').unwrap_or(digits);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The number of digits of `TimeOtp-Length`. KeePass 2 uses six when the string is empty, is
+/// not a number or is `0`, and shows no code for more than eight: that is the error.
+pub(super) fn digits_of(text: Option<&str>) -> Result<u32, String> {
+    match text.and_then(dot_net_uint).filter(|digits| *digits != 0) {
+        None => Ok(DEFAULT_DIGITS),
+        Some(digits) if digits <= MAX_DIGITS => Ok(digits),
+        Some(digits) => Err(format!(
+            "expected at most {MAX_DIGITS} digits, the most KeePass 2 shows a code for | \
+             received: {digits}"
+        )),
+    }
+}
+
+/// The step in seconds of `TimeOtp-Period`. KeePass 2 uses thirty when the string is empty,
+/// is not a number, is `0` or does not fit 32 bits.
+pub(super) fn period_of(text: Option<&str>) -> u32 {
+    text.and_then(dot_net_uint).filter(|period| *period != 0).unwrap_or(DEFAULT_PERIOD)
 }
 
 fn decoded_hex(text: &str) -> Result<Zeroizing<Vec<u8>>, String> {
@@ -244,12 +323,152 @@ mod tests {
             (
                 SeedEncoding::Base32,
                 "1!",
-                "(TOTP secret): expected at least 8 bits of base32 | received: none",
+                "expected base32, the letters A-Z and the digits 2-7 | received: another \
+                 character at position 0",
             ),
+            // The `=` ends its block of eight characters, not the string: position 11 is
+            // in the next block, which is read.
+            (
+                SeedEncoding::Base32,
+                "JBSWY3D=PEE1",
+                "expected base32, the letters A-Z and the digits 2-7 | received: another \
+                 character at position 11",
+            ),
+            (SeedEncoding::Base32, "J=", "expected at least one byte of seed | received: none"),
         ];
         for (encoding, text, expected) in cases {
             let error = seed_base32(encoding, text).unwrap_err();
             assert_eq!(error, expected, "({encoding:?} {text:?})");
+        }
+    }
+
+    #[test]
+    fn base32_is_read_as_keepass_2_reads_it() {
+        // `JBSWY3DPEE` is six bytes, `Hello!`; the eight characters before it are five.
+        let hello = seed_base32(SeedEncoding::Utf8, "Hello!").unwrap();
+        let hello_five = seed_base32(SeedEncoding::Utf8, "Hello").unwrap();
+        let hello_twice = seed_base32(SeedEncoding::Utf8, "HelloHello!").unwrap();
+        let hell_and_y = base32_encode(b"Hell\x79");
+        let just_y = base32_encode(b"\x79");
+        for (text, expected) in [
+            ("JBSWY3DPEE", &hello),
+            ("jbswy3dpee", &hello),
+            ("JbSwY3dPeE", &hello),
+            ("JBSWY3DPEE======", &hello),
+            // Padding of any length, or none, and the rest of the block after an `=` is not
+            // read; `JBSWY3DP` is a whole block, so a block that starts with `=` gives nothing.
+            ("JBSWY3DPEE=", &hello),
+            ("JBSWY3DPEE================", &hello),
+            ("JBSWY3DPEE=!! 1", &hello),
+            ("JBSWY3DP=EE", &hello_five),
+            ("JBSWY3DP=1", &hello_five),
+            ("JBSWY3DP=1234567JBSWY3DPEE", &hello_twice),
+            // The last block of `Hell` is the seven characters before the `=`, and `PEE`,
+            // the next block, one more byte.
+            ("JBSWY3D=PEE", &hell_and_y),
+            ("=JBSWY3DPEE", &just_y),
+            // Bits past the last whole byte are dropped, whatever they are.
+            ("JBSWY3DPEF", &hello),
+            ("JBSWY3DPE", &hello_five),
+        ] {
+            let seed = seed_base32(SeedEncoding::Base32, text);
+            assert_eq!(
+                seed.as_deref().map(String::as_str),
+                Ok(expected.as_str()),
+                "({text:?}): expected the seed KeePass 2 reads"
+            );
+        }
+        // What KeePass 2 shows no code for: a character outside the alphabet, white space
+        // included, before the `=` of its block, and no byte at all.
+        for text in [
+            "JBSWY3DPEE0",
+            "JBSWY3DPEE1",
+            "JBSWY3DPEE8",
+            "JBSWY3DPEE9",
+            "JBSWY3DP EE",
+            " JBSWY3DPEE",
+            "JBSWY3DPEE ",
+            "JBSWY3DP-EE",
+            "JBSWY3DP\nEE",
+            "JBSWY3DPEE\t",
+            "JBSWY3DPEE\r\n",
+            "JBSWY3DP\u{e9}EE",
+            "",
+            "========",
+            "J",
+        ] {
+            assert!(
+                seed_base32(SeedEncoding::Base32, text).is_err(),
+                "({text:?}): expected an error, KeePass 2 shows no code | received: a seed"
+            );
+        }
+    }
+
+    #[test]
+    fn length_and_period_are_numbers_as_keepass_2_reads_them() {
+        let lengths = [
+            (None, Ok(6)),
+            (Some("8"), Ok(8)),
+            (Some("1"), Ok(1)),
+            (Some("08"), Ok(8)),
+            (Some("+8"), Ok(8)),
+            (Some(" 8 "), Ok(8)),
+            (Some("\t8\r\n"), Ok(8)),
+            // Not a number, zero or too big for 32 bits: six.
+            (Some("0"), Ok(6)),
+            (Some("-0"), Ok(6)),
+            (Some("abc"), Ok(6)),
+            (Some("-5"), Ok(6)),
+            (Some("8.0"), Ok(6)),
+            (Some("0x8"), Ok(6)),
+            (Some("8 9"), Ok(6)),
+            (Some("+ 8"), Ok(6)),
+            (Some("++8"), Ok(6)),
+            (Some("\u{668}"), Ok(6)),
+            (Some("4294967296"), Ok(6)),
+            (Some("8&secret=MZXW6YTB"), Ok(6)),
+            // A number past eight: no code.
+            (
+                Some("9"),
+                Err("expected at most 8 digits, the most KeePass 2 shows a code for | received: 9"),
+            ),
+            (
+                Some("4294967295"),
+                Err("expected at most 8 digits, the most KeePass 2 shows a code for | received: \
+                     4294967295"),
+            ),
+        ];
+        for (text, expected) in lengths {
+            assert_eq!(
+                digits_of(text),
+                expected.map_err(str::to_owned),
+                "(TimeOtp-Length {text:?}): expected what KeePass 2 reads"
+            );
+        }
+        let periods = [
+            (None, 30),
+            (Some("60"), 60),
+            (Some("+60"), 60),
+            (Some(" 60\t"), 60),
+            (Some("1"), 1),
+            (Some("86400"), 86400),
+            (Some("3000000000"), 3_000_000_000),
+            (Some("4294967295"), u32::MAX),
+            (Some("0"), 30),
+            (Some("abc"), 30),
+            (Some("-5"), 30),
+            (Some("6e1"), 30),
+            (Some("60.0"), 30),
+            (Some("4294967296"), 30),
+            (Some("60&secret=MZXW6YTB"), 30),
+            (Some("60&encoder=steam"), 30),
+        ];
+        for (text, expected) in periods {
+            assert_eq!(
+                period_of(text),
+                expected,
+                "(TimeOtp-Period {text:?}): expected what KeePass 2 reads"
+            );
         }
     }
 
