@@ -47,6 +47,8 @@ windows-future = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    # `webauthn.dll`'s structures, for a FIDO security key's assertion (`webauthn`).
+    "Win32_Networking_WindowsWebServices",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",

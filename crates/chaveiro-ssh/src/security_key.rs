@@ -540,11 +540,47 @@ impl SigningSource for SecurityKeySource {
 ///
 /// The reason, in the form `(what): expected X | received: Y`.
 pub fn platform_authenticator() -> Result<Arc<dyn Authenticator>, String> {
-    Err(format!(
-        "(security key): expected an authenticator for this system | received: none on {}; \
-         security keys are served on Windows only for now",
-        std::env::consts::OS
-    ))
+    platform::authenticator()
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::sync::{Arc, OnceLock};
+
+    use chaveiro_platform::webauthn::{SystemWebAuthn, WebAuthnApi};
+
+    use super::Authenticator;
+    use super::webauthn::WebAuthnAuthenticator;
+
+    /// Windows' WebAuthn service, loaded at the first security key and kept: a reload asks
+    /// again, and the library stays loaded either way.
+    pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
+        static SERVICE: OnceLock<Result<Arc<dyn WebAuthnApi>, String>> = OnceLock::new();
+        let service = SERVICE.get_or_init(|| {
+            SystemWebAuthn::load().map(|service| Arc::new(service) as Arc<dyn WebAuthnApi>)
+        });
+        match service {
+            Ok(service) => Ok(Arc::new(WebAuthnAuthenticator::new(Arc::clone(service)))),
+            Err(reason) => Err(format!(
+                "(security key): expected the Windows WebAuthn service | received: {reason}"
+            )),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use std::sync::Arc;
+
+    use super::Authenticator;
+
+    pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
+        Err(format!(
+            "(security key): expected an authenticator for this system | received: none on {}; \
+             security keys are served on Windows only for now",
+            std::env::consts::OS
+        ))
+    }
 }
 
 /// The [`DeviceError`] for `error`, worded for the user. `timeout` is the one the request
@@ -569,6 +605,8 @@ fn device_error(error: &AuthenticatorError, timeout: Duration) -> DeviceError {
         )),
     }
 }
+
+pub mod webauthn;
 
 #[cfg(test)]
 pub(crate) mod tests;
