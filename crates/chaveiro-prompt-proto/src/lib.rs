@@ -355,6 +355,22 @@ pub enum KeySource {
     File,
     /// An item in the synced vault.
     Vault,
+    /// A FIDO security key: a file on this device that holds only the handle of a key its
+    /// device keeps.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this source fails to read the request, which counts as a denial.
+    SecurityKey,
+}
+
+impl KeySource {
+    /// Whether the key's policy is written in the configuration file whole: a key file or a
+    /// security key. A vault key's policy comes from its item, which the file can only
+    /// tighten.
+    #[must_use]
+    pub const fn policy_is_in_file(self) -> bool {
+        matches!(self, Self::File | Self::SecurityKey)
+    }
 }
 
 /// What the requester wants to do.
@@ -1242,6 +1258,24 @@ mod tests {
             assert_eq!(serde_json::to_string(&origin).unwrap(), wire, "(origin {origin:?})");
             assert_eq!(serde_json::from_str::<Origin>(wire).unwrap(), origin, "(wire {wire})");
         }
+    }
+
+    #[test]
+    fn a_security_key_is_named_on_the_wire_and_has_its_policy_in_the_file() {
+        assert_eq!(serde_json::to_string(&KeySource::SecurityKey).unwrap(), r#""security-key""#);
+        assert_eq!(
+            serde_json::from_str::<KeySource>(r#""security-key""#).unwrap(),
+            KeySource::SecurityKey
+        );
+        let in_file: Vec<KeySource> = [KeySource::File, KeySource::Vault, KeySource::SecurityKey]
+            .into_iter()
+            .filter(|source| source.policy_is_in_file())
+            .collect();
+        assert_eq!(
+            in_file,
+            [KeySource::File, KeySource::SecurityKey],
+            "(sources whose policy is in the file): expected a file and a security key, not a vault"
+        );
     }
 
     #[test]

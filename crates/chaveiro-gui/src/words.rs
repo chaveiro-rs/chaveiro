@@ -82,12 +82,17 @@ pub fn key_origin_words(key: &SshKey) -> String {
     match key.source {
         SshKeySource::File => tr!("{algorithm} · key file", algorithm = key.algorithm),
         SshKeySource::Vault => tr!("{algorithm} · vault", algorithm = key.algorithm),
+        SshKeySource::SecurityKey => tr!("{algorithm} · security key", algorithm = key.algorithm),
     }
 }
 
-/// The policy of a key in one line: "One click per use · kept unlocked 8h".
+/// The policy of a key in one line: "One click per use · kept unlocked 8h". A security key
+/// is never unlocked or locked, so its line is its approval alone.
 #[must_use]
 pub fn policy_words(key: &SshKey) -> String {
+    if key.source == SshKeySource::SecurityKey {
+        return gate_words(&key.policy.gate);
+    }
     let words =
         format!("{} · {}", gate_words(&key.policy.gate), retention_words(&key.policy.retain));
     if key.policy.relock_on.is_empty() {
@@ -1060,6 +1065,26 @@ mod tests {
         assert_eq!(origins_words(&vault_key), "nowhere");
     }
 
+    #[test]
+    fn a_security_key_reads_as_one_and_has_no_retention_in_its_policy() {
+        let security_key = SshKey {
+            source: SshKeySource::SecurityKey,
+            state: SshKeyState::OnDevice,
+            policy: SshKeyPolicy {
+                retain: "never".into(),
+                relock_on: vec!["screen-lock".into()],
+                ..sample_key().policy
+            },
+            ..sample_key()
+        };
+        assert_eq!(key_origin_words(&security_key), "ED25519 · security key");
+        assert_eq!(
+            policy_words(&security_key),
+            "One click per use",
+            "(security key policy): expected the approval alone, nothing kept unlocked or locked"
+        );
+    }
+
     const NOW: u64 = 1_796_652_000;
 
     fn certified(
@@ -1691,6 +1716,10 @@ mod tests {
                 "Desbloqueada · restam 7h 59 min"
             );
             assert_eq!(key_origin_words(&key), "ED25519 · arquivo de chave");
+            assert_eq!(
+                key_origin_words(&SshKey { source: SshKeySource::SecurityKey, ..sample_key() }),
+                "ED25519 · chave de segurança"
+            );
             assert_eq!(
                 policy_words(&key),
                 "Um clique por uso · mantida desbloqueada por 8h · bloqueia em screen-lock"

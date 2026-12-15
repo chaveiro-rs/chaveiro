@@ -830,4 +830,35 @@ mod tests {
             new_key_changes(&open).iter().map(|change| (change.setting, change.loosens)).collect();
         assert_eq!(loosened, [(PolicySetting::Gate, true)]);
     }
+
+    /// A security key entry that sets nothing but its path is no change from the defaults,
+    /// so adding one asks nothing; one that drops the click, or lets forwarded requests
+    /// through, is asked about like any other new key.
+    #[test]
+    fn a_new_security_key_is_compared_as_a_key_file_is() {
+        let policy_of = |extra: &str| -> KeyPolicy {
+            let config: Config =
+                format!("[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\n{extra}")
+                    .parse()
+                    .unwrap();
+            config.keys[0].source.own_policy().cloned().unwrap()
+        };
+        let bare = new_key_changes(&policy_of(""));
+        assert!(
+            bare.iter().all(|change| !change.loosens),
+            "(a security key that sets only its path): expected no loosening | received: {bare:?}"
+        );
+        let open = new_key_changes(&policy_of("gate = \"none\"\n"));
+        assert!(
+            open.iter().any(|change| change.setting == PolicySetting::Gate && change.loosens),
+            "(gate none on a new security key): expected a loosening gate | received: {open:?}"
+        );
+        let forwarded = new_key_changes(&policy_of("origins = [\"local\", \"forwarded:*\"]\n"));
+        assert!(
+            forwarded
+                .iter()
+                .any(|change| change.setting == PolicySetting::Origins && change.loosens),
+            "(forwarded origins on a new security key): expected a loosening | received: {forwarded:?}"
+        );
+    }
 }

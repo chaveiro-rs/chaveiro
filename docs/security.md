@@ -146,9 +146,9 @@ No measure below closes these, at either level:
 
 - **Root using what is unlocked**, or reading what you type, as above. The only key root
   cannot carry away today is the [quick unlock](#quick-unlock) key, which Windows Hello
-  keeps in the TPM when the machine has one. SSH keys are served from files and vaults:
-  the agent does not sign with FIDO security keys (the `sk-` key types), and keeps no SSH
-  key in a TPM or an enclave yet (#207).
+  keeps in the TPM when the machine has one. SSH keys are served from files and vaults, and
+  on Windows from [a FIDO security key](#keys-a-device-keeps), whose private key root
+  cannot copy either; the agent keeps no SSH key in a TPM or an enclave yet (#207).
 - **Someone at your unlocked session.** The agent cannot tell them from you. A click
   approves for whoever clicks; a passphrase gate or `cli_gate = "master"` asks for
   something they would have to know. With quick unlock on, your Windows PIN also opens the

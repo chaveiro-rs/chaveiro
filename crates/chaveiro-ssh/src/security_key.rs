@@ -440,9 +440,19 @@ impl SecurityKeySource {
         path: &Path,
         authenticator: Arc<dyn Authenticator>,
     ) -> Result<(Self, PublicKeyInfo), KeyError> {
-        let listed = SecurityKeyFile::read(path)?;
+        Ok(Self::listing(path, SecurityKeyFile::read(path)?, authenticator))
+    }
+
+    /// Serves `listed`, which was read from the file at `path`, through `authenticator`.
+    /// For a caller that read the file before it had an authenticator to give.
+    #[must_use]
+    pub fn listing(
+        path: &Path,
+        listed: SecurityKeyFile,
+        authenticator: Arc<dyn Authenticator>,
+    ) -> (Self, PublicKeyInfo) {
         let public = listed.public.clone();
-        Ok((Self { path: path.to_path_buf(), listed, authenticator }, public))
+        (Self { path: path.to_path_buf(), listed, authenticator }, public)
     }
 
     /// Checks that the file still says what it said when the key was listed.
@@ -521,6 +531,20 @@ impl SigningSource for SecurityKeySource {
         self.check_signature(data, &signature)?;
         Ok(signature)
     }
+}
+
+/// The authenticator this system offers for security keys, or the reason it offers none,
+/// worded for the user.
+///
+/// # Errors
+///
+/// The reason, in the form `(what): expected X | received: Y`.
+pub fn platform_authenticator() -> Result<Arc<dyn Authenticator>, String> {
+    Err(format!(
+        "(security key): expected an authenticator for this system | received: none on {}; \
+         security keys are served on Windows only for now",
+        std::env::consts::OS
+    ))
 }
 
 /// The [`DeviceError`] for `error`, worded for the user. `timeout` is the one the request

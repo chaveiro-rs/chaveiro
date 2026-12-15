@@ -913,7 +913,7 @@ impl FixtureDaemon {
     /// What an edit of `key`'s policy may do, as the agent reports it: anything for a key
     /// file; at most the item's policy for a vault key, and nothing while the vault is locked.
     fn policy_edit_of(&self, key: &SshKey) -> SshKeyPolicyEdit {
-        if key.source == SshKeySource::File {
+        if matches!(key.source, SshKeySource::File | SshKeySource::SecurityKey) {
             return SshKeyPolicyEdit::default();
         }
         let state = self.state();
@@ -993,7 +993,7 @@ impl FixtureDaemon {
             (false, _) => "confirm",
             (true, SshKeySource::Vault) => "master-password",
             (true, SshKeySource::File) if key.passphrase == Some(true) => "passphrase",
-            (true, SshKeySource::File) => "confirm",
+            (true, SshKeySource::File | SshKeySource::SecurityKey) => "confirm",
         };
         self.answer_dialog();
         let answer = {

@@ -2638,6 +2638,8 @@ pub enum SshKeySource {
     File,
     /// An SSH key item of the vault.
     Vault,
+    /// A FIDO security key: a file that holds the handle of a key its device keeps.
+    SecurityKey,
 }
 
 /// Whether a key is decrypted in the daemon's memory.
@@ -5801,6 +5803,10 @@ mod tests {
         let on_device = SshKey { state: SshKeyState::OnDevice, ..sample_key() };
         let json = serde_json::to_string(&on_device).unwrap();
         assert!(json.contains(r#""state":"on-device""#), "received: {json}");
+        let security_key = SshKey { source: SshKeySource::SecurityKey, ..sample_key() };
+        let json = serde_json::to_string(&security_key).unwrap();
+        assert!(json.contains(r#""source":"security-key""#), "received: {json}");
+        assert_eq!(serde_json::from_str::<SshKey>(&json).unwrap(), security_key);
     }
 
     fn refusal(line: &str) -> ControlError {

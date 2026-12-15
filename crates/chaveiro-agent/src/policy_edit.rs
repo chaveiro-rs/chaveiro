@@ -58,7 +58,7 @@ impl EditLimits {
     /// What an edit of `key` may do: anything for a key file; at most what the item
     /// carries for a vault key, and nothing while the vault is locked.
     pub(crate) fn for_key(&self, key: &KeyStatus) -> SshKeyPolicyEdit {
-        if key.kind == prompt::KeySource::File {
+        if key.kind.policy_is_in_file() {
             return SshKeyPolicyEdit::default();
         }
         match self.carried.iter().find(|(fingerprint, _)| *fingerprint == key.public.fingerprint) {
@@ -196,7 +196,7 @@ fn edit(
     }
 
     let vault = match status.kind {
-        prompt::KeySource::File => None,
+        prompt::KeySource::File | prompt::KeySource::SecurityKey => None,
         prompt::KeySource::Vault => Some(vault_item_of(state, status)?),
     };
     let file = ConfigFile::new(&state.options.config_file);
