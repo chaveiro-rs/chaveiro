@@ -8,12 +8,14 @@
 //! cancel the request when the client goes away.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chaveiro_platform::webauthn::{
-    AssertionCall, CancellationId, FailureKind, RawAssertion, WebAuthnApi, WebAuthnFailure,
+    AssertionCall, CancellationId, FailureKind, NTE_USER_CANCELLED, RawAssertion, WebAuthnApi,
+    WebAuthnFailure,
 };
 
 use super::{Assertion, AssertionRequest, Authenticator, AuthenticatorError};
@@ -31,6 +33,12 @@ pub struct WebAuthnAuthenticator {
     poll: Duration,
     cancel_grace: Duration,
     timeout_grace: Duration,
+    /// Whether a call to the service is still open, even if its client gave up on it.
+    in_flight: Arc<AtomicBool>,
+    /// Runs on the worker before it checks whether it was abandoned, so a test can hold it
+    /// there and cancel in the gap between the thread starting and the service's call.
+    #[cfg(test)]
+    before_call: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl WebAuthnAuthenticator {
@@ -50,7 +58,15 @@ impl WebAuthnAuthenticator {
         cancel_grace: Duration,
         timeout_grace: Duration,
     ) -> Self {
-        Self { api, poll, cancel_grace, timeout_grace }
+        Self {
+            api,
+            poll,
+            cancel_grace,
+            timeout_grace,
+            in_flight: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            before_call: None,
+        }
     }
 }
 
@@ -81,23 +97,73 @@ fn assertion_from(raw: RawAssertion) -> Assertion {
     Assertion { authenticator_data: raw.authenticator_data, signature: raw.signature }
 }
 
+/// Marks a request to the service as open, from the moment it is accepted until the
+/// service's call has ended, which can be well after the client stopped waiting for it.
+struct OpenRequest(Arc<AtomicBool>);
+
+impl OpenRequest {
+    /// The mark, or `None` when a request is still open.
+    fn take(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            .then(|| Self(Arc::clone(flag)))
+    }
+}
+
+impl Drop for OpenRequest {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl Authenticator for WebAuthnAuthenticator {
     fn get_assertion(
         &self,
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Assertion, AuthenticatorError> {
+        // A cancel can only end a call the service has begun: one sent before that is lost,
+        // and the prompt would stay up for nobody. A client already gone starts nothing.
+        if cancelled() {
+            return Err(AuthenticatorError::Cancelled);
+        }
+        // The service holds one request at a time for the process; an earlier one whose
+        // client left may still be on its way out.
+        let Some(open) = OpenRequest::take(&self.in_flight) else {
+            return Err(AuthenticatorError::Failed(
+                "(security key request): expected no earlier request open | received: a previous \
+                 security key request is still open"
+                    .to_owned(),
+            ));
+        };
         let call = call_for(request);
         let id = self.api.new_cancellation_id().map_err(|failure| error_for(&failure))?;
         let (sender, receiver) = mpsc::channel();
         let worker_api = Arc::clone(&self.api);
+        // Set when the client has gone or the time is up: the worker then does not start a
+        // call nobody waits for, which no later cancel would reach.
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let worker_abandoned = Arc::clone(&abandoned);
+        #[cfg(test)]
+        let before_call = self.before_call.clone();
         // The thread owns what it needs and is left behind when the request is given up
         // on: it ends when the service does.
         thread::Builder::new()
             .name("webauthn".into())
             .spawn(move || {
+                #[cfg(test)]
+                if let Some(pause) = before_call {
+                    pause();
+                }
+                let answer = if worker_abandoned.load(Ordering::Acquire) {
+                    Err(WebAuthnFailure::new(NTE_USER_CANCELLED, None))
+                } else {
+                    worker_api.get_assertion(&call, &id)
+                };
+                // Closed before the answer is sent, so a client that gets it can ask again.
+                drop(open);
                 // A receiver that is gone has stopped waiting; nobody wants the answer.
-                let _ = sender.send(worker_api.get_assertion(&call, &id));
+                let _ = sender.send(answer);
             })
             .map_err(|error| {
                 AuthenticatorError::Failed(format!(
@@ -120,11 +186,13 @@ impl Authenticator for WebAuthnAuthenticator {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if cancelled() {
+                abandoned.store(true, Ordering::Release);
                 self.cancel_and_wait(&id, &receiver);
                 // A touch that came as the client left signs for nobody.
                 return Err(AuthenticatorError::Cancelled);
             }
             if started.elapsed() >= deadline {
+                abandoned.store(true, Ordering::Release);
                 self.cancel_and_wait(&id, &receiver);
                 return Err(AuthenticatorError::TimedOut);
             }
@@ -133,14 +201,22 @@ impl Authenticator for WebAuthnAuthenticator {
 }
 
 impl WebAuthnAuthenticator {
-    /// Cancels the request `id` and gives it the grace period to end.
+    /// Cancels the request `id` and gives it the grace period to end. The cancel is sent
+    /// again on every poll: the worker may not have entered the service's call yet, and a
+    /// cancel that comes before it is not remembered.
     fn cancel_and_wait(
         &self,
         id: &CancellationId,
         receiver: &mpsc::Receiver<Result<RawAssertion, WebAuthnFailure>>,
     ) {
-        self.api.cancel(id);
-        let _ = receiver.recv_timeout(self.cancel_grace);
+        let started = Instant::now();
+        loop {
+            self.api.cancel(id);
+            match receiver.recv_timeout(self.poll) {
+                Err(RecvTimeoutError::Timeout) if started.elapsed() < self.cancel_grace => {}
+                _ => return,
+            }
+        }
     }
 }
 
@@ -170,6 +246,10 @@ mod tests {
         /// Waits for the touch that does not come, until it is cancelled, then fails as
         /// Windows does.
         WaitsForCancel,
+        /// As [`Script::WaitsForCancel`], but takes this long to register the call, as
+        /// Windows does between being asked and being able to cancel: a cancel in the
+        /// meantime is lost.
+        RegistersAfter(Duration),
         /// Waits and does not end when cancelled, until the test lets it go.
         IgnoresCancel,
         /// Waits for nothing and does not answer until the test lets it go, whatever happens.
@@ -188,6 +268,10 @@ mod tests {
         id_fails: AtomicBool,
         wake: (Mutex<bool>, Condvar),
         released: (Mutex<bool>, Condvar),
+        /// Whether a call is registered, so that a cancel can find it.
+        registered: AtomicBool,
+        /// Cancels that came when no call was registered, and so did nothing.
+        lost_cancels: Mutex<usize>,
     }
 
     impl ScriptedWebAuthn {
@@ -200,6 +284,8 @@ mod tests {
                 id_fails: AtomicBool::new(false),
                 wake: (Mutex::new(false), Condvar::new()),
                 released: (Mutex::new(false), Condvar::new()),
+                registered: AtomicBool::new(false),
+                lost_cancels: Mutex::new(0),
             })
         }
 
@@ -242,6 +328,13 @@ mod tests {
             match script {
                 Some(Script::Answers(answer)) => answer,
                 Some(Script::WaitsForCancel) => {
+                    self.registered.store(true, Ordering::SeqCst);
+                    self.wait_until(&self.wake);
+                    Err(WebAuthnFailure::new(NTE_USER_CANCELLED, Some("NotAllowedError".into())))
+                }
+                Some(Script::RegistersAfter(delay)) => {
+                    thread::sleep(delay);
+                    self.registered.store(true, Ordering::SeqCst);
                     self.wait_until(&self.wake);
                     Err(WebAuthnFailure::new(NTE_USER_CANCELLED, Some("NotAllowedError".into())))
                 }
@@ -256,8 +349,14 @@ mod tests {
 
         fn cancel(&self, cancellation: &CancellationId) {
             self.cancelled.lock().unwrap().push(*cancellation);
-            *self.wake.0.lock().unwrap() = true;
-            self.wake.1.notify_all();
+            // Like the real service, a cancel that finds no call does nothing and is not
+            // remembered for the call that comes after it.
+            if self.registered.load(Ordering::SeqCst) {
+                *self.wake.0.lock().unwrap() = true;
+                self.wake.1.notify_all();
+            } else {
+                *self.lost_cancels.lock().unwrap() += 1;
+            }
         }
     }
 
@@ -321,6 +420,25 @@ mod tests {
             Duration::from_millis(100),
             Duration::from_millis(100),
         )
+    }
+
+    /// A client that is there for its first look and gone from the second: the request has
+    /// started, and is then given up on.
+    fn gone_from_the_second_look() -> impl Fn() -> bool {
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        move || looks.fetch_add(1, Ordering::SeqCst) >= 1
+    }
+
+    /// Waits for the open request of `authenticator` to end, as the service ends it.
+    fn wait_until_no_request_is_open(authenticator: &WebAuthnAuthenticator) {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while authenticator.in_flight.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < limit,
+                "(open request): expected it to end within 5 s | received: still open"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn raw() -> RawAssertion {
@@ -397,12 +515,107 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error, AuthenticatorError::Cancelled);
-        assert_eq!(
-            *service.cancelled.lock().unwrap(),
-            *service.ids_given.lock().unwrap(),
-            "(cancelled ids): expected the one id the request was made with"
+        let given = service.ids_given.lock().unwrap().clone();
+        let cancelled = service.cancelled.lock().unwrap().clone();
+        assert!(
+            !cancelled.is_empty() && cancelled.iter().all(|id| given == [*id]),
+            "(cancelled ids): expected only the one id the request was made with | received: \
+             {cancelled:?} for {given:?}"
         );
-        assert_eq!(service.cancelled.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_client_already_gone_starts_no_request_and_cancels_nothing() {
+        let service = ScriptedWebAuthn::new();
+        let authenticator = quick(&service);
+
+        let error =
+            authenticator.get_assertion(&request(b"handle", b"data", false), &|| true).unwrap_err();
+
+        assert_eq!(error, AuthenticatorError::Cancelled);
+        assert!(
+            service.calls.lock().unwrap().is_empty()
+                && service.ids_given.lock().unwrap().is_empty(),
+            "(service): expected no call and no id | received: calls {:?}, ids {:?}",
+            service.calls.lock().unwrap(),
+            service.ids_given.lock().unwrap()
+        );
+        assert!(
+            !authenticator.in_flight.load(Ordering::SeqCst),
+            "(open request): expected none after a request that never started"
+        );
+    }
+
+    #[test]
+    fn a_client_that_leaves_before_the_worker_reaches_the_service_starts_no_call() {
+        // The worker is held where it would check whether it was abandoned. The client
+        // leaves in that gap: a cancel sent to the service now would find no call, so the
+        // call must not be made at all.
+        let service = ScriptedWebAuthn::new();
+        service.next(Script::WaitsForCancel);
+        let latch = Arc::new((Mutex::new(false), Condvar::new()));
+        let held = Arc::clone(&latch);
+        let mut authenticator = quick(&service);
+        authenticator.before_call = Some(Arc::new(move || {
+            let mut open = held.0.lock().unwrap();
+            while !*open {
+                open = held.1.wait(open).unwrap();
+            }
+        }));
+        let opener = {
+            let latch = Arc::clone(&latch);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(30));
+                *latch.0.lock().unwrap() = true;
+                latch.1.notify_all();
+            })
+        };
+
+        let error = authenticator
+            .get_assertion(&request(b"handle", b"data", false), &gone_from_the_second_look())
+            .unwrap_err();
+        opener.join().unwrap();
+        wait_until_no_request_is_open(&authenticator);
+
+        assert_eq!(error, AuthenticatorError::Cancelled);
+        assert!(
+            service.calls.lock().unwrap().is_empty(),
+            "(calls): expected the abandoned request never to reach the service | received: {:?}",
+            service.calls.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_cancel_sent_before_the_service_registers_the_call_is_sent_again() {
+        // The worker passed its check and is on its way into the service, which only
+        // knows the call a moment later: the first cancels are lost, and a later one must
+        // end the prompt well before the grace is up.
+        let service = ScriptedWebAuthn::new();
+        service.next(Script::RegistersAfter(Duration::from_millis(60)));
+        let authenticator = WebAuthnAuthenticator::with_pacing(
+            Arc::clone(&service) as Arc<dyn WebAuthnApi>,
+            Duration::from_millis(5),
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+        );
+        let started = Instant::now();
+
+        let error = authenticator
+            .get_assertion(&request(b"handle", b"data", false), &gone_from_the_second_look())
+            .unwrap_err();
+        let waited = started.elapsed();
+
+        assert_eq!(error, AuthenticatorError::Cancelled);
+        assert!(
+            *service.lost_cancels.lock().unwrap() >= 1,
+            "(lost cancels): expected the first cancel to come before the call was registered"
+        );
+        assert!(
+            waited < Duration::from_secs(5),
+            "(wait after cancelling): expected the call to end on a repeated cancel | received: \
+             {waited:?} of a 10 s grace"
+        );
+        wait_until_no_request_is_open(&authenticator);
     }
 
     #[test]
@@ -412,7 +625,7 @@ mod tests {
         let started = Instant::now();
 
         let error = quick(&service)
-            .get_assertion(&request(b"handle", b"data", false), &|| true)
+            .get_assertion(&request(b"handle", b"data", false), &gone_from_the_second_look())
             .unwrap_err();
         let waited = started.elapsed();
         service.release();
@@ -434,7 +647,7 @@ mod tests {
         let error = quick(&service).get_assertion(&short, &|| false).unwrap_err();
 
         assert_eq!(error, AuthenticatorError::TimedOut);
-        assert_eq!(service.cancelled.lock().unwrap().len(), 1, "(cancels): expected one");
+        assert!(!service.cancelled.lock().unwrap().is_empty(), "(cancels): expected at least one");
     }
 
     #[test]
@@ -466,20 +679,59 @@ mod tests {
     }
 
     #[test]
-    fn a_hung_service_does_not_block_a_later_request() {
-        // The first request is given up on and its worker left behind; the second, on a
-        // service that answers, is not held up by it.
+    fn a_request_while_an_abandoned_one_is_still_open_is_told_so_and_one_after_it_ends_works() {
+        // The first request is given up on and its worker left behind with the service
+        // still holding it. A second must not start a call beside it: it is refused with
+        // a plain reason, and the service is not asked.
         let service = ScriptedWebAuthn::new();
         service.next(Script::Hangs);
         service.next(Script::Answers(Ok(raw())));
         let authenticator = quick(&service);
-        let first = authenticator.get_assertion(&request(b"handle", b"data", false), &|| true);
+        let first = authenticator
+            .get_assertion(&request(b"handle", b"data", false), &gone_from_the_second_look());
         assert_eq!(first.unwrap_err(), AuthenticatorError::Cancelled);
 
         let second = authenticator.get_assertion(&request(b"handle", b"data", false), &|| false);
 
+        assert!(
+            matches!(&second, Err(AuthenticatorError::Failed(reason))
+                if reason.contains("a previous security key request is still open")),
+            "(second request): expected Failed naming the open request | received: {second:?}"
+        );
+        assert_eq!(service.calls.lock().unwrap().len(), 1, "(calls): expected only the first");
+
         service.release();
-        assert!(second.is_ok(), "(second request): expected an assertion | received: {second:?}");
+        wait_until_no_request_is_open(&authenticator);
+        let third = authenticator.get_assertion(&request(b"handle", b"data", false), &|| false);
+        assert!(third.is_ok(), "(third request): expected an assertion | received: {third:?}");
+    }
+
+    #[test]
+    fn a_request_that_ends_normally_leaves_none_open() {
+        let service = ScriptedWebAuthn::new();
+        service.next(Script::Answers(Ok(raw())));
+        service.next(Script::Answers(Ok(raw())));
+        let authenticator = quick(&service);
+
+        for round in 1..=2 {
+            let answer =
+                authenticator.get_assertion(&request(b"handle", b"data", false), &|| false);
+            assert!(
+                answer.is_ok(),
+                "(request {round}): expected an assertion | received: {answer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_panicking_call_does_not_leave_a_request_open() {
+        let service = ScriptedWebAuthn::new();
+        service.next(Script::Panics);
+        let authenticator = quick(&service);
+
+        let _ = authenticator.get_assertion(&request(b"handle", b"data", false), &|| false);
+
+        wait_until_no_request_is_open(&authenticator);
     }
 
     #[test]

@@ -908,7 +908,11 @@ runs without elevation, as the service allows.
   or translated by the agent.
 - When the client goes away, the request is cancelled through the service's cancellation
   identifier and the prompt closes. A request that ends neither by touch nor by its 30 s
-  timeout is cancelled 10 s after it.
+  timeout is cancelled 10 s after it. A client that is gone before the request reaches
+  Windows starts nothing, since a cancel sent early would find no request to end.
+- Windows answers one request at a time. If the service is slow to end one the client left,
+  the next gets `device-failed` with "a previous security key request is still open", and
+  works once Windows has ended the first.
 - Windows' answers are mapped to the reasons above: no key plugged in is `device-missing`,
   a closed prompt `device-refused`, no touch `device-timeout`; a key the device does not
   know and any other error are `device-failed`, with Windows' error code and name in
