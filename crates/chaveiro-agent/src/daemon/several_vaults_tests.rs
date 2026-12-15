@@ -532,17 +532,16 @@ fn a_key_two_vaults_hold_is_served_from_the_vault_its_entry_names() {
 /// home folder; the agent opens the first and refuses the second.
 #[test]
 fn a_database_two_vaults_name_two_ways_opens_once() {
-    let label = "vaults-one-database";
-    let home = Paths::sandbox_base_directory()
-        .join(format!("chaveiro-daemon-{label}-{}", std::process::id()))
-        .join("home");
+    // Longer than the 32 characters a sandbox keeps in its directory name, so the home below
+    // can only come from the sandbox itself.
+    let sandbox = Sandbox::new("vaults-one-database-named-two-ways", "");
+    // The configuration names the sandbox's own home, which exists only after it is made.
     let config = format!(
         "[vaults.a]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n\
          [vaults.b]\nkind = \"keepass\"\npath = '{}'\n",
-        home.join("work.kdbx").display()
+        sandbox.options.home.join("work.kdbx").display()
     );
-    let sandbox = Sandbox::new(label, &config);
-    assert_eq!(sandbox.options.home, home, "(test home): expected the one the file names");
+    sandbox.write_config(&config);
     let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
     accounts.insert("a".into(), Box::new(FakeVaultAccount::locked()));
     accounts.insert("b".into(), Box::new(FakeVaultAccount::locked()));
