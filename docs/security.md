@@ -2291,8 +2291,8 @@ What it does not cover:
   target write and `move to "<vault>" as <new id>` with the names of the parts moved at
   the end; never a value. Each record goes in the log of both vaults.
 - `chaveiro vault move --into <item>` merges the item into an item of the other vault
-  instead of making a new one, for two logins or two secure notes (anything else is
-  refused as `not-mergeable`). The agent does the merge, not a client: it reads both items,
+  instead of making a new one, for two items of one kind that merge: logins, secure notes,
+  cards, identities and SSH key items (anything else is refused as `not-mergeable`). The agent does the merge, not a client: it reads both items,
   works out the merged one, and writes it to the target as an edit, so the same dialog,
   `cli_gate` rule and write turn apply. The dialog names the item it merges into and what
   changes in it, secrets by name only. What the user approved is what is written. After the
@@ -2309,11 +2309,28 @@ What it does not cover:
   goes where the pick says. With `source` the target's old password goes to its
   history (a KeePass history entry, a Bitwarden password-history item); its other old
   values are overwritten, as an edit does, and a KeePass entry's history keeps them. With
-  `target` the moved item's password goes to that history, its TOTP secret and hidden
-  fields are kept in the target as hidden fields named `<field> (from <vault>)`, and its
-  user name, notes, text fields and checkboxes are left out: the dialog lists each by name
-  as not moved and the audit record writes `<name> left out`, never a value. With `both`
-  every value of the moved item stays, the secrets in hidden fields. The name a set-aside
+  `target` the moved item's password goes to that history, its TOTP secret, hidden
+  fields, card number, card security code and social security, passport and licence
+  numbers are kept in the target as hidden fields named `<field> (from <vault>)`, and its
+  user name, notes, text fields, checkboxes and the other fields of a card or an identity
+  are left out: the dialog lists each by name as not moved and the audit record writes
+  `<name> left out`, never a value. No secret is ever left out or dropped by a pick of
+  `target`. A pick of `source` on a card number or an identity's number replaces the
+  target's value, since the vault keeps no history for it (a KeePass entry's history
+  does); the pick is the user's and the dialog names the field. With `both`
+  every value of the moved item stays, the secrets in hidden fields. Two SSH key items
+  merge only when both hold the same private key, which the agent checks by comparing the
+  public keys it derives from both, reading each key as a move does and never putting
+  one into a message, a dialog or the audit log. Two different keys are refused as
+  `not-mergeable` before the dialog, since the merged item keeps one key and the other
+  would be lost. The target keeps its key, its policy and its name; only notes and
+  custom fields merge. The `chaveiro.*` policy fields must be equal on both items,
+  or the merge is refused naming the field, so a merge never loosens or tightens a key.
+  A target in a Bitwarden account is refused, since such an account does not edit SSH
+  key items. A `[keys.<name>]` entry that names the moved item stops the merge as
+  `named-by-entry`, as for a move; one that names the target is unaffected. The key is
+  compared once more just before the original is trashed, so a key replaced after the
+  dialog keeps the original. The name a set-aside
   value takes must be free in both items, which is checked before anything is written, and
   a field put into the target never replaces one of them, so a field left by an earlier
   merge makes the merge `not-mergeable` rather than erasing the value.
