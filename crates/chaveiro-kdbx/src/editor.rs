@@ -311,6 +311,8 @@ pub struct GroupSummary {
     pub path: Vec<String>,
     /// Whether this is the recycle bin or lies under it.
     pub in_recycle_bin: bool,
+    /// How many entries are directly in this group, those of its subgroups not counted.
+    pub entries: usize,
 }
 
 /// What a change did.

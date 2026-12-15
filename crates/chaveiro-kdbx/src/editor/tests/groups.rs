@@ -78,14 +78,17 @@ fn invalid_text(result: Result<Applied, EditError>, what: &str) -> String {
 #[test]
 fn the_group_tree_lists_paths_the_bin_and_each_entrys_group() {
     let editor = fixture().editor();
-    let summary =
-        |id: u8, name: &str, parent: Option<u8>, path: &[&str], in_bin: bool| GroupSummary {
+    let summary = |id: u8, name: &str, parent: Option<u8>, path: &[&str], in_bin: bool| {
+        GroupSummary {
             uuid: uuid(id),
             name: name.to_owned(),
             parent: parent.map(uuid),
             path: path.iter().map(|name| (*name).to_owned()).collect(),
             in_recycle_bin: in_bin,
-        };
+            // Mail, Bank and Old, one in each group: the subgroups' entries are not counted.
+            entries: 1,
+        }
+    };
     assert_eq!(
         editor.groups(),
         vec![
