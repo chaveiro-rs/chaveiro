@@ -480,3 +480,159 @@ fn a_ceiling_that_keeps_nothing_or_the_session_reads_in_portuguese() {
         }
     });
 }
+
+/// The configuration entry of the security key in these tests, as the agent loads it.
+const SECURITY_KEY_ENTRY: &str =
+    "[keys.fido]\nsource = \"security-key\"\npath = \"~/.ssh/id_ed25519_sk\"\n";
+
+/// The security key as the agent serves it: the policy its entry gives, on its device.
+fn security_key() -> SshKey {
+    let config: chaveiro_core::config::Config =
+        SECURITY_KEY_ENTRY.parse().expect("(security key entry): expected a valid configuration");
+    let policy = config.keys[0]
+        .source
+        .own_policy()
+        .expect("(security key entry): expected a policy of its own");
+    SshKey {
+        name: "fido".into(),
+        algorithm: "ED25519-SK".into(),
+        source: SshKeySource::SecurityKey,
+        state: SshKeyState::OnDevice,
+        passphrase: None,
+        policy: wire_policy(policy),
+        ..file_key()
+    }
+}
+
+/// Writes `draft` into the entry as the agent does, and returns what the file refuses with,
+/// or `None` when it takes the draft.
+fn agent_refusal(key: &SshKey, draft: &SshKeyPolicy) -> Option<String> {
+    let current = parse(&key.name, &key.policy).expect("(key policy): expected it valid");
+    let requested = parse(&key.name, draft).expect("(draft): expected it valid");
+    chaveiro_core::config_edit::rewrite_policy(
+        SECURITY_KEY_ENTRY,
+        &chaveiro_core::config_edit::EditedKey::File { name: "fido" },
+        &current,
+        &requested,
+    )
+    .err()
+    .map(|error| error.to_string())
+}
+
+#[test]
+fn a_security_key_offers_the_gates_and_settings_that_apply_and_no_others() {
+    let view = editor(&security_key()).view();
+    assert_eq!(
+        labels(&view.gates),
+        ["No approval", "Confirm"],
+        "(gates of a security key): expected the ones the configuration takes"
+    );
+    // The editor reads the table the configuration's parser reads.
+    let gates: Vec<&str> = view.gates.iter().map(|gate| gate.label.as_str()).collect();
+    let table: Vec<&str> = Gate::SECURITY_KEY.map(|gate| gate_label(gate.as_str())).to_vec();
+    assert_eq!(gates, table, "(gates): expected Gate::SECURITY_KEY");
+    for setting in PolicySetting::ALL {
+        assert_eq!(
+            view.offers(setting),
+            setting.applies_to_security_key(),
+            "({setting}): expected a control exactly when it applies to a security key"
+        );
+    }
+    // The window keeps a control of its own for the gate, the origins, the dialog and the
+    // burst, whatever the kind of key: the settings that apply must stay among them, or
+    // the window needs one more control.
+    let always_on =
+        [PolicySetting::Gate, PolicySetting::Origins, PolicySetting::Prompt, PolicySetting::Burst];
+    let applying: Vec<PolicySetting> =
+        PolicySetting::ALL.into_iter().filter(|s| s.applies_to_security_key()).collect();
+    assert_eq!(
+        applying, always_on,
+        "(settings that apply to a security key): expected the controls the window always shows"
+    );
+    assert!(
+        view.device_note.contains("nothing is kept unlocked"),
+        "(device note): expected the reason in words | received: {:?}",
+        view.device_note
+    );
+}
+
+#[test]
+fn the_other_keys_offer_every_setting_and_say_nothing_of_a_device() {
+    for key in [file_key(), vault_key()] {
+        let view = editor(&key).view();
+        assert_eq!(
+            view.offered,
+            PolicySetting::ALL,
+            "({:?}): expected every setting offered",
+            key.source
+        );
+        assert_eq!(view.device_note, "", "({:?}): expected no device note", key.source);
+    }
+    assert_eq!(PolicyEditor::for_new_key().view().offered, PolicySetting::ALL);
+}
+
+/// Issue #358: the editor offered retention and relock for a security key, and saving what
+/// the user picked failed with the configuration error naming the field.
+#[test]
+fn edits_to_what_a_security_key_does_not_take_change_nothing() {
+    let key = security_key();
+    let mut editor = editor(&key);
+    // Unreachable through the window now: nothing is shown to pick.
+    editor.apply(PolicyEdit::Retain(3));
+    editor.apply(PolicyEdit::Retain(RETENTION_PRESETS.len()));
+    editor.apply(PolicyEdit::RetainText("8h".into()));
+    editor.apply(PolicyEdit::MaxRetain(3));
+    editor.apply(PolicyEdit::MaxRetainText("8h".into()));
+    editor.apply(PolicyEdit::Relock(0, false));
+    editor.apply(PolicyEdit::Relock(1, true));
+    // The gates of a key file and a vault key are not a security key's.
+    editor.apply(PolicyEdit::Gate(2));
+    assert_eq!(editor.draft(), key.policy, "(draft): expected it as the agent reported it");
+    let view = editor.view();
+    assert!(!view.can_save && view.problems.is_empty(), "(draft): received: {view:?}");
+    assert_eq!(editor.save(), None, "(save): expected nothing to send");
+}
+
+#[test]
+fn every_change_a_security_key_editor_can_make_is_one_the_agent_writes() {
+    let key = security_key();
+    let edits = [
+        ("no approval", vec![PolicyEdit::Gate(0)]),
+        ("no burst", vec![PolicyEdit::Burst(false)]),
+        ("dialog only", vec![PolicyEdit::GuiOnly(true)]),
+        ("another origin", vec![PolicyEdit::OriginText("wsl".into()), PolicyEdit::AddOrigin]),
+        ("no approval and no burst", vec![PolicyEdit::Gate(0), PolicyEdit::Burst(false)]),
+    ];
+    for (name, steps) in edits {
+        let mut editor = editor(&key);
+        for step in steps {
+            editor.apply(step);
+        }
+        let draft = editor.save().unwrap_or_else(|| {
+            panic!("({name}): expected a draft to send | received: {:?}", editor.view())
+        });
+        assert_eq!(
+            agent_refusal(&key, &draft),
+            None,
+            "({name}): expected the agent to write what the editor sent"
+        );
+    }
+    // What the editor no longer lets through is what the agent refuses.
+    let kept = SshKeyPolicy { retain: "8h".into(), max_retain: "8h".into(), ..key.policy.clone() };
+    let refusal =
+        agent_refusal(&key, &kept).expect("(retain on a security key): expected a refusal");
+    assert!(refusal.contains("keys.fido.retain"), "(refusal): received: {refusal}");
+}
+
+#[test]
+fn a_security_key_editor_reads_in_portuguese() {
+    in_portuguese(|| {
+        let view = editor(&security_key()).view();
+        assert_eq!(labels(&view.gates), ["Sem aprovação", "Confirmar"]);
+        assert_eq!(
+            view.device_note,
+            "O dispositivo assina a cada toque, então nada fica desbloqueado e nada volta a \
+             bloquear. Só valem as configurações abaixo."
+        );
+    });
+}

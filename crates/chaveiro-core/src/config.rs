@@ -21,6 +21,7 @@ use crate::duration::parse_duration;
 use crate::policy::{
     Gate, KeyPolicy, OriginRule, PolicyOverride, PromptMode, RelockEvent, Retention,
 };
+use crate::policy_change::PolicySetting;
 use crate::server_url_shape::{ServerUrlFault, split_server_url};
 
 /// A validated configuration.
@@ -1129,14 +1130,20 @@ fn validate_key(
             }
             // Nothing is unlocked for a key its device signs with, so nothing is kept or
             // locked: refusing the settings is better than accepting what never applies.
-            for (field, present) in [
-                ("retain", raw.retain.is_some()),
-                ("max_retain", raw.max_retain.is_some()),
-                ("relock_on", raw.relock_on.is_some()),
+            // `PolicySetting::applies_to_security_key` decides which, and the window's
+            // policy editor reads the same answer to leave out the controls of those.
+            for (setting, present) in [
+                (PolicySetting::Gate, raw.gate.is_some()),
+                (PolicySetting::Retain, raw.retain.is_some()),
+                (PolicySetting::MaxRetain, raw.max_retain.is_some()),
+                (PolicySetting::RelockOn, raw.relock_on.is_some()),
+                (PolicySetting::Origins, raw.origins.is_some()),
+                (PolicySetting::Prompt, raw.prompt.is_some()),
+                (PolicySetting::Burst, raw.burst.is_some()),
             ] {
-                if present {
+                if present && !setting.applies_to_security_key() {
                     problems.add(
-                        at(field),
+                        at(setting.as_str()),
                         "expected no retention or relock setting on a security key | received: a \
                          value (the device signs after each touch; nothing is kept unlocked)",
                     );
@@ -1183,7 +1190,7 @@ fn security_key_policy(
     problems: &mut Problems,
 ) -> KeyPolicy {
     let gate = input.gate.unwrap_or(Gate::Confirm);
-    if matches!(gate, Gate::Passphrase | Gate::Master) {
+    if !Gate::SECURITY_KEY.contains(&gate) {
         problems.add(
             format!("{location}.gate"),
             format!(
@@ -2031,6 +2038,42 @@ prompt = "tty"
                 [format!(
                     "(keys.fido.{field}): expected no vault selector on a security key | received: a value"
                 )]
+            );
+        }
+    }
+
+    /// The window's policy editor offers the controls this table names (a gate from
+    /// `Gate::SECURITY_KEY`, the settings that apply), so the file's parser has to take
+    /// exactly those and refuse the rest.
+    #[test]
+    fn the_parser_takes_the_settings_and_gates_the_editor_offers_a_security_key() {
+        let loads = |line: &str| {
+            let text = format!("[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\n{line}\n");
+            text.parse::<Config>().is_ok()
+        };
+        for setting in PolicySetting::ALL {
+            let line = match setting {
+                PolicySetting::Gate => "gate = \"confirm\"",
+                PolicySetting::Retain => "retain = \"8h\"",
+                PolicySetting::MaxRetain => "max_retain = \"8h\"",
+                PolicySetting::RelockOn => "relock_on = [\"suspend\"]",
+                PolicySetting::Origins => "origins = [\"local\", \"wsl\"]",
+                PolicySetting::Prompt => "prompt = \"gui-only\"",
+                PolicySetting::Burst => "burst = false",
+            };
+            assert_eq!(
+                loads(line),
+                setting.applies_to_security_key(),
+                "({setting} on a security key): expected the configuration to take it exactly when \
+                 applies_to_security_key says so | received: {line:?}"
+            );
+        }
+        for gate in [Gate::None, Gate::Confirm, Gate::Passphrase, Gate::Master] {
+            assert_eq!(
+                loads(&format!("gate = \"{gate}\"")),
+                Gate::SECURITY_KEY.contains(&gate),
+                "(gate {gate} on a security key): expected the configuration to take it exactly \
+                 when Gate::SECURITY_KEY lists it"
             );
         }
     }

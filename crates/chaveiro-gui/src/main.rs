@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaveiro_clipboard::SystemClipboard;
+use chaveiro_core::policy_change::PolicySetting;
 use chaveiro_gui::activity::ActivityFilter;
 use chaveiro_gui::arguments::{self, Invocation, Scheme, TrayRequest};
 use chaveiro_gui::custom_fields::CustomFieldView;
@@ -1611,6 +1612,12 @@ impl EditorRows {
         app.set_editor_loosens(view.loosens);
         app.set_editor_problems(view.problems.as_str().into());
         app.set_editor_ceiling(view.ceiling.as_str().into());
+        // Each setting that has a control of its own in the editor. The others (the gate,
+        // the origins, the dialog) are always on screen: every key kind takes them.
+        app.set_editor_retain_shown(view.offers(PolicySetting::Retain));
+        app.set_editor_max_retain_shown(view.offers(PolicySetting::MaxRetain));
+        app.set_editor_relock_shown(view.offers(PolicySetting::RelockOn));
+        app.set_editor_device_note(view.device_note.as_str().into());
         app.set_editor_can_save(view.can_save);
         app.set_editor_waiting(view.waiting);
         app.set_editor_failure(view.failure.as_str().into());

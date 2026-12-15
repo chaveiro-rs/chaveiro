@@ -24,6 +24,11 @@ pub enum Gate {
 }
 
 impl Gate {
+    /// The gates a security key takes, in the order an editor offers them. The key has no
+    /// passphrase and no master password to type, so the device's own touch or PIN is the
+    /// only secret and the gate chooses whether a click comes first.
+    pub const SECURITY_KEY: [Self; 2] = [Self::None, Self::Confirm];
+
     /// Orders gates by how much they ask of the user. `Passphrase` and `Master` are equally
     /// strict; they differ in which secret is typed.
     #[must_use]

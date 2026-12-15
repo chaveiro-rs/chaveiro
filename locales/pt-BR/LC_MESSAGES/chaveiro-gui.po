@@ -1317,6 +1317,9 @@ msgstr "Somente no diálogo, nunca em um terminal"
 msgid "Offer “allow this process” for a burst of uses"
 msgstr "Oferecer “permitir este processo” para uma rajada de usos"
 
+msgid "The device signs after each touch, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
+msgstr "O dispositivo assina a cada toque, então nada fica desbloqueado e nada volta a bloquear. Só valem as configurações abaixo."
+
 msgid "No approval"
 msgstr "Sem aprovação"
 

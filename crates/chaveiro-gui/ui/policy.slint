@@ -113,7 +113,9 @@ component RetentionChoice inherits VerticalLayout {
     in property <[Choice]> choices;
     in-out property <string> typed;
     in property <string> setting;
-    out property <bool> typing: edit.has-focus;
+    // Whether the field has the keyboard. The editor binds it two-way, because a retention
+    // the key does not take is not built, and an element that is not built cannot be read.
+    in-out property <bool> typing;
     spacing: 4px;
 
     HorizontalLayout {
@@ -138,6 +140,7 @@ component RetentionChoice inherits VerticalLayout {
             Actions.editor-save();
         }
         changed has-focus => {
+            root.typing = self.has-focus;
             if (self.has-focus) {
                 self.ensure-visible(ScrollBehavior.instant);
             }
@@ -238,7 +241,9 @@ export component PolicyEditor inherits Rectangle {
     border-color: App.editor-loosens ? Theme.caution : Theme.hairline;
 
     // The keys pane reads whether a field of the editor has the keyboard.
-    property <bool> typing: retain.typing || max-retain.typing || origin-edit.has-focus;
+    property <bool> retain-typing;
+    property <bool> max-retain-typing;
+    property <bool> typing: root.retain-typing || root.max-retain-typing || origin-edit.has-focus;
     changed typing => {
         EditorKeys.typing = root.typing;
     }
@@ -283,6 +288,14 @@ export component PolicyEditor inherits Rectangle {
                 wrap: word-wrap;
             }
 
+            // Why a security key has no retention or relock controls.
+            if App.editor-device-note != "": Text {
+                text: App.editor-device-note;
+                color: Theme.muted;
+                font-size: Theme.caption;
+                wrap: word-wrap;
+            }
+
             Setting {
                 title: @tr("APPROVAL");
                 note: App.editor-gate-note;
@@ -298,25 +311,27 @@ export component PolicyEditor inherits Rectangle {
                 }
             }
 
-            Setting {
+            if App.editor-retain-shown: Setting {
                 title: @tr("KEPT UNLOCKED FOR");
-                retain := RetentionChoice {
+                RetentionChoice {
                     choices: App.editor-retain;
                     typed <=> App.editor-retain-text;
+                    typing <=> root.retain-typing;
                     setting: "retain";
                 }
             }
 
-            Setting {
+            if App.editor-max-retain-shown: Setting {
                 title: @tr("AT MOST, WHEN ASKED FOR LONGER");
-                max-retain := RetentionChoice {
+                RetentionChoice {
                     choices: App.editor-max-retain;
                     typed <=> App.editor-max-retain-text;
+                    typing <=> root.max-retain-typing;
                     setting: "max-retain";
                 }
             }
 
-            Setting {
+            if App.editor-relock-shown: Setting {
                 title: @tr("LOCKS AGAIN ON");
                 HorizontalLayout {
                     spacing: Theme.gap-wide;
