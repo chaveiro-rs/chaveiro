@@ -89,7 +89,7 @@ fn entries_of(directory: &TestDirectory, config: &Config) -> Vec<KeyEntry> {
 }
 
 fn mac_key(id: &str, byte: u8) -> MacKey {
-    MacKey { id: id.to_owned(), bytes: Zeroizing::new([byte; 32]) }
+    MacKey { id: id.to_owned(), account: None, bytes: Zeroizing::new([byte; 32]) }
 }
 
 fn baseline_over(
@@ -615,6 +615,85 @@ fn a_new_vault_key_under_the_same_id_seals_the_baseline_again() {
         "(audit): expected no refusal | received: {:?}",
         audit.events()
     );
+}
+
+/// The key `byte` makes for the vault called `default`, as the account `email` on the
+/// server of [`DEFAULT_KEY_ID`] derives it: the id is the server alone, whoever the account.
+fn account_key(email: &str, byte: u8) -> MacKey {
+    mac_key(DEFAULT_KEY_ID, byte).with_account(format!("bitwarden https://v {email}"))
+}
+
+const ANA_VAULT: &str = "[vaults.default]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n";
+
+/// #375: the id of a vault's key names the server and not the account, so a key under the
+/// same id may come from another account of that server. Only an account the baseline
+/// names, or the user approved, takes the baseline over.
+#[test]
+fn a_new_key_from_an_account_nobody_approved_does_not_seal_the_baseline_again() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let next = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(next.offer(account_key("ana@example.com", 7)), Offer::Verified, "(start)");
+    let sealed_by_ana = file.text();
+
+    // The email changed in the file and the vault logged in as another account of the
+    // same server: its key lands under the same id.
+    assert_eq!(
+        next.offer(account_key("mallory@example.com", 9)),
+        Offer::Nothing,
+        "(another account, same id): expected the baseline left as it is"
+    );
+    assert_eq!(file.text(), sealed_by_ana, "(baseline file): expected it unchanged");
+    let later = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(
+        later.offer(account_key("ana@example.com", 7)),
+        Offer::Verified,
+        "(next start): expected the baseline still sealed by the account it names"
+    );
+    // The key stays out of what later writes sign with, too.
+    assert!(next.is_the_verifying_key(&[7; 32]), "(verifier): expected the key that verified");
+    next.adopt(&config_of(ANA_VAULT), &[]);
+    let after_reload = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(
+        after_reload.offer(account_key("ana@example.com", 7)),
+        Offer::Verified,
+        "(after a write): expected it sealed by the account the baseline names"
+    );
+}
+
+#[test]
+fn a_new_key_from_the_account_the_baseline_names_seals_it_again() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let next = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(next.offer(account_key("ana@example.com", 7)), Offer::Verified, "(start)");
+
+    // A master key change of the same account.
+    assert_eq!(next.offer(account_key("ana@example.com", 8)), Offer::Recorded, "(rekey)");
+    let later = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(later.offer(account_key("ana@example.com", 8)), Offer::Verified, "(next start)");
+}
+
+#[test]
+fn a_new_key_from_an_account_the_user_approved_seals_the_baseline_again() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let changed = ANA_VAULT.replace("ana@", "ana.new@");
+    let next = next_start_checking_the_default_vault(&file, &changed);
+    assert_eq!(next.offer(account_key("ana@example.com", 7)), Offer::Verified, "(start)");
+    let source = config_of(&changed).vault("default").unwrap().source.clone();
+
+    assert_eq!(next.offer(account_key("ana.new@example.com", 9)), Offer::Nothing, "(unapproved)");
+    // The dialog that warned about the changed email was approved.
+    next.approve_source("default", &source.identity());
+    assert_eq!(next.offer(account_key("ana.new@example.com", 9)), Offer::Recorded, "(approved)");
+    let later = next_start_checking_the_default_vault(&file, &changed);
+    assert_eq!(later.offer(account_key("ana.new@example.com", 9)), Offer::Verified, "(next start)");
+}
+
+#[test]
+fn a_key_that_names_no_account_seals_the_baseline_again_only_on_a_first_run() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let next = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified, "(start)");
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 8)), Offer::Nothing, "(not a first run)");
 }
 
 #[test]
@@ -1782,7 +1861,7 @@ fn a_verified_record_without_sources_is_sealed_again_with_them() {
     let legacy = {
         let inner = first.state().baseline.inner();
         let key = inner.keys.values().next().expect("(baseline keys): expected the vault's");
-        let key = MacKey { id: key.id.clone(), bytes: key.bytes.clone() };
+        let key = MacKey { id: key.id.clone(), account: None, bytes: key.bytes.clone() };
         let mut record = parse(&baseline_text(&sandbox).unwrap()).unwrap().approved;
         record.vault.as_mut().expect("(record): expected the default vault").source = None;
         seal(&key, &record).unwrap()

@@ -897,7 +897,10 @@ impl DaemonState {
             return None;
         }
         let derived = vault.service.derived_key(VAULT_LABEL)?;
-        Some(MacKey::of_vault(&vault.source, derived))
+        Some(
+            MacKey::of_vault(&vault.source, derived)
+                .with_account(vault.configured_source.identity()),
+        )
     }
 
     /// The keys `config` names and the ones the vault holds, as they stand now, without

@@ -109,6 +109,10 @@ const AUDIT_SUBJECT: &str = "configuration baseline";
 pub(crate) struct MacKey {
     /// `vault:<source>` or `key-file:<fingerprint>`. Not a secret.
     id: String,
+    /// For a vault's key, the [`VaultSource::identity`] of the account that derived it. The
+    /// id names the server or the database alone, so another account of the same server
+    /// derives a key under the same id: this tells them apart. `None` for a key file's key.
+    account: Option<String>,
     bytes: Zeroizing<[u8; 32]>,
 }
 
@@ -122,7 +126,13 @@ impl MacKey {
     /// The key of the vault named `source`, from what `VaultAccount::derived_key` gave for
     /// [`VAULT_LABEL`].
     pub(crate) fn of_vault(source: &str, derived: Zeroizing<[u8; 32]>) -> Self {
-        Self { id: Self::id_of_vault(source), bytes: derived }
+        Self { id: Self::id_of_vault(source), account: None, bytes: derived }
+    }
+
+    /// This key, noted as derived by the account `identity` (see [`MacKey::account`]).
+    pub(crate) fn with_account(mut self, identity: String) -> Self {
+        self.account = Some(identity);
+        self
     }
 
     /// The id of the key of the vault named `source`.
@@ -132,7 +142,7 @@ impl MacKey {
 
     /// Another handle on the same key, wiped on its own drop.
     fn duplicate(&self) -> Self {
-        Self { id: self.id.clone(), bytes: self.bytes.clone() }
+        Self { id: self.id.clone(), account: self.account.clone(), bytes: self.bytes.clone() }
     }
 
     /// Whether `current`, the key its source gives now, has taken this one's place: the
@@ -146,7 +156,7 @@ impl MacKey {
         let mut bytes = Zeroizing::new([0u8; 32]);
         // A 32-byte output is far below the HKDF limit, so this cannot fail.
         Hkdf::<Sha256>::new(None, private_key).expand(KEY_FILE_LABEL, bytes.as_mut_slice()).ok()?;
-        Some(Self { id: format!("key-file:{fingerprint}"), bytes })
+        Some(Self { id: format!("key-file:{fingerprint}"), account: None, bytes })
     }
 
     fn is_vault(&self) -> bool {
@@ -679,7 +689,7 @@ fn mac_of(key: &MacKey, mac_key_id: &str, approved: &Approved) -> Result<HmacSha
 /// program that cannot know the user's keys writes to forge one.
 #[cfg(test)]
 pub(crate) fn forged_baseline(config: &Config, key_id: &str) -> String {
-    let key = MacKey { id: key_id.to_owned(), bytes: Zeroizing::new([7; 32]) };
+    let key = MacKey { id: key_id.to_owned(), account: None, bytes: Zeroizing::new([7; 32]) };
     seal(&key, &Approved::of(config, &[])).expect("(forged baseline): expected it sealed")
 }
 
@@ -945,6 +955,25 @@ fn trusts(inner: &Inner, name: &str, identity: Option<&str>, label: Option<&str>
         }
         (None, None) => false,
     }
+}
+
+/// Whether a key derived by the account `identity` (see [`MacKey::account`]) may take the
+/// baseline over when it replaces another under the same id (#375). The id names the server
+/// or the database alone, so a different key under it may come from another account: only
+/// one the baseline names, or the user approved in a dialog, may seal it again. A key that
+/// names no account never may, short of a first run, which approved nothing yet.
+fn account_may_reseal(inner: &Inner, identity: Option<&str>) -> bool {
+    if inner.first_run {
+        return true;
+    }
+    let Some(identity) = identity else { return false };
+    if inner.approved_sources.iter().any(|(_, approved)| approved == identity) {
+        return true;
+    }
+    let Some(verified) = &inner.verified else { return false };
+    verified.sources.values().any(|known| known == identity)
+        // A record from before sources were recorded names the label alone.
+        || verified.labels.values().any(|known| label_of_identity(identity) == Some(known))
 }
 
 /// The label within what [`VaultSource::identity`] writes: the server of a Bitwarden
@@ -1454,16 +1483,23 @@ impl ConfigBaseline {
     ///
     /// A key that replaces a different one under the same id, while the baseline is
     /// trusted, is the vault's new master key: the baseline is sealed again with it at
-    /// once, or the next start would find it sealed by a key that opens nothing.
+    /// once, or the next start would find it sealed by a key that opens nothing. That holds
+    /// only for an account the baseline names or the user approved (see
+    /// [`account_may_reseal`]): the id is the server's, so another account of it, as after
+    /// an email change in the file, derives a key under the same id. That key is dropped:
+    /// it neither seals nor signs anything, and the baseline stays as it is until a dialog
+    /// approves the account, after which the next offer of the key seals it again.
     pub(crate) fn offer(&self, key: MacKey) -> Offer {
         let mut inner = self.inner();
         let id = key.id.clone();
         let rekeyed = inner.keys.get(&id).is_some_and(|held| held.bytes != key.bytes);
+        let trusted_now =
+            !inner.unwritten && matches!(inner.standing, Standing::Verified | Standing::Recorded);
+        if rekeyed && trusted_now && !account_may_reseal(&inner, key.account.as_deref()) {
+            return Offer::Nothing;
+        }
         inner.keys.insert(id.clone(), key);
-        if rekeyed
-            && !inner.unwritten
-            && matches!(inner.standing, Standing::Verified | Standing::Recorded)
-        {
+        if rekeyed && trusted_now {
             let written = self.write(&inner);
             inner.unwritten = !written;
             return if written { Offer::Recorded } else { Offer::Nothing };
