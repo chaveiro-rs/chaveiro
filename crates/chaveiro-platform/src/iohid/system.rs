@@ -35,6 +35,7 @@ use std::time::Duration;
 use super::links::{Attachment, Links};
 use super::mailbox::{Mailbox, PostError};
 use super::report_queue::{Closed, ReportQueue, frame_input_report};
+use super::write_job::{Abandoned, abandonable_write};
 use super::{
     Candidate, DeviceId, FIDO_USAGE_CTAPHID, FIDO_USAGE_PAGE, MAX_ENTRIES_EXAMINED, REPORT_SIZE,
     Report, io_return_error, select_fido_devices,
@@ -80,9 +81,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a request waits for the thread to answer. The jobs list and open devices, which
 /// take milliseconds.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// How many writes may wait for the write thread, one of which it is busy with. A write
-/// that finds the room full says the thread is busy instead of waiting behind a key that
-/// does not answer.
+/// How many writes may wait for the write thread, besides the one it is busy with (so five
+/// are held at most). A write that finds the room full says the thread is busy instead of
+/// waiting behind a key that does not answer.
 const WRITE_QUEUE_ROOM: usize = 4;
 /// How long the run loop runs before it looks at the mailbox again, when nothing wakes it.
 /// Closing the mailbox wakes it, so this only bounds what a lost wake-up could cost.
@@ -1115,7 +1116,9 @@ impl IoHidDevice {
     /// The run loop thread lends the device to the write thread, which makes the blocking
     /// call. A call that outlasts `timeout` is not interrupted (IOKit has no way to), but
     /// the caller is told at `timeout` and the write thread, busy until IOKit answers, turns
-    /// away the writes that pile up behind it.
+    /// away the writes that pile up behind it. A write that was still waiting behind it when
+    /// its caller gave up is dropped unsent once the call returns, so it cannot reach the key
+    /// in the middle of the next exchange.
     ///
     /// # Errors
     ///
@@ -1127,22 +1130,27 @@ impl IoHidDevice {
         let device = self.host.request(move |context| context.retain_for_write(id, &poster))??;
         let (done_tx, done_rx) = mpsc::sync_channel(1);
         let bytes = *report;
-        self.host.run_blocking(move || {
-            let status = device.set_report(&bytes);
-            // The waiter may have given up already, and then there is nobody to tell.
-            let _ = done_tx.send(status);
-            // `device` is dropped here, which gives its retain back to the run loop thread.
-        })?;
+        let abandoned = Abandoned::new();
+        // The device is dropped once the write is done, or dropped unwritten (see
+        // `abandonable_write`), which gives its retain back to the run loop thread.
+        self.host.run_blocking(abandonable_write(abandoned.clone(), done_tx, move || {
+            device.set_report(&bytes)
+        }))?;
         match done_rx.recv_timeout(timeout) {
             Ok(0) => Ok(()),
             Ok(status) => Err(io_return_error("IOHIDDeviceSetReport", status)),
-            Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "(iohid write): expected the device to take the report within {} ms | received: nothing",
-                    timeout.as_millis()
-                ),
-            )),
+            Err(RecvTimeoutError::Timeout) => {
+                // A write still queued behind a stuck call must not go out later, into the
+                // next exchange.
+                abandoned.set();
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "(iohid write): expected the device to take the report within {} ms | received: nothing",
+                        timeout.as_millis()
+                    ),
+                ))
+            }
             Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(
                 "(iohid write): expected the report to be sent | received: the run loop thread ended first",
             )),

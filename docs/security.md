@@ -1169,7 +1169,9 @@ the agent read the device (below). The recipe at the end of this section reports
 - A write is the one call that blocks (`IOHIDDeviceSetReport`, as in `libfido2` and
   `hidapi`), so it runs on a second thread. A key that never answers cannot stop the run
   loop, and the request gives up at its time; IOKit's own call is not interrupted, so a
-  write behind one that is stuck is turned away with an error saying so.
+  write behind one that is stuck is turned away with an error saying so, and one that was
+  already waiting when its request gave up is dropped unsent once the stuck call returns,
+  so it never reaches the key in the middle of the next exchange.
 - The manager opens the FIDO devices in shared mode while the agent runs, so a browser or
   another program can use the key at the same time. A program that has the key open sees
   the reports the agent exchanges; they hold no secret (see Linux above).

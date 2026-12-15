@@ -32,6 +32,7 @@ pub mod mailbox;
 pub mod report_queue;
 #[cfg(target_os = "macos")]
 mod system;
+pub mod write_job;
 
 #[cfg(target_os = "macos")]
 pub use system::{IoHidDevice, IoHidManager};
