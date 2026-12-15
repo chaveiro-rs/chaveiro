@@ -1561,6 +1561,18 @@ msgid "The two passwords differ. Try again.\n"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "The agent asks for a step this chaveiro cannot make sense of. Update chaveiro, or answer in the agent's dialog.\n"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Type {word} to go on, or press Enter to stop: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Not confirmed. Nothing was sent.\n"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "\nThe agent stopped waiting for this answer. Nothing typed was sent.\n"
 msgstr ""
 

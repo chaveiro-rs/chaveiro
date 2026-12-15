@@ -6,7 +6,8 @@
 //! passphrase, the master password, a login code. Each answer is read from the terminal
 //! device itself, so a pipe on standard input is never taken for the user, and the
 //! secret never shows: only a login code is echoed, since it is short-lived and easy to
-//! mistype.
+//! mistype. An ask that carries a word to type first (a vault source nobody approved)
+//! gets that word read, echoed, before the secret; anything else ends the ask unread.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +62,13 @@ impl<D: TerminalDevice> TerminalPrompter<D> {
             ));
             return TerminalAnswer::Refused;
         };
+        // The step comes after everything the ask says and before the secret is read:
+        // nothing typed past it reaches the agent unless the word was typed first.
+        if let Some(word) = &ask.confirm_word
+            && !self.confirmed(word, gave_up)
+        {
+            return TerminalAnswer::Refused;
+        }
         let echo = if ask.ask == TerminalSecret::Code { Echo::Shown } else { Echo::Hidden };
         let mut line = loop {
             let Some(typed) = self.read_or_refuse(&prompt, echo, gave_up) else {
@@ -83,6 +91,30 @@ impl<D: TerminalDevice> TerminalPrompter<D> {
         // Moved, not copied: the line's buffer becomes the answer's, which is wiped when it
         // is dropped.
         TerminalAnswer::Secret { secret: SecretText::new(std::mem::take(&mut *line)) }
+    }
+
+    /// Asks the user to type `word` before the secret, and says whether they did. The word
+    /// is shown as they type it: it is no secret, and a hidden line would hide a typo. Any
+    /// other line, an empty one included, ends the ask, and so does a blank `word`, which
+    /// no typing could tell from pressing Enter.
+    fn confirmed(&mut self, word: &str, gave_up: DaemonGaveUp<'_>) -> bool {
+        let wanted = word.trim();
+        if wanted.is_empty() {
+            let _ = self.device.write_text(tr!(
+                "The agent asks for a step this chaveiro cannot make sense of. Update \
+                 chaveiro, or answer in the agent's dialog.\n"
+            ));
+            return false;
+        }
+        let prompt = tr!("Type {word} to go on, or press Enter to stop: ", word = wanted);
+        let Some(typed) = self.read_or_refuse(&prompt, Echo::Shown, gave_up) else {
+            return false;
+        };
+        if typed.trim().eq_ignore_ascii_case(wanted) {
+            return true;
+        }
+        let _ = self.device.write_text(tr!("Not confirmed. Nothing was sent.\n"));
+        false
     }
 
     /// One line read after `prompt`, or `None` once the user ended input, the agent gave
@@ -372,7 +404,181 @@ mod tests {
             rejected: None,
             details: Vec::new(),
             vault: None,
+            confirm_word: None,
         }
+    }
+
+    /// A master password for an unapproved vault source, which wants `word` typed first.
+    fn unapproved_source_ask(word: &str) -> TerminalAsk {
+        TerminalAsk {
+            action: TerminalAction::Login,
+            details: vec!["Warning: no configuration you approved names this vault.".into()],
+            confirm_word: Some(word.to_owned()),
+            ..ask(
+                TerminalSecret::MasterPassword,
+                TerminalSubject::Vault {
+                    account: "ana@example.com".into(),
+                    server: "https://v".into(),
+                },
+            )
+        }
+    }
+
+    /// #313: the word is read after what the ask says and before the secret; the word
+    /// shows as it is typed and the secret does not.
+    #[test]
+    fn the_word_is_typed_after_the_warning_and_before_the_secret() {
+        let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("yes\nhunter2\n"));
+
+        let answer = prompter.answer(&unapproved_source_ask("yes"), &still_waiting);
+
+        assert_eq!(typed_secret(&answer), Some("hunter2"));
+        let device = &prompter.device;
+        assert_eq!(
+            device.shown,
+            "Warning: no configuration you approved names this vault.\n\
+             Type yes to go on, or press Enter to stop: \
+             Master password for ana@example.com on https://v: \n"
+        );
+        // One read per byte: "yes\n" first, then "hunter2\n".
+        let (word_reads, secret_reads) = device.read_while_hidden.split_at("yes\n".len());
+        assert!(
+            word_reads.iter().all(|hidden| !hidden),
+            "(reads of the word): expected echo on | received: {word_reads:?}"
+        );
+        assert!(
+            secret_reads.iter().all(|hidden| *hidden),
+            "(reads of the secret): expected echo off | received: {secret_reads:?}"
+        );
+    }
+
+    /// #313: the step is friction for a person, so the case of the word and the space around
+    /// it do not matter; the vault's name is the word beside several vaults.
+    #[test]
+    fn the_word_is_matched_without_case_or_surrounding_space() {
+        for (word, typed) in [("yes", "  YES \n"), ("work", "Work\n")] {
+            let mut prompter =
+                TerminalPrompter::new(ScriptedTerminal::typing(&format!("{typed}hunter2\n")));
+            let answer = prompter.answer(&unapproved_source_ask(word), &still_waiting);
+            assert_eq!(
+                typed_secret(&answer),
+                Some("hunter2"),
+                "(word {word:?} typed as {typed:?}): expected the secret read"
+            );
+        }
+    }
+
+    /// #313: nothing but the word goes on. The secret typed behind a wrong word, an empty
+    /// line or no line is never read, so it is never sent.
+    #[test]
+    fn anything_but_the_word_refuses_and_the_secret_is_never_read() {
+        let secret = "hunter2\n";
+        for typed in ["no\n", "\n", "yes please\n", "ye\n"] {
+            let mut prompter =
+                TerminalPrompter::new(ScriptedTerminal::typing(&format!("{typed}{secret}")));
+
+            let answer = prompter.answer(&unapproved_source_ask("yes"), &still_waiting);
+
+            assert_eq!(answer, TerminalAnswer::Refused, "(typed {typed:?}): expected a refusal");
+            assert_eq!(
+                prompter.device.typed.len(),
+                secret.len(),
+                "(typed {typed:?}): expected the secret left unread"
+            );
+            assert!(
+                !prompter.device.shown.contains("Master password for"),
+                "(typed {typed:?}): expected no secret prompt | received: {:?}",
+                prompter.device.shown
+            );
+        }
+        // Ctrl+D at the step.
+        let mut ended = TerminalPrompter::new(ScriptedTerminal::typing(""));
+        assert_eq!(
+            ended.answer(&unapproved_source_ask("yes"), &still_waiting),
+            TerminalAnswer::Refused,
+            "(end of input at the step): expected a refusal"
+        );
+        let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("no\nhunter2\n"));
+        prompter.answer(&unapproved_source_ask("yes"), &still_waiting);
+        assert!(
+            prompter.device.shown.ends_with("Not confirmed. Nothing was sent.\n"),
+            "(wrong word): expected the user told | received: {:?}",
+            prompter.device.shown
+        );
+    }
+
+    /// #313: a word that is blank cannot be told from pressing Enter, so the ask is
+    /// refused before anything is read rather than waved through.
+    #[test]
+    fn a_blank_word_is_refused_without_reading_anything() {
+        for word in ["", "   "] {
+            let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("\nhunter2\n"));
+
+            let answer = prompter.answer(&unapproved_source_ask(word), &still_waiting);
+
+            assert_eq!(answer, TerminalAnswer::Refused, "(word {word:?}): expected a refusal");
+            assert_eq!(
+                prompter.device.typed.len(),
+                "\nhunter2\n".len(),
+                "(word {word:?}): expected nothing read"
+            );
+        }
+    }
+
+    /// #313: an ask of a kind this program does not know is refused before the step: it
+    /// cannot say whether its answer may show, and a step for it is no use.
+    #[test]
+    fn an_unknown_ask_is_refused_before_it_asks_for_the_word() {
+        let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("yes\nhunter2\n"));
+        let unknown = TerminalAsk {
+            confirm_word: Some("yes".into()),
+            ..ask(TerminalSecret::Other, TerminalSubject::Other)
+        };
+
+        let answer = prompter.answer(&unknown, &still_waiting);
+
+        assert_eq!(answer, TerminalAnswer::Refused);
+        assert!(
+            !prompter.device.shown.contains("Type yes"),
+            "(unknown ask): expected no step | received: {:?}",
+            prompter.device.shown
+        );
+    }
+
+    /// #313: the step names its word in the user's language.
+    #[test]
+    fn the_step_speaks_the_users_language() {
+        let shown = with_language(Language::BrazilianPortuguese, || {
+            let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("no\n"));
+            prompter.answer(&unapproved_source_ask("yes"), &still_waiting);
+            prompter.device.shown
+        });
+        assert!(
+            shown.contains("Digite yes para continuar, ou pressione Enter para parar: ")
+                && shown.ends_with("Não confirmado. Nada foi enviado.\n"),
+            "(pt-BR): expected the step in Portuguese | received: {shown:?}"
+        );
+    }
+
+    /// #313: an agent that stops waiting while the user is at the step ends it, as it does
+    /// at the secret.
+    #[test]
+    fn an_agent_that_gave_up_ends_the_step() {
+        let mut prompter = TerminalPrompter::new(StalledTerminal::default());
+        let started = std::time::Instant::now();
+        let gave_up = move || started.elapsed() >= Duration::from_millis(150);
+
+        let answer = prompter.answer(&unapproved_source_ask("yes"), &gave_up);
+
+        assert_eq!(answer, TerminalAnswer::Refused);
+        assert!(
+            prompter
+                .device
+                .shown
+                .ends_with("The agent stopped waiting for this answer. Nothing typed was sent.\n"),
+            "(step): expected the user told why | received: {:?}",
+            prompter.device.shown
+        );
     }
 
     fn work_key() -> TerminalSubject {

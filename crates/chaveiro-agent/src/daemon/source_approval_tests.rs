@@ -6,12 +6,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::thread;
 
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::KeyPolicy;
+use chaveiro_platform::ipc::Stream;
 use chaveiro_prompt_proto::{self as proto, UnapprovedVaultSource};
-use chaveiro_proto::{Request, Response};
+use chaveiro_proto::{ErrorCode, Request, Response, SecretText, TerminalAnswer, VaultState};
 use chaveiro_ssh::agent::{Approver, AskOutcome, Requester};
 
 use super::tests::Sandbox;
@@ -489,10 +491,8 @@ fn an_api_key_login_to_an_unapproved_source_sends_nothing() {
     let server = account.server();
     let daemon = start_one_with(&sandbox, &dialog, account);
     let request = Request::VaultLoginApiKey {
-        client_id: chaveiro_proto::SecretText::new(crate::vault::tests::FAKE_API_CLIENT_ID.into()),
-        client_secret: chaveiro_proto::SecretText::new(
-            crate::vault::tests::FAKE_API_CLIENT_SECRET.into(),
-        ),
+        client_id: SecretText::new(crate::vault::tests::FAKE_API_CLIENT_ID.into()),
+        client_secret: SecretText::new(crate::vault::tests::FAKE_API_CLIENT_SECRET.into()),
         accept_kdf_change: false,
     };
     let answer = call(&daemon, None, &request);
@@ -822,6 +822,74 @@ fn a_password_typed_at_a_terminal_approves_no_source() {
     let synced = call(&daemon, None, &Request::VaultSync);
     assert!(!matches!(synced, Response::Vault(_)), "(vault-sync): received: {synced:?}");
     assert_eq!(server.syncs_started(), 0, "(server): expected no sync to reach it");
+}
+
+/// #313, over the control socket as a client really talks to it: a terminal that offers the
+/// step is asked for its word, and a master password typed after the word still approves
+/// nothing, since the word is friction and the password's only check is the source's own
+/// server (#310).
+#[test]
+fn a_password_typed_after_the_confirm_step_approves_no_source() {
+    let (sandbox, daemon, server) = start_without_display("source-confirm-step");
+    let source = daemon.state().vault_for(None).unwrap().configured_source.clone();
+    let mut control = sandbox.control();
+    let mut asked = Vec::new();
+
+    let unlocked = control.call_answering(&Request::VaultUnlock, &|_| false, &mut |ask, _| {
+        asked.push(ask.clone());
+        // What the command line does: the word, then the secret. The agent sees only the
+        // secret.
+        TerminalAnswer::Secret { secret: SecretText::new(MASTER_PASSWORD.to_owned()) }
+    });
+
+    assert!(
+        matches!(unlocked, Ok(Response::Vault(_))),
+        "(terminal unlock): received: {unlocked:?}"
+    );
+    assert_eq!(asked.len(), 1, "(asks): expected one | received: {asked:?}");
+    assert_eq!(
+        asked[0].confirm_word.as_deref(),
+        Some("yes"),
+        "(ask for an unapproved source): expected the word to type first | received: {:?}",
+        asked[0]
+    );
+    wait_until("the record of the unlock", || unapproved_unlock_records(&sandbox).len() == 1);
+    assert!(
+        !daemon.state().baseline.trusts("default", &source),
+        "(baseline): expected the source untrusted after a confirmed terminal unlock"
+    );
+    let synced = call(&daemon, None, &Request::VaultSync);
+    assert!(!matches!(synced, Response::Vault(_)), "(vault-sync): received: {synced:?}");
+    assert_eq!(server.syncs_started(), 0, "(server): expected no sync to reach it");
+}
+
+/// #313: a client that offers its terminal but not the step, as every client older than it,
+/// is asked nothing for an unapproved source: it would skip the step. The request fails,
+/// says to update, and the vault stays locked.
+#[test]
+fn a_client_without_the_confirm_step_is_refused_for_an_unapproved_source() {
+    let (sandbox, daemon, _server) = start_without_display("source-no-confirm-step");
+    let mut stream = Stream::connect(&sandbox.options.paths.control).unwrap();
+    // The request as a client of the version before the step writes it.
+    stream.write_all(b"{\"version\":1,\"terminal\":true,\"request\":\"vault-unlock\"}\n").unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+
+    assert!(!line.contains("\"ask\""), "(older client): expected no ask | received: {line}");
+    let Ok(Response::Error(error)) = serde_json::from_str::<Response>(&line) else {
+        panic!("(older client): expected an error response | received: {line}");
+    };
+    assert_eq!(error.code, ErrorCode::Failed, "(older client): received: {error:?}");
+    assert!(
+        error.message.contains("update chaveiro, or answer in the agent's dialog"),
+        "(older client): expected what to do | received: {}",
+        error.message
+    );
+    let Response::Vault(status) = call(&daemon, None, &Request::VaultStatus) else {
+        panic!("(vault status): expected the vault");
+    };
+    assert_eq!(status.state, VaultState::Locked, "(after the refusal): expected a locked vault");
 }
 
 /// A server whose host a dialog cuts at its left labels: `…secure.bigcorp-cloud.com`.

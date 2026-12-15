@@ -40,6 +40,21 @@
 //! offers its terminal reads either an ask or the response. An ask whose kind, action or
 //! subject the client does not know reads as `other`; the client should refuse it.
 //!
+//! # A step before the secret
+//!
+//! An ask may carry a [`TerminalAsk::confirm_word`]: the client makes the user type that
+//! word before it reads the secret, and refuses unless they do. The daemon asks this where
+//! typing the secret by habit would cost something, such as a vault source nobody
+//! approved. The word is friction, not approval: the daemon never learns whether it was
+//! typed, and a program that drives the terminal types it as easily as the secret.
+//!
+//! A client older than the field would read the ask as if it had none and skip the step,
+//! and a client cannot be told apart from the ask it ignores. So the step is a capability
+//! the client offers beside `"terminal":true`, as `"terminal_confirm":true`
+//! ([`IncomingRequest::terminal_confirm`]), and the daemon sends such an ask only to a
+//! client that offered it. To any other it answers the request with an error that says to
+//! update, or to answer in the agent's dialog, and asks nothing.
+//!
 //! # Events
 //!
 //! A client that shows the daemon's state, such as the window, opens a second connection
@@ -2815,6 +2830,14 @@ pub struct TerminalAsk {
     /// vault. A client older than it ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<String>,
+    /// The word the user types, before the secret is read, to go on: the client shows the
+    /// details, asks for the word, and answers [`TerminalAnswer::Refused`] without reading
+    /// the secret unless the user types it back (whatever the case of its ASCII letters).
+    /// A blank word cannot be confirmed, so it is refused. Friction only: see
+    /// [A step before the secret](crate#a-step-before-the-secret). The daemon sends it
+    /// only to a client that offered [`IncomingRequest::terminal_confirm`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_word: Option<String>,
 }
 
 /// The secret a [`TerminalAsk`] wants.
@@ -2971,6 +2994,9 @@ pub struct IncomingRequest {
     pub request: Request,
     /// True when the client can ask the user in its terminal.
     pub terminal: bool,
+    /// True when the client also makes the user type a [`TerminalAsk::confirm_word`]
+    /// before it reads the secret. Only a client that offers its terminal can offer it.
+    pub terminal_confirm: bool,
     /// The vault a vault request is for, by the name the configuration gives it. `None`
     /// for the default vault: the one named `default`, or the only one. A daemon that
     /// does not list [`capability::VAULT_NAMES`] reads every request as for that one.
@@ -3168,6 +3194,9 @@ struct OutgoingRequest<'a> {
     version: u32,
     #[serde(skip_serializing_if = "is_false")]
     terminal: bool,
+    /// Sent only beside `terminal`, by a client that honors a [`TerminalAsk::confirm_word`].
+    #[serde(skip_serializing_if = "is_false")]
+    terminal_confirm: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     vault: Option<&'a str>,
     #[serde(flatten)]
@@ -3182,6 +3211,7 @@ struct RequestHead {
     version: Option<u64>,
     request: Option<String>,
     terminal: Option<bool>,
+    terminal_confirm: Option<bool>,
     vault: Option<String>,
 }
 
@@ -3189,7 +3219,13 @@ struct RequestHead {
 pub fn write_request(sink: &mut impl Write, request: &Request) -> io::Result<()> {
     write_line(
         sink,
-        &OutgoingRequest { version: PROTOCOL_VERSION, terminal: false, vault: None, request },
+        &OutgoingRequest {
+            version: PROTOCOL_VERSION,
+            terminal: false,
+            terminal_confirm: false,
+            vault: None,
+            request,
+        },
     )
 }
 
@@ -3268,7 +3304,14 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
         ),
         _ => malformed(error),
     })?;
-    Ok(IncomingRequest { request, terminal: head.terminal.unwrap_or(false), vault: head.vault })
+    let terminal = head.terminal.unwrap_or(false);
+    Ok(IncomingRequest {
+        request,
+        terminal,
+        // The step is asked of a terminal, so a flag beside no terminal offers nothing.
+        terminal_confirm: terminal && head.terminal_confirm.unwrap_or(false),
+        vault: head.vault,
+    })
 }
 
 /// Every request name, for the error that answers an unknown one.
@@ -3572,7 +3615,13 @@ impl<S: Read + Write> Client<S> {
             let vault = client.vault.as_deref();
             write_line(
                 client.stream.get_mut(),
-                &OutgoingRequest { version: PROTOCOL_VERSION, terminal: false, vault, request },
+                &OutgoingRequest {
+                    version: PROTOCOL_VERSION,
+                    terminal: false,
+                    terminal_confirm: false,
+                    vault,
+                    request,
+                },
             )?;
             refused_as_error(read_response(&mut client.stream)?)
         })
@@ -3602,7 +3651,15 @@ impl<S: Read + Write> Client<S> {
             let vault = client.vault.as_deref();
             write_line(
                 client.stream.get_mut(),
-                &OutgoingRequest { version: PROTOCOL_VERSION, terminal: true, vault, request },
+                // `answer` gets every ask whole, including its `confirm_word`, which it must
+                // honor: offering the step is the promise that it does.
+                &OutgoingRequest {
+                    version: PROTOCOL_VERSION,
+                    terminal: true,
+                    terminal_confirm: true,
+                    vault,
+                    request,
+                },
             )?;
             loop {
                 let Some(line) =
@@ -4958,6 +5015,7 @@ mod tests {
             rejected: None,
             details: Vec::new(),
             vault: None,
+            confirm_word: None,
         };
         let json = serde_json::to_string(&ask).unwrap();
         assert_eq!(
@@ -4984,6 +5042,7 @@ mod tests {
             rejected: None,
             details: Vec::new(),
             vault: Some("work".into()),
+            confirm_word: None,
         };
         let json = serde_json::to_value(&unlock).unwrap();
         assert_eq!(json["vault"], "work", "(ask beside several vaults): received: {json}");
@@ -5004,6 +5063,7 @@ mod tests {
             rejected: None,
             details: Vec::new(),
             vault: None,
+            confirm_word: None,
         };
         let json = serde_json::to_string(&ask).unwrap();
         assert_eq!(
@@ -5024,6 +5084,7 @@ mod tests {
             rejected: None,
             details: Vec::new(),
             vault: None,
+            confirm_word: None,
         };
         let json = serde_json::to_string(&ask).unwrap();
         assert_eq!(
@@ -6002,7 +6063,15 @@ mod tests {
         let mut source = Cursor::new(wire);
         for request in requests {
             let read = read_request(&mut source).unwrap();
-            assert_eq!(read, Some(Ok(IncomingRequest { request, terminal: false, vault: None })));
+            assert_eq!(
+                read,
+                Some(Ok(IncomingRequest {
+                    request,
+                    terminal: false,
+                    terminal_confirm: false,
+                    vault: None
+                }))
+            );
         }
         assert_eq!(read_request(&mut source).unwrap(), None);
     }
@@ -6070,7 +6139,12 @@ mod tests {
         }
         assert_eq!(
             read_request(&mut source).unwrap(),
-            Some(Ok(IncomingRequest { request: Request::Status, terminal: false, vault: None }))
+            Some(Ok(IncomingRequest {
+                request: Request::Status,
+                terminal: false,
+                terminal_confirm: false,
+                vault: None
+            }))
         );
     }
 
@@ -6495,6 +6569,7 @@ mod tests {
             rejected: rejected.map(str::to_owned),
             details: Vec::new(),
             vault: None,
+            confirm_word: None,
         }
     }
 
@@ -6512,9 +6587,10 @@ mod tests {
                 TerminalAnswer::Refused
             })
             .unwrap();
+        // This client types the word of an ask that has one, so it says so.
         assert_eq!(
             String::from_utf8(client.into_inner().received).unwrap(),
-            "{\"version\":1,\"terminal\":true,\"request\":\"vault-unlock\"}\n"
+            "{\"version\":1,\"terminal\":true,\"terminal_confirm\":true,\"request\":\"vault-unlock\"}\n"
         );
 
         let offered =
@@ -6524,12 +6600,86 @@ mod tests {
             Some(Ok(IncomingRequest {
                 request: Request::SshLock { key: Some("work".into()) },
                 terminal: true,
+                terminal_confirm: false,
                 vault: None,
             }))
         );
         // A flag of the wrong shape is a malformed request, not a silent no.
         let error = refusal(r#"{"version":1,"terminal":"yes","request":"status"}"#);
         assert_eq!(error.code, ErrorCode::Malformed, "{error}");
+    }
+
+    /// #313: the step before a secret is a capability the client offers. The daemon reads
+    /// it only beside a terminal, so a client that does not say so (every client older than
+    /// the step) is read as not confirming.
+    #[test]
+    fn a_client_offers_to_confirm_beside_its_terminal_or_not_at_all() {
+        let read = |line: &str| {
+            read_request(&mut Cursor::new(format!("{line}\n"))).unwrap().unwrap().unwrap()
+        };
+        let confirms = read(
+            r#"{"version":1,"terminal":true,"terminal_confirm":true,"request":"vault-unlock"}"#,
+        );
+        assert!(confirms.terminal && confirms.terminal_confirm, "(offered both): {confirms:?}");
+
+        let older = read(r#"{"version":1,"terminal":true,"request":"vault-unlock"}"#);
+        assert!(older.terminal, "(older client): expected its terminal offered | {older:?}");
+        assert!(!older.terminal_confirm, "(older client): expected no step offered | {older:?}");
+
+        let no_terminal = read(r#"{"version":1,"terminal_confirm":true,"request":"vault-unlock"}"#);
+        assert!(
+            !no_terminal.terminal && !no_terminal.terminal_confirm,
+            "(step without a terminal): expected nothing offered | received: {no_terminal:?}"
+        );
+        let error =
+            refusal(r#"{"version":1,"terminal":true,"terminal_confirm":1,"request":"status"}"#);
+        assert_eq!(
+            error.code,
+            ErrorCode::Malformed,
+            "(terminal_confirm 1): expected a refusal | {error}"
+        );
+
+        // Neither a plain call nor a bare request offers it: only a client that answers.
+        let mut plain = Client::new(ScriptedDaemon::answering(&[Response::Stopping]));
+        plain.call(&Request::VaultUnlock).unwrap();
+        let mut sent = Vec::new();
+        write_request(&mut sent, &Request::VaultUnlock).unwrap();
+        for line in [
+            String::from_utf8(plain.into_inner().received).unwrap(),
+            String::from_utf8(sent).unwrap(),
+        ] {
+            assert!(!line.contains("terminal"), "(request without a terminal): received: {line}");
+        }
+    }
+
+    /// #313: a confirm word is on the wire only when the ask has one, and a client that
+    /// does not know the field reads the ask whole without it, which is why the daemon must
+    /// not send one to a client that did not offer the step.
+    #[test]
+    fn a_confirm_word_is_on_the_wire_only_when_there_is_one() {
+        let plain = key_ask(None);
+        assert!(
+            !line_of(&plain).contains("confirm_word"),
+            "(ask without a step): received: {}",
+            line_of(&plain)
+        );
+        let confirming = TerminalAsk { confirm_word: Some("work".into()), ..key_ask(None) };
+        let line = line_of(&confirming);
+        assert!(line.contains(r#""confirm_word":"work""#), "(ask with a step): received: {line}");
+        assert_eq!(serde_json::from_str::<TerminalAsk>(&line).unwrap(), confirming);
+
+        /// The ask as a client written before the step reads it.
+        #[derive(Deserialize)]
+        struct AskBeforeTheStep {
+            ask: TerminalSecret,
+            action: TerminalAction,
+        }
+        let older: AskBeforeTheStep = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            (older.ask, older.action),
+            (TerminalSecret::Passphrase, TerminalAction::Unlock),
+            "(older client): expected the ask read without any sign of the step"
+        );
     }
 
     /// #208: a request names its vault beside the version; one that names none is for the
@@ -6542,6 +6692,7 @@ mod tests {
             Some(Ok(IncomingRequest {
                 request: Request::VaultUnlock,
                 terminal: false,
+                terminal_confirm: false,
                 vault: Some("work".to_owned()),
             }))
         );
@@ -6571,7 +6722,7 @@ mod tests {
         assert_eq!(
             sent,
             "{\"version\":1,\"vault\":\"work\",\"request\":\"vault-lock\"}\n\
-             {\"version\":1,\"terminal\":true,\"vault\":\"work\",\"request\":\"vault-unlock\"}\n"
+             {\"version\":1,\"terminal\":true,\"terminal_confirm\":true,\"vault\":\"work\",\"request\":\"vault-unlock\"}\n"
         );
         let read = read_request(&mut Cursor::new(sent.lines().next().unwrap().to_owned() + "\n"))
             .unwrap()
@@ -6637,6 +6788,7 @@ mod tests {
             rejected: None,
             details: Vec::new(),
             vault: None,
+            confirm_word: None,
         };
         assert_eq!(
             line_of(&code),
@@ -6652,6 +6804,7 @@ mod tests {
             rejected: None,
             details: vec!["Policy: gate none (looser than the default)".into()],
             vault: None,
+            confirm_word: None,
         };
         assert_eq!(
             line_of(&new_key),
@@ -6736,7 +6889,7 @@ mod tests {
         let sent = String::from_utf8(client.into_inner().received).unwrap();
         assert_eq!(
             sent,
-            "{\"version\":1,\"terminal\":true,\"request\":\"vault-unlock\"}\n\
+            "{\"version\":1,\"terminal\":true,\"terminal_confirm\":true,\"request\":\"vault-unlock\"}\n\
              {\"answer\":\"secret\",\"secret\":\"wrong\"}\n\
              {\"answer\":\"secret\",\"secret\":\"right\"}\n"
         );

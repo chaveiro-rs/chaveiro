@@ -1196,6 +1196,15 @@ msgstr "O agente pede algo que este chaveiro não sabe como pedir. Atualize o ch
 msgid "The two passwords differ. Try again.\n"
 msgstr "As duas senhas são diferentes. Tente de novo.\n"
 
+msgid "The agent asks for a step this chaveiro cannot make sense of. Update chaveiro, or answer in the agent's dialog.\n"
+msgstr "O agente pede uma etapa que este chaveiro não entende. Atualize o chaveiro ou responda no diálogo do agente.\n"
+
+msgid "Type {word} to go on, or press Enter to stop: "
+msgstr "Digite {word} para continuar, ou pressione Enter para parar: "
+
+msgid "Not confirmed. Nothing was sent.\n"
+msgstr "Não confirmado. Nada foi enviado.\n"
+
 msgid "\nThe agent stopped waiting for this answer. Nothing typed was sent.\n"
 msgstr "\nO agente parou de esperar por esta resposta. Nada do que foi digitado foi enviado.\n"
 

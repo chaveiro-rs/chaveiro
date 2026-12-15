@@ -1765,6 +1765,7 @@ mod tests {
             rejected: None,
             details: Vec::new(),
             vault: None,
+            confirm_word: None,
         }
     }
 
@@ -1801,7 +1802,7 @@ mod tests {
         assert_eq!(asked, [passphrase_ask()]);
         assert!(
             sent.ends_with(
-                "{\"version\":1,\"terminal\":true,\"request\":\"ssh-unlock\",\"key\":\"work\",\"for\":\"1h\"}\n\
+                "{\"version\":1,\"terminal\":true,\"terminal_confirm\":true,\"request\":\"ssh-unlock\",\"key\":\"work\",\"for\":\"1h\"}\n\
                  {\"answer\":\"secret\",\"secret\":\"s3cret\"}\n"
             ),
             "received: {sent}"
