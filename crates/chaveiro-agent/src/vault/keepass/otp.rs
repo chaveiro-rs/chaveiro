@@ -18,6 +18,18 @@
 //! Anything that is not one of those forms stays as it is: a value that parses as nothing,
 //! an `otpauth://` URI, a Steam URI with another digit count, period or hash. Keeping it
 //! loses nothing, and no conversion is better than one that changes the codes.
+//!
+//! # The KeeOtp form
+//!
+//! KeePassXC also reads, from `otp` (and `TOTP Settings`), the string the KeeOtp plugin for
+//! KeePass 2 writes: `key=<base32>&size=<digits>&step=<seconds>&otpHashMode=<hash>`, with
+//! `type=Hotp&counter=<n>` for a counter-based code. The key is base32 with its `=` padding
+//! written `%3d`, and every parameter but the key is optional (6 digits, 30 seconds, SHA-1,
+//! `type=Totp`). [`totp_of_keeotp`] reads it as KeePassXC does, with two refusals KeePassXC
+//! does not make, since it would show codes KeeOtp does not: a `type=Hotp` value (it has no
+//! clock to follow) and a hash other than `Sha1`, `Sha256` or `Sha512`.
+
+use std::fmt::Write as _;
 
 use chaveiro_totp::{Totp, TotpAlgorithm};
 use zeroize::Zeroizing;
@@ -30,14 +42,17 @@ const STEAM_PERIOD: u32 = 30;
 /// The label of a URI when the item has no name.
 const FALLBACK_LABEL: &str = "entry";
 
-fn is_otpauth(value: &str) -> bool {
+/// What KeeOtp and KeePassXC take as defaults when a parameter is missing or not a number.
+const KEEOTP_DEFAULT_DIGITS: u32 = 6;
+const KEEOTP_DEFAULT_STEP: u32 = 30;
+
+pub(super) fn is_otpauth(value: &str) -> bool {
     value.get(.."otpauth://".len()).is_some_and(|head| head.eq_ignore_ascii_case("otpauth://"))
 }
 
 /// `text` as a URI path segment: everything but RFC 3986's unreserved characters is
 /// percent-encoded, as UTF-8 bytes.
 fn percent_encoded(text: &str) -> String {
-    use std::fmt::Write as _;
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
@@ -89,6 +104,129 @@ pub(super) fn bitwarden_totp_of(otp: &str) -> Zeroizing<String> {
         return Zeroizing::new(format!("steam://{}", secret.as_str()));
     }
     Zeroizing::new(otp.to_owned())
+}
+
+/// Whether `value` is in the KeeOtp form: not an `otpauth://` URI, and holding a `key`
+/// parameter, which is how KeePassXC tells the form.
+pub(super) fn is_keeotp(value: &str) -> bool {
+    !is_otpauth(value)
+        && value.split('&').any(|pair| pair.split_once('=').map_or(pair, |(name, _)| name) == "key")
+}
+
+/// `text` with its `%XX` escapes decoded. An escape that is not two hex digits stays as
+/// typed, and bytes that are not UTF-8 become U+FFFD.
+fn percent_decoded(text: &str) -> Zeroizing<String> {
+    let bytes = text.as_bytes();
+    let mut out = Zeroizing::new(Vec::with_capacity(bytes.len()));
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        let escaped = (byte == b'%')
+            .then(|| bytes.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(value) => {
+                out.push(value);
+                index += 3;
+            }
+            None => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Zeroizing::new(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The hash `otpHashMode` names: KeeOtp's `Sha1`, `Sha256` and `Sha512`, in any case, and
+/// the `HMAC-SHA-256` spelling KeePassXC accepts too.
+fn keeotp_algorithm(mode: &str) -> Option<&'static str> {
+    let lower = mode.to_ascii_lowercase();
+    match lower.strip_prefix("hmac-").unwrap_or(&lower).replace('-', "").as_str() {
+        "sha1" => Some("SHA1"),
+        "sha256" => Some("SHA256"),
+        "sha512" => Some("SHA512"),
+        _ => None,
+    }
+}
+
+/// The generator of a KeeOtp value (see [`is_keeotp`]). The error is in `expected |
+/// received` words, without the entry it came from, and never holds the key.
+///
+/// The first of a repeated parameter counts, as in KeePassXC. Digits are bounded to 1
+/// through 10 and the step to at least 1, as it does.
+pub(super) fn totp_of_keeotp(value: &str) -> Result<Totp, String> {
+    let (mut key, mut kind, mut mode, mut size, mut step) = (None, None, None, None, None);
+    for pair in value.split('&') {
+        let (name, raw) = pair.split_once('=').unwrap_or((pair, ""));
+        let slot = match name {
+            "key" => &mut key,
+            "type" => &mut kind,
+            "otpHashMode" => &mut mode,
+            "size" => &mut size,
+            "step" => &mut step,
+            _ => continue,
+        };
+        slot.get_or_insert_with(|| percent_decoded(raw));
+    }
+    if let Some(kind) = kind.as_deref().map(String::as_str) {
+        if kind.eq_ignore_ascii_case("hotp") {
+            return Err("(KeeOtp type): expected type=Totp, a code that follows the clock | \
+                        received: type=Hotp, a counter-based code"
+                .to_owned());
+        }
+        if !kind.eq_ignore_ascii_case("totp") {
+            return Err(format!("(KeeOtp type): expected Totp | received: {kind}"));
+        }
+    }
+    let algorithm = match mode.as_deref().map(String::as_str) {
+        None => "SHA1",
+        Some(mode) => keeotp_algorithm(mode).ok_or_else(|| {
+            format!("(KeeOtp otpHashMode): expected Sha1, Sha256 or Sha512 | received: {mode}")
+        })?,
+    };
+    let number = |text: Option<Zeroizing<String>>, default: u32| {
+        text.and_then(|text| text.trim().parse::<u32>().ok()).unwrap_or(default)
+    };
+    let digits = number(size, KEEOTP_DEFAULT_DIGITS).clamp(1, 10);
+    let period = number(step, KEEOTP_DEFAULT_STEP).max(1);
+    // Only the base32 alphabet's letters and digits go on: `%3d` padding and any other
+    // character the lenient decoder would skip anyway, and none can alter the URI.
+    let key = key.unwrap_or_default();
+    let mut secret = Zeroizing::new(String::with_capacity(key.len()));
+    secret.extend(key.chars().filter(char::is_ascii_alphanumeric));
+    let uri = Zeroizing::new(format!(
+        "otpauth://totp/entry?secret={}&digits={digits}&period={period}&algorithm={algorithm}",
+        secret.as_str()
+    ));
+    Totp::parse(&uri).map_err(|error| error.to_string())
+}
+
+/// A Bitwarden TOTP value that gives the codes of `totp`, for a generator that no Bitwarden
+/// form is stored as: `steam://<seed>` for Steam's, an `otpauth://` URI naming what differs
+/// from six digits, thirty seconds and SHA-1 otherwise. `name` is the URI's label.
+pub(super) fn bitwarden_value_of(totp: &Totp, name: &str) -> Zeroizing<String> {
+    let seed = totp.secret_base32();
+    if totp.algorithm() == TotpAlgorithm::Steam {
+        return Zeroizing::new(format!("steam://{}", seed.as_str()));
+    }
+    let label = percent_encoded(if name.is_empty() { FALLBACK_LABEL } else { name });
+    // Sized for the longest value, so growing never leaves a copy of the seed behind.
+    let mut value = Zeroizing::new(String::with_capacity(label.len() + seed.len() + 80));
+    let _ = write!(value, "otpauth://totp/{label}?secret={}", seed.as_str());
+    match totp.algorithm() {
+        TotpAlgorithm::Sha256 => value.push_str("&algorithm=SHA256"),
+        TotpAlgorithm::Sha512 => value.push_str("&algorithm=SHA512"),
+        TotpAlgorithm::Sha1 | TotpAlgorithm::Steam => {}
+    }
+    if totp.digits() != KEEOTP_DEFAULT_DIGITS {
+        let _ = write!(value, "&digits={}", totp.digits());
+    }
+    if totp.period() != KEEOTP_DEFAULT_STEP {
+        let _ = write!(value, "&period={}", totp.period());
+    }
+    value
 }
 
 #[cfg(test)]
@@ -202,6 +340,145 @@ mod tests {
             let uri = format!("otpauth://totp/x?secret={STEAM_SEED}&{query}");
             assert_eq!(bitwarden_totp_of(&uri).as_str(), uri, "({query})");
         }
+    }
+
+    /// RFC 6238 appendix B's seeds in base32, and the 8-digit codes they give at 59 seconds
+    /// with SHA-1, SHA-256 and SHA-512.
+    const RFC_SEEDS: [(&str, &str, &str); 3] = [
+        ("Sha1", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "94287082"),
+        ("Sha256", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA", "46119246"),
+        (
+            "Sha512",
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+            "90693936",
+        ),
+    ];
+
+    #[test]
+    fn the_keeotp_form_is_told_by_its_key_parameter() {
+        for (value, expected) in [
+            ("key=JBSWY3DPEHPK3PXP", true),
+            ("key=JBSWY3DP%3d%3d&size=8&step=60", true),
+            ("size=8&key=JBSWY3DP", true),
+            ("type=Hotp&key=JBSWY3DP&counter=1", true),
+            ("key", true),
+            // KeePassXC reads an `otpauth://` URI first, and a bare seed has no parameters.
+            ("otpauth://totp/x?key=JBSWY3DP&secret=JBSWY3DP", false),
+            ("JBSWY3DPEHPK3PXP", false),
+            ("JBSWY3DPEHPK3PXP====", false),
+            ("steam://HXDMVJEC", false),
+            ("Key=JBSWY3DP", false),
+            ("monkey=JBSWY3DP", false),
+            ("", false),
+        ] {
+            assert_eq!(is_keeotp(value), expected, "(value {value:?})");
+        }
+    }
+
+    #[test]
+    fn a_keeotp_value_gives_the_codes_of_rfc_6238_for_each_hash() {
+        for (mode, seed, code) in RFC_SEEDS {
+            // KeeOtp writes the padding of base32 as `%3d`, and only what differs from the
+            // defaults; spelled out here, in the case of the hash its enum uses.
+            let padding = "%3d".repeat((8 - seed.len() % 8) % 8);
+            for value in [
+                format!("key={seed}{padding}&size=8&step=30&otpHashMode={mode}"),
+                format!("key={seed}&type=Totp&size=8&otpHashMode={}", mode.to_ascii_lowercase()),
+                format!("size=8&otpHashMode={mode}&key={seed}"),
+            ] {
+                let totp = totp_of_keeotp(&value).unwrap();
+                assert_eq!(totp.generate(59).as_str(), code, "(value {value:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_keeotp_value_takes_the_defaults_of_keeotp_and_the_bounds_of_keepassxc() {
+        let seed = RFC_SEEDS[0].1;
+        let read = |extra: &str| {
+            let totp = totp_of_keeotp(&format!("key={seed}{extra}")).unwrap();
+            (totp.algorithm(), totp.digits(), totp.period())
+        };
+        assert_eq!(read(""), (TotpAlgorithm::Sha1, 6, 30));
+        assert_eq!(read("&size=8&step=60"), (TotpAlgorithm::Sha1, 8, 60));
+        // A parameter that is not a number is as missing; the bounds are KeePassXC's.
+        assert_eq!(read("&size=x&step="), (TotpAlgorithm::Sha1, 6, 30));
+        assert_eq!(read("&size=0&step=0"), (TotpAlgorithm::Sha1, 1, 1));
+        assert_eq!(read("&size=99"), (TotpAlgorithm::Sha1, 10, 30));
+        // The first of a repeated parameter counts, as for KeePassXC's `queryItemValue`.
+        assert_eq!(read("&size=7&size=8"), (TotpAlgorithm::Sha1, 7, 30));
+        // KeePassXC's own spelling of the hash is read too.
+        assert_eq!(read("&otpHashMode=HMAC-SHA-512"), (TotpAlgorithm::Sha512, 6, 30));
+    }
+
+    #[test]
+    fn a_keeotp_value_that_gives_codes_keeotp_does_not_is_refused_with_the_form_named() {
+        let seed = RFC_SEEDS[0].1;
+        for (extra, expected) in [
+            (
+                "&type=Hotp&counter=4",
+                "(KeeOtp type): expected type=Totp, a code that follows the clock | received: \
+                 type=Hotp, a counter-based code",
+            ),
+            ("&type=Steam", "(KeeOtp type): expected Totp | received: Steam"),
+            (
+                "&otpHashMode=Md5",
+                "(KeeOtp otpHashMode): expected Sha1, Sha256 or Sha512 | received: Md5",
+            ),
+        ] {
+            let error = totp_of_keeotp(&format!("key={seed}{extra}")).unwrap_err();
+            assert_eq!(error, expected, "(extra {extra:?})");
+            assert!(!error.contains(seed), "(error): expected no seed in it | received: {error}");
+        }
+        assert_eq!(
+            totp_of_keeotp("key=&size=8").unwrap_err(),
+            "(TOTP secret): expected at least 8 bits of base32 | received: none"
+        );
+    }
+
+    #[test]
+    fn a_key_cannot_add_parameters_to_the_value_it_is_read_through() {
+        // `&` and `%26` in the key are not base32: they are dropped, not read as parameters.
+        let seed = RFC_SEEDS[0].1;
+        let sneaky = format!("key={seed}%26digits%3d10&size=8");
+        assert_eq!(totp_of_keeotp(&sneaky).unwrap().digits(), 8);
+    }
+
+    #[test]
+    fn a_generator_is_written_as_the_bitwarden_value_that_gives_its_codes() {
+        let seed = RFC_SEEDS[0].1;
+        for (value, expected) in [
+            (format!("key={seed}"), format!("otpauth://totp/Item?secret={seed}")),
+            (
+                format!("key={seed}&size=8&step=60&otpHashMode=Sha512"),
+                format!("otpauth://totp/Item?secret={seed}&algorithm=SHA512&digits=8&period=60"),
+            ),
+        ] {
+            let totp = totp_of_keeotp(&value).unwrap();
+            let bitwarden = bitwarden_value_of(&totp, "Item");
+            assert_eq!(bitwarden.as_str(), expected, "(value {value:?})");
+            assert_eq!(codes(&bitwarden), codes(&expected));
+            assert_eq!(
+                Totp::parse(&bitwarden).unwrap().generate(1_700_000_000).as_str(),
+                totp.generate(1_700_000_000).as_str(),
+                "(value {value:?}): the codes after the value is read again"
+            );
+        }
+        let steam = Totp::parse("steam://HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ").unwrap();
+        assert_eq!(
+            bitwarden_value_of(&steam, "Game").as_str(),
+            "steam://HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ"
+        );
+        // A name is a label: encoded, and never empty.
+        let plain = Totp::parse(seed).unwrap();
+        assert_eq!(
+            bitwarden_value_of(&plain, "a b").as_str(),
+            format!("otpauth://totp/a%20b?secret={seed}")
+        );
+        assert_eq!(
+            bitwarden_value_of(&plain, "").as_str(),
+            format!("otpauth://totp/entry?secret={seed}")
+        );
     }
 
     #[test]

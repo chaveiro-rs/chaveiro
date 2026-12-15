@@ -17,7 +17,8 @@ use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::Entry;
 use chaveiro_prompt_proto::LeftBehind;
 
-use super::entries::{KeyFacts, OTP_FIELD, custom_fields, field_references, is_extra_url};
+use super::entries::{KeyFacts, custom_fields, field_references, is_extra_url};
+use super::entry_totp::carried_strings;
 use super::typed::is_typed_string;
 
 /// The strings of KeeAgent's passkeys, as KeePassXC names them: `KPEX_PASSKEY_*`.
@@ -51,6 +52,10 @@ pub(super) fn entry_parts(
         .map(|field| field.key.as_str())
         .filter(|key| !is_passkey_string(key))
         .collect();
+    // Only a login's read takes a TOTP; what it takes of the entry's is worked out once.
+    let totp_strings =
+        if item_type == ItemType::Login { carried_strings(entry) } else { Vec::new() };
+    let carried = Carried { custom: &custom, totp: &totp_strings };
     for (index, field) in entry.fields.iter().enumerate() {
         let name = field.key.as_str();
         // The read takes the first string of a name: a second one would be lost.
@@ -64,7 +69,7 @@ pub(super) fn entry_parts(
             // Nothing to lose; a protected flag on an empty string protects nothing.
             continue;
         }
-        if !string_carried(entry, item_type, name, &custom, key) {
+        if !string_carried(entry, item_type, name, &carried, key) {
             parts.uncarried.push(if item_type == ItemType::SshKey && name == "Password" {
                 "the password, which is no passphrase: the key has none".to_owned()
             } else {
@@ -101,21 +106,30 @@ pub(super) fn entry_parts(
     parts
 }
 
-/// Whether the read for an edit of an `item_type` takes string `key` of `entry`, whose
-/// custom fields are `custom`.
+/// The strings of an entry that the read for an edit takes as more than their own name.
+struct Carried<'a> {
+    /// The custom fields.
+    custom: &'a [&'a str],
+    /// The strings of a login's TOTP the read stands for (see [`carried_strings`]).
+    totp: &'a [&'a str],
+}
+
+/// Whether the read for an edit of an `item_type` takes string `key` of `entry`.
 fn string_carried(
     entry: &Entry,
     item_type: ItemType,
     key: &str,
-    custom: &[&str],
+    carried: &Carried<'_>,
     facts: Option<&KeyFacts>,
 ) -> bool {
-    if matches!(key, "Title" | "Notes") || custom.contains(&key) {
+    if matches!(key, "Title" | "Notes") || carried.custom.contains(&key) {
         return true;
     }
     match item_type {
         ItemType::Login => {
-            matches!(key, "UserName" | "Password" | "URL") || key == OTP_FIELD || is_extra_url(key)
+            matches!(key, "UserName" | "Password" | "URL")
+                || carried.totp.contains(&key)
+                || is_extra_url(key)
         }
         ItemType::Card => is_typed_string(entry, key),
         ItemType::Identity => key == "UserName" || is_typed_string(entry, key),
@@ -199,11 +213,11 @@ mod tests {
         // Each item type with a string its read leaves out.
         let cases: [(&str, ItemType, Entry, Option<KeyFacts>, &str); 9] = [
             (
-                "login, KeePass 2 TOTP beside otp",
+                "login, KeePass 2 TOTP that differs from otp",
                 ItemType::Login,
                 entry(vec![
                     string("otp", "otpauth://totp/x?secret=AAAA", true),
-                    string("TimeOtp-Secret-Base32", "AAAA", true),
+                    string("TimeOtp-Secret-Base32", "BBBB", true),
                 ]),
                 None,
                 "the string \"TimeOtp-Secret-Base32\"",
@@ -326,6 +340,91 @@ mod tests {
             uncarried(&repeated, ItemType::SecureNote, None),
             ["the string \"Notes\" twice"]
         );
+    }
+
+    #[test]
+    fn a_totp_in_the_strings_of_another_program_is_carried_when_the_read_stands_for_it() {
+        // One generator spelled in each program's strings: the read gives the same codes.
+        let seed = "JBSWY3DPEHPK3PXP";
+        let uri = format!("otpauth://totp/x?secret={seed}&digits=8&period=60");
+        let layouts: [(&str, Vec<Field>); 5] = [
+            (
+                "KeePass 2 alone",
+                vec![
+                    string("TimeOtp-Secret-Base32", seed, true),
+                    string("TimeOtp-Length", "8", false),
+                    string("TimeOtp-Period", "60", false),
+                ],
+            ),
+            (
+                "older plugins",
+                vec![string("TOTP Seed", seed, true), string("TOTP Settings", "60;8", false)],
+            ),
+            ("KeeOtp", vec![string("otp", &format!("key={seed}&size=8&step=60"), true)]),
+            (
+                "otp with KeePass 2's strings that agree",
+                vec![
+                    string("otp", &uri, true),
+                    string("TimeOtp-Secret-Base32", "jbsw y3dp ehpk 3pxp", true),
+                    string("TimeOtp-Length", "8", false),
+                    string("TimeOtp-Period", "60", false),
+                ],
+            ),
+            (
+                "a URI in the settings beside the same otp",
+                vec![string("otp", &uri, true), string("TOTP Settings", &uri, true)],
+            ),
+        ];
+        for (case, strings) in layouts {
+            let found = uncarried(&entry(strings), ItemType::Login, None);
+            assert_eq!(found, Vec::<String>::new(), "({case}): expected every string carried");
+        }
+    }
+
+    #[test]
+    fn a_totp_string_that_the_read_does_not_stand_for_is_not_carried() {
+        let seed = "JBSWY3DPEHPK3PXP";
+        let cases: [(&str, Vec<Field>, Vec<&str>); 5] = [
+            (
+                "another seed in KeePass 2's strings",
+                vec![
+                    string("otp", &format!("otpauth://totp/x?secret={seed}"), true),
+                    string("TimeOtp-Secret-Base32", "GEZDGNBVGY3TQOJQ", true),
+                ],
+                vec!["the string \"TimeOtp-Secret-Base32\""],
+            ),
+            (
+                "another period in the settings",
+                vec![
+                    string("TOTP Seed", seed, true),
+                    string("TOTP Settings", "60;6", false),
+                    string("TimeOtp-Secret-Base32", seed, true),
+                ],
+                vec!["the string \"TimeOtp-Secret-Base32\""],
+            ),
+            (
+                "KeePass 2's seed in another encoding",
+                vec![
+                    string("TimeOtp-Secret-Base32", seed, true),
+                    string("TimeOtp-Secret-Hex", "48656c6c6f", true),
+                ],
+                vec!["the string \"TimeOtp-Secret-Hex\""],
+            ),
+            (
+                "a TOTP the read cannot generate",
+                vec![string("otp", &format!("key={seed}&type=Hotp"), true)],
+                vec!["the string \"otp\""],
+            ),
+            (
+                "settings and no seed",
+                vec![string("TOTP Settings", "30;6", false)],
+                vec!["the string \"TOTP Settings\""],
+            ),
+        ];
+        for (case, strings, expected) in cases {
+            let found = uncarried(&entry(strings), ItemType::Login, None);
+            assert_eq!(found, expected, "({case}): expected exactly these strings not carried");
+        }
     }
 
     #[test]

@@ -595,18 +595,99 @@ fn two_databases_in(
     (scratch, moving, personal, work)
 }
 
+/// The seeds of RFC 6238 appendix B (SHA-1 and SHA-256) in base32, and the eight-digit code
+/// each gives at 59 seconds, which the moved TOTP is compared with.
+const RFC_SHA1_SEED: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const RFC_SHA256_SEED: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA";
+const RFC_SHA1_CODE_AT_59: &str = "94287082";
+const RFC_SHA256_CODE_AT_59: &str = "46119246";
+
 #[test]
-fn a_totp_the_edit_does_not_read_is_refused_and_both_databases_stay_as_they_were() {
+fn a_totp_in_the_strings_of_another_program_moves_with_the_same_codes() {
+    let field = |key: &str, value: &str| TestField {
+        key: key.into(),
+        value: value.into(),
+        protected: true,
+    };
+    let sha256_uri = format!("otpauth://totp/x?secret={RFC_SHA256_SEED}&digits=8&algorithm=SHA256");
+    let layouts = [
+        (
+            "KeeWeb",
+            vec![field("TimeOtp-Secret-Base32", RFC_SHA1_SEED), field("TimeOtp-Length", "8")],
+            RFC_SHA1_CODE_AT_59,
+        ),
+        (
+            "legacy",
+            vec![field("TOTP Seed", RFC_SHA1_SEED), field("TOTP Settings", "30;8")],
+            RFC_SHA1_CODE_AT_59,
+        ),
+        (
+            "KeeOtp",
+            vec![field("otp", &format!("key={RFC_SHA256_SEED}&size=8&otpHashMode=Sha256"))],
+            RFC_SHA256_CODE_AT_59,
+        ),
+        (
+            // KeePass 2's strings say what `otp` says: both go, one TOTP arrives.
+            "otp with KeePass 2's strings",
+            vec![
+                field("otp", &sha256_uri),
+                field("TimeOtp-Secret-Base32", RFC_SHA256_SEED),
+                field("TimeOtp-Algorithm", "HMAC-SHA-256"),
+                field("TimeOtp-Length", "8"),
+            ],
+            RFC_SHA256_CODE_AT_59,
+        ),
+    ];
+    for (layout, fields, expected) in layouts {
+        let mut entry = TestEntry::login(9, "Bank", "ana", PASSWORD);
+        entry.fields.extend(fields);
+        let (_scratch, moving, _personal, work) =
+            two_databases(&format!("move-totp-{layout}"), vec![entry], &[DialogAnswer::Approve]);
+        let answer = moved(moving.move_item("personal", "Bank", "work"));
+        drop(moving);
+
+        let mut reopened_work = keepass_account(&work);
+        reopened_work.unlock(MASTER_PASSWORD).unwrap();
+        let EditableItem::Login(login) = reopened_work.editable_item(&answer.to_id).unwrap() else {
+            panic!("({layout}): expected a login in work.kdbx");
+        };
+        let value = login
+            .totp
+            .as_deref()
+            .unwrap_or_else(|| panic!("({layout}): expected the TOTP to arrive | received: none"));
+        let code = chaveiro_totp::Totp::parse(value).unwrap().generate(59);
+        assert_eq!(code.as_str(), expected, "({layout}): code at 59 s of the moved TOTP");
+        // What KeePassXC would show for the new entry is the same.
+        let shown = chaveiro_vault::model::SecretField::Totp;
+        let code = reopened_work.reveal(&answer.to_id, shown, 59).unwrap().unwrap();
+        assert_eq!(code.value.as_str(), expected, "({layout}): the code shown for the new entry");
+    }
+}
+
+#[test]
+fn a_totp_the_edit_cannot_stand_for_is_refused_and_both_databases_stay_as_they_were() {
     let field = |key: &str, value: &str| TestField {
         key: key.into(),
         value: value.into(),
         protected: true,
     };
     let layouts = [
-        ("KeeWeb", vec![field("TimeOtp-Secret-Base32", "JBSWY3DPEHPK3PXP")]),
-        ("legacy", vec![field("TOTP Seed", "JBSWY3DPEHPK3PXP"), field("TOTP Settings", "30;6")]),
+        // KeePass 2's seed is in an encoding the read does not take.
+        ("hex seed", vec![field("TimeOtp-Secret-Hex", "48656c6c6f")], "TimeOtp-Secret-Hex"),
+        // A counter-based code has no clock to follow.
+        ("KeeOtp counter", vec![field("otp", &format!("key={RFC_SHA1_SEED}&type=Hotp"))], "otp"),
+        // Two definitions, two codes: one would be lost.
+        (
+            "settings beside another otp",
+            vec![
+                field("TOTP Seed", RFC_SHA1_SEED),
+                field("TOTP Settings", "30;8"),
+                field("otp", &format!("otpauth://totp/x?secret={RFC_SHA256_SEED}")),
+            ],
+            "\"otp\"",
+        ),
     ];
-    for (layout, fields) in layouts {
+    for (layout, fields, named) in layouts {
         let mut entry = TestEntry::login(9, "Bank", "ana", PASSWORD);
         entry.fields.extend(fields);
         let (_scratch, moving, personal, work) =
@@ -616,8 +697,8 @@ fn a_totp_the_edit_does_not_read_is_refused_and_both_databases_stay_as_they_were
         let error = refused(moving.move_item("personal", "Bank", "work"));
         assert_eq!(error.reason.as_deref(), Some("not-carried"), "({layout}): {}", error.message);
         assert!(
-            error.message.contains("TOTP") || error.message.contains("TimeOtp"),
-            "({layout}): expected the TOTP string named | received: {}",
+            error.message.contains(named),
+            "({layout}): expected {named} named | received: {}",
             error.message
         );
         assert!(moving.shown().is_empty(), "({layout}): expected no dialog");
@@ -668,12 +749,12 @@ fn a_string_the_read_of_an_entry_skips_is_refused_and_both_databases_stay_as_the
             "\"URL\"",
         ),
         (
-            "login with KeePass 2 TOTP beside otp",
+            "login with a KeePass 2 TOTP that differs from otp",
             typed(
                 None,
                 vec![
                     field("otp", otp, true),
-                    field("TimeOtp-Secret-Base32", "JBSWY3DPEHPK3PXP", true),
+                    field("TimeOtp-Secret-Base32", "GEZDGNBVGY3TQOJQ", true),
                 ],
             ),
             "TimeOtp-Secret-Base32",

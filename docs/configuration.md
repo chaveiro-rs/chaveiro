@@ -362,10 +362,22 @@ What the entries are to the agent:
   within the database's `HistoryMaxItems` and `HistoryMaxSize`.
 - `Password` and `Notes` are secrets, shown one at a time. Other strings are custom
   fields, hidden when the database protects them.
-- A TOTP code comes from an `otp` string (KeePassXC), from `TimeOtp-Secret-Base32` and its
-  companions (KeePass 2), or from `TOTP Seed` and `TOTP Settings`. The seed is never shown.
-  Steam's codes are read from an `otp` URI with `encoder=steam` or from `TOTP Settings`
-  set to `30;S`, as KeePassXC writes them.
+- A TOTP code is read in the order KeePassXC reads it, so both show the same code for an
+  entry: `TOTP Settings` (with `TOTP Seed`, or holding a URI), then `otp`, then KeePass 2's
+  `TimeOtp-Secret-Base32` with `TimeOtp-Algorithm`, `-Length` and `-Period`. The first that
+  holds a value wins, and a lone `TOTP Seed` counts last. `otp` is an `otpauth://` URI, a
+  bare base32 seed, or the KeeOtp plugin's `key=...&size=...&step=...&otpHashMode=...`
+  (`%3d` for the padding of the key); a KeeOtp `type=Hotp` has no clock and is an error.
+  Another encoding of KeePass 2's secret (`TimeOtp-Secret-Hex`, `-Base64`, UTF-8) is not
+  read. A TOTP that cannot be read is an error that names its string. The seed is never
+  shown. Steam's codes are read from an `otp` URI with `encoder=steam` or from
+  `TOTP Settings` set to `30;S`, as KeePassXC writes them.
+- An edit that changes a login's TOTP leaves one definition: `otp` is written, and
+  `TOTP Settings` and `TOTP Seed` are removed, since they would win over it. When the entry
+  has `TimeOtp-*` strings they are rewritten to the new TOTP, because KeePass 2 reads only
+  those, or removed when KeePass 2 cannot generate the code (Steam, more than 8 digits).
+  A removed TOTP removes all of them. An edit that does not touch the TOTP leaves every
+  string as it was. A KeeOtp `otp` that an edit changes becomes an `otpauth://` URI.
 - A one-time code written to an entry is stored as KeePassXC reads it. A bare base32 seed
   becomes `otpauth://totp/<item name>?secret=<seed>`, with spaces, case and characters
   outside the alphabet dropped as Bitwarden does, and `steam://<seed>` becomes an

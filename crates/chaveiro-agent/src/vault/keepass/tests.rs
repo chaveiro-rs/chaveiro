@@ -936,6 +936,7 @@ fn a_database_is_described_by_its_header_alone() {
     assert!(missing.unwrap_err().starts_with("(database /no/such/file.kdbx): expected a file"));
 }
 
+mod totp;
 mod write;
 
 pub(crate) mod rekey;

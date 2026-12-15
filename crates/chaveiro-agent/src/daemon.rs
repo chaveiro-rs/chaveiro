@@ -2140,6 +2140,31 @@ pub(crate) mod tests {
         FakeNewerCopyWatch, FakeVaultAccount, MASTER_PASSWORD, ReadOnlyFakeAccount,
     };
 
+    /// The longest label a sandbox name keeps whole. The control socket is
+    /// `/tmp/<name>/run/control.sock`, and a Unix socket path holds 103 bytes on macOS:
+    /// 49 around the label and a 10-digit process id leave 54, so this has room to spare.
+    const SANDBOX_LABEL_LIMIT: usize = 32;
+
+    /// The name of a sandbox directory (and its pipe prefix and credential namespace) for a
+    /// test `label` in process `process`. A label past [`SANDBOX_LABEL_LIMIT`] is cut and
+    /// given a hash of the whole of it, so no label a test writes can overflow a socket path
+    /// and two long labels with one start stay apart.
+    fn sandbox_name(label: &str, process: u32) -> String {
+        use std::hash::{Hash, Hasher};
+
+        let label = if label.len() > SANDBOX_LABEL_LIMIT {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            label.hash(&mut hasher);
+            // 20 + `-` + 8 hex digits: inside the limit. Labels are ASCII, but cut on a
+            // character boundary all the same.
+            let start: String = label.chars().take(20).collect();
+            format!("{start}-{:08x}", hasher.finish() & 0xffff_ffff)
+        } else {
+            label.to_owned()
+        };
+        format!("chaveiro-daemon-{label}-{process}")
+    }
+
     /// A daemon environment in a temporary directory: its own endpoints, a copy of one
     /// encrypted key fixture and a configuration that names the scripted prompter.
     pub(crate) struct Sandbox {
@@ -2149,7 +2174,7 @@ pub(crate) mod tests {
 
     impl Sandbox {
         pub(crate) fn new(label: &str, config: &str) -> Self {
-            let unique = format!("chaveiro-daemon-{label}-{}", std::process::id());
+            let unique = sandbox_name(label, std::process::id());
             // The daemon binds its sockets under this directory: a path macOS can hold.
             let directory = Paths::sandbox_base_directory().join(&unique);
             let _ = fs::remove_dir_all(&directory);
@@ -2296,6 +2321,30 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_long_sandbox_label_still_gives_a_socket_path_macos_can_bind() {
+        // macOS: sockaddr_un holds 104 bytes with the terminator, and the sandbox base is
+        // `/tmp` there.
+        let longest_process_id = u32::MAX;
+        let label = "move-unread-login-with-a-KeePass-2-TOTP-that-differs-from-otp";
+        let name = sandbox_name(label, longest_process_id);
+        let control = format!("/tmp/{name}/run/control.sock");
+        assert!(
+            control.len() < 104,
+            "(socket path of label {label:?}): expected under 104 bytes | received: {} in {control}",
+            control.len()
+        );
+        // A label past any limit as well, and one long label that starts like another.
+        let absurd = sandbox_name(&"x".repeat(500), longest_process_id);
+        assert!(absurd.len() + "/tmp//run/control.sock".len() < 104, "(500-char label): {absurd}");
+        let sibling = sandbox_name(&format!("{label}-and-more"), longest_process_id);
+        assert_ne!(name, sibling, "(two long labels with one start): expected distinct names");
+        // A short label is kept as it is: a test may compute its directory from it.
+        assert_eq!(sandbox_name("vaults-one-database", 7), "chaveiro-daemon-vaults-one-database-7");
+        // Deterministic: the same label names the same directory in the same process.
+        assert_eq!(name, sandbox_name(label, longest_process_id));
     }
 
     #[test]

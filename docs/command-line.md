@@ -616,7 +616,9 @@ the dialog every write asks. What they do there:
 
 - `add` and `edit` take logins and secure notes. The name is the entry's title, the
   user name, password and notes its own strings, the first address its `URL` and the
-  others `KP2A_URL`, `KP2A_URL_1` and so on, a one-time code its `otp` string, and a
+  others `KP2A_URL`, `KP2A_URL_1` and so on, a one-time code its `otp` string (an edit
+  of it also fixes the other strings that define a code, as
+  [configuration](configuration.md#a-keepass-database) says), and a
   custom field a string, protected when it is hidden. Everything else on the entry
   (attachments, history, icons, custom data, settings of other clients) is left as it was.
   An edit adds the entry as it was to its history, within the database's
@@ -1018,8 +1020,11 @@ it, then move.
 
 A KeePass entry moves only when the agent knows every part of it. Each string and setting
 is checked against what the agent reads for the entry's type. Anything else that holds a
-value refuses the move, by name. Examples: a TOTP that KeePass 2 or an older plugin
-stored in its own strings, a password, URL or TOTP on a card or an identity, a user name
+value refuses the move, by name. A TOTP kept in the strings of another program (KeePass 2's
+`TimeOtp-*`, `TOTP Settings` and `TOTP Seed`, the KeeOtp form of `otp`) moves, and the new
+entry holds it in `otp`, when every string of it gives the same codes. Examples: a TOTP
+whose strings disagree or cannot be read (a KeeOtp counter, `TimeOtp-Secret-Hex`), a
+password, URL or TOTP on a card or an identity, a user name
 on a card or a note, an override URL, a string that appears twice, a field reference
 (`{REF:...}`), KeeAgent settings other than the ones a new key entry gets (destination
 constraints and the temporary-file option included), a password on an SSH key entry whose
