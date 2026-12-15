@@ -1304,9 +1304,11 @@ What a start does:
   is not `https`, and the path the server's API lives under. A host, a path, an email
   or a database path too long for the dialog loses its middle to an ellipsis, so both
   ends stay in view, and characters that hide or reorder text are left out. The
-  terminal, the reload dialog and the audit log show sources in the same words; the
-  whole value stays in the configuration file. The audit log
-  gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
+  dialog's headline and subject line, the terminal, the reload dialog and the audit log
+  show sources in the same words; the whole value stays in the configuration file.
+  Approving a warned dialog approves the source by its full value, never by these
+  words, so a source shortened to read like another is not approved with it. The audit
+  log gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
   a source in a run. A password login sends nothing to the server, not even the email,
   before its warned dialog is answered. An API key login is refused before the key is
   sent, since the key goes before any dialog; the audit log gets a refused `login` with

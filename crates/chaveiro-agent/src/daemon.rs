@@ -224,8 +224,18 @@ impl OpenVault {
         self.named_table.then(|| self.name.clone())
     }
 
+    /// The subject of a dialog that takes the password of `account` in this vault, in the
+    /// words of its source warnings: the headline, the subject line and a terminal show
+    /// the server as it is reached, never a look-alike as the file writes it.
+    pub(crate) fn dialog_subject(&self, account: &str) -> chaveiro_prompt_proto::Subject {
+        chaveiro_prompt_proto::Subject::Vault {
+            account: chaveiro_core::source_words::email_words(account),
+            server: self.source_label_words(),
+        }
+    }
+
     /// Its server or database in the words the source warnings show them (see
-    /// [`chaveiro_core::source_words`]), for the audit records about its source.
+    /// [`chaveiro_core::source_words`]), for the dialogs and the audit records about it.
     pub(crate) fn source_label_words(&self) -> String {
         match self.kind {
             chaveiro_proto::VaultKind::Bitwarden => {
@@ -674,12 +684,15 @@ impl DaemonState {
         let approved_warnings = self.baseline.take_approved_warnings();
         for vault in &self.vaults {
             // A warned dialog the user approved approves the vault it unlocked, by its
-            // name and source: another vault shown in the same words stays warned.
+            // source: another vault shown in the same words stays warned, since the words
+            // are cut to fit the dialog and two sources may read alike (#323).
+            let identity = vault.configured_source.identity();
             if let Some(shown) = vault.service.unapproved_source()
-                && approved_warnings.contains(&shown.source)
+                && shown.identity == identity
+                && approved_warnings.contains(&identity)
                 && vault.service.state().is_unlocked()
             {
-                self.baseline.approve_source(&vault.name, &vault.configured_source.identity());
+                self.baseline.approve_source(&vault.name, &identity);
             }
             let unapproved = self.baseline.unapproved_source(&vault.name, &vault.configured_source);
             let unlock_checks_the_floor = unapproved.is_some()

@@ -52,11 +52,15 @@ pub fn ascii_host(host: &str) -> Option<String> {
 pub fn bitwarden_source_words(server: &str, email: Option<&str>) -> String {
     let server = server_words(server);
     match email.filter(|email| !email.is_empty()) {
-        Some(email) => {
-            format!("{server} ({})", elide_middle(&without_disguises(email), MAX_EMAIL_CHARS))
-        }
+        Some(email) => format!("{server} ({})", email_words(email)),
         None => server,
     }
+}
+
+/// An account's email, cleaned and cut to [`MAX_EMAIL_CHARS`].
+#[must_use]
+pub fn email_words(email: &str) -> String {
+    elide_middle(&without_disguises(email), MAX_EMAIL_CHARS)
 }
 
 /// A KeePass database's path as the configuration writes it, cut to
@@ -225,6 +229,8 @@ mod tests {
 
     #[test]
     fn the_account_follows_the_server_and_disguises_are_left_out() {
+        assert_eq!(email_words("ana@example.com"), "ana@example.com");
+        assert_eq!(email_words(&format!("{}@x\u{202e}", "a".repeat(40))).chars().count(), 32);
         assert_eq!(
             bitwarden_source_words("https://vault.example.com", Some("ana@example.com")),
             "vault.example.com (ana@example.com)"

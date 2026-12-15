@@ -510,6 +510,7 @@ fn long_unapproved_sources() -> Result<Vec<(String, PromptRequest, f32)>, String
             Some(&email),
         ),
         approved: Some(bitwarden_source_words("https://vault.example.com", Some(&email))),
+        identity: String::new(),
         unverified: false,
     });
     let path = format!(
@@ -520,6 +521,7 @@ fn long_unapproved_sources() -> Result<Vec<(String, PromptRequest, f32)>, String
     database.unapproved_source = Some(chaveiro_prompt_proto::UnapprovedVaultSource {
         source: database_words(&path),
         approved: None,
+        identity: String::new(),
         unverified: false,
     });
     // The widest letters, with a port and a path that make one word of the whole server.
@@ -530,6 +532,7 @@ fn long_unapproved_sources() -> Result<Vec<(String, PromptRequest, f32)>, String
             Some(&format!("{}@{}.mw", "wm".repeat(30), "mw".repeat(30))),
         ),
         approved: None,
+        identity: String::new(),
         unverified: false,
     });
     Ok(vec![

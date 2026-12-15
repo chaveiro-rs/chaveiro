@@ -276,16 +276,22 @@ impl Approver for WarningWitness {
         cancelled: &dyn Fn() -> bool,
         respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
     ) -> AskOutcome {
-        let warned = request.unapproved_source.as_ref().map(|source| source.source.as_str());
+        // The source by its identity, never by the words shown: those are cut to fit the
+        // dialog, and another source may read the same (#323).
+        let warned = request
+            .unapproved_source
+            .as_ref()
+            .map(|source| source.identity.as_str())
+            .filter(|identity| !identity.is_empty());
         self.inner.ask(request, cancelled, &mut |response| {
             let approved = response.decision == proto::Decision::Approve;
             let verdict = respond(response);
             // Only an answer that was applied: a wrong password approves nothing.
-            if let Some(words) = warned
+            if let Some(identity) = warned
                 && approved
                 && verdict == proto::Verdict::Accepted
             {
-                self.baseline.approve_warning(words);
+                self.baseline.approve_warning(identity);
             }
             verdict
         })
@@ -823,9 +829,9 @@ struct Inner {
     /// The vault whose unlock checks a baseline that waits for its key, by name, with the
     /// id of that key: the default vault, or the first.
     checking_vault: Option<(String, String)>,
-    /// The sources, in the words the dialogs showed, of warnings the user approved since
-    /// the daemon last looked: it approves each vault warned in those words that is now
-    /// unlocked (see [`ConfigBaseline::take_approved_warnings`]).
+    /// The sources, by [`VaultSource::identity`], of warnings the user approved since the
+    /// daemon last looked: it approves each vault reading one of them that is now unlocked
+    /// (see [`ConfigBaseline::take_approved_warnings`]).
     approved_warnings: BTreeSet<String>,
 }
 
@@ -1063,18 +1069,18 @@ impl ConfigBaseline {
         *self.on_approved_warning.lock().unwrap_or_else(PoisonError::into_inner) = Some(run);
     }
 
-    /// Notes that the user approved a dialog that warned about `words`, as the dialog
-    /// showed them, and that the answer was applied. Which vault it was is decided by the
-    /// daemon: the one warned in those words that the answer unlocked.
-    pub(crate) fn approve_warning(&self, words: &str) {
-        self.inner().approved_warnings.insert(words.to_owned());
+    /// Notes that the user approved a dialog that warned about the source `identity` (see
+    /// [`VaultSource::identity`]), and that the answer was applied. Which vault it was is
+    /// decided by the daemon: the one reading that source that the answer unlocked.
+    pub(crate) fn approve_warning(&self, identity: &str) {
+        self.inner().approved_warnings.insert(identity.to_owned());
         if let Some(run) = &*self.on_approved_warning.lock().unwrap_or_else(PoisonError::into_inner)
         {
             run();
         }
     }
 
-    /// The words of the warnings approved since the last call.
+    /// The source identities of the warnings approved since the last call.
     pub(crate) fn take_approved_warnings(&self) -> BTreeSet<String> {
         std::mem::take(&mut self.inner().approved_warnings)
     }
@@ -1142,7 +1148,12 @@ impl ConfigBaseline {
             .or(in_floor)
             .filter(|(same, _)| !same)
             .map(|(_, words)| words);
-        Some(proto::UnapprovedVaultSource { source: source_words(&identity), approved, unverified })
+        Some(proto::UnapprovedVaultSource {
+            source: source_words(&identity),
+            approved,
+            unverified,
+            identity,
+        })
     }
 
     /// Takes `config` and the key files `entries` serve for it as what the user approved:

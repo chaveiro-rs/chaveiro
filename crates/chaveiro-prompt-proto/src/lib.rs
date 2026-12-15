@@ -178,9 +178,16 @@ pub struct QuickUnlock {
 /// A vault source the configuration the user last approved does not name: see
 /// [`PromptRequest::unapproved_source`]. Someone who can edit the configuration file could
 /// have pointed the vault at a server or a database of their own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct UnapprovedVaultSource {
+    /// The daemon's own key for the source, as the configuration writes it in full: its
+    /// kind, then the server and the account, or the database path. Never sent to the
+    /// prompter and empty in a request it reads. The words below are cut to fit the
+    /// dialog, so two sources may read alike; an approved warning approves the source
+    /// this names, and no other.
+    #[serde(skip)]
+    pub identity: String,
     /// What the vault reads now, in words: the server and the account, or the database.
     pub source: String,
     /// What the vault read in the configuration the user last approved, when that one
@@ -1473,6 +1480,7 @@ mod tests {
             unapproved_source: Some(UnapprovedVaultSource {
                 source: "evil.example (ana@example.com)".into(),
                 approved: Some("vault.example.com (ana@example.com)".into()),
+                identity: String::new(),
                 unverified: false,
             }),
             ..vault_unlock_with_hello()
@@ -1491,6 +1499,7 @@ mod tests {
         let new = UnapprovedVaultSource {
             source: "~/work.kdbx".into(),
             approved: None,
+            identity: String::new(),
             unverified: false,
         };
         assert_eq!(

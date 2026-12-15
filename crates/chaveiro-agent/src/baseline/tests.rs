@@ -246,6 +246,7 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
         Some(proto::UnapprovedVaultSource {
             source: "evil (ana@example.com)".into(),
             approved: Some("v (ana@example.com)".into()),
+            identity: "bitwarden https://evil ana@example.com".into(),
             unverified: false
         }),
         "(changed server): expected both"
@@ -258,6 +259,7 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
         Some(proto::UnapprovedVaultSource {
             source: "~/other.kdbx".into(),
             approved: Some("~/work.kdbx".into()),
+            identity: "keepass ~/other.kdbx".into(),
             unverified: false
         }),
         "(changed path): expected both"
@@ -270,6 +272,7 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
         Some(proto::UnapprovedVaultSource {
             source: "v".into(),
             approved: None,
+            identity: "bitwarden https://v ".into(),
             unverified: false
         }),
         "(a vault the baseline does not name): expected it new"
@@ -287,6 +290,7 @@ fn a_source_counts_as_approved_only_once_someone_approved_it() {
     let new = Some(proto::UnapprovedVaultSource {
         source: "v".into(),
         approved: None,
+        identity: "bitwarden https://v ".into(),
         unverified: false,
     });
 
@@ -319,6 +323,7 @@ fn only_a_device_used_before_warns_when_the_baseline_is_missing() {
     let new = Some(proto::UnapprovedVaultSource {
         source: "v".into(),
         approved: None,
+        identity: "bitwarden https://v ".into(),
         unverified: false,
     });
     let audit = Arc::new(CollectedAudit::default());
@@ -1979,7 +1984,8 @@ fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
     ask(DialogAnswer::Secret("x"), true, wrong);
     assert!(approved().is_empty(), "(wrong password)");
     ask(DialogAnswer::Secret("x"), true, proto::Verdict::Accepted);
-    assert_eq!(approved(), ["v".to_owned()].into(), "(approved and applied)");
+    // By the source's identity, not by the words the dialog showed (#323).
+    assert_eq!(approved(), ["bitwarden https://v ".to_owned()].into(), "(approved and applied)");
 }
 
 /// The label a record from before sources were recorded names is read back out of an

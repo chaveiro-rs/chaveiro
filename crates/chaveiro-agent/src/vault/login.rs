@@ -123,10 +123,7 @@ fn converse(
                judge: &mut dyn FnMut(&prompt::PromptResponse) -> Judgement| {
         let question = Question {
             ask,
-            subject: prompt::Subject::Vault {
-                account: email.to_owned(),
-                server: vault.source.clone(),
-            },
+            subject: vault.dialog_subject(email),
             action: prompt::Action::Login,
             origin: prompt::Origin::Local,
             process: caller.requester.process.clone(),
@@ -362,7 +359,7 @@ pub(crate) fn login_with_api_key(
     let kdf_changed = Cell::new(false);
     let question = Question {
         ask: prompt::Ask::MasterPassword,
-        subject: prompt::Subject::Vault { account: email.clone(), server: vault.source.clone() },
+        subject: vault.dialog_subject(&email),
         action: prompt::Action::Login,
         origin: prompt::Origin::Local,
         process: caller.requester.process.clone(),

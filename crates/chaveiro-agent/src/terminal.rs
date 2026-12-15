@@ -1029,6 +1029,7 @@ mod tests {
             unapproved_source: Some(prompt::UnapprovedVaultSource {
                 source: "/home/ana/other.kdbx".to_owned(),
                 approved: Some("/home/ana/vault.kdbx".to_owned()),
+                identity: String::new(),
                 unverified: false,
             }),
             ..passphrase_request(10_000)
@@ -1052,6 +1053,7 @@ mod tests {
             unapproved_source: Some(prompt::UnapprovedVaultSource {
                 source: "https://v".to_owned(),
                 approved: None,
+                identity: String::new(),
                 unverified: false,
             }),
             ..passphrase_request(10_000)
