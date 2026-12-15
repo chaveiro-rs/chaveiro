@@ -670,8 +670,13 @@ fn a_notice_left_behind_by_the_baseline_is_named_until_it_is_refreshed() {
 
     let work = state.vault_for(Some("work")).unwrap();
     let current = work.service.unapproved_source();
-    let left_behind =
-        UnapprovedVaultSource { source: "~/work.kdbx".into(), approved: None, unverified: true };
+    let left_behind = UnapprovedVaultSource {
+        identity: "keepass ~/work.kdbx".into(),
+        audit_words: None,
+        source: "~/work.kdbx".into(),
+        approved: None,
+        unverified: true,
+    };
     work.service.set_unapproved_source(Some(left_behind.clone()), false);
     assert_eq!(
         stale_notices(state),
