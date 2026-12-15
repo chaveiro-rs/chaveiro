@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! An [`Authenticator`] that speaks CTAP to the FIDO devices of a Linux system over HID.
+//! An [`Authenticator`] that speaks CTAP to the FIDO devices of a Linux or macOS system over
+//! HID.
 //!
 //! It follows what OpenSSH's `sk-usbhid.c` does through libfido2: each FIDO device is asked,
 //! without a touch, whether it holds the key (a getAssertion that needs no user presence, or
@@ -35,7 +36,7 @@ use super::ctap2::{
 use super::ctaphid::{
     COMMAND_CBOR, COMMAND_MSG, Channel, ExchangeError, HidOpener, Timing, Wait, is_unplugged,
 };
-use super::discovery::Discovery;
+use super::discovery::HidDiscovery;
 use super::u2f::{
     CONTROL_CHECK_ONLY, CONTROL_ENFORCE_PRESENCE, CONTROL_NO_PRESENCE, Reply, encode_authenticate,
     parse_authenticate,
@@ -47,7 +48,7 @@ use crate::security_key::{
 
 /// Asks the FIDO devices the system lists, through `opener`.
 pub struct HidAuthenticator {
-    discovery: Discovery,
+    discovery: Box<dyn HidDiscovery>,
     opener: Arc<dyn HidOpener>,
     timing: Timing,
     /// Whether a request is under way. The devices serve one at a time, and a second
@@ -58,15 +59,24 @@ pub struct HidAuthenticator {
 impl HidAuthenticator {
     /// An authenticator for the devices `discovery` lists, opened by `opener`.
     #[must_use]
-    pub fn new(discovery: Discovery, opener: Arc<dyn HidOpener>) -> Self {
+    pub fn new(discovery: impl HidDiscovery + 'static, opener: Arc<dyn HidOpener>) -> Self {
         Self::with_timing(discovery, opener, Timing::default())
     }
 
     /// As [`Self::new`], with the waits of `timing`. For the tests, which cannot wait for
     /// a device's own.
     #[must_use]
-    pub fn with_timing(discovery: Discovery, opener: Arc<dyn HidOpener>, timing: Timing) -> Self {
-        Self { discovery, opener, timing, in_flight: Arc::new(AtomicBool::new(false)) }
+    pub fn with_timing(
+        discovery: impl HidDiscovery + 'static,
+        opener: Arc<dyn HidOpener>,
+        timing: Timing,
+    ) -> Self {
+        Self {
+            discovery: Box::new(discovery),
+            opener,
+            timing,
+            in_flight: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
@@ -555,11 +565,9 @@ impl Authenticator for HidAuthenticator {
         // be the one that does, so what went wrong comes before "not found".
         if !denied.is_empty() {
             return Err(AuthenticatorError::Failed(format!(
-                "(security key): expected permission to use {} | received: permission denied. \
-                 Give your user access to the security key with a udev rule (a `uaccess` tag \
-                 for hidraw devices of FIDO keys), then unplug the key and plug it in again; \
-                 see \"Security keys on Linux\" in docs/security.md",
-                denied.join(", ")
+                "(security key): expected permission to use {} | received: permission denied. {}",
+                denied.join(", "),
+                self.discovery.permission_advice()
             )));
         }
         if !skipped.is_empty() {

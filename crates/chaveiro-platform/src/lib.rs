@@ -52,6 +52,9 @@
 //!   report at a time with every wait bounded.
 //! - [`tpm`]: keys kept in the machine's TPM, made and signed with through Windows' Platform
 //!   Crypto Provider.
+//! - [`iohid`]: a FIDO security key on macOS through IOKit's `IOHIDManager`, read and written
+//!   one report at a time with every wait bounded. Its IOKit calls run on macOS only; the
+//!   queue, the job mailbox and the choice of devices are tested everywhere.
 //! - [`termination`]: hearing `SIGTERM`, Ctrl+C and a closing console in time to clean up.
 //! - [`terminal`]: reading a secret from the terminal a command runs in, without echo.
 //! - [`standard_input`]: standard input read without a buffer that would keep a secret,
@@ -77,6 +80,7 @@ pub mod helper_file;
 #[cfg(target_os = "linux")]
 pub mod hidraw;
 pub mod install_access;
+pub mod iohid;
 pub mod ipc;
 pub mod local_time;
 pub mod machine_settings;

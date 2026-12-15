@@ -147,10 +147,10 @@ No measure below closes these, at either level:
 - **Root using what is unlocked**, or reading what you type, as above. The only key root
   cannot carry away today is the [quick unlock](#quick-unlock) key, which Windows Hello
   keeps in the TPM when the machine has one. SSH keys are served from files and vaults, on
-  Windows and Linux from [a FIDO security key](#keys-a-device-keeps), and on Windows from
-  [a key made in the TPM](#keys-the-tpm-keeps): root cannot copy the private key of either.
-  Root can still ask for signatures while it is there. The agent keeps no SSH key in an
-  enclave yet (#207).
+  Windows, Linux and macOS from [a FIDO security key](#keys-a-device-keeps), and on Windows
+  from [a key made in the TPM](#keys-the-tpm-keeps): root cannot copy the private key of
+  either. Root can still ask for signatures while it is there. The agent keeps no SSH key in
+  an enclave yet (#207).
 - **Someone at your unlocked session.** The agent cannot tell them from you. A click
   approves for whoever clicks; a passphrase gate or `cli_gate = "master"` asks for
   something they would have to know. With quick unlock on, your Windows PIN also opens the
@@ -891,7 +891,8 @@ forwards is still held to the key's gate. Nobody can copy the private key off th
 
 The file is not a secret, so it does not take the agent to ask the device: any program
 running as you can read the file and put its handle to the system's WebAuthn service itself
-(on Linux, to the device's hidraw node, which your user may open for the agent to work).
+(on Linux, to the device's hidraw node, which your user may open for the agent to work; on
+macOS, through IOKit's HID manager, which the agent needs the same access to).
 What stops such a program is the touch, and the PIN of a `verify-required` key, which
 Windows asks for in its own prompt. The agent's gate and `origins` hold clients of the
 agent only. Root can do no more than that program: it cannot sign without the touch, and it
@@ -1131,6 +1132,119 @@ touches neither your agent nor your configuration:
    the right PIN and then blinks for the touch (a wrong PIN shows the tries left, and a
    declined dialog is `device-refused` with no blink); and, without the udev rule, the
    permission message above.
+
+5. Stop the agent you started (`chaveiro stop` with the same environment) and delete
+   `$trial`; the key's file holds no secret.
+
+### Security keys on macOS
+
+macOS has no hidraw nodes. A program reaches a FIDO device through IOKit's `IOHIDManager`,
+so the agent speaks the same CTAP as on Linux (the CTAPHID framing, `authenticatorGetAssertion`,
+U2F's authenticate, the PIN protocol) over that manager's 64-byte reports. Nothing is linked
+but the system's own IOKit and CoreFoundation frameworks.
+
+**What has not been checked.** CI has macOS runners and no key, and no one has run this
+against a real key yet. What runs on the runner is the manager's thread: it starts, lists
+no device, runs jobs and ends with the agent. Everything above that is tested against a
+scripted key and a scripted manager, as on Linux. Two things need a person with a key and a
+Mac: that a key signs, and whether macOS asks for Input Monitoring access before it lets
+the agent read the device (below). The recipe at the end of this section reports both.
+
+- The manager matches usage page 0xF1D0 and usage 0x01, and the agent checks each device's
+  primary usage again. At most 256 devices are read and 16 asked, lowest IOKit registry
+  entry ID first. In messages a device is `iohid-` and its 16-digit ID in hex, which is not
+  a file.
+- Each device is asked in turn whether it holds the key, and the first that does is asked
+  for the signature, with the same request, the same 30 s touch, the same cancel and the
+  same PIN dialog as [on Linux](#security-keys-on-linux). One request is served at a time.
+- One thread owns the manager and its run loop. It attaches IOKit's callbacks to a device
+  and takes them down again, and nothing else does, so a callback is never running while
+  what it points to is freed. The agent's other threads give it jobs and wait for the
+  answer with a timeout. The thread starts with the first security key entry the agent
+  loads and ends with the agent. Input reports go from IOKit's callback into a queue of at
+  most 64 reports (the oldest is dropped when it is full), which the read waits on with a
+  timeout. A key that is unplugged ends the waiting read with an error, which is
+  `device-missing`. If IOKit reports a failed read, the next request attaches the key
+  again instead of refusing it until it is plugged in again.
+- A write is the one call that blocks (`IOHIDDeviceSetReport`, as in `libfido2` and
+  `hidapi`), so it runs on a second thread. A key that never answers cannot stop the run
+  loop, and the request gives up at its time; IOKit's own call is not interrupted, so a
+  write behind one that is stuck is turned away with an error saying so, and one that was
+  already waiting when its request gave up is dropped unsent once the stuck call returns,
+  so it never reaches the key in the middle of the next exchange.
+- The manager opens the FIDO devices in shared mode while the agent runs, so a browser or
+  another program can use the key at the same time. A program that has the key open sees
+  the reports the agent exchanges; they hold no secret (see Linux above).
+- A report that is not 64 bytes is refused with its size, and every length the key announces
+  is bounded before anything is allocated, as on Linux.
+
+macOS may refuse the agent access to the device until you allow it under System Settings,
+Privacy & Security, Input Monitoring. Whether it does for a FIDO device is the second thing
+above that has not been checked. When it does, the security key entry is reported under
+`problems` with the reason, and the other keys are served:
+
+```text
+(security key): expected the IOKit HID manager to start | received: (IOHIDManagerOpen): expected success | received: not permitted: allow the program under System Settings, Privacy & Security, Input Monitoring (0xe00002e2); see "Security keys on macOS" in docs/security.md
+```
+
+Allow `chaveiro-agent` there and reload the configuration or restart the agent: a manager
+that did not start is tried again when the next security key entry is loaded. The manager
+opens every matching device when it starts, so this is where a refusal shows; a device that
+fails later (a read or a write that IOKit reports as failed) is `device-failed` with
+IOKit's error code and name.
+
+### Trying a security key on macOS
+
+CI has no key, so the signing path is covered by tests against a scripted device and a
+scripted manager, and the manager's thread by a test on the macOS runner. With a key and a
+Mac, this checks the whole path in a throwaway directory that touches neither your agent
+nor your configuration. The `ssh-keygen` of macOS may refuse `-t ed25519-sk`; use one built
+with security key support (`brew install openssh`).
+
+1. Make a key for the test, without a passphrase. Touch it when it blinks:
+
+   ```sh
+   trial=$(mktemp -d)
+   ssh-keygen -t ed25519-sk -N '' -f "$trial/id_ed25519_sk"
+   ```
+
+2. Run the library test, which signs once and checks the signature as `sshd` does:
+
+   ```sh
+   CHAVEIRO_TEST_SECURITY_KEY="$trial/id_ed25519_sk" \
+     cargo test -p chaveiro-ssh --lib -- --ignored a_real_security_key_signs
+   ```
+
+   Touch the key when it blinks. If macOS asks for Input Monitoring for your terminal (the
+   test runs in it), allow it and run the test again.
+
+3. Run the agent on the key, with its own socket and directories, and sign through a
+   socket you made, not your own agent's:
+
+   ```sh
+   mkdir -p "$trial/run" && chmod 700 "$trial/run"
+   cat > "$trial/config.toml" <<EOF
+   [keys.fido]
+   source = "security-key"
+   path = "$trial/id_ed25519_sk"
+   gate = "none"
+   EOF
+   export CHAVEIRO_CONFIG_DIR="$trial" CHAVEIRO_STATE_DIR="$trial/state"
+   export CHAVEIRO_CACHE_DIR="$trial/cache" CHAVEIRO_RUNTIME_DIR="$trial/run"
+   chaveiro-agent &
+   chaveiro ssh keys                          # fido: on device
+   export SSH_AUTH_SOCK="$trial/run/agent.sock"
+   echo hello > "$trial/data.txt"
+   ssh-keygen -Y sign -f "$trial/id_ed25519_sk.pub" -n file -U "$trial/data.txt"
+   ssh-keygen -Y check-novalidate -n file -s "$trial/data.txt.sig" < "$trial/data.txt"
+   ```
+
+4. What to look for, and what to report back: whether the key was found (not
+   `device-missing`) and blinks, and a touch signs; whether macOS asked for Input Monitoring,
+   for which program and at which step; with a second key plugged in that does not hold
+   this credential, only the right one blinks; unplugging the key first gives
+   `device-missing` in `chaveiro log`; ending `ssh-keygen` while the key blinks stops the
+   blinking (`cancelled`); a key made with `-O verify-required` shows the PIN dialog.
 
 5. Stop the agent you started (`chaveiro stop` with the same environment) and delete
    `$trial`; the key's file holds no secret.
