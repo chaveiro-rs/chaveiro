@@ -177,6 +177,42 @@ no display to show it, the key is refused. See
 for [Windows](security.md#trying-a-security-key-on-windows) and
 [Linux](security.md#trying-a-security-key-on-linux) to try one.
 
+### TPM keys
+
+An entry with `source = "tpm"` serves an ECDSA P-256 key that lives in the computer's TPM
+2.0, made by [`chaveiro ssh new <name> --source tpm`](command-line.md#tpm-keys), which
+writes the entry. The TPM signs; the private half is not exportable, and the entry holds
+nothing secret: the key's name in the Microsoft Platform Crypto Provider and its public key.
+
+```toml
+[keys.laptop]
+source = "tpm"
+key_name = "chaveiro-ssh-ana-laptop"
+public_key = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABB... laptop"
+gate = "confirm"                  # none | confirm; the default is confirm
+origins = ["local"]
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `key_name` | required | The key's name in the provider: `chaveiro-ssh-<account>-<entry>`, in letters, digits, `-` and `_`. |
+| `public_key` | required | The public key as one `authorized_keys` line, which the agent lists and compares with the TPM's. |
+| `gate`, `origins`, `burst`, `prompt` | as for a security key | `gate` is `none` or `confirm`. `passphrase` and `master` are refused: the key has neither. |
+
+`path`, `retain`, `max_retain`, `relock_on`, `allow_unencrypted`, `certificate` and the
+vault fields are refused on the entry, as for a [security key](#security-keys), and
+`ssh unlock` refuses the key. It appears in `chaveiro ssh keys` as `on device`.
+
+A key made with `--pin` asks for its PIN in the agent's dialog. The agent hands it to the
+provider, which keeps it for the life of the agent's process; a restart asks again.
+
+Windows serves TPM keys. Elsewhere, and on a computer where the provider does not open (no
+TPM 2.0, or one that is off or disabled), the entry is reported under `problems` with the
+reason, and the other keys are served. The agent also refuses a key the provider reports as
+another algorithm, as missing, or with an export policy that is not none, and one whose
+public key differs from the entry's. See
+[Keys the TPM keeps](security.md#keys-the-tpm-keeps) for what that protects.
+
 ### Certificates
 
 A key can carry an OpenSSH user certificate, the way `ssh-keygen -s` issues one. The agent
