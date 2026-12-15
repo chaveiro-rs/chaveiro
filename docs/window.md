@@ -419,6 +419,9 @@ window does not offer it.
 - **Import a key file**: the full path of an OpenSSH private key file, and its passphrase
   if it has one. The name is optional; without one, the key's comment names it, else the
   file's name. The window has no file picker.
+- **Folder**: optional, such as `Work/Servers`: the folder of the account, or the group
+  path in a KeePass database. It shows only with an agent that lists `vault-new-key-folder`,
+  since an older one would save the key in no folder.
 - **Policy**: the policy editor's controls, starting from the vault default (a click per
   use, kept unlocked for the session, from this machine). A setting looser than the default
   is marked in amber. Create sends only what differs.
