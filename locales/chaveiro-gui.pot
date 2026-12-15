@@ -1310,7 +1310,11 @@ msgid "Withdrawn: nothing restored."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
-msgid "Withdrawn: nothing merged."
+msgid "Withdrawn: nothing merged into {into} in {to}; the item stays in its vault."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Withdrawn: nothing moved to {to}; the item stays in its vault."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs

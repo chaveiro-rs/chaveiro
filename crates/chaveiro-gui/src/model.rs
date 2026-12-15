@@ -2172,13 +2172,24 @@ impl AppModel {
         }
         if let Some(moving) = self.moving.take() {
             let text = if moving.restore {
-                tr!("Withdrawn: nothing restored.")
-            } else if moving.into.is_some() {
-                tr!("Withdrawn: nothing merged.")
+                tr!("Withdrawn: nothing restored.").to_owned()
+            } else if let (Some(to), Some(into)) = (&moving.to, &moving.into) {
+                // A merge is a move that ends in an item of the other vault; it is told
+                // first so the plain move words do not claim a new item.
+                tr!(
+                    "Withdrawn: nothing merged into {into} in {to}; the item stays in its vault.",
+                    into = into,
+                    to = to
+                )
+            } else if let Some(to) = &moving.to {
+                // A move to another vault comes before the trash and delete words: it
+                // copies the item over and only then removes the original, and a vault
+                // that deletes for good sets `for_good` on it as well.
+                tr!("Withdrawn: nothing moved to {to}; the item stays in its vault.", to = to)
             } else if moving.for_good {
-                tr!("Withdrawn: nothing deleted.")
+                tr!("Withdrawn: nothing deleted.").to_owned()
             } else {
-                tr!("Withdrawn: nothing moved to the trash.")
+                tr!("Withdrawn: nothing moved to the trash.").to_owned()
             };
             self.vault_notice = Some(Notice::lasting(Tone::Neutral, text));
             return vec![Effect::Withdraw(moving.write)];

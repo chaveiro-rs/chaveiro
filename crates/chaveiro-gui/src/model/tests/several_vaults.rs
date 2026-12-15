@@ -625,6 +625,82 @@ fn a_move_names_both_vaults_and_takes_the_item_off_the_list() {
 }
 
 #[test]
+fn a_move_withdrawn_names_the_target_and_not_the_trash() {
+    let (_daemon, mut model, now) = both_unlocked_with_a_selection();
+    model.move_selected_to("home");
+    assert!(model.view(now).vault.writes.waiting, "(move asked): expected the wait for the dialog");
+    let withdrawn = model.withdraw_write();
+    assert!(
+        matches!(withdrawn.as_slice(), [Effect::Withdraw(_)]),
+        "(withdraw): expected one withdrawal | received: {withdrawn:?}"
+    );
+    let view = model.view(now).vault;
+    assert_eq!(
+        view.notice,
+        Some((
+            Tone::Neutral,
+            "Withdrawn: nothing moved to home; the item stays in its vault.".into()
+        )),
+        "(withdrawn move): expected the target named, no trash and no delete"
+    );
+    assert!(!view.writes.waiting, "(withdrawn move): expected the wait over");
+}
+
+#[test]
+fn a_move_withdrawn_reads_in_portuguese_with_the_target_named() {
+    let render = |language| {
+        chaveiro_i18n::with_language(language, || {
+            let (_daemon, mut model, now) = both_unlocked_with_a_selection();
+            model.move_selected_to("home");
+            model.withdraw_write();
+            model.view(now).vault.notice.map(|(_, text)| text).unwrap_or_default()
+        })
+    };
+    assert_eq!(
+        render(chaveiro_i18n::Language::BrazilianPortuguese),
+        "Retirado: nada foi movido para home; o item continua no cofre de origem.",
+        "(withdrawn move, Portuguese)"
+    );
+}
+
+/// A move out of a vault with no recycle bin, which the window words as a delete for a
+/// plain removal: a withdrawn move still reads as a move.
+#[test]
+fn a_move_withdrawn_out_of_a_vault_with_no_recycle_bin_does_not_say_deleted() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("keepass");
+    let work = FixtureDaemon::with_scenario(&directory, |scenario| {
+        scenario.dialog_ms = 0;
+        scenario.sync_ms = 0;
+        scenario.trash_deletes_for_good = true;
+    })
+    .unwrap_or_else(|message| panic!("{message}"));
+    let daemon = SeveralVaultsDaemon::new(vec![
+        ("work".into(), work),
+        ("home".into(), quick_fixture("locked")),
+    ])
+    .unwrap_or_else(|message| panic!("{message}"));
+    daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut model, now) = polled_model(&daemon);
+    let effects = model.select_visible(0);
+    settle_vaults(&mut model, &daemon, effects, now);
+    assert!(
+        model.view(now).vault.writes.deletes_for_good,
+        "(status of work): expected a vault that deletes for good"
+    );
+
+    model.move_selected_to("home");
+    model.withdraw_write();
+    assert_eq!(
+        model.view(now).vault.notice,
+        Some((
+            Tone::Neutral,
+            "Withdrawn: nothing moved to home; the item stays in its vault.".into()
+        )),
+        "(withdrawn move, no recycle bin): expected the move worded, not a delete"
+    );
+}
+
+#[test]
 fn a_move_left_in_both_vaults_says_so_and_a_refusal_says_why() {
     let cases = [
         ("source-not-removed", "in both vaults", Tone::Danger),
