@@ -1466,6 +1466,15 @@ pub trait VaultWriting {
         false
     }
 
+    /// Whether an edit of an item leaves the value it overwrites in the item's history, so
+    /// that a merge which replaces a card number, a TOTP secret or the like does not lose
+    /// the old one: a KeePass database whose history is not turned off. `false` is the
+    /// default, for a vault that keeps only a login's password history; the dialog then
+    /// says that the old value is replaced and not kept.
+    fn edit_keeps_old_values(&self) -> bool {
+        false
+    }
+
     /// The folder a write's `folder` names (see [`chaveiro_proto::FOLDER_FIELD`]), not
     /// empty: what an item's `folder_id` is to hold, and the name to show. Asked before the
     /// dialog, so a folder the vault cannot take is refused before the user is asked.
@@ -2963,6 +2972,12 @@ impl VaultService {
     /// does not promise a trash that is not there. `false` for a vault that is not written.
     pub fn trash_deletes_for_good(&self) -> bool {
         writing(self.account().as_mut()).is_ok_and(|writer| writer.trash_deletes_for_good())
+    }
+
+    /// Whether an edit leaves the old value in the item's history, as
+    /// [`VaultWriting::edit_keeps_old_values`]. `false` for a vault that is not written.
+    pub fn edit_keeps_old_values(&self) -> bool {
+        writing(self.account().as_mut()).is_ok_and(|writer| writer.edit_keeps_old_values())
     }
 
     /// The folders of the unlocked vault, as [`VaultWriting::folders`].

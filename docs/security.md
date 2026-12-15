@@ -2311,13 +2311,18 @@ What it does not cover:
   values are overwritten, as an edit does, and a KeePass entry's history keeps them. With
   `target` the moved item's password goes to that history, its TOTP secret, hidden
   fields, card number, card security code and social security, passport and licence
-  numbers are kept in the target as hidden fields named `<field> (from <vault>)`, and its
-  user name, notes, text fields, checkboxes and the other fields of a card or an identity
-  are left out: the dialog lists each by name as not moved and the audit record writes
-  `<name> left out`, never a value. No secret is ever left out or dropped by a pick of
-  `target`. A pick of `source` on a card number or an identity's number replaces the
-  target's value, since the vault keeps no history for it (a KeePass entry's history
-  does); the pick is the user's and the dialog names the field. With `both`
+  numbers are kept in the target as hidden fields named `<field> (from <vault>)`, and, when
+  a card's number or code is kept so, its expiry and cardholder beside them as shown
+  fields, so that the number stays usable. Its user name, notes, text fields, checkboxes
+  and the other fields of a card or an identity are left out: the dialog lists each by
+  name as not moved and the audit record writes `<name> left out`, never a value. No
+  secret is ever left out or dropped by a pick of `target`. A pick of `source` on a card
+  number, an identity's number, a TOTP secret or a hidden field overwrites the target's
+  value. A KeePass entry's history keeps the old one, within the database's history
+  limits; where nothing does (a Bitwarden item, or a KeePass database that keeps no
+  history items) the dialog names each such field as "Replaced", with the old value not
+  kept anywhere, and the audit record writes `<name> replaced, old value not kept`, so
+  that the user approves the loss by name and never sees a value. With `both`
   every value of the moved item stays, the secrets in hidden fields. Two SSH key items
   merge only when both hold the same private key, which the agent checks by comparing the
   public keys it derives from both, reading each key as a move does and never putting

@@ -224,8 +224,144 @@ fn a_pick_of_target_keeps_the_sources_card_secrets_in_hidden_fields_and_names_th
             names_of(&card.fields)
         );
     }
-    // The cardholder's name is no secret: it is left out, and named for the dialog.
+    // The cardholder's name is no secret, but it is the number's: it goes beside the number,
+    // shown, and is not named as left out.
+    assert_eq!(
+        field_kind_of(&card.fields, "cardholder name (from home)"),
+        &CustomValue::Text(Some("Ada Source".into()))
+    );
+    assert!(merged.discarded.is_empty(), "{:?}", merged.discarded);
+    assert!(merged.replaced.is_empty(), "{:?}", merged.replaced);
+}
+
+#[test]
+fn the_expiry_and_the_cardholder_the_pick_leaves_out_go_beside_a_number_set_aside() {
+    let mut source = source_card();
+    source.exp_month = Some("7".into());
+    source.exp_year = Some("2029".into());
+    let picks = [
+        CARD_PICKS.map(|field| pick(field, VaultMergeKeep::Target)).to_vec(),
+        vec![pick("expiry", VaultMergeKeep::Target)],
+    ]
+    .concat();
+    let merged =
+        merged_with(EditableItem::Card(source), EditableItem::Card(target_card()), &picks).unwrap();
+    let card = card_of(&merged);
+    // The target's own expiry stays; the source's is kept as text, with the cardholder.
+    assert_eq!((card.exp_month.as_deref(), card.exp_year.as_deref()), (Some("03"), Some("2031")));
+    for (name, value) in
+        [("expiry date (from home)", "07/2029"), ("cardholder name (from home)", "Ada Source")]
+    {
+        assert_eq!(
+            field_kind_of(&card.fields, name),
+            &CustomValue::Text(Some(value.into())),
+            "({name}): expected a shown field beside the number's"
+        );
+    }
+    assert!(merged.discarded.is_empty(), "(not moved): {:?}", merged.discarded);
+    for name in ["card number (from home)", "card security code (from home)"] {
+        assert!(matches!(field_kind_of(&card.fields, name), CustomValue::Hidden(Some(_))));
+    }
+}
+
+#[test]
+fn the_expiry_and_the_cardholder_stay_left_out_when_no_secret_of_the_card_is_set_aside() {
+    // The picks of the number and the code take the source's, so none is set aside.
+    let picks = [
+        pick("cardholder", VaultMergeKeep::Target),
+        pick("number", VaultMergeKeep::Source),
+        pick("code", VaultMergeKeep::Source),
+    ];
+    let merged =
+        merged_with(EditableItem::Card(source_card()), EditableItem::Card(target_card()), &picks)
+            .unwrap();
     assert_eq!(merged.discarded, ["cardholder name"]);
+    assert!(!names_of(&card_of(&merged).fields).iter().any(|name| name.ends_with("(from home)")));
+}
+
+#[test]
+fn the_cardholder_set_aside_beside_a_number_takes_part_in_the_name_collision_check() {
+    for side in ["source", "target"] {
+        let (mut source, mut target) = (source_card(), target_card());
+        let held = if side == "source" { &mut source } else { &mut target };
+        held.fields.push(CustomField::text("cardholder name (from home)", "unrelated"));
+        let refusal = merged_with(
+            EditableItem::Card(source),
+            EditableItem::Card(target),
+            &card_picks(VaultMergeKeep::Target),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.reason, "not-mergeable", "({side})");
+        let message = refusal.error.message;
+        assert!(message.contains("\"cardholder name (from home)\""), "({side}) {message}");
+        assert!(!message.contains("unrelated"), "({side}): expected no value | {message}");
+    }
+}
+
+#[test]
+fn a_pick_of_source_names_each_secret_of_the_target_it_overwrites_and_no_other() {
+    let merged = merged_with(
+        EditableItem::Card(source_card()),
+        EditableItem::Card(target_card()),
+        &card_picks(VaultMergeKeep::Source),
+    )
+    .unwrap();
+    // The cardholder is no secret; the number and the code are.
+    assert_eq!(merged.replaced, ["card number", "card security code"]);
+    let identity = merged_with(
+        EditableItem::Identity(Box::new(source_identity())),
+        EditableItem::Identity(Box::new(target_identity())),
+        &[
+            pick("ssn", VaultMergeKeep::Source),
+            pick("passportNumber", VaultMergeKeep::Source),
+            pick("lastName", VaultMergeKeep::Target),
+            pick("city", VaultMergeKeep::Target),
+            pick("username", VaultMergeKeep::Target),
+        ],
+    )
+    .unwrap();
+    assert_eq!(identity.replaced, ["social security number", "passport number"]);
+    // Nothing is overwritten by a pick of the target or of both, or by a field the target
+    // lacks.
+    for keep in [VaultMergeKeep::Target, VaultMergeKeep::Both] {
+        let merged = merged_with(
+            EditableItem::Card(source_card()),
+            EditableItem::Card(target_card()),
+            &card_picks(keep),
+        )
+        .unwrap();
+        assert!(merged.replaced.is_empty(), "(pick {keep:?}): {:?}", merged.replaced);
+    }
+    let words = format!("{:?}", identity.replaced);
+    for value in [SOURCE_SSN, TARGET_SSN, SOURCE_PASSPORT, TARGET_PASSPORT] {
+        assert!(!words.contains(value), "(replaced): expected no value | received: {words}");
+    }
+}
+
+#[test]
+fn a_pick_of_source_names_the_totp_secret_and_the_hidden_field_of_a_login_it_overwrites() {
+    let login = |totp: &str, pin: &str| {
+        EditableItem::Login(LoginItem {
+            name: "GitHub".into(),
+            totp: secret(totp),
+            fields: vec![CustomField::hidden("pin", Zeroizing::new(pin.to_owned()))],
+            ..LoginItem::default()
+        })
+    };
+    let merged = merged_with(
+        login("SOURCE-SEED", "1111"),
+        login("TARGET-SEED", "2222"),
+        &[pick("totp", VaultMergeKeep::Source), pick("field:pin", VaultMergeKeep::Source)],
+    )
+    .unwrap();
+    assert_eq!(merged.replaced, ["TOTP code", "field \u{201c}pin\u{201d}"]);
+    let merged = merged_with(
+        login("SOURCE-SEED", "1111"),
+        login("TARGET-SEED", "2222"),
+        &[pick("totp", VaultMergeKeep::Target), pick("field:pin", VaultMergeKeep::Target)],
+    )
+    .unwrap();
+    assert!(merged.replaced.is_empty(), "{:?}", merged.replaced);
 }
 
 #[test]

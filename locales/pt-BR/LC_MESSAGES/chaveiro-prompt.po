@@ -516,6 +516,12 @@ msgstr "Para o cofre"
 msgid "Into item"
 msgstr "No item"
 
+msgid "Replaced"
+msgstr "Substituído"
+
+msgid "{field}; the old value is not kept anywhere"
+msgstr "{field}; o valor antigo não é guardado em lugar nenhum"
+
 msgid "{count} earlier version"
 msgid_plural "{count} earlier versions"
 msgstr[0] "{count} versão anterior"

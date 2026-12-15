@@ -2087,6 +2087,10 @@ msgstr ""
 msgid "Not moved: the {what}; the item it merges into keeps its own."
 msgstr ""
 
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Replaced in the item it merges into: {what}; the old value is not kept anywhere."
+msgstr ""
+
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Vault: {vault}\n"
 msgstr ""

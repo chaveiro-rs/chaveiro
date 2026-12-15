@@ -326,9 +326,13 @@ is not read to compare it. A row that differs takes a pick of **Moved item**, **
 **Both**, with the meaning the table of the command line gives. **Target** keeps the
 password the moved item loses in the target's history, and its TOTP secret, hidden fields,
 card number, card security code and social security, passport or licence number as hidden
-fields of the target; its user name, notes, text fields, checkboxes and the other fields of
+fields of the target (with them, a card's expiry and cardholder as shown fields, so the
+number stays usable); its user name, notes, text fields, checkboxes and the other fields of
 a card or an identity are left out, and the agent's dialog lists each by name under "Not
-moved". **Tab** moves
+moved". A pick of **Moved item** on a secret of the target (a card number, an identity's
+number, a TOTP secret or a hidden field) overwrites it. A KeePass entry keeps the old value
+in its history; where nothing does, the dialog lists it under "Replaced", with the note that
+the old value is not kept anywhere. **Tab** moves
 through the picks and `Space` chooses one. **Back** or `Escape` returns to the list, for another item.
 
 **Merge** stays off while a field that differs has no pick, and the note under the rows

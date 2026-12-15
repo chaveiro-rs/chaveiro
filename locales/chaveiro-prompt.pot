@@ -682,6 +682,14 @@ msgid "Into item"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Replaced"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{field}; the old value is not kept anywhere"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "{count} earlier version"
 msgid_plural "{count} earlier versions"
 msgstr[0] ""

@@ -1410,13 +1410,19 @@ is fixed:
 | password | Goes to the target's history, as the old password does with `source`. |
 | TOTP secret, hidden custom field | Kept in the target as a hidden field named `<field> (from <vault>)`, as `both` does. |
 | card number, card security code, social security, passport or licence number | Kept the same way, as a hidden field named `card number (from <vault>)`, `card security code (from <vault>)`, `social security number (from <vault>)` and so on. A secret is never left out. |
+| a card's expiry and cardholder, when its number or code is kept this way | Kept beside them, as shown fields named `expiry date (from <vault>)` and `cardholder name (from <vault>)`, so that the saved number stays usable. Only a value that differs from the target's is kept, and a value the pick leaves out is not "Not moved" then. |
 | user name, notes, text field, checkbox, and any other card or identity field (cardholder, brand, expiry, name, address, email, phone and the like) | Left out. The dialog names each as "Not moved" and the audit record as `<name> left out`, never the value. |
 
-With `source` the target's old password goes to its history, as an edit does; its other
-old values are overwritten, and a KeePass database keeps them in the entry's history as
-any edit does. A Bitwarden item keeps no history for a card number or an identity's
-numbers, so a `source` pick on one replaces the target's value for good: that is the
-pick, and the dialog names the field. With `both` nothing is lost. A merge whose set-aside field would
+With `source` the target's old password goes to its history, as an edit does; the target's
+other old values are overwritten. A KeePass database keeps them in the entry's history, as
+any edit does (up to the history limits of the database: with its history turned off, or
+shortened, an old value may not survive). A Bitwarden item keeps no history for a card
+number, an identity's numbers, a TOTP secret or a hidden custom field, so a `source` pick on
+one replaces the target's value for good. That is the pick, and the dialog names each
+such field on a line of its own, "Replaced", as one whose old value is not kept anywhere
+(the audit record writes `<name> replaced, old value not kept`, never the value), so the
+loss is approved by name. The dialog says the same for a KeePass database that keeps no
+history items. With `both` nothing is lost. A merge whose set-aside field would
 take the name of a field either item already has, such as `password (from home)` left by
 an earlier merge, is refused as `not-mergeable` before the dialog, naming the field:
 rename that field first.

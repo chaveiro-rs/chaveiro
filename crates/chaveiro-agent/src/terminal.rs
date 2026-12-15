@@ -498,6 +498,9 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<Termina
                 prompt::LeftBehind::LeftOut { what } => {
                     TerminalNotMoved::LeftOut { what: what.clone() }
                 }
+                prompt::LeftBehind::Replaced { what } => {
+                    TerminalNotMoved::Replaced { what: what.clone() }
+                }
             },
         });
     }
@@ -933,6 +936,28 @@ mod tests {
                 &"Not moved: the notes; the item it merges into keeps its own.".to_owned()
             ),
             "(terminal): expected the notes named as left out | received: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_secret_a_merge_replaces_is_named_in_the_terminal_as_not_kept() {
+        let action = prompt::Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("Visa (work)".into()),
+            changes: Vec::new(),
+            left_behind: vec![prompt::LeftBehind::Replaced { what: "card number".into() }],
+            deletes_for_good: false,
+            looser: false,
+        };
+        let lines = english(&move_lines(&action, None));
+        assert!(
+            lines.contains(
+                &"Replaced in the item it merges into: card number; the old value is not kept \
+                  anywhere."
+                    .to_owned()
+            ),
+            "(terminal): expected the card number named as replaced | received: {lines:?}"
         );
     }
 

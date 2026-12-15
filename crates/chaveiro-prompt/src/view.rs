@@ -1077,6 +1077,19 @@ fn move_facts(
     }
     facts.extend(login_change_facts(changes));
     for part in left_behind {
+        // A replaced secret is not left with the original: the vault loses it, so it is
+        // said under a word of its own.
+        if let LeftBehind::Replaced { what } = part {
+            facts.push(Fact {
+                label: tr!("Replaced"),
+                value: tr!(
+                    "{field}; the old value is not kept anywhere",
+                    field = field_words(what).with_article
+                ),
+                caution: true,
+            });
+            continue;
+        }
         let value = match part {
             LeftBehind::History { count } => trn!(
                 "{count} earlier version",
@@ -1121,6 +1134,8 @@ fn move_facts(
                 "{field}; the item it merges into keeps its own",
                 field = field_words(what).with_article
             ),
+            // Said above, under its own label.
+            LeftBehind::Replaced { .. } => continue,
         };
         facts.push(Fact { label: tr!("Not moved"), value, caution: true });
     }
@@ -3467,6 +3482,72 @@ mod tests {
                 "o campo \u{201c}team\u{201d}; o item em que é mesclado mantém o seu",
             ],
             "(pt-BR merge): expected the field names translated | received: {:?}",
+            portuguese.facts
+        );
+    }
+
+    #[test]
+    fn a_secret_a_merge_replaces_is_a_replaced_line_naming_it_and_not_a_not_moved_one() {
+        let merge = || Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("Visa (work)".into()),
+            changes: Vec::new(),
+            left_behind: vec![
+                LeftBehind::Replaced { what: "card number".into() },
+                LeftBehind::Replaced { what: "field \u{201c}pin\u{201d}".into() },
+                LeftBehind::LeftOut { what: "notes".into() },
+            ],
+            deletes_for_good: false,
+            looser: false,
+        };
+        let lines = |view: &PromptView| -> Vec<(&'static str, String, bool)> {
+            view.facts
+                .iter()
+                .filter(|fact| fact.caution)
+                .map(|fact| (fact.label, fact.value.clone(), fact.caution))
+                .collect()
+        };
+        let view = describe(&vault_write_request(Ask::Confirm, merge()));
+        assert_eq!(
+            lines(&view),
+            [
+                (
+                    "Replaced",
+                    "the card number; the old value is not kept anywhere".to_owned(),
+                    true
+                ),
+                (
+                    "Replaced",
+                    "the field \u{201c}pin\u{201d}; the old value is not kept anywhere".to_owned(),
+                    true
+                ),
+                ("Not moved", "the notes; the item it merges into keeps its own".to_owned(), true),
+            ],
+            "(merge): expected each replaced secret named under its own label | received: {:?}",
+            view.facts
+        );
+        let portuguese =
+            chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                describe(&vault_write_request(Ask::Confirm, merge()))
+            });
+        assert_eq!(
+            lines(&portuguese),
+            [
+                (
+                    "Substituído",
+                    "o número do cartão; o valor antigo não é guardado em lugar nenhum".to_owned(),
+                    true
+                ),
+                (
+                    "Substituído",
+                    "o campo \u{201c}pin\u{201d}; o valor antigo não é guardado em lugar nenhum"
+                        .to_owned(),
+                    true
+                ),
+                ("Não movido", "as notas; o item em que é mesclado mantém o seu".to_owned(), true),
+            ],
+            "(pt-BR merge): expected the replaced secrets translated | received: {:?}",
             portuguese.facts
         );
     }

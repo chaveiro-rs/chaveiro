@@ -67,7 +67,8 @@ fn card_kind() -> Kind {
         conflicts: &["cardholder", "number", "code"],
         secrets: &[SOURCE_NUMBER, TARGET_NUMBER, SOURCE_CODE, TARGET_CODE, SOURCE_NOTES],
         kept: &[SOURCE_NUMBER, SOURCE_CODE],
-        left_out_by_target: &["cardholder name"],
+        // The cardholder and the expiry go beside the number set aside, so nothing is left out.
+        left_out_by_target: &[],
         collides_with: "card number (from home)",
     }
 }
@@ -499,10 +500,23 @@ fn identity_entry(uuid: u8, ssn: &str, passport: &str, city: &str) -> TestEntry 
 /// A database under [`MASTER_PASSWORD`] at `path` whose entries `build` makes, given the
 /// writer so that an entry can add attachments to its pool.
 fn database_with(path: &std::path::Path, build: impl FnOnce(&mut Kdbx4Writer) -> Vec<TestEntry>) {
+    database_with_meta(path, "", build);
+}
+
+/// [`database_with`], with `meta` (XML elements) added to the database's settings.
+fn database_with_meta(
+    path: &std::path::Path,
+    meta: &str,
+    build: impl FnOnce(&mut Kdbx4Writer) -> Vec<TestEntry>,
+) {
     let mut writer = Kdbx4Writer::new();
     let entries = build(&mut writer);
     let root = TestGroup { uuid: [1; 16], name: "Root".into(), entries, groups: Vec::new() };
-    let xml = database_xml("Moved", None, &root, &mut writer.protector());
+    let xml = database_xml("Moved", None, &root, &mut writer.protector()).replacen(
+        "<Meta>",
+        &format!("<Meta>{meta}"),
+        1,
+    );
     let key = CompositeKey::new(Some(MASTER_PASSWORD), None).unwrap();
     fs::write(path, writer.write(&key, &xml)).unwrap();
 }
@@ -523,10 +537,22 @@ fn two_databases(
     extra_config: &str,
     answers: &[DialogAnswer],
 ) -> Databases {
+    two_databases_with_meta(label, "", build_source, build_target, extra_config, answers)
+}
+
+/// [`two_databases`], with `work_meta` (XML elements) added to the settings of `work`.
+fn two_databases_with_meta(
+    label: &str,
+    work_meta: &str,
+    build_source: impl FnOnce(&mut Kdbx4Writer) -> Vec<TestEntry>,
+    build_target: impl FnOnce(&mut Kdbx4Writer) -> Vec<TestEntry>,
+    extra_config: &str,
+    answers: &[DialogAnswer],
+) -> Databases {
     let scratch = crate::test_support::TestDirectory::new(label);
     let (personal, work) = (scratch.path().join("personal.kdbx"), scratch.path().join("work.kdbx"));
     database_with(&personal, build_source);
-    database_with(&work, build_target);
+    database_with_meta(&work, work_meta, build_target);
     let path_of = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
     let config = format!(
         "[vaults.personal]\nkind = \"keepass\"\npath = \"{}\"\nlock_after = \"never\"\n\
@@ -680,6 +706,137 @@ fn an_identity_merges_between_two_databases_and_keeps_the_numbers_the_pick_did_n
     for secret in [SOURCE_SSN, SOURCE_PASSPORT] {
         assert!(held.iter().any(|text| text == secret), "(work.kdbx): expected {secret:?} kept");
     }
+}
+
+// ----- a secret of the target that a pick overwrites -----
+
+/// What the one dialog of `moving` names as replaced, with no old value kept.
+fn replaced_in_dialog(moving: &Moving) -> Vec<String> {
+    let shown = moving.shown();
+    assert_eq!(shown.len(), 1, "(dialogs): expected one for the whole merge");
+    let prompt::Action::MoveItem { left_behind, .. } = &shown[0].action else {
+        panic!("(dialog): expected a move | received: {:?}", shown[0].action);
+    };
+    left_behind
+        .iter()
+        .filter_map(|part| match part {
+            prompt::LeftBehind::Replaced { what } => Some(what.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_vault_that_keeps_no_old_value_has_the_dialog_name_each_secret_a_pick_replaces() {
+    for (kind, replaced) in [
+        (card_kind(), ["card number", "card security code"].as_slice()),
+        (identity_kind(), ["social security number", "passport number"].as_slice()),
+    ] {
+        for keep in [VaultMergeKeep::Source, VaultMergeKeep::Target, VaultMergeKeep::Both] {
+            let moving = kind.moving(&format!("merge-replaced-{keep:?}"), &[DialogAnswer::Approve]);
+            assert!(moved(kind.merge(&moving, keep)).merged);
+            // Only a pick of the source overwrites the target's secret.
+            let expected: &[&str] = if keep == VaultMergeKeep::Source { replaced } else { &[] };
+            assert_eq!(
+                replaced_in_dialog(&moving),
+                expected,
+                "({} {keep:?}): the secrets named as replaced",
+                kind.label
+            );
+            let audit = moving.audit();
+            for what in expected {
+                assert!(
+                    audit.contains(&format!("{what} replaced, old value not kept")),
+                    "({} audit): expected {what:?} replaced | received: {audit}",
+                    kind.label
+                );
+            }
+            kind.assert_no_secret_in("dialog", &format!("{:?}", moving.shown()[0].action));
+            kind.assert_no_secret_in("audit", &audit);
+        }
+    }
+}
+
+#[test]
+fn a_pick_of_source_for_the_totp_secret_or_a_hidden_field_is_named_as_replaced_in_the_dialog() {
+    const TARGET_TOTP: &str = "WORKTOTPSECRET234";
+    let work = LoginItem { totp: Some(Zeroizing::new(TARGET_TOTP.into())), ..work_github() };
+    let moving = Moving::two(
+        "merge-replaced-totp",
+        home_with_github(),
+        FakeVaultAccount::locked().with_content(TARGET_ID, &EditableItem::Login(work)),
+        &[DialogAnswer::Approve],
+    );
+    let mut given = picks(VaultMergeKeep::Target, VaultMergeKeep::Target, VaultMergeKeep::Source);
+    given.push(pick("totp", VaultMergeKeep::Source));
+    moved(moving.merge_item("home", "GitHub", "work", "GitHub", given));
+    // The password is not here: it goes to the target's history.
+    assert_eq!(replaced_in_dialog(&moving), ["TOTP code", "field \u{201c}pin\u{201d}"]);
+    let audit = moving.audit();
+    assert!(audit.contains("TOTP code replaced, old value not kept"), "(audit): {audit}");
+    assert!(!audit.contains(TARGET_TOTP) && !audit.contains(TARGET_PIN), "(audit): {audit}");
+}
+
+#[test]
+fn a_keepass_database_that_keeps_history_keeps_the_secret_a_pick_replaces_and_the_dialog_is_silent()
+{
+    let databases = two_databases(
+        "merge-keepass-replaced-history",
+        |_| vec![card_entry(7, SOURCE_NUMBER, SOURCE_CODE, "Ada Source")],
+        |_| vec![card_entry(9, TARGET_NUMBER, TARGET_CODE, "Ada Target")],
+        "",
+        &[DialogAnswer::Approve],
+    );
+    assert!(
+        moved(databases.moving.merge_item(
+            "personal",
+            "Visa",
+            "work",
+            "Visa",
+            card_kind().picks(VaultMergeKeep::Source),
+        ))
+        .merged
+    );
+    assert_eq!(replaced_in_dialog(&databases.moving), Vec::<String>::new());
+    drop(databases.moving);
+    let (account, id, item) = cold_item(&databases.work, "Visa");
+    let EditableItem::Card(card) = item else { panic!("(work.kdbx): expected a card") };
+    assert_eq!(card.number.as_deref().map(String::as_str), Some(SOURCE_NUMBER));
+    let versions = VaultWriting::history(&account, &id).unwrap();
+    assert!(
+        versions.iter().any(|version| version
+            .differs
+            .contains(&chaveiro_proto::VaultHistoryField::Custom { name: "Card number".into() })),
+        "(work.kdbx history): expected an earlier version differing in the card number | \
+         received: {versions:?}"
+    );
+}
+
+#[test]
+fn a_keepass_database_with_no_history_has_the_dialog_name_the_secret_a_pick_replaces() {
+    let databases = two_databases_with_meta(
+        "merge-keepass-replaced-no-history",
+        "<HistoryMaxItems>0</HistoryMaxItems>",
+        |_| vec![card_entry(7, SOURCE_NUMBER, SOURCE_CODE, "Ada Source")],
+        |_| vec![card_entry(9, TARGET_NUMBER, TARGET_CODE, "Ada Target")],
+        "",
+        &[DialogAnswer::Approve],
+    );
+    assert!(
+        moved(databases.moving.merge_item(
+            "personal",
+            "Visa",
+            "work",
+            "Visa",
+            card_kind().picks(VaultMergeKeep::Source),
+        ))
+        .merged
+    );
+    assert_eq!(replaced_in_dialog(&databases.moving), ["card number", "card security code"]);
+    drop(databases.moving);
+    let (account, id, _) = cold_item(&databases.work, "Visa");
+    let versions = VaultWriting::history(&account, &id).unwrap();
+    assert!(versions.is_empty(), "(work.kdbx history): expected none | received: {versions:?}");
 }
 
 // ----- SSH key items -----

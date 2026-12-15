@@ -443,10 +443,12 @@ pub(crate) fn move_item(
             ));
         }
         // What a merge leaves out is told by the values compared above, not by the vault.
-        let promised = prepared
-            .left_behind
-            .iter()
-            .filter(|part| !matches!(part, prompt::LeftBehind::LeftOut { .. }));
+        let promised = prepared.left_behind.iter().filter(|part| {
+            !matches!(
+                part,
+                prompt::LeftBehind::LeftOut { .. } | prompt::LeftBehind::Replaced { .. }
+            )
+        });
         if !again.left_behind.iter().eq(promised) {
             return Err(changed(
                 "what stays with the original changed since the dialog".to_owned(),
@@ -1045,7 +1047,10 @@ fn prepare_merge(
     let (before, revision) = read_target(route, into, &context)?;
     check_same_ssh_key(source, &found.id, target, &into.id, &read.read, &context)?;
     let merged = merge::merge(&read.read, &before, picks, &source.name, &context)?;
-    let merge::Merged { item: merged, earlier_password, changed, discarded } = merged;
+    let merge::Merged { item: merged, earlier_password, changed, discarded, replaced } = merged;
+    // A vault that keeps the old values of an edit (a KeePass entry's history) loses none;
+    // one that does not, loses the secret the pick overwrites, which the dialog must say.
+    let replaced = if target.service.edit_keeps_old_values() { Vec::new() } else { replaced };
     let merge = Merge { before, merged, earlier_password, revision };
     // The target must be able to hold the result as it is, and not read part of it as a
     // field reference to another entry.
@@ -1077,12 +1082,14 @@ fn prepare_merge(
     // user sees it before the original goes to the trash.
     let mut parts = changed.clone();
     parts.extend(discarded.iter().map(|what| format!("{what} left out")));
+    parts.extend(replaced.iter().map(|what| format!("{what} replaced, old value not kept")));
     if parts.is_empty() {
         parts.push("nothing new".to_owned());
     }
     let changes = changed.iter().map(|part| named(part)).collect();
     let mut left_behind = merge_left_behind(read.left_behind);
     left_behind.extend(discarded.into_iter().map(|what| prompt::LeftBehind::LeftOut { what }));
+    left_behind.extend(replaced.into_iter().map(|what| prompt::LeftBehind::Replaced { what }));
     Ok(Prepared {
         content: MovedContent::Item(read.read),
         changes,

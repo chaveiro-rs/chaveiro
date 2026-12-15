@@ -536,6 +536,12 @@ pub(super) struct Merged {
     /// shown in the dialog as left out and written in the audit record. A source password
     /// is in the target's history, and a secret is set aside in a field, so neither is here.
     pub(super) discarded: Vec<String>,
+    /// The secrets of the target that a pick of the source overwrites, by name, worded as
+    /// `discarded` is. Nothing here keeps the old value: a vault that keeps the old values of
+    /// an edit (a KeePass entry's history) makes the caller drop these, and one that does not
+    /// has the dialog say the value is replaced and not kept. A password is not here: it goes
+    /// to the target's password history.
+    pub(super) replaced: Vec<String>,
 }
 
 impl std::fmt::Debug for Merged {
@@ -544,6 +550,7 @@ impl std::fmt::Debug for Merged {
         f.debug_struct("Merged")
             .field("changed", &self.changed)
             .field("discarded", &self.discarded)
+            .field("replaced", &self.replaced)
             .field("earlier_password", &self.earlier_password.as_ref().map(|_| "<redacted>"))
             .finish_non_exhaustive()
     }
@@ -791,11 +798,26 @@ pub(super) fn merge(
     let chosen = picks_by_field(&rows, picks, context)?;
 
     // What happens to each value of the source that the target does not already hold.
-    let fates: Vec<(&Row, Fate)> = rows
+    let mut fates: Vec<(&Row, Fate)> = rows
         .iter()
         .filter(|row| row.in_source && !row.same)
         .map(|row| (row, fate_of(row, chosen.get(&row.key.name()).copied(), &source_view)))
         .collect();
+    // A card number or code set aside is of no use without the expiry and the cardholder it
+    // belongs to, so the ones the pick left out go beside it, shown.
+    let secret_of_card_set_aside = fates.iter().any(|(row, fate)| {
+        *fate == Fate::SetAside
+            && matches!(row.key, FieldKey::Fixed(Fixed::CardNumber | Fixed::SecurityCode))
+    });
+    if secret_of_card_set_aside {
+        for (row, fate) in &mut fates {
+            if *fate == Fate::Discard
+                && matches!(row.key, FieldKey::Fixed(Fixed::Expiry | Fixed::Cardholder))
+            {
+                *fate = Fate::SetAside;
+            }
+        }
+    }
     // A value set aside goes in a field named after it. A name an item already has would
     // lose one of the two values, so no field of either item may carry it, and no two may
     // share it. This is checked before anything is applied: the fields of the source that
@@ -820,6 +842,7 @@ pub(super) fn merge(
     let mut earlier_password = None;
     let mut changed: Vec<String> = Vec::new();
     let mut discarded: Vec<String> = Vec::new();
+    let mut replaced: Vec<String> = Vec::new();
     let mut password_history = false;
     // The fixed fields the source gives the target, copied once `parts` lets go of the item.
     let mut taken_fixed: Vec<Fixed> = Vec::new();
@@ -854,6 +877,22 @@ pub(super) fn merge(
             Fate::Take | Fate::SetAside => {}
         }
         if fate == Fate::Take {
+            // A secret of the target that this overwrites has no copy but the vault's own.
+            if row.in_target {
+                let secret_words = match &row.key {
+                    FieldKey::Totp => Some("TOTP code".to_owned()),
+                    FieldKey::Fixed(fixed) if fixed.secret() => Some(fixed.words().to_owned()),
+                    FieldKey::Custom(name)
+                        if target_view.field(name).is_some_and(|field| {
+                            matches!(field.value, CustomValue::Hidden(Some(_)))
+                        }) =>
+                    {
+                        Some(format!("field \u{201c}{name}\u{201d}"))
+                    }
+                    _ => None,
+                };
+                replaced.extend(secret_words);
+            }
             match &row.key {
                 FieldKey::Username => {
                     if let (Some(slot), Some(value)) =
@@ -951,7 +990,7 @@ pub(super) fn merge(
     for fixed in taken_fixed {
         take_fixed(&mut item, source, fixed);
     }
-    Ok(Merged { item, earlier_password, changed, discarded })
+    Ok(Merged { item, earlier_password, changed, discarded, replaced })
 }
 
 /// The `number`th address of the rows (counted from 1 over the target's, then the source's
