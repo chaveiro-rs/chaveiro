@@ -845,6 +845,44 @@ One thing stays open. On Linux a process that is not dumpable hides its `/proc/<
 and working directory from the rest of your programs, the agent included: the dialog and
 the audit record then name the command by its process name, without its path.
 
+## Keys a device keeps
+
+A FIDO security key (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`)
+keeps its private key on the device. Its `id_*_sk` file holds only the public key, the
+handle the device derives the key from, the application the key was made for and its
+flags. The agent reads that file and nothing secret: no key is decrypted, held, sealed or
+retained, and `chaveiro ssh unlock` refuses such a key (`on-device`). The key's gate and
+origin rules apply as for any other key, before the device is asked; a request they refuse
+never reaches the device.
+
+What each signature is checked against:
+
+- The file is read again for each signature and has to say what it said when the key was
+  listed. Another public key, handle, application or flags is refused (`key-changed`), so
+  rewriting the file cannot clear the touch flag or point the request at another
+  credential. A file that cannot be read is refused as `key-unavailable`.
+- The device's answer has to be for the key's application, show a touch unless the key was
+  made with `no-touch-required`, show the PIN or biometric check when it was made with
+  `verify-required`, and carry no extensions, which an SSH signature has no room for. The
+  signature is then verified with the listed public key; one from another credential is
+  refused as `key-changed`.
+- A key made for an application other than `ssh:` may be one a web site also uses. As
+  `ssh-agent` does by default, the agent has it sign only an SSH login or an
+  `ssh-keygen -Y` signature, and refuses anything else (`not-ssh-data`) without asking
+  the device, so a web site's challenge cannot be passed through the agent.
+- When the client goes away while the device waits for a touch, the request is cancelled.
+  A signature that arrives after that is discarded and recorded as `cancelled`.
+
+When the device does not sign, the request fails with one of `device-missing` (no device
+holds the key), `device-refused` (the touch prompt was cancelled), `device-timeout` (no
+touch in time) or `device-failed` (anything else). The record's `detail` field holds the
+device's own message, which also goes to the agent's log.
+
+What a program of yours, or root, can do with such a key: copy the file, which is not a
+secret, and ask the agent or the device for signatures. Each signature still takes a touch
+on the device, unless the key was made with `no-touch-required`, and what the agent
+forwards is still held to the key's gate. Nobody can copy the private key off the device.
+
 ## The audit log
 
 `audit.jsonl` is a file in your state directory, so any program running as you can edit it

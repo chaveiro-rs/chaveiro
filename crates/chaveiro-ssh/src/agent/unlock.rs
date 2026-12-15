@@ -44,6 +44,8 @@ pub enum KeyUnlockRefusal {
     VaultKey,
     /// The key file has no passphrase, so there is nothing to unlock.
     Unprotected,
+    /// The key's device keeps the private key and signs itself: nothing is unlocked.
+    OnDevice,
     /// The policy keeps nothing unlocked: `gate = "passphrase"` or `max_retain = "never"`.
     RetainsNothing,
     /// Only a terminal could be asked, and the key is `prompt = "gui-only"`.
@@ -67,6 +69,7 @@ impl KeyUnlockRefusal {
             Self::UnknownKey => "unknown-key",
             Self::VaultKey => "vault-key",
             Self::Unprotected => "unprotected",
+            Self::OnDevice => "on-device",
             Self::RetainsNothing => "retains-nothing",
             Self::GuiOnly => "gui-only",
             Self::NoPrompter => "no-prompter",
@@ -148,8 +151,14 @@ impl Agent {
         if entry.kind == proto::KeySource::Vault {
             return Err(self.refuse_unlock(event, KeyUnlockRefusal::VaultKey));
         }
-        if entry.source.protection() != Protection::Passphrase {
-            return Err(self.refuse_unlock(event, KeyUnlockRefusal::Unprotected));
+        match entry.source.protection() {
+            Protection::Passphrase => {}
+            Protection::Device => {
+                return Err(self.refuse_unlock(event, KeyUnlockRefusal::OnDevice));
+            }
+            Protection::Unprotected | Protection::MasterPassword => {
+                return Err(self.refuse_unlock(event, KeyUnlockRefusal::Unprotected));
+            }
         }
 
         let process = requester.lineage.as_ref().map(|lineage| &lineage.process);

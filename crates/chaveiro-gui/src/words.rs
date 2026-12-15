@@ -50,6 +50,7 @@ pub fn key_state_words(key: &SshKey) -> String {
             tr!("Unlocked · {left} left", left = human_duration(seconds))
         }
         SshKeyState::Unlocked { remaining_seconds: None } => tr!("Unlocked").to_owned(),
+        SshKeyState::OnDevice => tr!("Signs on its device").to_owned(),
     }
 }
 
@@ -426,6 +427,12 @@ pub fn reason_words(reason: &str) -> String {
         "key-changed" => tr!("The key changed on disk"),
         "key-unavailable" => tr!("The key was not available"),
         "sign-failed" => tr!("Signing failed"),
+        "device-missing" => tr!("The device that holds the key was not found"),
+        "device-refused" => tr!("The device was not touched, or its prompt was cancelled"),
+        "device-timeout" => tr!("The device was not touched in time"),
+        "device-failed" => tr!("The device could not sign"),
+        "not-ssh-data" => tr!("A key made for a web site signs only SSH logins and signatures"),
+        "on-device" => tr!("The key signs on its device and has nothing to unlock"),
         "agent-is-read-only" => tr!("The agent does not add or remove keys"),
         "ssh-private-key" => tr!("A private key is not released this way"),
         "unknown-item" => tr!("No such item"),
@@ -1026,6 +1033,7 @@ mod tests {
             "Unlocked · 7h 59m left"
         );
         assert_eq!(in_state(SshKeyState::Unlocked { remaining_seconds: None }), "Unlocked");
+        assert_eq!(in_state(SshKeyState::OnDevice), "Signs on its device");
         // An agent too old to say whether a passphrase protects the file.
         assert_eq!(key_state_words(&SshKey { passphrase: None, ..sample_key() }), "Locked");
         assert_eq!(
@@ -1806,6 +1814,12 @@ mod tests {
             "key-changed",
             "key-unavailable",
             "sign-failed",
+            "device-missing",
+            "device-refused",
+            "device-timeout",
+            "device-failed",
+            "not-ssh-data",
+            "on-device",
             "agent-is-read-only",
             "ssh-private-key",
             "unknown-item",

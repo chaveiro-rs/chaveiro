@@ -1095,6 +1095,11 @@ msgid "unlocked"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgctxt "key state"
+msgid "on device"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgctxt "certificate"
 msgid "unusable"
 msgstr ""

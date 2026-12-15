@@ -714,6 +714,13 @@ fn unlock_refused(
                  which needs no unlock"
             ),
         ),
+        KeyUnlockRefusal::OnDevice => (
+            ErrorCode::NotAllowed,
+            format!(
+                "{operation}: expected a key file with a passphrase | received: a key its \
+                 device keeps, which signs on the device and needs no unlock"
+            ),
+        ),
         KeyUnlockRefusal::RetainsNothing => {
             let received = match policy {
                 Some(policy) if policy.gate.retypes_secret() => {
@@ -791,6 +798,7 @@ pub(crate) fn ssh_key(status: &KeyStatus, policy_edit: SshKeyPolicyEdit) -> SshK
             KeyState::Unlocked { remaining } => SshKeyState::Unlocked {
                 remaining_seconds: remaining.map(|remaining| remaining.as_secs()),
             },
+            KeyState::OnDevice => SshKeyState::OnDevice,
         },
         passphrase: Some(status.protection == Protection::Passphrase),
         policy: wire_policy(&status.policy),

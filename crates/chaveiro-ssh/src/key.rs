@@ -17,6 +17,8 @@ use ssh_key::private::KeypairData;
 use ssh_key::public::KeyData;
 use ssh_key::{EcdsaCurve, HashAlg, PrivateKey, PublicKey};
 
+use crate::device::SigningSource;
+
 /// Largest private key file read. An RSA 16384 key in OpenSSH format is under 13 KiB.
 pub const MAX_KEY_FILE_SIZE: u64 = 64 * 1024;
 
@@ -37,8 +39,10 @@ pub struct PublicKeyInfo {
 impl PublicKeyInfo {
     /// Describes `public_key`.
     ///
-    /// Fails for algorithms the agent does not sign with: DSA, FIDO-backed `sk-` keys and
-    /// anything newer than this build knows.
+    /// Fails for algorithms the agent does not sign with: DSA, FIDO security keys (`sk-`)
+    /// and anything newer than this build knows. A security key is described by its own
+    /// [`crate::security_key::SecurityKeyFile`] instead, since only its source signs: a vault
+    /// item or a private key file naming one could never be served.
     pub fn new(public_key: &PublicKey) -> Result<Self, KeyError> {
         let algorithm = match public_key.key_data() {
             KeyData::Ed25519(_) => "ED25519".to_owned(),
@@ -50,6 +54,23 @@ impl PublicKeyInfo {
             KeyData::Rsa(rsa) => format!("RSA {}", rsa.key_size()),
             other => return Err(KeyError::UnsupportedAlgorithm(other.algorithm().to_string())),
         };
+        Self::described(public_key, algorithm)
+    }
+
+    /// Describes the FIDO security key `public_key`, under the name `ssh-keygen -l` gives
+    /// its algorithm.
+    ///
+    /// Fails for any other kind of key.
+    pub(crate) fn of_security_key(public_key: &PublicKey) -> Result<Self, KeyError> {
+        let algorithm = match public_key.key_data() {
+            KeyData::SkEd25519(_) => "ED25519-SK",
+            KeyData::SkEcdsaSha2NistP256(_) => "ECDSA-SK P-256",
+            other => return Err(KeyError::NotSecurityKeyFile(other.algorithm().to_string())),
+        };
+        Self::described(public_key, algorithm.to_owned())
+    }
+
+    fn described(public_key: &PublicKey, algorithm: String) -> Result<Self, KeyError> {
         let blob = public_key
             .to_bytes()
             .map_err(|error| KeyError::Malformed(format!("public key does not encode: {error}")))?;
@@ -109,6 +130,15 @@ pub enum KeyError {
         /// The file's permission bits.
         mode: u32,
     },
+    /// A FIDO security key where a private key was expected: a key file, a vault item or a
+    /// KeePass entry that holds only the handle of a key its device keeps. The message names
+    /// no source to serve it from, since it says the same wherever the key was found.
+    SecurityKey,
+    /// A private key where a FIDO security key file was expected. Holds the key's algorithm.
+    NotSecurityKeyFile(String),
+    /// A security key file with a passphrase. The file holds no secret, only the handle the
+    /// device derives the key from, and the agent has nowhere to ask for that passphrase.
+    EncryptedSecurityKeyFile,
 }
 
 impl fmt::Display for KeyError {
@@ -130,6 +160,16 @@ impl fmt::Display for KeyError {
             Self::InsecurePermissions { mode } => write!(
                 f,
                 "(key file): expected permissions that deny group and others (0600) | received: {mode:04o}"
+            ),
+            Self::SecurityKey => f.write_str(
+                "(private key): expected a key the agent signs with | received: a FIDO security key, whose private key stays on its device",
+            ),
+            Self::NotSecurityKeyFile(algorithm) => write!(
+                f,
+                "(key file): expected a FIDO security key file (sk-ssh-ed25519@openssh.com | sk-ecdsa-sha2-nistp256@openssh.com) | received: {algorithm}"
+            ),
+            Self::EncryptedSecurityKeyFile => f.write_str(
+                "(security key file): expected a file without a passphrase | received: one with a passphrase (remove it with ssh-keygen -p -N \"\"; the file holds only the handle of the key on the device)",
             ),
         }
     }
@@ -235,6 +275,81 @@ pub trait KeySource: Send + Sync {
     /// typed. `None` by default, and for a source the user approved.
     fn unapproved_source(&self) -> Option<proto::UnapprovedVaultSource> {
         None
+    }
+}
+
+/// Where a served key's private half is: given to the agent by a [`KeySource`], or kept
+/// by a device that signs on request.
+pub enum KeyBacking {
+    /// The source gives the agent the private key, which the agent signs with.
+    PrivateKey(Box<dyn KeySource>),
+    /// The device keeps the private key and signs; the agent never holds it.
+    Device(Box<dyn SigningSource>),
+}
+
+impl KeyBacking {
+    /// What protects the key: what its [`KeySource`] says, or [`Protection::Device`].
+    #[must_use]
+    pub fn protection(&self) -> Protection {
+        match self {
+            Self::PrivateKey(source) => source.protection(),
+            Self::Device(_) => Protection::Device,
+        }
+    }
+
+    /// The source of a key the agent decrypts, `None` for a device key.
+    #[must_use]
+    pub fn private_key_source(&self) -> Option<&dyn KeySource> {
+        match self {
+            Self::PrivateKey(source) => Some(&**source),
+            Self::Device(_) => None,
+        }
+    }
+
+    /// See [`KeySource::vault_name`]. A device key lives in no vault.
+    #[must_use]
+    pub fn vault_name(&self) -> Option<String> {
+        self.private_key_source().and_then(KeySource::vault_name)
+    }
+
+    /// See [`KeySource::is_ready`]. A device key is never decrypted, so never ready in
+    /// that sense; the agent treats it as at hand without asking.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.private_key_source().is_some_and(KeySource::is_ready)
+    }
+
+    /// See [`KeySource::policy_now`]. A device key carries the policy it was listed with.
+    #[must_use]
+    pub fn policy_now(&self) -> Option<KeyPolicy> {
+        self.private_key_source().and_then(KeySource::policy_now)
+    }
+
+    /// See [`KeySource::origins_named_locally`].
+    #[must_use]
+    pub fn origins_named_locally(&self) -> Vec<OriginRule> {
+        self.private_key_source().map(KeySource::origins_named_locally).unwrap_or_default()
+    }
+
+    /// See [`KeySource::quick_unlock`]. A device key has nothing to unlock.
+    #[must_use]
+    pub fn quick_unlock(&self, give_up: &dyn Fn() -> bool) -> QuickUnlockOffer<'_> {
+        self.private_key_source().map(|source| source.quick_unlock(give_up)).unwrap_or_default()
+    }
+
+    /// See [`KeySource::unapproved_source`].
+    #[must_use]
+    pub fn unapproved_source(&self) -> Option<proto::UnapprovedVaultSource> {
+        self.private_key_source().and_then(KeySource::unapproved_source)
+    }
+}
+
+impl fmt::Debug for KeyBacking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PrivateKey(_) => "KeyBacking::PrivateKey",
+            Self::Device(_) => "KeyBacking::Device",
+        })
     }
 }
 
@@ -414,7 +529,17 @@ pub(crate) fn encode_private_key(private_key: &PrivateKey) -> Result<SecretBytes
 }
 
 /// Checks that `private_key` is of a kind the agent signs with.
+///
+/// A security key file is refused here, encrypted or not: its device signs, through
+/// [`crate::security_key::SecurityKeySource`]. An encrypted one is told by its public half,
+/// which the format leaves in the clear.
 pub(crate) fn ensure_supported(private_key: &PrivateKey) -> Result<(), KeyError> {
+    if matches!(
+        private_key.public_key().key_data(),
+        KeyData::SkEd25519(_) | KeyData::SkEcdsaSha2NistP256(_)
+    ) {
+        return Err(KeyError::SecurityKey);
+    }
     match private_key.key_data() {
         KeypairData::Ed25519(_)
         | KeypairData::Ecdsa(_)

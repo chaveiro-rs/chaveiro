@@ -25,7 +25,7 @@ pub use chaveiro_proto::VaultWarning;
 use chaveiro_ssh::agent::KeyEntry;
 use chaveiro_ssh::certificate::{CertificateReading, CertificateSource};
 use chaveiro_ssh::key::{
-    KeySource, PublicKeyInfo, QuickUnlockOffer, QuickUnlockRefusal, StartedQuickUnlock,
+    KeyBacking, KeySource, PublicKeyInfo, QuickUnlockOffer, QuickUnlockRefusal, StartedQuickUnlock,
     UnlockError, private_key_from_openssh_text,
 };
 pub use chaveiro_vault::account::LoginMethod;
@@ -3063,14 +3063,14 @@ pub fn load_scoped_vault_keys(
             name,
             policy,
             kind: proto::KeySource::Vault,
-            source: Box::new(VaultKeySource {
+            source: KeyBacking::PrivateKey(Box::new(VaultKeySource {
                 service: Arc::clone(service),
                 item_id: item.id.clone(),
                 public_blob: public.blob.clone(),
                 tighten,
                 quick_unlock: quick_unlock.cloned(),
                 dialog_vault: dialog_vault.map(str::to_owned),
-            }),
+            })),
             // Read once: every change of the vault rebuilds the keys, so a certificate
             // renewed in the item is picked up by the sync that brings it.
             certificate: certificates.get(&item.id).map(|line| {
@@ -5567,7 +5567,7 @@ pub(crate) mod tests {
         let (service, _changes) =
             service(FakeVaultAccount::locked().with_key("item-1", "deploy", strict_policy()));
         let loaded = load_vault_keys(&service, &config(SERVER), &[], None);
-        let source = &loaded.entries[0].source;
+        let source = loaded.entries[0].source.private_key_source().unwrap();
         // Lets the clock move, so a later use reads as later.
         let used_after = |what: &str, since: Instant, uses: &dyn Fn()| {
             std::thread::sleep(Duration::from_millis(2));
@@ -6699,7 +6699,7 @@ pub(crate) mod tests {
         let (service, _changes) =
             service(FakeVaultAccount::locked().with_key("item-1", "deploy", strict_policy()));
         let loaded = load_vault_keys(&service, &config(SERVER), &[], None);
-        let source = &loaded.entries[0].source;
+        let source = loaded.entries[0].source.private_key_source().unwrap();
 
         assert_eq!(source.protection(), Protection::MasterPassword);
         assert!(source.ready().is_none(), "(locked vault): expected no key at hand");
@@ -6755,7 +6755,7 @@ pub(crate) mod tests {
             vault: None,
         });
         let with = load_vault_keys(&service, &config, &[], Some(&support));
-        let source = &with.entries[0].source;
+        let source = with.entries[0].source.private_key_source().unwrap();
         let template = || AuditEvent {
             origin: Some("local".into()),
             ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
@@ -6879,7 +6879,7 @@ pub(crate) mod tests {
         let (service, _changes) =
             service(FakeVaultAccount::locked().with_item(item, &fixture("id_ed25519_plain")));
         let loaded = load_vault_keys(&service, &config(SERVER), &[], None);
-        let source = &loaded.entries[0].source;
+        let source = loaded.entries[0].source.private_key_source().unwrap();
 
         let error = source.unlock(Some(MASTER_PASSWORD)).unwrap_err();
 

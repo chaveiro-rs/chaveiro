@@ -1506,6 +1506,9 @@ msgstr "Desbloqueada · restam {left}"
 msgid "Unlocked"
 msgstr "Desbloqueada"
 
+msgid "Signs on its device"
+msgstr "Assina no próprio dispositivo"
+
 msgid "One click per use"
 msgstr "Um clique por uso"
 
@@ -1736,6 +1739,24 @@ msgstr "A chave não estava disponível"
 
 msgid "Signing failed"
 msgstr "A assinatura falhou"
+
+msgid "The device that holds the key was not found"
+msgstr "O dispositivo que guarda a chave não foi encontrado"
+
+msgid "The device was not touched, or its prompt was cancelled"
+msgstr "O dispositivo não foi tocado, ou o pedido dele foi cancelado"
+
+msgid "The device was not touched in time"
+msgstr "O dispositivo não foi tocado a tempo"
+
+msgid "The device could not sign"
+msgstr "O dispositivo não conseguiu assinar"
+
+msgid "A key made for a web site signs only SSH logins and signatures"
+msgstr "Uma chave feita para um site só assina logins e assinaturas SSH"
+
+msgid "The key signs on its device and has nothing to unlock"
+msgstr "A chave assina no próprio dispositivo e não tem nada a desbloquear"
 
 msgid "The agent does not add or remove keys"
 msgstr "O agente não adiciona nem remove chaves"

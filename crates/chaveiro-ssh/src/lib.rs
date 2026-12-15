@@ -11,8 +11,10 @@
 
 pub mod agent;
 pub mod certificate;
+pub mod device;
 pub mod hosts;
 pub mod key;
 pub mod new_key;
 pub mod origin;
+pub mod security_key;
 pub mod sign;

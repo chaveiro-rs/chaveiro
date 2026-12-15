@@ -18,7 +18,7 @@ use crate::certificate::OPENING_SKEW_SECONDS;
 use crate::certificate::testing::{CertificateSpec, certificate_for, certificate_line};
 use crate::hosts::HostResolver;
 use crate::key::tests::{FixtureKey, PASSPHRASE, fixture_public_blob};
-use crate::key::{FileKeySource, StartedQuickUnlock};
+use crate::key::{FileKeySource, KeySource, StartedQuickUnlock};
 use crate::origin::tests::{bind_contents, host_private_key, login_data, sshsig_data};
 
 const EIGHT_HOURS: Duration = Duration::from_secs(8 * 3600);
@@ -334,7 +334,7 @@ impl Harness {
             public,
             policy,
             kind: proto::KeySource::File,
-            source: Box::new(source),
+            source: KeyBacking::PrivateKey(Box::new(source)),
             certificate: None,
         }
     }
@@ -1137,12 +1137,16 @@ fn requests_that_can_never_be_signed_fail_without_a_dialog() {
     assert_eq!(event.reason.as_deref(), Some("sha1-refused"));
     assert_eq!(event.subject.as_deref(), Some("work"));
 
-    // FIDO keys, and the certificates of FIDO keys.
+    // FIDO keys, and the certificates of FIDO keys, that no entry serves.
     for algorithm in ["sk-ssh-ed25519@openssh.com", "sk-ssh-ed25519-cert-v01@openssh.com"] {
         let mut key_blob = Vec::new();
         Writer::new(&mut key_blob).string(algorithm.as_bytes()).string(&[0; 32]);
         assert_failure(&call(&mut connection, sign_request(&key_blob, &data, 0)));
-        assert_eq!(harness.audit.last().reason.as_deref(), Some("unsupported-key-type"));
+        assert_eq!(
+            harness.audit.last().reason.as_deref(),
+            Some("unknown-key"),
+            "({algorithm} blob nothing serves): expected unknown-key"
+        );
     }
 
     // A certificate that is not one: nothing is listed under it.
@@ -2147,13 +2151,13 @@ fn serve_sealed_vault_key(
         public,
         policy: listed,
         kind: proto::KeySource::Vault,
-        source: Box::new(SealedVaultKey {
+        source: KeyBacking::PrivateKey(Box::new(SealedVaultKey {
             private_key: file.unlock(None).unwrap().expose().to_vec(),
             carried_policy,
             named_locally,
             unlocked: Arc::clone(&unlocked),
             quick_unlock: hello.clone(),
-        }),
+        })),
         certificate: None,
     }]);
     (harness, unlocked)
@@ -2171,13 +2175,13 @@ fn an_entry_reports_the_policy_its_source_vouches_for_once_it_can() {
         public,
         policy: KeyPolicy::vault_default(),
         kind: proto::KeySource::Vault,
-        source: Box::new(SealedVaultKey {
+        source: KeyBacking::PrivateKey(Box::new(SealedVaultKey {
             private_key: Vec::new(),
             carried_policy: carried.clone(),
             named_locally: Vec::new(),
             unlocked: Arc::clone(&unlocked),
             quick_unlock: FakeVaultQuickUnlock::default(),
-        }),
+        })),
         certificate: None,
     };
 
@@ -2304,7 +2308,7 @@ fn an_unlocked_vault_key_is_decided_by_the_policy_it_carries_not_the_listed_one(
 #[test]
 fn an_approval_is_limited_to_what_a_policy_allows() {
     let granted = || Approved {
-        material: SecretBytes::new(vec![0; 4]),
+        key: KeyAtHand::Material(SecretBytes::new(vec![0; 4])),
         retain: Some(Retention::Session),
         burst: Some(Duration::from_secs(30)),
         by_quick_unlock: false,
@@ -4471,4 +4475,296 @@ fn identities_stay_fast_with_many_keys_and_certificates() {
         elapsed < Duration::from_secs(2),
         "(100 listings of 50 keys with certificates): expected under 2 s | received: {elapsed:?}"
     );
+}
+
+/// A device that keeps a real key and signs with it, after the outcomes the test scripts:
+/// a signature, or one of the errors a device gives. It records each request it gets.
+#[derive(Clone)]
+struct ScriptedDevice {
+    material: Arc<SecretBytes>,
+    outcomes: Arc<Mutex<VecDeque<Option<DeviceError>>>>,
+    requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The next request's client goes away while the device waits for its touch.
+    client_leaves_next: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the client of a request has gone: what the test's `cancelled` returns.
+    client_gone: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ScriptedDevice {
+    /// A device that holds the key of the unencrypted fixture `fixture_name`.
+    fn holding(fixture_name: &str) -> (Self, PublicKeyInfo) {
+        let fixture = FixtureKey::new(fixture_name);
+        let (file, public) = FileKeySource::open(&fixture.path, true).unwrap();
+        let device = Self {
+            material: Arc::new(file.unlock(None).unwrap()),
+            outcomes: Arc::default(),
+            requests: Arc::default(),
+            client_leaves_next: Arc::default(),
+            client_gone: Arc::default(),
+        };
+        (device, public)
+    }
+
+    /// The next request fails with `error`. A request with nothing scripted signs.
+    fn fail_next(&self, error: DeviceError) {
+        self.outcomes.lock().unwrap().push_back(Some(error));
+    }
+
+    /// The client of the next request goes away while the device waits, and the device
+    /// signs all the same: a touch that came late.
+    fn client_leaves_during_next(&self) {
+        self.client_leaves_next.store(true, Ordering::SeqCst);
+    }
+
+    fn client_gone(&self) -> bool {
+        self.client_gone.load(Ordering::SeqCst)
+    }
+
+    fn requests(&self) -> Vec<Vec<u8>> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl SigningSource for ScriptedDevice {
+    fn sign(
+        &self,
+        data: &[u8],
+        flags: SignFlags,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, DeviceError> {
+        self.requests.lock().unwrap().push(data.to_vec());
+        if self.client_leaves_next.swap(false, Ordering::SeqCst) {
+            self.client_gone.store(true, Ordering::SeqCst);
+        }
+        if let Some(Some(error)) = self.outcomes.lock().unwrap().pop_front() {
+            return Err(error);
+        }
+        sign(&self.material, data, flags).map_err(|error| DeviceError::Failed(error.to_string()))
+    }
+}
+
+/// Serves the key of `ScriptedDevice::holding("id_ed25519_plain")` as `work`.
+fn device_harness(policy: KeyPolicy) -> (Harness, ScriptedDevice, Vec<u8>) {
+    let harness = Harness::new();
+    let (device, public) = ScriptedDevice::holding("id_ed25519_plain");
+    let blob = public.blob.clone();
+    harness.agent.replace_keys(vec![KeyEntry {
+        name: "work".to_owned(),
+        public,
+        policy,
+        kind: proto::KeySource::File,
+        source: KeyBacking::Device(Box::new(device.clone())),
+        certificate: None,
+    }]);
+    (harness, device, blob)
+}
+
+#[test]
+fn a_device_key_signs_after_a_click_and_is_never_unlocked_or_retained() {
+    let (harness, device, blob) = device_harness(policy(Gate::Confirm, Retention::Session));
+    let data = sshsig_data("git");
+
+    harness.approver.answer(Answer::approve());
+    assert_signed(&call(&mut harness.local(), sign_request(&blob, &data, 0)), &blob, &data);
+
+    let requests = harness.approver.requests();
+    assert_eq!(requests.len(), 1, "(dialogs): expected one click");
+    assert_eq!(requests[0].ask, proto::Ask::Confirm);
+    assert_eq!(requests[0].retention, None, "(retention): a device key keeps nothing");
+    assert_eq!(device.requests(), [data.as_slice()], "(device): expected the request's data");
+    let status = &harness.agent.statuses()[0];
+    assert_eq!(status.state, KeyState::OnDevice);
+    assert_eq!(status.protection, Protection::Device);
+    let event = harness.audit.last();
+    assert_eq!(
+        (event.outcome, event.approval.as_deref()),
+        (AuditOutcome::Allowed, Some("confirm"))
+    );
+
+    // Nothing was retained: the next signature asks again.
+    harness.approver.answer(Answer::approve());
+    assert_signed(&call(&mut harness.local(), sign_request(&blob, &data, 0)), &blob, &data);
+    assert_eq!(harness.approver.requests().len(), 2, "(dialogs): expected a second click");
+}
+
+#[test]
+fn a_device_key_without_a_gate_signs_with_no_dialog_even_headless() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    harness.approver.set_available(Prompter::Unavailable);
+    let data = sshsig_data("git");
+
+    assert_signed(&call(&mut harness.local(), sign_request(&blob, &data, 0)), &blob, &data);
+
+    assert_eq!(harness.approver.requests(), [], "(dialogs): expected none");
+    assert_eq!(device.requests().len(), 1);
+    assert_eq!(harness.audit.last().approval.as_deref(), Some("none"));
+}
+
+#[test]
+fn a_refused_or_missing_device_fails_the_request_with_its_reason_and_the_agent_goes_on() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    let data = sshsig_data("git");
+    for (error, outcome, reason) in [
+        (DeviceError::Missing("unplugged".into()), AuditOutcome::Failed, "device-missing"),
+        (DeviceError::Refused("no".into()), AuditOutcome::Failed, "device-refused"),
+        (DeviceError::TimedOut("late".into()), AuditOutcome::Failed, "device-timeout"),
+        (DeviceError::KeyChanged("swapped".into()), AuditOutcome::Failed, "key-changed"),
+        (DeviceError::KeyUnavailable("deleted".into()), AuditOutcome::Failed, "key-unavailable"),
+        (DeviceError::NotSshData("web".into()), AuditOutcome::Refused, "not-ssh-data"),
+        (DeviceError::Failed("broken".into()), AuditOutcome::Failed, "device-failed"),
+    ] {
+        let detail = error.to_string();
+        device.fail_next(error);
+        assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+        let event = harness.audit.last();
+        assert_eq!(
+            (event.outcome, event.reason.as_deref(), event.detail.as_deref()),
+            (outcome, Some(reason), Some(detail.as_str())),
+            "(audit of a device failure): expected {outcome:?} {reason} with the device's message"
+        );
+    }
+    // The next request finds the device again, and its record has no detail.
+    assert_signed(&call(&mut harness.local(), sign_request(&blob, &data, 0)), &blob, &data);
+    assert_eq!(harness.audit.last().detail, None);
+}
+
+#[test]
+fn a_signature_the_device_gives_after_the_client_left_is_discarded_and_recorded_as_cancelled() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    let data = sshsig_data("git");
+    device.client_leaves_during_next();
+
+    let reply = call_with(&mut harness.local(), &mut sign_request(&blob, &data, 0), &|| {
+        device.client_gone()
+    });
+
+    assert_failure(&reply);
+    assert_eq!(device.requests().len(), 1, "(device): expected the request to reach it");
+    let event = harness.audit.last();
+    assert_eq!(
+        (event.outcome, event.reason.as_deref()),
+        (AuditOutcome::Denied, Some("cancelled")),
+        "(late touch): expected the withdrawn request recorded as cancelled, not allowed"
+    );
+}
+
+#[test]
+fn a_device_key_the_user_refuses_never_reaches_the_device() {
+    let (harness, device, blob) = device_harness(policy(Gate::Confirm, Retention::Never));
+    let data = sshsig_data("git");
+    harness.approver.answer(Answer::deny());
+
+    assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+
+    assert_eq!(device.requests(), Vec::<Vec<u8>>::new(), "(device): expected no request");
+    assert_eq!(harness.audit.last().reason.as_deref(), Some("user-denied"));
+}
+
+#[test]
+fn a_device_key_is_held_to_its_origin_rules_before_the_device_is_asked() {
+    // A local-only key, with no gate: only the origin rules stand between the request
+    // and the device.
+    let mut local_only = policy(Gate::None, Retention::Never);
+    local_only.origins = vec![OriginRule::Local];
+    let (harness, device, blob) = device_harness(local_only);
+
+    // Through a forwarded agent.
+    let mut forwarded = harness.agent.connect(Transport::Local, requester(7, "ssh", true));
+    let bind =
+        extension_request("session-bind@openssh.com", &bind_contents("host_ed25519", b"hop", true));
+    assert_eq!(call(&mut forwarded, bind), [SUCCESS]);
+    assert_failure(&call(&mut forwarded, sign_request(&blob, &sshsig_data("git"), 0)));
+    let event = harness.audit.last();
+    assert_eq!(
+        (
+            event.reason.as_deref(),
+            event.origin.as_deref().map(|origin| origin.starts_with("forwarded:"))
+        ),
+        (Some("origin-not-allowed"), Some(true)),
+        "(forwarded request to a local-only device key)"
+    );
+
+    // A login from an ssh that sends no session bind: its origin is unknown.
+    let mut unbound = harness.agent.connect(Transport::Local, requester(8, "ssh", true));
+    let data = login_data(b"session-1", "deploy", &blob, None);
+    assert_failure(&call(&mut unbound, sign_request(&blob, &data, 0)));
+    let event = harness.audit.last();
+    assert_eq!(
+        (event.reason.as_deref(), event.origin.as_deref()),
+        (Some("origin-not-allowed"), Some("unknown")),
+        "(unbound login to a local-only device key)"
+    );
+
+    assert_eq!(device.requests(), Vec::<Vec<u8>>::new(), "(device): expected no request");
+    assert_eq!(harness.approver.requests(), [], "(dialogs): expected none");
+}
+
+#[test]
+fn a_device_key_has_no_secret_to_check_or_unlock() {
+    let (harness, _device, _blob) = device_harness(policy(Gate::Confirm, Retention::Session));
+    let fingerprint = harness.agent.statuses()[0].public.fingerprint.clone();
+
+    let checked = harness.agent.check_key_secret(&fingerprint, PASSPHRASE);
+    assert!(
+        matches!(&checked, Err(UnlockError::Unavailable(reason)) if reason.contains("a key its device keeps")),
+        "(secret check of a device key): expected Unavailable | received: {checked:?}"
+    );
+    let unlocked =
+        harness.agent.unlock_key("work", None, &requester(7, "chaveiro", false), None, &|| false);
+    assert!(
+        matches!(unlocked, Err(KeyUnlockRefusal::OnDevice)),
+        "(unlock of a device key): expected OnDevice | received: {unlocked:?}"
+    );
+    assert_eq!(harness.audit.last().reason.as_deref(), Some("on-device"));
+    assert_eq!(harness.approver.requests(), [], "(dialogs): expected none");
+}
+
+#[test]
+fn a_security_key_signs_a_login_through_the_agent_that_sshd_would_accept() {
+    use crate::security_key::tests::{ScriptedAuthenticator, SecurityKeyFixture, verify_as_sshd};
+    use crate::security_key::{Authenticator, FLAG_USER_PRESENCE_REQUIRED, SecurityKeySource};
+
+    for (label, device) in [
+        ("ed25519-sk", ScriptedAuthenticator::ed25519()),
+        ("ecdsa-sk", ScriptedAuthenticator::ecdsa_p256()),
+    ] {
+        let harness = Harness::new();
+        let fixture =
+            SecurityKeyFixture::write(label, &device.key_file_text(FLAG_USER_PRESENCE_REQUIRED));
+        let device: Arc<dyn Authenticator> = Arc::new(device);
+        let (source, public) = SecurityKeySource::open(&fixture.path, device).unwrap();
+        let blob = public.blob.clone();
+        harness.agent.replace_keys(vec![KeyEntry {
+            name: "fido".to_owned(),
+            public,
+            policy: policy(Gate::Confirm, Retention::Never),
+            kind: proto::KeySource::File,
+            source: KeyBacking::Device(Box::new(source)),
+            certificate: None,
+        }]);
+        let mut connection = harness.agent.connect(Transport::Local, requester(7, "ssh", true));
+        let bind = extension_request(
+            "session-bind@openssh.com",
+            &bind_contents("host_ed25519", b"session-1", false),
+        );
+        assert_eq!(call(&mut connection, bind), [SUCCESS]);
+        let data = login_data(b"session-1", "deploy", &blob, Some(&host_blob("host_ed25519")));
+
+        harness.approver.answer(Answer::approve());
+        let reply = call(&mut connection, sign_request(&blob, &data, 0));
+
+        assert_eq!(
+            reply[0], SIGN_RESPONSE,
+            "({label}): expected a signature | received: {reply:?}"
+        );
+        let signature = Reader::new(&reply[1..]).string("signature").unwrap().to_vec();
+        verify_as_sshd(&blob, &data, &signature, true)
+            .unwrap_or_else(|error| panic!("({label} login signature): {error}"));
+        let event = harness.audit.last();
+        assert_eq!(
+            (event.outcome, event.purpose.as_deref()),
+            (AuditOutcome::Allowed, Some("login deploy")),
+            "({label})"
+        );
+    }
 }
