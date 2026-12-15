@@ -161,6 +161,16 @@ chaveiro vault move <item> --to <vault>
                              goes to its vault's trash once the copy reads back
 chaveiro vault restore <item>
                              Bring an item back from the trash
+chaveiro vault folder list [--trash]
+                             The folders of a KeePass database and what each holds
+chaveiro vault folder rename <folder> <name>
+                             Rename a folder of a KeePass database
+chaveiro vault folder move <folder> (--into <folder> | --top-level)
+                             Move a folder into another one, or to the top level
+chaveiro vault folder remove <folder>
+                             Move a folder and what it holds to the recycle bin
+chaveiro vault folder restore <folder>
+                             Bring a folder back from the recycle bin
 chaveiro vault generate      Print a new random password; needs no agent
 chaveiro vault login [<email>]
                              Log in on this device; the agent asks for the master password
@@ -191,12 +201,12 @@ chaveiro autostart disable   Stop starting it at login (a running agent keeps ru
 `ssh new` and `ssh import`.
 
 A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout` and
-`sync` do not apply to it. `add`, `edit`, `rm`, `restore`, `ssh new` and `ssh import`
-write to the file.
+`sync` do not apply to it. `add`, `edit`, `rm`, `restore`, `folder rename`, `folder move`,
+`folder remove`, `folder restore`, `ssh new` and `ssh import` write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
 `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
-`vault keepass create`, `vault keepass change-key` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
+`vault folder`, `vault keepass create`, `vault keepass change-key` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
@@ -612,7 +622,8 @@ chaveiro: (vault ~/work.kdbx): expected a vault with an account on a server to l
 ```
 
 `vault add`, `edit`, `rm`, `restore`, `ssh new` and `ssh import` change the file, after
-the dialog every write asks. What they do there:
+the dialog every write asks, and so do the [folder commands](#folders-of-a-keepass-database).
+What the first ones do there:
 
 - `add` and `edit` take logins and secure notes. The name is the entry's title, the
   user name, password and notes its own strings, the first address its `URL` and the
@@ -674,15 +685,101 @@ the dialog every write asks. What they do there:
   you made read-only (no write permission, or the read-only attribute on Windows): make it
   writable and run the command again. A KDBX 3.1 file is written as KDBX 3.1, with the
   attachments it keeps in its XML, and never turned into KDBX 4.
-- Not done here: renaming, moving or removing a group (a group is made only when a
-  folder path needs it), emptying the recycle bin, restoring an entry from its history,
-  and changing the key derivation, cipher, compression or recycle bin setting. Do those
-  in KeePassXC or KeePass 2; the agent reads the file again after they save.
+- Not done here: making a group on its own (a group is made only when an entry's folder
+  path needs it), emptying the recycle bin, restoring an entry from its history, and
+  changing the key derivation, cipher, compression or recycle bin setting. Do those in
+  KeePassXC or KeePass 2; the agent reads the file again after they save.
 
 Each save is atomic and checked, and meets another program's save the way
 [the security notes](security.md#saving-a-keepass-database) describe: it keeps both changes, or it
 stops, writes nothing and names the fields both touched. The agent reads the file again
 by itself, so look at the entry and run the command again.
+
+#### Folders of a KeePass database
+
+A folder is a group. `vault folder list` shows the groups below the root group, with the
+number of entries each holds, the ones in the groups below it included, and `--trash` shows
+the groups in the recycle bin instead. Empty groups are listed too, which `vault list`,
+that shows folders only through the entries in them, cannot do. `--json` prints `path`,
+`items` and, for a group in the bin, `"trashed": true`.
+
+```console
+$ chaveiro vault folder list
+FOLDER        ITEMS
+Home          1
+Work          3
+Work/Servers  1
+```
+
+The other four change the file, after the dialog every write asks (one click with
+`cli_gate` at `confirm` or `none`, the master password with `master`; the dialog names the
+folder and what the change does to it and to what it holds). Each is recorded in the audit
+log as a write, with the folder's path as its subject and the group's id as its subject id.
+
+```console
+$ chaveiro vault folder rename Work/Servers Racks
+Approve the change in the chaveiro dialog.
+Renamed the folder Work/Servers to Work/Racks.
+
+$ chaveiro vault folder move Work/Racks --into Home
+Approve the change in the chaveiro dialog.
+Moved the folder Work/Racks to Home/Racks.
+
+$ chaveiro vault folder move Home/Racks --top-level
+Approve the change in the chaveiro dialog.
+Moved the folder Home/Racks to Racks.
+
+$ chaveiro vault folder remove Racks
+Approve the change in the chaveiro dialog.
+Moved the folder Racks and its 1 item to the recycle bin; `chaveiro vault folder restore Racks` brings it back.
+
+$ chaveiro vault folder restore Racks
+Approve the change in the chaveiro dialog.
+Brought the folder Racks back from the recycle bin; it is now Racks.
+```
+
+- A folder is named by its path below the root group, as `vault folder list` and an item's
+  folder show it, or by its id. A slash at either end is ignored, and a path that matches
+  no group exactly matches one that differs in letter case. A path that two groups have
+  (another program can make them) is refused, with the groups' ids: name one by its id.
+  As in an item's folder, a `/` always separates two names, so a group whose own name
+  holds a `/` is named by its id only. `restore` names a group in the recycle bin by its
+  path below the bin, which the bin's own name does not belong to.
+- `rename` takes the new name, one name and not a path. It is refused when the name is
+  empty, holds a `/`, is the folder's own name, or is one a group beside it has.
+- `move` takes `--into <folder>` or `--top-level`, one of them. It is refused into the
+  folder itself or a folder below it, when the folder is already there, and when a group
+  of that name is there already. `--to` stays with `vault move`, which names a vault.
+- `remove` moves the group and everything in it to the recycle bin when the database has
+  one turned on, as KeePassXC does. Without one it deletes them for good and records the
+  deletion, so that other programs delete them too when they merge. The agent knows which
+  before it asks: the dialog then reads "Delete the folder ... and its items for good?"
+  instead of "Move the folder ... and its items to the trash?", the answer says it cannot
+  be restored, and `--json` has `"deleted_for_good": true`. A group that holds the
+  recycle bin itself is refused. So is a group that holds an SSH key item a `[keys.<name>]`
+  entry names, `named-by-entry`: removing it would take the key out of service, so change
+  the entry first, as for `vault rm`. Renaming or moving a folder cannot break an entry,
+  since an entry names its item by id, fingerprint or item name, never by folder.
+- `restore` takes a group out of the recycle bin, back to the group it was in when the
+  file records that (KDBX 4.1 and later, when the group was removed here or in a program
+  that records it), and to the top level otherwise or when that group is gone.
+- The write meets another program's save as [every write does](security.md#saving-a-keepass-database):
+  it applies to the file as it is now, and stops, writing nothing, when the other program
+  changed what this change also touches. A rename stops when the group's name was changed
+  meanwhile to another one, a move when the group was moved elsewhere, binned or
+  deleted, or the group it goes into was binned or deleted, a removal when the group was
+  binned or deleted, and a removal for good also when what the group holds changed.
+- A Bitwarden account's folders are made in the web vault: the agent has no write for them,
+  and the five commands are refused there with that said, `not-a-keepass-database`.
+
+The reasons a refused folder command gives: `not-a-keepass-database`, `folder-not-found`,
+`folder-not-trashed` (a restore of a group that is not in the bin), `folder-trashed` (a
+change of a group in the bin; restore it first), `ambiguous-folder`, `invalid-folder-name`,
+`invalid-folder`, `nothing-to-change`, `name-taken`, `named-by-entry` and `unavailable`.
+An agent older than the folder commands answers that it does not know the request,
+before it opens a dialog; restarting it fixes that. `status --json` lists
+`vault-folders`, `vault-folder-rename`, `vault-folder-move`, `vault-folder-remove` and
+`vault-folder-restore` under `capabilities`.
 
 #### A new database or a new master key
 
