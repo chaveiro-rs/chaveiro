@@ -416,6 +416,12 @@ pub(crate) fn move_item(
         if again.content != prepared.content {
             return Err(changed("its content differs from what was copied".to_owned()));
         }
+        // An SSH key item's key is no part of its content: the original goes to the trash
+        // only while it still holds the key the target keeps.
+        if merging && let MovedContent::Item(read) = &again.content {
+            check_same_ssh_key(source, &id, target, &to_id, read, "the original's key")
+                .map_err(|refusal| changed(refusal.error.message))?;
+        }
         if again.revision != prepared.revision {
             return Err(changed(format!(
                 "its revision is {:?}, not {:?} as copied",
@@ -628,6 +634,8 @@ pub(crate) fn merge_preview(
     let context = format!("{OPERATION} {name:?} into {:?}", shown_name(into_item));
     let read = read_source(&route).map_err(as_error)?;
     let (before, _) = read_target(&route, into_item, &context).map_err(as_error)?;
+    check_same_ssh_key(source, &route.found.id, target, &into_item.id, &read.read, &context)
+        .map_err(as_error)?;
     let fields = merge::preview(&read.read, &before, &context).map_err(as_error)?;
     Ok(VaultMergePreview {
         item: name,
@@ -697,6 +705,21 @@ fn find<'a>(
                 .items()
                 .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
             let into = find_item(&items, asked)?.clone();
+            // An account lets no SSH key item be edited, and a merge edits the target's.
+            if into.item_type == ItemType::SshKey
+                && let Some(refusal) = &into.edit_refusal
+            {
+                return Err(Refusal::new(
+                    "not-mergeable",
+                    format!(
+                        "({OPERATION} {:?}): expected an SSH key item that vault {:?} lets \
+                         chaveiro edit, which a merge needs | received: {refusal}; merge into a \
+                         vault that keeps SSH keys as entries, or move the item as a new one",
+                        shown_name(&into),
+                        target.name
+                    ),
+                ));
+            }
             refusal_of(&into, OPERATION, WRITTEN_TYPES, into.edit_refusal.as_deref())?;
             Ok::<_, Refusal>(into)
         })
@@ -1020,6 +1043,7 @@ fn prepare_merge(
     let Route { source, target, found, .. } = route;
     let context = format!("{OPERATION} {:?} into {:?}", shown_name(found), shown_name(into));
     let (before, revision) = read_target(route, into, &context)?;
+    check_same_ssh_key(source, &found.id, target, &into.id, &read.read, &context)?;
     let merged = merge::merge(&read.read, &before, picks, &source.name, &context)?;
     let merge::Merged { item: merged, earlier_password, changed, discarded } = merged;
     let merge = Merge { before, merged, earlier_password, revision };
@@ -1067,6 +1091,48 @@ fn prepare_merge(
         revision: read.revision,
         merge: Some(merge),
     })
+}
+
+/// The public half of the key the SSH key item `id` of `vault` holds, worked out from its
+/// private key, so that two items that store one key in two layouts (a comment, line ends)
+/// still compare equal. Never a part of the private key leaves this function.
+fn public_key_held_by(vault: &OpenVault, id: &str) -> Result<Vec<u8>, String> {
+    let text = vault.service.private_key_for_move(id).map_err(|error| error.to_string())?;
+    let text = std::str::from_utf8(text.expose())
+        .map_err(|_| "(stored private key): expected text | received: bytes that are not UTF-8")?;
+    let (info, _) = chaveiro_ssh::key::inspect_private_key_text(text)
+        .map_err(|error| format!("(stored private key): {error}"))?;
+    Ok(info.blob)
+}
+
+/// Refuses a merge of two SSH key items that hold different private keys. A merge keeps the
+/// target's key and trashes the source, so a different key of the source would be lost with
+/// it; two keys are not one item. Nothing for an item that is not an SSH key item.
+fn check_same_ssh_key(
+    source: &OpenVault,
+    source_id: &str,
+    target: &OpenVault,
+    target_id: &str,
+    read: &EditableItem,
+    context: &str,
+) -> Result<(), Refusal> {
+    if !matches!(read, EditableItem::SshKey(_)) {
+        return Ok(());
+    }
+    let unavailable = |error: String| Refusal::new("unavailable", format!("({context}): {error}"));
+    let held_by_source = public_key_held_by(source, source_id).map_err(unavailable)?;
+    let held_by_target = public_key_held_by(target, target_id).map_err(unavailable)?;
+    if held_by_source == held_by_target {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "not-mergeable",
+        format!(
+            "({context}): expected two SSH key items that hold the same private key, which a \
+             merge needs | received: two different keys; the merged item keeps one key only, so \
+             move the item as a new one, or delete the one you do not want"
+        ),
+    ))
 }
 
 /// Reads the item `into` of the target for a merge, refusing what an edit would lose of it.
