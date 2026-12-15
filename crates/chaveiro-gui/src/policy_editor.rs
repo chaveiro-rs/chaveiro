@@ -8,6 +8,9 @@
 //! is checked here with the agent's own parsers and loosening rules, so the editor can
 //! say before Save what the agent will say after it. For a vault key the choices that
 //! would go past what the item allows are disabled: an entry may only tighten the item.
+//! For a security key the controls of what never applies are left out, as the
+//! configuration refuses those settings: the device signs after each touch, so nothing is
+//! kept unlocked or locked again, and the gate is `none` or `confirm`.
 
 use std::str::FromStr;
 
@@ -48,6 +51,21 @@ pub enum PolicyEdit {
     GuiOnly(bool),
     /// The dialog offers "allow this process".
     Burst(bool),
+}
+
+impl PolicyEdit {
+    /// The setting this edit changes.
+    const fn setting(&self) -> PolicySetting {
+        match self {
+            Self::Gate(_) => PolicySetting::Gate,
+            Self::Retain(_) | Self::RetainText(_) => PolicySetting::Retain,
+            Self::MaxRetain(_) | Self::MaxRetainText(_) => PolicySetting::MaxRetain,
+            Self::Relock(..) => PolicySetting::RelockOn,
+            Self::RemoveOrigin(_) | Self::OriginText(_) | Self::AddOrigin => PolicySetting::Origins,
+            Self::GuiOnly(_) => PolicySetting::Prompt,
+            Self::Burst(_) => PolicySetting::Burst,
+        }
+    }
 }
 
 /// A retention choice.
@@ -156,6 +174,10 @@ pub struct PolicyEditorView {
     pub problems: String,
     /// What the vault item allows, in words; empty for a key file.
     pub ceiling: String,
+    /// Why some settings are not offered, in words; empty when every one is.
+    pub device_note: String,
+    /// The settings the key takes. A setting left out has no control in the window.
+    pub offered: Vec<PolicySetting>,
     /// Save does something and is allowed.
     pub can_save: bool,
     /// The agent's dialog is up.
@@ -164,11 +186,20 @@ pub struct PolicyEditorView {
     pub failure: String,
 }
 
+impl PolicyEditorView {
+    /// Whether the window shows the control of `setting`.
+    #[must_use]
+    pub fn offers(&self, setting: PolicySetting) -> bool {
+        self.offered.contains(&setting)
+    }
+}
+
 /// The editor of one key's policy. See the [module documentation](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyEditor {
     key: String,
-    vault: bool,
+    /// What holds the key: it decides the gates and the settings the editor offers.
+    source: SshKeySource,
     original: KeyPolicy,
     ceiling: Option<KeyPolicy>,
     gate: String,
@@ -207,7 +238,7 @@ impl PolicyEditor {
         let policy = wire_policy(&original);
         Self {
             key: String::new(),
-            vault: true,
+            source: SshKeySource::Vault,
             original,
             ceiling: None,
             gate: policy.gate,
@@ -265,7 +296,7 @@ impl PolicyEditor {
         let policy = &key.policy;
         Some(Self {
             key: key.name.clone(),
-            vault: key.source == SshKeySource::Vault,
+            source: key.source,
             original,
             ceiling,
             gate: policy.gate.clone(),
@@ -293,15 +324,27 @@ impl PolicyEditor {
         &self.phase
     }
 
-    /// The gates the editor offers: a key file's own passphrase, or the vault's master
-    /// password.
-    fn gates(&self) -> [&'static str; 3] {
-        if self.vault { ["none", "confirm", "master"] } else { ["none", "confirm", "passphrase"] }
+    /// The gates the editor offers: a key file's own passphrase, the vault's master
+    /// password, or for a security key only the two that ask nothing typed.
+    fn gates(&self) -> Vec<&'static str> {
+        match self.source {
+            SshKeySource::File => vec!["none", "confirm", "passphrase"],
+            SshKeySource::Vault => vec!["none", "confirm", "master"],
+            SshKeySource::SecurityKey => Gate::SECURITY_KEY.map(Gate::as_str).to_vec(),
+        }
     }
 
-    /// Takes in what the user changed. Nothing changes while the dialog is up.
+    /// Whether the key takes `setting` at all. A security key's device signs after each
+    /// touch, so the configuration refuses what unlocks, keeps or relocks it; the answer
+    /// is the one the configuration's parser uses.
+    fn takes(&self, setting: PolicySetting) -> bool {
+        self.source != SshKeySource::SecurityKey || setting.applies_to_security_key()
+    }
+
+    /// Takes in what the user changed. Nothing changes while the dialog is up, and a
+    /// setting the key does not take stays as it is.
     pub fn apply(&mut self, edit: PolicyEdit) {
-        if self.phase == EditorPhase::Waiting {
+        if self.phase == EditorPhase::Waiting || !self.takes(edit.setting()) {
             return;
         }
         if matches!(self.phase, EditorPhase::Failed(_)) {
@@ -567,6 +610,18 @@ impl PolicyEditor {
             summary,
             problems,
             ceiling: self.ceiling.as_ref().map(ceiling_words).unwrap_or_default(),
+            offered: PolicySetting::ALL
+                .into_iter()
+                .filter(|setting| self.takes(*setting))
+                .collect(),
+            device_note: if self.source == SshKeySource::SecurityKey {
+                tr!(
+                    "The device signs after each touch, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
+                )
+                .to_owned()
+            } else {
+                String::new()
+            },
             can_save: can_save && !waiting,
             waiting,
             failure: match &self.phase {

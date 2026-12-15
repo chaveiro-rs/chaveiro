@@ -1019,7 +1019,7 @@ fn a_sentence_starts_with_a_capital_and_ends_with_a_full_stop() {
 fn keys_are_listed_with_their_policy_and_lock_one_by_one_or_all() {
     let (mut model, clipboard, now) = unlocked_model();
     let keys = model.view(now).keys;
-    assert_eq!(keys.rows.len(), 6);
+    assert_eq!(keys.rows.len(), 7);
     let infra = keys.rows.first().cloned().unwrap_or_else(|| panic!("expected a key"));
     assert_eq!(
         (infra.name.as_str(), infra.state.as_str(), infra.unlocked),
@@ -1237,10 +1237,12 @@ fn only_a_key_the_daemon_would_keep_unlocked_offers_an_unlock() {
         ("legacy", false),
         ("deploy", false),
         ("ci-bot", false),
+        // A security key's device signs: nothing to unlock.
+        ("yubikey", false),
     ]
     .map(|(name, offer)| (name.to_owned(), offer));
     assert_eq!(offers, expected);
-    for index in [0, 1, 3, 4, 5] {
+    for index in [0, 1, 3, 4, 5, 6] {
         assert!(model.unlock_key(index).is_empty(), "(key {index}): expected no request");
     }
 }

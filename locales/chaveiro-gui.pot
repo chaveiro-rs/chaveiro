@@ -1582,6 +1582,10 @@ msgstr ""
 msgid "Offer “allow this process” for a burst of uses"
 msgstr ""
 
+#: crates/chaveiro-gui/src/policy_editor.rs
+msgid "The device signs after each touch, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
+msgstr ""
+
 #: crates/chaveiro-gui/src/policy_editor.rs crates/chaveiro-gui/src/words.rs
 msgid "No approval"
 msgstr ""

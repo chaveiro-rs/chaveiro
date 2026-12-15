@@ -107,5 +107,22 @@
       "gui_only": false,
       "burst": true
     }
+  },
+  {
+    "name": "yubikey",
+    "fingerprint": "SHA256:Ls8dK3nW6yB1cV4xZ7mQ0aP9oI2uT5rE8wG1hJ3kF6e",
+    "algorithm": "ED25519-SK",
+    "public_key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIEsxZDhLM25XNnlCMWNWNHhaN21RMGFQOW9JMnVUNXJFAAAABHNzaDo= ana@yubikey",
+    "source": "security-key",
+    "state": "on-device",
+    "policy": {
+      "gate": "confirm",
+      "retain": "never",
+      "max_retain": "never",
+      "relock_on": ["screen-lock", "suspend", "logout"],
+      "origins": ["local"],
+      "gui_only": false,
+      "burst": true
+    }
   }
 ]

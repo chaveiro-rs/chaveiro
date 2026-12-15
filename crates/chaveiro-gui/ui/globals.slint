@@ -377,6 +377,12 @@ export global App {
     in property <bool> editor-loosens;
     in property <string> editor-problems;
     in property <string> editor-ceiling;
+    // The controls of what the key does not take are left out: a security key keeps
+    // nothing unlocked and locks nothing again. The note says why, in words.
+    in property <bool> editor-retain-shown: true;
+    in property <bool> editor-max-retain-shown: true;
+    in property <bool> editor-relock-shown: true;
+    in property <string> editor-device-note;
     in property <bool> editor-can-save;
     in property <bool> editor-waiting;
     in property <string> editor-failure;

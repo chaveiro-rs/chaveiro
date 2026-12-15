@@ -184,9 +184,42 @@ const ITEM_TYPES_WALK: &[Step] = &{
     steps
 };
 
-/// The unlocked walk, then the screens of notes, cards, identities and the trash.
+/// The row of the SSH key `name` on the keys page, or -1.
+fn key_row_named(app: &App<'_>, name: &str) -> i32 {
+    app.get_keys().iter().position(|key| key.name == name).map_or(-1, count)
+}
+
+/// The policy editor of a security key: its card on the keys page, then the editor with
+/// no retention or relock controls and the note that says why.
+const SECURITY_KEY_WALK: &[Step] = &[
+    close(
+        "ssh keys, a security key among them",
+        |actions, _| actions.invoke_show_section(ui::Section::Keys),
+        |app| app.get_section() == ui::Section::Keys && key_row_named(app, "yubikey") >= 0,
+    ),
+    step(
+        "policy editor of a security key",
+        |actions, app| actions.invoke_edit_policy(key_row_named(app, "yubikey")),
+        |app| {
+            app.get_editor_key() == key_row_named(app, "yubikey")
+                && !app.get_editor_retain_shown()
+                && !app.get_editor_max_retain_shown()
+                && !app.get_editor_relock_shown()
+                && !app.get_editor_device_note().is_empty()
+                && app.get_editor_gates().row_count() == 2
+        },
+    ),
+    close(
+        "closing the policy editor of a security key",
+        |actions, _| actions.invoke_editor_cancel(),
+        |app| app.get_editor_key() == -1,
+    ),
+];
+
+/// The unlocked walk, then the screens of notes, cards, identities and the trash, then the
+/// policy editor of a security key.
 fn typed_walk() -> Vec<Step> {
-    UNLOCKED_WALK.iter().chain(ITEM_TYPES_WALK).copied().collect()
+    UNLOCKED_WALK.iter().chain(ITEM_TYPES_WALK).chain(SECURITY_KEY_WALK).copied().collect()
 }
 
 /// Every screen of an unlocked vault, in an order that a user could click through.

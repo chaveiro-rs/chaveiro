@@ -64,6 +64,19 @@ impl PolicySetting {
         Self::Burst,
     ];
 
+    /// Whether the setting means anything for a security key. Its device signs after each
+    /// touch, so nothing is unlocked, kept or locked again: `retain`, `max_retain` and
+    /// `relock_on` never apply. The configuration refuses them on a `source =
+    /// "security-key"` entry, and the window leaves their controls out, both by this answer.
+    /// (`gate` applies with fewer values: see [`Gate::SECURITY_KEY`].)
+    #[must_use]
+    pub const fn applies_to_security_key(self) -> bool {
+        match self {
+            Self::Gate | Self::Origins | Self::Prompt | Self::Burst => true,
+            Self::Retain | Self::MaxRetain | Self::RelockOn => false,
+        }
+    }
+
     /// The key the configuration file writes it under.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
