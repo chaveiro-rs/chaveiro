@@ -753,6 +753,9 @@ fn move_facts(
             LeftBehind::Expiry => tr!("the expiry date").to_owned(),
             LeftBehind::AutoType => tr!("the auto-type settings").to_owned(),
             LeftBehind::AutofillOnPageLoad => tr!("autofill on page load").to_owned(),
+            LeftBehind::PasswordDate => {
+                tr!("when the password last changed; the new item dates none").to_owned()
+            }
             LeftBehind::Icon => tr!("the icon").to_owned(),
             LeftBehind::References { count } => trn!(
                 "{count} entry that refers to this one; it will point at the original in the trash",

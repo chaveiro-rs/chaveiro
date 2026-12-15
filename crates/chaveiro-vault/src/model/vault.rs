@@ -662,6 +662,9 @@ pub struct ItemExtras {
     pub autofill_on_page_load: bool,
     /// When the server last saw the item change, as it dates it (`revisionDate`).
     pub revision_date: Option<String>,
+    /// Whether a login dates its password's last change (`passwordRevisionDate`). A create
+    /// sets no such date, so a new item made from what the client reads goes without it.
+    pub password_revision_date: bool,
     /// Keys of the item that hold a value this client neither models nor counts above, as
     /// paths such as `archivedDate` or `login.someNewField`. A new item made from what the
     /// client reads would go without them.
@@ -789,7 +792,8 @@ fn unmodelled_of(raw: &Value) -> Vec<String> {
 impl ItemExtras {
     /// Read from the item as the server sent it, keys in camelCase. Counted only: nothing
     /// is decrypted.
-    fn of_raw(raw: &Value) -> Self {
+    #[must_use]
+    pub fn of_raw(raw: &Value) -> Self {
         let count = |value: Option<&Value>| value.and_then(Value::as_array).map_or(0, Vec::len);
         Self {
             attachments: count(raw.get("attachments")),
@@ -802,6 +806,10 @@ impl ItemExtras {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             revision_date: raw.get("revisionDate").and_then(Value::as_str).map(str::to_owned),
+            password_revision_date: raw
+                .get("login")
+                .and_then(|login| login.get("passwordRevisionDate"))
+                .is_some_and(|date| !holds_nothing(date)),
             unmodelled: unmodelled_of(raw),
         }
     }

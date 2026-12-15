@@ -307,11 +307,17 @@ pub(crate) fn move_item(
             )));
         }
         // What the dialog promised of the original: where it goes, and what stays with it.
-        if source.service.trash_deletes_for_good() != deletes_for_good_now {
+        let deletes_for_good_at_trash = source.service.trash_deletes_for_good();
+        if deletes_for_good_at_trash != deletes_for_good_now {
             return Err(changed(
-                "the vault's trash changed since the dialog: the original would not go where \
-                 it said"
-                    .to_owned(),
+                if deletes_for_good_at_trash {
+                    "the vault deletes what it trashes for good now (its recycle bin was \
+                     turned off), where the dialog said the original goes to its trash"
+                } else {
+                    "the vault has a trash now, where the dialog said the original is deleted \
+                     for good"
+                }
+                .to_owned(),
             ));
         }
         if again.left_behind != prepared.left_behind {
@@ -626,6 +632,24 @@ fn prepare(route: &Route<'_>) -> Result<Prepared, Refusal> {
             format!("({OPERATION} {name:?} to vault {:?}) {error}", target.name),
         )
     })?;
+    // Text the target would resolve as a field reference shows another entry's values
+    // there, whatever vault it came from.
+    let references = target.service.field_references_in(content.create()).map_err(|error| {
+        Refusal::new(
+            "not-storable",
+            format!("({OPERATION} {name:?} to vault {:?}) {error}", target.name),
+        )
+    })?;
+    if !references.is_empty() {
+        let named: Vec<String> = references
+            .iter()
+            .map(|key| format!("a field reference in the string {key:?}"))
+            .collect();
+        return Err(not_carried(
+            &format!("text that vault {:?} keeps as written, without {{REF:", target.name),
+            named.join(", "),
+        ));
+    }
     let folder_name = match &content {
         MovedContent::Item(_) => found.folder.clone(),
         MovedContent::SshKey(_) => None,

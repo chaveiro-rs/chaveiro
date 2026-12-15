@@ -44,7 +44,7 @@ use chaveiro_platform::safe_replace::{
 };
 use sha2::{Digest, Sha256};
 
-use super::entries::ReadEntries;
+use super::entries::{ReadEntries, field_references};
 use super::mapping::{
     id_of_uuid, login_edit, login_of, new_login, new_note, new_ssh_key, note_edit, note_of,
     refused, uuid_of_id,
@@ -141,6 +141,26 @@ impl VaultWriting for KeePassAccount {
         let (planned, _) = plan(&unlocked.entries, write)?;
         planned.changes_on(&editable.groups).map_err(edit_failure)?;
         Ok(())
+    }
+
+    /// The strings of the entry the create would add that hold `{REF:`: KeePass would show
+    /// another entry's value in their place.
+    fn field_references_in(&self, write: VaultWrite<'_>) -> Result<Vec<String>, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault write): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let (planned, _) = plan(&unlocked.entries, write)?;
+        let Change::Add(entry) = &planned.change else {
+            return Ok(Vec::new());
+        };
+        Ok(entry
+            .fields
+            .iter()
+            .filter(|field| field_references(&field.value).next().is_some())
+            .map(|field| field.key.clone())
+            .collect())
     }
 
     fn trash_deletes_for_good(&self) -> bool {

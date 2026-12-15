@@ -1004,8 +1004,8 @@ secret and favorite mark, and the folder of the same name in the other vault, wh
 to exist there. The dialog names what stays with the original: the item's earlier
 versions (the password history), a KeePass entry's tags, expiry date and auto-type
 settings, icon, colours and plugin data, a protected flag on its title, user name, URL or
-notes, its password quality check turned off, a Bitwarden login's autofill on page load,
-the passphrase a KeePass SSH key entry keeps in its password (the key arrives decrypted,
+notes, its password quality check turned off, a Bitwarden login's autofill on page load
+and the date its password last changed, the passphrase a KeePass SSH key entry keeps in its password (the key arrives decrypted,
 without one), and the folder of an SSH key item, which goes in none. It refuses, before
 the dialog: attachments, passkeys (a KeePassXC `KPEX_PASSKEY_*` string too), the master
 password re-prompt, linked custom fields, and organization items and accounts at
@@ -1022,8 +1022,11 @@ on a card or a note, an override URL, a string that appears twice, a field refer
 (`{REF:...}`), KeeAgent settings other than the ones a new key entry gets (destination
 constraints and the temporary-file option included), a password on an SSH key entry whose
 key has no passphrase, and settings the agent does not know. When other entries refer to
-the moved one, the dialog says their references will point at the original in the recycle
-bin; a database without one refuses the move instead.
+the moved one, by its UUID or by a search (`{REF:P@T:Bank}` looks for "Bank" in the
+titles) that its strings match, the dialog says their references will point at the
+original in the recycle bin; a database without one refuses the move instead. A move into
+a KeePass database refuses text that holds `{REF:`, from any vault, since KeePass would
+show another entry's value in its place.
 
 A Bitwarden item moves only when the agent models every key it holds: a key a newer
 client added (inside `login`, `card`, `identity` or `sshKey`, or at the top level, such

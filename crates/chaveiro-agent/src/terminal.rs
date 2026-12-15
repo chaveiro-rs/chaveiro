@@ -358,6 +358,9 @@ fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String>
             prompt::LeftBehind::AutofillOnPageLoad => {
                 "Not moved: autofill on page load.".to_owned()
             }
+            prompt::LeftBehind::PasswordDate => {
+                "Not moved: when the password last changed; the new item dates none.".to_owned()
+            }
             prompt::LeftBehind::Icon => "Not moved: the icon.".to_owned(),
             prompt::LeftBehind::References { count } => format!(
                 "Not moved: {count} entr(ies) that refer to this one, which will point at the \

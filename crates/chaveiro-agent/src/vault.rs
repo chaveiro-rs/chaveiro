@@ -1207,6 +1207,18 @@ pub trait VaultWriting {
         Ok(())
     }
 
+    /// The strings of a create, by name, that this vault would read as field references
+    /// and resolve, so the item would show another entry's values in their place: what a
+    /// move into a KeePass database refuses. The default is none, for a vault that keeps
+    /// text as it is given.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a create this vault cannot plan.
+    fn field_references_in(&self, write: VaultWrite<'_>) -> Result<Vec<String>, WriteError> {
+        let _ = write;
+        Ok(Vec::new())
+    }
+
     /// Whether a [`VaultWrite::Trash`] deletes an item for good in this vault now, so that
     /// no restore brings it back: a KeePass database with its recycle bin turned off. The
     /// dialog says so before the user approves. `false` is the default, for a vault whose
@@ -2551,6 +2563,15 @@ impl VaultService {
         writing(self.account().as_mut())?.check_create(write)
     }
 
+    /// The strings of a create this vault would resolve as field references, as
+    /// [`VaultWriting::field_references_in`]. Nothing is written.
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of the source.
+    pub fn field_references_in(&self, write: VaultWrite<'_>) -> Result<Vec<String>, WriteError> {
+        writing(self.account().as_mut())?.field_references_in(write)
+    }
+
     /// The private key of SSH key item `item_id` as unencrypted OpenSSH text, for a move
     /// that writes it into another vault, and only for that: the agent's own signing reads
     /// it through [`VaultService::private_key`]. Wiped when dropped.
@@ -3397,6 +3418,9 @@ pub(crate) mod tests {
         /// From this fetch on, the device no longer lists the item of this id: another
         /// device trashed it.
         gone_from_fetch: Mutex<Option<(u32, String)>>,
+        /// From this fetch on, a trash deletes for good: a KeePass database whose recycle
+        /// bin was turned off.
+        deletes_for_good_from_fetch: Mutex<Option<u32>>,
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
         writes: Mutex<Vec<String>>,
         /// The contents of the items the server took, by id, secrets included, so a test
@@ -3505,6 +3529,12 @@ pub(crate) mod tests {
         /// device would.
         pub(crate) fn remove_at_fetch(&self, fetch: u32, id: &str) {
             *self.gone_from_fetch.lock().unwrap() = Some((fetch, id.to_owned()));
+        }
+
+        /// Makes a trash delete for good from fetch number `fetch` on, as a KeePass database
+        /// whose recycle bin was turned off elsewhere would.
+        pub(crate) fn delete_for_good_from_fetch(&self, fetch: u32) {
+            *self.deletes_for_good_from_fetch.lock().unwrap() = Some(fetch);
         }
 
         /// Makes the server store each new item under another name than it was sent with.
@@ -4350,6 +4380,14 @@ pub(crate) mod tests {
                 extras.revision = Some(revision.to_owned());
             }
             Ok(extras)
+        }
+
+        fn trash_deletes_for_good(&self) -> bool {
+            self.server
+                .deletes_for_good_from_fetch
+                .lock()
+                .unwrap()
+                .is_some_and(|fetch| self.server.fetches() >= fetch)
         }
 
         fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {

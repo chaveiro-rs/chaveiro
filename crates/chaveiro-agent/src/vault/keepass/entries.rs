@@ -395,18 +395,19 @@ impl ReadEntries {
             .collect()
     }
 
-    /// How many other entries, the recycle bin's and the histories' aside, refer to item
-    /// `item_id` with a KeePass field reference (`{REF:<field>@I:<uuid>}`). Each one's
-    /// strings are opened and wiped in turn.
+    /// How many other entries, the recycle bin's and the histories' aside, hold a KeePass
+    /// field reference that may resolve to item `item_id`, as [`refers_to`] reads them.
+    /// Each one's strings, and the item's own, are opened and wiped in turn.
     pub(super) fn references_to(&self, item_id: &str) -> Result<usize, VaultError> {
         let index = self.index(item_id)?;
+        let moved = self.held(index)?.opened(|_, _| true, |_| false)?;
         let mut count = 0;
         for (other, held) in self.entries.iter().enumerate() {
             if other == index || held.shape.in_recycle_bin {
                 continue;
             }
             let entry = held.opened(|_, _| true, |_| false)?;
-            if entry.fields.iter().any(|field| refers_to(field.value.expose(), item_id)) {
+            if entry.fields.iter().any(|field| refers_to(field.value.expose(), item_id, &moved)) {
                 count += 1;
             }
         }
@@ -608,17 +609,58 @@ pub(super) fn field_references(text: &str) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-/// Whether `text` holds a field reference (`{REF:<field>@I:<uuid>}`) to the entry of item
-/// id `item_id`.
-pub(super) fn refers_to(text: &str, item_id: &str) -> bool {
-    let target = format!("@i:{item_id}");
+/// Whether `text` holds a field reference KeePass would resolve to `moved`, the entry of
+/// item id `item_id`. `{REF:<field>@I:<uuid>}` names the entry by its UUID. The other
+/// forms search: `@T`, `@U`, `@P`, `@A` and `@N` for text in the title, user name,
+/// password, URL or notes, `@O` in any other string, case-insensitively and anywhere in
+/// the value, as KeePass does. A search the entry's strings match counts, even when another
+/// entry would match first: which one KeePass picks is not worked out. An unknown search
+/// field counts too.
+pub(super) fn refers_to(text: &str, item_id: &str, moved: &Entry) -> bool {
     field_references(text).any(|reference| {
-        reference
-            .len()
-            .checked_sub(target.len())
-            .and_then(|start| reference.get(start..))
-            .is_some_and(|tail| tail.eq_ignore_ascii_case(target.as_bytes()))
+        let Some((field, search)) = reference_search(reference) else {
+            return false;
+        };
+        let standard = match field {
+            b'I' => return search.eq_ignore_ascii_case(item_id.as_bytes()),
+            b'T' => "Title",
+            b'U' => "UserName",
+            b'P' => "Password",
+            b'A' => "URL",
+            b'N' => "Notes",
+            b'O' => {
+                return moved.fields.iter().any(|field| {
+                    !STANDARD_FIELDS.contains(&field.key.as_str())
+                        && contains_ignoring_case(field.value.expose(), search)
+                });
+            }
+            _ => return true,
+        };
+        moved
+            .field(standard)
+            .is_some_and(|field| contains_ignoring_case(field.value.expose(), search))
     })
+}
+
+/// The field a reference searches by, upper-cased, and the text it searches for:
+/// `P` and `x` of `REF:U@P:x`. `None` for a reference KeePass would not read.
+fn reference_search(reference: &[u8]) -> Option<(u8, &[u8])> {
+    let rest = reference.get(b"REF:".len()..)?;
+    let at = rest.iter().position(|&byte| byte == b'@')?;
+    let field = rest.get(at + 1)?.to_ascii_uppercase();
+    (*rest.get(at + 2)? == b':').then_some(())?;
+    Some((field, rest.get(at + 3..)?))
+}
+
+/// Whether `value` holds `search` anywhere, in any case. Both may be secrets: the
+/// lower-cased copies are wiped when dropped.
+fn contains_ignoring_case(value: &str, search: &[u8]) -> bool {
+    let Ok(search) = std::str::from_utf8(search) else {
+        return false;
+    };
+    let value = Zeroizing::new(value.to_lowercase());
+    let search = Zeroizing::new(search.to_lowercase());
+    value.contains(search.as_str())
 }
 
 /// The id of an entry as an item: its UUID in 32 lowercase hex digits.
@@ -1041,6 +1083,44 @@ mod tests {
         let sealed = session.seal_all(&plaintexts).unwrap();
         let count = sealed.len();
         (HeldEntry::with_sealed(emptied, &mut sealed.into_iter()), count)
+    }
+
+    #[test]
+    fn a_field_reference_counts_when_its_uuid_or_its_search_may_resolve_to_the_entry() {
+        let moved = entry_of(&[
+            ("Title", "GitHub Work"),
+            ("UserName", "alice"),
+            ("Password", "hunter2"),
+            ("URL", "https://github.com"),
+            ("Notes", ""),
+            ("PIN", "4321"),
+        ]);
+        let id = "03030303030303030303030303030303";
+        let cases = [
+            ("{REF:P@I:03030303030303030303030303030303}", true),
+            ("{ref:p@i:03030303030303030303030303030303}", true),
+            ("{REF:P@I:04040404040404040404040404040404}", false),
+            ("{REF:P@T:github}", true),
+            ("{REF:U@T:Work}", true),
+            ("{REF:P@T:gitlab}", false),
+            ("{REF:P@U:ALICE}", true),
+            ("{REF:T@P:unter}", true),
+            ("{REF:P@A:github.com}", true),
+            ("{REF:P@N:anything}", false),
+            ("{REF:P@O:432}", true),
+            ("{REF:P@O:alice}", false),
+            ("{REF:P@Z:anything}", true),
+            ("{REF:P}", false),
+            ("before {REF:P@T:nothing} and {REF:P@U:alice} after", true),
+            ("no reference", false),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                refers_to(text, id, &moved),
+                expected,
+                "(field reference {text:?} against the moved entry): expected resolves = {expected}"
+            );
+        }
     }
 
     #[test]

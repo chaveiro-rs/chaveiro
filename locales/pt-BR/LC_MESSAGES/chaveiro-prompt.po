@@ -335,6 +335,9 @@ msgstr "as configurações de digitação automática"
 msgid "autofill on page load"
 msgstr "o preenchimento automático ao carregar a página"
 
+msgid "when the password last changed; the new item dates none"
+msgstr "quando a senha mudou pela última vez; o novo item não guarda essa data"
+
 msgid "the icon"
 msgstr "o ícone"
 

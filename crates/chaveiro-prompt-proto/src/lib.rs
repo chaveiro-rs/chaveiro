@@ -610,6 +610,8 @@ pub enum LeftBehind {
     AutoType,
     /// A Bitwarden login's autofill on page load.
     AutofillOnPageLoad,
+    /// When a Bitwarden login's password last changed: the new item dates none.
+    PasswordDate,
     /// A KeePass entry's icon or custom icon.
     Icon,
     /// A KeePass entry's text or background colour.

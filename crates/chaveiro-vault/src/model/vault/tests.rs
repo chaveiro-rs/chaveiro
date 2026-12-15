@@ -892,6 +892,7 @@ fn item_extras_count_what_the_item_readers_leave_out() {
     login["reprompt"] = json!(1);
     login["login"]["autofillOnPageLoad"] = json!(true);
     login["revisionDate"] = json!("2026-12-01T10:00:00.000Z");
+    login["login"]["passwordRevisionDate"] = json!("2026-11-01T10:00:00.000Z");
     let plain = fixture.field_item("plain", 2, json!({"name": "Note", "secureNote": {}}), false);
     let vault = fixture.vault(vec![login, plain]);
 
@@ -904,6 +905,7 @@ fn item_extras_count_what_the_item_readers_leave_out() {
             reprompt: true,
             autofill_on_page_load: true,
             revision_date: Some("2026-12-01T10:00:00.000Z".to_owned()),
+            password_revision_date: true,
             unmodelled: Vec::new(),
         }
     );
@@ -969,5 +971,136 @@ fn keys_the_client_does_not_model_are_named_and_empty_ones_are_not() {
         vault.item_extras("plain").unwrap().unmodelled,
         Vec::<String>::new(),
         "(a plain note): expected nothing unmodelled"
+    );
+}
+
+/// The keys a current Bitwarden server sends for each item in `/api/sync`, as its
+/// `CipherDetailsResponseModel` and the type models (`CipherLoginModel` and the others)
+/// name them, with the values a plain personal item has. Not captured from a server: the
+/// shape follows the server's models, the values are made up.
+fn as_a_server_sends_it(mut item: Value, item_type: &str) -> Value {
+    let type_objects = [
+        "login",
+        "card",
+        "identity",
+        "secureNote",
+        "sshKey",
+        "bankAccount",
+        "driversLicense",
+        "passport",
+    ];
+    let object = item.as_object_mut().unwrap();
+    for name in type_objects {
+        object.entry(name).or_insert(Value::Null);
+    }
+    // `data` is the server's own copy of the type object, as a JSON string.
+    let data = json!({"Name": object.get("name").cloned(), "Type": item_type}).to_string();
+    for (key, value) in [
+        ("object", json!("cipherDetails")),
+        ("notes", Value::Null),
+        ("fields", Value::Null),
+        ("data", json!(data)),
+        ("folderId", Value::Null),
+        ("organizationId", Value::Null),
+        ("favorite", json!(false)),
+        ("edit", json!(true)),
+        ("viewPassword", json!(true)),
+        ("permissions", json!({"delete": true, "restore": true})),
+        ("organizationUseTotp", json!(false)),
+        ("collectionIds", json!([])),
+        ("sharedFolderIds", Value::Null),
+        ("creationDate", json!("2026-10-01T10:00:00.000Z")),
+        ("deletedDate", Value::Null),
+        ("archivedDate", Value::Null),
+        ("reprompt", json!(0)),
+        ("attachments", Value::Null),
+        ("passwordHistory", Value::Null),
+    ] {
+        object.entry(key).or_insert(value);
+    }
+    item
+}
+
+#[test]
+fn items_as_a_current_server_sends_them_hold_nothing_unmodelled() {
+    let mut fixture = Fixture::new(false);
+    let field = json!([{"type": 0, "name": "PIN", "value": "1234", "linkedId": null}]);
+    let mut login = fixture.field_item(
+        "login",
+        1,
+        json!({
+            "name": "GitHub",
+            "notes": "work account",
+            "fields": field,
+            "login": {
+                "username": "alice",
+                "password": "hunter2",
+                "totp": TOTP_SECRET,
+                "uri": "https://github.com",
+                "uris": [{"uri": "https://github.com", "uriChecksum": "checksum"}],
+            },
+        }),
+        false,
+    );
+    let wire = &mut login["login"];
+    wire["uris"][0]["match"] = Value::Null;
+    wire["passwordRevisionDate"] = json!("2026-11-01T10:00:00.000Z");
+    wire["autofillOnPageLoad"] = Value::Null;
+    wire["httpAuthenticationEnabled"] = Value::Null;
+    wire["fido2Credentials"] = Value::Null;
+    let card = fixture.field_item(
+        "card",
+        3,
+        json!({"name": "Visa", "card": {
+            "cardholderName": "Ana Souza", "brand": "Visa", "number": "4111111111111111",
+            "expMonth": "7", "expYear": "2031", "code": "123",
+        }}),
+        false,
+    );
+    let identity = fixture.field_item(
+        "identity",
+        4,
+        json!({"name": "Me", "identity": {
+            "title": "Dr", "firstName": "Ana", "middleName": "M", "lastName": "Souza",
+            "address1": "Rua A, 1", "address2": "Apto 2", "address3": "Bloco B",
+            "city": "Recife", "state": "PE", "postalCode": "50000-000", "country": "BR",
+            "company": "Acme", "email": "ana@example.com", "phone": "+55 81 0000-0000",
+            "ssn": "000.000.000-00", "username": "ana", "passportNumber": "X0000000",
+            "licenseNumber": "0000000",
+        }}),
+        false,
+    );
+    let note =
+        fixture.field_item("note", 2, json!({"name": "Note", "secureNote": {"type": 0}}), false);
+    let ssh = fixture.field_item(
+        "ssh",
+        5,
+        json!({"name": "Deploy key", "sshKey": {
+            "privateKey": PRIVATE_KEY, "publicKey": PUBLIC_KEY, "keyFingerprint": FINGERPRINT,
+        }}),
+        true,
+    );
+    let items = [(login, "1"), (card, "3"), (identity, "4"), (note, "2"), (ssh, "5")]
+        .map(|(item, item_type)| as_a_server_sends_it(item, item_type));
+    let vault = fixture.vault(items.to_vec());
+
+    // Each reads as its type does, so the fixture is a readable item and not a refused one.
+    let login = vault.login_item("login").unwrap();
+    assert_eq!(login.username.as_deref(), Some("alice"), "(login as a server sends it)");
+    vault.card_item("card").unwrap();
+    vault.identity_item("identity").unwrap();
+    vault.note_item("note").unwrap();
+    vault.ssh_key_parts("ssh").unwrap();
+    for id in ["login", "card", "identity", "note", "ssh"] {
+        let extras = vault.item_extras(id).unwrap();
+        assert_eq!(
+            extras.unmodelled,
+            Vec::<String>::new(),
+            "({id} as a current server sends it): expected every key modelled or empty"
+        );
+    }
+    assert!(
+        vault.item_extras("login").unwrap().password_revision_date,
+        "(login with a passwordRevisionDate): expected the date noted"
     );
 }

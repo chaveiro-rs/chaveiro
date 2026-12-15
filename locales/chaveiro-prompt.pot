@@ -440,6 +440,10 @@ msgid "autofill on page load"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "when the password last changed; the new item dates none"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "the icon"
 msgstr ""
 

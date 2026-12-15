@@ -90,7 +90,23 @@ impl Moving {
             servers.insert(name.to_owned(), account.server());
             boxed.push((name, Box::new(account)));
         }
-        Self { servers, ..Self::start_over(label, config, boxed, answers) }
+        let moving = Self { servers, ..Self::start_over(label, config, boxed, answers) };
+        // Each unlock starts a sync in the background. Tests that count fetches to time a
+        // change need it answered first, so the next fetch is the move's own.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        for (name, server) in &moving.servers {
+            while server.syncs_started() == 0 || server.fetches() < server.syncs_started() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "(vault {name} after its unlock): expected its sync answered | received: \
+                     {} started, {} answered",
+                    server.syncs_started(),
+                    server.fetches()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        moving
     }
 
     /// Starts the daemon over any accounts, each unlocked with [`MASTER_PASSWORD`].
@@ -976,6 +992,9 @@ fn field_references_are_refused_or_named_and_a_repeated_string_is_refused() {
     referring.fields.push(field("Notes", &format!("{{REF:P@I:{}}}", id_of(9).to_uppercase())));
     let mut holding = TestEntry::login(9, "Bank", "ana", PASSWORD);
     holding.fields.push(field("Recovery", &format!("{{ref:p@i:{}}}", id_of(8))));
+    // A search by title: `bank` is in the title of the moved entry, so it may resolve there.
+    let mut by_title = TestEntry::login(8, "Card PIN", "", "");
+    by_title.fields.push(field("Notes", "{REF:P@T:bank}"));
     let mut repeated = TestEntry::login(9, "Bank", "ana", PASSWORD);
     repeated.fields.push(field("Notes", "first"));
     repeated.fields.push(field("Notes", "second"));
@@ -992,6 +1011,12 @@ fn field_references_are_refused_or_named_and_a_repeated_string_is_refused() {
             vec![target.clone(), referring.clone()],
             false,
             "field reference to it",
+        ),
+        (
+            "referred to by title, deleted for good",
+            vec![target.clone(), by_title],
+            false,
+            "1 entr(ies) with a field reference to it",
         ),
         ("a repeated string", vec![repeated], true, "\"Notes\" twice"),
     ];
@@ -1090,4 +1115,86 @@ fn what_stays_with_the_original_changing_before_the_trash_keeps_it() {
         error.message
     );
     assert!(moving.server("home").writes().is_empty());
+}
+
+#[test]
+fn a_field_reference_into_a_keepass_target_is_refused_whatever_the_source() {
+    let scratch = crate::test_support::TestDirectory::new("move-ref-into-keepass");
+    let work = scratch.path().join("work.kdbx");
+    keepass_database(&work, Vec::new());
+    let config = format!(
+        "[vaults.home]\nserver = \"https://vault.example.com\"\nlock_after = \"never\"\n\
+         cli_gate = \"confirm\"\n\n[vaults.work]\nkind = \"keepass\"\npath = \"{}\"\n\
+         lock_after = \"never\"\ncli_gate = \"confirm\"\n",
+        work.to_string_lossy().replace('\\', "/")
+    );
+    // A Bitwarden note keeps `{REF:` as text; KeePass would show another entry's password.
+    let note = NoteItem {
+        name: "Card PIN".into(),
+        notes: Some(Zeroizing::new("{REF:P@T:x}".into())),
+        fields: Vec::new(),
+        favorite: false,
+        folder_id: None,
+    };
+    let home = FakeVaultAccount::locked().with_content("note-1", &EditableItem::Note(note));
+    let accounts: Vec<(&str, Box<dyn VaultAccount>)> =
+        vec![("home", Box::new(home)), ("work", Box::new(keepass_account(&work)))];
+    let moving =
+        Moving::start_over("move-ref-into-keepass", &config, accounts, &[DialogAnswer::Approve]);
+    let before = fs::read(&work).unwrap();
+    let error = refused(moving.move_item("home", "Card PIN", "work"));
+    assert_eq!(error.reason.as_deref(), Some("not-carried"), "{}", error.message);
+    assert!(
+        error.message.contains("a field reference in the string \"Notes\""),
+        "(note with {{REF: into KeePass): expected the string named | received: {}",
+        error.message
+    );
+    assert!(moving.shown().is_empty(), "(dialog): expected none for a refused move");
+    assert_eq!(fs::read(&work).unwrap(), before, "(work.kdbx): expected it unchanged");
+}
+
+#[test]
+fn a_recycle_bin_turned_off_before_the_trash_keeps_the_original_and_says_why() {
+    let moving = Moving::two(
+        "move-bin-turned-off",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    let server = moving.server("home");
+    // The sync before the trash is the first fetch after the dialog.
+    server.delete_for_good_from_fetch(server.fetches() + 1);
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("source-changed"), "{}", error.message);
+    assert!(
+        error.message.contains("recycle bin was turned off"),
+        "(recycle bin turned off): expected the reason named | received: {}",
+        error.message
+    );
+    let prompt::Action::MoveItem { deletes_for_good, .. } = &moving.shown()[0].action else {
+        panic!("(dialog): expected a move");
+    };
+    assert!(!deletes_for_good, "(dialog): expected the trash promised");
+    assert!(server.writes().is_empty(), "(home): expected the original kept");
+}
+
+#[test]
+fn a_refused_move_is_no_longer_in_progress() {
+    let extras = ItemExtras { attachments: 1, ..ItemExtras::default() };
+    let home = home_with_github().with_extras("login-1", extras);
+    let moving = Moving::two("move-refused-released", home, FakeVaultAccount::locked(), &[]);
+    for attempt in ["first", "second"] {
+        let error = refused(moving.move_item("home", "GitHub", "work"));
+        assert_eq!(
+            error.reason.as_deref(),
+            Some("not-carried"),
+            "({attempt} attempt): expected the refusal, not move-in-progress | received: {}",
+            error.message
+        );
+        let in_progress = moving.daemon.state().moves_in_progress.lock().unwrap().clone();
+        assert!(
+            in_progress.is_empty(),
+            "({attempt} attempt): expected no move in progress | received: {in_progress:?}"
+        );
+    }
 }
