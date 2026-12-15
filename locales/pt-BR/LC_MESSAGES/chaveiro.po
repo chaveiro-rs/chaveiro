@@ -1414,6 +1414,186 @@ msgstr "Digite a senha mestra no diálogo do chaveiro e depois passe pelo Window
 msgid "The agent locked its keys and is stopping.\n"
 msgstr "O agente bloqueou as chaves e está parando.\n"
 
+msgid "Policy: {settings}"
+msgstr "Política: {settings}"
+
+msgid "Folder: {folder}."
+msgstr "Pasta: {folder}."
+
+msgid "Key: {algorithm} {fingerprint}"
+msgstr "Chave: {algorithm} {fingerprint}"
+
+msgid "Key file: {path} (made now: keep a copy, the database opens only with it)"
+msgstr "Arquivo de chave: {path} (criado agora: guarde uma cópia, o banco de dados só abre com ele)"
+
+msgid "Key file: {path}"
+msgstr "Arquivo de chave: {path}"
+
+msgid "Key derivation: {key_derivation}"
+msgstr "Derivação de chave: {key_derivation}"
+
+msgid "The master password stays."
+msgstr "A senha mestra continua a mesma."
+
+msgid "The database will need no key file."
+msgstr "O banco de dados não precisará de arquivo de chave."
+
+msgid "Approving these makes the agent trust them, and send them the secrets of the vault that reads them."
+msgstr "Aprovar estas fontes faz o agente confiar nelas e enviar a elas os segredos do cofre que as lê."
+
+msgid "Vault {vault} would read {identity}"
+msgstr "O cofre {vault} leria {identity}"
+
+msgid "the baseline you approved names {approved}"
+msgstr "a base que você aprovou cita {approved}"
+
+msgid "the baseline you approved does not name this vault"
+msgstr "a base que você aprovou não cita este cofre"
+
+msgid "Type the master password of the vault that checks the baseline, only if you made this change yourself."
+msgstr "Digite a senha mestra do cofre que confere a base, somente se você mesmo fez esta mudança."
+
+msgid "From vault {from} to vault {to}."
+msgstr "Do cofre {from} para o cofre {to}."
+
+msgid "Merged into the item {item}."
+msgstr "Mesclado no item {item}."
+
+msgid "Changes in it: {changes}."
+msgstr "Mudanças nele: {changes}."
+
+msgid "The master password of vault {vault} approves it."
+msgstr "A senha mestra do cofre {vault} aprova isto."
+
+msgid "Vault {to} asks less before it releases a secret than {from}."
+msgstr "O cofre {to} pede menos aprovação antes de liberar um segredo do que {from}."
+
+msgid "Vault {vault} has no trash: the original is deleted for good once the copy reads back."
+msgstr "O cofre {vault} não tem lixeira: o original é apagado de vez depois que a cópia for lida de volta."
+
+msgid "New name: {name}."
+msgstr "Novo nome: {name}."
+
+msgid "Into the folder {folder}."
+msgstr "Para dentro da pasta {folder}."
+
+msgid "To the top level."
+msgstr "Para o nível principal."
+
+msgid "The folder holds {items} item(s)."
+msgstr "A pasta guarda {items} item(ns)."
+
+msgid "The database has no recycle bin turned on: the folder and everything in it are deleted for good."
+msgstr "O banco de dados não tem lixeira ligada: a pasta e tudo o que há nela são apagados de vez."
+
+msgid "The recycle bin holds {items} item(s) and {folders} folder(s)."
+msgstr "A lixeira guarda {items} item(ns) e {folders} pasta(s)."
+
+msgid "All of it is deleted for good: nothing can restore it afterwards."
+msgstr "Tudo isso é apagado de vez: nada poderá restaurar depois."
+
+msgid "Version {number}, saved {saved}, changes: {fields}."
+msgstr "Versão {number}, salva em {saved}, mudanças: {fields}."
+
+msgid "Version {number}, changes: {fields}."
+msgstr "Versão {number}, mudanças: {fields}."
+
+msgid "The item as it is now goes into its history."
+msgstr "O item como está agora vai para o histórico dele."
+
+msgid "{setting}: {from} -> {to} (loosens)"
+msgstr "{setting}: {from} -> {to} (enfraquece)"
+
+msgid "{setting}: {from} -> {to}"
+msgstr "{setting}: {from} -> {to}"
+
+msgid "Version {number}, saved {saved}."
+msgstr "Versão {number}, salva em {saved}."
+
+msgid "Version {number}."
+msgstr "Versão {number}."
+
+msgid "All {versions} earlier version(s)."
+msgstr "Todas as {versions} versão(ões) anterior(es)."
+
+msgid "Deleted for good, with the passwords in them: nothing can restore them."
+msgstr "Apagadas de vez, com as senhas que há nelas: nada poderá restaurá-las."
+
+msgid "Warning: this vault now reads {source}. The configuration you last approved had it read {approved}."
+msgstr "Aviso: este cofre agora lê {source}. A configuração que você aprovou por último o fazia ler {approved}."
+
+msgid "Warning: the configuration file names this vault, which reads {source}, but the agent has not yet checked that you approved it, and a program could have written it."
+msgstr "Aviso: o arquivo de configuração cita este cofre, que lê {source}, mas o agente ainda não conferiu que você o aprovou, e um programa pode tê-lo escrito."
+
+msgid "Warning: no configuration you approved names this vault, which reads {source}."
+msgstr "Aviso: nenhuma configuração que você aprovou cita este cofre, que lê {source}."
+
+msgid "Type the secret only if you made this change yourself."
+msgstr "Digite o segredo somente se você mesmo fez esta mudança."
+
+msgid "Type the secret only if you expected to type it here."
+msgstr "Digite o segredo somente se você esperava digitá-lo aqui."
+
+msgid "Type the secret only if you added this vault yourself."
+msgstr "Digite o segredo somente se você mesmo adicionou este cofre."
+
+msgid "{setting} {value} (looser than the default)"
+msgstr "{setting} {value} (mais permissivo que o padrão)"
+
+msgid "{setting} {value}"
+msgstr "{setting} {value}"
+
+msgid "Not moved: {count} earlier version(s), kept with the original."
+msgstr "Não movido: {count} versão(ões) anterior(es), mantida(s) com o original."
+
+msgid "Not moved: {count} earlier version(s)."
+msgstr "Não movido: {count} versão(ões) anterior(es)."
+
+msgid "Not moved: {count} tag(s), kept with the original."
+msgstr "Não movido: {count} etiqueta(s), mantida(s) com o original."
+
+msgid "Not moved: {count} tag(s)."
+msgstr "Não movido: {count} etiqueta(s)."
+
+msgid "Not moved: the folder {folder}; the new item is in none."
+msgstr "Não movido: a pasta {folder}; o novo item fica sem pasta."
+
+msgid "Not moved: the key's passphrase; the key arrives without one."
+msgstr "Não movido: a frase secreta da chave; a chave chega sem ela."
+
+msgid "Not moved: the expiry date."
+msgstr "Não movido: a data de expiração."
+
+msgid "Not moved: the auto-type settings."
+msgstr "Não movido: as configurações de digitação automática."
+
+msgid "Not moved: autofill on page load."
+msgstr "Não movido: o preenchimento automático ao carregar a página."
+
+msgid "Not moved: when the password last changed; the new item dates none."
+msgstr "Não movido: quando a senha mudou pela última vez; o novo item não guarda essa data."
+
+msgid "Not moved: the icon."
+msgstr "Não movido: o ícone."
+
+msgid "Not moved: {count} entr(ies) that refer to this one, which will point at the original in the trash."
+msgstr "Não movido: {count} entrada(s) que se refere(m) a esta e apontará(ão) para o original na lixeira."
+
+msgid "Not moved: the colours."
+msgstr "Não movido: as cores."
+
+msgid "Not moved: the data plugins keep on the entry."
+msgstr "Não movido: os dados que plugins guardam na entrada."
+
+msgid "Not moved: the password quality check, turned off; the new entry has it on."
+msgstr "Não movido: a verificação de qualidade da senha, desligada; a nova entrada a tem ligada."
+
+msgid "Not moved: the protection of {string}; the new entry keeps it unprotected."
+msgstr "Não movido: a proteção de {string}; a nova entrada a guarda sem proteção."
+
+msgid "Not moved: the {what}; the item it merges into keeps its own."
+msgstr "Não movido: {what}; o item em que é mesclado mantém o seu."
+
 msgid "Vault: {vault}\n"
 msgstr "Cofre: {vault}\n"
 

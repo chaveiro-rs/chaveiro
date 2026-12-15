@@ -1962,6 +1962,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            detail_messages: Vec::new(),
             vault: None,
             confirm_word: None,
         }

@@ -40,6 +40,13 @@
 //! offers its terminal reads either an ask or the response. An ask whose kind, action or
 //! subject the client does not know reads as `other`; the client should refuse it.
 //!
+//! The daemon speaks no language to its clients. The lines an ask has the user read before
+//! answering are sent twice: as English text in [`TerminalAsk::details`], and as
+//! [`TerminalDetail`] messages in [`TerminalAsk::detail_messages`], a kind with the values
+//! it names, for the client to word in the language of its user. A client that reads the
+//! messages shows the English line of any message it does not know; one that does not
+//! shows the English lines, as before. Neither holds a secret.
+//!
 //! # A step before the secret
 //!
 //! An ask may carry a [`TerminalAsk::confirm_word`]: the client makes the user type that
@@ -84,6 +91,10 @@
 //! of this crate: [`Client`] and the server functions work on any byte stream.
 
 #![forbid(unsafe_code)]
+
+mod terminal_detail;
+
+pub use terminal_detail::{TerminalDetail, TerminalNotMoved, TerminalPolicySetting};
 
 use std::io::{self, BufRead, Read, Write};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -3362,9 +3373,18 @@ pub struct TerminalAsk {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejected: Option<String>,
     /// Lines to read before answering, as the dialog would show them: the policy of a new
-    /// SSH key, for one.
+    /// SSH key, for one. In English: the daemon speaks no other language, so a client that
+    /// words the lines itself reads [`TerminalAsk::detail_messages`] and shows these only
+    /// for a line it cannot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<String>,
+    /// The lines of [`TerminalAsk::details`] as messages, one for each and in the same order,
+    /// for a client to word in its language. Empty from a daemon older than the field, and
+    /// then every line is read as it is in `details`; a message the client does not know
+    /// reads as [`TerminalDetail::Other`], and its line of `details` is shown in its place.
+    /// A client older than the field ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detail_messages: Vec<TerminalDetail>,
     /// The name of the vault the ask is about, when the daemon serves several: the client
     /// shows it first, as the dialog does. Absent with one vault, and for an ask about no
     /// vault. A client older than it ignores it.
@@ -5892,6 +5912,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            detail_messages: Vec::new(),
             vault: None,
             confirm_word: None,
         };
@@ -5919,6 +5940,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            detail_messages: Vec::new(),
             vault: Some("work".into()),
             confirm_word: None,
         };
@@ -5940,6 +5962,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            detail_messages: Vec::new(),
             vault: None,
             confirm_word: None,
         };
@@ -5961,6 +5984,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            detail_messages: Vec::new(),
             vault: None,
             confirm_word: None,
         };
@@ -7561,6 +7585,7 @@ mod tests {
             code_source: None,
             rejected: rejected.map(str::to_owned),
             details: Vec::new(),
+            detail_messages: Vec::new(),
             vault: None,
             confirm_word: None,
         }
@@ -7675,6 +7700,76 @@ mod tests {
         );
     }
 
+    /// #394: the messages of the details travel beside their English lines, and only when
+    /// there are any.
+    #[test]
+    fn detail_messages_are_on_the_wire_beside_the_english_lines_and_only_when_there_are_any() {
+        let plain = key_ask(None);
+        assert!(
+            !line_of(&plain).contains("detail_messages"),
+            "(ask without details): received: {}",
+            line_of(&plain)
+        );
+        let with_details = TerminalAsk {
+            details: vec!["To the top level.".into()],
+            detail_messages: vec![TerminalDetail::ToTopLevel],
+            ..key_ask(None)
+        };
+        let line = line_of(&with_details);
+        assert!(
+            line.contains(r#""details":["To the top level."]"#)
+                && line.contains(r#""detail_messages":[{"detail":"to-top-level"}]"#),
+            "(ask with details): expected the lines and the messages | received: {line}"
+        );
+        assert_eq!(serde_json::from_str::<TerminalAsk>(&line).unwrap(), with_details);
+    }
+
+    /// #394: a client written before the messages reads an ask that carries them as it
+    /// read any ask, from the English lines, and ignores what it does not know.
+    #[test]
+    fn a_client_older_than_the_messages_reads_the_english_lines_of_a_new_daemon() {
+        let line = line_of(&TerminalAsk {
+            details: vec!["The folder holds 3 item(s).".into()],
+            detail_messages: vec![TerminalDetail::FolderHolds { items: 3 }],
+            ..key_ask(None)
+        });
+
+        /// The ask as a client written before the messages reads it.
+        #[derive(Deserialize)]
+        struct AskBeforeTheMessages {
+            ask: TerminalSecret,
+            #[serde(default)]
+            details: Vec<String>,
+        }
+        let older: AskBeforeTheMessages = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            (older.ask, older.details),
+            (TerminalSecret::Passphrase, vec!["The folder holds 3 item(s).".to_owned()]),
+            "(older client): expected the English line read as it always was"
+        );
+    }
+
+    /// #394: an ask from a daemon older than the messages has none, and a newer daemon's
+    /// message of a kind this client lacks reads as `Other` instead of failing the ask.
+    #[test]
+    fn a_client_reads_an_ask_from_an_older_or_a_newer_daemon() {
+        let from_older = r#"{"ask":"master-password","action":"empty-trash","subject":{"type":"database","path":"/v.kdbx"},"details":["To the top level."]}"#;
+        let ask: TerminalAsk = serde_json::from_str(from_older).unwrap();
+        assert_eq!(
+            (ask.details, ask.detail_messages),
+            (vec!["To the top level.".to_owned()], Vec::new()),
+            "(ask from an older daemon): expected the lines without messages"
+        );
+
+        let from_newer = r#"{"ask":"master-password","action":"empty-trash","subject":{"type":"database","path":"/v.kdbx"},"details":["To the top level.","A line of the future."],"detail_messages":[{"detail":"to-top-level"},{"detail":"line-of-the-future","with":1}]}"#;
+        let ask: TerminalAsk = serde_json::from_str(from_newer).unwrap();
+        assert_eq!(
+            ask.detail_messages,
+            [TerminalDetail::ToTopLevel, TerminalDetail::Other],
+            "(ask from a newer daemon): expected the unknown kind read as other"
+        );
+    }
+
     /// #208: a request names its vault beside the version; one that names none is for the
     /// default vault.
     #[test]
@@ -7780,6 +7875,7 @@ mod tests {
             }),
             rejected: None,
             details: Vec::new(),
+            detail_messages: Vec::new(),
             vault: None,
             confirm_word: None,
         };
@@ -7796,6 +7892,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: vec!["Policy: gate none (looser than the default)".into()],
+            detail_messages: Vec::new(),
             vault: None,
             confirm_word: None,
         };

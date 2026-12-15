@@ -24,8 +24,9 @@ use chaveiro_core::engine::Prompter;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
-    TerminalAction, TerminalAnswer, TerminalAsk, TerminalCodeSource, TerminalSecret,
-    TerminalSubject, WipingBufReader, read_terminal_answer, write_terminal_ask,
+    TerminalAction, TerminalAnswer, TerminalAsk, TerminalCodeSource, TerminalDetail,
+    TerminalNotMoved, TerminalPolicySetting, TerminalSecret, TerminalSubject, WipingBufReader,
+    read_terminal_answer, write_terminal_ask,
 };
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 
@@ -286,16 +287,24 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
     let details = match &request.action {
         prompt::Action::SaveSshKey { policy, folder, .. } => {
             let mut lines = vec![policy_summary(policy)];
-            lines.extend(folder.as_ref().map(|folder| format!("Folder: {folder:?}.")));
+            lines.extend(
+                folder.as_ref().map(|folder| TerminalDetail::Folder { folder: folder.clone() }),
+            );
             lines
         }
         // What the dialog shows: the key, and the policy it is served with again.
         prompt::Action::RestoreSshKey { algorithm, fingerprint, policy } => {
-            vec![format!("Key: {algorithm} {fingerprint}"), policy_summary(policy)]
+            vec![
+                TerminalDetail::Key {
+                    algorithm: algorithm.clone(),
+                    fingerprint: fingerprint.clone(),
+                },
+                policy_summary(policy),
+            ]
         }
         prompt::Action::CreateDatabase { key_file, key_file_new, key_derivation } => {
             let mut lines = key_file_lines(key_file.as_deref(), *key_file_new);
-            lines.push(format!("Key derivation: {key_derivation}"));
+            lines.push(TerminalDetail::KeyDerivation { key_derivation: key_derivation.clone() });
             lines
         }
         // Read before the current password and again before the new one.
@@ -307,11 +316,11 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         } => {
             let mut lines = Vec::new();
             if !new_password {
-                lines.push("The master password stays.".to_owned());
+                lines.push(TerminalDetail::MasterPasswordStays);
             }
             lines.extend(key_file_lines(key_file.as_deref(), *key_file_new));
             if *remove_key_file {
-                lines.push("The database will need no key file.".to_owned());
+                lines.push(TerminalDetail::NoKeyFileNeeded);
             }
             lines
         }
@@ -323,30 +332,34 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         | prompt::Action::DeleteFolder { .. }
         | prompt::Action::RestoreFolder { .. } => folder_lines(&request.action),
         prompt::Action::EmptyTrash { items, folders } => vec![
-            format!("The recycle bin holds {items} item(s) and {folders} folder(s)."),
-            "All of it is deleted for good: nothing can restore it afterwards.".to_owned(),
+            TerminalDetail::RecycleBinHolds { items: *items, folders: *folders },
+            TerminalDetail::RecycleBinDeletedForGood,
         ],
-        prompt::Action::RestoreHistory { number, saved, fields } => {
-            let saved = saved.as_ref().map(|saved| format!(", saved {saved}")).unwrap_or_default();
-            vec![
-                format!("Version {number}{saved}, changes: {}.", fields.join(", ")),
-                "The item as it is now goes into its history.".to_owned(),
-            ]
-        }
+        prompt::Action::RestoreHistory { number, saved, fields } => vec![
+            TerminalDetail::VersionRestored {
+                number: *number,
+                saved: saved.clone(),
+                fields: fields.clone(),
+            },
+            TerminalDetail::CurrentGoesToHistory,
+        ],
         prompt::Action::ChangeDatabaseSettings { changes } => changes
             .iter()
-            .map(|change| {
-                let marker = if change.loosens { " (loosens)" } else { "" };
-                format!("{}: {} -> {}{marker}", change.setting, change.from, change.to)
+            .map(|change| TerminalDetail::SettingChanged {
+                setting: change.setting.clone(),
+                from: change.from.clone(),
+                to: change.to.clone(),
+                loosens: change.loosens,
             })
             .collect(),
         prompt::Action::RemoveHistory { number, versions, saved } => vec![
-            match (number, saved) {
-                (Some(number), Some(saved)) => format!("Version {number}, saved {saved}."),
-                (Some(number), None) => format!("Version {number}."),
-                (None, _) => format!("All {versions} earlier version(s)."),
+            match number {
+                Some(number) => {
+                    TerminalDetail::VersionRemoved { number: *number, saved: saved.clone() }
+                }
+                None => TerminalDetail::VersionsRemoved { versions: *versions },
             },
-            "Deleted for good, with the passwords in them: nothing can restore them.".to_owned(),
+            TerminalDetail::VersionsDeletedForGood,
         ],
         _ => Vec::new(),
     };
@@ -360,7 +373,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         .as_ref()
         .map(|_| vault.clone().unwrap_or_else(|| CONFIRM_WORD.to_owned()));
     // Read first, before anything about the action: where the secret is about to go.
-    let details = request
+    let messages: Vec<TerminalDetail> = request
         .unapproved_source
         .as_ref()
         .map(unapproved_source_lines)
@@ -368,6 +381,8 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         .into_iter()
         .chain(details)
         .collect();
+    // The English line of each message is what a client that reads no messages shows.
+    let details = messages.iter().map(TerminalDetail::english).collect();
     Some(TerminalAsk {
         ask,
         action,
@@ -375,6 +390,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         code_source,
         rejected: None,
         details,
+        detail_messages: messages,
         vault,
         confirm_word,
     })
@@ -385,159 +401,127 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
 const CONFIRM_WORD: &str = "yes";
 
 /// What a terminal reads of a vault source the user has not approved: the dialog's
-/// warning, in English, as the terminal's other lines are.
-fn unapproved_source_lines(unapproved: &prompt::UnapprovedVaultSource) -> Vec<String> {
+/// warning, as messages the client words.
+fn unapproved_source_lines(unapproved: &prompt::UnapprovedVaultSource) -> Vec<TerminalDetail> {
+    let source = unapproved.source.clone();
     match &unapproved.approved {
         Some(approved) => vec![
-            format!(
-                "Warning: this vault now reads {}. The configuration you last approved had it \
-                 read {approved}.",
-                unapproved.source
-            ),
-            "Type the secret only if you made this change yourself.".to_owned(),
+            TerminalDetail::SourceChanged { source, approved: approved.clone() },
+            TerminalDetail::TypeIfYouChangedIt,
         ],
-        None if unapproved.unverified => vec![
-            format!(
-                "Warning: the configuration file names this vault, which reads {}, but the agent \
-                 has not yet checked that you approved it, and a program could have written it.",
-                unapproved.source
-            ),
-            "Type the secret only if you expected to type it here.".to_owned(),
-        ],
-        None => vec![
-            format!(
-                "Warning: no configuration you approved names this vault, which reads {}.",
-                unapproved.source
-            ),
-            "Type the secret only if you added this vault yourself.".to_owned(),
-        ],
+        None if unapproved.unverified => {
+            vec![TerminalDetail::SourceUnverified { source }, TerminalDetail::TypeIfExpected]
+        }
+        None => {
+            vec![TerminalDetail::SourceUnapproved { source }, TerminalDetail::TypeIfYouAddedIt]
+        }
     }
 }
 
 /// What a terminal reads of an approval of vault sources: each vault with the source it
 /// would read, whole, and the one the baseline names for it. The master password asked for
 /// after them is that of the vault that vouches, which is said last.
-fn approval_lines(sources: &[prompt::VaultSourceApproval]) -> Vec<String> {
-    let mut lines = vec![
-        "Approving these makes the agent trust them, and send them the secrets of the vault \
-         that reads them."
-            .to_owned(),
-    ];
+fn approval_lines(sources: &[prompt::VaultSourceApproval]) -> Vec<TerminalDetail> {
+    let mut lines = vec![TerminalDetail::ApprovalTrusts];
     for source in sources {
-        lines.push(format!("Vault {} would read {}", source.vault, source.identity));
+        lines.push(TerminalDetail::VaultWouldRead {
+            vault: source.vault.clone(),
+            identity: source.identity.clone(),
+        });
         lines.push(match &source.approved {
-            Some(approved) => format!("  the baseline you approved names {approved}"),
-            None => "  the baseline you approved does not name this vault".to_owned(),
+            Some(approved) => TerminalDetail::BaselineNames { approved: approved.clone() },
+            None => TerminalDetail::BaselineLacksVault,
         });
     }
-    lines.push(
-        "Type the master password of the vault that checks the baseline, only if you made \
-         this change yourself."
-            .to_owned(),
-    );
+    lines.push(TerminalDetail::ApprovalPassword);
     lines
 }
 
 /// What a terminal reads of a move: the two vaults, whose master password is asked for,
 /// and what the dialog would mark.
-fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<String> {
+fn move_lines(action: &prompt::Action, password_of: Option<&str>) -> Vec<TerminalDetail> {
     let prompt::Action::MoveItem { from, to, into, changes, left_behind, deletes_for_good, looser } =
         action
     else {
         return Vec::new();
     };
-    let mut lines = vec![format!("From vault {from:?} to vault {to:?}.")];
+    let mut lines = vec![TerminalDetail::MoveBetween { from: from.clone(), to: to.clone() }];
     // A merge changes an item that was already there: name it, and what changes in it, by name.
     if let Some(into) = into {
-        lines.push(format!("Merged into the item {into:?}."));
-        let named: Vec<&str> = changes
+        lines.push(TerminalDetail::MergedInto { item: into.clone() });
+        let named: Vec<String> = changes
             .iter()
             .filter_map(|change| match change {
-                prompt::LoginChange::Named { what } => Some(what.as_str()),
+                prompt::LoginChange::Named { what } => Some(what.clone()),
                 _ => None,
             })
             .collect();
         if !named.is_empty() {
-            lines.push(format!("Changes in it: {}.", named.join(", ")));
+            lines.push(TerminalDetail::MergeChanges { changes: named });
         }
     }
     if let Some(vault) = password_of {
-        lines.push(format!("The master password of vault {vault:?} approves it."));
+        lines.push(TerminalDetail::MasterPasswordOf { vault: vault.to_owned() });
     }
     if *looser {
-        lines.push(format!("Vault {to:?} asks less before it releases a secret than {from:?}."));
+        lines.push(TerminalDetail::LooserVault { from: from.clone(), to: to.clone() });
     }
     // An original deleted for good keeps nothing.
-    let kept = if *deletes_for_good { "" } else { ", kept with the original" };
+    let kept = !*deletes_for_good;
     for part in left_behind {
-        lines.push(match part {
-            prompt::LeftBehind::History { count } => {
-                format!("Not moved: {count} earlier version(s){kept}.")
-            }
-            prompt::LeftBehind::Tags { count } => format!("Not moved: {count} tag(s){kept}."),
-            prompt::LeftBehind::Folder { folder } => {
-                format!("Not moved: the folder {folder:?}; the new item is in none.")
-            }
-            prompt::LeftBehind::Passphrase => {
-                "Not moved: the key's passphrase; the key arrives without one.".to_owned()
-            }
-            prompt::LeftBehind::Expiry => "Not moved: the expiry date.".to_owned(),
-            prompt::LeftBehind::AutoType => "Not moved: the auto-type settings.".to_owned(),
-            prompt::LeftBehind::AutofillOnPageLoad => {
-                "Not moved: autofill on page load.".to_owned()
-            }
-            prompt::LeftBehind::PasswordDate => {
-                "Not moved: when the password last changed; the new item dates none.".to_owned()
-            }
-            prompt::LeftBehind::Icon => "Not moved: the icon.".to_owned(),
-            prompt::LeftBehind::References { count } => format!(
-                "Not moved: {count} entr(ies) that refer to this one, which will point at the \
-                 original in the trash."
-            ),
-            prompt::LeftBehind::Colours => "Not moved: the colours.".to_owned(),
-            prompt::LeftBehind::PluginData => {
-                "Not moved: the data plugins keep on the entry.".to_owned()
-            }
-            prompt::LeftBehind::QualityCheckOff => {
-                "Not moved: the password quality check, turned off; the new entry has it on."
-                    .to_owned()
-            }
-            prompt::LeftBehind::Protection { string } => {
-                format!(
-                    "Not moved: the protection of {string}; the new entry keeps it unprotected."
-                )
-            }
-            prompt::LeftBehind::LeftOut { what } => {
-                format!("Not moved: the {what}; the item it merges into keeps its own.")
-            }
+        lines.push(TerminalDetail::NotMoved {
+            part: match part {
+                prompt::LeftBehind::History { count } => {
+                    TerminalNotMoved::History { count: *count, kept }
+                }
+                prompt::LeftBehind::Tags { count } => {
+                    TerminalNotMoved::Tags { count: *count, kept }
+                }
+                prompt::LeftBehind::Folder { folder } => {
+                    TerminalNotMoved::Folder { folder: folder.clone() }
+                }
+                prompt::LeftBehind::Passphrase => TerminalNotMoved::Passphrase,
+                prompt::LeftBehind::Expiry => TerminalNotMoved::Expiry,
+                prompt::LeftBehind::AutoType => TerminalNotMoved::AutoType,
+                prompt::LeftBehind::AutofillOnPageLoad => TerminalNotMoved::AutofillOnPageLoad,
+                prompt::LeftBehind::PasswordDate => TerminalNotMoved::PasswordDate,
+                prompt::LeftBehind::Icon => TerminalNotMoved::Icon,
+                prompt::LeftBehind::References { count } => {
+                    TerminalNotMoved::References { count: *count }
+                }
+                prompt::LeftBehind::Colours => TerminalNotMoved::Colours,
+                prompt::LeftBehind::PluginData => TerminalNotMoved::PluginData,
+                prompt::LeftBehind::QualityCheckOff => TerminalNotMoved::QualityCheckOff,
+                prompt::LeftBehind::Protection { string } => {
+                    TerminalNotMoved::Protection { string: string.clone() }
+                }
+                prompt::LeftBehind::LeftOut { what } => {
+                    TerminalNotMoved::LeftOut { what: what.clone() }
+                }
+            },
         });
     }
     if *deletes_for_good {
-        lines.push(format!(
-            "Vault {from:?} has no trash: the original is deleted for good once the copy reads \
-             back."
-        ));
+        lines.push(TerminalDetail::NoTrash { vault: from.clone() });
     }
     lines
 }
 
 /// What a terminal reads of a folder write: what is done to the folder, as the dialog's facts
 /// say it, and what goes for good.
-fn folder_lines(action: &prompt::Action) -> Vec<String> {
+fn folder_lines(action: &prompt::Action) -> Vec<TerminalDetail> {
     match action {
-        prompt::Action::RenameFolder { to } => vec![format!("New name: {to:?}.")],
+        prompt::Action::RenameFolder { to } => vec![TerminalDetail::NewName { name: to.clone() }],
         prompt::Action::MoveFolder { into: Some(into) } => {
-            vec![format!("Into the folder {into:?}.")]
+            vec![TerminalDetail::IntoFolder { folder: into.clone() }]
         }
-        prompt::Action::MoveFolder { into: None } => vec!["To the top level.".to_owned()],
+        prompt::Action::MoveFolder { into: None } => vec![TerminalDetail::ToTopLevel],
         prompt::Action::TrashFolder { items } | prompt::Action::RestoreFolder { items } => {
-            vec![format!("The folder holds {items} item(s).")]
+            vec![TerminalDetail::FolderHolds { items: *items }]
         }
         prompt::Action::DeleteFolder { items } => vec![
-            format!("The folder holds {items} item(s)."),
-            "The database has no recycle bin turned on: the folder and everything in it are \
-             deleted for good."
-                .to_owned(),
+            TerminalDetail::FolderHolds { items: *items },
+            TerminalDetail::FolderDeletedForGood,
         ],
         _ => Vec::new(),
     }
@@ -545,30 +529,26 @@ fn folder_lines(action: &prompt::Action) -> Vec<String> {
 
 /// What a terminal reads of the key file a database will need: where it is, and whether
 /// the agent makes it.
-fn key_file_lines(key_file: Option<&str>, key_file_new: bool) -> Vec<String> {
+fn key_file_lines(key_file: Option<&str>, key_file_new: bool) -> Vec<TerminalDetail> {
     key_file
-        .map(|path| {
-            if key_file_new {
-                format!("Key file: {path} (made now: keep a copy, the database opens only with it)")
-            } else {
-                format!("Key file: {path}")
-            }
-        })
+        .map(|path| TerminalDetail::KeyFile { path: path.to_owned(), made_now: key_file_new })
         .into_iter()
         .collect()
 }
 
 /// The policy of a new SSH key on one line, as the configuration writes it, with each
 /// setting looser than the default marked: what the dialog shows, for a terminal.
-fn policy_summary(policy: &[prompt::PolicySetting]) -> String {
-    let settings: Vec<String> = policy
-        .iter()
-        .map(|setting| {
-            let mark = if setting.caution { " (looser than the default)" } else { "" };
-            format!("{} {}{mark}", setting.setting, setting.value)
-        })
-        .collect();
-    format!("Policy: {}", settings.join("; "))
+fn policy_summary(policy: &[prompt::PolicySetting]) -> TerminalDetail {
+    TerminalDetail::Policy {
+        settings: policy
+            .iter()
+            .map(|setting| TerminalPolicySetting {
+                setting: setting.setting.clone(),
+                value: setting.value.clone(),
+                caution: setting.caution,
+            })
+            .collect(),
+    }
 }
 
 /// The client's answer as a dialog would have given it. A terminal offers no retention
@@ -773,6 +753,7 @@ mod tests {
                 code_source: None,
                 rejected: None,
                 details: Vec::new(),
+                detail_messages: Vec::new(),
                 vault: None,
                 confirm_word: None,
             }
@@ -887,7 +868,7 @@ mod tests {
             looser: true,
         };
         assert_eq!(
-            move_lines(&action, Some("home")),
+            english(&move_lines(&action, Some("home"))),
             [
                 "From vault \"home\" to vault \"work\".",
                 "The master password of vault \"home\" approves it.",
@@ -915,12 +896,23 @@ mod tests {
             looser: false,
         };
         assert_eq!(
-            move_lines(&action, None),
+            english(&move_lines(&action, None)),
             [
                 "From vault \"home\" to vault \"work\".",
                 "Merged into the item \"GitHub (work)\".",
                 "Changes in it: password, password history.",
             ]
+        );
+        assert_eq!(
+            move_lines(&action, None),
+            [
+                TerminalDetail::MoveBetween { from: "home".into(), to: "work".into() },
+                TerminalDetail::MergedInto { item: "GitHub (work)".into() },
+                TerminalDetail::MergeChanges {
+                    changes: vec!["password".into(), "password history".into()]
+                },
+            ],
+            "(merge): expected each line as a message"
         );
     }
 
@@ -935,7 +927,7 @@ mod tests {
             deletes_for_good: false,
             looser: false,
         };
-        let lines = move_lines(&action, None);
+        let lines = english(&move_lines(&action, None));
         assert!(
             lines.contains(
                 &"Not moved: the notes; the item it merges into keeps its own.".to_owned()
@@ -1087,17 +1079,25 @@ mod tests {
         };
         let trashed = move_lines(&action(false), None);
         assert_eq!(
-            trashed[1..3],
+            english(&trashed[1..3]),
             [
                 "Not moved: 2 earlier version(s), kept with the original.",
                 "Not moved: 1 tag(s), kept with the original.",
             ]
         );
+        assert_eq!(
+            trashed[1],
+            TerminalDetail::NotMoved { part: TerminalNotMoved::History { count: 2, kept: true } }
+        );
         let deleted = move_lines(&action(true), None);
         assert_eq!(
-            deleted[1..3],
+            english(&deleted[1..3]),
             ["Not moved: 2 earlier version(s).", "Not moved: 1 tag(s)."],
             "(deleted for good): expected nothing said to be kept"
+        );
+        assert_eq!(
+            deleted[2],
+            TerminalDetail::NotMoved { part: TerminalNotMoved::Tags { count: 1, kept: false } }
         );
     }
 
@@ -1426,7 +1426,7 @@ mod tests {
             ask.details,
             ["The master password stays.", "The database will need no key file."]
         );
-        assert_eq!(key_file_lines(Some("/k.keyx"), false), ["Key file: /k.keyx"]);
+        assert_eq!(english(&key_file_lines(Some("/k.keyx"), false)), ["Key file: /k.keyx"]);
         assert!(key_file_lines(None, true).is_empty(), "(no key file): expected no line");
     }
 
@@ -1614,6 +1614,324 @@ mod tests {
             terminal_ask(&reload),
             None,
             "(reload asking for a passphrase): expected no terminal question"
+        );
+    }
+
+    /// The English line of each message.
+    fn english(lines: &[TerminalDetail]) -> Vec<String> {
+        lines.iter().map(TerminalDetail::english).collect()
+    }
+
+    /// A master password ask of `action` about a database, with no vault source in doubt.
+    fn detailed_request(action: prompt::Action) -> prompt::PromptRequest {
+        prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action,
+            subject: prompt::Subject::Database { path: "/home/ana/vault.kdbx".to_owned() },
+            ..passphrase_request(10_000)
+        }
+    }
+
+    /// #394: every line of an ask is also a message the client words in its own language,
+    /// and the English `details` are the words of those messages, so a client that reads
+    /// none shows the same lines.
+    #[test]
+    fn an_ask_sends_each_detail_line_as_a_message_and_as_its_english_words() {
+        let policy = vec![prompt::PolicySetting {
+            setting: "gate".into(),
+            value: "none".into(),
+            caution: true,
+        }];
+        let policy_message = TerminalDetail::Policy {
+            settings: vec![TerminalPolicySetting {
+                setting: "gate".into(),
+                value: "none".into(),
+                caution: true,
+            }],
+        };
+        let cases = [
+            (
+                prompt::Action::SaveSshKey {
+                    algorithm: "ED25519".into(),
+                    fingerprint: None,
+                    policy: policy.clone(),
+                    folder: Some("Work".into()),
+                },
+                vec![policy_message.clone(), TerminalDetail::Folder { folder: "Work".into() }],
+            ),
+            (
+                prompt::Action::RestoreSshKey {
+                    algorithm: "ED25519".into(),
+                    fingerprint: "SHA256:abc".into(),
+                    policy,
+                },
+                vec![
+                    TerminalDetail::Key {
+                        algorithm: "ED25519".into(),
+                        fingerprint: "SHA256:abc".into(),
+                    },
+                    policy_message,
+                ],
+            ),
+            (
+                prompt::Action::CreateDatabase {
+                    key_file: Some("/k.keyx".into()),
+                    key_file_new: true,
+                    key_derivation: "Argon2id".into(),
+                },
+                vec![
+                    TerminalDetail::KeyFile { path: "/k.keyx".into(), made_now: true },
+                    TerminalDetail::KeyDerivation { key_derivation: "Argon2id".into() },
+                ],
+            ),
+            (
+                prompt::Action::ChangeMasterKey {
+                    new_password: false,
+                    key_file: None,
+                    key_file_new: false,
+                    remove_key_file: true,
+                },
+                vec![TerminalDetail::MasterPasswordStays, TerminalDetail::NoKeyFileNeeded],
+            ),
+            (
+                prompt::Action::ApproveVaultSources {
+                    sources: vec![
+                        prompt::VaultSourceApproval {
+                            vault: "work".into(),
+                            identity: "https://w".into(),
+                            approved: Some("https://old".into()),
+                        },
+                        prompt::VaultSourceApproval {
+                            vault: "home".into(),
+                            identity: "~/h.kdbx".into(),
+                            approved: None,
+                        },
+                    ],
+                },
+                vec![
+                    TerminalDetail::ApprovalTrusts,
+                    TerminalDetail::VaultWouldRead {
+                        vault: "work".into(),
+                        identity: "https://w".into(),
+                    },
+                    TerminalDetail::BaselineNames { approved: "https://old".into() },
+                    TerminalDetail::VaultWouldRead {
+                        vault: "home".into(),
+                        identity: "~/h.kdbx".into(),
+                    },
+                    TerminalDetail::BaselineLacksVault,
+                    TerminalDetail::ApprovalPassword,
+                ],
+            ),
+            (
+                prompt::Action::RenameFolder { to: "Money".into() },
+                vec![TerminalDetail::NewName { name: "Money".into() }],
+            ),
+            (
+                prompt::Action::MoveFolder { into: Some("Home".into()) },
+                vec![TerminalDetail::IntoFolder { folder: "Home".into() }],
+            ),
+            (prompt::Action::MoveFolder { into: None }, vec![TerminalDetail::ToTopLevel]),
+            (
+                prompt::Action::TrashFolder { items: 3 },
+                vec![TerminalDetail::FolderHolds { items: 3 }],
+            ),
+            (
+                prompt::Action::DeleteFolder { items: 2 },
+                vec![
+                    TerminalDetail::FolderHolds { items: 2 },
+                    TerminalDetail::FolderDeletedForGood,
+                ],
+            ),
+            (
+                prompt::Action::EmptyTrash { items: 4, folders: 1 },
+                vec![
+                    TerminalDetail::RecycleBinHolds { items: 4, folders: 1 },
+                    TerminalDetail::RecycleBinDeletedForGood,
+                ],
+            ),
+            (
+                prompt::Action::RestoreHistory {
+                    number: 2,
+                    saved: Some("2026-12-01 10:00:00 UTC".into()),
+                    fields: vec!["password".into()],
+                },
+                vec![
+                    TerminalDetail::VersionRestored {
+                        number: 2,
+                        saved: Some("2026-12-01 10:00:00 UTC".into()),
+                        fields: vec!["password".into()],
+                    },
+                    TerminalDetail::CurrentGoesToHistory,
+                ],
+            ),
+            (
+                prompt::Action::RemoveHistory { number: Some(2), versions: 5, saved: None },
+                vec![
+                    TerminalDetail::VersionRemoved { number: 2, saved: None },
+                    TerminalDetail::VersionsDeletedForGood,
+                ],
+            ),
+            (
+                prompt::Action::RemoveHistory { number: None, versions: 5, saved: None },
+                vec![
+                    TerminalDetail::VersionsRemoved { versions: 5 },
+                    TerminalDetail::VersionsDeletedForGood,
+                ],
+            ),
+            (
+                prompt::Action::ChangeDatabaseSettings {
+                    changes: vec![prompt::PolicyChange {
+                        setting: "name".into(),
+                        from: "Home".into(),
+                        to: "Work".into(),
+                        loosens: false,
+                    }],
+                },
+                vec![TerminalDetail::SettingChanged {
+                    setting: "name".into(),
+                    from: "Home".into(),
+                    to: "Work".into(),
+                    loosens: false,
+                }],
+            ),
+            (
+                prompt::Action::MoveItem {
+                    from: "home".into(),
+                    to: "work".into(),
+                    into: None,
+                    changes: Vec::new(),
+                    left_behind: vec![
+                        prompt::LeftBehind::Passphrase,
+                        prompt::LeftBehind::Expiry,
+                        prompt::LeftBehind::AutoType,
+                        prompt::LeftBehind::AutofillOnPageLoad,
+                        prompt::LeftBehind::PasswordDate,
+                        prompt::LeftBehind::Icon,
+                        prompt::LeftBehind::Colours,
+                        prompt::LeftBehind::PluginData,
+                        prompt::LeftBehind::QualityCheckOff,
+                        prompt::LeftBehind::References { count: 3 },
+                        prompt::LeftBehind::Protection { string: "Notes".into() },
+                        prompt::LeftBehind::LeftOut { what: "notes".into() },
+                    ],
+                    deletes_for_good: true,
+                    looser: true,
+                },
+                [
+                    TerminalDetail::MoveBetween { from: "home".into(), to: "work".into() },
+                    TerminalDetail::MasterPasswordOf { vault: "work".into() },
+                    TerminalDetail::LooserVault { from: "home".into(), to: "work".into() },
+                ]
+                .into_iter()
+                .chain(
+                    [
+                        TerminalNotMoved::Passphrase,
+                        TerminalNotMoved::Expiry,
+                        TerminalNotMoved::AutoType,
+                        TerminalNotMoved::AutofillOnPageLoad,
+                        TerminalNotMoved::PasswordDate,
+                        TerminalNotMoved::Icon,
+                        TerminalNotMoved::Colours,
+                        TerminalNotMoved::PluginData,
+                        TerminalNotMoved::QualityCheckOff,
+                        TerminalNotMoved::References { count: 3 },
+                        TerminalNotMoved::Protection { string: "Notes".into() },
+                        TerminalNotMoved::LeftOut { what: "notes".into() },
+                    ]
+                    .map(|part| TerminalDetail::NotMoved { part }),
+                )
+                .chain([TerminalDetail::NoTrash { vault: "home".into() }])
+                .collect(),
+            ),
+        ];
+        for (action, expected) in cases {
+            let mut request = detailed_request(action.clone());
+            // The vault the ask names beside several is the one whose password approves a move.
+            request.vault = Some("work".to_owned());
+            let ask = terminal_ask(&request).unwrap();
+            assert_eq!(ask.detail_messages, expected, "(messages of {action:?})");
+            assert_eq!(ask.details, english(&expected), "(english lines of {action:?})");
+        }
+    }
+
+    /// #394: the three warnings of a source nobody approved, and what each says to do.
+    #[test]
+    fn the_warning_of_an_unapproved_source_is_sent_as_messages_too() {
+        let unapproved = |approved: Option<&str>, unverified| prompt::UnapprovedVaultSource {
+            source: "/b.kdbx".to_owned(),
+            approved: approved.map(str::to_owned),
+            identity: String::new(),
+            audit_words: None,
+            unverified,
+        };
+        for (source, expected) in [
+            (
+                unapproved(Some("/a.kdbx"), false),
+                [
+                    TerminalDetail::SourceChanged {
+                        source: "/b.kdbx".into(),
+                        approved: "/a.kdbx".into(),
+                    },
+                    TerminalDetail::TypeIfYouChangedIt,
+                ],
+            ),
+            (
+                unapproved(None, true),
+                [
+                    TerminalDetail::SourceUnverified { source: "/b.kdbx".into() },
+                    TerminalDetail::TypeIfExpected,
+                ],
+            ),
+            (
+                unapproved(None, false),
+                [
+                    TerminalDetail::SourceUnapproved { source: "/b.kdbx".into() },
+                    TerminalDetail::TypeIfYouAddedIt,
+                ],
+            ),
+        ] {
+            let request = prompt::PromptRequest {
+                action: prompt::Action::Login,
+                subject: prompt::Subject::Vault {
+                    account: "ana@example.com".to_owned(),
+                    server: "https://v".to_owned(),
+                },
+                unapproved_source: Some(source.clone()),
+                ..detailed_request(prompt::Action::Login)
+            };
+            let ask = terminal_ask(&request).unwrap();
+            assert_eq!(ask.detail_messages, expected, "(messages of {source:?})");
+            assert_eq!(ask.details, english(&expected), "(english lines of {source:?})");
+        }
+    }
+
+    /// #394: the messages travel on the wire beside the English lines.
+    #[test]
+    fn an_ask_on_the_wire_carries_the_english_lines_and_the_messages() {
+        let (pair, client) = ConnectedPair::new();
+        let request = detailed_request(prompt::Action::EmptyTrash { items: 4, folders: 1 });
+
+        let (outcome, _, asks, _) = converse(&pair, &request, &|| false, client, |mut user| {
+            let ask = user.next_ask().unwrap();
+            user.type_secret(PASSPHRASE);
+            vec![ask]
+        });
+
+        assert!(matches!(outcome, AskOutcome::Answered), "received: {outcome:?}");
+        assert_eq!(
+            asks[0].details,
+            [
+                "The recycle bin holds 4 item(s) and 1 folder(s).",
+                "All of it is deleted for good: nothing can restore it afterwards."
+            ]
+        );
+        assert_eq!(
+            asks[0].detail_messages,
+            [
+                TerminalDetail::RecycleBinHolds { items: 4, folders: 1 },
+                TerminalDetail::RecycleBinDeletedForGood
+            ]
         );
     }
 

@@ -22,6 +22,8 @@ use chaveiro_proto::{
 };
 use zeroize::Zeroizing;
 
+use crate::terminal_detail::detail_lines;
+
 /// Asks on `device` what the agent wants to know.
 pub struct TerminalPrompter<D> {
     device: D,
@@ -51,8 +53,9 @@ impl<D: TerminalDevice> TerminalPrompter<D> {
         if let Some(vault) = &ask.vault {
             let _ = self.device.write_text(&tr!("Vault: {vault}\n", vault = vault));
         }
-        // Read first, as the dialog shows them: what a typed answer approves.
-        for line in &ask.details {
+        // Read first, as the dialog shows them: what a typed answer approves. Worded here,
+        // in the user's language; the agent's English lines stand in for any it cannot word.
+        for line in detail_lines(ask) {
             let _ = self.device.write_text(&format!("{line}\n"));
         }
         let Some(prompt) = prompt_for(ask) else {
@@ -302,6 +305,7 @@ mod tests {
 
     use chaveiro_i18n::{Language, with_language};
     use chaveiro_platform::terminal::{ReadCanceller, read_cancelled};
+    use chaveiro_proto::TerminalDetail;
 
     use super::*;
 
@@ -427,6 +431,7 @@ mod tests {
             code_source: None,
             rejected: None,
             details: Vec::new(),
+            detail_messages: Vec::new(),
             vault: None,
             confirm_word: None,
         }
@@ -696,6 +701,53 @@ mod tests {
             !only_vault.contains("Vault"),
             "(unlock of the only vault): expected no vault line | received: {only_vault:?}"
         );
+    }
+
+    /// #394: the lines of an ask are worded in the user's language when the agent sends
+    /// them as messages, and shown as the agent wrote them when it sends English only.
+    #[test]
+    fn the_details_of_an_ask_speak_the_users_language_when_the_agent_sends_messages() {
+        let ask_with = |details: Vec<String>, detail_messages: Vec<TerminalDetail>| TerminalAsk {
+            action: TerminalAction::Move,
+            details,
+            detail_messages,
+            ..ask(
+                TerminalSecret::MasterPassword,
+                TerminalSubject::VaultItem { item: "GitHub".into() },
+            )
+        };
+        let shown = |ask: &TerminalAsk, language| {
+            with_language(language, || {
+                let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("hunter2\n"));
+                prompter.answer(ask, &still_waiting);
+                prompter.device.shown
+            })
+        };
+        let messages = vec![
+            TerminalDetail::MoveBetween { from: "home".into(), to: "work".into() },
+            TerminalDetail::MergedInto { item: "GitHub (work)".into() },
+        ];
+        let english: Vec<String> = messages.iter().map(TerminalDetail::english).collect();
+        let new_agent = ask_with(english.clone(), messages);
+        let old_agent = ask_with(english, Vec::new());
+
+        assert_eq!(
+            shown(&new_agent, Language::BrazilianPortuguese),
+            "Do cofre \"home\" para o cofre \"work\".\nMesclado no item \"GitHub (work)\".\n\
+             Senha mestra, para GitHub: \n",
+            "(new agent, pt-BR): expected the lines in Portuguese"
+        );
+        let in_english = "From vault \"home\" to vault \"work\".\n\
+                          Merged into the item \"GitHub (work)\".\n\
+                          Master password, for GitHub: \n";
+        assert_eq!(shown(&new_agent, Language::English), in_english, "(new agent, English)");
+        assert_eq!(
+            shown(&old_agent, Language::BrazilianPortuguese),
+            "From vault \"home\" to vault \"work\".\nMerged into the item \"GitHub (work)\".\n\
+             Senha mestra, para GitHub: \n",
+            "(old agent, pt-BR): expected the agent's English lines as they came"
+        );
+        assert_eq!(shown(&old_agent, Language::English), in_english, "(old agent, English)");
     }
 
     #[test]
