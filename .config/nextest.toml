@@ -34,6 +34,16 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = '''binary_id(chaveiro-gui::bin/chaveiro-gui) & test(/^headless_tests::(a_hover_hint_does_not_outlive_the_button_it_named|an_icon_only_button_names_itself_on_hover_and_the_hint_leaves_with_the_pointer)$/)'''
 threads-required = "num-test-threads"
 
+# Two tests with no wait in them that only take long when the machine is busy. The dialog
+# test draws every example request at three height limits in each language: about 12 s of
+# CPU in a debug build on Linux, so a run beside other builds stretches it past the default
+# 60 s. The catalogs test reads every source file, and each read through a Windows drive
+# mounted in WSL waits on the disk. Neither can hang on a clock, so a hung one still ends,
+# four minutes in.
+[[profile.default.overrides]]
+filter = '''(package(chaveiro-prompt) & test(headless_tests::every_request_renders)) | (package(chaveiro-i18n) & test(the_catalogs_follow_the_text_in_the_sources))'''
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 # Two children each read their writable private memory with mach_vm_read. Reading the
 # whole address space took 40 s to over 180 s on a macOS runner; the bounded search stays
 # far below that, and its output carries a `::notice::` with what it read and how long.

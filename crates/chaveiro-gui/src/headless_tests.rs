@@ -602,6 +602,16 @@ impl<'display> FixtureWindow<'display> {
         }
     }
 
+    /// Hands the workers' results to the shell until `daemon` has been asked for `wanted`
+    /// `times` times, or [`PATIENCE`] is over. A request goes out on a worker thread, which a
+    /// loaded machine may start long after the window asked.
+    fn pump_until_asked(&self, daemon: &RecordingDaemon, wanted: &str, times: usize) {
+        let started = Instant::now();
+        while requests_named(daemon, wanted).len() < times && started.elapsed() < PATIENCE {
+            self.pump(Duration::from_millis(5));
+        }
+    }
+
     /// Draws the window at each width; returns what went wrong.
     fn render_widths(&self, screen: &str) -> Vec<String> {
         let mut failures = Vec::new();
@@ -3165,8 +3175,10 @@ fn replaceable_window(
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
         .unwrap_or_else(|error| panic!("{error}"));
-    // The subscription says this process is the daemon's window.
-    window.pump(Duration::from_millis(100));
+    // The subscription says this process is the daemon's window, and the poll that follows
+    // it is the second status request (the first came with opening): the window then
+    // knows it is the daemon's, however long the subscription took to open.
+    window.pump_until_asked(&daemon, "status", 2);
     window.shell.search("fastmail");
     (window, daemon)
 }
@@ -3202,6 +3214,9 @@ fn a_window_hidden_after_a_reveal_asks_for_a_new_process_and_one_without_keeps_i
         .unwrap_or_else(|error| panic!("{error}"));
 
     window.shell.hide_to_tray();
+    // Waits for the request, then gives a second one a moment to show: the first assertion
+    // fails only if none came within the patience, and the wait cannot hide a second one.
+    window.pump_until_asked(&daemon, "replace-window", 1);
     window.pump(Duration::from_millis(200));
 
     let asked = requests_named(&daemon, "replace-window");

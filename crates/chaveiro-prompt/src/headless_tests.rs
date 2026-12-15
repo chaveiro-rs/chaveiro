@@ -927,6 +927,10 @@ fn the_confirmation_field_reports_the_keyboard_as_the_first_field_does() {
     use chaveiro_platform::secure_input::HEARTBEAT;
 
     let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    // The display's clock moves only where this test moves it. The 250 ms heartbeat then
+    // comes once, when the test lets that time pass, and never between the activity changes
+    // below, however long a loaded machine takes to get from one to the next.
+    let clock = display.hold_clock();
     let name = "keepass-create.json";
     let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
         .unwrap_or_else(|error| panic!("{error}"));
@@ -940,7 +944,7 @@ fn the_confirmation_field_reports_the_keyboard_as_the_first_field_does() {
     press(&window, slint::platform::Key::Return).unwrap_or_else(|error| panic!("{error}"));
     redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
     reports.borrow_mut().clear();
-    thread::sleep(HEARTBEAT + Duration::from_millis(100));
+    clock.advance(HEARTBEAT + Duration::from_millis(100));
     redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
     let beats = reports.borrow().clone();
     assert!(
