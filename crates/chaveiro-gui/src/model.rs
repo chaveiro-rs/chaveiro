@@ -18,8 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaveiro_i18n::{tr, trn};
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, Response, SecretText, SshKey,
-    SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultItem, VaultItemType, VaultMoved,
-    VaultQuickUnlock, VaultRow, VaultState, VaultStatus, VaultWritten, capability,
+    SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultFolderWritten, VaultItem,
+    VaultItemType, VaultMoved, VaultQuickUnlock, VaultRow, VaultState, VaultStatus, VaultWritten,
+    capability,
 };
 
 use crate::activity::{ActivityFilter, ActivityLog};
@@ -27,6 +28,7 @@ use crate::catalog::{Catalog, FolderFilter};
 use crate::custom_fields::CustomEdit;
 use crate::daemon::DaemonError;
 use crate::fields::{FieldLook, FieldSource, FieldSpec, fields_of, item_type_words};
+use crate::folder_panel::{FolderAction, FolderGates, FolderPanel, FolderWriting};
 use crate::item_editor::{ItemEdit, ItemEditor, ItemKind};
 use crate::key_creator::{KeyCreator, NewKeyEdit};
 use crate::login_editor::{LoginEdit, LoginEditor};
@@ -39,7 +41,7 @@ use crate::view::{
     WritesView,
 };
 use crate::words::{self, WriteKind};
-use crate::worker::{Event, FieldPurpose, ItemWrite, Job, NewKeySource};
+use crate::worker::{Event, FieldPurpose, FolderWrite, ItemWrite, Job, NewKeySource};
 use chaveiro_clipboard::{CLEAR_AFTER, ClearOutcome, ClipboardWatch, SecretClipboard};
 
 /// How long a revealed secret stays visible.
@@ -437,6 +439,8 @@ pub struct AppModel {
     requests_made: u64,
     /// The trash whose dialog is up.
     moving: Option<Moving>,
+    /// The folders panel of a KeePass database, and the folder write whose dialog is up.
+    folder_panel: FolderPanel,
     /// The item to select once the list is read again: the one just saved.
     select_after_fetch: Option<String>,
 
@@ -505,6 +509,7 @@ impl AppModel {
             write_refusals: HashMap::new(),
             requests_made: 0,
             moving: None,
+            folder_panel: FolderPanel::default(),
             select_after_fetch: None,
             activity: ActivityLog::default(),
             settings: SettingsPage::default(),
@@ -881,7 +886,7 @@ impl AppModel {
             }
             // The field asked for went with its vault; a request of the vault shown now is
             // not this one's to end.
-            Job::GetField { .. } | Job::FetchTrash => Vec::new(),
+            Job::GetField { .. } | Job::FetchTrash | Job::FetchFolders => Vec::new(),
             // Switching vaults waits for these, so they end here only if the vault went
             // away meanwhile: the notice they leave is still the user's to read.
             _ => self.finished(job, outcome, now),
@@ -1011,6 +1016,7 @@ impl AppModel {
         }
         self.close_idle_login_editor();
         self.close_idle_key_creator();
+        self.folder_panel.forget();
         self.select_after_fetch = None;
     }
 
@@ -1056,11 +1062,27 @@ impl AppModel {
                             Some(words::refusal_words(tr!("list the items"), &error));
                     }
                 }
-                Vec::new()
+                // Another read is already due (a folder write landed while this one was on
+                // its way): its answer is the one that carries the new folder paths. A read
+                // that failed does not hold the forms back for good.
+                if !self.items_stale {
+                    self.folder_panel.items_read();
+                }
+                // The items changed (an event, a sync, a write): the folders may have too.
+                // Not while a read of them is on its way or a write of theirs waits: that
+                // write's answer reads them.
+                self.read_folders_if_idle().into_iter().collect()
             }
             Job::FetchTrash => {
                 self.trash_arrived(outcome);
                 Vec::new()
+            }
+            Job::FetchFolders => {
+                self.folders_arrived(outcome);
+                Vec::new()
+            }
+            Job::WriteFolder { write, what } => {
+                self.folder_write_finished(write, &what, outcome, now)
             }
             // Lock all holds no action slot: its answer only asks how things are now.
             Job::LockVaults => self.vaults_locked(outcome, now),
@@ -1832,9 +1854,12 @@ impl AppModel {
         }
     }
 
-    /// A write waits for the daemon's dialog: a form's save, a trash or a restore.
+    /// A write waits for the daemon's dialog: a form's save, a trash or a restore, or a
+    /// change to a folder.
     fn write_waiting(&self) -> bool {
-        self.moving.is_some() || self.form_waiting_write().is_some()
+        self.moving.is_some()
+            || self.form_waiting_write().is_some()
+            || self.folder_panel.writing().is_some()
     }
 
     /// The write whose dialog the open form waits for.
@@ -1849,13 +1874,15 @@ impl AppModel {
     }
 
     /// Whether a new item may be created now: the vault is open on its own items, no form
-    /// is, and nothing waits for the dialog.
+    /// is, nothing waits for the dialog, and the items are not older than a folder write (a
+    /// form opened then would hold folder names that no longer exist).
     fn can_open_new(&self) -> bool {
         !self.form_open()
             && self.trash.is_none()
             && self.unlocked()
             && self.write_block(None, false).is_none()
             && !self.write_waiting()
+            && !self.folder_panel.items_outdated()
     }
 
     /// Whether the agent creates items of `kind`, as the list of what it supports says.
@@ -1884,6 +1911,7 @@ impl AppModel {
     /// vault is out of reach, the trash is listed, or the agent does not write.
     pub fn open_new_login(&mut self) {
         if self.can_open_new() {
+            self.folder_panel.close();
             self.login_editor = Some(
                 LoginEditor::new_login()
                     .taking_kinds(self.takes_kinds())
@@ -1896,6 +1924,7 @@ impl AppModel {
     /// agent creates that kind.
     pub fn open_new_item(&mut self, kind: ItemKind) {
         if self.can_open_new() && self.creates(kind) {
+            self.folder_panel.close();
             self.item_editor = Some(
                 ItemEditor::new_item(kind)
                     .taking_kinds(self.takes_kinds())
@@ -1907,7 +1936,11 @@ impl AppModel {
     /// Opens the form of the selected item's type on it: the login form for a login, the
     /// item form for a note, a card or an identity.
     pub fn open_edit(&mut self) {
-        if self.form_open() || !self.unlocked() || self.write_waiting() {
+        if self.form_open()
+            || !self.unlocked()
+            || self.write_waiting()
+            || self.folder_panel.items_outdated()
+        {
             return;
         }
         let Some(item) = self.selected_item() else { return };
@@ -1924,6 +1957,10 @@ impl AppModel {
             self.item_editor = ItemEditor::edit(item).map(|editor| {
                 editor.taking_kinds(kinds).taking_order(order).taking_folders(folders)
             });
+        }
+        // The form takes the panel's place beside the list.
+        if self.form_open() {
+            self.folder_panel.close();
         }
     }
 
@@ -2093,6 +2130,19 @@ impl AppModel {
             self.vault_notice = Some(Notice::lasting(Tone::Neutral, text));
             return vec![Effect::Withdraw(moving.write)];
         }
+        if let Some(writing) = self.folder_panel.write_ended() {
+            let text = match (writing.action, writing.for_good) {
+                (FolderAction::Rename, _) => tr!("Withdrawn: no folder renamed."),
+                (FolderAction::Move, _) => tr!("Withdrawn: no folder moved."),
+                (FolderAction::Remove, false) => {
+                    tr!("Withdrawn: no folder moved to the recycle bin.")
+                }
+                (FolderAction::Remove, true) => tr!("Withdrawn: no folder deleted."),
+                (FolderAction::Restore, _) => tr!("Withdrawn: no folder restored."),
+            };
+            self.vault_notice = Some(Notice::lasting(Tone::Neutral, text));
+            return vec![Effect::Withdraw(writing.write)];
+        }
         Vec::new()
     }
 
@@ -2122,6 +2172,8 @@ impl AppModel {
             if self.form_open() || self.write_waiting() || !self.unlocked() || !self.restores() {
                 return Vec::new();
             }
+            // The trash lists items, not folders: the panel is for the vault's own items.
+            self.folder_panel.close();
             let vault = std::mem::take(&mut self.catalog);
             let vault_selected = self.selected.take();
             self.trash = Some(TrashListing {
@@ -2288,6 +2340,270 @@ impl AppModel {
         self.vault_notice = None;
         let what = ItemWrite::MoveTo { item_id, to: to.to_owned() };
         vec![Effect::Run(Job::WriteItem { write, what })]
+    }
+
+    // The folders of a KeePass database.
+
+    /// Whether the folders panel may be on: an unlocked database whose agent lists folders,
+    /// shown on its own items rather than the trash. Group names only: no secret passes
+    /// through the panel.
+    fn folders_listed(&self) -> bool {
+        self.unlocked()
+            && self.offers().is_database()
+            && self.trash.is_none()
+            && self.capable("vault-folders") == Some(true)
+    }
+
+    /// What the panel's actions may do now: the vault takes writes, no form is open and no
+    /// write waits, the items are not older than a folder write, and the agent knows the
+    /// request.
+    fn folder_gates(&self) -> FolderGates {
+        let takes = |request: &str| self.capable(request) == Some(true);
+        FolderGates {
+            can_open: self.folders_listed(),
+            free: self.write_block(None, false).is_none()
+                && !self.write_waiting()
+                && !self.form_open()
+                && !self.folder_panel.items_outdated(),
+            takes: [
+                takes("vault-folder-rename"),
+                takes("vault-folder-move"),
+                takes("vault-folder-remove"),
+                takes("vault-folder-restore"),
+            ],
+            deletes_for_good: self.trash_deletes_for_good(),
+        }
+    }
+
+    /// Opens the folders panel in the detail's place, with the folder the list is filtered
+    /// to selected, and reads the folders. A form that is open keeps its place and says why
+    /// the panel did not open: it holds the folder name of its item as it was read, and a
+    /// folder change under it would leave the form saving to a path that no longer exists.
+    pub fn open_folders(&mut self, now: Instant) -> Vec<Effect> {
+        if self.folder_panel.is_open() || !self.folders_listed() {
+            return Vec::new();
+        }
+        if self.form_open() {
+            self.vault_notice = Some(Notice::passing(
+                Tone::Caution,
+                tr!("Save or cancel the open form first: it holds a folder name that a change to \
+                     the folders would leave behind."),
+                now,
+            ));
+            return Vec::new();
+        }
+        let filtered = match &self.folder {
+            FolderFilter::Named(path) => Some(path.clone()),
+            FolderFilter::All | FolderFilter::Unfiled => None,
+        };
+        self.folder_panel.open(filtered.as_deref());
+        self.vault_notice = None;
+        vec![Effect::Run(Job::FetchFolders)]
+    }
+
+    /// Closes the folders panel, unless its write waits for the dialog: that one is
+    /// withdrawn first.
+    pub fn close_folders(&mut self) {
+        if self.folder_panel.writing().is_none() {
+            self.folder_panel.close();
+        }
+    }
+
+    /// Selects the folder at `index` of the panel's list.
+    pub fn select_folder(&mut self, index: usize) {
+        self.folder_panel.select(index);
+    }
+
+    /// Takes in what is typed in the panel's rename input.
+    pub fn type_folder_name(&mut self, text: String) {
+        self.folder_panel.type_rename(text);
+    }
+
+    /// Chooses the place the selected folder moves to, as an index of the panel's targets.
+    pub fn choose_folder_target(&mut self, index: usize) {
+        self.folder_panel.choose_target(index);
+    }
+
+    /// Sends `action` on the selected folder to the agent, which asks in its own dialog.
+    /// Nothing happens when the panel does not allow it now.
+    pub fn change_folder(&mut self, action: FolderAction) -> Vec<Effect> {
+        let gates = self.folder_gates();
+        let Some(what) = self.folder_panel.write_for(action, &gates) else { return Vec::new() };
+        let write = self.next_request();
+        self.folder_panel.write_started(FolderWriting {
+            write,
+            action,
+            folder: what.folder().to_owned(),
+            for_good: action == FolderAction::Remove && gates.deletes_for_good,
+        });
+        self.vault_notice = None;
+        vec![Effect::Run(Job::WriteFolder { write, what })]
+    }
+
+    /// Reads the folders again when the panel is open and nothing is changing them.
+    fn read_folders_if_idle(&mut self) -> Option<Effect> {
+        if !self.folder_panel.is_idle() || !self.folders_listed() {
+            return None;
+        }
+        self.folder_panel.reading();
+        Some(Effect::Run(Job::FetchFolders))
+    }
+
+    /// Reads the folders again whatever the panel is doing, if it is open.
+    fn read_folders_now(&mut self) -> Option<Effect> {
+        if !self.folder_panel.is_open() {
+            return None;
+        }
+        self.folder_panel.reading();
+        Some(Effect::Run(Job::FetchFolders))
+    }
+
+    /// The answer to the read of the folders.
+    fn folders_arrived(&mut self, outcome: Result<Response, DaemonError>) {
+        // Closed, locked or switched meanwhile: nothing is waiting for this list.
+        if !self.folder_panel.is_open() {
+            return;
+        }
+        self.folder_panel.arrived(match outcome {
+            Ok(Response::VaultFolders { folders }) => Ok(folders),
+            Ok(_) => Err(answered_otherwise_words().to_owned()),
+            Err(error) => Err(words::refusal_words(tr!("list the folders"), &error)),
+        });
+    }
+
+    /// The answer to a change of a folder. A change that went through is followed whether
+    /// or not its wait was withdrawn: the dialog may have been answered a moment before.
+    fn folder_write_finished(
+        &mut self,
+        write: u64,
+        what: &FolderWrite,
+        outcome: Result<Response, DaemonError>,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let writing = self.folder_panel.writing().filter(|writing| writing.write == write);
+        let (ours, for_good) = (writing.is_some(), writing.is_some_and(|writing| writing.for_good));
+        if ours {
+            self.folder_panel.write_ended();
+        }
+        let kind = match what.action() {
+            FolderAction::Rename => WriteKind::FolderRename,
+            FolderAction::Move => WriteKind::FolderMove,
+            FolderAction::Remove if for_good => WriteKind::FolderDelete,
+            FolderAction::Remove => WriteKind::FolderRemove,
+            FolderAction::Restore => WriteKind::FolderRestore,
+        };
+        let mut effects = vec![Effect::PollNow];
+        match outcome {
+            Ok(Response::VaultFolderWritten(written)) => {
+                effects.extend(self.fetch_items_now());
+                effects.extend(self.read_folders_now());
+                // The items on screen name folders by paths this write may have changed.
+                self.folder_panel.outdate_items();
+                self.follow_folder_write(what, &written);
+                self.vault_notice = Some(Self::folder_written_notice(what, &written, now));
+            }
+            Ok(_) => {
+                if ours {
+                    self.vault_notice =
+                        Some(Notice::lasting(Tone::Danger, answered_otherwise_words()));
+                }
+            }
+            Err(error) => {
+                if let DaemonError::Refused(refusal) = &error {
+                    match refusal.reason.as_deref() {
+                        // The folder is not where the list had it: another client changed it.
+                        Some(
+                            "folder-not-found" | "folder-trashed" | "folder-not-trashed"
+                            | "ambiguous-folder",
+                        ) => effects.extend(self.read_folders_now()),
+                        // Another client saved first, or the file could not be read: what the
+                        // window shows may be old, and its forms must not start from it.
+                        Some("conflict" | "unavailable") => {
+                            self.folder_panel.outdate_items();
+                            effects.extend(self.fetch_items_now());
+                            effects.extend(self.read_folders_now());
+                        }
+                        _ => {}
+                    }
+                }
+                if ours {
+                    let (tone, text) = words::write_failure_words(kind, &error);
+                    self.vault_notice = Some(Notice::lasting(tone, text));
+                }
+            }
+        }
+        effects
+    }
+
+    /// Moves the list's folder filter along with a folder that was renamed or moved, or
+    /// off a folder that was removed: the filter names a path.
+    fn follow_folder_write(&mut self, what: &FolderWrite, written: &VaultFolderWritten) {
+        let FolderFilter::Named(filtered) = &self.folder else { return };
+        let old = what.folder();
+        let below =
+            filtered.strip_prefix(old).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+        match (what, below, &written.now_at) {
+            (FolderWrite::Rename { .. } | FolderWrite::Move { .. }, Some(rest), Some(now_at)) => {
+                self.folder = FolderFilter::Named(format!("{now_at}{rest}"));
+            }
+            (FolderWrite::Remove { .. }, Some(_), _) => self.folder = FolderFilter::All,
+            _ => {}
+        }
+        match (what, &written.now_at) {
+            (FolderWrite::Remove { .. }, _) | (_, None) => self.folder_panel.deselect(),
+            (_, Some(now_at)) => self.folder_panel.select_path(now_at, false),
+        }
+    }
+
+    /// What the vault line says after a change of a folder went through.
+    fn folder_written_notice(
+        what: &FolderWrite,
+        written: &VaultFolderWritten,
+        now: Instant,
+    ) -> Notice {
+        let folder = &written.folder;
+        let now_at = written.now_at.as_deref().unwrap_or(folder);
+        if let Some(problem) = &written.sync_problem {
+            return Notice::lasting(
+                Tone::Caution,
+                tr!(
+                    "Changed the folder {folder}, but this device shows the change only after \
+                     the next sync: {problem}",
+                    folder = folder,
+                    problem = problem
+                ),
+            );
+        }
+        let text = match what {
+            FolderWrite::Rename { .. } => {
+                tr!("Renamed the folder {folder} to {now_at}.", folder = folder, now_at = now_at)
+            }
+            FolderWrite::Move { .. } => {
+                tr!("Moved the folder {folder} to {now_at}.", folder = folder, now_at = now_at)
+            }
+            FolderWrite::Remove { .. } if written.deleted_for_good => trn!(
+                "Deleted the folder {folder} and its {count} item for good; it cannot be \
+                 restored.",
+                "Deleted the folder {folder} and its {count} items for good; it cannot be \
+                 restored.",
+                u64::from(written.items),
+                folder = folder,
+                count = written.items
+            ),
+            FolderWrite::Remove { .. } => trn!(
+                "Moved the folder {folder} and its {count} item to the recycle bin; the folders \
+                 list can restore it.",
+                "Moved the folder {folder} and its {count} items to the recycle bin; the folders \
+                 list can restore it.",
+                u64::from(written.items),
+                folder = folder,
+                count = written.items
+            ),
+            FolderWrite::Restore { .. } => {
+                tr!("Restored the folder {folder} to {now_at}.", folder = folder, now_at = now_at)
+            }
+        };
+        Notice::passing(Tone::Good, text, now)
     }
 
     /// Reads the items again, now or right after the fetch on its way.
@@ -2503,6 +2819,9 @@ impl AppModel {
     /// What a write waits for in the daemon's dialog, in words.
     fn write_wait_words(&self) -> String {
         let master = self.vault().and_then(|vault| vault.cli_gate.as_deref()) == Some("master");
+        if let Some(writing) = self.folder_panel.writing() {
+            return writing.wait_words(master);
+        }
         // One whole sentence for each answer and action, so no language has to glue pieces.
         match &self.moving {
             Some(Moving { item_id, to: Some(to), .. }) => {
@@ -3172,6 +3491,9 @@ impl AppModel {
         if let Some(item) = self.catalog.get(index) {
             let id = Some(item.id.clone());
             self.select_id(id);
+            // The detail of the item takes the panel's place; a panel with a write waiting
+            // stays, for its Withdraw.
+            self.close_folders();
             return Vec::new();
         }
         let Some((vault, id)) = self.other_item_at(index - self.catalog.len()) else {
@@ -3939,6 +4261,7 @@ impl AppModel {
             vaults: self.vault_entries(),
             marks_vaults: self.marks_vaults(),
             search_elsewhere: self.vault_to_search_from().is_some(),
+            folders: self.folder_panel.view(&self.folder_gates()),
         }
     }
 

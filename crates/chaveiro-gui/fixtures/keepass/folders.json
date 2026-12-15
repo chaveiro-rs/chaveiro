@@ -1,0 +1,6 @@
+{
+  "live": ["Work", "Work/Reports", "Home", "Archive"],
+  "bin": [
+    {"path": "Old projects", "restores_to": "Work", "items": 2}
+  ]
+}

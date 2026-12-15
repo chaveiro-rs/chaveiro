@@ -155,7 +155,9 @@ trash.
 [Quick unlock](security.md#quick-unlock) works as for an account. The agent reads the
 file again when it changes, and the list follows. Reading, searching and copying fields,
 and the SSH keys of the file, work as for an account. With an agent that does not write
-to databases yet, the window offers none of the writes.
+to databases yet, the window offers none of the writes. The folders of the file, empty ones
+and those in the recycle bin included, can be renamed, moved, removed and restored; see
+[The folders of a KeePass database](#the-folders-of-a-keepass-database).
 
 **SSH keys.** Every key the agent serves: its name, type and fingerprint, whether it lives in
 a key file or the vault, whether it is unlocked and for how long, what each use requires,
@@ -335,6 +337,44 @@ dialog, as any write does, and waits with **Withdraw**. Once restored, the windo
 to the vault's items and selects the item. SSH key items come back the same way; the window
 asks nothing of its own. New items and edits are off while the trash is shown. An agent
 that does not list `vault-trashed` and `vault-restore` leaves Trash out of the filter.
+
+## The folders of a KeePass database
+
+The **Folders** button in the toolbar of an unlocked [KeePass
+database](#what-it-shows) opens a list of its folders in the detail's place,
+and closes it again (`Esc` does too). The folder filter beside the search is built from the
+items, so it cannot show a folder with nothing in it or one in the recycle bin; this list is
+what the agent reads from the file, `chaveiro vault folder list` too. Subfolders sit under
+their folder, each with the count of items it holds, subfolders included, and the folders in
+the recycle bin come last, marked as such. Opening the panel while the list is filtered to a
+folder selects that folder. A Bitwarden vault has no such button: its agent refuses the
+requests.
+
+Select a folder to change it:
+
+- **Rename** takes one name, with no `/` and not empty. The window says so under the box and
+  keeps the button off until the name fits and differs from the folder's own.
+- **Move to** lists the top level and every other folder, leaving out the folder, its
+  subfolders, the folder it is in, and any folder that already holds one of the same name.
+- **Move to the recycle bin** removes the folder and what it holds. In a database whose
+  recycle bin is turned off the button reads **Delete for good**, and the line under it
+  says the items cannot be restored.
+- **Restore** is all a folder in the recycle bin offers: it goes back to the folder it was
+  removed from, with its items.
+
+Each change goes through the agent's dialog, as any write does, and waits with **Withdraw**
+(`Esc`). Once it went through, the window reads the folders and the items again and shows
+what was done, or the agent's reason when it refused, for instance when another program
+changed the file meanwhile and nothing was written. A change that was withdrawn but already
+approved still shows its result. The buttons are off while a change waits, and in a vault
+that cannot be written to: a database an older agent only reads still lists its folders.
+Where the agent lacks one of the four requests, that button is off.
+
+An item's form keeps the folder path it was opened with, which a rename or a move would
+leave behind. So the panel does not open, and no change goes through, while a form is open:
+the window says to save or cancel the form first. Opening a form closes the panel. After a
+change, **New login** and **Edit** wait until the items have been read again, a moment, so
+a form never starts from the old path.
 
 ## New SSH keys
 
@@ -575,6 +615,7 @@ copies the same way and clears after the same time, and the notes below hold for
 | `Ctrl+Shift+T` | Show the trash, or go back to the vault's items |
 | `Ctrl+Shift+R`, `Enter` in a trashed item's details | Restore the selected item, after the agent's dialog |
 | `Enter` / `Esc` in the login form | Save / cancel; while the dialog is up, `Esc` withdraws |
+| `Enter` / `Esc` in the folders panel | Rename the selected folder (in the name box) / close the panel; while the dialog is up, `Esc` withdraws |
 | `Ctrl+G` in the login form | Open or close the password generator |
 | `Ctrl+R` | Sync; in Activity, read the log again |
 | `Ctrl+L` | Lock the vault |
@@ -667,7 +708,7 @@ state:
 | `write-denied` | The `vault` fixture whose first write dialog is denied |
 | `quick-unlock` | A locked vault with quick unlock on |
 | `quick-unlock-unavailable` | Quick unlock where Windows Hello cannot run |
-| `keepass`, `keepass-locked` | A KeePass database, unlocked and locked: two logins (one with a one-time code), a note and two SSH keys. The window offers writes and no login or sync, edits an SSH key's name, notes, folder and policy, and the fixture refuses a login as the agent does |
+| `keepass`, `keepass-locked` | A KeePass database, unlocked and locked: two logins (one with a one-time code), a note and two SSH keys. The window offers writes and no login or sync, edits an SSH key's name, notes, folder and policy, and the fixture refuses a login as the agent does. `keepass` also lists empty folders and one in the recycle bin (`folders.json`), and renames, moves, removes and restores them as the agent does, refusals included |
 | `keepass-read-only` | The same database as an agent that does not write to databases reports it: no login, sync or write, and the fixture refuses them |
 | `keepass-missing` | A database file that does not exist: the unavailable screen with the agent's reason |
 

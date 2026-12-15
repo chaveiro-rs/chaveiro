@@ -23,6 +23,7 @@
 //! | `secrets.json` | made-up field values by item id: `{"<id>": {"password": "..."}}` |
 //! | `trash.json` | the answer to `vault-trashed`: the items in the trash; none when absent |
 //! | `audit.json` | the answer to `audit-tail`: records, oldest first; none when absent |
+//! | `folders.json` | the folders of a KeePass database, the empty ones and those in the recycle bin too; the folders of the items when absent |
 //!
 //! The secrets are invented for the fixtures and protect nothing. The records of
 //! `audit.json` are moved in time when the scenario opens, keeping the gaps between them,
@@ -35,7 +36,8 @@
 //! trashed or restored after its dialog shows in the next `vault-items` and
 //! `vault-trashed`, and passwords come from `chaveiro-passgen`, the agent's generator. The
 //! scenario names the items the account would not write and the edits the server takes for
-//! a conflict, so those answers can be seen.
+//! a conflict, so those answers can be seen. A KeePass database also lists, renames, moves,
+//! removes and restores its folders, and a Bitwarden vault refuses those as the agent does.
 //!
 //! Quick unlock is off and available unless the scenario says otherwise, whatever system
 //! the fixture runs on; turning it on waits for the dialog, as an unlock does. An agent
@@ -46,6 +48,7 @@
 //! `policy_answers`, as a policy edit does. An agent older than events does not know the
 //! settings requests.
 
+mod folders;
 pub mod several_vaults;
 
 use std::collections::HashMap;
@@ -121,7 +124,8 @@ pub struct Scenario {
     /// organization's item, say. Edits and trashes of them are refused before any dialog.
     pub write_refusals: HashMap<String, String>,
     /// Items whose edit the server refuses after the dialog, as when another device
-    /// changed them since the last sync.
+    /// changed them since the last sync. A path in it names a folder of a KeePass database
+    /// whose change fails the same way.
     pub write_conflicts: Vec<String>,
     /// Behave as an agent older than the writes of notes, cards and identities and than
     /// the trash: its status lists none of their requests, it answers them as unknown,
@@ -167,6 +171,15 @@ const ITEM_TYPE_REQUESTS: [&str; 8] = [
     "vault-trashed",
 ];
 
+/// The requests an agent older than the folders of a KeePass database does not know.
+const FOLDER_REQUESTS: [&str; 5] = [
+    "vault-folders",
+    "vault-folder-rename",
+    "vault-folder-move",
+    "vault-folder-remove",
+    "vault-folder-restore",
+];
+
 /// The canned data and what the session changed in it.
 #[derive(Debug)]
 struct FixtureState {
@@ -181,6 +194,8 @@ struct FixtureState {
     /// How many items the session created, for their made-up ids.
     created: usize,
     items: Vec<VaultItem>,
+    /// The folders of a KeePass database, which a folder write changes with its items.
+    folders: folders::FolderTree,
     /// The items in the trash, which keep their secrets for a restore.
     trash: Vec<VaultItem>,
     /// Every item's made-up values by id, the trash's included. Besides the secrets by
@@ -469,6 +484,11 @@ impl FixtureDaemon {
             }
             (None, None) => Vec::new(),
         };
+        let mut folders: folders::FolderTree = match find_file(&directories, "folders.json") {
+            Some(path) => read_json(&path, "the folders of a database")?,
+            None => folders::FolderTree::default(),
+        };
+        folders.include_folders_of(&items);
         let mut items = items;
         let mut trash: Vec<VaultItem> = match find_file(&directories, "trash.json") {
             Some(path) => read_json(&path, "a list of vault items")?,
@@ -546,6 +566,7 @@ impl FixtureDaemon {
                 created: 0,
                 keys,
                 items,
+                folders,
                 trash,
                 secrets,
                 audit,
@@ -1342,6 +1363,7 @@ impl FixtureDaemon {
                 listed.retain(|name| {
                     !ITEM_TYPE_REQUESTS.contains(&name.as_str())
                         && !QUICK_UNLOCK_REQUESTS.contains(&name.as_str())
+                        && !FOLDER_REQUESTS.contains(&name.as_str())
                 });
             }
             status.capabilities = Some(listed);
@@ -2147,6 +2169,18 @@ impl FixtureDaemon {
         name: &str,
         withdrawal: Option<&Withdrawal>,
     ) -> Result<(), DaemonError> {
+        self.ask_in_dialog(wanted.operation(), &wanted.purpose(), name, withdrawal)
+    }
+
+    /// The dialog of the write `operation`, which the audit log records as `purpose` when
+    /// the scenario denies it, about the subject `name`.
+    fn ask_in_dialog(
+        &self,
+        operation: &str,
+        purpose: &str,
+        name: &str,
+        withdrawal: Option<&Withdrawal>,
+    ) -> Result<(), DaemonError> {
         const LOOK_EVERY: Duration = Duration::from_millis(20);
         let answered_at = Instant::now() + Duration::from_millis(self.scenario.dialog_ms);
         while Instant::now() < answered_at {
@@ -2155,8 +2189,7 @@ impl FixtureDaemon {
                     ErrorCode::NotApproved,
                     "cancelled",
                     format!(
-                        "({}): expected an approval in the dialog | received: the request was withdrawn",
-                        wanted.operation()
+                        "({operation}): expected an approval in the dialog | received: the request was withdrawn"
                     ),
                 ));
             }
@@ -2173,7 +2206,7 @@ impl FixtureDaemon {
         }
         self.record_audit(AuditEvent {
             subject: Some(name.to_owned()),
-            purpose: Some(wanted.purpose()),
+            purpose: Some(purpose.to_owned()),
             reason: Some("user-denied".to_owned()),
             ..AuditEvent::new(AuditAction::Write, AuditOutcome::Denied)
         });
@@ -2181,8 +2214,7 @@ impl FixtureDaemon {
             ErrorCode::NotApproved,
             "user-denied",
             format!(
-                "({}): expected an approval in the dialog | received: the dialog was denied",
-                wanted.operation()
+                "({operation}): expected an approval in the dialog | received: the dialog was denied"
             ),
         ))
     }
@@ -2768,6 +2800,10 @@ impl FixtureDaemon {
             | Request::VaultEditIdentity { .. }
             | Request::VaultEditSshKey { .. }
             | Request::VaultRestore { .. }
+            | Request::VaultFolderRename { .. }
+            | Request::VaultFolderMove { .. }
+            | Request::VaultFolderRemove { .. }
+            | Request::VaultFolderRestore { .. }
                 if !vault.supports.write =>
             {
                 refused(chaveiro_proto::SourceOperation::Write)
@@ -2989,15 +3025,40 @@ impl FixtureDaemon {
                 &FixtureWrite::EditTyped { item, write: TypedWrite::of_ssh_key_changes(changes) },
                 withdrawal,
             ),
-            // The window sends none of these: they are commands of the CLI.
-            Request::VaultKeepassCreate { .. }
-            | Request::VaultKeepassChangeKey { .. }
-            | Request::VaultMove { .. }
-            | Request::VaultFolders { .. }
+            // An agent older than events or item types is older than the folders too.
+            Request::VaultFolders { .. }
             | Request::VaultFolderRename { .. }
             | Request::VaultFolderMove { .. }
             | Request::VaultFolderRemove { .. }
-            | Request::VaultFolderRestore { .. } => Err(refusal(
+            | Request::VaultFolderRestore { .. }
+                if self.scenario.without_events || self.scenario.without_item_types =>
+            {
+                Err(refusal(
+                    ErrorCode::UnknownRequest,
+                    format!(
+                        "(request): expected a request this daemon knows | received: {:?}",
+                        request.name()
+                    ),
+                ))
+            }
+            Request::VaultFolders { .. } => self.list_folders(),
+            Request::VaultFolderRename { folder, name } => {
+                self.write_folder(&folders::FolderChange::Rename { folder, name }, withdrawal)
+            }
+            Request::VaultFolderMove { folder, parent } => self.write_folder(
+                &folders::FolderChange::Move { folder, parent: parent.as_deref() },
+                withdrawal,
+            ),
+            Request::VaultFolderRemove { folder } => {
+                self.write_folder(&folders::FolderChange::Remove { folder }, withdrawal)
+            }
+            Request::VaultFolderRestore { folder } => {
+                self.write_folder(&folders::FolderChange::Restore { folder }, withdrawal)
+            }
+            // The window sends none of these: they are commands of the CLI.
+            Request::VaultKeepassCreate { .. }
+            | Request::VaultKeepassChangeKey { .. }
+            | Request::VaultMove { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,
                 format!(
                     "(request): expected a request the window sends | received: {:?}",

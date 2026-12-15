@@ -599,6 +599,30 @@ pub enum WriteKind {
     NewKey,
     /// A move of an item to another vault.
     Move,
+    /// A folder given a new name.
+    FolderRename,
+    /// A folder moved into another folder, or to the top level.
+    FolderMove,
+    /// A folder moved to the recycle bin.
+    FolderRemove,
+    /// A folder deleted for good, in a database with no recycle bin.
+    FolderDelete,
+    /// A folder brought back from the recycle bin.
+    FolderRestore,
+}
+
+impl WriteKind {
+    /// The write changes a folder, not an item.
+    const fn is_folder(self) -> bool {
+        matches!(
+            self,
+            Self::FolderRename
+                | Self::FolderMove
+                | Self::FolderRemove
+                | Self::FolderDelete
+                | Self::FolderRestore
+        )
+    }
 }
 
 /// What a move that did not go through means, for the reasons only a move gives: the
@@ -721,18 +745,26 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
     let not_done = match kind {
         WriteKind::Save => tr!("Not saved"),
         WriteKind::Trash => tr!("Not moved to the trash"),
-        WriteKind::Delete => tr!("Not deleted"),
-        WriteKind::Restore => tr!("Not restored"),
+        WriteKind::Delete | WriteKind::FolderDelete => tr!("Not deleted"),
+        WriteKind::Restore | WriteKind::FolderRestore => tr!("Not restored"),
         WriteKind::NewKey => tr!("Not created"),
-        WriteKind::Move => tr!("Not moved"),
+        WriteKind::Move | WriteKind::FolderMove => tr!("Not moved"),
+        WriteKind::FolderRename => tr!("Not renamed"),
+        WriteKind::FolderRemove => tr!("Not moved to the recycle bin"),
     };
     // The action as the verb phrase after "before you" and "then": an infinitive in
     // Portuguese.
     let again = match kind {
         WriteKind::Save => tr!("save again"),
-        WriteKind::Trash | WriteKind::Delete | WriteKind::Restore | WriteKind::Move => {
-            tr!("try again")
-        }
+        WriteKind::Trash
+        | WriteKind::Delete
+        | WriteKind::Restore
+        | WriteKind::Move
+        | WriteKind::FolderRename
+        | WriteKind::FolderMove
+        | WriteKind::FolderRemove
+        | WriteKind::FolderDelete
+        | WriteKind::FolderRestore => tr!("try again"),
         WriteKind::NewKey => tr!("create it again"),
     };
     let DaemonError::Refused(refusal) = error else {
@@ -743,6 +775,11 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
             WriteKind::Restore => tr!("restore it"),
             WriteKind::NewKey => tr!("create the key"),
             WriteKind::Move => tr!("move it to the other vault"),
+            WriteKind::FolderRename => tr!("rename the folder"),
+            WriteKind::FolderMove => tr!("move the folder"),
+            WriteKind::FolderRemove => tr!("move the folder to the recycle bin"),
+            WriteKind::FolderDelete => tr!("delete the folder for good"),
+            WriteKind::FolderRestore => tr!("restore the folder"),
         };
         return (Tone::Danger, refusal_words(doing, error));
     };
@@ -788,6 +825,57 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
                 "{not_done}: no account is logged in on this device. Log in, then {again}.",
                 not_done = not_done,
                 again = again
+            ),
+        ),
+        // The folder reasons come before the item ones that share a name with them: a
+        // conflict of a folder is the whole database, and `unavailable` is a file.
+        (_, Some("folder-not-found" | "folder-trashed" | "folder-not-trashed"))
+            if kind.is_folder() =>
+        {
+            (
+                Tone::Caution,
+                tr!(
+                    "{not_done}: the folder is no longer where this window listed it. The list \
+                     is read again.",
+                    not_done = not_done
+                ),
+            )
+        }
+        (
+            _,
+            Some(
+                "ambiguous-folder"
+                | "invalid-folder-name"
+                | "invalid-folder"
+                | "nothing-to-change"
+                | "name-taken"
+                | "named-by-entry"
+                | "not-a-keepass-database",
+            ),
+        ) if kind.is_folder() => (
+            Tone::Caution,
+            tr!(
+                "{not_done}: nothing changed.\n{message}",
+                not_done = not_done,
+                message = refusal.message
+            ),
+        ),
+        (_, Some("conflict")) if kind.is_folder() => (
+            Tone::Caution,
+            tr!(
+                "{not_done}: the database changed elsewhere since this window read it, so \
+                 nothing was written. The folders are read again; make the change again.",
+                not_done = not_done
+            ),
+        ),
+        (_, Some("unavailable")) if kind.is_folder() => (
+            Tone::Danger,
+            tr!(
+                "{not_done}: the database could not be read or written. The folders are read \
+                 again; look at them before you {again}.\n{message}",
+                not_done = not_done,
+                again = again,
+                message = refusal.message
             ),
         ),
         (_, Some("conflict")) => (
@@ -985,6 +1073,87 @@ mod tests {
             assert!(
                 got_tone == tone && text.contains(words),
                 "({kind:?}, {error:?}): expected {tone:?} with {words:?} | received: {got_tone:?}, {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn folder_failures_name_the_action_and_show_the_agents_message_only_where_it_helps() {
+        let cli_hint = "`chaveiro vault folder list` shows them";
+        let message = format!("(vault folder rename \"Work\"): expected a name | {cli_hint}");
+        let with_reason = |code: ErrorCode, reason: &str| {
+            DaemonError::Refused(ControlError::new(code, message.clone()).with_reason(reason))
+        };
+        let cases = [
+            (
+                WriteKind::FolderRename,
+                with_reason(ErrorCode::Failed, "folder-not-found"),
+                Tone::Caution,
+                "Not renamed: the folder is no longer where this window listed it",
+                false,
+            ),
+            (
+                WriteKind::FolderRestore,
+                with_reason(ErrorCode::Failed, "folder-not-trashed"),
+                Tone::Caution,
+                "Not restored: the folder is no longer where this window listed it",
+                false,
+            ),
+            (
+                WriteKind::FolderMove,
+                with_reason(ErrorCode::Failed, "name-taken"),
+                Tone::Caution,
+                "Not moved: nothing changed.\n(vault folder rename",
+                true,
+            ),
+            (
+                WriteKind::FolderRemove,
+                with_reason(ErrorCode::Failed, "named-by-entry"),
+                Tone::Caution,
+                "Not moved to the recycle bin: nothing changed.",
+                true,
+            ),
+            (
+                WriteKind::FolderDelete,
+                with_reason(ErrorCode::Failed, "conflict"),
+                Tone::Caution,
+                "Not deleted: the database changed elsewhere since this window read it, so \
+                 nothing was written.",
+                false,
+            ),
+            (
+                WriteKind::FolderRename,
+                with_reason(ErrorCode::Failed, "unavailable"),
+                Tone::Danger,
+                "Not renamed: the database could not be read or written.",
+                true,
+            ),
+            (
+                WriteKind::FolderRename,
+                with_reason(ErrorCode::NotApproved, "user-denied"),
+                Tone::Neutral,
+                "Not renamed: denied in the dialog.",
+                false,
+            ),
+            (
+                WriteKind::FolderRename,
+                DaemonError::Failed("(socket): broken pipe".into()),
+                Tone::Danger,
+                "rename the folder",
+                false,
+            ),
+        ];
+        for (kind, error, tone, words, shows_message) in cases {
+            let (got_tone, text) = write_failure_words(kind, &error);
+            assert!(
+                got_tone == tone && text.contains(words),
+                "({kind:?}, {error:?}): expected {tone:?} with {words:?} | received: {got_tone:?}, {text:?}"
+            );
+            assert_eq!(
+                text.contains(cli_hint),
+                shows_message,
+                "({kind:?}): expected the agent's message {} | received: {text:?}",
+                if shows_message { "shown" } else { "left out" }
             );
         }
     }
