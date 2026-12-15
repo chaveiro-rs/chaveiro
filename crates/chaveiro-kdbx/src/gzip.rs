@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The gzip container (RFC 1952) over `miniz_oxide`'s raw inflate.
+//! The gzip container (RFC 1952) over `miniz_oxide`'s raw inflate and deflate.
 //!
 //! The container is parsed here, not by a library: the header fields, the 32 KiB window
 //! growth policy, the output cap and the CRC-32 and size checks of the trailer. The output
-//! is a [`Zeroizing`] buffer, and growing it moves into a new zeroizing buffer, so no
-//! plaintext is left behind in a freed allocation.
+//! of [`gunzip`] is a [`Zeroizing`] buffer, and growing it moves into a new zeroizing
+//! buffer, so no plaintext is left behind in a freed allocation. [`gzip_compress`] wipes
+//! the compressor's own copies of its input.
 
+use miniz_oxide::deflate::core::{
+    CompressorOxide, TDEFLFlush, TDEFLStatus, compress_to_output, create_comp_flags_from_zip_params,
+};
 use miniz_oxide::inflate::TINFLStatus;
 use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
@@ -151,10 +155,39 @@ fn header_length(input: &[u8]) -> Result<usize, KdbxError> {
     Ok(input.len() - header.remaining())
 }
 
+/// Deflates `data` at level 6, as `miniz_oxide::deflate::compress_to_vec` does, and wipes
+/// the compressor before it is freed.
+///
+/// The compressor keeps a copy of the data it read: the 32 KiB window, the buffer of
+/// literals and matches, and the output it staged. `compress_to_vec` frees them as they
+/// stand, so whatever secret `data` held (an SSH key's attachment, say) stays in freed
+/// memory. [`CompressorOxide::reset`] zero-fills them, and `black_box` keeps the compiler
+/// from dropping those writes as dead stores right before the free.
+fn deflate_wiping_the_compressor(data: &[u8]) -> Vec<u8> {
+    const LEVEL: i32 = 6;
+    // No zlib header (window bits 0), the default strategy: what `compress_to_vec` asks.
+    let mut compressor = CompressorOxide::new(create_comp_flags_from_zip_params(LEVEL, 0, 0));
+    let mut deflated = Vec::with_capacity(data.len() / 2 + 64);
+    // The sink always takes what it is given, so one call with `Finish` reads all of `data`.
+    let (status, _) = compress_to_output(&mut compressor, data, TDEFLFlush::Finish, |chunk| {
+        deflated.extend_from_slice(chunk);
+        true
+    });
+    compressor.reset();
+    std::hint::black_box(&mut compressor);
+    drop(compressor);
+    assert!(
+        status == TDEFLStatus::Done,
+        "(deflate of {} bytes): expected Done | received: {status:?}",
+        data.len()
+    );
+    deflated
+}
+
 /// Wraps `data` in a gzip member, with the CRC-32 and size trailer [`gunzip`] checks.
 pub(crate) fn gzip_compress(data: &[u8]) -> Vec<u8> {
     let mut member = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-    member.extend(miniz_oxide::deflate::compress_to_vec(data, 6));
+    member.extend(deflate_wiping_the_compressor(data));
     member.extend(crc32fast::hash(data).to_le_bytes());
     // The trailer holds the size modulo 2^32, as RFC 1952 says.
     member.extend((data.len() as u32).to_le_bytes());
@@ -184,6 +217,25 @@ mod tests {
             (0..200_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
         let packed = gzip_compress(&data);
         assert_eq!(gunzip(&packed, 1 << 20).unwrap().as_slice(), data.as_slice());
+    }
+
+    #[test]
+    fn the_wiping_compressor_writes_the_stream_compress_to_vec_writes() {
+        let noise: Vec<u8> =
+            (0..70_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        for (name, data) in [
+            ("empty", Vec::new()),
+            ("short", b"-----BEGIN OPENSSH PRIVATE KEY-----".to_vec()),
+            ("repeated", vec![7u8; 100_000]),
+            ("noise past the window", noise),
+        ] {
+            let ours = deflate_wiping_the_compressor(&data);
+            let theirs = miniz_oxide::deflate::compress_to_vec(&data, 6);
+            assert_eq!(
+                ours, theirs,
+                "(deflate of {name} data): expected the stream compress_to_vec writes"
+            );
+        }
     }
 
     #[test]

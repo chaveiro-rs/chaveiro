@@ -771,6 +771,59 @@ fn an_ssh_key_edit_changes_its_strings_and_group_and_leaves_its_attachments_as_t
 }
 
 #[test]
+fn adding_editing_trashing_and_restoring_an_ssh_key_leave_no_unwiped_copy_of_its_private_key() {
+    use crate::test_support::freed_memory::unwiped_copies_freed;
+
+    let scratch = Scratch::new("write-ssh-key-freed");
+    scratch.hold_bytes(&written_database_with_bin(&Kdbx4Writer::new(), Vec::new()));
+    let mut account = reopened(&scratch);
+    let private_key = ssh_fixture("id_ed25519_plain");
+    // A run of the key's own text, as the attachment holds it.
+    let body = private_key.lines().nth(2).unwrap().trim().to_owned();
+    let (public, _) = inspect_private_key_text(&private_key).unwrap();
+    let item = SshKeyItem {
+        name: "deploy".to_owned(),
+        private_key: Zeroizing::new(private_key),
+        public_key: public.authorized_keys_line("").unwrap(),
+        fingerprint: public.fingerprint.clone(),
+        notes: None,
+        fields: vec![CustomField::text("chaveiro.gate", "master")],
+        favorite: false,
+        folder_id: None,
+    };
+
+    // Each write saves the database, reads the file back and, here as in the daemon, serves
+    // the key list again.
+    let mut id = String::new();
+    let added = unwiped_copies_freed(body.as_bytes(), || {
+        id = run_ok(&mut account, VaultWrite::CreateSshKey(&item)).item_id;
+    });
+    let edited = unwiped_copies_freed(body.as_bytes(), || {
+        let EditableItem::SshKey(mut details) = account.editable_item(&id).unwrap() else {
+            panic!("(editable item {id}): expected an SSH key");
+        };
+        details.notes = secret("rotated 2026-12");
+        run_ok(&mut account, VaultWrite::UpdateSshKey { id: &id, item: &details });
+    });
+    let trashed = unwiped_copies_freed(body.as_bytes(), || {
+        run_ok(&mut account, VaultWrite::Trash { id: &id });
+    });
+    let restored = unwiped_copies_freed(body.as_bytes(), || {
+        run_ok(&mut account, VaultWrite::Restore { id: &id });
+    });
+    let listed = unwiped_copies_freed(body.as_bytes(), || {
+        drop(account.ssh_keys());
+        drop(account.ssh_private_key(&id).unwrap());
+    });
+    assert_eq!(
+        (added, edited, trashed, restored, listed),
+        (0, 0, 0, 0, 0),
+        "(unwiped copies of the private key freed by an add, an edit, a trash, a restore and \
+         a read of the key): expected none | received: those counts"
+    );
+}
+
+#[test]
 fn an_edit_that_changes_nothing_writes_nothing() {
     let scratch = Scratch::new("write-no-change");
     let mut writer = Kdbx4Writer::new();
