@@ -120,6 +120,52 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
     panic!("(waiting for {what}): expected it within 20 s | received: not yet");
 }
 
+/// A vault whose notice still differs from what the baseline says of its source now.
+#[derive(Debug, PartialEq)]
+struct StaleNotice {
+    vault: String,
+    baseline_says: Option<UnapprovedVaultSource>,
+    vault_reads: Option<UnapprovedVaultSource>,
+}
+
+/// The vaults whose notice the daemon has not refreshed since the baseline last changed.
+fn stale_notices(state: &DaemonState) -> Vec<StaleNotice> {
+    state
+        .vaults
+        .iter()
+        .filter_map(|vault| {
+            let baseline_says =
+                state.baseline.unapproved_source(&vault.name, &vault.configured_source);
+            let vault_reads = vault.service.unapproved_source();
+            (baseline_says != vault_reads).then(|| StaleNotice {
+                vault: vault.name.clone(),
+                baseline_says,
+                vault_reads,
+            })
+        })
+        .collect()
+}
+
+/// Waits for an unlock's key to verify the baseline and for every vault's notice to follow
+/// it. The key is offered on another thread, which marks the baseline verified and only
+/// then refreshes the notices, so `has_verified()` alone leaves a window in which a vault
+/// still reads the warning from before.
+fn wait_for_the_verified_baseline_in_every_vault(daemon: &Daemon) {
+    let state = daemon.state();
+    wait_until("the baseline verified", || state.baseline.has_verified());
+    for _ in 0..2000 {
+        if stale_notices(state).is_empty() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!(
+        "(vault notices after the baseline verified): expected each to read what the \
+         baseline says within 20 s | received: {:?}",
+        stale_notices(state)
+    );
+}
+
 fn baseline_written(sandbox: &Sandbox) -> bool {
     sandbox.options.paths.config_baseline().is_file()
 }
@@ -474,7 +520,7 @@ fn a_baseline_written_past_the_warning_records_only_the_vaults_unlocked_through_
         None,
         "(default's unlock): expected no warning"
     );
-    wait_until("the baseline verified", || second.state().baseline.has_verified());
+    wait_for_the_verified_baseline_in_every_vault(&second);
     let default = second.state().vault_for(None).unwrap().service.unapproved_source();
     let work = second.state().vault_for(Some("work")).unwrap().service.unapproved_source();
     assert_eq!(default, None, "(default, unlocked past the warning): expected approved");
@@ -589,12 +635,41 @@ fn a_vault_unlocked_past_its_warning_later_is_recorded_too() {
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let second = start_two(&sandbox, &dialog);
     unlock(&second, None);
-    wait_until("the baseline verified", || second.state().baseline.has_verified());
+    wait_for_the_verified_baseline_in_every_vault(&second);
     assert_eq!(
         second.state().vault_for(Some("work")).unwrap().service.unapproved_source(),
         None,
         "(work, unlocked past its warning): expected approved at the next start"
     );
+}
+
+/// #340: the wait for the verified baseline names a vault whose notice the daemon has not
+/// refreshed yet, with what it reads and what the baseline says.
+#[test]
+fn a_notice_left_behind_by_the_baseline_is_named_until_it_is_refreshed() {
+    let sandbox = missing_baseline("source-stale-notice", &two_vaults("~/work.kdbx"));
+    fs::create_dir_all(vault_cache_dir(&sandbox.options.paths.cache_dir, "work")).unwrap();
+    let daemon = start_two(&sandbox, &ScriptedDialog::answering(&[]));
+    let state = daemon.state();
+    assert_eq!(stale_notices(state), Vec::new(), "(at start): expected every notice current");
+
+    let work = state.vault_for(Some("work")).unwrap();
+    let current = work.service.unapproved_source();
+    let left_behind =
+        UnapprovedVaultSource { source: "~/work.kdbx".into(), approved: None, unverified: true };
+    work.service.set_unapproved_source(Some(left_behind.clone()), false);
+    assert_eq!(
+        stale_notices(state),
+        vec![StaleNotice {
+            vault: "work".into(),
+            baseline_says: current.clone(),
+            vault_reads: Some(left_behind),
+        }],
+        "(work's notice set behind the baseline): expected it named"
+    );
+    state.follow_source_approvals();
+    assert_eq!(stale_notices(state), Vec::new(), "(after the refresh): expected none");
+    assert_eq!(work.service.unapproved_source(), current, "(work after the refresh)");
 }
 
 /// Second review of #310, P3-E: a reload that approves another server leaves the source
@@ -613,7 +688,7 @@ fn a_reload_to_another_source_leaves_the_one_in_force_approved() {
     let second = start_one(&sandbox, &dialog);
     unlock(&second, None);
     // The unlock's key checks the baseline on another thread.
-    wait_until("the baseline verified", || second.state().baseline.has_verified());
+    wait_for_the_verified_baseline_in_every_vault(&second);
     sandbox.write_config(&server_vault("https://vault.example.net"));
     let reloaded = call(&second, None, &Request::Reload);
     assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received: {reloaded:?}");
@@ -938,7 +1013,7 @@ fn a_sync_held_back_before_the_check_runs_once_the_baseline_verifies() {
     let server = unlocked.server();
     let daemon = start_one_with(&sandbox, &dialog, unlocked);
     unlock(&daemon, None);
-    wait_until("the baseline verified", || daemon.state().baseline.has_verified());
+    wait_for_the_verified_baseline_in_every_vault(&daemon);
     wait_until("a sync after the check", || server.syncs_started() >= 1);
     let vault = daemon.state().vault_for(None).unwrap();
     assert_eq!(vault.service.unapproved_source(), None, "(verified): expected approved");
