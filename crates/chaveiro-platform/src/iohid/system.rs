@@ -4,30 +4,35 @@
 //! frameworks.
 //!
 //! No crate wraps the calls: the surface is a manager, a handful of device calls and a run
-//! loop source, as with the Security framework in the credential store. The thread is the
-//! only one that touches an IOKit object. Other threads post jobs to its mailbox and wake
-//! its run loop through a source, and wait for the answer with a timeout.
+//! loop source, as with the Security framework in the credential store. The run loop thread
+//! is the only one that sets up or takes down an IOKit object, and the callbacks run on it.
+//! Other threads post jobs to its mailbox and wake its run loop through a source, and wait
+//! for the answer with a timeout.
 //!
-//! No key is plugged in on CI, so what runs there is the thread: it starts, lists nothing,
-//! runs jobs and ends with its owner. The device calls (`attach`, the report callbacks, the
+//! The one call that blocks is the write (`IOHIDDeviceSetReport`, which `hidapi` and
+//! `libfido2` use too). It runs on a second thread, so a key that never answers cannot stop
+//! the run loop from delivering input reports. That thread uses a device the run loop
+//! thread retained for it, and hands the retain back to the run loop thread to release.
+//!
+//! No key is plugged in on CI, so what runs there is the threads: they start, list nothing,
+//! run jobs and end with their owner. The device calls (`attach`, the report callbacks, the
 //! write) run only with a real key, and are checked against Apple's documentation and what
 //! `libfido2` and `hidapi` do with the same calls.
 
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fmt;
 use std::io;
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use super::links::{Attachment, Links};
 use super::mailbox::{Mailbox, PostError};
 use super::report_queue::{Closed, ReportQueue, frame_input_report};
 use super::{
@@ -75,9 +80,10 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a request waits for the thread to answer. The jobs list and open devices, which
 /// take milliseconds.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// What a write waits beyond the time IOKit itself was given, for IOKit's own timeout to
-/// be the one that answers.
-const WRITE_GRACE: Duration = Duration::from_millis(500);
+/// How many writes may wait for the write thread, one of which it is busy with. A write
+/// that finds the room full says the thread is busy instead of waiting behind a key that
+/// does not answer.
+const WRITE_QUEUE_ROOM: usize = 4;
 /// How long the run loop runs before it looks at the mailbox again, when nothing wakes it.
 /// Closing the mailbox wakes it, so this only bounds what a lost wake-up could cost.
 const LOOP_SLICE_SECONDS: f64 = 30.0;
@@ -203,15 +209,12 @@ unsafe extern "C" {
         callback: Option<RemovalCallback>,
         context: *mut c_void,
     );
-    fn IOHIDDeviceSetReportWithCallback(
+    fn IOHIDDeviceSetReport(
         device: IOHIDDeviceRef,
         report_type: u32,
         report_id: CFIndex,
         report: *const u8,
         report_length: CFIndex,
-        timeout: f64,
-        callback: Option<ReportCallback>,
-        context: *mut c_void,
     ) -> IOReturn;
     fn IORegistryEntryGetRegistryEntryID(entry: IoService, entry_id: *mut u64) -> IOReturn;
 }
@@ -369,39 +372,43 @@ impl Listing {
     }
 }
 
-/// What a device is: the room for its input reports, the queue they go to, and the device
-/// itself, all kept for as long as callbacks can come. IOKit holds a pointer to this
-/// (the callbacks' context) and to the buffer, so both live until the device is gone and
-/// nothing uses it any more.
-struct DeviceLink {
+/// A device the run loop thread attached its callbacks to: the room IOKit writes input
+/// reports into, the queue they go to, and the device itself. IOKit holds a pointer to the
+/// buffer and to the queue (the callbacks' context) for as long as the callbacks are
+/// registered, and `Drop` takes them off before either goes.
+///
+/// It holds raw pointers and so is neither `Send` nor `Sync`: it is made, used and dropped
+/// on the run loop thread, which is where the callbacks run, so no callback can be in flight
+/// while it is torn down. What leaves that thread is an `Arc` of the queue, whose drop
+/// touches nothing of IOKit.
+struct Attached {
     device: IOHIDDeviceRef,
-    queue: ReportQueue,
+    queue: Arc<ReportQueue>,
     /// The buffer IOKit writes each input report into, from `Box::into_raw`.
     buffer: *mut u8,
 }
 
-// SAFETY: `device` is a retained CoreFoundation object, which any thread may use and
-// release; `buffer` is written by IOKit on the run loop thread only, and never read by
-// another; `queue` is made for several threads.
-unsafe impl Send for DeviceLink {}
-// SAFETY: as above: no member is reached through `&DeviceLink` in a way that races.
-unsafe impl Sync for DeviceLink {}
+impl Attachment for Attached {
+    fn queue(&self) -> &Arc<ReportQueue> {
+        &self.queue
+    }
+}
 
-impl DeviceLink {
+impl Attached {
     /// Takes `device` (retaining it), and has IOKit deliver its input reports and its
-    /// removal here. Runs on the run loop thread, where the manager has scheduled the
-    /// device already.
-    fn attach(device: IOHIDDeviceRef) -> Arc<Self> {
+    /// removal to a new queue. Runs on the run loop thread, where the manager has scheduled
+    /// the device already.
+    fn attach(device: IOHIDDeviceRef) -> Self {
         // SAFETY: `device` is a live IOHIDDevice of the manager's set; the retain is given
         // back in `Drop`.
         unsafe { CFRetain(device) };
         let buffer = Box::into_raw(vec![0u8; INPUT_BUFFER_SIZE].into_boxed_slice()).cast::<u8>();
-        let link = Arc::new(Self { device, queue: ReportQueue::new(), buffer });
-        let context = Arc::as_ptr(&link).cast_mut().cast::<c_void>();
+        let queue = Arc::new(ReportQueue::new());
+        let context = Arc::as_ptr(&queue).cast_mut().cast::<c_void>();
         let room = CFIndex::try_from(INPUT_BUFFER_SIZE).unwrap_or(CFIndex::MAX);
         // SAFETY: `device` is live; `buffer` is `INPUT_BUFFER_SIZE` bytes that stay until
-        // `Drop`; `context` is the address of the link, which the registry keeps alive for as
-        // long as the callbacks can run, and `Drop` unregisters them first.
+        // `Drop`; `context` is the address of the queue, which this value keeps alive, and
+        // `Drop` unregisters the callbacks first.
         unsafe {
             IOHIDDeviceRegisterInputReportCallback(
                 device,
@@ -413,15 +420,24 @@ impl DeviceLink {
         }
         // SAFETY: as above.
         unsafe { IOHIDDeviceRegisterRemovalCallback(device, Some(removal_callback), context) };
-        link
+        Self { device, queue, buffer }
+    }
+
+    /// The device, with one more retain that the write thread gives back through the run
+    /// loop thread (see [`RetainedDevice`]).
+    fn retain_for_write(&self, poster: &Arc<Poster>) -> RetainedDevice {
+        // SAFETY: `self.device` is live, retained by this value.
+        unsafe { CFRetain(self.device) };
+        RetainedDevice { device: self.device, poster: Arc::clone(poster) }
     }
 }
 
-impl Drop for DeviceLink {
+impl Drop for Attached {
     fn drop(&mut self) {
         let room = CFIndex::try_from(INPUT_BUFFER_SIZE).unwrap_or(CFIndex::MAX);
-        // SAFETY: `self.device` is still retained by this link. The callbacks are taken off
-        // before the buffer and the context go.
+        // SAFETY: `self.device` is still retained by this value. The callbacks are taken off
+        // before the buffer and the context go, and this runs on the run loop thread, where
+        // they run, so none is in flight.
         unsafe {
             IOHIDDeviceRegisterInputReportCallback(
                 self.device,
@@ -453,12 +469,11 @@ extern "C" fn input_report_callback(
     report: *mut u8,
     report_length: CFIndex,
 ) {
-    // SAFETY: `context` is the address of a `DeviceLink` the registry keeps alive while
-    // this callback is registered.
-    let link = unsafe { &*context.cast::<DeviceLink>() };
+    // SAFETY: `context` is the address of the `ReportQueue` an `Attached` keeps alive until
+    // it has unregistered this callback, on this thread.
+    let queue = unsafe { &*context.cast::<ReportQueue>() };
     if result != 0 {
-        link.queue
-            .close(Closed::Failed(io_return_error("input report callback", result).to_string()));
+        queue.close(Closed::Failed(io_return_error("input report callback", result).to_string()));
         return;
     }
     if report_type != REPORT_TYPE_INPUT {
@@ -472,34 +487,35 @@ extern "C" fn input_report_callback(
         // bytes of it, valid for the length of this call.
         unsafe { slice::from_raw_parts(report, length) }
     };
-    link.queue.push(frame_input_report(bytes));
+    queue.push(frame_input_report(bytes));
 }
 
 /// IOKit calls this on the run loop thread when an attached device is unplugged.
 extern "C" fn removal_callback(context: *mut c_void, _result: IOReturn, _sender: *mut c_void) {
     // SAFETY: as in `input_report_callback`.
-    let link = unsafe { &*context.cast::<DeviceLink>() };
-    link.queue.close(Closed::Unplugged);
+    let queue = unsafe { &*context.cast::<ReportQueue>() };
+    queue.close(Closed::Unplugged);
 }
 
 /// What the run loop thread owns, and gives to each job.
 struct LoopContext {
     manager: IOHIDManagerRef,
-    /// The devices that were opened, by ID. A device keeps its link, and so its callbacks,
-    /// until it is unplugged and gone from the listing: IOKit may write into the link's
-    /// buffer as long as the device is registered, so the link is not freed in between.
-    links: RefCell<HashMap<DeviceId, Arc<DeviceLink>>>,
+    /// The devices that were opened, by ID. A device keeps its attachment, and so its
+    /// callbacks, until it is gone from the listing or its queue closed while it is still
+    /// there (then it is attached anew): IOKit may write into the attachment's buffer as
+    /// long as the device is registered, so it is torn down here and nowhere else.
+    links: Links<Attached>,
 }
 
 impl LoopContext {
-    /// What the manager lists now, at most 256 devices read. Links of devices that are
-    /// unplugged and no longer listed are let go.
+    /// What the manager lists now, at most 256 devices read. Attachments of devices that
+    /// are no longer listed are torn down.
     fn list(&self) -> io::Result<Listing> {
         // SAFETY: `self.manager` is the live manager of this thread. The result follows the
         // Copy rule; it is null when no device matches.
         let set = unsafe { IOHIDManagerCopyDevices(self.manager) };
         if set.is_null() {
-            self.forget_gone_links(&[]);
+            self.links.forget_unlisted(&[]);
             return Ok(Listing { _set: None, devices: Vec::new() });
         }
         let set = Owned::new(set, "IOHIDManagerCopyDevices")?;
@@ -526,14 +542,8 @@ impl LoopContext {
             })
             .collect();
         let present: Vec<DeviceId> = devices.iter().map(|listed| listed.candidate.id).collect();
-        self.forget_gone_links(&present);
+        self.links.forget_unlisted(&present);
         Ok(Listing { _set: Some(set), devices })
-    }
-
-    /// Lets go of the links of devices that are not listed and were unplugged: IOKit
-    /// calls nothing for them any more.
-    fn forget_gone_links(&self, present: &[DeviceId]) {
-        self.links.borrow_mut().retain(|id, link| present.contains(id) || !link.queue.is_closed());
     }
 
     /// The IDs of the FIDO devices that are plugged in.
@@ -541,9 +551,10 @@ impl LoopContext {
         Ok(select_fido_devices(self.list()?.candidates()))
     }
 
-    /// The link of the FIDO device `id`, made at the first open and kept after, with the
-    /// reports of an earlier exchange forgotten.
-    fn open_link(&self, id: DeviceId) -> io::Result<Arc<DeviceLink>> {
+    /// The queue of the FIDO device `id`, attached at the first open and kept after, with
+    /// the reports of an earlier exchange forgotten. A device whose queue closed while it is
+    /// still listed is attached anew (see [`Links::open`]).
+    fn open_link(&self, id: DeviceId) -> io::Result<Arc<ReportQueue>> {
         let listing = self.list()?;
         let node = id.node();
         let device = select_fido_devices(listing.candidates())
@@ -559,20 +570,73 @@ impl LoopContext {
                     ),
                 )
             })?;
-        let link = Arc::clone(
-            self.links.borrow_mut().entry(id).or_insert_with(|| DeviceLink::attach(device)),
-        );
-        if link.queue.is_closed() {
-            return Err(io::Error::new(
+        Ok(self.links.open(id, || Attached::attach(device)))
+    }
+
+    /// The device `id` with a retain for the write thread. Runs on the run loop thread, so
+    /// the device is attached still, and not being torn down, while the retain is taken.
+    fn retain_for_write(&self, id: DeviceId, poster: &Arc<Poster>) -> io::Result<RetainedDevice> {
+        self.links.with(id, |link| link.retain_for_write(poster)).ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::NotConnected,
                 format!(
-                    "({}): expected an open device | received: the device was unplugged",
-                    node.display()
+                    "({}): expected an attached device | received: none, it was unplugged",
+                    id.node().display()
                 ),
-            ));
+            )
+        })
+    }
+}
+
+/// A device retained for the write thread. The retain is given back through the run loop
+/// thread, by dropping this wherever that is: the device is released there, as the thread
+/// that owns the manager does for every other IOKit object. If that thread has ended, the
+/// manager is gone and the one retain is left behind with the process.
+struct RetainedDevice {
+    device: IOHIDDeviceRef,
+    poster: Arc<Poster>,
+}
+
+// SAFETY: a retained CoreFoundation object may be used from any thread, and the retain is
+// released on the run loop thread by `Drop`.
+unsafe impl Send for RetainedDevice {}
+
+impl RetainedDevice {
+    /// Sends `report` as an output report with no report ID, and returns once the device
+    /// has taken it or failed to. This is the blocking call.
+    fn set_report(&self, report: &Report) -> IOReturn {
+        // SAFETY: `self.device` is retained by `self`; `report` is `REPORT_SIZE` bytes that
+        // IOKit copies before the call returns.
+        unsafe {
+            IOHIDDeviceSetReport(
+                self.device,
+                REPORT_TYPE_OUTPUT,
+                OUTPUT_REPORT_ID,
+                report.as_ptr(),
+                CFIndex::try_from(REPORT_SIZE).unwrap_or(CFIndex::MAX),
+            )
         }
-        link.queue.discard_waiting();
-        Ok(link)
+    }
+}
+
+impl Drop for RetainedDevice {
+    fn drop(&mut self) {
+        let release = DeviceRelease(self.device);
+        // A closed mailbox means the run loop thread is gone, and the job is dropped unrun.
+        let _ = self.poster.post(move |_context| release.run());
+    }
+}
+
+/// The retain of a device, to give back on the run loop thread.
+struct DeviceRelease(IOHIDDeviceRef);
+
+// SAFETY: the job that holds it releases the retain once, on the run loop thread.
+unsafe impl Send for DeviceRelease {}
+
+impl DeviceRelease {
+    fn run(self) {
+        // SAFETY: the retain taken in `Attached::retain_for_write`, given back once.
+        unsafe { CFRelease(self.0.cast_const()) };
     }
 }
 
@@ -738,6 +802,32 @@ impl Drop for LoopWake {
     }
 }
 
+/// How to give the run loop thread a job from any thread: its mailbox and what wakes it.
+/// The write thread holds one too, to give back the devices it was lent, so it is not part
+/// of [`LoopHost`], whose drop waits for that thread.
+struct Poster {
+    mailbox: Arc<Mailbox<LoopContext>>,
+    wake: LoopWake,
+}
+
+impl Poster {
+    /// Gives `job` to the run loop thread and wakes it.
+    fn post(&self, job: impl FnOnce(&LoopContext) + Send + 'static) -> Result<(), PostError> {
+        self.mailbox.post(job)?;
+        self.wake.signal();
+        Ok(())
+    }
+
+    /// Closes the mailbox: the jobs that wait still run, and then the thread ends.
+    fn close(&self) {
+        self.mailbox.close();
+        self.wake.signal();
+    }
+}
+
+/// What the write thread runs: one write, and the answer to whoever waits for it.
+type WriteJob = Box<dyn FnOnce() + Send>;
+
 /// The run loop thread: starts the manager, tells `ready` how that went, and serves jobs
 /// until the mailbox is closed.
 fn serve(mailbox: &Arc<Mailbox<LoopContext>>, ready: &SyncSender<io::Result<LoopWake>>) {
@@ -750,11 +840,9 @@ fn serve(mailbox: &Arc<Mailbox<LoopContext>>, ready: &SyncSender<io::Result<Loop
             return;
         }
     };
-    // Declared in the order they are given up in, last first: the manager is closed, then
-    // the source goes, then the state, whose links release their devices.
     let state = Box::new(PerformState {
         mailbox: Arc::clone(mailbox),
-        context: LoopContext { manager: manager.0.cast_mut(), links: RefCell::default() },
+        context: LoopContext { manager: manager.0.cast_mut(), links: Links::new() },
     });
     let source = match LoopSource::add(&state) {
         Ok(source) => source,
@@ -794,16 +882,29 @@ fn serve(mailbox: &Arc<Mailbox<LoopContext>>, ready: &SyncSender<io::Result<Loop
     // Jobs posted before the close still run, so no request is left without an answer.
     mailbox.close();
     run_jobs(&state);
-    drop(session);
+    // The source goes first, so nothing runs a job any more; then the state, whose links
+    // unregister their callbacks and release their devices on this thread; then the manager
+    // is unscheduled and closed.
     drop(source);
     drop(state);
+    drop(session);
 }
 
-/// The thread, its mailbox, and what wakes it. Dropping the last reference ends the thread.
+fn spawn_error(what: &str, error: &io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("({what}): expected a thread to start | received: {error}"),
+    )
+}
+
+/// The run loop thread and the write thread, the mailbox of the first and what wakes it.
+/// Dropping the last reference ends both threads.
 struct LoopHost {
-    mailbox: Arc<Mailbox<LoopContext>>,
-    wake: LoopWake,
+    poster: Arc<Poster>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Where writes go to the write thread; taken away to end it.
+    writes: Mutex<Option<SyncSender<WriteJob>>>,
+    writer: Mutex<Option<JoinHandle<()>>>,
     exited: Arc<AtomicBool>,
 }
 
@@ -811,6 +912,17 @@ impl LoopHost {
     fn start() -> io::Result<Arc<Self>> {
         let mailbox = Arc::new(Mailbox::new());
         let exited = Arc::new(AtomicBool::new(false));
+        let (writes_tx, writes_rx) = mpsc::sync_channel::<WriteJob>(WRITE_QUEUE_ROOM);
+        // The write thread ends by itself once `writes_tx` is dropped, as it is when the
+        // start fails below.
+        let writer = thread::Builder::new()
+            .name("chaveiro-iohid-write".to_owned())
+            .spawn(move || {
+                for job in writes_rx {
+                    job();
+                }
+            })
+            .map_err(|error| spawn_error("IOHID write thread", &error))?;
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("chaveiro-iohid".to_owned())
@@ -823,16 +935,15 @@ impl LoopHost {
                     exited.store(true, Ordering::Release);
                 }
             })
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("(IOHID thread): expected a thread to start | received: {error}"),
-                )
-            })?;
+            .map_err(|error| spawn_error("IOHID thread", &error))?;
         match ready_rx.recv_timeout(START_TIMEOUT) {
-            Ok(Ok(wake)) => {
-                Ok(Arc::new(Self { mailbox, wake, thread: Mutex::new(Some(thread)), exited }))
-            }
+            Ok(Ok(wake)) => Ok(Arc::new(Self {
+                poster: Arc::new(Poster { mailbox, wake }),
+                thread: Mutex::new(Some(thread)),
+                writes: Mutex::new(Some(writes_tx)),
+                writer: Mutex::new(Some(writer)),
+                exited,
+            })),
             Ok(Err(error)) => {
                 let _ = thread.join();
                 Err(error)
@@ -851,11 +962,30 @@ impl LoopHost {
         }
     }
 
-    /// Gives `job` to the thread and wakes it.
+    /// Gives `job` to the run loop thread and wakes it.
     fn post(&self, job: impl FnOnce(&LoopContext) + Send + 'static) -> Result<(), PostError> {
-        self.mailbox.post(job)?;
-        self.wake.signal();
-        Ok(())
+        self.poster.post(job)
+    }
+
+    /// Gives `job`, which may block, to the write thread. It does not wait for it.
+    fn run_blocking(&self, job: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        let writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(writes) = writes.as_ref() else {
+            return Err(io::Error::other(
+                "(iohid write): expected the write thread running | received: it has ended",
+            ));
+        };
+        writes.try_send(Box::new(job)).map_err(|error| match error {
+            TrySendError::Full(_) => io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                format!(
+                    "(iohid write): expected the write thread free | received: {WRITE_QUEUE_ROOM} writes still waiting behind a key that does not answer"
+                ),
+            ),
+            TrySendError::Disconnected(_) => io::Error::other(
+                "(iohid write): expected the write thread running | received: it has ended",
+            ),
+        })
     }
 
     /// Runs `job` on the thread and returns what it returns, waiting at most
@@ -886,8 +1016,15 @@ impl LoopHost {
 
 impl Drop for LoopHost {
     fn drop(&mut self) {
-        self.mailbox.close();
-        self.wake.signal();
+        // The write thread first: it hands the devices it was lent back to the run loop
+        // thread, which has to be there to take them. It ends after the write it is in, which
+        // IOKit answers or fails.
+        drop(self.writes.lock().unwrap_or_else(PoisonError::into_inner).take());
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
+        self.poster.close();
         let thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(thread) = thread {
             // A thread that panicked has nothing more to say here.
@@ -938,10 +1075,11 @@ impl IoHidManager {
     /// # Errors
     ///
     /// [`io::ErrorKind::NotFound`] when no FIDO device with that ID is plugged in,
-    /// [`io::ErrorKind::NotConnected`] for one that was unplugged, and the thread's errors.
+    /// and the thread's errors. A device whose input callback failed earlier is attached
+    /// again here, not refused.
     pub fn open(&self, id: DeviceId) -> io::Result<IoHidDevice> {
-        let link = self.host.request(move |context| context.open_link(id))??;
-        Ok(IoHidDevice { link, host: Arc::clone(&self.host) })
+        let queue = self.host.request(move |context| context.open_link(id))??;
+        Ok(IoHidDevice { id, queue, host: Arc::clone(&self.host) })
     }
 
     /// Set once the thread has ended. For the tests of how it ends.
@@ -951,102 +1089,53 @@ impl IoHidManager {
     }
 }
 
-/// An open FIDO device. Reads wait on the queue its input reports go to; a write goes to the
-/// device through the run loop thread and waits for IOKit's answer. Two devices open on the
-/// same key share one queue, so one exchange at a time is the use.
+/// An open FIDO device. Reads wait on the queue its input reports go to; a write goes to
+/// the write thread and waits for IOKit's answer. Two devices open on the same key share one
+/// queue, so one exchange at a time is the use.
+///
+/// It holds the queue and the ID, and no IOKit object: dropping it, on any thread, tears
+/// nothing down. The attachment the callbacks point to is the run loop thread's.
 pub struct IoHidDevice {
-    link: Arc<DeviceLink>,
-    /// Keeps the thread alive for as long as the device is used.
+    id: DeviceId,
+    queue: Arc<ReportQueue>,
+    /// Keeps the threads alive for as long as the device is used.
     host: Arc<LoopHost>,
 }
 
 impl fmt::Debug for IoHidDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IoHidDevice").field("unplugged", &self.link.queue.is_closed()).finish()
+        f.debug_struct("IoHidDevice").field("unplugged", &self.queue.is_closed()).finish()
     }
 }
-
-/// The report a write sends and the way its answer gets back: the box lives from the call
-/// until IOKit's completion callback takes it. A completion that never comes (a device
-/// that went away without answering) leaves this one small box behind.
-struct WriteTicket {
-    done: SyncSender<IOReturn>,
-    bytes: Report,
-}
-
-/// IOKit calls this on the run loop thread when a write has been taken or has failed.
-extern "C" fn write_done_callback(
-    context: *mut c_void,
-    result: IOReturn,
-    _sender: *mut c_void,
-    _report_type: u32,
-    _report_id: u32,
-    _report: *mut u8,
-    _report_length: CFIndex,
-) {
-    // SAFETY: `context` is the `WriteTicket` that `IoHidDevice::write_report` made with
-    // `Box::into_raw` for this call, and IOKit calls the completion once.
-    let ticket = unsafe { Box::from_raw(context.cast::<WriteTicket>()) };
-    // The waiter may have given up already, and then there is nobody to tell.
-    let _ = ticket.done.send(result);
-}
-
-/// The address of a device, to move into the job that writes to it.
-struct DeviceAddress(IOHIDDeviceRef);
-
-// SAFETY: the job uses it on the run loop thread only, and the link it came from keeps the
-// device retained until the job has run: `write_report` holds the link and waits.
-unsafe impl Send for DeviceAddress {}
 
 impl IoHidDevice {
     /// Sends `report` to the device as an output report with no report ID, waiting at most
     /// `timeout` for IOKit to say the device took it.
+    ///
+    /// The run loop thread lends the device to the write thread, which makes the blocking
+    /// call. A call that outlasts `timeout` is not interrupted (IOKit has no way to), but
+    /// the caller is told at `timeout` and the write thread, busy until IOKit answers, turns
+    /// away the writes that pile up behind it.
     ///
     /// # Errors
     ///
     /// [`io::ErrorKind::TimedOut`] when the device takes nothing for `timeout`, and the
     /// error for IOKit's own: [`io::ErrorKind::NotConnected`] for an unplugged device.
     pub fn write_report(&mut self, report: &Report, timeout: Duration) -> io::Result<()> {
+        let id = self.id;
+        let poster = Arc::clone(&self.host.poster);
+        let device = self.host.request(move |context| context.retain_for_write(id, &poster))??;
         let (done_tx, done_rx) = mpsc::sync_channel(1);
-        let device = DeviceAddress(self.link.device);
         let bytes = *report;
-        // IOKit counts a timeout of zero as none; its own wait ends a little before ours.
-        let seconds = timeout.as_secs_f64().max(0.001);
-        let link = Arc::clone(&self.link);
-        self.host
-            .post(move |_context| {
-                let device = device;
-                let ticket = Box::into_raw(Box::new(WriteTicket { done: done_tx, bytes }));
-                // SAFETY: `ticket` was just made from a live box, so taking the address of
-                // its bytes is valid; the box stays until the completion callback frees it.
-                let report_bytes = unsafe { &raw const (*ticket).bytes }.cast::<u8>();
-                // SAFETY: `device.0` is retained by `link`, which this job holds; the
-                // report is `REPORT_SIZE` bytes that live until the completion callback;
-                // `ticket` is what that callback takes back.
-                let status = unsafe {
-                    IOHIDDeviceSetReportWithCallback(
-                        device.0,
-                        REPORT_TYPE_OUTPUT,
-                        OUTPUT_REPORT_ID,
-                        report_bytes,
-                        CFIndex::try_from(REPORT_SIZE).unwrap_or(CFIndex::MAX),
-                        seconds,
-                        Some(write_done_callback),
-                        ticket.cast::<c_void>(),
-                    )
-                };
-                if status != 0 {
-                    // The call failed, so IOKit will not call back: the answer is this.
-                    // SAFETY: `ticket` is the box made above, not taken by any callback.
-                    let ticket = unsafe { Box::from_raw(ticket) };
-                    let _ = ticket.done.send(status);
-                }
-                drop(link);
-            })
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        match done_rx.recv_timeout(timeout.saturating_add(WRITE_GRACE)) {
+        self.host.run_blocking(move || {
+            let status = device.set_report(&bytes);
+            // The waiter may have given up already, and then there is nobody to tell.
+            let _ = done_tx.send(status);
+            // `device` is dropped here, which gives its retain back to the run loop thread.
+        })?;
+        match done_rx.recv_timeout(timeout) {
             Ok(0) => Ok(()),
-            Ok(status) => Err(io_return_error("IOHIDDeviceSetReportWithCallback", status)),
+            Ok(status) => Err(io_return_error("IOHIDDeviceSetReport", status)),
             Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
@@ -1069,7 +1158,7 @@ impl IoHidDevice {
     /// [`io::ErrorKind::NotConnected`] once the device is unplugged and what it said before
     /// is read.
     pub fn read_report(&mut self, timeout: Duration) -> io::Result<Option<Report>> {
-        self.link.queue.pop(timeout)
+        self.queue.pop(timeout)
     }
 }
 
@@ -1185,8 +1274,7 @@ mod tests {
     #[test]
     fn a_request_to_a_thread_that_ended_fails_at_once_and_says_so() {
         let manager = started();
-        manager.host.mailbox.close();
-        manager.host.wake.signal();
+        manager.host.poster.close();
         let started_at = Instant::now();
 
         let error = manager.devices().unwrap_err();
@@ -1212,11 +1300,104 @@ mod tests {
                 let _ = answer_tx.send("ran");
             })
             .unwrap();
-        manager.host.mailbox.close();
-        manager.host.wake.signal();
+        manager.host.poster.close();
 
         let answer = answer_rx.recv_timeout(Duration::from_secs(5));
 
         assert_eq!(answer, Ok("ran"));
+    }
+
+    #[test]
+    fn a_blocking_job_runs_on_the_write_thread_and_not_on_the_run_loop_thread() {
+        let manager = started();
+        let (name_tx, name_rx) = mpsc::sync_channel(1);
+
+        manager
+            .host
+            .run_blocking(move || {
+                let _ = name_tx.send(thread::current().name().map(str::to_owned));
+            })
+            .unwrap();
+
+        let name = name_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(name.as_deref(), Some("chaveiro-iohid-write"));
+    }
+
+    #[test]
+    fn a_blocked_write_thread_does_not_stop_the_run_loop_from_answering() {
+        let manager = started();
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        manager
+            .host
+            .run_blocking(move || {
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            })
+            .unwrap();
+
+        let answered = manager.host.request(|_context| "answered");
+
+        assert_eq!(answered.unwrap(), "answered");
+        release_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn writes_piling_up_behind_a_write_that_never_ends_are_turned_away() {
+        let manager = started();
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        manager
+            .host
+            .run_blocking(move || {
+                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+            })
+            .unwrap();
+        // The thread is busy with the first; its queue takes four more.
+        let mut turned_away = None;
+        for _ in 0..=WRITE_QUEUE_ROOM + 1 {
+            if let Err(error) = manager.host.run_blocking(|| {}) {
+                turned_away = Some(error);
+                break;
+            }
+        }
+
+        let error = turned_away.expect("(write queue): expected a write to be turned away");
+
+        assert_eq!(error.kind(), io::ErrorKind::ResourceBusy, "received: {error}");
+        assert!(error.to_string().contains("still waiting"), "received: {error}");
+        release_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn dropping_the_manager_waits_for_the_write_thread_and_ends_both_threads() {
+        let manager = started();
+        let exited = manager.exit_flag();
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        manager
+            .host
+            .run_blocking(move || {
+                thread::sleep(Duration::from_millis(100));
+                let _ = done_tx.send("finished");
+            })
+            .unwrap();
+
+        drop(manager);
+
+        assert_eq!(done_rx.try_recv(), Ok("finished"), "(write): expected it to have finished");
+        assert!(exited.load(Ordering::Acquire), "(run loop thread): expected it ended");
+    }
+
+    #[test]
+    fn a_write_to_a_device_that_is_not_attached_says_it_is_not_connected() {
+        let manager = started();
+        let poster = Arc::clone(&manager.host.poster);
+        let id = DeviceId(0x00c0_ffee);
+
+        let retained = manager.host.request(move |context| context.retain_for_write(id, &poster));
+
+        let error = retained.unwrap().err().expect("(retain): expected an error");
+        assert_eq!(error.kind(), io::ErrorKind::NotConnected, "received: {error}");
+        assert!(
+            error.to_string().contains("iohid-0000000000c0ffee"),
+            "(error): expected the node | received: {error}"
+        );
     }
 }

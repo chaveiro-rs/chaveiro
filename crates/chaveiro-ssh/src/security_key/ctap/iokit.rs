@@ -349,15 +349,14 @@ mod tests {
         use chaveiro_platform::iohid::io_return_error;
 
         for code in [0xe000_02c0_u32, 0xe000_02d9, 0xe000_02cd] {
-            let error = io_return_error("IOHIDDeviceSetReportWithCallback", code.cast_signed());
+            let error = io_return_error("IOHIDDeviceSetReport", code.cast_signed());
 
             assert!(
                 is_unplugged(&error),
                 "(IOReturn {code:#x}): expected an unplugged key | {error}"
             );
         }
-        let timeout =
-            io_return_error("IOHIDDeviceSetReportWithCallback", 0xe000_02d6_u32.cast_signed());
+        let timeout = io_return_error("IOHIDDeviceSetReport", 0xe000_02d6_u32.cast_signed());
         assert!(!is_unplugged(&timeout), "(timeout): expected a device that is still there");
     }
 }

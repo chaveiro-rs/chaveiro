@@ -9,20 +9,25 @@
 //! CTAP: `IoHidDevice` is the transport the SSH side's CTAPHID framing runs over, as
 //! `hidraw` is on Linux.
 //!
-//! One dedicated thread owns the manager and its `CFRunLoop`; everything that touches an
-//! IOKit object runs there, as a job posted to a [`mailbox`]. Its callbacks push input
-//! reports into a bounded [`report_queue`], which the blocking `read_report` waits on with a
-//! timeout. A device that is unplugged closes its queue, and the read that waits on it ends
-//! with an error that says so.
+//! One dedicated thread owns the manager and its `CFRunLoop`; everything that sets up or
+//! takes down an IOKit object runs there, as a job posted to a [`mailbox`]. Its callbacks
+//! push input reports into a bounded [`report_queue`], which the blocking `read_report`
+//! waits on with a timeout. A device that is unplugged closes its queue, and the read that
+//! waits on it ends with an error that says so. What a callback points to is kept by the
+//! [`links`] of that thread until it takes it down, and callers hold only the queue.
+//!
+//! A write is the one blocking call, and runs on a second thread of its own, so a key that
+//! never answers cannot stop the run loop from delivering input reports and running jobs.
 //!
 //! The IOKit calls are the system's and only run on macOS. What does not need IOKit is here
-//! for every system, so that it is tested everywhere: the queue, the mailbox, the choice of
-//! devices from what the manager lists, the mapping of `IOReturn` codes to errors, and the
-//! name a device's node is given for the code above.
+//! for every system, so that it is tested everywhere: the queue, the mailbox, the links, the
+//! choice of devices from what the manager lists, the mapping of `IOReturn` codes to errors,
+//! and the name a device's node is given for the code above.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod links;
 pub mod mailbox;
 pub mod report_queue;
 #[cfg(target_os = "macos")]
