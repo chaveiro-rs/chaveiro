@@ -774,6 +774,7 @@ fn only_a_security_key_is_described_as_one() {
 
 /// The armored SSHSIG signature (`PROTOCOL.sshsig`) of `message` in `namespace`, made by
 /// `source` for the key `key_blob`.
+#[cfg(not(target_os = "macos"))]
 fn sshsig_signature(
     source: &SecurityKeySource,
     key_blob: &[u8],
@@ -804,6 +805,7 @@ fn sshsig_signature(
 
 /// The `ssh-keygen` on the path, when it is OpenSSH 8.2 or later (the first with security
 /// keys). `ssh -V` prints the version for both.
+#[cfg(not(target_os = "macos"))]
 fn openssh_with_security_keys() -> Option<String> {
     let output = std::process::Command::new("ssh").arg("-V").output().ok()?;
     let version = String::from_utf8_lossy(&output.stderr).into_owned();
