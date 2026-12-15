@@ -1792,11 +1792,71 @@ struct RecordingDaemon {
     started: Instant,
     latency: Duration,
     calls: std::sync::Mutex<Vec<(Duration, &'static str)>>,
+    /// Signalled with each request noted.
+    noted: std::sync::Condvar,
+    /// How long the first `ssh-keys` answer waits for a `vault-items` request, if at all.
+    keys_wait_for_items: Option<Duration>,
+    /// Whether that answer went out with no `vault-items` request made.
+    keys_answered_before_items: std::sync::atomic::AtomicBool,
 }
 
 impl RecordingDaemon {
-    fn over_the_vault_fixture(latency: Duration) -> Arc<Self> {
-        Self::over_fixture("vault", |_| {}, latency)
+    /// Over the `vault` fixture, holding the first `ssh-keys` answer until the items are
+    /// asked for, at most `items_wait`. A window that asks for the keys and the items at
+    /// once is answered as usual; one that waits for the keys before it asks for the items
+    /// gets them only after `items_wait`, and [`RecordingDaemon::keys_answered_before_items`]
+    /// says so, however fast or slow the machine runs.
+    fn over_the_vault_fixture_holding_the_keys(
+        latency: Duration,
+        items_wait: Duration,
+    ) -> Arc<Self> {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("vault");
+        Arc::new(Self {
+            keys_wait_for_items: Some(items_wait),
+            ..Self::new(&directory, |_| {}, latency)
+        })
+    }
+
+    fn new(
+        directory: &Path,
+        adjust: impl FnOnce(&mut chaveiro_gui::fixture::Scenario),
+        latency: Duration,
+    ) -> Self {
+        Self {
+            inner: FixtureDaemon::with_scenario(directory, adjust)
+                .unwrap_or_else(|error| panic!("{error}")),
+            started: Instant::now(),
+            latency,
+            calls: std::sync::Mutex::default(),
+            noted: std::sync::Condvar::new(),
+            keys_wait_for_items: None,
+            keys_answered_before_items: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the first `ssh-keys` answer went out before any `vault-items` request: the
+    /// window fetched them one after the other.
+    fn keys_answered_before_items(&self) -> bool {
+        self.keys_answered_before_items.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Holds the first `ssh-keys` answer as [`RecordingDaemon::keys_wait_for_items`] says.
+    fn hold_the_first_keys_answer(&self) {
+        let Some(items_wait) = self.keys_wait_for_items else { return };
+        let calls = self.calls.lock().unwrap();
+        let first_keys = calls.iter().filter(|(_, name)| *name == "ssh-keys").count() == 1;
+        if !first_keys {
+            return;
+        }
+        let (calls, _) = self
+            .noted
+            .wait_timeout_while(calls, items_wait, |calls| {
+                !calls.iter().any(|(_, name)| *name == "vault-items")
+            })
+            .unwrap();
+        if !calls.iter().any(|(_, name)| *name == "vault-items") {
+            self.keys_answered_before_items.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// Over the fixture `name`, as `adjust` changes its scenario.
@@ -1806,17 +1866,12 @@ impl RecordingDaemon {
         latency: Duration,
     ) -> Arc<Self> {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name);
-        Arc::new(Self {
-            inner: FixtureDaemon::with_scenario(&directory, adjust)
-                .unwrap_or_else(|error| panic!("{error}")),
-            started: Instant::now(),
-            latency,
-            calls: std::sync::Mutex::default(),
-        })
+        Arc::new(Self::new(&directory, adjust, latency))
     }
 
     fn note(&self, name: &'static str) {
         self.calls.lock().unwrap().push((self.started.elapsed(), name));
+        self.noted.notify_all();
     }
 
     /// The requests made so far, in order.
@@ -1829,6 +1884,9 @@ impl Daemon for RecordingDaemon {
     fn call(&self, request: &Request) -> Result<Response, DaemonError> {
         self.note(request.name());
         std::thread::sleep(self.latency);
+        if *request == Request::SshKeys {
+            self.hold_the_first_keys_answer();
+        }
         self.inner.call(request)
     }
 
@@ -1844,11 +1902,14 @@ impl Daemon for RecordingDaemon {
 #[test]
 fn opening_the_window_asks_the_daemon_for_what_it_shows_once() {
     let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
-    // Long enough that a loaded CI runner's scheduling delay stays well inside the margin
-    // between one round trip (the fix) and two (the sequential fetch it replaced); a macOS
-    // runner once took 108 ms over the round trip (#77).
     let latency = Duration::from_millis(300);
-    let daemon = RecordingDaemon::over_the_vault_fixture(latency);
+    // The items are asked for when the first status is answered, alongside the keys. The
+    // daemon holds the keys' answer until they are, so a window that asked for them only
+    // after the keys (the sequential fetch, a round trip slower) is caught by what it
+    // asked, not by a clock that a loaded machine stretches (#343). Under the screen's
+    // patience, so the hold names itself before the wait for the list gives up.
+    let items_wait = PATIENCE / 2;
+    let daemon = RecordingDaemon::over_the_vault_fixture_holding_the_keys(latency, items_wait);
     let window = FixtureWindow::open_over(
         &display,
         "vault, 300 ms away".to_owned(),
@@ -1860,31 +1921,27 @@ fn opening_the_window_asks_the_daemon_for_what_it_shows_once() {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
         .unwrap_or_else(|error| panic!("{error}"));
-    // The list is up; what the subscription's own poll asks follows.
-    window.pump(latency * 6);
-    let requests = daemon.requests();
-    let names: Vec<&str> = requests.iter().map(|(_, name)| *name).collect();
-    let count = |wanted: &str| names.iter().filter(|name| **name == wanted).count();
+    let count_of =
+        |wanted: &str| daemon.requests().iter().filter(|(_, name)| *name == wanted).count();
+    // The list is up; the subscription's own poll follows. Waited for, then given a few
+    // round trips more, for anything asked twice to show.
+    let started = Instant::now();
+    while (count_of("status") < 2 || count_of("ssh-keys") < 2) && started.elapsed() < PATIENCE {
+        window.pump(Duration::from_millis(20));
+    }
+    window.pump(latency * 2);
+    let names: Vec<&str> = daemon.requests().iter().map(|(_, name)| *name).collect();
+    assert!(
+        !daemon.keys_answered_before_items(),
+        "(opening on the vault fixture): expected the items asked for while the keys were \
+         ({items_wait:?} held for it) | received: no items request before the keys' answer, \
+         in {names:?}"
+    );
     assert_eq!(
-        (count("status"), count("ssh-keys"), count("vault-items")),
+        (count_of("status"), count_of("ssh-keys"), count_of("vault-items")),
         (2, 2, 1),
         "(opening on the vault fixture): expected two polls (the first, and the one after the \
          subscription opened) and the items once | received: {names:?}"
-    );
-    let at = |wanted: &str| {
-        requests.iter().find(|(_, name)| *name == wanted).map(|(when, _)| *when).unwrap_or_else(
-            || panic!("(opening on the vault fixture): expected a {wanted} request | received: {names:?}"),
-        )
-    };
-    // The items are asked for when the first status is answered, alongside the keys: one
-    // round trip after the status began, not two. The sequential fetch took at least two
-    // (status, then keys, then items), so 1.75 leaves three quarters of a round trip for a
-    // slow runner without letting that regression through.
-    let before_the_list = at("vault-items") - at("status");
-    assert!(
-        before_the_list < latency.mul_f32(1.75),
-        "(opening, {latency:?} per request): expected the items requested within 1.75 round \
-         trips of the first status | received: {before_the_list:?} later ({requests:?})"
     );
 }
 

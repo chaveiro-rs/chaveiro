@@ -3476,7 +3476,15 @@ mod tests {
     #[test]
     fn stopping_is_in_every_watchers_connection_by_the_time_the_daemon_has_stopped() {
         // The process ends when `wait` returns, so what is not written by then is lost.
+        // Fifty rounds take about 1.5 s on an idle machine. A loaded one took over a minute
+        // and nextest killed the test (#336), so the rounds stop once the budget is spent:
+        // each one that runs is a whole check.
+        let budget = Duration::from_secs(15);
+        let started = std::time::Instant::now();
         for round in 0..50 {
+            if round > 0 && started.elapsed() > budget {
+                break;
+            }
             let sandbox =
                 Sandbox::new(&format!("control-stopping-{round}"), &config_with_key("work"));
             let daemon = Daemon::start_with(&sandbox.options, scripted(PASSPHRASE_SCRIPT)).unwrap();

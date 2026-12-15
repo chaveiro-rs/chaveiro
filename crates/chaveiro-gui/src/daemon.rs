@@ -565,11 +565,13 @@ mod tests {
 
         let endpoint = test_endpoint("withdrawn");
         let listener = chaveiro_platform::ipc::Listener::bind(&endpoint).unwrap();
-        // A daemon whose dialog never closes: it reads the request, then waits for the
-        // client to go, and reports whether it went.
+        let (request_read, request_was_read) = std::sync::mpsc::channel();
+        // A daemon whose dialog never closes: it reads the request, says so, then waits for
+        // the client to go, and reports whether it went.
         let dialog_daemon = std::thread::spawn(move || {
             let mut connection = io::BufReader::new(listener.accept().unwrap());
-            let _ = chaveiro_proto::read_request(&mut connection).unwrap().unwrap();
+            let request = chaveiro_proto::read_request(&mut connection);
+            let _ = request_read.send((matches!(request, Ok(Some(Ok(_)))), format!("{request:?}")));
             // Returns at end of stream or on a reset: either is the client gone.
             let mut rest = Vec::new();
             let _ = connection.read_to_end(&mut rest);
@@ -587,7 +589,18 @@ mod tests {
                 )
             })
         };
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Withdrawn once the daemon holds the request, as the user withdraws a question
+        // whose dialog is up. A fixed pause let a loaded machine hang up before the write.
+        let patience = std::time::Duration::from_secs(10);
+        match request_was_read.recv_timeout(patience) {
+            Ok((true, _)) => {}
+            Ok((false, read)) => {
+                panic!("(daemon): expected to read the trash request | received: {read}")
+            }
+            Err(error) => panic!(
+                "(daemon): expected the request read within {patience:?} | received: {error}"
+            ),
+        }
         withdrawal.withdraw();
 
         let answer = caller.join().unwrap();
