@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::thread;
 
 use super::*;
 use crate::security_key::ctap::scripted::{
@@ -353,7 +354,7 @@ fn key() -> (ScriptedHidDevice, Arc<ScriptedAuthenticator>) {
 }
 
 fn open_channel(handle: &mut ScriptedHidHandle) -> Channel<'_> {
-    Channel::open(handle, quick_timing(), *b"nonce-01").unwrap()
+    Channel::open(handle, quick_timing(), *b"nonce-01", &|| false).unwrap()
 }
 
 fn far() -> Wait<'static> {
@@ -411,28 +412,68 @@ fn answers_of_other_programs_and_older_requests_to_the_broadcast_are_skipped() {
     assert_eq!(channel.id(), 0x1000_0001, "(channel): expected the one asked for, not 0x55555555");
 }
 
+/// A wedged device: it takes what it is sent and gives nothing back.
+struct Wedged;
+
+impl HidDevice for Wedged {
+    fn write_report(&mut self, _report: &Report, _timeout: Duration) -> io::Result<()> {
+        Ok(())
+    }
+    fn read_report(&mut self, timeout: Duration) -> io::Result<Option<Report>> {
+        thread::sleep(timeout);
+        Ok(None)
+    }
+}
+
+/// How many `CTAPHID_CANCEL` the device was sent.
+fn cancels(device: &ScriptedHidDevice) -> usize {
+    device.events().iter().filter(|event| **event == Event::Cancel).count()
+}
+
 #[test]
 fn a_device_that_never_answers_the_channel_request_times_out_within_the_quick_wait() {
-    // A wedged device: it takes what it is sent and gives nothing back.
-    struct Wedged;
-    impl HidDevice for Wedged {
-        fn write_report(&mut self, _report: &Report, _timeout: Duration) -> io::Result<()> {
-            Ok(())
-        }
-        fn read_report(&mut self, timeout: Duration) -> io::Result<Option<Report>> {
-            std::thread::sleep(timeout);
-            Ok(None)
-        }
-    }
     let started = Instant::now();
 
-    let error = Channel::open(&mut Wedged, quick_timing(), [0; 8]).unwrap_err();
+    let error = Channel::open(&mut Wedged, quick_timing(), [0; 8], &|| false).unwrap_err();
 
     assert!(matches!(error, ExchangeError::TimedOut), "received: {error:?}");
     let waited = started.elapsed();
     assert!(
         waited >= Duration::from_millis(250) && waited < Duration::from_secs(5),
         "(wait): expected about 300 ms | received: {waited:?}"
+    );
+}
+
+#[test]
+fn a_client_that_leaves_during_the_channel_request_does_not_wait_for_the_device() {
+    // The quick wait of a real device is 5 s; the client leaves after a few looks.
+    let timing = Timing { quick: Duration::from_secs(30), ..quick_timing() };
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let leaves_after_a_while = || looks.fetch_add(1, Ordering::SeqCst) >= 3;
+    let started = Instant::now();
+
+    let error = Channel::open(&mut Wedged, timing, [0; 8], &leaves_after_a_while).unwrap_err();
+
+    assert!(matches!(error, ExchangeError::Cancelled), "received: {error:?}");
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_secs(5),
+        "(wait): expected the client's leaving to end the request at once | received: {waited:?}"
+    );
+}
+
+#[test]
+fn a_client_gone_before_the_channel_request_writes_nothing() {
+    let (device, _signer) = key();
+    let mut handle = device.handle();
+
+    let error = Channel::open(&mut handle, quick_timing(), *b"nonce-01", &|| true).unwrap_err();
+
+    assert!(matches!(error, ExchangeError::Cancelled), "received: {error:?}");
+    assert!(
+        device.events().is_empty(),
+        "(events): expected nothing sent | received: {:?}",
+        device.events()
     );
 }
 
@@ -465,7 +506,8 @@ fn a_channel_answer_that_is_malformed_is_refused_with_the_reason() {
         }
         let reports = encode_message(BROADCAST_CHANNEL, COMMAND_INIT, &answer).unwrap();
 
-        let error = Channel::open(&mut Replies(reports), quick_timing(), *b"nonce-01").unwrap_err();
+        let error = Channel::open(&mut Replies(reports), quick_timing(), *b"nonce-01", &|| false)
+            .unwrap_err();
 
         assert!(
             matches!(&error, ExchangeError::Protocol(message) if message.contains(reason)),
@@ -487,7 +529,8 @@ fn an_error_in_answer_to_the_channel_request_is_reported_with_its_code() {
     }
     let reports = encode_message(BROADCAST_CHANNEL, COMMAND_ERROR, &[0x06]).unwrap();
 
-    let error = Channel::open(&mut Refuses(reports), quick_timing(), [0; 8]).unwrap_err();
+    let error =
+        Channel::open(&mut Refuses(reports), quick_timing(), [0; 8], &|| false).unwrap_err();
 
     assert!(matches!(error, ExchangeError::Device(0x06)), "received: {error:?}");
     assert!(error.to_string().contains("channel busy"), "received: {error}");
@@ -644,6 +687,7 @@ fn a_message_that_stops_after_its_first_packet_stalls() {
     let error = channel.call(COMMAND_CBOR, GET_INFO, &far()).unwrap_err();
 
     assert!(matches!(error, ExchangeError::Stalled), "received: {error:?}");
+    assert_eq!(cancels(&device), 1, "(events): expected one CTAPHID_CANCEL for a stalled message");
 }
 
 #[test]
@@ -663,6 +707,7 @@ fn a_continuation_out_of_order_in_the_answer_is_refused_by_sequence() {
         matches!(error, ExchangeError::Frame(FrameError::BadSequence { expected: 0, received: 1 })),
         "received: {error:?}"
     );
+    assert_eq!(cancels(&device), 1, "(events): expected one CTAPHID_CANCEL for a frame error");
 }
 
 #[test]
@@ -684,6 +729,7 @@ fn an_answer_that_announces_too_much_is_refused() {
         matches!(error, ExchangeError::Frame(FrameError::DeclaredTooLong { declared: 65535 })),
         "received: {error:?}"
     );
+    assert_eq!(cancels(&device), 1, "(events): expected one CTAPHID_CANCEL for a frame error");
 }
 
 #[test]
@@ -713,6 +759,45 @@ fn a_device_unplugged_during_the_wait_is_an_unplugged_error_and_nothing_hangs() 
     let error = channel.call(COMMAND_CBOR, &assertion_request(true), &far()).unwrap_err();
 
     assert!(matches!(&error, ExchangeError::Io(io) if is_unplugged(io)), "received: {error:?}");
+}
+
+#[test]
+fn a_read_error_while_the_device_waits_for_a_touch_cancels_the_request() {
+    let (device, _signer) = key();
+    let device = device.touched(Touch::Never);
+    let mut handle = device.handle();
+    let mut channel = open_channel(&mut handle);
+    device.fail_reads_after(5);
+
+    let error = channel.call(COMMAND_CBOR, &assertion_request(true), &far()).unwrap_err();
+
+    assert!(
+        matches!(&error, ExchangeError::Io(io) if io.to_string().contains("a read failed")),
+        "received: {error:?}"
+    );
+    assert_eq!(cancels(&device), 1, "(events): expected one CTAPHID_CANCEL after a read error");
+    assert!(
+        !device.is_waiting_for_a_touch(),
+        "(device): expected the request ended, or it would wait for a touch nobody gives"
+    );
+}
+
+#[test]
+fn a_read_error_after_the_cancel_does_not_send_a_second_one() {
+    let (device, _signer) = key();
+    // Ignores the cancel, so the request goes on until the reads fail.
+    let device = device.touched(Touch::Never).ignoring_cancel();
+    let mut handle = device.handle();
+    let mut channel = open_channel(&mut handle);
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let gone = || looks.fetch_add(1, Ordering::SeqCst) >= 2;
+    let wait = Wait { deadline: Instant::now() + Duration::from_secs(10), cancelled: &gone };
+    device.fail_reads_after(8);
+
+    let error = channel.call(COMMAND_CBOR, &assertion_request(true), &wait).unwrap_err();
+
+    assert!(matches!(error, ExchangeError::Io(_)), "received: {error:?}");
+    assert_eq!(cancels(&device), 1, "(events): expected the cancel of the client leaving only");
 }
 
 #[test]

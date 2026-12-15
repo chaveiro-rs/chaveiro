@@ -545,6 +545,25 @@ fn a_client_that_leaves_while_the_keys_are_being_asked_stops_before_the_next_one
 }
 
 #[test]
+fn a_client_that_leaves_once_a_device_is_open_does_not_ask_it_for_a_channel() {
+    let signer = Arc::new(ScriptedAuthenticator::ed25519());
+    let device = ScriptedHidDevice::holding_nothing(&signer);
+    let rig = Rig::new("gone-at-open", vec![("hidraw0", Node::Device(device.clone()))]);
+    let opener = Arc::clone(&rig.opener);
+    let gone = move || !opener.opened().is_empty();
+
+    let error = rig.authenticator.get_assertion(&request(true, false), &gone);
+
+    assert_eq!(error.unwrap_err(), AuthenticatorError::Cancelled);
+    assert!(
+        device.events().is_empty(),
+        "(events): expected nothing sent | received: {:?}",
+        device.events()
+    );
+    assert_eq!(device.open_handles(), 0, "(device): expected the node closed");
+}
+
+#[test]
 fn a_touch_that_does_not_come_in_time_times_out_and_cancels() {
     for u2f in [false, true] {
         let signer = Arc::new(ScriptedAuthenticator::ed25519());

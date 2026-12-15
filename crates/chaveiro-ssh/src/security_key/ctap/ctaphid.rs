@@ -460,23 +460,33 @@ impl<'d> Channel<'d> {
     /// program's.
     ///
     /// Reports that are not the answer (another program's, or an older request's) are
-    /// skipped until the device answers or [`Timing::quick`] passes.
+    /// skipped until the device answers or [`Timing::quick`] passes. `cancelled` says the
+    /// client left, and is looked at each [`Timing::poll`], so that a device that does not
+    /// answer does not hold the caller for the whole of [`Timing::quick`].
     ///
     /// # Errors
     ///
     /// [`ExchangeError`] when the device does not answer, answers an error, or answers with
-    /// a channel or a protocol version it should not.
+    /// a channel or a protocol version it should not; [`ExchangeError::Cancelled`] when the
+    /// client left first.
     pub fn open(
         device: &'d mut dyn HidDevice,
         timing: Timing,
         nonce: [u8; 8],
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, ExchangeError> {
+        if cancelled() {
+            return Err(ExchangeError::Cancelled);
+        }
         for report in encode_message(BROADCAST_CHANNEL, COMMAND_INIT, &nonce)? {
             device.write_report(&report, timing.write)?;
         }
         let deadline = Instant::now() + timing.quick;
         let mut reassembler = Reassembler::new(BROADCAST_CHANNEL);
         loop {
+            if cancelled() {
+                return Err(ExchangeError::Cancelled);
+            }
             let now = Instant::now();
             if now >= deadline {
                 return Err(ExchangeError::TimedOut);
@@ -553,7 +563,9 @@ impl<'d> Channel<'d> {
     ///
     /// When the client leaves, or the deadline passes, the device is sent `CTAPHID_CANCEL`
     /// and given [`Timing::cancel_grace`] to end the request, so that it does not keep
-    /// waiting for a touch nobody will give; whatever it answers then is discarded.
+    /// waiting for a touch nobody will give; whatever it answers then is discarded. A read
+    /// error, reports that are not a message, or a message that stops half way also end the
+    /// request with a `CTAPHID_CANCEL`, for the same reason.
     ///
     /// # Errors
     ///
@@ -596,14 +608,26 @@ impl<'d> Channel<'d> {
                 // is cancelled above first.
                 return Err(ending.map_or(ExchangeError::TimedOut, |(reason, _)| reason));
             }
-            let Some(report) = self.device.read_report(self.timing.poll.min(limit - now))? else {
-                if reassembler.in_progress() && partial_since.elapsed() >= self.timing.continuation
-                {
-                    return Err(ExchangeError::Stalled);
+            // Whatever ends the request from here on, the device may still be waiting for a
+            // touch: unless it was told already, it is told before the error is returned.
+            let was_cancelled = ending.is_some();
+            let report = match self.device.read_report(self.timing.poll.min(limit - now)) {
+                Ok(Some(report)) => report,
+                Ok(None) => {
+                    if reassembler.in_progress()
+                        && partial_since.elapsed() >= self.timing.continuation
+                    {
+                        return Err(self.abandon(was_cancelled, ExchangeError::Stalled));
+                    }
+                    continue;
                 }
-                continue;
+                Err(error) => return Err(self.abandon(was_cancelled, error.into())),
             };
-            match reassembler.push(&report)? {
+            let progress = match reassembler.push(&report) {
+                Ok(progress) => progress,
+                Err(error) => return Err(self.abandon(was_cancelled, error.into())),
+            };
+            match progress {
                 Progress::Ignored => {}
                 Progress::Pending => partial_since = Instant::now(),
                 Progress::Complete(message) => {
@@ -625,6 +649,15 @@ impl<'d> Channel<'d> {
                 }
             }
         }
+    }
+
+    /// Gives up on the request with `error`, telling the device to abandon it first unless
+    /// that was done already.
+    fn abandon(&mut self, already_cancelled: bool, error: ExchangeError) -> ExchangeError {
+        if !already_cancelled {
+            self.send_cancel();
+        }
+        error
     }
 
     /// Tells the device to abandon the request under way. Best effort: a device that

@@ -119,7 +119,7 @@ impl HidAuthenticator {
             }
         })?;
         let nonce = random_nonce().map_err(Attempt::Final)?;
-        let mut channel = Channel::open(&mut *device, self.timing, nonce)
+        let mut channel = Channel::open(&mut *device, self.timing, nonce, cancelled)
             .map_err(|error| skip_or_final(node, error))?;
         if channel.supports_cbor() {
             self.ask_ctap2(&mut channel, node, request, cancelled)

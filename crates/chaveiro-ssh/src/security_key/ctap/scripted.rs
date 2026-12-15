@@ -157,6 +157,8 @@ struct State {
     faults: VecDeque<Fault>,
     unplugged: bool,
     unplug_after_reads: Option<usize>,
+    /// Reads fail, and writes still work, after this many reads.
+    read_errors_after_reads: Option<usize>,
     reads: usize,
     /// Reports sent before the answer to every `INIT`: another program's traffic.
     noise_on_init: Vec<Report>,
@@ -192,6 +194,7 @@ impl ScriptedHidDevice {
                 faults: VecDeque::new(),
                 unplugged: false,
                 unplug_after_reads: None,
+                read_errors_after_reads: None,
                 reads: 0,
                 noise_on_init: Vec::new(),
                 ignores_cancel: false,
@@ -267,6 +270,12 @@ impl ScriptedHidDevice {
         self.state().unplug_after_reads = Some(reads);
     }
 
+    /// Every read fails once the host has read this many reports, while writes still work: a
+    /// device that is there but cannot be read.
+    pub(crate) fn fail_reads_after(&self, reads: usize) {
+        self.state().read_errors_after_reads = Some(reads);
+    }
+
     /// What the host asked, in order.
     pub(crate) fn events(&self) -> Vec<Event> {
         self.state().events.clone()
@@ -322,6 +331,9 @@ impl HidDevice for ScriptedHidHandle {
         }
         if state.unplugged {
             return Err(gone());
+        }
+        if state.read_errors_after_reads.is_some_and(|limit| state.reads > limit) {
+            return Err(io::Error::other("(scripted device): a read failed"));
         }
         if let Some(report) = state.next_report() {
             return Ok(Some(report));
