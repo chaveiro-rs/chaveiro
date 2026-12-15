@@ -260,9 +260,9 @@ export component PromptWindow inherits Window {
     in property <string> headline;
     // The secret the request is about, such as "work · ED25519 · file".
     in property <string> subject;
-    // The subject names a vault's server or a database, which wraps whole rather than
-    // losing its end: the end tells one server from another. Any other subject keeps to
-    // one line, cut at its end.
+    // The subject names a vault's server, which wraps whole rather than losing its end:
+    // the end tells one server from another. Any other subject keeps to one line, cut at
+    // its end.
     in property <bool> subject-wraps;
     in property <Emblem> emblem;
     in property <[Fact]> facts;

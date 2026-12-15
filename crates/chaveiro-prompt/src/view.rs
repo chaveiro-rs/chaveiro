@@ -55,8 +55,10 @@ pub struct PromptView {
     pub headline: String,
     /// The secret the request is about.
     pub subject: String,
-    /// True when the subject names a vault's server or a database: it wraps whole rather
-    /// than losing its end, which tells one server from another.
+    /// True when the subject names a vault's server: it wraps whole rather than losing its
+    /// end, which tells one server from another. A database's path, kept to one line, can
+    /// lose its file name at the end; a database whose source the user has not approved
+    /// shows the path in the list too, where it wraps.
     pub subject_wraps: bool,
     /// The picture next to the headline.
     pub emblem: Emblem,
@@ -491,7 +493,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
     PromptView {
         headline: headline(&request.action, &request.subject),
         subject: subject_line(&request.subject),
-        subject_wraps: matches!(request.subject, Subject::Vault { .. } | Subject::Database { .. }),
+        subject_wraps: matches!(request.subject, Subject::Vault { .. }),
         emblem,
         facts,
         warning: with_source_warning(
@@ -2187,6 +2189,9 @@ mod tests {
             server: server_words(server, Fit::Cut),
         };
         assert!(describe(&request).subject_wraps, "(vault subject): expected it to wrap");
+        let mut database = request.clone();
+        database.subject = Subject::Database { path: "~/vault.kdbx".into() };
+        assert!(!describe(&database).subject_wraps, "(database subject): expected one line");
         for (language, headline) in [
             (chaveiro_i18n::Language::English, "Log in to xn--vult-53d.example.com?"),
             (chaveiro_i18n::Language::BrazilianPortuguese, "Entrar em xn--vult-53d.example.com?"),
