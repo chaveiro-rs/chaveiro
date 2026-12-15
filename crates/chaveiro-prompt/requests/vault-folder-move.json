@@ -1,0 +1,1 @@
+{"version":1,"id":"62","ask":"confirm","subject":{"type":"vault-folder","folder":"Work/Bank"},"action":{"type":"move-folder","into":"Home"},"origin":{"type":"local"},"process":{"pid":3020,"name":"chaveiro-gui","ancestors":["explorer"]},"vault":"work","timeout-ms":100000}

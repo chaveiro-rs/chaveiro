@@ -35,8 +35,8 @@ use std::sync::Arc;
 
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
-    Applied, Change, CompositeKey, Context, EditError, Editor, EntryEdit, GroupSummary, Header,
-    KdbxError, NewEntry, NewGroup, ParseLimits, Saved, Uuid,
+    Applied, Change, CompositeKey, Context, EditError, Editor, EntryEdit, GroupEdit, GroupSummary,
+    Header, KdbxError, NewEntry, NewGroup, ParseLimits, Saved, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
@@ -57,8 +57,8 @@ use super::{
     transform_limits, unix_now,
 };
 use crate::vault::{
-    ChosenFolder, EditableItem, ItemExtras, SentWrite, SyncError, VaultError, VaultWrite,
-    VaultWriting, WriteDone, WriteError, WriteSend,
+    ChosenFolder, EditableItem, FolderListing, FolderWrite, ItemExtras, SentWrite, SyncError,
+    VaultError, VaultWrite, VaultWriting, WriteDone, WriteError, WriteSend,
 };
 
 impl VaultWriting for KeePassAccount {
@@ -186,41 +186,43 @@ impl VaultWriting for KeePassAccount {
         Ok(ChosenFolder { id: joined.clone(), name: joined })
     }
 
+    fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let editable =
+            unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
+        Ok(folder_listings(&editable.groups))
+    }
+
+    fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let editable =
+            unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
+        let planned = plan_folder(&editable.groups, write)?;
+        let item_id = match write {
+            FolderWrite::Rename { id, .. }
+            | FolderWrite::Move { id, .. }
+            | FolderWrite::Remove { id }
+            | FolderWrite::Restore { id } => id.to_owned(),
+        };
+        self.start_planned(planned, item_id)
+    }
+
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
         let Some(unlocked) = &self.unlocked else {
             return Err(WriteError::NotUnlocked(
                 "(vault write): expected an unlocked vault | received: locked".to_owned(),
             ));
         };
-        // The file may have been made read-only since the controls were offered.
-        if let Some(reason) = read_only_reason(&self.location.database) {
-            return Err(WriteError::Refused(reason));
-        }
-        let editable = match &unlocked.editable {
-            Ok(editable) => editable,
-            Err(reason) => return Err(WriteError::Refused(reason.clone())),
-        };
         let (planned, item_id) = plan(&unlocked.entries, write)?;
-        let context = Context { now: unix_seconds(), spare_uuid: random_uuid()? };
-        // Worked out here against the groups as read, so a folder the write cannot use is
-        // refused now, before anything is derived. The entry was checked by `plan`.
-        planned.changes_on(&editable.groups).map_err(edit_failure)?;
-        // The keys only: the file is decrypted and parsed in the send half, which runs
-        // without the account, and dropped once saved.
-        let source = unlocked.for_write().map_err(WriteError::Unavailable)?;
-        let key = unlocked.composite_key().map_err(WriteError::Unavailable)?;
-        let job = SaveJob {
-            generation: self.generation,
-            location: self.location.clone(),
-            key,
-            source,
-            planned,
-            context,
-            read: unlocked.file,
-            steps: Arc::clone(&self.replace_steps),
-            item_id,
-        };
-        Ok(Box::new(move || SentWrite::new(job.send())))
+        self.start_planned(planned, item_id)
     }
 
     fn finish_write(&mut self, sent: SentWrite) -> Result<WriteDone, WriteError> {
@@ -249,6 +251,50 @@ impl VaultWriting for KeePassAccount {
             },
         };
         Ok(WriteDone { item_id, synced })
+    }
+}
+
+impl KeePassAccount {
+    /// The send half of one planned change, for an entry write and a folder write alike.
+    /// `item_id` is what the write reports having changed: an item's id, or a folder's.
+    fn start_planned(
+        &mut self,
+        planned: Planned,
+        item_id: String,
+    ) -> Result<WriteSend, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault write): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        // The file may have been made read-only since the controls were offered.
+        if let Some(reason) = read_only_reason(&self.location.database) {
+            return Err(WriteError::Refused(reason));
+        }
+        let editable = match &unlocked.editable {
+            Ok(editable) => editable,
+            Err(reason) => return Err(WriteError::Refused(reason.clone())),
+        };
+        let context = Context { now: unix_seconds(), spare_uuid: random_uuid()? };
+        // Worked out here against the groups as read, so a folder the write cannot use is
+        // refused now, before anything is derived. The entry was checked by `plan`.
+        planned.changes_on(&editable.groups).map_err(edit_failure)?;
+        // The keys only: the file is decrypted and parsed in the send half, which runs
+        // without the account, and dropped once saved.
+        let source = unlocked.for_write().map_err(WriteError::Unavailable)?;
+        let key = unlocked.composite_key().map_err(WriteError::Unavailable)?;
+        let job = SaveJob {
+            generation: self.generation,
+            location: self.location.clone(),
+            key,
+            source,
+            planned,
+            context,
+            read: unlocked.file,
+            steps: Arc::clone(&self.replace_steps),
+            item_id,
+        };
+        Ok(Box::new(move || SentWrite::new(job.send())))
     }
 }
 
@@ -756,6 +802,90 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         VaultWrite::Trash { id } => only(Change::Remove { uuid: uuid_of_id(id)? }, id),
         VaultWrite::Restore { id } => only(Change::Restore { uuid: uuid_of_id(id)? }, id),
     })
+}
+
+/// Whether `group` is the recycle bin: in it, and not in a group that is.
+fn is_recycle_bin(group: &GroupSummary, groups: &[GroupSummary]) -> bool {
+    group.in_recycle_bin
+        && !group
+            .parent
+            .and_then(|parent| groups.iter().find(|other| other.uuid == parent))
+            .is_some_and(|parent| parent.in_recycle_bin)
+}
+
+/// The folders a file's `groups` make: every group but the root and the recycle bin, those
+/// outside the bin first. The path of a folder in the bin starts below the bin, which is
+/// not named in it.
+fn folder_listings(groups: &[GroupSummary]) -> Vec<FolderListing> {
+    let bin_depth =
+        groups.iter().find(|group| is_recycle_bin(group, groups)).map_or(0, |bin| bin.path.len());
+    // A folder directly under the root, or in the bin, has no folder above it.
+    let unlisted_parent = |parent: Uuid| {
+        groups
+            .iter()
+            .find(|group| group.uuid == parent)
+            .is_none_or(|group| group.parent.is_none() || is_recycle_bin(group, groups))
+    };
+    let listing = |group: &GroupSummary| FolderListing {
+        id: id_of_uuid(group.uuid),
+        parent: group.parent.filter(|parent| !unlisted_parent(*parent)).map(id_of_uuid),
+        name: group.name.clone(),
+        path: if group.in_recycle_bin {
+            group.path.iter().skip(bin_depth).cloned().collect()
+        } else {
+            group.path.clone()
+        },
+        items: group.entries,
+        trashed: group.in_recycle_bin,
+    };
+    let folders =
+        || groups.iter().filter(|group| group.parent.is_some() && !is_recycle_bin(group, groups));
+    let outside = folders().filter(|group| !group.in_recycle_bin).map(listing);
+    let inside = folders().filter(|group| group.in_recycle_bin).map(listing);
+    outside.chain(inside).collect()
+}
+
+/// The change a folder write is, worked out against a file's `groups`.
+///
+/// # Errors
+/// [`WriteError::ItemMissing`] for a folder the file does not have, and
+/// [`WriteError::Refused`] for an id that is none.
+fn plan_folder(groups: &[GroupSummary], write: FolderWrite<'_>) -> Result<Planned, WriteError> {
+    let known = |id: &str| -> Result<Uuid, WriteError> {
+        let uuid = uuid_of_id(id)?;
+        if groups.iter().any(|group| group.uuid == uuid) {
+            return Ok(uuid);
+        }
+        Err(WriteError::ItemMissing(format!(
+            "(folder {id}): expected a folder of the database | received: none; `chaveiro vault \
+             folder list` shows them"
+        )))
+    };
+    let change = match write {
+        FolderWrite::Rename { id, name } => Change::EditGroup {
+            uuid: known(id)?,
+            edit: GroupEdit { name: Some(name.to_owned()), ..GroupEdit::default() },
+        },
+        FolderWrite::Move { id, parent } => Change::MoveGroup {
+            uuid: known(id)?,
+            // The top level is the root group.
+            parent: match parent {
+                Some(parent) => known(parent)?,
+                None => groups
+                    .iter()
+                    .find(|group| group.parent.is_none())
+                    .map(|root| root.uuid)
+                    .ok_or_else(|| {
+                        WriteError::Unavailable(
+                            "(root group): expected one | received: none".to_owned(),
+                        )
+                    })?,
+            },
+        },
+        FolderWrite::Remove { id } => Change::RemoveGroup { uuid: known(id)? },
+        FolderWrite::Restore { id } => Change::RestoreGroup { uuid: known(id)? },
+    };
+    Ok(Planned { change, place: None })
 }
 
 /// Entry `id`, its strings opened for this write, and the type it lists as, when it may be

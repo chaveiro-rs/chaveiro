@@ -422,6 +422,59 @@ pub enum Request {
         /// The vault it goes to, by its name in the configuration.
         to: String,
     },
+    /// The folders of a KeePass database, empty ones and the ones in the recycle bin
+    /// included, answered with [`Response::VaultFolders`]. A locked vault is unlocked
+    /// first, unless `prompt` is false, as for [`Request::VaultItems`]. An account on a
+    /// server answers an error: it has no folder to change from here.
+    ///
+    /// A daemon older than the folder requests answers [`ErrorCode::UnknownRequest`], so a
+    /// client offers them only to a daemon whose [`DaemonStatus::capabilities`] list
+    /// `vault-folders`.
+    VaultFolders {
+        /// As for [`Request::VaultItems`].
+        #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
+        prompt: bool,
+    },
+    /// Renames a folder of the KeePass database, which has to be unlocked. The dialog asks
+    /// first, as for any write; the answer is [`Response::VaultFolderWritten`]. The folder's
+    /// items and subfolders stay in it, and an item's id does not change.
+    ///
+    /// A name that a sibling of the folder has already (a path would then name two
+    /// folders), one with a `/` in it and an empty one are refused before the dialog.
+    VaultFolderRename {
+        /// The folder, by its path below the root group, with `/` between the names, as
+        /// [`VaultFolder::path`] gives it: outside the recycle bin.
+        folder: String,
+        /// Its new name, one name and not a path.
+        name: String,
+    },
+    /// Moves a folder of the KeePass database, with everything in it, into another folder or
+    /// to the top level. Asked about and answered as [`Request::VaultFolderRename`].
+    VaultFolderMove {
+        /// The folder, as for [`Request::VaultFolderRename`].
+        folder: String,
+        /// The folder it goes into, as `folder` names one; `None` for the top level, the
+        /// root group. Not the folder itself or one under it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+    },
+    /// Removes a folder of the KeePass database with everything in it: to the recycle bin
+    /// when the database has one turned on, for good (recording a deleted object for each
+    /// item and folder) when it has not. The dialog says which before it asks. A folder
+    /// that a configured SSH key would stop being served from is refused. Asked about and
+    /// answered as [`Request::VaultFolderRename`].
+    VaultFolderRemove {
+        /// The folder, as for [`Request::VaultFolderRename`].
+        folder: String,
+    },
+    /// Brings a folder back out of the recycle bin: to the folder it was removed from when
+    /// the file records one, else to the top level. Asked about and answered as
+    /// [`Request::VaultFolderRename`].
+    VaultFolderRestore {
+        /// The folder, by its path below the recycle bin, as [`VaultFolder::path`] gives it
+        /// for a folder with `trashed` set.
+        folder: String,
+    },
     /// Locks every key and ends the daemon.
     Stop,
     /// Turns the connection into a subscription: after [`Response::Watching`] the daemon
@@ -482,6 +535,11 @@ impl Request {
             Self::VaultKeepassCreate { .. } => "vault-keepass-create",
             Self::VaultKeepassChangeKey { .. } => "vault-keepass-change-key",
             Self::VaultMove { .. } => "vault-move",
+            Self::VaultFolders { .. } => "vault-folders",
+            Self::VaultFolderRename { .. } => "vault-folder-rename",
+            Self::VaultFolderMove { .. } => "vault-folder-move",
+            Self::VaultFolderRemove { .. } => "vault-folder-remove",
+            Self::VaultFolderRestore { .. } => "vault-folder-restore",
             Self::Stop => "stop",
             Self::Watch => "watch",
             Self::OpenWindow => "open-window",
@@ -509,6 +567,7 @@ impl Request {
             | Self::VaultQuickUnlockDisable
             | Self::VaultItems { prompt: false, .. }
             | Self::VaultTrashed { prompt: false, .. }
+            | Self::VaultFolders { prompt: false }
             | Self::VaultGet { prompt: false, .. }
             | Self::VaultGeneratePassword { .. }
             | Self::Stop
@@ -528,6 +587,7 @@ impl Request {
             | Self::VaultLoginApiKey { .. }
             | Self::VaultItems { prompt: true, .. }
             | Self::VaultTrashed { prompt: true, .. }
+            | Self::VaultFolders { prompt: true }
             | Self::VaultGet { prompt: true, .. }
             // A dialog, then a write and a sync that each wait on the server.
             | Self::VaultCreateLogin { .. }
@@ -543,6 +603,10 @@ impl Request {
             | Self::VaultEditIdentity { .. }
             | Self::VaultRestore { .. }
             | Self::VaultMove { .. }
+            | Self::VaultFolderRename { .. }
+            | Self::VaultFolderMove { .. }
+            | Self::VaultFolderRemove { .. }
+            | Self::VaultFolderRestore { .. }
             // A dialog, then a key derivation and a write to disk.
             | Self::VaultKeepassCreate { .. }
             | Self::VaultKeepassChangeKey { .. } => AnswerWait::OnPerson,
@@ -658,6 +722,17 @@ pub enum Response {
     /// Answer to [`Request::VaultMove`]: the item is in the other vault, and the original
     /// left its own.
     VaultMoved(VaultMoved),
+    /// Answer to [`Request::VaultFolders`].
+    VaultFolders {
+        /// The folders: the ones outside the recycle bin in document order, parents before
+        /// their subfolders, then the ones in it. The root group and the recycle bin
+        /// themselves are not listed.
+        folders: Vec<VaultFolder>,
+    },
+    /// Answer to [`Request::VaultFolderRename`], [`Request::VaultFolderMove`],
+    /// [`Request::VaultFolderRemove`] and [`Request::VaultFolderRestore`]: the file holds the
+    /// change.
+    VaultFolderWritten(VaultFolderWritten),
     /// Answer to [`Request::VaultQuickUnlockStatus`], [`Request::VaultQuickUnlockEnable`]
     /// and [`Request::VaultQuickUnlockDisable`].
     VaultQuickUnlock(VaultQuickUnlock),
@@ -2194,6 +2269,42 @@ pub struct VaultMoved {
     pub sync_problem: Option<String>,
 }
 
+/// A folder of a KeePass database, for [`Response::VaultFolders`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultFolder {
+    /// The folder's path: the names of the groups from just below the root group, with `/`
+    /// between them. For a folder in the recycle bin (`trashed`), the path below the
+    /// recycle bin, which is not named in it: a folder `Old` the bin holds is `Old`.
+    pub path: String,
+    /// How many items are in the folder and the folders under it.
+    pub items: u32,
+    /// The folder is in the recycle bin: only a restore names it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trashed: bool,
+}
+
+/// Answer to [`Request::VaultFolderRename`], [`Request::VaultFolderMove`],
+/// [`Request::VaultFolderRemove`] and [`Request::VaultFolderRestore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultFolderWritten {
+    /// The folder's path before the write, as [`VaultFolder::path`] gives it.
+    pub folder: String,
+    /// Where it is now: its new path, or for a removal that went to the recycle bin its path
+    /// there, below the bin. Absent when the removal deleted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_at: Option<String>,
+    /// How many items were in it and the folders under it: what a removal took with it.
+    pub items: u32,
+    /// The write deleted the folder for good: the database has no recycle bin turned on, so
+    /// a restore cannot bring it back.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deleted_for_good: bool,
+    /// Why the vault on this device does not show the write yet, as for
+    /// [`VaultWritten::sync_problem`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_problem: Option<String>,
+}
+
 /// An SSH key item to create, for [`Request::VaultCreateSshKey`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultNewSshKey {
@@ -2762,8 +2873,12 @@ pub enum TerminalAction {
     /// it reads [`TerminalAction::Other`].
     ChangeKey,
     /// Move the item in the subject to another vault; the ask's details name both vaults.
-    /// A client older than it reads [`TerminalAction::Other`].
+    /// For a [`TerminalSubject::VaultFolder`], move the folder into another one; the ask's
+    /// details name where. A client older than it reads [`TerminalAction::Other`].
     Move,
+    /// Rename the folder in the subject; the ask's details give the new name. A client
+    /// older than it reads [`TerminalAction::Other`].
+    Rename,
     /// An action from a newer daemon.
     #[serde(other)]
     Other,
@@ -2805,6 +2920,12 @@ pub enum TerminalSubject {
     Database {
         /// The file.
         path: String,
+    },
+    /// A folder of a KeePass database, for a write. A client older than it reads
+    /// [`TerminalSubject::Other`].
+    VaultFolder {
+        /// The folder's path, with `/` between the names of its groups.
+        folder: String,
     },
     /// A subject from a newer daemon.
     #[serde(other)]
@@ -3151,7 +3272,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 43] = [
+const KNOWN_REQUESTS: [&str; 48] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -3191,6 +3312,11 @@ const KNOWN_REQUESTS: [&str; 43] = [
     "vault-keepass-create",
     "vault-keepass-change-key",
     "vault-move",
+    "vault-folders",
+    "vault-folder-rename",
+    "vault-folder-move",
+    "vault-folder-remove",
+    "vault-folder-restore",
     "stop",
     "watch",
     "open-window",
@@ -3678,6 +3804,13 @@ mod tests {
                 keep_password: false,
             },
             Request::VaultMove { item: "GitHub".into(), to: "work".into() },
+            Request::VaultFolders { prompt: true },
+            Request::VaultFolders { prompt: false },
+            Request::VaultFolderRename { folder: "Work/Bank".into(), name: "Money".into() },
+            Request::VaultFolderMove { folder: "Work/Bank".into(), parent: None },
+            Request::VaultFolderMove { folder: "Bank".into(), parent: Some("Work".into()) },
+            Request::VaultFolderRemove { folder: "Work/Bank".into() },
+            Request::VaultFolderRestore { folder: "Bank".into() },
             Request::Stop,
             Request::Watch,
             Request::OpenWindow,
@@ -3711,6 +3844,54 @@ mod tests {
             String::from_utf8(line).unwrap(),
             "{\"response\":\"vault-moved\",\"item\":\"GitHub\",\"from\":\"home\",\"from_id\":\"a1\",\
              \"to\":\"work\",\"to_id\":\"b2\"}\n"
+        );
+    }
+
+    #[test]
+    fn folder_requests_and_their_answers_have_a_stable_wire_form() {
+        let line = |response: &Response| {
+            let mut line = Vec::new();
+            write_response(&mut line, response).unwrap();
+            String::from_utf8(line).unwrap()
+        };
+        assert_eq!(
+            request_line(&Request::VaultFolderRename {
+                folder: "Work/Bank".into(),
+                name: "Money".into()
+            }),
+            "{\"version\":1,\"request\":\"vault-folder-rename\",\"folder\":\"Work/Bank\",\
+             \"name\":\"Money\"}\n"
+        );
+        assert_eq!(
+            request_line(&Request::VaultFolderMove { folder: "Bank".into(), parent: None }),
+            "{\"version\":1,\"request\":\"vault-folder-move\",\"folder\":\"Bank\"}\n",
+            "(move to the top level): expected no parent on the wire"
+        );
+        assert_eq!(
+            request_line(&Request::VaultFolders { prompt: true }),
+            "{\"version\":1,\"request\":\"vault-folders\"}\n",
+            "(a list that asks): expected the default left off, as for the item lists"
+        );
+        assert_eq!(
+            line(&Response::VaultFolders {
+                folders: vec![
+                    VaultFolder { path: "Work".into(), items: 3, trashed: false },
+                    VaultFolder { path: "Old".into(), items: 0, trashed: true },
+                ]
+            }),
+            "{\"response\":\"vault-folders\",\"folders\":[{\"path\":\"Work\",\"items\":3},\
+             {\"path\":\"Old\",\"items\":0,\"trashed\":true}]}\n"
+        );
+        assert_eq!(
+            line(&Response::VaultFolderWritten(VaultFolderWritten {
+                folder: "Work/Bank".into(),
+                now_at: None,
+                items: 2,
+                deleted_for_good: true,
+                sync_problem: None,
+            })),
+            "{\"response\":\"vault-folder-written\",\"folder\":\"Work/Bank\",\"items\":2,\
+             \"deleted_for_good\":true}\n"
         );
     }
 
@@ -4834,6 +5015,28 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_ask_about_a_folder_has_a_stable_wire_form() {
+        let ask = TerminalAsk {
+            ask: TerminalSecret::MasterPassword,
+            action: TerminalAction::Rename,
+            subject: TerminalSubject::VaultFolder { folder: "Work/Bank".into() },
+            code_source: None,
+            rejected: None,
+            details: Vec::new(),
+            vault: None,
+        };
+        let json = serde_json::to_string(&ask).unwrap();
+        assert_eq!(
+            json,
+            "{\"ask\":\"master-password\",\"action\":\"rename\",\"subject\":{\"type\":\"vault-folder\",\"folder\":\"Work/Bank\"}}"
+        );
+        assert_eq!(serde_json::from_str::<TerminalAsk>(&json).unwrap(), ask);
+        // A subject a client does not know, as this one is to an older client, reads as Other.
+        let newer = r#"{"type":"vault-folder-of-the-future","folder":"x"}"#;
+        assert_eq!(serde_json::from_str::<TerminalSubject>(newer).unwrap(), TerminalSubject::Other);
+    }
+
+    #[test]
     fn a_new_database_and_a_changed_key_have_a_stable_wire_form() {
         let created = Response::KeepassCreated(KeepassCreated {
             path: "/home/ana/vault.kdbx".into(),
@@ -5638,6 +5841,27 @@ mod tests {
             }),
             Response::VaultItems { items: vec![sample_item()] },
             Response::VaultItems { items: Vec::new() },
+            Response::VaultFolders { folders: Vec::new() },
+            Response::VaultFolders {
+                folders: vec![
+                    VaultFolder { path: "Work".into(), items: 3, trashed: false },
+                    VaultFolder { path: "Old".into(), items: 0, trashed: true },
+                ],
+            },
+            Response::VaultFolderWritten(VaultFolderWritten {
+                folder: "Work/Bank".into(),
+                now_at: Some("Money".into()),
+                items: 2,
+                deleted_for_good: false,
+                sync_problem: None,
+            }),
+            Response::VaultFolderWritten(VaultFolderWritten {
+                folder: "Work/Bank".into(),
+                now_at: None,
+                items: 2,
+                deleted_for_good: true,
+                sync_problem: Some("the file changed on disk".into()),
+            }),
             Response::KeepassCreated(KeepassCreated {
                 path: "/home/ana/vault.kdbx".into(),
                 key_file: Some("/home/ana/vault.keyx".into()),
@@ -6009,12 +6233,17 @@ mod tests {
                 | "vault-edit-identity"
                 | "vault-restore"
                 | "vault-move"
+                | "vault-folder-rename"
+                | "vault-folder-move"
+                | "vault-folder-remove"
+                | "vault-folder-restore"
                 | "vault-keepass-create"
                 | "vault-keepass-change-key" => AnswerWait::OnPerson,
-                "vault-items" | "vault-trashed" | "vault-get" => {
+                "vault-items" | "vault-trashed" | "vault-get" | "vault-folders" => {
                     let asks = matches!(
                         request,
                         Request::VaultItems { prompt: true, .. }
+                            | Request::VaultFolders { prompt: true }
                             | Request::VaultTrashed { prompt: true, .. }
                             | Request::VaultGet { prompt: true, .. }
                     );

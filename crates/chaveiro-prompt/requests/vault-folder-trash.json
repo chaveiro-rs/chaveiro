@@ -1,0 +1,1 @@
+{"version":1,"id":"64","ask":"confirm","subject":{"type":"vault-folder","folder":"Work/Bank"},"action":{"type":"trash-folder","items":12},"origin":{"type":"local"},"process":{"pid":3020,"name":"chaveiro","ancestors":["pwsh"]},"timeout-ms":100000}

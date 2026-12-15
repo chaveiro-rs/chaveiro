@@ -43,6 +43,7 @@ use crate::keys::{KeyProblem, LoadedKeys};
 
 pub mod client;
 pub(crate) mod commands;
+pub(crate) mod folders;
 pub(crate) mod items;
 pub mod keepass;
 pub(crate) mod keepass_commands;
@@ -491,6 +492,16 @@ fn writing(account: &mut dyn VaultAccount) -> Result<&mut dyn VaultWriting, Writ
     })
 }
 
+/// Why a vault that does not change its folders from here, which is every vault but a
+/// KeePass database, refuses to.
+fn no_folder_writes() -> WriteError {
+    WriteError::Refused(
+        "(vault folders): expected a KeePass database, whose folders are groups | received: a \
+         vault whose folders are not changed from here"
+            .to_owned(),
+    )
+}
+
 /// The key change of `account`, or why it has none.
 fn key_changing(account: &mut dyn VaultAccount) -> Result<&mut dyn VaultKeyChanging, WriteError> {
     if let Some(reason) = account.write_unavailable() {
@@ -929,6 +940,57 @@ pub enum PlannedWrite<'a> {
         /// The item.
         id: &'a str,
     },
+    /// Change a folder.
+    Folder(FolderWrite<'a>),
+}
+
+/// A folder of a vault that keeps its items in folders, as [`VaultWriting::folders`] lists
+/// it. Only a KeePass database does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderListing {
+    /// The folder's id, as a [`FolderWrite`] names it.
+    pub id: String,
+    /// The id of the folder it is in; `None` for the top level.
+    pub parent: Option<String>,
+    /// Its name.
+    pub name: String,
+    /// The names from the top level to this folder, itself last. For a folder in the
+    /// trash, from just below the trash, which is not named.
+    pub path: Vec<String>,
+    /// How many items are in it, those of its subfolders not counted.
+    pub items: usize,
+    /// It is in the trash, or is the trash.
+    pub trashed: bool,
+}
+
+/// A change to a folder, by the id [`VaultWriting::folders`] gave it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderWrite<'a> {
+    /// Give folder `id` another name.
+    Rename {
+        /// The folder.
+        id: &'a str,
+        /// Its new name.
+        name: &'a str,
+    },
+    /// Put folder `id`, with everything in it, in folder `parent`, or at the top level.
+    Move {
+        /// The folder.
+        id: &'a str,
+        /// The folder it goes into; `None` for the top level.
+        parent: Option<&'a str>,
+    },
+    /// Move folder `id` and what is in it to the trash, or delete them for good when the
+    /// vault has no trash.
+    Remove {
+        /// The folder.
+        id: &'a str,
+    },
+    /// Bring folder `id` and what is in it back from the trash.
+    Restore {
+        /// The folder.
+        id: &'a str,
+    },
 }
 
 /// A write the server took, as [`VaultService::write`] reports it.
@@ -1239,6 +1301,28 @@ pub trait VaultWriting {
             "(folder {name:?}): expected a vault that keeps items in folders | received: one \
              that does not"
         )))
+    }
+
+    /// The folders of the vault, empty ones and those in the trash included: the top level
+    /// is no folder. Parents come before the folders in them.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that keeps no folders of its own to change (the
+    /// default), or that cannot be read for a change.
+    fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
+        Err(no_folder_writes())
+    }
+
+    /// Like [`VaultWriting::start_write`], for a change to a folder. A write that the file
+    /// changed under is refused by the rule of [`VaultWriting::start_write`], and so is one
+    /// the vault would refuse for the folder it names.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that does not change its folders (the default),
+    /// and those of [`VaultWriting::start_write`].
+    fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
+        let _ = write;
+        Err(no_folder_writes())
     }
 
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
@@ -1865,6 +1949,7 @@ impl VaultService {
                 }
                 PlannedWrite::Trash { id } => writer.start_write(VaultWrite::Trash { id })?,
                 PlannedWrite::Restore { id } => writer.start_write(VaultWrite::Restore { id })?,
+                PlannedWrite::Folder(folder) => writer.start_folder_write(*folder)?,
             }
         };
         let sent = send();
@@ -2588,6 +2673,14 @@ impl VaultService {
     /// does not promise a trash that is not there. `false` for a vault that is not written.
     pub fn trash_deletes_for_good(&self) -> bool {
         writing(self.account().as_mut()).is_ok_and(|writer| writer.trash_deletes_for_good())
+    }
+
+    /// The folders of the unlocked vault, as [`VaultWriting::folders`].
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of [`VaultWriting::folders`].
+    pub fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
+        writing(self.account().as_mut())?.folders()
     }
 
     /// The folder a write's `folder` names, as [`VaultWriting::folder`].

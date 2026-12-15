@@ -2992,7 +2992,12 @@ impl FixtureDaemon {
             // The window sends none of these: they are commands of the CLI.
             Request::VaultKeepassCreate { .. }
             | Request::VaultKeepassChangeKey { .. }
-            | Request::VaultMove { .. } => Err(refusal(
+            | Request::VaultMove { .. }
+            | Request::VaultFolders { .. }
+            | Request::VaultFolderRename { .. }
+            | Request::VaultFolderMove { .. }
+            | Request::VaultFolderRemove { .. }
+            | Request::VaultFolderRestore { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,
                 format!(
                     "(request): expected a request the window sends | received: {:?}",

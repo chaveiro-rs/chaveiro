@@ -1543,6 +1543,30 @@ msgid "Master password, for {item}: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to rename the folder {folder}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to move the folder {folder}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to move the folder {folder} to the trash: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to delete the folder {folder} for good: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to restore the folder {folder} from the trash: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, for the folder {folder}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "Current master password of {path}: "
 msgstr ""
 

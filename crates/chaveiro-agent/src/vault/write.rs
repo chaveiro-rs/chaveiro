@@ -1082,13 +1082,13 @@ pub(super) fn named(what: &str) -> prompt::LoginChange {
 }
 
 /// The item a write is about.
-struct Target {
+pub(super) struct Target {
     /// Its name, as the dialog and the audit log show it.
-    name: String,
+    pub(super) name: String,
     /// Its id; `None` for an item yet to be created.
-    id: Option<String>,
+    pub(super) id: Option<String>,
     /// What the audit log records as the purpose.
-    purpose: String,
+    pub(super) purpose: String,
 }
 
 /// Answers `vault-create-login`.
@@ -1665,7 +1665,11 @@ fn generator_rules(rules: &PasswordRules) -> generator::PasswordRules {
 }
 
 /// A record of a write to `target` for `caller`.
-fn write_event(caller: &Caller<'_>, outcome: AuditOutcome, target: &Target) -> AuditEvent {
+pub(super) fn write_event(
+    caller: &Caller<'_>,
+    outcome: AuditOutcome,
+    target: &Target,
+) -> AuditEvent {
     AuditEvent {
         subject_id: target.id.clone(),
         purpose: Some(target.purpose.clone()),
@@ -2232,6 +2236,21 @@ fn approve(
     action: prompt::Action,
     target: &Target,
 ) -> Result<&'static str, ControlError> {
+    let subject = prompt::Subject::VaultItem { item: target.name.clone() };
+    approve_about(state, vault, caller, operation, action, subject, target)
+}
+
+/// [`approve`] for a write about something that is not an item: `subject` is what the
+/// dialog names, and `target` what the audit log does.
+pub(super) fn approve_about(
+    state: &DaemonState,
+    vault: &OpenVault,
+    caller: &Caller<'_>,
+    operation: &str,
+    action: prompt::Action,
+    subject: prompt::Subject,
+    target: &Target,
+) -> Result<&'static str, ControlError> {
     let (mut ask, mut approval) = write_question_for(state.vault_cli_gate(&vault.name), &action);
     // A terminal never answers yes or no: the master password stands in for the click.
     if ask == prompt::Ask::Confirm
@@ -2241,7 +2260,7 @@ fn approve(
     }
     let question = Question {
         ask,
-        subject: prompt::Subject::VaultItem { item: target.name.clone() },
+        subject,
         action,
         origin: prompt::Origin::Local,
         process: caller.requester.process.clone(),
@@ -4212,6 +4231,45 @@ mod tests {
             assert_eq!(running.server.writes(), ["update login-1"]);
             let audit = running.writes_audited();
             assert!(audit[0].contains(r#""approval":"master-password""#), "received: {}", audit[0]);
+        }
+
+        #[test]
+        fn a_bitwarden_vault_refuses_every_folder_request_and_says_where_its_folders_are_changed() {
+            let running = Running::start("folders-bitwarden", "", unlocked_account(), &[]);
+            let requests = [
+                Request::VaultFolders { prompt: false },
+                Request::VaultFolderRename { folder: "Work".into(), name: "Office".into() },
+                Request::VaultFolderMove { folder: "Work".into(), parent: None },
+                Request::VaultFolderRemove { folder: "Work".into() },
+                Request::VaultFolderRestore { folder: "Work".into() },
+            ];
+
+            for request in &requests {
+                let Response::Error(error) = running.call(request) else {
+                    panic!("({}): expected a refusal", request.name());
+                };
+                assert!(
+                    error.message.contains(
+                        "expected a KeePass database, whose folders are groups | received: vault"
+                    ) && error
+                        .message
+                        .contains("a Bitwarden account; its folders are changed in the web vault"),
+                    "({}): received: {}",
+                    request.name(),
+                    error.message
+                );
+            }
+
+            assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
+            assert_eq!(running.server.writes(), Vec::<String>::new());
+            // The list is no write; each of the four writes is recorded as refused.
+            let audit = running.writes_audited();
+            assert_eq!(audit.len(), 4, "(audit): received: {audit:?}");
+            assert!(
+                audit.iter().all(|line| line.contains(r#""outcome":"refused""#)
+                    && line.contains(r#""reason":"not-a-keepass-database""#)),
+                "(audit): received: {audit:?}"
+            );
         }
 
         #[test]

@@ -50,7 +50,7 @@ use crate::settings_edit;
 use crate::terminal::{Connection, ConnectionTerminal};
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
-use crate::vault::{commands, items, login, move_item, write as vault_write};
+use crate::vault::{commands, folders, items, login, move_item, write as vault_write};
 
 /// Control connections served at once: a GUI, a few CLI calls, and room to spare.
 const MAX_CONNECTIONS: usize = 16;
@@ -303,6 +303,22 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             Ok(moved) => Response::VaultMoved(moved),
             Err(error) => Response::Error(error),
         },
+        Request::VaultFolders { prompt } => match folders::list(state, caller, *prompt) {
+            Ok(folders) => Response::VaultFolders { folders },
+            Err(error) => Response::Error(error),
+        },
+        Request::VaultFolderRename { folder, name } => {
+            folder_written_or_error(folders::rename(state, caller, folder, name))
+        }
+        Request::VaultFolderMove { folder, parent } => {
+            folder_written_or_error(folders::move_into(state, caller, folder, parent.as_deref()))
+        }
+        Request::VaultFolderRemove { folder } => {
+            folder_written_or_error(folders::remove(state, caller, folder))
+        }
+        Request::VaultFolderRestore { folder } => {
+            folder_written_or_error(folders::restore(state, caller, folder))
+        }
         Request::Reload => reload_approval::reload(state, caller),
         Request::Settings => settings_edit::settings(state),
         Request::SettingsSet { settings } => settings_edit::set_settings(state, caller, settings),
@@ -386,6 +402,16 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
 fn written_or_error(written: Result<chaveiro_proto::VaultWritten, ControlError>) -> Response {
     match written {
         Ok(written) => Response::VaultWritten(written),
+        Err(error) => Response::Error(error),
+    }
+}
+
+/// The answer to a folder write.
+fn folder_written_or_error(
+    written: Result<chaveiro_proto::VaultFolderWritten, ControlError>,
+) -> Response {
+    match written {
+        Ok(written) => Response::VaultFolderWritten(written),
         Err(error) => Response::Error(error),
     }
 }

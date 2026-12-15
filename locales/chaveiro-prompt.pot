@@ -128,6 +128,10 @@ msgid "This database has its recycle bin turned off, so the item is deleted for 
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
 msgstr ""
 
@@ -217,6 +221,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Restore"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Rename"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -397,6 +405,76 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Move an item to the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Rename the folder “{folder}” to “{name}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Rename a folder to “{name}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Move the folder “{folder}” into “{into}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Move the folder “{folder}” to the top level?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Move a folder?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Move the folder “{folder}” and its items to the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Move a folder to the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete the folder “{folder}” and its items for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete a folder for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Restore the folder “{folder}” from the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Restore a folder from the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Holds"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "New name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Into"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the top level"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -774,10 +852,6 @@ msgid "no folder"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "Folder"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "and {hidden} more"
 msgstr ""
 
@@ -975,6 +1049,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "{item} · vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{folder} · folder"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

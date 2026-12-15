@@ -100,6 +100,9 @@ msgstr "Esta chave vai pedir menos aprovação ou responder em mais lugares do q
 msgid "This database has its recycle bin turned off, so the item is deleted for good and cannot be restored."
 msgstr "Este banco de dados está com a lixeira desativada, então o item é apagado de vez e não pode ser restaurado."
 
+msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
+msgstr "Este banco de dados está com a lixeira desativada, então a pasta e todos os itens e pastas dentro dela são apagados de vez e não podem ser restaurados."
+
 msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
 msgstr "O banco de dados de onde o item sai está com a lixeira desativada, então, depois que a cópia for conferida, o original é apagado de vez."
 
@@ -168,6 +171,9 @@ msgstr "Apagar de vez"
 
 msgid "Restore"
 msgstr "Restaurar"
+
+msgid "Rename"
+msgstr "Renomear"
 
 msgid "Turn on"
 msgstr "Ativar"
@@ -303,6 +309,59 @@ msgstr "Mover “{item}” para o cofre {vault}?"
 
 msgid "Move an item to the vault {vault}?"
 msgstr "Mover um item para o cofre {vault}?"
+
+msgid "Rename the folder “{folder}” to “{name}”?"
+msgstr "Renomear a pasta “{folder}” para “{name}”?"
+
+msgid "Rename a folder to “{name}”?"
+msgstr "Renomear uma pasta para “{name}”?"
+
+msgid "Move the folder “{folder}” into “{into}”?"
+msgstr "Mover a pasta “{folder}” para dentro de “{into}”?"
+
+msgid "Move the folder “{folder}” to the top level?"
+msgstr "Mover a pasta “{folder}” para o nível principal?"
+
+msgid "Move a folder?"
+msgstr "Mover uma pasta?"
+
+msgid "Move the folder “{folder}” and its items to the trash?"
+msgstr "Mover a pasta “{folder}” e seus itens para a lixeira?"
+
+msgid "Move a folder to the trash?"
+msgstr "Mover uma pasta para a lixeira?"
+
+msgid "Delete the folder “{folder}” and its items for good?"
+msgstr "Apagar de vez a pasta “{folder}” e seus itens?"
+
+msgid "Delete a folder for good?"
+msgstr "Apagar uma pasta de vez?"
+
+msgid "Restore the folder “{folder}” from the trash?"
+msgstr "Restaurar a pasta “{folder}” da lixeira?"
+
+msgid "Restore a folder from the trash?"
+msgstr "Restaurar uma pasta da lixeira?"
+
+msgid "Folder"
+msgstr "Pasta"
+
+msgid "Holds"
+msgstr "Contém"
+
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] "{count} item"
+msgstr[1] "{count} itens"
+
+msgid "New name"
+msgstr "Novo nome"
+
+msgid "Into"
+msgstr "Para dentro de"
+
+msgid "the top level"
+msgstr "o nível principal"
 
 msgid "From vault"
 msgstr "Do cofre"
@@ -586,9 +645,6 @@ msgstr "E-mail"
 msgid "no folder"
 msgstr "nenhuma pasta"
 
-msgid "Folder"
-msgstr "Pasta"
-
 msgid "and {hidden} more"
 msgstr "e mais {hidden}"
 
@@ -738,6 +794,9 @@ msgstr "{name} · {algorithm} · chave de segurança"
 
 msgid "{item} · vault"
 msgstr "{item} · cofre"
+
+msgid "{folder} · folder"
+msgstr "{folder} · pasta"
 
 msgid "This computer"
 msgstr "Este computador"
