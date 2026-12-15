@@ -627,6 +627,127 @@ fn a_seed_that_cannot_be_decoded_is_the_seed_all_the_same_and_an_empty_one_is_sk
     assert_eq!(code_of(&account, "empty before base32").unwrap().as_deref(), Some(SHA1_CODE));
 }
 
+/// The code of the SHA-1 seed with `digits` and `period`, at [`AT`].
+fn sha1_code(digits: u32, period: u32) -> String {
+    let uri = format!("otpauth://totp/x?secret={SHA1_SEED}&digits={digits}&period={period}");
+    chaveiro_totp::Totp::parse(&uri).unwrap().generate(AT).as_str().to_owned()
+}
+
+#[test]
+fn timeotp_length_and_period_are_numbers_as_keepass_2_reads_them() {
+    // The digits and the step each text gives; six and thirty where KeePass 2 uses its
+    // default. A text with a parameter in it is not a number, so it never reaches the URI.
+    type Case = (&'static str, Option<&'static str>, Option<&'static str>, (u32, u32));
+    let cases: [Case; 11] = [
+        ("neither", None, None, (6, 30)),
+        ("numbers", Some("8"), Some("60"), (8, 60)),
+        ("plus and spaces", Some(" +8 "), Some(" +60 "), (8, 60)),
+        ("zero", Some("0"), Some("0"), (6, 30)),
+        ("text", Some("abc"), Some("soon"), (6, 30)),
+        ("negative", Some("-5"), Some("-60"), (6, 30)),
+        ("past 32 bits", Some("4294967296"), Some("4294967296"), (6, 30)),
+        ("a seed in the length", Some("8&secret=MZXW6YTB"), None, (6, 30)),
+        ("a seed in the period", None, Some("60&secret=MZXW6YTB"), (6, 30)),
+        ("steam in the period", None, Some("30&encoder=steam"), (6, 30)),
+        ("a hash in the period", None, Some("60&algorithm=SHA512"), (6, 30)),
+    ];
+    let layouts: Vec<(String, Strings)> = cases
+        .iter()
+        .map(|(name, length, period, _)| {
+            let mut strings: Strings = vec![("TimeOtp-Secret", SHA1_TEXT.to_owned())];
+            strings.extend(length.map(|text| ("TimeOtp-Length", text.to_owned())));
+            strings.extend(period.map(|text| ("TimeOtp-Period", text.to_owned())));
+            ((*name).to_owned(), strings)
+        })
+        .collect();
+    let (_scratch, account) = account_of("totp-length-period", entries_of(&layouts));
+    for (name, _, _, (digits, period)) in cases {
+        assert_eq!(
+            code_of(&account, name).unwrap(),
+            Some(sha1_code(digits, period)),
+            "({name}): expected the code of {digits} digits every {period} seconds"
+        );
+    }
+}
+
+#[test]
+fn a_timeotp_length_past_eight_digits_is_an_error_as_keepass_2_shows_no_code() {
+    let layouts: Vec<(String, Strings)> = ["9", "10", "4294967295"]
+        .into_iter()
+        .map(|length| {
+            (
+                format!("{length} digits"),
+                vec![
+                    ("TimeOtp-Secret", SHA1_TEXT.to_owned()),
+                    ("TimeOtp-Length", length.to_owned()),
+                ],
+            )
+        })
+        .collect();
+    let (_scratch, account) = account_of("totp-length-past-eight", entries_of(&layouts));
+    for (name, _) in &layouts {
+        let digits = name.trim_end_matches(" digits");
+        match code_of(&account, name) {
+            Err(VaultError::Unavailable(reason)) => assert_eq!(
+                reason,
+                format!(
+                    "(entry \"{name}\" TimeOtp-Length): expected at most 8 digits, the most \
+                     KeePass 2 shows a code for | received: {digits}"
+                )
+            ),
+            other => panic!("({name}): expected the TOTP unavailable | received: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn base32_seed_strings_are_read_as_keepass_2_reads_them() {
+    let with = |text: String| vec![("TimeOtp-Secret-Base32", text), ("TimeOtp-Length", "8".into())];
+    let (head, tail) = SHA1_SEED.split_at(8);
+    let not_base32 = |position: usize| {
+        format!(
+            "expected base32, the letters A-Z and the digits 2-7 | received: \
+             another character at position {position}"
+        )
+    };
+    // The same seed in any case, with padding, and with whatever follows an `=` in the last block.
+    let same: Vec<(&str, String)> = vec![
+        ("lowercase", SHA1_SEED.to_lowercase()),
+        ("padded", format!("{SHA1_SEED}======")),
+        ("past the padding", format!("{SHA1_SEED}=1 !\n")),
+    ];
+    // KeePass 2 shows no code for these, with the detail the error gives.
+    let refused: Vec<(&str, String, String)> = vec![
+        ("a digit one", format!("{SHA1_SEED}1"), not_base32(SHA1_SEED.len())),
+        ("a space", format!("{head} {tail}"), not_base32(8)),
+        ("a hyphen", format!("{head}-{tail}"), not_base32(8)),
+        ("a line break", format!("{SHA1_SEED}\n"), not_base32(SHA1_SEED.len())),
+    ];
+    let layouts: Vec<(String, Strings)> = same
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), with(text.clone())))
+        .chain(refused.iter().map(|(name, text, _)| ((*name).to_owned(), with(text.clone()))))
+        .collect();
+    let (_scratch, account) = account_of("totp-base32-strict", entries_of(&layouts));
+    for (name, _) in &same {
+        assert_eq!(
+            code_of(&account, name).unwrap().as_deref(),
+            Some(SHA1_CODE),
+            "({name}): expected the code of the seed"
+        );
+    }
+    for (name, _, detail) in &refused {
+        match code_of(&account, name) {
+            Err(VaultError::Unavailable(reason)) => assert_eq!(
+                reason,
+                format!("(entry \"{name}\" TimeOtp-Secret-Base32): {detail}"),
+                "({name})"
+            ),
+            other => panic!("({name}): expected the TOTP unavailable | received: {other:?}"),
+        }
+    }
+}
+
 /// An `otpauth://` URI for the SHA-1 seed with `period` and eight digits.
 fn uri_with_period(period: u32) -> String {
     format!("otpauth://totp/x?secret={SHA1_SEED}&digits=8&period={period}")
@@ -1174,5 +1295,134 @@ fn keepass_2_shows_the_codes_chaveiro_reads_from_the_timeotp_strings() {
     };
     for (name, _) in &layouts {
         assert_keepass_2_agrees(&kpscript, &scratch, &account, name, !refused(name));
+    }
+}
+
+/// The length, the step and the base32 seed of KeePass 2's `TimeOtp-*` strings, through KeePass
+/// 2.62 itself: what it takes as a number, what it replaces with six digits and thirty seconds,
+/// the more than eight digits it shows no code for, and the base32 text it reads. Needs
+/// KPScript (set `KPSCRIPT` to its path) and a Windows host, so it runs on request.
+#[test]
+#[ignore = "needs KPScript 2.62 (set KPSCRIPT to its path) on Windows; run with --run-ignored only"]
+fn keepass_2_reads_the_length_period_and_base32_of_the_timeotp_strings_as_chaveiro_does() {
+    let kpscript = std::env::var("KPSCRIPT").unwrap_or_else(|_| {
+        panic!("(KPSCRIPT): expected the path of KPScript.exe | received: unset")
+    });
+    // (name, strings, whether KeePass 2 shows a code).
+    let mut layouts: Vec<(String, Strings, bool)> = Vec::new();
+    let mut add = |name: String, strings: Strings, shows_a_code: bool| {
+        layouts.push((name, strings, shows_a_code));
+    };
+    let seeded = |extra: Strings| -> Strings {
+        let mut strings: Strings = vec![("TimeOtp-Secret", SHA1_TEXT.to_owned())];
+        strings.extend(extra);
+        strings
+    };
+    for length in [
+        "8",
+        "1",
+        "08",
+        "+8",
+        " 8 ",
+        "\t8\t",
+        "0",
+        "-0",
+        "abc",
+        "-5",
+        "8.0",
+        "0x8",
+        "8 9",
+        "++8",
+        "\u{668}",
+        "4294967296",
+        "99999999999",
+        "8&secret=MZXW6YTB",
+        "8&algorithm=SHA512",
+    ] {
+        add(
+            format!("length <{length}>"),
+            seeded(vec![("TimeOtp-Length", length.to_owned())]),
+            true,
+        );
+    }
+    for length in ["9", "10", "4294967295"] {
+        add(
+            format!("length <{length}>"),
+            seeded(vec![("TimeOtp-Length", length.to_owned())]),
+            false,
+        );
+    }
+    for period in [
+        "60",
+        "1",
+        "+60",
+        " 60 ",
+        "\t60\t",
+        "86400",
+        "0",
+        "-0",
+        "abc",
+        "-5",
+        "6e1",
+        "60.0",
+        "4294967296",
+        "60&secret=MZXW6YTB",
+        "60&encoder=steam",
+        "60&algorithm=SHA512",
+    ] {
+        add(
+            format!("period <{period}>"),
+            seeded(vec![("TimeOtp-Period", period.to_owned())]),
+            true,
+        );
+    }
+    let (head, tail) = SHA1_SEED.split_at(8);
+    let base32 = |text: String| -> Strings {
+        vec![("TimeOtp-Secret-Base32", text), ("TimeOtp-Length", "8".into())]
+    };
+    for (name, text, shows_a_code) in [
+        ("plain", SHA1_SEED.to_owned(), true),
+        ("lowercase", SHA1_SEED.to_lowercase(), true),
+        ("mixed case", format!("{head}{}", tail.to_lowercase()), true),
+        ("padded", format!("{SHA1_SEED}======"), true),
+        ("one padding", format!("{SHA1_SEED}="), true),
+        ("long padding", format!("{SHA1_SEED}================"), true),
+        ("past the padding", format!("{SHA1_SEED}=1 !"), true),
+        // A padding ends its block of eight characters, and the next block is read.
+        ("a padding that ends a block", format!("{head}={tail}"), true),
+        ("a padding inside a block", format!("{}={}", &SHA1_SEED[..6], &SHA1_SEED[7..]), true),
+        ("a padding first", format!("={SHA1_SEED}"), true),
+        ("a block of padding", format!("{head}========{tail}"), true),
+        ("a padding with junk after it", format!("{head}=1 !-{tail}"), true),
+        ("bits past the last byte", format!("{}F", &SHA1_SEED[..SHA1_SEED.len() - 1]), true),
+        ("a nine-character tail", format!("{SHA1_SEED}G"), true),
+        ("a digit zero", format!("{SHA1_SEED}0"), false),
+        ("a digit one", format!("{SHA1_SEED}1"), false),
+        ("a digit eight", format!("{SHA1_SEED}8"), false),
+        ("a digit nine", format!("{SHA1_SEED}9"), false),
+        ("a space inside", format!("{head} {tail}"), false),
+        ("a leading space", format!(" {SHA1_SEED}"), false),
+        ("a trailing space", format!("{SHA1_SEED} "), false),
+        ("a hyphen", format!("{head}-{tail}"), false),
+        ("a line break", format!("{head}\n{tail}"), false),
+        ("a tab", format!("{SHA1_SEED}\t"), false),
+        ("a letter with an accent", format!("{head}\u{e9}{tail}"), false),
+        ("only padding", "========".to_owned(), false),
+        ("a single letter", "J".to_owned(), false),
+    ] {
+        add(format!("base32 {name}"), base32(text), shows_a_code);
+    }
+    let layouts_only: Vec<(String, Strings)> =
+        layouts.iter().map(|(name, strings, _)| (name.clone(), strings.clone())).collect();
+    // KPScript compiles the placeholder in the password of each entry.
+    let mut entries = entries_of(&layouts_only);
+    for entry in &mut entries {
+        for password in entry.fields.iter_mut().filter(|field| field.key == "Password") {
+            password.value = "{TIMEOTP}".into();
+        }
+    }
+    let (scratch, account) = account_of("totp-keepass-2-numbers", entries);
+    for (name, _, shows_a_code) in &layouts {
+        assert_keepass_2_agrees(&kpscript, &scratch, &account, name, *shows_a_code);
     }
 }

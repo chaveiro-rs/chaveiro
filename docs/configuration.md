@@ -373,10 +373,16 @@ What the entries are to the agent:
   `TimeOtp-Secret-Base32`, `TimeOtp-Secret-Base64`. The first that is not empty is the seed,
   and one that cannot be decoded is an error, not a reason to try the next, as in KeePass 2.
   Hex needs an even number of digits and no spaces; base64 needs the standard alphabet and
-  its `=` padding. `TimeOtp-Algorithm` is `HMAC-SHA-1`, `HMAC-SHA-256` or `HMAC-SHA-512`,
-  written exactly so, or empty for SHA-1: KeePass 2 shows no code for any other name, so
-  neither does chaveiro (KeePassXC would read it as SHA-1 and show a code that KeePass 2
-  does not). KeePassXC reads only the base32 seed.
+  its `=` padding; base32 takes the letters `A-Z` and the digits `2-7` in either case, with
+  `=` padding, and not a space, a line break or a `0`, `1`, `8` or `9`. KeePass 2 shows a
+  code for hex with a character that is not a digit, made from something no other program
+  reproduces, so chaveiro refuses that one with an error instead. `TimeOtp-Length` and
+  `TimeOtp-Period` are read as numbers: text that is not a number, `0` or a value past 32
+  bits is 6 digits and 30 seconds, as in KeePass 2, and more than 8 digits is an error,
+  since KeePass 2 shows no code for it. `TimeOtp-Algorithm` is `HMAC-SHA-1`, `HMAC-SHA-256`
+  or `HMAC-SHA-512`, written exactly so, or empty for SHA-1: KeePass 2 shows no code for any
+  other name, so neither does chaveiro (KeePassXC would read it as SHA-1 and show a code
+  that KeePass 2 does not). KeePassXC reads only the base32 seed.
 - A step (period) longer than a day, 86400 seconds, is an error when read and is refused
   when an edit writes it. KeePassXC cuts such a step to a day, while KeePass 2 and Bitwarden
   use it as it is, so any code shown for it would be wrong in one of them.

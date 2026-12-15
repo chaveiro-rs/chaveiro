@@ -64,16 +64,13 @@ use super::otp::{
     bitwarden_totp_of, bitwarden_value_of, is_keeotp, is_otpauth, step_beyond_limit,
     step_of_value_beyond_limit, totp_of_keeotp,
 };
-use super::time_otp::{seed_base32, seed_string, seed_strings};
+use super::time_otp::{MAX_DIGITS, digits_of, period_of, seed_base32, seed_string, seed_strings};
 
 const TIME_OTP_ALGORITHM: &str = "TimeOtp-Algorithm";
 const TIME_OTP_LENGTH: &str = "TimeOtp-Length";
 const TIME_OTP_PERIOD: &str = "TimeOtp-Period";
 /// Every encoding of the secret KeePass 2 takes starts like this.
 const TIME_OTP_SECRET_PREFIX: &str = "TimeOtp-Secret";
-
-/// The most digits KeePass 2's `{TIMEOTP}` generates.
-const TIME_OTP_MAX_DIGITS: u32 = 8;
 
 /// A kind of string an entry's TOTP is defined by, in the order they are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,8 +178,14 @@ fn read_definition(entry: &Entry, source: TotpSource) -> Result<Totp, String> {
     }
 }
 
-/// The URI the parser reads for a generator whose parts a layout keeps apart.
-fn assembled(seed: &str, digits: &str, period: &str, algorithm: &str) -> Zeroizing<String> {
+/// The URI the parser reads for a generator whose parts a layout keeps apart. `digits` and
+/// `period` are numbers, never text from a string of the entry, which could add parameters.
+fn assembled(
+    seed: &str,
+    digits: impl std::fmt::Display,
+    period: impl std::fmt::Display,
+    algorithm: &str,
+) -> Zeroizing<String> {
     Zeroizing::new(format!(
         "otpauth://totp/entry?secret={seed}&digits={digits}&period={period}&algorithm={algorithm}"
     ))
@@ -216,8 +219,9 @@ fn time_otp(entry: &Entry) -> Result<Totp, String> {
             ));
         }
     };
-    let digits = filled(entry, TIME_OTP_LENGTH).unwrap_or("6");
-    let period = filled(entry, TIME_OTP_PERIOD).unwrap_or("30");
+    let digits = digits_of(filled(entry, TIME_OTP_LENGTH))
+        .map_err(|detail| format!("(entry \"{name}\" {TIME_OTP_LENGTH}): {detail}"))?;
+    let period = period_of(filled(entry, TIME_OTP_PERIOD));
     Totp::parse(&assembled(seed.as_str(), digits, period, algorithm))
         .map_err(|error| format!("(entry \"{name}\" {seed_field}): {error}"))
 }
@@ -341,7 +345,7 @@ fn time_otp_strings(totp: &Totp) -> Option<[NewField; 4]> {
         TotpAlgorithm::Sha512 => "HMAC-SHA-512",
         TotpAlgorithm::Steam => return None,
     };
-    if totp.digits() > TIME_OTP_MAX_DIGITS {
+    if totp.digits() > MAX_DIGITS {
         return None;
     }
     let seed = totp.secret_base32();
