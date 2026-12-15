@@ -136,6 +136,18 @@ msgid "Delete everything in a KeePass database's recycle bin for good; the\nagen
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "List the earlier versions of a KeePass entry, with the fields each\ndiffers in; never their values"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Bring an earlier version back; the item as it is now goes into its\nhistory, and the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Delete one earlier version, or all of them, for good; the agent asks\nfirst"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Print a new random password; needs no agent"
 msgstr ""
 
@@ -220,7 +232,7 @@ msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault history, vault keepass, log)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -967,6 +979,81 @@ msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "title"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "user name"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "password"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "URL"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "notes"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "field {name}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "attachment {name}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "tags"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "other settings"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "{item} has no earlier versions.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "column title"
+msgid "VERSION"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "column title"
+msgid "SAVED"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "column title"
+msgid "DIFFERS IN"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "nothing: it equals the item"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Restored version {number} of {item}. The item as it was is now version {versions}, so restoring that one undoes this."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Deleted version {number} of {item} for good; {versions} earlier version remains."
+msgid_plural "Deleted version {number} of {item} for good; {versions} earlier versions remain."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Deleted the {count} earlier version of {item} for good."
+msgid_plural "Deleted the {count} earlier versions of {item} for good."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render.rs
 msgid "{count} item"
 msgid_plural "{count} items"
 msgstr[0] ""
@@ -1658,6 +1745,14 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password, to restore SSH key {item} from the trash and serve it again: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to restore an earlier version of {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to delete earlier versions of {item} for good: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs

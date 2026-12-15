@@ -684,6 +684,39 @@ pub enum Action {
         /// How many folders the bin holds, those in its folders included.
         folders: u32,
     },
+    /// Bring an earlier version of the item in the subject back: the item takes its fields,
+    /// and the item as it is now goes into its history. The prompter lists the fields that
+    /// change, never their values: an old password is not shown.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    RestoreHistory {
+        /// The version, 1 for the oldest.
+        number: u32,
+        /// When it was saved, in words, in UTC; absent when the file does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved: Option<String>,
+        /// The fields that change, in words: `password`, `notes`, `field pin`. Never a value.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<String>,
+    },
+    /// Delete earlier versions of the item in the subject for good: one, or all of them. The
+    /// passwords in them go too, and nothing brings them back. The prompter marks the
+    /// request as destructive, as for [`Action::DeleteItem`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    RemoveHistory {
+        /// The version, 1 for the oldest; absent when every version goes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u32>,
+        /// How many versions go.
+        versions: u32,
+        /// When the one version was saved, as for [`Action::RestoreHistory`]; absent for
+        /// all of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved: Option<String>,
+    },
 }
 
 /// Something of an item an [`Action::MoveItem`] does not carry to the other vault. It stays
@@ -2291,6 +2324,27 @@ mod tests {
             (
                 Action::EmptyTrash { items: 4, folders: 1 },
                 serde_json::json!({ "type": "empty-trash", "items": 4, "folders": 1 }),
+            ),
+            (
+                Action::RestoreHistory {
+                    number: 2,
+                    saved: Some("2026-12-01 10:00:00 UTC".into()),
+                    fields: vec!["password".into()],
+                },
+                serde_json::json!({
+                    "type": "restore-history",
+                    "number": 2,
+                    "saved": "2026-12-01 10:00:00 UTC",
+                    "fields": ["password"]
+                }),
+            ),
+            (
+                Action::RemoveHistory { number: Some(1), versions: 1, saved: None },
+                serde_json::json!({ "type": "remove-history", "number": 1, "versions": 1 }),
+            ),
+            (
+                Action::RemoveHistory { number: None, versions: 3, saved: None },
+                serde_json::json!({ "type": "remove-history", "versions": 3 }),
             ),
         ] {
             assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");

@@ -145,6 +145,21 @@ pub fn usage() -> String {
             tr!("Delete everything in a KeePass database's recycle bin for good; the\n\
                  agent asks first, saying how many items and folders go"),
         ),
+        (
+            "  vault history <item>",
+            tr!("List the earlier versions of a KeePass entry, with the fields each\n\
+                 differs in; never their values"),
+        ),
+        (
+            "  vault history restore <item> <number>",
+            tr!("Bring an earlier version back; the item as it is now goes into its\n\
+                 history, and the agent asks first"),
+        ),
+        (
+            "  vault history remove <item> [<number>]",
+            tr!("Delete one earlier version, or all of them, for good; the agent asks\n\
+                 first"),
+        ),
         ("  vault generate", tr!("Print a new random password; needs no agent")),
         (
             "  vault login [<email>]",
@@ -221,7 +236,7 @@ pub fn usage() -> String {
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
                  vault, vault quick-unlock, vault list, vault get, vault add,\n\
                  vault edit, vault rm, vault move, vault restore, vault folder,\n\
-                 vault trash empty, vault keepass, log)"),
+                 vault trash empty, vault history, vault keepass, log)"),
         ),
         (
             "      --yes",
@@ -639,6 +654,31 @@ pub enum Command {
     },
     /// `chaveiro vault trash empty`.
     VaultTrashEmpty {
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault history <item>`.
+    VaultHistory {
+        /// The id or name of the item.
+        item: String,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault history restore <item> <number>`.
+    VaultHistoryRestore {
+        /// The id or name of the item.
+        item: String,
+        /// The version to bring back, 1 for the oldest.
+        number: u32,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro vault history remove <item> [<number>]`.
+    VaultHistoryRemove {
+        /// The id or name of the item.
+        item: String,
+        /// The version to delete, 1 for the oldest; `None` for every version.
+        number: Option<u32>,
         /// Print JSON.
         json: bool,
     },
@@ -1102,11 +1142,25 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         vault [status | unlock | lock | sync | list [<search>] | get <item> [<field>] | \
                         add <name> | edit <item> | rm <item> | restore <item> | \
                         folder [list | rename <folder> <name> | move <folder> | remove <folder> | \
-                        restore <folder>] | generate | \
+                        restore <folder>] | trash empty | \
+                        history [<item> | restore <item> <number> | remove <item> [<number>]] | \
+                        generate | \
                         login [<email>] | logout | quick-unlock [status | enable | disable] | \
                         keepass [create <file> | change-key]] | \
                         gui | log | reload | stop | \
                         autostart [enable | disable]";
+
+/// The number of a history version in `word`, counted from 1 as `vault history` lists them.
+fn version_number(command: &str, word: &str) -> Result<u32, String> {
+    match word.parse::<u32>() {
+        Ok(number) if number >= 1 => Ok(number),
+        // The word is not quoted back: it was given where a number goes, and may be anything.
+        _ => Err(format!(
+            "({command}): expected a version number from 1, as `chaveiro vault history` lists \
+             them | received: a word that is not one"
+        )),
+    }
+}
 
 fn option_misplaced(option: &str, belongs_to: &str, words: &[String]) -> String {
     let (command, _) = command_words(words);
@@ -1134,6 +1188,7 @@ fn command_words(words: &[String]) -> (String, usize) {
             "restore",
             "folder",
             "trash",
+            "history",
             "generate",
             "login",
             "logout",
@@ -1149,6 +1204,7 @@ fn command_words(words: &[String]) -> (String, usize) {
         (Some("keepass"), Some("create" | "change-key"))
         | (Some("folder"), Some("list" | "rename" | "move" | "remove" | "restore"))
         | (Some("trash"), Some("empty"))
+        | (Some("history"), Some("restore" | "remove"))
             if words.first().is_some_and(|word| word == "vault") =>
         {
             3
@@ -1178,6 +1234,9 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
             Some("list, rename <folder> <name>, move <folder>, remove <folder> or restore <folder>")
         }
         "vault trash" => Some("empty"),
+        "vault history" => Some("one item"),
+        "vault history restore" => Some("one item and a version number"),
+        "vault history remove" => Some("one item and at most one version number"),
         "vault folder rename" => Some("one folder and its new name"),
         "vault folder move" | "vault folder remove" | "vault folder restore" => Some("one folder"),
         "vault keepass create" => Some("one database file"),
@@ -2089,6 +2148,9 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
             | Command::VaultTrashEmpty { .. }
+            | Command::VaultHistory { .. }
+            | Command::VaultHistoryRestore { .. }
+            | Command::VaultHistoryRemove { .. }
             | Command::VaultKeepassChangeKey { .. }
     )
 }
@@ -2096,7 +2158,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
 const VAULT_COMMANDS: &str = "vault, vault status, unlock, lock, login, logout, sync, \
      approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, trash empty, \
-     keepass change-key, ssh new \
+     history, keepass change-key, ssh new \
      or ssh import";
 
 /// Parses the arguments after the program name into the command alone; see
@@ -2395,6 +2457,23 @@ pub fn parse_invocation(
             Command::VaultFolderRestore { folder: (*folder).to_owned(), json }
         }
         ["vault", "trash", "empty"] => Command::VaultTrashEmpty { json },
+        ["vault", "history", "restore", item, number] => Command::VaultHistoryRestore {
+            item: (*item).to_owned(),
+            number: version_number("vault history restore", number)?,
+            json,
+        },
+        ["vault", "history", "remove", item] => {
+            Command::VaultHistoryRemove { item: (*item).to_owned(), number: None, json }
+        }
+        ["vault", "history", "remove", item, number] => Command::VaultHistoryRemove {
+            item: (*item).to_owned(),
+            number: Some(version_number("vault history remove", number)?),
+            json,
+        },
+        // An item named like one of the words above is given by its id.
+        ["vault", "history", item] if !matches!(*item, "restore" | "remove") => {
+            Command::VaultHistory { item: (*item).to_owned(), json }
+        }
         ["gui"] => Command::Gui,
         ["log"] => Command::Log { lines: lines.unwrap_or(DEFAULT_LOG_LINES), json },
         ["reload"] => Command::Reload,
@@ -2432,6 +2511,9 @@ pub fn parse_invocation(
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
             | Command::VaultTrashEmpty { .. }
+            | Command::VaultHistory { .. }
+            | Command::VaultHistoryRestore { .. }
+            | Command::VaultHistoryRemove { .. }
             | Command::VaultKeepassCreate { .. }
             | Command::VaultKeepassChangeKey { .. }
             | Command::Log { .. }
@@ -2441,7 +2523,7 @@ pub fn parse_invocation(
             "--json",
             "status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, \
              vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, \
-             vault trash empty, vault keepass or log",
+             vault trash empty, vault history, vault keepass or log",
             &words,
         ));
     }
@@ -2974,11 +3056,11 @@ mod tests {
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_all(&["stop", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault keepass or log | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass or log | received: it with stop"
         );
         assert_eq!(
             parse_all(&["vault", "unlock", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault keepass or log | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass or log | received: it with vault unlock"
         );
         assert_eq!(
             parse_all(&["status", "--public"]).unwrap_err(),
@@ -3054,6 +3136,9 @@ mod tests {
             "vault folder remove <folder>",
             "vault folder restore <folder>",
             "vault trash empty",
+            "vault history <item>",
+            "vault history restore <item> <number>",
+            "vault history remove <item> [<number>]",
             "--into <folder>",
             "--top-level",
             "--trash",
@@ -3571,6 +3656,74 @@ mod tests {
                 &["vault", "trash", "empty", "--trash"][..],
                 "(--trash): expected it with vault list or vault folder list | received: it with \
                  vault trash empty",
+            ),
+        ] {
+            assert_eq!(parse_all(words).unwrap_err(), error, "({words:?})");
+        }
+    }
+
+    #[test]
+    fn the_history_commands_are_recognized_with_their_numbers() {
+        assert_eq!(
+            parse_all(&["vault", "history", "GitHub"]),
+            Ok(Command::VaultHistory { item: "GitHub".into(), json: false })
+        );
+        assert_eq!(
+            parse_all(&["vault", "history", "GitHub", "--json"]),
+            Ok(Command::VaultHistory { item: "GitHub".into(), json: true })
+        );
+        assert_eq!(
+            parse_all(&["vault", "history", "restore", "GitHub", "2"]),
+            Ok(Command::VaultHistoryRestore { item: "GitHub".into(), number: 2, json: false })
+        );
+        assert_eq!(
+            parse_all(&["vault", "history", "remove", "GitHub"]),
+            Ok(Command::VaultHistoryRemove { item: "GitHub".into(), number: None, json: false })
+        );
+        assert_eq!(
+            parse_all(&["vault", "history", "remove", "GitHub", "1", "--json"]),
+            Ok(Command::VaultHistoryRemove { item: "GitHub".into(), number: Some(1), json: true })
+        );
+        // They write to or read a vault, so `--vault` names it.
+        let invocation =
+            parse_invocation(["vault", "history", "GitHub", "--vault", "work"].map(OsString::from))
+                .unwrap();
+        assert_eq!(invocation.vault.as_deref(), Some("work"));
+        for (words, error) in [
+            (&["vault", "history"][..], "(vault history): expected one item | received: none"),
+            (
+                &["vault", "history", "restore"][..],
+                "(vault history restore): expected one item and a version number | received: none",
+            ),
+            (
+                &["vault", "history", "restore", "GitHub"][..],
+                "(vault history restore): expected one item and a version number | received: 1 \
+                 more argument; options that carry a value take it as --option=value",
+            ),
+            (
+                &["vault", "history", "remove"][..],
+                "(vault history remove): expected one item and at most one version number | \
+                 received: none",
+            ),
+            (
+                &["vault", "history", "GitHub", "2"][..],
+                "(vault history): expected one item | received: 2 more arguments; options that \
+                 carry a value take it as --option=value",
+            ),
+            (
+                &["vault", "history", "restore", "GitHub", "0"][..],
+                "(vault history restore): expected a version number from 1, as `chaveiro vault \
+                 history` lists them | received: a word that is not one",
+            ),
+            (
+                &["vault", "history", "remove", "GitHub", "last"][..],
+                "(vault history remove): expected a version number from 1, as `chaveiro vault \
+                 history` lists them | received: a word that is not one",
+            ),
+            (
+                &["vault", "history", "GitHub", "--trash"][..],
+                "(--trash): expected it with vault list or vault folder list | received: it with \
+                 vault history",
             ),
         ] {
             assert_eq!(parse_all(words).unwrap_err(), error, "({words:?})");

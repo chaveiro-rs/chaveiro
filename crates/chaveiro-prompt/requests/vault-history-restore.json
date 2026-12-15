@@ -1,0 +1,1 @@
+{"version":1,"id":"67","ask":"confirm","subject":{"type":"vault-item","item":"GitHub"},"action":{"type":"restore-history","number":2,"saved":"2026-12-01 10:00:00 UTC","fields":["password","notes"]},"origin":{"type":"local"},"process":{"pid":3020,"name":"chaveiro","ancestors":["pwsh"]},"timeout-ms":100000}

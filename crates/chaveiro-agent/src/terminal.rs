@@ -238,6 +238,8 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::RestoreFolder { .. } => TerminalAction::Restore,
         prompt::Action::RenameFolder { .. } => TerminalAction::Rename,
         prompt::Action::EmptyTrash { .. } => TerminalAction::EmptyTrash,
+        prompt::Action::RestoreHistory { .. } => TerminalAction::RestoreHistory,
+        prompt::Action::RemoveHistory { .. } => TerminalAction::RemoveHistory,
         prompt::Action::SshLogin { .. }
         | prompt::Action::SshSignature { .. }
         | prompt::Action::SshUnrecognized => TerminalAction::Other,
@@ -315,6 +317,21 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::EmptyTrash { items, folders } => vec![
             format!("The recycle bin holds {items} item(s) and {folders} folder(s)."),
             "All of it is deleted for good: nothing can restore it afterwards.".to_owned(),
+        ],
+        prompt::Action::RestoreHistory { number, saved, fields } => {
+            let saved = saved.as_ref().map(|saved| format!(", saved {saved}")).unwrap_or_default();
+            vec![
+                format!("Version {number}{saved}, changes: {}.", fields.join(", ")),
+                "The item as it is now goes into its history.".to_owned(),
+            ]
+        }
+        prompt::Action::RemoveHistory { number, versions, saved } => vec![
+            match (number, saved) {
+                (Some(number), Some(saved)) => format!("Version {number}, saved {saved}."),
+                (Some(number), None) => format!("Version {number}."),
+                (None, _) => format!("All {versions} earlier version(s)."),
+            },
+            "Deleted for good, with the passwords in them: nothing can restore them.".to_owned(),
         ],
         _ => Vec::new(),
     };

@@ -974,6 +974,8 @@ mod write;
 
 mod folders;
 
+mod history;
+
 mod trash;
 
 pub(crate) mod rekey;

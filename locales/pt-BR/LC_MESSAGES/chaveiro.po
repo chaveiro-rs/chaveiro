@@ -104,6 +104,15 @@ msgstr "Restaura uma pasta da lixeira; o agente pergunta antes"
 msgid "Delete everything in a KeePass database's recycle bin for good; the\nagent asks first, saying how many items and folders go"
 msgstr "Exclui de vez tudo o que há na lixeira de um banco de dados KeePass; o\nagente pergunta antes, dizendo quantos itens e pastas serão excluídos"
 
+msgid "List the earlier versions of a KeePass entry, with the fields each\ndiffers in; never their values"
+msgstr "Lista as versões anteriores de uma entrada KeePass, com os campos em que\ncada uma difere; nunca os valores"
+
+msgid "Bring an earlier version back; the item as it is now goes into its\nhistory, and the agent asks first"
+msgstr "Traz de volta uma versão anterior; o item como está agora vai para o\nhistórico, e o agente pergunta antes"
+
+msgid "Delete one earlier version, or all of them, for good; the agent asks\nfirst"
+msgstr "Exclui de vez uma versão anterior, ou todas; o agente pergunta antes"
+
 msgid "Print a new random password; needs no agent"
 msgstr "Imprime uma nova senha aleatória; não precisa do agente"
 
@@ -167,8 +176,8 @@ msgstr "Opções:"
 msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in the configuration; without it, the vault called default,\nor the only one. vault lock without it locks every vault"
 msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome na configuração; sem ela, o cofre chamado default, ou o\núnico. vault lock sem ela bloqueia todos os cofres"
 
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault keepass, log)"
-msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault history, vault keepass, log)"
+msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault history, vault keepass, log)"
 
 msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks"
 msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta"
@@ -739,6 +748,64 @@ msgstr[1] "Pasta {folder} e {count} itens dela movidos para a lixeira; `{restore
 msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
 msgstr "Pasta {folder} restaurada da lixeira; agora está em {now_at}."
 
+msgid "title"
+msgstr "título"
+
+msgid "user name"
+msgstr "nome de usuário"
+
+msgid "password"
+msgstr "senha"
+
+msgid "URL"
+msgstr "URL"
+
+msgid "notes"
+msgstr "notas"
+
+msgid "field {name}"
+msgstr "campo {name}"
+
+msgid "attachment {name}"
+msgstr "anexo {name}"
+
+msgid "tags"
+msgstr "etiquetas"
+
+msgid "other settings"
+msgstr "outras configurações"
+
+msgid "{item} has no earlier versions.\n"
+msgstr "{item} não tem versões anteriores.\n"
+
+msgctxt "column title"
+msgid "VERSION"
+msgstr "VERSÃO"
+
+msgctxt "column title"
+msgid "SAVED"
+msgstr "SALVA EM"
+
+msgctxt "column title"
+msgid "DIFFERS IN"
+msgstr "DIFERE EM"
+
+msgid "nothing: it equals the item"
+msgstr "nada: é idêntica ao item"
+
+msgid "Restored version {number} of {item}. The item as it was is now version {versions}, so restoring that one undoes this."
+msgstr "Versão {number} de {item} restaurada. O item como estava agora é a versão {versions}; restaurá-la desfaz isto."
+
+msgid "Deleted version {number} of {item} for good; {versions} earlier version remains."
+msgid_plural "Deleted version {number} of {item} for good; {versions} earlier versions remain."
+msgstr[0] "Versão {number} de {item} excluída de vez; resta {versions} versão anterior."
+msgstr[1] "Versão {number} de {item} excluída de vez; restam {versions} versões anteriores."
+
+msgid "Deleted the {count} earlier version of {item} for good."
+msgid_plural "Deleted the {count} earlier versions of {item} for good."
+msgstr[0] "Excluída de vez a {count} versão anterior de {item}."
+msgstr[1] "Excluídas de vez as {count} versões anteriores de {item}."
+
 msgid "{count} item"
 msgid_plural "{count} items"
 msgstr[0] "{count} item"
@@ -1271,6 +1338,12 @@ msgstr "Senha mestra, para restaurar {item} da lixeira: "
 
 msgid "Master password, to restore SSH key {item} from the trash and serve it again: "
 msgstr "Senha mestra, para restaurar a chave SSH {item} da lixeira e servi-la de novo: "
+
+msgid "Master password, to restore an earlier version of {item}: "
+msgstr "Senha mestra, para restaurar uma versão anterior de {item}: "
+
+msgid "Master password, to delete earlier versions of {item} for good: "
+msgstr "Senha mestra, para apagar de vez as versões anteriores de {item}: "
 
 msgid "Master password, for {item}: "
 msgstr "Senha mestra, para {item}: "

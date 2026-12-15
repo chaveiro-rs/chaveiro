@@ -36,6 +36,8 @@ pub(super) struct Shape {
     pub(super) with_ssh_key: bool,
     pub(super) with_history: bool,
     pub(super) late_in_bin: bool,
+    /// The password of `build-server` as it is now.
+    pub(super) build_password: &'static str,
 }
 
 impl Default for Shape {
@@ -47,6 +49,7 @@ impl Default for Shape {
             with_ssh_key: false,
             with_history: false,
             late_in_bin: false,
+            build_password: "pw-build",
         }
     }
 }
@@ -67,7 +70,7 @@ fn group(uuid: [u8; 16], name: &str, entries: Vec<TestEntry>, groups: Vec<TestGr
 
 pub(super) fn database_of_folders(shape: Shape) -> Vec<u8> {
     let mut writer = Kdbx4Writer::new();
-    let mut build = TestEntry::login(21, "build-server", "ci", "pw-build");
+    let mut build = TestEntry::login(21, "build-server", "ci", shape.build_password);
     if shape.with_history {
         // As a client writes them: the entry's own identifier, the oldest item first.
         build.history = vec![

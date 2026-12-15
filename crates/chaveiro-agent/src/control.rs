@@ -51,7 +51,9 @@ use crate::terminal::{Connection, ConnectionTerminal};
 use crate::vault::approve_source;
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
-use crate::vault::{commands, empty_trash, folders, items, login, move_item, write as vault_write};
+use crate::vault::{
+    commands, empty_trash, folders, history, items, login, move_item, write as vault_write,
+};
 
 /// Control connections served at once: a GUI, a few CLI calls, and room to spare.
 const MAX_CONNECTIONS: usize = 16;
@@ -333,6 +335,17 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             Ok(emptied) => Response::VaultTrashEmptied(emptied),
             Err(error) => Response::Error(error),
         },
+        Request::VaultHistory { item, prompt } => match history::list(state, caller, item, *prompt)
+        {
+            Ok(versions) => Response::VaultHistory(versions),
+            Err(error) => Response::Error(error),
+        },
+        Request::VaultHistoryRestore { item, number } => {
+            history_written_or_error(history::restore(state, caller, item, *number))
+        }
+        Request::VaultHistoryRemove { item, number } => {
+            history_written_or_error(history::remove(state, caller, item, *number))
+        }
         Request::Reload => reload_approval::reload(state, caller),
         Request::Settings => settings_edit::settings(state),
         Request::SettingsSet { settings } => settings_edit::set_settings(state, caller, settings),
@@ -416,6 +429,16 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
 fn written_or_error(written: Result<chaveiro_proto::VaultWritten, ControlError>) -> Response {
     match written {
         Ok(written) => Response::VaultWritten(written),
+        Err(error) => Response::Error(error),
+    }
+}
+
+/// The answer to a write to the history of an item.
+fn history_written_or_error(
+    written: Result<chaveiro_proto::VaultHistoryWritten, ControlError>,
+) -> Response {
+    match written {
+        Ok(written) => Response::VaultHistoryWritten(written),
         Err(error) => Response::Error(error),
     }
 }

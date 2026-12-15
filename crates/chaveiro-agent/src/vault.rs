@@ -46,6 +46,7 @@ pub mod client;
 pub(crate) mod commands;
 pub(crate) mod empty_trash;
 pub(crate) mod folders;
+pub(crate) mod history;
 pub(crate) mod items;
 pub mod keepass;
 pub(crate) mod keepass_commands;
@@ -514,6 +515,16 @@ fn no_trash_emptying() -> WriteError {
     )
 }
 
+/// Why a vault that keeps no history of its items to read or change from here, which is every
+/// vault but a KeePass database, refuses to.
+fn no_item_history() -> WriteError {
+    WriteError::Refused(
+        "(vault history): expected a KeePass database, whose entries keep earlier versions | \
+         received: a vault whose item history is not read or changed from here"
+            .to_owned(),
+    )
+}
+
 /// The key change of `account`, or why it has none.
 fn key_changing(account: &mut dyn VaultAccount) -> Result<&mut dyn VaultKeyChanging, WriteError> {
     if let Some(reason) = account.write_unavailable() {
@@ -956,6 +967,39 @@ pub enum PlannedWrite<'a> {
     Folder(FolderWrite<'a>),
     /// Delete everything in the trash for good.
     EmptyTrash,
+    /// Change the earlier versions of an item.
+    History(HistoryWrite<'a>),
+}
+
+/// One earlier version of an item, as [`VaultWriting::history`] lists it: what it differs in,
+/// never what that held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryVersion {
+    /// When it was saved, in seconds since the Unix epoch; `None` when the file does not say.
+    pub saved: Option<i64>,
+    /// What it differs from the item as it is now in, in the item's order.
+    pub differs: Vec<chaveiro_proto::VaultHistoryField>,
+}
+
+/// A change to the earlier versions of an item. A version is named by its place in the list
+/// [`VaultWriting::history`] gives, counted from 0 for the oldest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryWrite<'a> {
+    /// Give item `id` the fields of version `index`; the item as it is now becomes the
+    /// newest version.
+    Restore {
+        /// The item.
+        id: &'a str,
+        /// The version.
+        index: usize,
+    },
+    /// Delete version `index` of item `id`, or every version for `None`.
+    Remove {
+        /// The item.
+        id: &'a str,
+        /// The version; `None` for all of them.
+        index: Option<usize>,
+    },
 }
 
 /// A folder of a vault that keeps its items in folders, as [`VaultWriting::folders`] lists
@@ -1370,6 +1414,26 @@ pub trait VaultWriting {
     /// default), and those of [`VaultWriting::start_write`].
     fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
         Err(no_trash_emptying())
+    }
+
+    /// The earlier versions of item `item_id`, oldest first, by what each differs in.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that keeps no history to read from here (the
+    /// default); [`WriteError::NotUnlocked`] and [`WriteError::ItemMissing`] otherwise.
+    fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
+        let _ = item_id;
+        Err(no_item_history())
+    }
+
+    /// Like [`VaultWriting::start_write`], for a change to the earlier versions of an item.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that does not change them (the default), and
+    /// those of [`VaultWriting::start_write`].
+    fn start_history_write(&mut self, write: HistoryWrite<'_>) -> Result<WriteSend, WriteError> {
+        let _ = write;
+        Err(no_item_history())
     }
 
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
@@ -1998,6 +2062,7 @@ impl VaultService {
                 PlannedWrite::Restore { id } => writer.start_write(VaultWrite::Restore { id })?,
                 PlannedWrite::Folder(folder) => writer.start_folder_write(*folder)?,
                 PlannedWrite::EmptyTrash => writer.start_empty_trash()?,
+                PlannedWrite::History(history) => writer.start_history_write(*history)?,
             }
         };
         let sent = send();
@@ -2740,6 +2805,15 @@ impl VaultService {
     /// The refusal of a vault that is not written, and those of [`VaultWriting::folders`].
     pub fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
         writing(self.account().as_mut())?.folders()
+    }
+
+    /// The earlier versions of item `item_id` of the unlocked vault, as
+    /// [`VaultWriting::history`].
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of [`VaultWriting::history`].
+    pub fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
+        writing(self.account().as_mut())?.history(item_id)
     }
 
     /// The folder a write's `folder` names, as [`VaultWriting::folder`].

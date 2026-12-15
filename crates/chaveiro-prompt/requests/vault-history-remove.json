@@ -1,0 +1,1 @@
+{"version":1,"id":"68","ask":"confirm","subject":{"type":"vault-item","item":"GitHub"},"action":{"type":"remove-history","versions":4},"origin":{"type":"local"},"process":{"pid":3020,"name":"chaveiro","ancestors":["pwsh"]},"timeout-ms":100000}

@@ -3060,6 +3060,9 @@ impl FixtureDaemon {
             | Request::VaultKeepassChangeKey { .. }
             | Request::VaultApproveSource
             | Request::VaultTrashEmpty
+            | Request::VaultHistory { .. }
+            | Request::VaultHistoryRestore { .. }
+            | Request::VaultHistoryRemove { .. }
             | Request::VaultMove { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,
                 format!(

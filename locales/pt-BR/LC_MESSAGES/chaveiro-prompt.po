@@ -103,6 +103,12 @@ msgstr "Este banco de dados está com a lixeira desativada, então o item é apa
 msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
 msgstr "Este banco de dados está com a lixeira desativada, então a pasta e todos os itens e pastas dentro dela são apagados de vez e não podem ser restaurados."
 
+msgid "The item as it is now goes into its history, so restoring that version brings it back."
+msgstr "O item como está agora vai para o histórico; restaurar essa versão depois o traz de volta."
+
+msgid "The versions deleted are gone for good, and so are the passwords in them. Nothing restores them."
+msgstr "As versões excluídas somem de vez, e as senhas nelas também. Nada as restaura."
+
 msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
 msgstr "Tudo na lixeira é excluído de vez e não pode ser restaurado. O arquivo registra as exclusões, então um programa que o sincroniza também as exclui."
 
@@ -141,6 +147,12 @@ msgstr "Cofre"
 
 msgid "{vault} reads {identity}"
 msgstr "{vault} lê {identity}"
+
+msgid "Changes"
+msgstr "Alterações"
+
+msgid "Versions deleted"
+msgstr "Versões excluídas"
 
 msgid "the client, not chaveiro"
 msgstr "o cliente, não o chaveiro"
@@ -366,6 +378,30 @@ msgstr "Esvaziar de vez a lixeira de {name}?"
 
 msgid "Empty the recycle bin for good?"
 msgstr "Esvaziar a lixeira de vez?"
+
+msgid "Restore version {number} of “{item}”?"
+msgstr "Restaurar a versão {number} de “{item}”?"
+
+msgid "Restore an earlier version of an item?"
+msgstr "Restaurar uma versão anterior de um item?"
+
+msgid "Delete version {number} of “{item}” for good?"
+msgstr "Excluir de vez a versão {number} de “{item}”?"
+
+msgid "Delete an earlier version of an item for good?"
+msgstr "Excluir de vez uma versão anterior de um item?"
+
+msgid "Delete the earlier versions of “{item}” for good?"
+msgstr "Excluir de vez as versões anteriores de “{item}”?"
+
+msgid "Delete the earlier versions of an item for good?"
+msgstr "Excluir de vez as versões anteriores de um item?"
+
+msgid "{number}, saved {saved}"
+msgstr "{number}, salva em {saved}"
+
+msgid "Version"
+msgstr "Versão"
 
 msgid "Items deleted"
 msgstr "Itens excluídos"

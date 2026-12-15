@@ -298,6 +298,9 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
             | Command::VaultTrashEmpty { .. }
+            | Command::VaultHistory { .. }
+            | Command::VaultHistoryRestore { .. }
+            | Command::VaultHistoryRemove { .. }
             | Command::SshNew { .. }
             | Command::SshImport { .. }
             | Command::VaultKeepassCreate { .. }
@@ -1192,6 +1195,8 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Command::VaultFolderRemove { json, .. } => ("vault folder remove", *json),
         Command::VaultFolderRestore { json, .. } => ("vault folder restore", *json),
         Command::VaultTrashEmpty { json } => ("vault trash empty", *json),
+        Command::VaultHistoryRestore { json, .. } => ("vault history restore", *json),
+        Command::VaultHistoryRemove { json, .. } => ("vault history remove", *json),
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
@@ -1209,6 +1214,21 @@ pub fn write_to_vault<S: Read + Write + Sync>(
                 Ok(Zeroizing::new(render::vault_trash_emptied(&answer)))
             }
             _ => Err(Failure::UnexpectedAnswer { request: "vault-trash-empty" }),
+        };
+    }
+    if let Some((request, change)) = history_request(command) {
+        // An agent older than the history commands answers unknown-request before any dialog.
+        if the_dialog_asks(client, terminal.is_some())? {
+            notice(write_notice());
+        }
+        return match send(client, &request, terminal)? {
+            Response::VaultHistoryWritten(answer) if json => {
+                Ok(Zeroizing::new(pretty_json(&answer)))
+            }
+            Response::VaultHistoryWritten(answer) => {
+                Ok(Zeroizing::new(render::vault_history_written(change, &answer)))
+            }
+            _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
         };
     }
     if let Some((request, change)) = folder_request(command) {
@@ -1306,6 +1326,22 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         }
         _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
     }
+}
+
+/// The request a history write command sends, and what its answer is about; `None` for any
+/// other command.
+fn history_request(command: &Command) -> Option<(Request, render::HistoryChange)> {
+    Some(match command {
+        Command::VaultHistoryRestore { item, number, .. } => (
+            Request::VaultHistoryRestore { item: item.clone(), number: *number },
+            render::HistoryChange::Restored,
+        ),
+        Command::VaultHistoryRemove { item, number, .. } => (
+            Request::VaultHistoryRemove { item: item.clone(), number: *number },
+            render::HistoryChange::Removed,
+        ),
+        _ => return None,
+    })
 }
 
 /// The request a folder write command sends, and what its answer is about; `None` for any
@@ -1512,6 +1548,10 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_vault(client, notice, offers_terminal)?;
             Request::VaultFolders { prompt: true }
         }
+        Command::VaultHistory { item, .. } => {
+            announce_a_locked_vault(client, notice, offers_terminal)?;
+            Request::VaultHistory { item: item.clone(), prompt: true }
+        }
         Command::VaultKeepassCreate { path, key_file, .. } => {
             let path = absolute_file("vault keepass create", path)?;
             let key_file =
@@ -1558,6 +1598,8 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultFolderRemove { .. }
         | Command::VaultFolderRestore { .. }
         | Command::VaultTrashEmpty { .. }
+        | Command::VaultHistoryRestore { .. }
+        | Command::VaultHistoryRemove { .. }
         | Command::SshNew { .. }
         | Command::SshImport { .. }
         | Command::VaultGenerate { .. } => {
@@ -1625,6 +1667,17 @@ pub fn execute<S: Read + Write + Sync>(
             let shown: Vec<VaultFolder> =
                 folders.into_iter().filter(|folder| folder.trashed == *trash).collect();
             if *json { pretty_json(&shown) } else { render::vault_folders(style, &shown, *trash) }
+        }
+        (Command::VaultHistory { json, .. }, Response::VaultHistory(history)) => {
+            if *json {
+                pretty_json(&history)
+            } else {
+                render::vault_history(
+                    style,
+                    &history,
+                    &chaveiro_platform::local_time::SystemUtcOffsets,
+                )
+            }
         }
         (Command::VaultGet { json: true, .. }, Response::VaultField(field)) => {
             return Ok(released_field_json(&ReleasedField::pin(field)));
@@ -2155,6 +2208,118 @@ mod tests {
         // A database that is only read refuses before the dialog.
         let (result, sent, notices, asked) =
             converse_write(&empty, &[database(VaultState::Unlocked)]);
+        assert_eq!(result.unwrap_err().to_string(), NOT_WRITTEN_TO);
+        assert!(notices.is_empty() && asked.is_empty(), "received: {notices:?} {asked:?}");
+        assert_eq!(sent.lines().count(), 1, "received: {sent}");
+    }
+
+    fn history_answer() -> Response {
+        Response::VaultHistory(chaveiro_proto::VaultHistory {
+            id: "a1".into(),
+            item: "GitHub".into(),
+            versions: vec![chaveiro_proto::VaultHistoryVersion {
+                number: 1,
+                saved: None,
+                differs: vec![chaveiro_proto::VaultHistoryField::Password],
+            }],
+        })
+    }
+
+    #[test]
+    fn the_history_list_asks_for_the_item_and_prints_fields_and_never_values() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let list = |json| Command::VaultHistory { item: "GitHub".into(), json };
+
+        let (result, sent, _) = converse(&list(false), &[unlocked.clone(), history_answer()]);
+        let text = result.unwrap();
+        assert!(
+            text.contains("VERSION") && text.contains("password"),
+            "(vault history): expected the version and the field it differs in | received: {text}"
+        );
+        assert!(
+            sent.ends_with("{\"version\":1,\"request\":\"vault-history\",\"item\":\"GitHub\"}\n"),
+            "(vault history): expected a vault-history request | received: {sent}"
+        );
+
+        let (result, _, _) = converse(&list(true), &[unlocked, history_answer()]);
+        let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+        assert_eq!(
+            printed,
+            serde_json::json!({
+                "id": "a1",
+                "item": "GitHub",
+                "versions": [{"number": 1, "differs": [{"field": "password"}]}]
+            })
+        );
+    }
+
+    #[test]
+    fn the_history_list_in_a_locked_vault_announces_the_dialog() {
+        let list = Command::VaultHistory { item: "GitHub".into(), json: false };
+        let locked = Response::Vault(sample_vault(VaultState::Locked));
+        let (result, _, notices) = converse(&list, &[locked, history_answer()]);
+        result.unwrap();
+        assert_eq!(notices, [unlock_notice()]);
+    }
+
+    #[test]
+    fn each_history_write_sends_its_request_and_says_what_happened() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let written = |number, removed, versions| {
+            Response::VaultHistoryWritten(chaveiro_proto::VaultHistoryWritten {
+                item: "GitHub".into(),
+                number,
+                removed,
+                versions,
+                sync_problem: None,
+            })
+        };
+        let cases = [
+            (
+                Command::VaultHistoryRestore { item: "GitHub".into(), number: 2, json: false },
+                "{\"version\":1,\"request\":\"vault-history-restore\",\"item\":\"GitHub\",\
+                 \"number\":2}\n",
+                written(Some(2), 0, 3),
+                "Restored version 2 of GitHub. The item as it was is now version 3, so \
+                 restoring that one undoes this.\n",
+            ),
+            (
+                Command::VaultHistoryRemove { item: "GitHub".into(), number: Some(1), json: false },
+                "{\"version\":1,\"request\":\"vault-history-remove\",\"item\":\"GitHub\",\
+                 \"number\":1}\n",
+                written(Some(1), 1, 2),
+                "Deleted version 1 of GitHub for good; 2 earlier versions remain.\n",
+            ),
+            (
+                Command::VaultHistoryRemove { item: "GitHub".into(), number: None, json: false },
+                "{\"version\":1,\"request\":\"vault-history-remove\",\"item\":\"GitHub\"}\n",
+                written(None, 3, 0),
+                "Deleted the 3 earlier versions of GitHub for good.\n",
+            ),
+        ];
+        for (command, request, answer, said) in cases {
+            let (sent, prompts, result) = write_typing(&command, &[], &[unlocked.clone(), answer]);
+            assert_eq!(result.unwrap(), said, "({command:?})");
+            assert!(
+                sent.ends_with(request),
+                "({command:?}): expected the request {request} | received: {sent}"
+            );
+            assert!(prompts.is_empty(), "({command:?}): expected nothing typed | {prompts:?}");
+        }
+
+        // A locked vault sends nothing but the status, and a database that is only read
+        // refuses before the dialog.
+        let restore = Command::VaultHistoryRestore { item: "GitHub".into(), number: 1, json: true };
+        let locked = Response::Vault(sample_vault(VaultState::Locked));
+        let (sent, _, result) = write_typing(&restore, &[], &[locked]);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "(vault history restore): expected an unlocked vault | received: locked; \
+             `chaveiro vault unlock` first"
+        );
+        assert_eq!(sent.lines().count(), 1, "(locked): expected only the status asked: {sent}");
+        let (result, sent, notices, asked) =
+            converse_write(&restore, &[database(VaultState::Unlocked)]);
         assert_eq!(result.unwrap_err().to_string(), NOT_WRITTEN_TO);
         assert!(notices.is_empty() && asked.is_empty(), "received: {notices:?} {asked:?}");
         assert_eq!(sent.lines().count(), 1, "received: {sent}");
