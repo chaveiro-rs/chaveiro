@@ -590,6 +590,7 @@ pub(crate) fn note_context_of(
             relock_on(),
         )
         .then(|| suspend_wait_of(state)),
+        sealed_in_kernel: hardening::sealing_backend() == machine_notes::AF_ALG_BACKEND,
     }
 }
 

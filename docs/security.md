@@ -107,8 +107,8 @@ How far root gets into the agent differs by system:
 - **Linux.** Root reads `/proc/<pid>/mem` and attaches with `ptrace`, whatever
   `PR_SET_DUMPABLE` says, unless Yama's `ptrace_scope` is 3. Kernel lockdown in its
   `confidentiality` mode keeps root from reading the kernel's own memory, where the AF_ALG
-  key lies, but not from attaching to the agent. chaveiro does not read the lockdown mode
-  yet (#297).
+  key lies, but not from attaching to the agent. `chaveiro status` shows the mode under
+  `kernel-lockdown` ([The settings of the machine](#the-settings-of-the-machine)).
 - **macOS.** While System Integrity Protection is on, the hardened runtime keeps root from
   the agent's task port as well, so root cannot read its memory or start a thread in it
   through that port. Root can still turn SIP off with a restart into recovery, or replace
@@ -243,6 +243,7 @@ that cannot be read that way is `unknown`.
 | `swap-encryption` | Linux: each area of `/proc/swaps` on dm-crypt or in memory (zram). A swap file on a file system without a block device of its own, such as btrfs, is `unknown`: its device number does not tell what lies under it | A secret swapped out before it was pinned, or by a process that could not pin it, and a hibernation image written to swap |
 | `hibernation` | Windows: the power capabilities (`GetPwrCapabilities`): the machine can hibernate and `hiberfil.sys` is there. Listed only while the vault or a key does not lock on `suspend` | A vault or key that stays unlocked through a suspend is written to `hiberfil.sys` ([A full memory image](#a-full-memory-image)) |
 | `ptrace-restriction` | Linux: Yama's `/proc/sys/kernel/yama/ptrace_scope`, on above 0; a kernel without Yama is off | Keeping your other programs from attaching to the window or the dialog before they harden themselves ([Get in before the hardening](#the-agents-window)) |
+| `kernel-lockdown` | Linux: the mode selected in brackets in `/sys/kernel/security/lockdown`, on for `confidentiality`; `off` for `none` or `integrity`, naming the mode; `unknown` when the file is missing (securityfs not mounted, no lockdown LSM), cannot be read or lists no known mode. Listed only while the sealer in use is AF_ALG | The AF_ALG session keys in kernel memory, which root can read unless the kernel is in `confidentiality` lockdown ([Root or an administrator](#root-or-an-administrator)) |
 | `integrity-protection` | macOS: System Integrity Protection, from `csr_get_active_config`, the call `csrutil status` makes. Off when it allows debugging (`task_for_pid`, the kernel debugger, DTrace) or writing the system's files | The task port the hardened runtime closes, which root can open while SIP is off |
 | `credential-store` | The store the agent chose at start. Listed when it is the files under the state directory: `chaveiro status` only, since choosing a store may move entries | The vault's tokens, API key and quick unlock envelope, which those files keep unencrypted, readable by anything running as you and by anyone with the disk unless `disk-encryption` is on |
 | `suspend-wait` | Linux: whether the running agent holds logind's `delay` inhibitor; `off` names why not (no system bus, no logind, logind refused). Listed while the vault or a key locks on `suspend`: `chaveiro status` only, since the inhibitor is the running agent's | A lock on `suspend` that finishes before the system sleeps and writes its hibernation image ([A full memory image](#a-full-memory-image)) |

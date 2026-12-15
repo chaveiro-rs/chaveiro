@@ -89,7 +89,7 @@ A `Memory:` line says whether the agent would
 would only pin them. That is information too, outside the verdict.
 
 Last, under `Machine`, it notes the settings of the machine the protections depend on: disk
-and swap encryption, hibernation, Yama, System Integrity Protection. These are notes too,
+and swap encryption, hibernation, Yama, kernel lockdown, System Integrity Protection. These are notes too,
 never part of the verdict; [The settings of the
 machine](security.md#the-settings-of-the-machine) lists them. `chaveiro status` shows the
 same under `machine`, and also the credential store when it is the files of the state

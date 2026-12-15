@@ -35,6 +35,9 @@ pub enum MachineSetting {
     /// Linux: Yama's `kernel.yama.ptrace_scope` above 0. On is what keeps the user's
     /// programs from attaching to a helper before it hardens itself.
     PtraceRestriction,
+    /// Linux: kernel lockdown in its `confidentiality` mode. On is what keeps root from
+    /// reading the kernel's memory, where the AF_ALG sealing keys lie.
+    KernelLockdown,
     /// macOS: System Integrity Protection. On is what keeps a debugger away from the agent.
     IntegrityProtection,
 }
@@ -48,6 +51,7 @@ impl MachineSetting {
             Self::SwapEncryption => "swap-encryption",
             Self::Hibernation => "hibernation",
             Self::PtraceRestriction => "ptrace-restriction",
+            Self::KernelLockdown => "kernel-lockdown",
             Self::IntegrityProtection => "integrity-protection",
         }
     }
@@ -169,6 +173,7 @@ pub fn read_machine_settings(stored_dirs: &[&Path]) -> Vec<SettingReading> {
             ),
             linux::swap_encryption(&files),
             linux::ptrace_restriction(&files),
+            linux::kernel_lockdown(&files),
         ]
     }
     #[cfg(windows)]
@@ -209,6 +214,7 @@ mod tests {
             MachineSetting::DiskEncryption,
             MachineSetting::SwapEncryption,
             MachineSetting::PtraceRestriction,
+            MachineSetting::KernelLockdown,
             MachineSetting::IntegrityProtection,
         ] {
             assert!(setting.exposes(SettingState::Off), "({setting} off)");
@@ -273,6 +279,7 @@ mod tests {
                 MachineSetting::DiskEncryption,
                 MachineSetting::SwapEncryption,
                 MachineSetting::PtraceRestriction,
+                MachineSetting::KernelLockdown,
             ]
         } else if cfg!(windows) {
             &[MachineSetting::DiskEncryption, MachineSetting::Hibernation]

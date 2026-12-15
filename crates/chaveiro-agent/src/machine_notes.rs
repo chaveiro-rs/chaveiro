@@ -8,7 +8,8 @@
 //! out of memory before the hibernation file is written. The credential store is noted when
 //! it is the files of the state directory, whose entries are not encrypted. On Linux,
 //! whether a suspend waits for that lock (logind's delay inhibitor) is noted while
-//! something locks on `suspend`.
+//! something locks on `suspend`. The kernel lockdown mode is noted on Linux while the
+//! sealer in use is AF_ALG, whose keys lie in kernel memory.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -31,7 +32,14 @@ pub struct NoteContext {
     /// `suspend`; `None` leaves the note out. [`SuspendWait::Notification`] is not noted:
     /// macOS and Windows wait by their own means.
     pub suspend_wait: Option<SuspendWait>,
+    /// Whether the sealer in use keeps the session keys in the Linux kernel (AF_ALG): the
+    /// kernel lockdown mode matters only then, so its note is left out otherwise.
+    pub sealed_in_kernel: bool,
 }
+
+/// The name [`chaveiro_core::seal::MemorySealer::backend`] gives the Linux kernel's crypto
+/// API.
+pub const AF_ALG_BACKEND: &str = "AF_ALG";
 
 /// The note `setting` of `chaveiro status` gives the credential store kept in files.
 pub const CREDENTIAL_STORE_SETTING: &str = "credential-store";
@@ -93,8 +101,10 @@ pub fn everything_locks_on_suspend<'a>(
 pub fn machine_notes(readings: &[SettingReading], context: &NoteContext) -> Vec<MachineNote> {
     let mut notes: Vec<MachineNote> = readings
         .iter()
-        .filter(|reading| {
-            reading.setting != MachineSetting::Hibernation || !context.everything_locks_on_suspend
+        .filter(|reading| match reading.setting {
+            MachineSetting::Hibernation => !context.everything_locks_on_suspend,
+            MachineSetting::KernelLockdown => context.sealed_in_kernel,
+            _ => true,
         })
         .map(|reading| MachineNote {
             setting: reading.setting.name().to_owned(),
@@ -188,6 +198,30 @@ mod tests {
         assert_eq!(notes_for(None), [], "(nothing locks on suspend)");
     }
 
+    /// #297: lockdown matters only while the session keys sit in the kernel.
+    #[test]
+    fn kernel_lockdown_is_noted_only_while_the_sealer_is_in_the_kernel() {
+        let readings = [
+            reading(MachineSetting::PtraceRestriction, SettingState::On),
+            reading(MachineSetting::KernelLockdown, SettingState::Off),
+        ];
+        let settings = |sealed_in_kernel: bool| -> Vec<String> {
+            machine_notes(&readings, &NoteContext { sealed_in_kernel, ..NoteContext::default() })
+                .into_iter()
+                .map(|note| note.setting)
+                .collect()
+        };
+        assert_eq!(settings(true), ["ptrace-restriction", "kernel-lockdown"]);
+        assert_eq!(settings(false), ["ptrace-restriction"], "(sealer not AF_ALG)");
+        let notes =
+            machine_notes(&readings, &NoteContext { sealed_in_kernel: true, ..Default::default() });
+        assert_eq!(
+            (notes[1].state.as_str(), notes[1].exposes),
+            ("off", true),
+            "(lockdown off under AF_ALG): expected a note that exposes | received: {notes:?}"
+        );
+    }
+
     #[test]
     fn a_suspend_locks_something_when_the_vault_or_a_file_key_says_so() {
         let suspend = BTreeSet::from([RelockEvent::Suspend]);
@@ -271,6 +305,7 @@ mod tests {
             everything_locks_on_suspend: true,
             credential_files: Some("files in /home/ana/.local/state/chaveiro/credentials".into()),
             suspend_wait: None,
+            sealed_in_kernel: false,
         };
         let notes = machine_notes(&[], &files);
         assert_eq!(notes.len(), 1, "(file store): expected one note | received: {notes:?}");
