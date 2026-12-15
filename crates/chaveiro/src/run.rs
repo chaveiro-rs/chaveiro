@@ -333,6 +333,23 @@ pub fn new_database_notice() -> &'static str {
     tr!("Type the new database's master password twice in the chaveiro dialog.")
 }
 
+/// What `chaveiro ssh new --source tpm` says while the agent's dialog is open: the PIN is
+/// typed there, never on the command line.
+#[must_use]
+pub fn new_tpm_key_notice(pin: bool) -> &'static str {
+    if pin {
+        tr!("Type the new key's PIN twice in the chaveiro dialog.")
+    } else {
+        tr!("Confirm the new TPM key in the chaveiro dialog.")
+    }
+}
+
+/// What `chaveiro ssh rm` says while the agent's dialog is open.
+#[must_use]
+pub fn delete_tpm_key_notice() -> &'static str {
+    tr!("Confirm the deletion of the TPM key in the chaveiro dialog.")
+}
+
 /// What `chaveiro vault keepass change-key` says while the agent's dialog is open.
 #[must_use]
 pub fn change_key_notice(keep_password: bool) -> &'static str {
@@ -1510,6 +1527,15 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_key(client, key, notice, offers_terminal)?;
             Request::SshUnlock { key: key.clone(), keep_for: keep_for.clone() }
         }
+        // Approved in the agent's dialog only, where the PIN is typed: no terminal is offered.
+        Command::SshTpmNew { name, pin, .. } => {
+            notice(new_tpm_key_notice(*pin));
+            Request::SshTpmCreate { name: name.clone(), pin: *pin }
+        }
+        Command::SshTpmRemove { name, .. } => {
+            notice(delete_tpm_key_notice());
+            Request::SshTpmDelete { name: name.clone() }
+        }
         Command::VaultStatus { .. } => Request::VaultStatus,
         Command::VaultUnlock => {
             // Ask first: an unlocked vault opens no dialog, and a locked one opens it
@@ -1670,6 +1696,20 @@ pub fn execute<S: Read + Write + Sync>(
         (Command::SshUnlock { .. }, Response::SshUnlocked { key, already, remaining_seconds }) => {
             render::ssh_unlocked(&key, already, remaining_seconds)
         }
+        (Command::SshTpmNew { json: true, .. }, Response::SshTpmCreated { key, pin }) => {
+            pretty_json(&serde_json::json!({ "key": key, "pin": pin }))
+        }
+        (Command::SshTpmNew { json: false, .. }, Response::SshTpmCreated { key, pin }) => {
+            render::tpm_key_created(&key, pin)
+        }
+        (
+            Command::SshTpmRemove { json: true, .. },
+            Response::SshTpmDeleted { name, fingerprint },
+        ) => pretty_json(&serde_json::json!({ "name": name, "fingerprint": fingerprint })),
+        (
+            Command::SshTpmRemove { json: false, .. },
+            Response::SshTpmDeleted { name, fingerprint },
+        ) => render::tpm_key_deleted(&name, &fingerprint),
         (Command::VaultStatus { json: true }, Response::Vault(vault)) => pretty_json(&vault),
         (Command::VaultStatus { json: false }, Response::Vault(vault)) => {
             render::vault_status(style, &vault)
@@ -3545,6 +3585,77 @@ mod tests {
         );
         assert_eq!(notices, [change_key_notice(true)], "(vault keepass change-key): notices");
         assert!(text.contains("\"key_file_changed\": true"), "(--json) received:\n{}", *text);
+    }
+
+    #[test]
+    fn the_tpm_key_commands_send_their_request_and_say_the_dialog_asks() {
+        let key = sample_key();
+        let created = Response::SshTpmCreated { key: Box::new(key.clone()), pin: true };
+        let make = Command::SshTpmNew { name: key.name.clone(), pin: true, json: false };
+        let mut client = ScriptedDaemon::answering(&created);
+        let mut notices = Vec::new();
+        let text = execute(
+            &make,
+            &mut client,
+            Style::PLAIN,
+            &mut |line| notices.push(line.to_owned()),
+            None,
+        )
+        .unwrap();
+        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        assert_eq!(
+            sent,
+            Request::SshTpmCreate { name: key.name.clone(), pin: true },
+            "(ssh new --source tpm --pin): request sent"
+        );
+        assert_eq!(notices, [new_tpm_key_notice(true)], "(ssh new --source tpm --pin): notices");
+        assert!(
+            text.contains(&key.fingerprint) && text.ends_with(&format!("{}\n", key.public_key)),
+            "(ssh new --source tpm): expected the fingerprint and the public key last | received:\n{}",
+            *text
+        );
+        assert!(text.contains("PIN"), "(--pin): expected the PIN reminder | received:\n{}", *text);
+
+        let json = Command::SshTpmNew { name: key.name.clone(), pin: false, json: true };
+        let mut client = ScriptedDaemon::answering(&Response::SshTpmCreated {
+            key: Box::new(key.clone()),
+            pin: false,
+        });
+        let text = execute(&json, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            printed["key"]["fingerprint"], key.fingerprint,
+            "(ssh new --source tpm --json): received:\n{}",
+            *text
+        );
+
+        let deleted = Response::SshTpmDeleted {
+            name: key.name.clone(),
+            fingerprint: key.fingerprint.clone(),
+        };
+        let remove = Command::SshTpmRemove { name: key.name.clone(), json: false };
+        let mut client = ScriptedDaemon::answering(&deleted);
+        let mut notices = Vec::new();
+        let text = execute(
+            &remove,
+            &mut client,
+            Style::PLAIN,
+            &mut |line| notices.push(line.to_owned()),
+            None,
+        )
+        .unwrap();
+        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        assert_eq!(
+            sent,
+            Request::SshTpmDelete { name: key.name.clone() },
+            "(ssh rm): request sent"
+        );
+        assert_eq!(notices, [delete_tpm_key_notice()], "(ssh rm): notices");
+        assert!(
+            text.starts_with(&format!("Deleted the TPM key {}", key.name)),
+            "(ssh rm): expected the deletion said | received:\n{}",
+            *text
+        );
     }
 
     #[test]

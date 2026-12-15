@@ -144,6 +144,18 @@ msgid "The versions deleted are gone for good, and so are the passwords in them.
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The key is made in the TPM and cannot be copied out of it. Nobody can read the PIN back, and each wrong PIN counts toward the TPM's lockout, which blocks the PINs of every program on this computer for a while."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The key is made in the TPM and cannot be copied out of it."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
 msgstr ""
 
@@ -205,6 +217,30 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Versions deleted"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "ECDSA P-256, made in the TPM"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "asked for at each signature"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "none"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Fingerprint"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -273,6 +309,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Create"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Confirm"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -537,6 +577,30 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Delete the earlier versions of an item for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the PIN of the new TPM key {name} again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the PIN of the new TPM key again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create the TPM key {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create a TPM key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete the TPM key {name} for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete a TPM key for good?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -848,10 +912,6 @@ msgid "the account number"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "PIN"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "the PIN"
 msgstr ""
 
@@ -984,6 +1044,14 @@ msgid "{name} · security key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · TPM key · new, compared with the defaults"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · TPM key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Key"
 msgstr ""
 
@@ -1017,14 +1085,6 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "History size"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Fingerprint"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1176,6 +1236,10 @@ msgid "{name} · {algorithm} · security key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · {algorithm} · TPM key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "{item} · vault"
 msgstr ""
 
@@ -1302,6 +1366,14 @@ msgid "PIN for {name} ({count} try left)"
 msgid_plural "PIN for {name} ({count} tries left)"
 msgstr[0] ""
 msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "New PIN for {name}, again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "New PIN for {name}"
+msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "PIN for {name}"

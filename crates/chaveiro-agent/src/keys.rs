@@ -7,14 +7,16 @@ use std::sync::Arc;
 
 use chaveiro_core::config::{Config, KeySource, expand_home};
 use chaveiro_core::policy::KeyPolicy;
+use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 use chaveiro_prompt_proto as proto;
 use chaveiro_proto::ProblemKind;
 use chaveiro_ssh::agent::KeyEntry;
 use chaveiro_ssh::certificate::FileCertificate;
-use chaveiro_ssh::key::{FileKeySource, KeyBacking};
+use chaveiro_ssh::key::{FileKeySource, KeyBacking, PublicKeyInfo};
 use chaveiro_ssh::security_key::{
     Authenticator, SecurityKeyFile, SecurityKeySource, platform_authenticator,
 };
+use chaveiro_ssh::tpm::{TpmKeySource, platform_tpm};
 
 /// Something the agent reports as a problem in its status: a configured key it cannot
 /// serve, and why, or a notice about the vault or a setting a reload could not apply.
@@ -53,16 +55,40 @@ pub fn load_file_keys(config: &Config, home: &Path) -> LoadedKeys {
     load_keys_with(config, home, &platform_authenticator)
 }
 
+/// [`load_file_keys`] with the TPM the TPM keys are served from given: the daemon's, which a
+/// test replaces with a fake.
+pub(crate) fn load_file_keys_from(
+    config: &Config,
+    home: &Path,
+    tpm: &dyn Fn() -> Result<Arc<dyn TpmKeyStore>, TpmFailure>,
+) -> LoadedKeys {
+    load_keys_with_devices(config, home, &platform_authenticator, tpm)
+}
+
 /// The authenticator the security keys of a configuration are served through, or why this
 /// system has none. Asked at the first security key entry only, so that a configuration
 /// without one never loads what an authenticator needs.
 type AuthenticatorFor<'a> = &'a dyn Fn() -> Result<Arc<dyn Authenticator>, String>;
+
+/// The TPM the TPM keys of a configuration are served from, or why this machine has none.
+/// Asked at the first TPM key entry only, like the authenticator.
+type TpmFor<'a> = &'a dyn Fn() -> Result<Arc<dyn TpmKeyStore>, TpmFailure>;
 
 /// [`load_file_keys`] with the authenticator for security keys given, which tests fake.
 pub(crate) fn load_keys_with(
     config: &Config,
     home: &Path,
     authenticator: AuthenticatorFor<'_>,
+) -> LoadedKeys {
+    load_keys_with_devices(config, home, authenticator, &platform_tpm)
+}
+
+/// [`load_keys_with`] with the TPM given too.
+pub(crate) fn load_keys_with_devices(
+    config: &Config,
+    home: &Path,
+    authenticator: AuthenticatorFor<'_>,
+    tpm: TpmFor<'_>,
 ) -> LoadedKeys {
     let mut loaded = LoadedKeys::default();
     for key in &config.keys {
@@ -77,6 +103,9 @@ pub(crate) fn load_keys_with(
             ),
             KeySource::SecurityKey { path, policy } => {
                 open_security_key(key.name.clone(), home, path, policy, authenticator)
+            }
+            KeySource::Tpm { key_name, public_key, policy } => {
+                open_tpm_key(key.name.clone(), key_name, public_key, policy, tpm)
             }
             KeySource::Vault { .. } => continue,
         };
@@ -161,6 +190,44 @@ fn open_security_key(
     Ok((entry, path))
 }
 
+/// The entry of a TPM key, and the name that stands where a path does in the report of a
+/// duplicate; or why it does not load.
+///
+/// The provider is asked at load, not only at the first signature: a machine without a TPM,
+/// a key that is gone, one that is not the listed key and one the provider would export are
+/// reported as the key's problem instead of listed and failing each login.
+fn open_tpm_key(
+    name: String,
+    key_name: &str,
+    public_key: &str,
+    policy: &KeyPolicy,
+    tpm: TpmFor<'_>,
+) -> Result<(KeyEntry, PathBuf), String> {
+    let public = PublicKeyInfo::from_openssh_line(public_key).map_err(|error| {
+        format!("(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: {error}")
+    })?;
+    if public.algorithm != "ECDSA P-256" {
+        return Err(format!(
+            "(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: {}",
+            public.algorithm
+        ));
+    }
+    let store = tpm().map_err(|failure| failure.to_string())?;
+    let source = TpmKeySource::listing(store, key_name, public.clone());
+    source.check_provider_key().map_err(|error| error.to_string())?;
+    let entry = KeyEntry {
+        name,
+        public,
+        policy: policy.clone(),
+        kind: proto::KeySource::Tpm,
+        source: KeyBacking::Device(Box::new(source)),
+        // A TPM key has no certificate: the provider does not hold one, and the entry has
+        // no field for a file.
+        certificate: None,
+    };
+    Ok((entry, PathBuf::from(key_name)))
+}
+
 /// Puts `entries` in the order `ssh` should be offered them: the keys the configuration
 /// names, in the order of the file, then the others in the order they came.
 ///
@@ -199,9 +266,9 @@ pub fn forwarded_host_candidates(config: &Config) -> Vec<String> {
         .keys
         .iter()
         .flat_map(|key| match &key.source {
-            KeySource::File { policy, .. } | KeySource::SecurityKey { policy, .. } => {
-                policy.origins.as_slice()
-            }
+            KeySource::File { policy, .. }
+            | KeySource::SecurityKey { policy, .. }
+            | KeySource::Tpm { policy, .. } => policy.origins.as_slice(),
             KeySource::Vault { tighten, .. } => tighten.origins.as_deref().unwrap_or_default(),
         })
         .filter_map(|rule| rule.exact_host().map(str::to_owned))
@@ -468,6 +535,161 @@ mod tests {
             "received: {}",
             loaded.problems[0].message
         );
+    }
+
+    const TPM_KEY_NAME: &str = "chaveiro-ssh-tester-laptop";
+
+    /// A fake TPM holding key `TPM_KEY_NAME`, and the configuration that serves it.
+    fn tpm_with_a_key() -> (Arc<chaveiro_ssh::tpm::testing::FakeTpmKeyStore>, Config) {
+        let store = Arc::new(chaveiro_ssh::tpm::testing::FakeTpmKeyStore::new());
+        let created = chaveiro_ssh::tpm::create_tpm_key(store.as_ref(), TPM_KEY_NAME, None)
+            .expect("(fake TPM): expected the key made");
+        let line = created.public.authorized_keys_line("laptop").unwrap();
+        let config = config(&format!(
+            "[keys.laptop]\nsource = \"tpm\"\nkey_name = \"{TPM_KEY_NAME}\"\n\
+             public_key = \"{line}\"\ngate = \"none\"\n"
+        ));
+        (store, config)
+    }
+
+    /// The TPM the loader is handed: `store`, or the reason there is none.
+    fn tpm_of(
+        store: &Arc<chaveiro_ssh::tpm::testing::FakeTpmKeyStore>,
+    ) -> impl Fn() -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
+        let store = Arc::clone(store);
+        move || {
+            let store: Arc<dyn TpmKeyStore> = store.clone();
+            Ok(store)
+        }
+    }
+
+    #[test]
+    fn a_tpm_key_loads_as_a_key_the_tpm_signs_with() {
+        let keys = KeyDirectory::new("tpm-load", &[]);
+        let (store, config) = tpm_with_a_key();
+
+        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+
+        assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
+        assert_eq!(loaded.entries.len(), 1);
+        let entry = &loaded.entries[0];
+        assert_eq!(entry.name, "laptop");
+        assert_eq!(entry.kind, proto::KeySource::Tpm);
+        assert_eq!(entry.public.algorithm, "ECDSA P-256");
+        assert_eq!(entry.policy.gate, chaveiro_core::policy::Gate::None);
+        assert_eq!(
+            entry.source.protection(),
+            chaveiro_core::engine::Protection::Device,
+            "(TPM key): expected a device to hold the key"
+        );
+        assert!(entry.certificate.is_none(), "(TPM key certificate): expected none");
+    }
+
+    #[test]
+    fn a_machine_without_a_tpm_reports_why_for_each_tpm_key_and_serves_the_rest() {
+        let keys = KeyDirectory::new("tpm-none", &["id_ed25519_plain"]);
+        let (_, tpm_config) = tpm_with_a_key();
+        let mut config = tpm_config;
+        config.keys.extend(
+            self::config("[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n")
+                .keys,
+        );
+        let store = Arc::new(chaveiro_ssh::tpm::testing::FakeTpmKeyStore::without_tpm(
+            "(Microsoft Platform Crypto Provider): expected a TPM 2.0 | received: the provider \
+             does not open (HRESULT 0x80090030)",
+        ));
+
+        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+
+        let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["plain"], "(served keys): expected the key file only");
+        assert_eq!(loaded.problems.len(), 1);
+        assert_eq!(loaded.problems[0].name, "laptop");
+        assert_eq!(loaded.problems[0].kind, ProblemKind::Key);
+        assert!(
+            loaded.problems[0].message.contains("expected a TPM 2.0")
+                && loaded.problems[0].message.contains("HRESULT 0x80090030"),
+            "received: {}",
+            loaded.problems[0].message
+        );
+    }
+
+    #[test]
+    fn a_tpm_key_the_provider_lacks_or_would_export_or_replaced_is_a_problem_not_a_key() {
+        let keys = KeyDirectory::new("tpm-bad", &[]);
+
+        let (store, config) = tpm_with_a_key();
+        let _ = store.delete_key(TPM_KEY_NAME);
+        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+        assert!(loaded.entries.is_empty(), "(missing key): expected no key served");
+        assert_eq!(loaded.problems.len(), 1, "(missing key): {:?}", loaded.problems);
+        assert!(
+            loaded.problems[0].message.contains(TPM_KEY_NAME),
+            "(missing key): expected the key named | received: {}",
+            loaded.problems[0].message
+        );
+
+        let (store, config) = tpm_with_a_key();
+        store.change_the_key_named(TPM_KEY_NAME, |_, export_policy| {
+            *export_policy = chaveiro_ssh::tpm::testing::EXPORTABLE;
+        });
+        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+        assert!(loaded.entries.is_empty(), "(exportable key): expected no key served");
+        assert!(
+            loaded.problems[0].message.contains("export"),
+            "(exportable key): expected the export policy named | received: {}",
+            loaded.problems[0].message
+        );
+
+        let (store, config) = tpm_with_a_key();
+        store.replace_the_key_named(TPM_KEY_NAME);
+        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+        assert!(loaded.entries.is_empty(), "(replaced key): expected no key served");
+        assert_eq!(loaded.problems.len(), 1, "(replaced key): {:?}", loaded.problems);
+    }
+
+    #[test]
+    fn a_tpm_entry_with_the_public_key_of_another_algorithm_is_refused_before_the_tpm_is_asked() {
+        let (store, _) = tpm_with_a_key();
+        let asked = std::cell::Cell::new(false);
+        let asking = || {
+            asked.set(true);
+            let store: Arc<dyn TpmKeyStore> = store.clone();
+            Ok(store)
+        };
+        // Parses as a line, and is Ed25519: the configuration's own check refuses other
+        // algorithms before here, so the loader's is the second wall.
+        let entry = open_tpm_key(
+            "laptop".into(),
+            TPM_KEY_NAME,
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+            &KeyPolicy::vault_default(),
+            &asking,
+        );
+
+        let Err(message) = entry else { panic!("expected a refusal | received: a key") };
+        assert!(
+            message.contains("expected an ecdsa-sha2-nistp256 public key"),
+            "received: {message}"
+        );
+        assert!(!asked.get(), "(TPM): expected it not asked for | received: asked");
+    }
+
+    #[test]
+    fn a_configuration_without_a_tpm_key_never_asks_for_a_tpm() {
+        let keys = KeyDirectory::new("tpm-lazy", &["id_ed25519_plain"]);
+        let config =
+            config("[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n");
+        let asked = std::cell::Cell::new(false);
+        let asking = || {
+            asked.set(true);
+            Err(TpmFailure::NoTpm("none on test".to_owned()))
+        };
+
+        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &asking);
+
+        assert_eq!(loaded.entries.len(), 1);
+        assert!(!asked.get(), "(TPM): expected it not asked for | received: asked");
     }
 
     fn certificate_of(entry: &KeyEntry) -> CertificateReading {

@@ -56,6 +56,14 @@ msgid "Save an OpenSSH private key file in the vault and serve it now.\nAn encry
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Make an ECDSA P-256 key in the computer's TPM (Windows), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Delete a TPM key from the TPM and the configuration, approved in\nthe agent's dialog"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "How to point ssh at the agent"
 msgstr ""
 
@@ -236,7 +244,7 @@ msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nvault, vault quick-unlock, vault list, vault get, vault add,\nvault edit, vault rm, vault move, vault restore, vault folder,\nvault trash empty, vault history, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -265,6 +273,10 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity; vault edit also ssh-key, for the name,\nnotes, folder and policy of a key in a KeePass database. For\nssh new, the type of the key"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Where ssh new makes the key: vault (the default) or tpm, an ECDSA\nP-256 key made in the TPM. --pin, with tpm, asks for a PIN typed\nin the agent's dialog, and again at each signature"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -1230,6 +1242,18 @@ msgid "The agent does not serve it: {why}. Its public key:\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "Made the {algorithm} key {name} in the TPM, {fingerprint}. It cannot leave the TPM.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Each signature asks for its PIN in the chaveiro dialog.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Logged out: the account's offline copy, session and API key are off this device.\n"
 msgstr ""
 
@@ -1721,6 +1745,18 @@ msgstr[1] ""
 
 #: crates/chaveiro/src/run.rs
 msgid "Type the new database's master password twice in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Type the new key's PIN twice in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Confirm the new TPM key in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Confirm the deletion of the TPM key in the chaveiro dialog."
 msgstr ""
 
 #: crates/chaveiro/src/run.rs

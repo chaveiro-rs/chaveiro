@@ -68,6 +68,10 @@ pub enum PolicyEditError {
     InvalidBefore(ConfigErrors),
     /// The key file has no entry of that name.
     NoSuchEntry(String),
+    /// A new entry would take a name another entry has.
+    EntryExists(String),
+    /// A new entry's name has characters a bare TOML key does not.
+    InvalidName(String),
     /// The settings the edit asks for loosen what the vault item carries.
     BeyondItem {
         /// The key's name.
@@ -96,6 +100,14 @@ impl fmt::Display for PolicyEditError {
             Self::NoSuchEntry(name) => {
                 write!(f, "(keys.{name}): expected an entry for the key | received: none")
             }
+            Self::EntryExists(name) => write!(
+                f,
+                "(keys.{name}): expected a name no entry has | received: an entry of that name"
+            ),
+            Self::InvalidName(name) => write!(
+                f,
+                "(keys.{name}): expected a name made of letters, digits, '_' or '-' | received: {name:?}"
+            ),
             Self::BeyondItem { key, changes } => {
                 for (index, change) in changes.iter().enumerate() {
                     if index > 0 {
@@ -230,7 +242,9 @@ fn entry_document(
                     KeySource::Vault { selector: VaultKeySelector::ItemName(name), .. } => {
                         name == item_name
                     }
-                    KeySource::File { .. } | KeySource::SecurityKey { .. } => false,
+                    KeySource::File { .. }
+                    | KeySource::SecurityKey { .. }
+                    | KeySource::Tpm { .. } => false,
                 });
             if let Some(existing) = existing {
                 let mut document = parse(text)?;
@@ -266,6 +280,95 @@ fn entry_document(
             Ok((parse(&appended)?, name))
         }
     }
+}
+
+/// `text` with a `[keys.<name>]` table for a TPM key appended: its provider key name and its
+/// public key line, and no setting of its own, so the key is served under the defaults. The
+/// rest of the file stays as it is.
+///
+/// # Errors
+///
+/// [`PolicyEditError::InvalidName`] for a name with characters outside letters, digits, `_` and
+/// `-`; [`PolicyEditError::EntryExists`] when an entry has the name; and the errors of
+/// the file not loading before or after. Nothing is returned that does not load as
+/// the entry asked for.
+pub fn add_tpm_entry(
+    text: &str,
+    name: &str,
+    key_name: &str,
+    public_key: &str,
+) -> Result<String, PolicyEditError> {
+    let before: Config = text.parse().map_err(PolicyEditError::InvalidBefore)?;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(PolicyEditError::InvalidName(name.to_owned()));
+    }
+    if before.keys.iter().any(|entry| entry.name == name) {
+        return Err(PolicyEditError::EntryExists(name.to_owned()));
+    }
+    let newline = if uses_crlf(text) { "\r\n" } else { "\n" };
+    let mut appended = text.to_owned();
+    if !appended.is_empty() && !appended.ends_with('\n') {
+        appended.push_str(newline);
+    }
+    if !appended.is_empty() {
+        appended.push_str(newline);
+    }
+    appended.push_str(&format!(
+        "[keys.{name}]{newline}source = \"tpm\"{newline}key_name = {}{newline}public_key = {}{newline}",
+        Value::from(key_name),
+        Value::from(public_key)
+    ));
+    let after: Config = appended.parse().map_err(PolicyEditError::InvalidAfter)?;
+    let written = after.keys.iter().find(|entry| entry.name == name).is_some_and(|entry| {
+        matches!(&entry.source, KeySource::Tpm { key_name: k, public_key: p, .. }
+            if k == key_name && p == public_key)
+    });
+    if !written {
+        return Err(not_loaded_as_written(name));
+    }
+    Ok(appended)
+}
+
+/// `text` without the `[keys.<name>]` entry, the rest of the file as it is.
+///
+/// # Errors
+///
+/// [`PolicyEditError::NoSuchEntry`] when no entry has the name, and the errors of the file
+/// not loading before or after.
+pub fn remove_entry(text: &str, name: &str) -> Result<String, PolicyEditError> {
+    let before: Config = text.parse().map_err(PolicyEditError::InvalidBefore)?;
+    if !before.keys.iter().any(|entry| entry.name == name) {
+        return Err(PolicyEditError::NoSuchEntry(name.to_owned()));
+    }
+    let mut document = DocumentMut::from_str(text).map_err(|error| {
+        PolicyEditError::InvalidBefore(ConfigErrors(vec![crate::config::ConfigError {
+            location: "config".to_owned(),
+            message: error.to_string().trim_end().to_owned(),
+        }]))
+    })?;
+    let removed = document
+        .get_mut("keys")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|keys| keys.remove(name));
+    if removed.is_none() {
+        return Err(PolicyEditError::NoSuchEntry(name.to_owned()));
+    }
+    let rewritten = with_line_endings_of(text, &document.to_string());
+    let after: Config = rewritten.parse().map_err(PolicyEditError::InvalidAfter)?;
+    if after.keys.iter().any(|entry| entry.name == name) {
+        return Err(not_loaded_as_written(name));
+    }
+    Ok(rewritten)
+}
+
+/// The edit loaded, and gave something other than what it wrote.
+fn not_loaded_as_written(name: &str) -> PolicyEditError {
+    PolicyEditError::InvalidAfter(ConfigErrors(vec![crate::config::ConfigError {
+        location: format!("keys.{name}"),
+        message: "expected the entry as it was written | received: another entry after loading"
+            .to_owned(),
+    }]))
 }
 
 /// A name for a new entry: `served_name` with every character a key name may not hold
@@ -342,7 +445,9 @@ fn policy_of_entry(config: &Config, entry: &str, key: &EditedKey<'_>) -> Option<
     let configured = config.keys.iter().find(|configured| configured.name == entry)?;
     match (&configured.source, key) {
         (
-            KeySource::File { policy, .. } | KeySource::SecurityKey { policy, .. },
+            KeySource::File { policy, .. }
+            | KeySource::SecurityKey { policy, .. }
+            | KeySource::Tpm { policy, .. },
             EditedKey::File { .. },
         ) => Some(policy.clone()),
         (KeySource::Vault { tighten, .. }, EditedKey::Vault { carried, .. }) => {
@@ -755,6 +860,155 @@ gate = "passphrase"
         assert_eq!(entry_name_for("a.b", |_| false), "a-b");
         assert_eq!(entry_name_for("ключ", |_| false), "vault-key");
         assert_eq!(entry_name_for("git", |name| name == "git" || name == "git-2"), "git-3");
+    }
+
+    const TPM_PUBLIC_KEY: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNh";
+
+    #[test]
+    fn a_tpm_entry_is_appended_and_the_rest_of_the_file_stays_byte_identical() {
+        let received =
+            add_tpm_entry(COMMENTED, "laptop", "chaveiro-ssh-user-laptop", TPM_PUBLIC_KEY).unwrap();
+        let expected = format!(
+            "{COMMENTED}\n[keys.laptop]\nsource = \"tpm\"\nkey_name = \"chaveiro-ssh-user-laptop\"\npublic_key = \"{TPM_PUBLIC_KEY}\"\n"
+        );
+        assert_text("tpm entry appended", &received, &expected);
+        let config: Config = received.parse().unwrap();
+        let entry = config.keys.iter().find(|key| key.name == "laptop").unwrap();
+        assert!(
+            matches!(&entry.source, KeySource::Tpm { key_name, public_key, .. }
+                if key_name == "chaveiro-ssh-user-laptop" && public_key == TPM_PUBLIC_KEY),
+            "(keys.laptop): expected a TPM entry with the names written | received: {:?}",
+            entry.source
+        );
+    }
+
+    #[test]
+    fn a_tpm_entry_goes_into_an_empty_or_unterminated_or_windows_file() {
+        let in_empty =
+            add_tpm_entry("", "laptop", "chaveiro-ssh-user-laptop", TPM_PUBLIC_KEY).unwrap();
+        assert_text(
+            "empty file",
+            &in_empty,
+            &format!(
+                "[keys.laptop]\nsource = \"tpm\"\nkey_name = \"chaveiro-ssh-user-laptop\"\npublic_key = \"{TPM_PUBLIC_KEY}\"\n"
+            ),
+        );
+        let unterminated = add_tpm_entry(
+            "[agent]\nprompt_timeout = \"60s\"",
+            "laptop",
+            "chaveiro-ssh-user-laptop",
+            TPM_PUBLIC_KEY,
+        )
+        .unwrap();
+        assert!(
+            unterminated.starts_with("[agent]\nprompt_timeout = \"60s\"\n\n[keys.laptop]\n"),
+            "(unterminated last line): expected a line break and a blank line before the entry | received: {unterminated:?}"
+        );
+        let windows = add_tpm_entry(
+            "# Windows\r\n[agent]\r\n",
+            "laptop",
+            "chaveiro-ssh-user-laptop",
+            TPM_PUBLIC_KEY,
+        )
+        .unwrap();
+        assert_text(
+            "crlf",
+            &windows,
+            &format!(
+                "# Windows\r\n[agent]\r\n\r\n[keys.laptop]\r\nsource = \"tpm\"\r\nkey_name = \"chaveiro-ssh-user-laptop\"\r\npublic_key = \"{TPM_PUBLIC_KEY}\"\r\n"
+            ),
+        );
+    }
+
+    #[test]
+    fn a_tpm_entry_refuses_a_taken_or_unsafe_name_and_a_file_that_does_not_load() {
+        assert!(
+            matches!(
+                add_tpm_entry(COMMENTED, "infra", "k", TPM_PUBLIC_KEY),
+                Err(PolicyEditError::EntryExists(name)) if name == "infra"
+            ),
+            "(taken name): expected EntryExists"
+        );
+        for name in ["", "a b", "a.b", "a]\n[keys.x", "ключ"] {
+            assert!(
+                matches!(
+                    add_tpm_entry(COMMENTED, name, "k", TPM_PUBLIC_KEY),
+                    Err(PolicyEditError::InvalidName(received)) if received == name
+                ),
+                "({name:?}): expected InvalidName"
+            );
+        }
+        assert!(
+            matches!(
+                add_tpm_entry("[keys.k\n", "laptop", "chaveiro-ssh-user-laptop", TPM_PUBLIC_KEY),
+                Err(PolicyEditError::InvalidBefore(_))
+            ),
+            "(file that does not parse): expected InvalidBefore"
+        );
+        // A line the entry's own validation refuses is not written.
+        assert!(
+            matches!(
+                add_tpm_entry(COMMENTED, "laptop", "chaveiro-ssh-user-laptop", "ssh-ed25519 AAAA"),
+                Err(PolicyEditError::InvalidAfter(_))
+            ),
+            "(public key of another algorithm): expected InvalidAfter"
+        );
+    }
+
+    #[test]
+    fn an_entry_is_removed_with_its_comment_and_the_others_stay_byte_identical() {
+        let received = remove_entry(COMMENTED, "git-signing").unwrap();
+        assert!(
+            !received.contains("git-signing") && received.contains("[keys.infra]"),
+            "(remove git-signing): expected only that table gone | received:\n{received}"
+        );
+        assert!(
+            received.contains("# The infra key is strict.\n[keys.infra]\npath = \"~/.ssh/id_infra\"\ngate = \"passphrase\"\n"),
+            "(remove git-signing): expected the infra entry as it was | received:\n{received}"
+        );
+        assert!(
+            received.starts_with("# chaveiro configuration\n# Hand-written; keep the comments.\n\n[agent]\nprompt_timeout = \"60s\""),
+            "(remove git-signing): expected the head of the file as it was | received:\n{received}"
+        );
+    }
+
+    #[test]
+    fn adding_then_removing_a_tpm_entry_gives_the_file_back() {
+        let with =
+            add_tpm_entry(COMMENTED, "laptop", "chaveiro-ssh-user-laptop", TPM_PUBLIC_KEY).unwrap();
+        let without = remove_entry(&with, "laptop").unwrap();
+        // The blank line that separated the entry stays: only the table itself goes.
+        assert_eq!(
+            without.trim_end(),
+            COMMENTED.trim_end(),
+            "(add then remove): expected the original file"
+        );
+    }
+
+    #[test]
+    fn removing_an_entry_that_is_not_there_or_from_a_broken_file_is_refused() {
+        assert!(
+            matches!(
+                remove_entry(COMMENTED, "laptop"),
+                Err(PolicyEditError::NoSuchEntry(name)) if name == "laptop"
+            ),
+            "(no such entry): expected NoSuchEntry"
+        );
+        assert!(
+            matches!(remove_entry("[keys.k\n", "k"), Err(PolicyEditError::InvalidBefore(_))),
+            "(file that does not parse): expected InvalidBefore"
+        );
+    }
+
+    #[test]
+    fn removing_an_entry_keeps_a_windows_file_crlf() {
+        let text = "[agent]\r\nprompt_timeout = \"60s\"\r\n\r\n[keys.a]\r\npath = \"a\"\r\n\r\n[keys.b]\r\npath = \"b\"\r\n";
+        let received = remove_entry(text, "a").unwrap();
+        assert_text(
+            "crlf remove",
+            &received,
+            "[agent]\r\nprompt_timeout = \"60s\"\r\n\r\n[keys.b]\r\npath = \"b\"\r\n",
+        );
     }
 
     #[test]

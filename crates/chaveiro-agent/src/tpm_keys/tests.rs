@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fs;
+use std::sync::Arc;
+
+use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
+use chaveiro_prompt_proto as prompt;
+use chaveiro_proto::{ErrorCode, Request, Response, SshKeySource};
+use chaveiro_ssh::agent::Requester;
+use chaveiro_ssh::tpm::testing::FakeTpmKeyStore;
+use chaveiro_ssh::tpm::tpm_key_name;
+
+use crate::control::{Caller, respond};
+use crate::daemon::tests::Sandbox;
+use crate::daemon::{Daemon, Replacements};
+use crate::test_support::{DialogAnswer, ScriptedDialog};
+
+use super::*;
+
+const PLAIN_CONFIG: &str = "# my agent\n[agent]\nprompter = \"{prompter}\"\n";
+
+fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, tpm: &Arc<FakeTpmKeyStore>) -> Daemon {
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        tpm: Some(Arc::clone(tpm) as Arc<dyn TpmKeyStore>),
+        ..Replacements::default()
+    };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+fn ask(daemon: &Daemon, request: &Request) -> Response {
+    let requester = Requester::default();
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: None,
+        window: false,
+        vault: None,
+        audit_vault: None,
+    };
+    respond(daemon.state(), request, &caller)
+}
+
+fn create_request(name: &str, pin: bool) -> Request {
+    Request::SshTpmCreate { name: name.into(), pin }
+}
+
+fn config_text(sandbox: &Sandbox) -> String {
+    fs::read_to_string(&sandbox.options.config_file).unwrap()
+}
+
+fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
+    fs::read_to_string(sandbox.options.paths.audit_log())
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains(r#""action":"policy""#))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn expect_error(response: &Response, code: ErrorCode, reason: &str) {
+    match response {
+        Response::Error(error) => assert_eq!(
+            (error.code, error.reason.as_deref()),
+            (code, Some(reason)),
+            "(error): expected {code:?} with reason {reason} | received: {error:?}"
+        ),
+        other => panic!("(response): expected an error {code:?} | received: {other:?}"),
+    }
+}
+
+fn provider_name(entry: &str) -> String {
+    tpm_key_name(&account_name(), entry)
+}
+
+#[test]
+fn creating_a_key_without_a_pin_asks_once_writes_the_entry_and_serves_the_key() {
+    let sandbox = Sandbox::new("tpm-create", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+
+    let response = ask(&daemon, &create_request("laptop", false));
+
+    let Response::SshTpmCreated { key, pin } = response else {
+        panic!("(response): expected SshTpmCreated | received: {response:?}");
+    };
+    assert!(!pin);
+    assert_eq!((key.name.as_str(), key.source), ("laptop", SshKeySource::Tpm));
+    assert_eq!(key.algorithm, "ECDSA P-256");
+    assert!(key.public_key.starts_with("ecdsa-sha2-nistp256 "), "received: {}", key.public_key);
+    assert_eq!(tpm.key_names(), [provider_name("laptop")]);
+    let text = config_text(&sandbox);
+    assert!(text.starts_with("# my agent\n"), "(file): expected comments kept | received: {text}");
+    assert!(text.contains("[keys.laptop]\nsource = \"tpm\"\n"), "received: {text}");
+    assert!(text.contains(&format!("key_name = \"{}\"", provider_name("laptop"))));
+    assert!(!text.contains("pin"), "(file): expected no PIN in the entry | received: {text}");
+    assert_eq!(daemon.state().agent.statuses().len(), 1, "(served keys): expected the new key");
+
+    let shown = dialog.shown();
+    assert_eq!(shown.len(), 1, "received: {shown:?}");
+    assert_eq!(shown[0].ask, prompt::Ask::Confirm);
+    assert_eq!(shown[0].action, prompt::Action::CreateTpmKey { pin: false, confirming_pin: false });
+    let audit = audit_lines(&sandbox);
+    assert_eq!(audit.len(), 1, "received: {audit:?}");
+    for part in [r#""outcome":"allowed""#, r#""subject":"laptop""#, "created the TPM key"] {
+        assert!(audit[0].contains(part), "(audit): expected {part} | received: {}", audit[0]);
+    }
+}
+
+#[test]
+fn creating_a_key_with_a_pin_asks_for_it_twice_and_gives_it_to_the_tpm() {
+    let sandbox = Sandbox::new("tpm-create-pin", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    let dialog =
+        ScriptedDialog::answering(&[DialogAnswer::Secret("2468"), DialogAnswer::Secret("2468")]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+
+    let response = ask(&daemon, &create_request("laptop", true));
+
+    assert!(
+        matches!(response, Response::SshTpmCreated { pin: true, .. }),
+        "(response): expected a key with a PIN | received: {response:?}"
+    );
+    let shown = dialog.shown();
+    assert_eq!(
+        shown.iter().map(|request| (request.ask, request.action.clone())).collect::<Vec<_>>(),
+        [
+            (prompt::Ask::Pin, prompt::Action::CreateTpmKey { pin: true, confirming_pin: false }),
+            (prompt::Ask::Pin, prompt::Action::CreateTpmKey { pin: true, confirming_pin: true }),
+        ]
+    );
+    assert_eq!(
+        tpm.pin_of(&provider_name("laptop")).as_deref(),
+        Some("2468"),
+        "(PIN the key was made with): expected the typed one"
+    );
+    let text = config_text(&sandbox);
+    assert!(!text.contains("2468"), "(file): expected the PIN nowhere in it | received: {text}");
+    let audit = audit_lines(&sandbox).join("\n");
+    assert!(!audit.contains("2468"), "(audit): expected the PIN nowhere in it | received: {audit}");
+}
+
+#[test]
+fn a_pin_typed_differently_the_second_time_is_asked_again_and_never_used() {
+    let sandbox = Sandbox::new("tpm-create-pin-mismatch", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret("2468"),
+        DialogAnswer::Secret("2469"),
+        DialogAnswer::Secret("2468"),
+    ]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+
+    let response = ask(&daemon, &create_request("laptop", true));
+
+    assert!(matches!(response, Response::SshTpmCreated { .. }), "received: {response:?}");
+    assert_eq!(dialog.shown().len(), 2, "(dialogs): the repeat is one dialog with a retry");
+    assert_eq!(tpm.pin_of(&provider_name("laptop")).as_deref(), Some("2468"));
+}
+
+#[test]
+fn a_pin_that_never_matches_creates_nothing() {
+    let sandbox = Sandbox::new("tpm-create-pin-never", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret("2468"),
+        DialogAnswer::Secret("1"),
+        DialogAnswer::Secret("2"),
+        DialogAnswer::Secret("3"),
+        DialogAnswer::Secret("4"),
+    ]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+    let before = config_text(&sandbox);
+
+    let response = ask(&daemon, &create_request("laptop", true));
+
+    expect_error(&response, ErrorCode::NotApproved, "too-many-attempts");
+    assert!(
+        tpm.key_names().is_empty(),
+        "(TPM keys): expected none | received: {:?}",
+        tpm.key_names()
+    );
+    assert_eq!(config_text(&sandbox), before);
+}
+
+#[test]
+fn a_denied_or_unanswered_creation_makes_nothing_and_writes_nothing() {
+    for (label, answer, reason) in [
+        ("tpm-create-deny", DialogAnswer::Deny, "user-denied"),
+        ("tpm-create-timeout", DialogAnswer::Silence, "timeout"),
+    ] {
+        let sandbox = Sandbox::new(label, PLAIN_CONFIG);
+        let tpm = Arc::new(FakeTpmKeyStore::new());
+        let dialog = ScriptedDialog::answering(&[answer]);
+        let daemon = start(&sandbox, &dialog, &tpm);
+        let before = config_text(&sandbox);
+
+        let response = ask(&daemon, &create_request("laptop", false));
+
+        expect_error(&response, ErrorCode::NotApproved, reason);
+        assert!(tpm.key_names().is_empty(), "({label}): expected no key in the TPM");
+        assert_eq!(config_text(&sandbox), before, "({label}): expected the file untouched");
+        let audit = audit_lines(&sandbox);
+        assert_eq!(audit.len(), 1, "({label}): expected one record | received: {audit:?}");
+        assert!(audit[0].contains(&format!(r#""reason":"{reason}""#)), "received: {}", audit[0]);
+    }
+}
+
+#[test]
+fn without_a_tpm_the_request_is_refused_with_the_reason_before_any_dialog() {
+    let sandbox = Sandbox::new("tpm-create-no-tpm", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::without_tpm(
+        "(Microsoft Platform Crypto Provider): expected a TPM 2.0 | received: the provider does \
+         not open (HRESULT 0x80090030)",
+    ));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+    let before = config_text(&sandbox);
+
+    let response = ask(&daemon, &create_request("laptop", false));
+
+    expect_error(&response, ErrorCode::Failed, "no-tpm");
+    let Response::Error(error) = response else { unreachable!() };
+    assert!(
+        error.message.contains("expected a TPM 2.0") && error.message.contains("0x80090030"),
+        "(message): expected the reason the TPM is missing | received: {}",
+        error.message
+    );
+    assert!(dialog.shown().is_empty(), "(dialogs): expected none | received: {:?}", dialog.shown());
+    assert_eq!(config_text(&sandbox), before);
+}
+
+#[test]
+fn a_name_that_is_taken_or_not_a_plain_name_is_refused_before_any_dialog() {
+    let config = format!(
+        "{PLAIN_CONFIG}\n[keys.laptop]\nsource = \"tpm\"\nkey_name = \"chaveiro-ssh-x-laptop\"\npublic_key = \"ecdsa-sha2-nistp256 AAAA\"\n"
+    );
+    for (index, (name, reason)) in
+        [("laptop", "entry-exists"), ("my key", "invalid-name"), ("a.b", "invalid-name")]
+            .into_iter()
+            .enumerate()
+    {
+        let sandbox = Sandbox::new(&format!("tpm-create-name-{index}"), &config);
+        let tpm = Arc::new(FakeTpmKeyStore::new());
+        let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+        let daemon = start(&sandbox, &dialog, &tpm);
+
+        let response = ask(&daemon, &create_request(name, false));
+
+        match &response {
+            Response::Error(error) => assert_eq!(
+                error.reason.as_deref(),
+                Some(reason),
+                "({name:?}): expected {reason} | received: {error:?}"
+            ),
+            other => panic!("({name:?}): expected an error | received: {other:?}"),
+        }
+        assert!(dialog.shown().is_empty(), "({name:?}): expected no dialog");
+        assert!(tpm.key_names().is_empty(), "({name:?}): expected no key made");
+    }
+}
+
+#[test]
+fn a_key_the_provider_already_holds_under_the_name_is_left_alone() {
+    let sandbox = Sandbox::new("tpm-create-leftover", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    tpm.create_key(&provider_name("laptop"), None).unwrap();
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+    let before = config_text(&sandbox);
+
+    let response = ask(&daemon, &create_request("laptop", false));
+
+    expect_error(&response, ErrorCode::Failed, "tpm-key-exists");
+    assert!(dialog.shown().is_empty(), "(dialogs): expected none | received: {:?}", dialog.shown());
+    assert_eq!(tpm.key_names(), [provider_name("laptop")], "(TPM keys): expected the old key kept");
+    assert!(tpm.deleted_key_names().is_empty(), "(deleted): expected none");
+    assert_eq!(config_text(&sandbox), before);
+}
+
+#[test]
+fn a_provider_that_makes_an_exportable_key_is_refused_and_the_key_deleted() {
+    let sandbox = Sandbox::new("tpm-create-exportable", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    tpm.make_keys_with_export_policy(chaveiro_ssh::tpm::testing::EXPORTABLE);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+    let before = config_text(&sandbox);
+
+    let response = ask(&daemon, &create_request("laptop", false));
+
+    expect_error(&response, ErrorCode::Failed, "tpm-key-refused");
+    assert!(tpm.key_names().is_empty(), "(TPM keys): expected the exportable key deleted");
+    assert_eq!(config_text(&sandbox), before);
+}
+
+#[test]
+fn a_file_edited_while_the_dialog_was_open_is_not_overwritten_and_the_key_goes_again() {
+    let sandbox = Sandbox::new("tpm-create-raced", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let path = sandbox.options.config_file.clone();
+    let edited = format!("{PLAIN_CONFIG}# edited by hand\n");
+    let daemon = start(&sandbox, &dialog, &tpm);
+    {
+        let edited = edited.clone();
+        dialog.while_open(move || fs::write(&path, edited).unwrap());
+    }
+
+    let response = ask(&daemon, &create_request("laptop", false));
+
+    expect_error(&response, ErrorCode::Failed, "config-changed");
+    assert_eq!(config_text(&sandbox), edited, "(file): expected the hand edit kept");
+    assert!(tpm.key_names().is_empty(), "(TPM keys): expected the new key deleted again");
+    assert_eq!(tpm.deleted_key_names(), [provider_name("laptop")]);
+}
+
+#[test]
+fn a_file_edited_since_the_agent_loaded_it_refuses_before_any_dialog() {
+    let sandbox = Sandbox::new("tpm-create-stale", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+    fs::write(&sandbox.options.config_file, format!("{PLAIN_CONFIG}# later\n")).unwrap();
+
+    let response = ask(&daemon, &create_request("laptop", false));
+
+    expect_error(&response, ErrorCode::Failed, "config-changed");
+    assert!(dialog.shown().is_empty());
+}
+
+/// A daemon that serves one TPM key, `laptop`, made through the request.
+fn daemon_with_a_key(
+    label: &str,
+    answers: &[DialogAnswer],
+) -> (Sandbox, Arc<FakeTpmKeyStore>, ScriptedDialog, Daemon) {
+    let sandbox = Sandbox::new(label, PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    let dialog = ScriptedDialog::answering(answers);
+    let daemon = start(&sandbox, &dialog, &tpm);
+    let made = ask(&daemon, &create_request("laptop", false));
+    assert!(matches!(made, Response::SshTpmCreated { .. }), "(setup): received: {made:?}");
+    (sandbox, tpm, dialog, daemon)
+}
+
+#[test]
+fn deleting_a_key_asks_deletes_it_from_the_tpm_and_removes_its_entry() {
+    let (sandbox, tpm, dialog, daemon) =
+        daemon_with_a_key("tpm-delete", &[DialogAnswer::Approve, DialogAnswer::Approve]);
+    let fingerprint = daemon.state().agent.statuses()[0].public.fingerprint.clone();
+
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "laptop".into() });
+
+    assert_eq!(
+        response,
+        Response::SshTpmDeleted { name: "laptop".into(), fingerprint: fingerprint.clone() }
+    );
+    assert!(tpm.key_names().is_empty(), "(TPM keys): expected none");
+    assert_eq!(tpm.deleted_key_names(), [provider_name("laptop")]);
+    let text = config_text(&sandbox);
+    assert!(!text.contains("laptop"), "(file): expected the entry gone | received: {text}");
+    assert!(text.starts_with("# my agent\n"), "(file): expected comments kept | received: {text}");
+    assert!(daemon.state().agent.statuses().is_empty(), "(served keys): expected none");
+    let shown = dialog.shown();
+    let asked = shown.last().unwrap();
+    assert_eq!((asked.ask, &asked.action), (prompt::Ask::Confirm, &prompt::Action::DeleteTpmKey));
+    assert!(matches!(
+        &asked.subject,
+        prompt::Subject::SshKey { fingerprint: shown, source: prompt::KeySource::Tpm, .. } if *shown == fingerprint
+    ));
+    let audit = audit_lines(&sandbox);
+    assert!(audit.last().unwrap().contains("deleted the TPM key"), "received: {audit:?}");
+}
+
+#[test]
+fn a_denied_deletion_keeps_the_key_and_the_entry() {
+    let (sandbox, tpm, _dialog, daemon) =
+        daemon_with_a_key("tpm-delete-deny", &[DialogAnswer::Approve, DialogAnswer::Deny]);
+    let before = config_text(&sandbox);
+
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "laptop".into() });
+
+    expect_error(&response, ErrorCode::NotApproved, "user-denied");
+    assert_eq!(tpm.key_names(), [provider_name("laptop")]);
+    assert_eq!(config_text(&sandbox), before);
+    assert_eq!(daemon.state().agent.statuses().len(), 1);
+}
+
+#[test]
+fn only_a_tpm_entry_can_be_deleted() {
+    let config = format!("{PLAIN_CONFIG}\n[keys.work]\npath = \"~/id_ed25519\"\n");
+    let sandbox = Sandbox::new("tpm-delete-not-tpm", &config);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+    let before = config_text(&sandbox);
+
+    for name in ["work", "nobody"] {
+        let response = ask(&daemon, &Request::SshTpmDelete { name: name.into() });
+        expect_error(&response, ErrorCode::UnknownKey, "unknown-key");
+    }
+    assert!(dialog.shown().is_empty());
+    assert_eq!(config_text(&sandbox), before);
+}
+
+#[test]
+fn an_entry_whose_key_is_gone_from_the_tpm_can_still_be_removed() {
+    let (sandbox, tpm, _dialog, daemon) =
+        daemon_with_a_key("tpm-delete-gone", &[DialogAnswer::Approve, DialogAnswer::Approve]);
+    tpm.delete_key(&provider_name("laptop")).unwrap();
+
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "laptop".into() });
+
+    assert!(matches!(response, Response::SshTpmDeleted { .. }), "received: {response:?}");
+    assert!(!config_text(&sandbox).contains("laptop"));
+}
+
+#[test]
+fn deleting_without_a_tpm_is_refused_and_keeps_the_entry() {
+    // The entry was written on a machine that had a TPM; this one has none.
+    let elsewhere = FakeTpmKeyStore::new();
+    let made = create_tpm_key(&elsewhere, &provider_name("laptop"), None).unwrap();
+    let line = made.public.authorized_keys_line("laptop").unwrap();
+    let config = format!(
+        "{PLAIN_CONFIG}\n[keys.laptop]\nsource = \"tpm\"\nkey_name = \"{}\"\npublic_key = \"{line}\"\n",
+        provider_name("laptop")
+    );
+    let sandbox = Sandbox::new("tpm-delete-no-tpm", &config);
+    let before = config_text(&sandbox);
+    let tpm = Arc::new(FakeTpmKeyStore::without_tpm(
+        "(Microsoft Platform Crypto Provider): expected a TPM 2.0 | received: the provider does not open",
+    ));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "laptop".into() });
+
+    expect_error(&response, ErrorCode::Failed, "no-tpm");
+    assert!(dialog.shown().is_empty());
+    assert_eq!(config_text(&sandbox), before);
+}
+
+#[test]
+fn a_tpm_failure_is_named_in_the_log_by_its_kind() {
+    for (failure, reason) in [
+        (TpmFailure::NoTpm("none".into()), "no-tpm"),
+        (TpmFailure::KeyExists, "tpm-key-exists"),
+        (TpmFailure::KeyMissing, "tpm-key-missing"),
+        (TpmFailure::Malformed("exportable".into()), "tpm-key-refused"),
+        (TpmFailure::LockedOut, "tpm-failed"),
+    ] {
+        let refused = refused_by_tpm(&failure);
+        assert_eq!(
+            refused.error.reason.as_deref(),
+            Some(reason),
+            "({failure:?}): expected {reason} | received: {:?}",
+            refused.error
+        );
+    }
+}

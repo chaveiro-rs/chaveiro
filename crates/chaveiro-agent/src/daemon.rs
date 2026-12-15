@@ -26,6 +26,7 @@ use chaveiro_platform::own_executable::ExecutableWatch;
 use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_platform::system_log::SystemLog;
 use chaveiro_platform::termination::Termination;
+use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 use chaveiro_proto::{Event, ProblemKind};
 use chaveiro_session::{SessionEvent, SessionMonitor, SuspendWait, SuspendWaitReader};
 use chaveiro_ssh::agent::{
@@ -47,7 +48,7 @@ use crate::events::{EventHub, STOPPING_FLUSH};
 use crate::helpers::{HelperFiles, HelperGuard, SystemHelperFiles};
 use crate::keys::{
     KeyProblem, LoadedKeys, forwarded_host_candidates, in_configured_order, known_hosts_paths,
-    load_file_keys,
+    load_file_keys_from,
 };
 use crate::prompter::{DisplayFinder, ProcessApprover};
 use crate::server::serve;
@@ -284,6 +285,8 @@ pub(crate) struct DaemonState {
     config_text: Mutex<Option<String>>,
     /// Held for the whole of a policy edit, its dialog included: one edit at a time.
     pub(crate) policy_edit: Mutex<()>,
+    /// The TPM a test gave instead of the machine's Platform Crypto Provider.
+    tpm_replacement: Option<Arc<dyn TpmKeyStore>>,
     /// Held for the whole of a vault login, its dialogs included: the check that no other
     /// vault holds the account and the login that takes it are one step, so two logins to
     /// one account in two vaults cannot both pass the check.
@@ -905,10 +908,15 @@ impl DaemonState {
         )
     }
 
+    /// The TPM this machine signs TPM keys with, or why it has none.
+    pub(crate) fn tpm(&self) -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
+        tpm_of(self.tpm_replacement.as_ref())
+    }
+
     /// The keys `config` names and the ones the vault holds, as they stand now, without
     /// serving them.
     pub(crate) fn keys_of(&self, config: &Config) -> LoadedKeys {
-        let mut loaded = load_file_keys(config, &self.options.home);
+        let mut loaded = load_file_keys_from(config, &self.options.home, &|| self.tpm());
         // A key file's passphrase unlock yields a key for the baseline.
         let offers = self.baseline_keys.lock().unwrap_or_else(PoisonError::into_inner).clone();
         loaded.entries = loaded
@@ -1088,11 +1096,15 @@ pub struct Replacements {
     /// The clock the idle lock reads, instead of the system's: a test holds it still until
     /// it has seen the vault unlocked.
     pub idle_clock: Option<Arc<dyn Clock>>,
+    /// The TPM the TPM keys are served from and made in, instead of the machine's
+    /// Platform Crypto Provider.
+    pub tpm: Option<Arc<dyn TpmKeyStore>>,
 }
 
 impl fmt::Debug for Replacements {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Replacements")
+            .field("tpm", &self.tpm.is_some())
             .field("executable", &self.executable.is_some())
             .field("idle_clock", &self.idle_clock.is_some())
             .field("display_finder", &self.display_finder.is_some())
@@ -1104,6 +1116,15 @@ impl fmt::Debug for Replacements {
             .field("quick_unlock_system", &self.quick_unlock_system.is_some())
             .field("system_log", &self.system_log.is_some())
             .finish()
+    }
+}
+
+/// The TPM TPM keys are served from: `replacement` when a test gave one, else the machine's
+/// Platform Crypto Provider, or the reason there is none.
+fn tpm_of(replacement: Option<&Arc<dyn TpmKeyStore>>) -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
+    match replacement {
+        Some(store) => Ok(Arc::clone(store)),
+        None => chaveiro_ssh::tpm::platform_tpm(),
     }
 }
 
@@ -1635,6 +1656,7 @@ impl Daemon {
             display_finder,
             executable,
             idle_clock,
+            tpm,
         } = replacements;
         let (config, config_text) = read_configuration(&options.config_file)?;
 
@@ -1695,7 +1717,7 @@ impl Daemon {
             }
         }
         let can_authenticate = !vaults.is_empty()
-            || load_file_keys(&config, &options.home)
+            || load_file_keys_from(&config, &options.home, &|| tpm_of(tpm.as_ref()))
                 .entries
                 .iter()
                 .any(|entry| entry.source.protection() == Protection::Passphrase);
@@ -1818,6 +1840,7 @@ impl Daemon {
             config: Mutex::new(Config::default()),
             config_text: Mutex::new(None),
             policy_edit: Mutex::new(()),
+            tpm_replacement: tpm,
             vault_login: Mutex::new(()),
             source_approvals: Mutex::new(()),
             used_before_start,
@@ -2294,6 +2317,7 @@ pub(crate) mod tests {
             display_finder: None,
             executable: None,
             idle_clock: None,
+            tpm: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2528,6 +2552,7 @@ pub(crate) mod tests {
             display_finder: None,
             executable: None,
             idle_clock: None,
+            tpm: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2915,6 +2940,7 @@ pub(crate) mod tests {
             display_finder: None,
             executable: None,
             idle_clock: None,
+            tpm: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let vault = daemon.state.default_vault().unwrap();
@@ -2999,6 +3025,7 @@ pub(crate) mod tests {
             display_finder: None,
             executable: None,
             idle_clock: None,
+            tpm: None,
         };
         let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let mut control = sandbox.control();

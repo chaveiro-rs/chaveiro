@@ -330,15 +330,17 @@ impl PolicyEditor {
         match self.source {
             SshKeySource::File => vec!["none", "confirm", "passphrase"],
             SshKeySource::Vault => vec!["none", "confirm", "master"],
-            SshKeySource::SecurityKey => Gate::SECURITY_KEY.map(Gate::as_str).to_vec(),
+            SshKeySource::SecurityKey | SshKeySource::Tpm => {
+                Gate::SECURITY_KEY.map(Gate::as_str).to_vec()
+            }
         }
     }
 
-    /// Whether the key takes `setting` at all. A security key's device signs after each
-    /// touch, so the configuration refuses what unlocks, keeps or relocks it; the answer
-    /// is the one the configuration's parser uses.
+    /// Whether the key takes `setting` at all. A security key's device, or the TPM, signs
+    /// after each touch or request, so the configuration refuses what unlocks, keeps or
+    /// relocks it; the answer is the one the configuration's parser uses.
     fn takes(&self, setting: PolicySetting) -> bool {
-        self.source != SshKeySource::SecurityKey || setting.applies_to_security_key()
+        !self.source.is_device() || setting.applies_to_security_key()
     }
 
     /// Takes in what the user changed. Nothing changes while the dialog is up, and a
@@ -614,7 +616,12 @@ impl PolicyEditor {
                 .into_iter()
                 .filter(|setting| self.takes(*setting))
                 .collect(),
-            device_note: if self.source == SshKeySource::SecurityKey {
+            device_note: if self.source == SshKeySource::Tpm {
+                tr!(
+                    "The TPM signs for each request, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
+                )
+                .to_owned()
+            } else if self.source == SshKeySource::SecurityKey {
                 tr!(
                     "The device signs after each touch, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
                 )
