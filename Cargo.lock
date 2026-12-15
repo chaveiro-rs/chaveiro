@@ -1078,6 +1078,7 @@ dependencies = [
  "cbc",
  "chaveiro-core",
  "chaveiro-passgen",
+ "chaveiro-test-alloc",
  "chaveiro-totp",
  "crypto-bigint",
  "getrandom 0.4.4",
