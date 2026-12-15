@@ -188,6 +188,9 @@ pub struct UnapprovedVaultSource {
     /// this names, and no other.
     #[serde(skip)]
     pub identity: String,
+    /// What `approved` reads whole, uncut, for the audit log. Never sent to the prompter.
+    #[serde(skip)]
+    pub approved_whole: Option<String>,
     /// What the vault reads now, in words: the server and the account, or the database.
     pub source: String,
     /// What the vault read in the configuration the user last approved, when that one
@@ -1481,6 +1484,7 @@ mod tests {
                 source: "evil.example (ana@example.com)".into(),
                 approved: Some("vault.example.com (ana@example.com)".into()),
                 identity: String::new(),
+                approved_whole: None,
                 unverified: false,
             }),
             ..vault_unlock_with_hello()
@@ -1500,6 +1504,7 @@ mod tests {
             source: "~/work.kdbx".into(),
             approved: None,
             identity: String::new(),
+            approved_whole: None,
             unverified: false,
         };
         assert_eq!(

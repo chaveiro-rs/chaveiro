@@ -184,6 +184,69 @@ mod tests {
         }
     }
 
+    /// Hosts whose shown form and connected form could part: joiners the IDN mapping keeps,
+    /// characters it maps or drops, and look-alikes.
+    const TRICKY_HOSTS: &[&str] = &[
+        "Vault.Example.com",
+        "v\u{430}ult.example.com",
+        "B\u{fc}cher.example",
+        // Devanagari with a zero-width joiner after the virama, and Persian with a
+        // zero-width non-joiner: valid joiners, kept by the mapping.
+        "\u{915}\u{94d}\u{200d}\u{937}.example",
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}.example",
+        // A joiner where none may be, a soft hyphen, a zero-width space and a word joiner.
+        "vault\u{200d}.example.com",
+        "vault\u{ad}.example.com",
+        "va\u{200b}ult.example.com",
+        "va\u{2060}ult.example.com",
+        // Sharp s (kept, not turned into `ss`), fullwidth letters, an ideographic full stop.
+        "fa\u{df}.example",
+        "\u{ff36}ault.example.com",
+        "vault.example\u{3002}com",
+        "xn--vult-53d.example.com",
+        "127.0.0.1",
+        "[::1]",
+        "[2001:DB8::1]",
+    ];
+
+    /// Review of #339, P1-b: the host a dialog shows is the host the connection reaches,
+    /// for every host the connection takes.
+    #[test]
+    fn the_shown_host_is_the_host_reached() {
+        use chaveiro_core::source_words::{Fit, server_words};
+        let mut taken = 0;
+        for host in TRICKY_HOSTS {
+            let text = format!("https://{host}");
+            let Ok(url) = ServerUrl::parse(&text) else { continue };
+            taken += 1;
+            // DNS names are compared without case; the base keeps an ASCII host as written.
+            let reached = url.authority().to_ascii_lowercase();
+            assert_eq!(
+                server_words(&text, Fit::Whole),
+                reached,
+                "(host {host:?}): expected the shown host to be the one reached"
+            );
+            assert_eq!(server_words(&text, Fit::Cut), reached, "(host {host:?}, cut)");
+        }
+        assert!(taken >= 10, "(tricky hosts): expected most taken | received: {taken}");
+    }
+
+    /// Review of #339, P1-b: a joiner the mapping keeps changes the name reached, so it
+    /// is not dropped from the name shown.
+    #[test]
+    fn a_kept_joiner_is_in_the_host_shown_and_reached() {
+        use chaveiro_core::source_words::{Fit, server_words};
+        for host in [TRICKY_HOSTS[3], TRICKY_HOSTS[4]] {
+            let text = format!("https://{host}");
+            let reached = ServerUrl::parse(&text)
+                .unwrap_or_else(|error| panic!("(host {host:?}): expected taken | {error}"));
+            let without = chaveiro_core::display_text::without_disguises(host);
+            let dropped = ServerUrl::parse(&format!("https://{without}")).unwrap();
+            assert_ne!(reached, dropped, "(host {host:?}): expected the joiner to count");
+            assert_eq!(server_words(&text, Fit::Whole), reached.authority());
+        }
+    }
+
     #[test]
     fn leading_zero_octets_are_told_from_plain_zeros_and_names() {
         for host in ["127.0.0.01", "127.000.000.001", "00.1.2.3", "1.2.3.007"] {

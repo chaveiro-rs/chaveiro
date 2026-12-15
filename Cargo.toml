@@ -134,6 +134,9 @@ toml = { version = "1.2", default-features = false, features = ["std", "parse", 
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 # One of the three KDBX outer ciphers. RustCrypto, on `cipher` 0.5.
 twofish = { version = "0.8.0", default-features = false }
+# Grapheme clusters, so a cut in the source warnings never splits a character from its
+# combining marks. Already in the lockfile through Slint.
+unicode-segmentation = "1.13.3"
 ureq = { version = "3.6.0", default-features = false }
 # WinRT for Windows Hello (`KeyCredentialManager`), which `windows-sys` does not cover.
 # Both are already in the Windows build through Slint; pinned to those versions so the

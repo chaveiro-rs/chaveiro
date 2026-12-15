@@ -55,6 +55,9 @@ pub struct PromptView {
     pub headline: String,
     /// The secret the request is about.
     pub subject: String,
+    /// True when the subject names a vault's server or a database: it wraps whole rather
+    /// than losing its end, which tells one server from another.
+    pub subject_wraps: bool,
     /// The picture next to the headline.
     pub emblem: Emblem,
     /// Where the request comes from and who made it.
@@ -488,6 +491,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
     PromptView {
         headline: headline(&request.action, &request.subject),
         subject: subject_line(&request.subject),
+        subject_wraps: matches!(request.subject, Subject::Vault { .. } | Subject::Database { .. }),
         emblem,
         facts,
         warning: with_source_warning(
@@ -2172,16 +2176,17 @@ mod tests {
     /// each language.
     #[test]
     fn a_homoglyph_server_reads_in_its_ascii_form_in_the_headline() {
-        use chaveiro_core::source_words::{bitwarden_source_words, email_words, server_words};
+        use chaveiro_core::source_words::{Fit, bitwarden_source_words, email_words, server_words};
         let server = "https://v\u{430}ult.example.com";
         let mut request = unapproved_vault_login(Some(UnapprovedVaultSource {
-            source: bitwarden_source_words(server, Some("ana@example.com")),
+            source: bitwarden_source_words(server, Some("ana@example.com"), Fit::Cut),
             ..UnapprovedVaultSource::default()
         }));
         request.subject = Subject::Vault {
-            account: email_words("ana@example.com"),
-            server: server_words(server),
+            account: email_words("ana@example.com", Fit::Cut),
+            server: server_words(server, Fit::Cut),
         };
+        assert!(describe(&request).subject_wraps, "(vault subject): expected it to wrap");
         for (language, headline) in [
             (chaveiro_i18n::Language::English, "Log in to xn--vult-53d.example.com?"),
             (chaveiro_i18n::Language::BrazilianPortuguese, "Entrar em xn--vult-53d.example.com?"),
@@ -2214,6 +2219,7 @@ mod tests {
             source: "evil.example (ana@example.com)".into(),
             approved: Some("vault.example.com (ana@example.com)".into()),
             identity: String::new(),
+            approved_whole: None,
             unverified: false,
         })));
 
@@ -2255,6 +2261,7 @@ mod tests {
             source: "https://vault.example.com".into(),
             approved: None,
             identity: String::new(),
+            approved_whole: None,
             unverified: true,
         })));
         assert_eq!(view.emblem, Emblem::Caution);
@@ -2273,6 +2280,7 @@ mod tests {
             source: "~/work.kdbx".into(),
             approved: None,
             identity: String::new(),
+            approved_whole: None,
             unverified: false,
         })));
 
@@ -2300,6 +2308,7 @@ mod tests {
             source: "~/work.kdbx".into(),
             approved: None,
             identity: String::new(),
+            approved_whole: None,
             unverified: false,
         }));
         request.action = Action::Unlock;

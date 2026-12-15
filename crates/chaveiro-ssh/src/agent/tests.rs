@@ -2196,6 +2196,7 @@ fn only_a_dialog_that_unlocks_the_vault_carries_its_unapproved_source() {
         source: "https://vault.attacker.example (ana@example.com)".to_owned(),
         approved: Some("https://vault.example.com (ana@example.com)".to_owned()),
         identity: String::new(),
+        approved_whole: None,
         unverified: false,
     };
     hello.0.lock().unwrap().unapproved_source = Some(unapproved.clone());
@@ -2497,6 +2498,7 @@ fn a_question_carries_its_unapproved_source_to_a_prompter_without_the_check() {
         source: "~/work.kdbx".to_owned(),
         approved: None,
         identity: String::new(),
+        approved_whole: None,
         unverified: false,
     };
     let question =

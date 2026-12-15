@@ -17,6 +17,7 @@ use chaveiro_core::config::{
 };
 use chaveiro_core::engine::Protection;
 use chaveiro_core::policy::{Gate, RelockEvent};
+use chaveiro_core::source_words::Fit;
 use chaveiro_i18n::{Language, LanguageCell};
 use chaveiro_platform::credentials;
 use chaveiro_platform::display::DisplayEnvironment;
@@ -229,20 +230,20 @@ impl OpenVault {
     /// the server as it is reached, never a look-alike as the file writes it.
     pub(crate) fn dialog_subject(&self, account: &str) -> chaveiro_prompt_proto::Subject {
         chaveiro_prompt_proto::Subject::Vault {
-            account: chaveiro_core::source_words::email_words(account),
-            server: self.source_label_words(),
+            account: chaveiro_core::source_words::email_words(account, Fit::Cut),
+            server: self.source_label_words(Fit::Cut),
         }
     }
 
     /// Its server or database in the words the source warnings show them (see
-    /// [`chaveiro_core::source_words`]), for the dialogs and the audit records about it.
-    pub(crate) fn source_label_words(&self) -> String {
+    /// [`chaveiro_core::source_words`]): cut for a dialog, whole for the audit log.
+    pub(crate) fn source_label_words(&self, fit: Fit) -> String {
         match self.kind {
             chaveiro_proto::VaultKind::Bitwarden => {
-                chaveiro_core::source_words::server_words(&self.source)
+                chaveiro_core::source_words::server_words(&self.source, fit)
             }
-            // A database path, or a kind this build does not know: cleaned and cut.
-            _ => chaveiro_core::source_words::database_words(&self.source),
+            // A database path, or a kind this build does not know.
+            _ => chaveiro_core::source_words::database_words(&self.source, fit),
         }
     }
 
@@ -658,14 +659,15 @@ impl DaemonState {
             crate::vault::NetworkUse::Sync => (AuditAction::Sync, "sync"),
             crate::vault::NetworkUse::Write => (AuditAction::Write, "write"),
         };
-        let shown = vault.source_label_words();
+        // The log keeps the source whole: only a dialog's line is cut to fit.
+        let source = vault.source_label_words(Fit::Whole);
         self.audit.record(AuditEvent {
             purpose: Some(format!(
-                "{what} refused: {shown} reads a source the configuration baseline does not \
+                "{what} refused: {source} reads a source the configuration baseline does not \
                  name yet, so its session stays on the device"
             )),
             reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
-            subject: Some(shown),
+            subject: Some(source),
             vault: vault.audit_name(),
             ..AuditEvent::new(action, AuditOutcome::Refused)
         });
@@ -724,22 +726,22 @@ impl DaemonState {
                 }
             }
             let Some(unapproved) = unlocked_past else { continue };
-            let purpose = match &unapproved.approved {
+            // The log keeps both sources whole: only a dialog's line is cut to fit.
+            let reads = crate::baseline::source_words(&unapproved.identity, Fit::Whole);
+            let purpose = match &unapproved.approved_whole {
                 Some(approved) => format!(
                     "first unlock of a source the configuration baseline does not name: it \
-                     reads {} and the baseline names {approved}",
-                    unapproved.source
+                     reads {reads} and the baseline names {approved}"
                 ),
                 None => format!(
                     "first unlock of a source the configuration baseline does not name: it \
-                     reads {} and the baseline names no such vault",
-                    unapproved.source
+                     reads {reads} and the baseline names no such vault"
                 ),
             };
             self.audit.record(AuditEvent {
                 purpose: Some(purpose),
                 reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
-                subject: Some(vault.source_label_words()),
+                subject: Some(vault.source_label_words(Fit::Whole)),
                 vault: vault.audit_name(),
                 ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
             });

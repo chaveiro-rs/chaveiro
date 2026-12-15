@@ -75,7 +75,7 @@ use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy::{Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent};
 use chaveiro_core::policy_change::{PolicyText, stricter_policy};
 use chaveiro_core::secret::SecretBytes;
-use chaveiro_core::source_words;
+use chaveiro_core::source_words::{self, Fit};
 use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_prompt_proto as proto;
 use chaveiro_proto::ProblemKind;
@@ -677,20 +677,20 @@ fn seal(key: &MacKey, approved: &Approved) -> Result<String, String> {
 /// A vault source as [`VaultSource::identity`] writes it, in the words a dialog shows, as
 /// [`VaultSource::words`] gives them: the server and, in brackets, the account
 /// (`vault.example.com (ana@example.com)`), or the database path. An identity of a kind
-/// this build does not know is shown cleaned and cut, as a path is.
-fn source_words(identity: &str) -> String {
+/// this build does not know is shown cleaned, as a path is.
+pub(crate) fn source_words(identity: &str, fit: Fit) -> String {
     if let Some(path) = identity.strip_prefix("keepass ") {
-        return source_words::database_words(path);
+        return source_words::database_words(path, fit);
     }
     if let Some(rest) = identity.strip_prefix("bitwarden ") {
         // The server is a URL, which holds no space; the email follows it, empty when the
         // file names none.
         return match rest.split_once(' ') {
-            Some((server, email)) => source_words::bitwarden_source_words(server, Some(email)),
-            None => source_words::bitwarden_source_words(rest, None),
+            Some((server, email)) => source_words::bitwarden_source_words(server, Some(email), fit),
+            None => source_words::bitwarden_source_words(rest, None, fit),
         };
     }
-    source_words::database_words(identity)
+    source_words::database_words(identity, fit)
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -1127,9 +1127,17 @@ impl ConfigBaseline {
                 settings
                     .sources
                     .get(name)
-                    .map(|known| (known == &identity, source_words(known)))
+                    .map(|known| {
+                        let words =
+                            (source_words(known, Fit::Cut), source_words(known, Fit::Whole));
+                        (known == &identity, words)
+                    })
                     .or_else(|| {
-                        settings.labels.get(name).map(|known| (known == label, known.clone()))
+                        // A label is written whole already.
+                        settings
+                            .labels
+                            .get(name)
+                            .map(|known| (known == label, (known.clone(), known.clone())))
                     })
             })
         };
@@ -1139,7 +1147,8 @@ impl ConfigBaseline {
         let unverified = inner.verified.is_none()
             && matches!(inner.standing, Standing::Waiting { .. })
             && in_floor.as_ref().is_some_and(|(same, _)| *same);
-        // The words of what was approved: the verified baseline's, else the floor's.
+        // The words of what was approved, cut and whole: the verified baseline's, else the
+        // floor's.
         let approved = inner
             .verified
             .as_ref()
@@ -1148,9 +1157,21 @@ impl ConfigBaseline {
             .or(in_floor)
             .filter(|(same, _)| !same)
             .map(|(_, words)| words);
+        let mut shown = source_words(&identity, Fit::Cut);
+        let approved = approved.map(|(cut, whole)| {
+            // Two sources whose cut words read alike are shown whole, so the user never
+            // approves text that cannot be told apart, whatever the cut rules keep (#339).
+            if cut == shown {
+                shown = source_words(&identity, Fit::Whole);
+                (whole.clone(), whole)
+            } else {
+                (cut, whole)
+            }
+        });
         Some(proto::UnapprovedVaultSource {
-            source: source_words(&identity),
-            approved,
+            source: shown,
+            approved_whole: approved.as_ref().map(|(_, whole)| whole.clone()),
+            approved: approved.map(|(shown, _)| shown),
             unverified,
             identity,
         })

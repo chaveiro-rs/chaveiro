@@ -158,16 +158,18 @@ impl VaultSource {
         }
     }
 
-    /// What the vault reads in the words the dialogs, the terminal and the audit log show:
-    /// the server as it is reached and the account in brackets, or the database path. See
-    /// [`crate::source_words`].
+    /// What the vault reads in the words the dialogs and the terminal show, or the audit
+    /// log records with [`Fit::Whole`]: the server as it is reached and the account in
+    /// brackets, or the database path. See [`crate::source_words`].
+    ///
+    /// [`Fit::Whole`]: crate::source_words::Fit::Whole
     #[must_use]
-    pub fn words(&self) -> String {
+    pub fn words(&self, fit: crate::source_words::Fit) -> String {
         match self {
             Self::Bitwarden { server, email } => {
-                crate::source_words::bitwarden_source_words(server, email.as_deref())
+                crate::source_words::bitwarden_source_words(server, email.as_deref(), fit)
             }
-            Self::KeePass { path, .. } => crate::source_words::database_words(path),
+            Self::KeePass { path, .. } => crate::source_words::database_words(path, fit),
         }
     }
 

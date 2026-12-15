@@ -165,6 +165,7 @@ fn prompter_change(state: &DaemonState, new: &Config) -> Option<SettingChange> {
         from: approved.unwrap_or_else(|| "the bundled dialog".to_owned()),
         to: named.clone(),
         loosens: true,
+        whole: None,
     })
 }
 

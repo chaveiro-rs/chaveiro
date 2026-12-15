@@ -247,6 +247,7 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
             source: "evil (ana@example.com)".into(),
             approved: Some("v (ana@example.com)".into()),
             identity: "bitwarden https://evil ana@example.com".into(),
+            approved_whole: Some("v (ana@example.com)".into()),
             unverified: false
         }),
         "(changed server): expected both"
@@ -260,6 +261,7 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
             source: "~/other.kdbx".into(),
             approved: Some("~/work.kdbx".into()),
             identity: "keepass ~/other.kdbx".into(),
+            approved_whole: Some("~/work.kdbx".into()),
             unverified: false
         }),
         "(changed path): expected both"
@@ -273,10 +275,40 @@ fn a_source_is_unapproved_unless_the_baseline_names_the_vault_with_it() {
             source: "v".into(),
             approved: None,
             identity: "bitwarden https://v ".into(),
+            approved_whole: None,
             unverified: false
         }),
         "(a vault the baseline does not name): expected it new"
     );
+}
+
+/// Review of #339, P1-a: a source whose cut words read as the approved one's are cut is
+/// shown whole on both lines, whatever the cut rules keep.
+#[test]
+fn a_source_that_reads_as_the_approved_one_when_cut_is_shown_whole() {
+    let account = |email: &str| {
+        format!("[vault]\nserver = \"https://vault.example.com\"\nemail = \"{email}\"\n")
+    };
+    let (ours, theirs) = (
+        format!("ana.{}x{}@example.com", "a".repeat(20), "b".repeat(20)),
+        format!("ana.{}y{}@example.com", "a".repeat(20), "b".repeat(20)),
+    );
+    let approved = config_of(&account(&ours));
+    let file = Arc::new(MemoryBaselineFile::default());
+    let audit = Arc::new(CollectedAudit::default());
+    let baseline = baseline_over(&file, &audit, &approved, true);
+    baseline.adopt(&approved, &[]);
+    let changed = config_of(&account(&theirs));
+    let source = &changed.vault("default").unwrap().source;
+    assert_eq!(
+        source.words(Fit::Cut),
+        approved.vault("default").unwrap().source.words(Fit::Cut),
+        "(setup): expected both to read alike when cut"
+    );
+    let notice = baseline.unapproved_source("default", source).expect("(changed account)");
+    assert_eq!(notice.source, format!("vault.example.com ({theirs})"));
+    assert_eq!(notice.approved.as_deref(), Some(format!("vault.example.com ({ours})").as_str()));
+    assert_eq!(notice.approved_whole, notice.approved, "(audit words): expected whole");
 }
 
 /// #301: what the file says at a start without a baseline is recorded at the first unlock,
@@ -291,6 +323,7 @@ fn a_source_counts_as_approved_only_once_someone_approved_it() {
         source: "v".into(),
         approved: None,
         identity: "bitwarden https://v ".into(),
+        approved_whole: None,
         unverified: false,
     });
 
@@ -324,6 +357,7 @@ fn only_a_device_used_before_warns_when_the_baseline_is_missing() {
         source: "v".into(),
         approved: None,
         identity: "bitwarden https://v ".into(),
+        approved_whole: None,
         unverified: false,
     });
     let audit = Arc::new(CollectedAudit::default());
@@ -355,10 +389,17 @@ fn only_a_device_used_before_warns_when_the_baseline_is_missing() {
 
 #[test]
 fn a_source_reads_as_its_server_and_account_or_its_database() {
-    assert_eq!(source_words("bitwarden https://v ana@example.com"), "v (ana@example.com)");
-    assert_eq!(source_words("bitwarden https://v "), "v");
-    assert_eq!(source_words("keepass ~/my vault.kdbx"), "~/my vault.kdbx");
-    assert_eq!(source_words("other thing"), "other thing", "(unknown kind): expected as it is");
+    assert_eq!(
+        source_words("bitwarden https://v ana@example.com", Fit::Cut),
+        "v (ana@example.com)"
+    );
+    assert_eq!(source_words("bitwarden https://v ", Fit::Cut), "v");
+    assert_eq!(source_words("keepass ~/my vault.kdbx", Fit::Cut), "~/my vault.kdbx");
+    assert_eq!(
+        source_words("other thing", Fit::Cut),
+        "other thing",
+        "(unknown kind): expected as it is"
+    );
 }
 
 /// #323: a baseline's words for a source are the configuration's, so the dialog's
@@ -369,10 +410,13 @@ fn a_recorded_source_reads_as_the_configured_one_does() {
         "[vault]\nserver = \"https://V\u{430}ult.Example.com:443/\"\nemail = \"ana@example.com\"\n",
     );
     let source = &config.vault("default").unwrap().source;
-    assert_eq!(source_words(&source.identity()), source.words());
-    assert_eq!(source.words(), "xn--vult-53d.example.com (ana@example.com)");
+    assert_eq!(source_words(&source.identity(), Fit::Cut), source.words(Fit::Cut));
+    assert_eq!(source.words(Fit::Cut), "xn--vult-53d.example.com (ana@example.com)");
     let long = format!("/home/ana/{}/vault.kdbx", "folder/".repeat(20));
-    assert_eq!(source_words(&format!("keepass {long}")), source_words::database_words(&long));
+    assert_eq!(
+        source_words(&format!("keepass {long}"), Fit::Cut),
+        source_words::database_words(&long, Fit::Cut)
+    );
 }
 
 #[test]

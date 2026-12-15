@@ -48,8 +48,12 @@ component FactRow inherits HorizontalLayout {
         wrap: word-wrap;
     }
 
+    // No minimum width: a value with a word longer than the column, such as a host shown
+    // whole, wraps inside the word instead of running past the list's edge, where its end
+    // would be cut off.
     Text {
         horizontal-stretch: 1;
+        min-width: 0px;
         text: root.fact.value;
         color: root.fact.caution ? Theme.caution : Theme.text;
         font-size: Theme.secondary;
@@ -256,6 +260,10 @@ export component PromptWindow inherits Window {
     in property <string> headline;
     // The secret the request is about, such as "work · ED25519 · file".
     in property <string> subject;
+    // The subject names a vault's server or a database, which wraps whole rather than
+    // losing its end: the end tells one server from another. Any other subject keeps to
+    // one line, cut at its end.
+    in property <bool> subject-wraps;
     in property <Emblem> emblem;
     in property <[Fact]> facts;
     // A sentence shown in a highlighted band; empty for a routine request.
@@ -717,7 +725,10 @@ export component PromptWindow inherits Window {
                             spacing: Theme.gap-tight;
                             alignment: center;
 
+                            // No minimum width: a server shown whole wraps inside its words
+                            // instead of pushing the column past the window's edge.
                             Text {
+                                min-width: 0px;
                                 text: root.headline;
                                 color: Theme.text;
                                 font-size: Theme.heading;
@@ -726,9 +737,11 @@ export component PromptWindow inherits Window {
                             }
 
                             Text {
+                                min-width: 0px;
                                 text: root.subject;
                                 color: Theme.muted;
                                 font-size: Theme.secondary;
+                                wrap: root.subject-wraps ? TextWrap.word-wrap : TextWrap.no-wrap;
                                 overflow: elide;
                             }
                         }

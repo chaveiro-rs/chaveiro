@@ -2679,9 +2679,14 @@ fn not_unlocked_for_write(state: &VaultState) -> String {
 }
 
 /// The subject of a dialog about the KeePass database at `path`, in the words the source
-/// warnings use: cleaned and cut in the middle.
+/// warnings use: cleaned, and cut in the folders above the one holding the file.
 pub(crate) fn database_subject(path: &str) -> proto::Subject {
-    proto::Subject::Database { path: chaveiro_core::source_words::database_words(path) }
+    proto::Subject::Database {
+        path: chaveiro_core::source_words::database_words(
+            path,
+            chaveiro_core::source_words::Fit::Cut,
+        ),
+    }
 }
 
 /// The policy `item` would be served with if it were in the key list: what it carries,
@@ -4769,20 +4774,28 @@ pub(crate) mod tests {
     const SERVER: &str = "[vault]\nserver = \"https://vault.example.com\"\n";
 
     /// #323: a database's dialog names it as the source warnings do: cleaned, and cut in
-    /// the middle when long.
+    /// the folders above the one holding the file when long.
     #[test]
     fn a_database_dialog_names_the_file_as_the_warnings_do() {
         assert_eq!(
             database_subject("~/vault\u{202e}.kdbx"),
             proto::Subject::Database { path: "~/vault.kdbx".into() }
         );
-        let long = format!("/home/ana/{}/vault.kdbx", "folder/".repeat(20));
+        let long = format!("/home/ana/{}team/vault.kdbx", "folder/".repeat(20));
         let proto::Subject::Database { path } = database_subject(&long) else {
             panic!("(long path): expected a database subject");
         };
+        assert_eq!(
+            path,
+            chaveiro_core::source_words::database_words(
+                &long,
+                chaveiro_core::source_words::Fit::Cut
+            )
+        );
+        let plain = path.replace(['\u{2068}', '\u{2069}'], "");
         assert!(
-            path.contains('\u{2026}') && path.ends_with("/vault.kdbx"),
-            "(long path): expected it cut in the middle | received: {path}"
+            plain.contains('\u{2026}') && plain.ends_with("/team/vault.kdbx"),
+            "(long path): expected its folder and file whole | received: {plain}"
         );
     }
 
@@ -4795,6 +4808,7 @@ pub(crate) mod tests {
             source: "https://evil".into(),
             approved: None,
             identity: String::new(),
+            approved_whole: None,
             unverified: false,
         };
         service.set_unapproved_source(Some(notice), false);
@@ -4821,6 +4835,7 @@ pub(crate) mod tests {
             source: "~/work.kdbx".into(),
             approved: None,
             identity: String::new(),
+            approved_whole: None,
             unverified: false,
         };
         service.set_unapproved_source(Some(notice), false);
@@ -4839,6 +4854,7 @@ pub(crate) mod tests {
             source: "https://evil".into(),
             approved: None,
             identity: String::new(),
+            approved_whole: None,
             unverified: false,
         };
         service.set_unapproved_source(Some(notice.clone()), false);

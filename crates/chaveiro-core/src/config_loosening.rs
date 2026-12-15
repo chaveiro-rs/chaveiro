@@ -35,6 +35,7 @@ use crate::config::{Config, VaultConfig, default_file_key_policy};
 use crate::duration::format_duration;
 use crate::policy::{Gate, KeyPolicy, RelockEvent};
 use crate::policy_change::{PolicyChange, policy_changes};
+use crate::source_words::Fit;
 
 /// How the `purpose` of the audit record of a loosening reload starts, before its changes:
 /// it tells the record from the one of a policy edit, which has the same action.
@@ -56,11 +57,17 @@ pub struct SettingChange {
     pub to: String,
     /// True when the new value asks for less or keeps a secret at hand for longer.
     pub loosens: bool,
+    /// Its values before and after in full, for the audit log, when the dialog shows them
+    /// cut to fit: a vault's source (see [`crate::source_words`]).
+    pub whole: Option<(String, String)>,
 }
 
 impl fmt::Display for SettingChange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} → {}", self.setting, self.from, self.to)
+        // The line goes to the audit log, which keeps a value the dialog cut whole.
+        let (from, to) =
+            self.whole.as_ref().map_or((&self.from, &self.to), |(from, to)| (from, to));
+        write!(f, "{} {from} → {to}", self.setting)
     }
 }
 
@@ -96,15 +103,31 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         // one the user did not approve is not taken in unasked, and neither is a name the
         // user approved pointed at another database or account.
         match (before, after) {
-            (None, Some(added)) => {
-                let to = added.source.words();
-                push_change(&mut changes, table.to_owned(), "none".to_owned(), to, true);
-            }
+            (None, Some(added)) => changes.push(SettingChange {
+                setting: table.to_owned(),
+                from: "none".to_owned(),
+                to: added.source.words(Fit::Cut),
+                loosens: true,
+                whole: Some(("none".to_owned(), added.source.words(Fit::Whole))),
+            }),
             (Some(before), Some(after)) if before.source.identity() != after.source.identity() => {
-                let (from, to) = (before.source.words(), after.source.words());
-                // Two sources shown in the same words, such as a server written with and
-                // without its default port, are still a change: compared by identity.
-                changes.push(SettingChange { setting: table.to_owned(), from, to, loosens: true });
+                let whole = (before.source.words(Fit::Whole), after.source.words(Fit::Whole));
+                let (mut from, mut to) =
+                    (before.source.words(Fit::Cut), after.source.words(Fit::Cut));
+                // Two sources whose cut words read alike are shown whole, so the user
+                // never approves text that cannot be told apart. Two that still read
+                // alike, such as a server written with and without its default port, are
+                // the same place, and still a change: compared by identity.
+                if from == to {
+                    (from, to) = whole.clone();
+                }
+                changes.push(SettingChange {
+                    setting: table.to_owned(),
+                    from,
+                    to,
+                    loosens: true,
+                    whole: Some(whole),
+                });
             }
             _ => {}
         }
@@ -124,7 +147,7 @@ fn push_change(
     loosens: bool,
 ) {
     if from != to {
-        changes.push(SettingChange { setting, from, to, loosens });
+        changes.push(SettingChange { setting, from, to, loosens, whole: None });
     }
 }
 
@@ -678,6 +701,49 @@ mod tests {
         );
     }
 
+    /// Review of #339, P1-a and P2: two sources whose cut words read alike are shown whole
+    /// in the reload dialog, and the audit line keeps every source whole.
+    #[test]
+    fn sources_that_read_alike_cut_are_shown_whole() {
+        let account = |email: &str| {
+            format!("[vault]\nserver = \"https://vault.example.com\"\nemail = \"{email}\"\n")
+        };
+        let (before, after) = (
+            format!("ana.{}x{}@example.com", "a".repeat(20), "b".repeat(20)),
+            format!("ana.{}y{}@example.com", "a".repeat(20), "b".repeat(20)),
+        );
+        let cut = |email: &str| {
+            crate::source_words::bitwarden_source_words(
+                "https://vault.example.com",
+                Some(email),
+                Fit::Cut,
+            )
+        };
+        assert_eq!(cut(&before), cut(&after), "(setup): expected the cut words alike");
+        let found = setting_changes(&config(&account(&before)), &config(&account(&after)));
+        assert_eq!(
+            changes(&account(&before), &account(&after)),
+            [row(
+                "vault",
+                &format!("vault.example.com ({before})"),
+                &format!("vault.example.com ({after})"),
+                true
+            )]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            format!("vault vault.example.com ({before}) → vault.example.com ({after})")
+        );
+        // Told apart when cut: the dialog shows the cut words, the audit line the whole.
+        let long = format!("{}@example.com", "c".repeat(60));
+        let found = setting_changes(&config(VAULT), &config(&account(&long)));
+        assert_eq!(found[0].to, cut(&long));
+        assert_eq!(
+            found[0].to_string(),
+            format!("vault vault.example.com → vault.example.com ({long})")
+        );
+    }
+
     #[test]
     fn settings_applied_to_a_file_without_a_vault_section_add_none() {
         let settings = SecuritySettings::of(&config(&format!("{VAULT}cli_gate = \"master\"\n")));
@@ -693,6 +759,7 @@ mod tests {
             from: "confirm".into(),
             to: "none".into(),
             loosens: true,
+            whole: None,
         };
         assert_eq!(change.to_string(), "vault.cli_gate confirm → none");
     }

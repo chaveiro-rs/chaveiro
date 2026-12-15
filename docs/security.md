@@ -1301,14 +1301,20 @@ What a start does:
   shown as the agent reaches it, not as the file spells it: the host in lower case, an
   internationalized name in its ASCII form (`xn--…`), so a Cyrillic `а` cannot pass for
   a Latin `a`, the port only when it is not 443 (80 for `http`), the scheme only when it
-  is not `https`, and the path the server's API lives under. A host, a path, an email
-  or a database path too long for the dialog loses its middle to an ellipsis, so both
-  ends stay in view, and characters that hide or reorder text are left out. The
-  dialog's headline and subject line, the terminal, the reload dialog and the audit log
-  show sources in the same words; the whole value stays in the configuration file.
-  Approving a warned dialog approves the source by its full value, never by these
-  words, so a source shortened to read like another is not approved with it. The audit
-  log gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
+  is not `https`, and the path the server's API lives under. The host shown is the one
+  the connection reaches, taken from the same characters. A value too long for the
+  dialog is cut where it does not tell sources apart: a host loses labels at its left,
+  never at its right, so its registrable domain is always whole
+  (`…secure.example-cloud.com`), and a host whose last three labels do not fit is shown
+  whole and wraps; an email keeps its domain and loses the middle of the part before
+  the `@`; a database path keeps its file name and the folder holding it and loses the
+  middle of the folders above. Characters that hide or reorder text are left out of
+  emails and paths. When what the vault reads now and what the baseline names read the
+  same once cut, both are shown whole. The dialog's headline and subject line, the
+  terminal and the reload dialog show sources in the same words; the audit log records
+  them whole. Approving a warned dialog approves the source by its full value, never by
+  these words, so a source shortened to read like another is not approved with it. The
+  audit log gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
   a source in a run. A password login sends nothing to the server, not even the email,
   before its warned dialog is answered. An API key login is refused before the key is
   sent, since the key goes before any dialog; the audit log gets a refused `login` with

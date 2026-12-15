@@ -49,8 +49,8 @@ fn database_event(
 ) -> AuditEvent {
     caller_event(
         AuditEvent {
-            // In the words the dialog showed the database in.
-            subject: Some(chaveiro_core::source_words::database_words(path)),
+            // The whole path: the dialog cuts it to fit, the log does not.
+            subject: Some(path.to_owned()),
             purpose: Some(purpose.to_owned()),
             ..AuditEvent::new(AuditAction::Write, outcome)
         },
