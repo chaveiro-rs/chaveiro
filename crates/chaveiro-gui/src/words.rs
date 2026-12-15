@@ -450,6 +450,9 @@ pub fn reason_words(reason: &str) -> String {
         "beyond-item" => tr!("The vault item allows less than that"),
         "invalid-policy" => tr!("The policy is not one the configuration accepts"),
         "config-unwritable" => tr!("The configuration could not be written"),
+        "sources-unapproved" => {
+            tr!("A vault's source was not approved, and a click cannot approve it")
+        }
         other => other,
     }
     .to_owned()
@@ -1703,6 +1706,7 @@ mod tests {
             "beyond-item",
             "invalid-policy",
             "config-unwritable",
+            "sources-unapproved",
         ];
         for reason in reasons {
             assert_ne!(

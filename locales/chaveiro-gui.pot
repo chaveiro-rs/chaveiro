@@ -1702,6 +1702,10 @@ msgid "Not saved: the agent's dialog was not approved."
 msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
+msgid "Not saved: a vault's server or database is not one you approved, and only a click could approve it here. Unlock or log in to the vault first, or approve it with `chaveiro reload`."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
 msgid "This agent is older than the Settings page and cannot change its settings."
 msgstr ""
 
@@ -2367,6 +2371,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "The configuration could not be written"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "A vault's source was not approved, and a click cannot approve it"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

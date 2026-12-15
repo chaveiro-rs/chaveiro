@@ -20,7 +20,8 @@ use chaveiro_core::duration::parse_duration;
 use chaveiro_core::policy::Gate;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
-    ConfigSettings, DaemonStatus, ErrorCode, Response, SettingEdit, SettingValue, VaultKind,
+    ConfigSettings, DaemonStatus, ErrorCode, Response, SOURCES_UNAPPROVED_REASON, SettingEdit,
+    SettingValue, VaultKind,
 };
 
 use crate::daemon::DaemonError;
@@ -369,6 +370,17 @@ impl SettingsPage {
             }
             Ok(Response::Error(error)) if error.code == ErrorCode::NotApproved => {
                 (Tone::Caution, tr!("Not saved: the agent's dialog was not approved.").to_owned())
+            }
+            Ok(Response::Error(error))
+                if error.reason.as_deref() == Some(SOURCES_UNAPPROVED_REASON) =>
+            {
+                (
+                    Tone::Caution,
+                    tr!("Not saved: a vault's server or database is not one you approved, and \
+                         only a click could approve it here. Unlock or log in to the vault \
+                         first, or approve it with `chaveiro reload`.")
+                    .to_owned(),
+                )
             }
             Ok(Response::Error(error)) if error.code == ErrorCode::UnknownRequest => (
                 Tone::Danger,

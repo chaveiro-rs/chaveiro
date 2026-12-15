@@ -22,13 +22,15 @@ use chaveiro_core::settings_edit::{
 };
 use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_proto::{
-    ConfigSettings, ControlError, ErrorCode, Response, SettingsAgent, SettingsVault,
-    SettingsWindow, VaultKind,
+    ConfigSettings, ControlError, ErrorCode, Response, SOURCES_UNAPPROVED_REASON, SettingsAgent,
+    SettingsVault, SettingsWindow, VaultKind,
 };
 
 use crate::control::Caller;
 use crate::daemon::DaemonState;
-use crate::reload_approval::{LooseningVerdict, PrompterCounts, approve_loosening};
+use crate::reload_approval::{
+    LooseningVerdict, PrompterCounts, approve_loosening, approves_with_a_click,
+};
 use crate::vault::commands::{audit_outcome_of, not_answered, vault_event};
 
 /// Answers `settings`: the configuration in force.
@@ -159,30 +161,64 @@ pub(crate) fn set_settings(
         .filter(|vault| !state.baseline.trusts(&vault.name, &vault.source))
         .map(|vault| (vault.name.clone(), vault.source.identity()))
         .collect();
+    // A save is quick to make: one that would trust a source on a click alone is refused,
+    // and the source is approved with a proof, or by a reload, which shows the whole file.
+    if !untrusted.is_empty() && approves_with_a_click(state, &rewrite.config, PrompterCounts::No) {
+        let names: Vec<&str> = untrusted.iter().map(|(name, _)| name.as_str()).collect();
+        record_settings(
+            state,
+            caller,
+            &changes,
+            AuditOutcome::Refused,
+            None,
+            Some(SOURCES_UNAPPROVED_REASON),
+        );
+        return refused(
+            ErrorCode::NotAllowed,
+            SOURCES_UNAPPROVED_REASON,
+            format!(
+                "(vault {}): expected a source you approved, or a password to approve it with \
+                 | received: a source no approved configuration names, and only a click to \
+                 approve it; nothing was written. Unlock or log in to the vault first, or \
+                 approve it with `chaveiro reload`, then change the settings again",
+                names.join(", ")
+            ),
+        );
+    }
+    // The record lists every change the page made and every row the dialog listed: a vault
+    // whose source the dialog approves is one of those.
+    let mut lines = changes.clone();
     let approval = match approve_loosening(state, caller, &rewrite.config, PrompterCounts::No) {
         LooseningVerdict::Nothing => None,
-        LooseningVerdict::Asked(asked) if asked.accepted() => Some(asked.approval),
         LooseningVerdict::Asked(asked) => {
-            if asked.outcome.is_worth_recording() {
-                record_settings(
-                    state,
-                    caller,
-                    &changes,
-                    audit_outcome_of(&asked.outcome),
-                    None,
-                    asked.outcome.audit_reason(),
-                );
+            for line in asked.listed() {
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
             }
-            let refused = not_answered(
-                "settings",
-                "an approval of what it loosens",
-                asked.outcome,
-                Prompter::Graphical,
-            );
-            return Response::Error(ControlError {
-                message: format!("{}\nNothing was written.", refused.message),
-                ..refused
-            });
+            if !asked.accepted() {
+                if asked.outcome.is_worth_recording() {
+                    record_settings(
+                        state,
+                        caller,
+                        &lines,
+                        audit_outcome_of(&asked.outcome),
+                        None,
+                        asked.outcome.audit_reason(),
+                    );
+                }
+                let refused = not_answered(
+                    "settings",
+                    "an approval of what it loosens",
+                    asked.outcome,
+                    Prompter::Graphical,
+                );
+                return Response::Error(ControlError {
+                    message: format!("{}\nNothing was written.", refused.message),
+                    ..refused
+                });
+            }
+            Some(asked.approval)
         }
     };
 
@@ -192,7 +228,7 @@ pub(crate) fn set_settings(
         record_settings(
             state,
             caller,
-            &changes,
+            &lines,
             AuditOutcome::Refused,
             approval,
             Some("config-changed"),
@@ -210,7 +246,7 @@ pub(crate) fn set_settings(
         record_settings(
             state,
             caller,
-            &changes,
+            &lines,
             AuditOutcome::Failed,
             approval,
             Some("config-unwritable"),
@@ -221,7 +257,7 @@ pub(crate) fn set_settings(
             format!("({path}): expected the configuration written | received: {error}"),
         );
     }
-    record_settings(state, caller, &changes, AuditOutcome::Allowed, approval, None);
+    record_settings(state, caller, &lines, AuditOutcome::Allowed, approval, None);
     if approval.is_some() {
         for (name, identity) in &untrusted {
             state.baseline.approve_source(name, identity);

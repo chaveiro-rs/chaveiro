@@ -10,7 +10,7 @@ use chaveiro_ssh::agent::Requester;
 use crate::control::{Caller, respond};
 use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::test_support::{DialogAnswer, PASSPHRASE, ScriptedDialog};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
 /// A file with comments the page must keep, a gate and a timer to change.
@@ -416,4 +416,136 @@ fn a_prompter_the_baseline_has_not_verified_yet_is_not_a_loosening_of_a_save() {
         !listed.iter().any(|setting| setting == "agent.prompter"),
         "(dialog): expected the prompter left out of a settings save | received: {listed:?}"
     );
+}
+
+/// Whether the baseline trusts the source of the vault called `name` in the file in force.
+fn trusted(daemon: &Daemon, name: &str) -> bool {
+    let config = daemon.state().config_in_effect();
+    let Some(vault) = config.vaults.iter().find(|vault| vault.name == name) else {
+        panic!("(vault {name}): expected it in the configuration in force")
+    };
+    daemon.state().baseline.trusts(&vault.name, &vault.source)
+}
+
+/// Two vaults after a first session, restarted: neither source trusted until an unlock.
+fn two_untrusted_vaults(label: &str) -> Sandbox {
+    after_a_first_session(label, &format!("{HEADER}{TWO_VAULTS}"), &["home", "work"], Some("home"))
+}
+
+/// A first session that unlocked only the key file `work`, which seals the baseline, then
+/// a restart. The baseline waits for that key, so the vault's source is not trusted; the
+/// master password a save's dialog takes unlocks the vault, which does not check a
+/// baseline sealed by a key file. Nothing but the save's approval can trust the source.
+fn sealed_by_a_key_file(label: &str) -> Sandbox {
+    let config =
+        format!("{}\n[keys.work]\npath = \"~/id_ed25519\"\ngate = \"confirm\"\n", config_with(""));
+    let sandbox = Sandbox::new(label, &config);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE)]);
+    let first = start(&sandbox, &dialog);
+    let unlocked = call(&first, &Request::SshUnlock { key: "work".into(), keep_for: None });
+    assert!(
+        matches!(unlocked, Response::SshUnlocked { .. }),
+        "(first session): expected the key unlocked | received: {unlocked:?}"
+    );
+    let baseline = sandbox.options.paths.config_baseline();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !baseline.exists() {
+        assert!(std::time::Instant::now() < deadline, "(baseline): expected it written in 20 s");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    stop(first);
+    sandbox
+}
+
+#[test]
+fn an_approved_save_that_trusts_sources_names_them_in_its_record() {
+    let sandbox = two_untrusted_vaults("settings-untrusted-record");
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_with_accounts(&sandbox, &dialog, &["home", "work"]);
+    let before = policy_audit_lines(&sandbox).len();
+
+    applied(set(&daemon, vec![text("vaults.home.lock_after", "5m")]));
+
+    let records = policy_audit_lines(&sandbox);
+    let record = &records[before..];
+    assert_eq!(record.len(), 1, "(audit): expected one record for the save | received: {record:?}");
+    for (table, source) in
+        [("vaults.home", "home.example.com"), ("vaults.work", "work.example.com")]
+    {
+        assert!(
+            record[0].contains(table) && record[0].contains(source),
+            "(audit): expected {table} and its source {source} named | received: {}",
+            record[0]
+        );
+    }
+}
+
+#[test]
+fn a_file_changed_under_an_approved_dialog_trusts_no_source() {
+    let sandbox = sealed_by_a_key_file("settings-untrusted-changed");
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let daemon = start(&sandbox, &dialog);
+    assert!(!trusted(&daemon, "default"), "(restarted): expected the source not trusted yet");
+    let original = file_of(&sandbox);
+    let path = sandbox.options.config_file.clone();
+    let during = format!("{original}# edited while the dialog was open\n");
+    dialog.while_open(move || fs::write(path, during).unwrap());
+
+    let error = refusal(set(&daemon, vec![text("vault.lock_after", "5m")]));
+
+    assert_eq!(error.reason.as_deref(), Some("config-changed"), "received: {error:?}");
+    assert!(!trusted(&daemon, "default"), "(nothing written): expected the source untrusted");
+    sandbox.write_config(&original);
+    applied(set(&daemon, vec![text("vault.lock_after", "5m")]));
+    assert_eq!(dialog.shown().len(), 2, "(next save): expected the dialog again");
+}
+
+#[test]
+fn a_failed_write_under_an_approved_dialog_trusts_no_source() {
+    let sandbox = sealed_by_a_key_file("settings-untrusted-unwritable");
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(MASTER_PASSWORD),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let daemon = start(&sandbox, &dialog);
+    assert!(!trusted(&daemon, "default"), "(restarted): expected the source not trusted yet");
+
+    super::TEST_RENAME.set(Some(failing_rename));
+    let response = set(&daemon, vec![text("vault.lock_after", "5m")]);
+    super::TEST_RENAME.set(None);
+
+    let error = refusal(response);
+    assert_eq!(error.reason.as_deref(), Some("config-unwritable"), "received: {error:?}");
+    assert!(!trusted(&daemon, "default"), "(nothing written): expected the source untrusted");
+    applied(set(&daemon, vec![text("vault.lock_after", "5m")]));
+    assert_eq!(dialog.shown().len(), 2, "(next save): expected the dialog again");
+}
+
+#[test]
+fn a_save_that_would_trust_a_source_with_a_click_is_refused_before_any_dialog() {
+    let sandbox = after_a_first_session("settings-untrusted-click", &config_with(""), &[], None);
+    // Restarted logged out: no master password to prove with, and no key file.
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        vault_account: Some(Box::new(FakeVaultAccount::logged_out())),
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let before = file_of(&sandbox);
+
+    let error = refusal(set(&daemon, vec![text("vault.lock_after", "5m")]));
+
+    assert_eq!(
+        error.reason.as_deref(),
+        Some(chaveiro_proto::SOURCES_UNAPPROVED_REASON),
+        "received: {error:?}"
+    );
+    assert!(error.message.contains("chaveiro reload"), "received: {}", error.message);
+    assert_eq!(dialog.shown().len(), 0, "(click proof): expected no dialog");
+    assert_eq!(file_of(&sandbox), before, "(refused): expected nothing written");
+    assert!(!trusted(&daemon, "default"), "(refused): expected the source still untrusted");
 }

@@ -1296,6 +1296,9 @@ msgstr "Salvo. O agente gravou o arquivo de configuração."
 msgid "Not saved: the agent's dialog was not approved."
 msgstr "Não salvo: o diálogo do agente não foi aprovado."
 
+msgid "Not saved: a vault's server or database is not one you approved, and only a click could approve it here. Unlock or log in to the vault first, or approve it with `chaveiro reload`."
+msgstr "Não salvo: o servidor ou o banco de dados de um cofre não é um que você aprovou, e aqui só um clique poderia aprová-lo. Desbloqueie o cofre ou entre nele antes, ou aprove-o com `chaveiro reload`."
+
 msgid "This agent is older than the Settings page and cannot change its settings."
 msgstr "Este agente é anterior à página de Configurações e não pode mudar as configurações dele."
 
@@ -1796,6 +1799,9 @@ msgstr "A política não é uma que a configuração aceita"
 
 msgid "The configuration could not be written"
 msgstr "Não foi possível gravar a configuração"
+
+msgid "A vault's source was not approved, and a click cannot approve it"
+msgstr "A origem de um cofre não foi aprovada, e um clique não pode aprová-la"
 
 msgid "Sign with {key}"
 msgstr "Assinar com {key}"

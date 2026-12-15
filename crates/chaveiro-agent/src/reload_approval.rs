@@ -136,12 +136,17 @@ impl Loosening {
     /// Every change as one line for the log, after `prefix`: `reload: work: gate confirm →
     /// none; …`.
     fn purpose(&self, prefix: &str) -> String {
+        format!("{prefix}{}", self.lines().join("; "))
+    }
+
+    /// Every change the dialog lists, one line each: `work: gate confirm → none`, or
+    /// `vaults.work none → https://vault.example.com` for a vault whose source is added.
+    fn lines(&self) -> Vec<String> {
         let keys = self.keys.iter().map(|key| {
             let added = if key.added { " (new)" } else { "" };
             format!("{}{added}: {}", key.entry.name, changes_line(&key.changes))
         });
-        let settings = self.settings.iter().map(ToString::to_string);
-        format!("{prefix}{}", keys.chain(settings).collect::<Vec<_>>().join("; "))
+        keys.chain(self.settings.iter().map(ToString::to_string)).collect()
     }
 }
 
@@ -307,6 +312,11 @@ impl LooseningAsked {
         matches!(self.outcome, QuestionOutcome::Accepted)
     }
 
+    /// Every change the dialog listed, one line each, as [`Loosening::lines`] gives them.
+    pub(crate) fn listed(&self) -> Vec<String> {
+        self.loosening.lines()
+    }
+
     /// Records the dialog as a reload does: the loosened changes after `purpose_prefix`,
     /// the approval when accepted, and why not otherwise.
     fn record(&self, state: &DaemonState, caller: &Caller<'_>, purpose_prefix: &str) {
@@ -325,6 +335,18 @@ impl LooseningAsked {
             )
         });
     }
+}
+
+/// Whether the dialog [`approve_loosening`] would open for `config` approves with a click
+/// alone: something loosens, and nothing the agent can check (a logged-in vault's master
+/// password, a served key's passphrase) proves it is the user.
+pub(crate) fn approves_with_a_click(
+    state: &DaemonState,
+    config: &Config,
+    prompter: PrompterCounts,
+) -> bool {
+    let loosening = Loosening::of(state, config, prompter);
+    !loosening.is_empty() && matches!(Proof::for_reload(state, &loosening), Proof::Click)
 }
 
 /// Asks about what `config` loosens against what is in force, as a reload does: one dialog,

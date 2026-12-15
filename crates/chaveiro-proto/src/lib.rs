@@ -564,6 +564,12 @@ pub enum AnswerWait {
 /// How long a request the daemon answers from what it holds may take.
 pub const QUICK_ANSWER_WAIT: Duration = Duration::from_secs(10);
 
+/// The [`ControlError::reason`] of a [`Request::SettingsSet`] refused before any dialog: it
+/// would approve a vault source no configuration you approved names, and the only proof
+/// the agent could ask for is a click. Unlocking or logging in to the vault first, or a
+/// `reload`, approves the source with a stronger proof.
+pub const SOURCES_UNAPPROVED_REASON: &str = "sources-unapproved";
+
 /// How long [`Request::VaultSync`] may take. It waits for a sync in progress, then runs
 /// its own; each renews the session in up to two exchanges with the server and downloads
 /// the vault in a third, and the daemon gives up on an exchange after 195 seconds (15 to
@@ -752,8 +758,9 @@ pub struct ControlError {
     /// for [`ErrorCode::NotApproved`] one of `user-denied`, `timeout`,
     /// `too-many-attempts`, `cancelled`, `no-prompter` and `not-asked`; for a field
     /// `vault-get` did not read, `unknown-item`, `unknown-field`, `field-absent` and the
-    /// like. A client keeps working with a reason it does not know, and without one: a
-    /// daemon older than this field sends none.
+    /// like; for a [`Request::SettingsSet`] refused before its dialog,
+    /// [`SOURCES_UNAPPROVED_REASON`]. A client keeps working with a reason it does not
+    /// know, and without one: a daemon older than this field sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

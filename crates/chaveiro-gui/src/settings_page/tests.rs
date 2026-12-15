@@ -206,6 +206,26 @@ fn a_save_shows_what_the_agent_read_back() {
 }
 
 #[test]
+fn a_save_refused_for_an_unapproved_source_says_how_to_approve_it() {
+    let mut page = loaded_page();
+    text(&mut page, "Vault work", "Lock after", "5m");
+    page.save().unwrap();
+
+    let mut error = ControlError::new(ErrorCode::NotAllowed, "(vault work): ...");
+    error.reason = Some(SOURCES_UNAPPROVED_REASON.to_owned());
+    page.saved(Ok(Response::Error(error)));
+
+    let view = page.view(None);
+    assert_eq!(view.notice.0, Tone::Caution, "(unapproved source): received {:?}", view.notice);
+    assert!(
+        view.notice.1.contains("chaveiro reload") && view.notice.1.contains("Unlock"),
+        "(unapproved source): expected how to approve it | received: {}",
+        view.notice.1
+    );
+    assert!(view.can_save, "(refused): expected the change kept to save again");
+}
+
+#[test]
 fn a_denied_save_keeps_the_draft_and_says_so() {
     let mut page = loaded_page();
     text(&mut page, "Vault work", "Lock after", "1h");
