@@ -57,6 +57,13 @@ const KDF_ARGON2ID: [u8; 16] = [
     0x9e, 0x29, 0x8b, 0x19, 0x56, 0xdb, 0x47, 0x73, 0xb2, 0x3d, 0xfc, 0x3e, 0xc6, 0xf0, 0xa1, 0xe6,
 ];
 
+/// `data` as the gzip member a save puts in a file before it encrypts it, for a test that
+/// learns what the compressed stream of a payload looks like.
+#[must_use]
+pub fn gzip_member(data: &[u8]) -> zeroize::Zeroizing<Vec<u8>> {
+    gzip_compress(data)
+}
+
 /// The outer cipher id bytes of `cipher`.
 #[must_use]
 pub fn cipher_uuid(cipher: Cipher) -> [u8; 16] {
@@ -350,7 +357,7 @@ impl Kdbx4Writer {
 
         let payload = match self.compression {
             Compression::None => payload,
-            Compression::Gzip => gzip_compress(&payload),
+            Compression::Gzip => gzip_compress(&payload).to_vec(),
         };
         let encrypted =
             encrypt_outer(self.cipher, &keys.cipher_key, &self.encryption_iv, &payload).unwrap();
@@ -440,7 +447,7 @@ impl Kdbx3Writer {
         let xml = xml.replace("{HEADER_HASH}", &STANDARD.encode(Sha256::digest(&header_bytes)));
         let payload = match self.compression {
             Compression::None => xml.into_bytes(),
-            Compression::Gzip => gzip_compress(xml.as_bytes()),
+            Compression::Gzip => gzip_compress(xml.as_bytes()).to_vec(),
         };
         let mut stream = self.stream_start_bytes.to_vec();
         stream.extend_from_slice(&write_hashed_blocks(&payload, self.block_size));

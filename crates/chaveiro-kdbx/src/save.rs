@@ -267,7 +267,7 @@ impl Editor {
     fn compress(&self, payload: Zeroizing<Vec<u8>>) -> Zeroizing<Vec<u8>> {
         match self.compression {
             Compression::None => payload,
-            Compression::Gzip => Zeroizing::new(gzip_compress(&payload)),
+            Compression::Gzip => gzip_compress(&payload),
         }
     }
 

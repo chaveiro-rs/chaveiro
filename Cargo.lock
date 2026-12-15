@@ -945,6 +945,7 @@ dependencies = [
  "cbc",
  "chacha20",
  "chaveiro-core",
+ "chaveiro-test-alloc",
  "crc32fast",
  "hmac",
  "miniz_oxide 0.9.1",

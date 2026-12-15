@@ -2475,7 +2475,9 @@ When the vault is a KeePass database file, the above holds with these difference
   plain text, so it stays in freed memory until that memory is used again. A save builds
   the file's payload, attachments included, in a buffer sized up front that is wiped when
   dropped, and gzips it with a compressor that is wiped too, as its window and buffers
-  hold a copy of what it read.
+  hold a copy of what it read. The gzip member is a reversible encoding of the payload, so
+  it is built in one wiped buffer that moves into a bigger one rather than growing in
+  place, and a test looks for a slice of that stream in freed memory.
 - When the system sealer stops working while the database is unlocked, nothing sealed
   opens any more. The agent logs why and locks the vault, which a new unlock seals again.
 - A locked database lists its SSH keys from a record in the cache directory

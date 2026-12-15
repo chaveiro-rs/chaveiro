@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 use crate::bytes::Cursor;
 use crate::error::KdbxError;
+use crate::wiped::append_wiping_growth;
 
 const FLAG_HEADER_CRC: u8 = 0x02;
 const FLAG_EXTRA: u8 = 0x04;
@@ -155,22 +156,22 @@ fn header_length(input: &[u8]) -> Result<usize, KdbxError> {
     Ok(input.len() - header.remaining())
 }
 
-/// Deflates `data` at level 6, as `miniz_oxide::deflate::compress_to_vec` does, and wipes
-/// the compressor before it is freed.
+/// Deflates `data` at level 6 onto the end of `out`, as
+/// `miniz_oxide::deflate::compress_to_vec` does, and wipes the compressor before it is
+/// freed.
 ///
 /// The compressor keeps a copy of the data it read: the 32 KiB window, the buffer of
 /// literals and matches, and the output it staged. `compress_to_vec` frees them as they
 /// stand, so whatever secret `data` held (an SSH key's attachment, say) stays in freed
 /// memory. [`CompressorOxide::reset`] zero-fills them, and `black_box` keeps the compiler
 /// from dropping those writes as dead stores right before the free.
-fn deflate_wiping_the_compressor(data: &[u8]) -> Vec<u8> {
+fn deflate_wiping_the_compressor(data: &[u8], out: &mut Zeroizing<Vec<u8>>) {
     const LEVEL: i32 = 6;
     // No zlib header (window bits 0), the default strategy: what `compress_to_vec` asks.
     let mut compressor = CompressorOxide::new(create_comp_flags_from_zip_params(LEVEL, 0, 0));
-    let mut deflated = Vec::with_capacity(data.len() / 2 + 64);
     // The sink always takes what it is given, so one call with `Finish` reads all of `data`.
     let (status, _) = compress_to_output(&mut compressor, data, TDEFLFlush::Finish, |chunk| {
-        deflated.extend_from_slice(chunk);
+        append_wiping_growth(out, chunk);
         true
     });
     compressor.reset();
@@ -181,16 +182,21 @@ fn deflate_wiping_the_compressor(data: &[u8]) -> Vec<u8> {
         "(deflate of {} bytes): expected Done | received: {status:?}",
         data.len()
     );
-    deflated
 }
 
 /// Wraps `data` in a gzip member, with the CRC-32 and size trailer [`gunzip`] checks.
-pub(crate) fn gzip_compress(data: &[u8]) -> Vec<u8> {
-    let mut member = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-    member.extend(deflate_wiping_the_compressor(data));
-    member.extend(crc32fast::hash(data).to_le_bytes());
+///
+/// The member is a reversible encoding of `data`, so it is a [`Zeroizing`] buffer too, and
+/// it moves into a bigger one rather than growing in place.
+pub(crate) fn gzip_compress(data: &[u8]) -> Zeroizing<Vec<u8>> {
+    const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    // The header and trailer, and a guess at the deflated size.
+    let mut member = Zeroizing::new(Vec::with_capacity(HEADER.len() + 8 + data.len() / 2 + 64));
+    member.extend_from_slice(&HEADER);
+    deflate_wiping_the_compressor(data, &mut member);
+    append_wiping_growth(&mut member, &crc32fast::hash(data).to_le_bytes());
     // The trailer holds the size modulo 2^32, as RFC 1952 says.
-    member.extend((data.len() as u32).to_le_bytes());
+    append_wiping_growth(&mut member, &(data.len() as u32).to_le_bytes());
     member
 }
 
@@ -229,10 +235,12 @@ mod tests {
             ("repeated", vec![7u8; 100_000]),
             ("noise past the window", noise),
         ] {
-            let ours = deflate_wiping_the_compressor(&data);
+            let mut ours = Zeroizing::new(Vec::new());
+            deflate_wiping_the_compressor(&data, &mut ours);
             let theirs = miniz_oxide::deflate::compress_to_vec(&data, 6);
             assert_eq!(
-                ours, theirs,
+                ours.as_slice(),
+                theirs.as_slice(),
                 "(deflate of {name} data): expected the stream compress_to_vec writes"
             );
         }

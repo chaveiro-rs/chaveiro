@@ -617,11 +617,11 @@ impl TreeWriter<'_> {
         for (index, binary) in kdbx3.binaries.iter().enumerate() {
             let _ = write!(self.out, "<Binary ID=\"{index}\"");
             let compress = kdbx3.compress && !binary.is_protected();
-            let mut bytes = Zeroizing::new(if compress {
+            let mut bytes = if compress {
                 gzip_compress(binary.data.expose())
             } else {
-                binary.data.expose().to_vec()
-            });
+                Zeroizing::new(binary.data.expose().to_vec())
+            };
             if compress {
                 self.out.push_str(" Compressed=\"True\"");
             }
