@@ -1567,9 +1567,14 @@ verifies. That account seals the baseline once a dialog approves its source (the
 of its vault's dialog, or a reload). The account is the one the session holds, not the
 file's `email`, and an account with no email never counts. A change of email on the
 account itself, made in the server, keeps the user key, and so the key and the baseline.
-A KeePass database has no account: a different database written at the same path, with
-another password, cannot be told apart from a master key change of the one the baseline
-names.
+Emails compare trimmed and in lowercase, as the KDF takes them as a salt (no Unicode
+normalization: two spellings of one character count as two accounts, which refuses a
+reseal rather than allowing one). Only what concerns the vault the key is of counts: an
+approval of another vault's source, or a baseline that names another vault's account, does
+not vouch for it, and a baseline from before sources were recorded, which names the server
+alone, vouches for no account of it. A KeePass database has no account: a different
+database written at the same path, with another password, cannot be told apart from a
+master key change of the one the baseline names.
 
 What a start does:
 
