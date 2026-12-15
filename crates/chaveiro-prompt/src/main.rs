@@ -409,6 +409,7 @@ fn dress(window: &PromptWindow, prompt_view: &PromptView, height_limit: f32, ope
 fn show_view(window: &PromptWindow, prompt_view: &PromptView, opened_active: bool) {
     window.set_headline(prompt_view.headline.as_str().into());
     window.set_subject(prompt_view.subject.as_str().into());
+    window.set_subject_wraps(prompt_view.subject_wraps);
     window.set_emblem(match prompt_view.emblem {
         view::Emblem::Key => ui::Emblem::Key,
         view::Emblem::Vault => ui::Emblem::Vault,

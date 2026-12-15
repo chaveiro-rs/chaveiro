@@ -76,6 +76,9 @@ crypto-bigint = { version = "0.7.12", default-features = false }
 getrandom = { version = "0.4.4", default-features = false }
 hkdf = { version = "0.13.0", default-features = false }
 hmac = { version = "0.13.0", default-features = false }
+# The ASCII (Punycode) form of an internationalized server name: what the vault client
+# connects to and what the dialogs show. Already in the lockfile through Slint's `url`.
+idna = { version = "1.1.0", default-features = false, features = ["std", "compiled_data"] }
 lexopt = "0.3.2"
 libc = "0.2.191"
 # Inflates the gzip payload of a KDBX file; the container is parsed in chaveiro-kdbx. Already
@@ -131,6 +134,9 @@ toml = { version = "1.2", default-features = false, features = ["std", "parse", 
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 # One of the three KDBX outer ciphers. RustCrypto, on `cipher` 0.5.
 twofish = { version = "0.8.0", default-features = false }
+# Grapheme clusters, so a cut in the source warnings never splits a character from its
+# combining marks. Already in the lockfile through Slint.
+unicode-segmentation = "1.13.3"
 ureq = { version = "3.6.0", default-features = false }
 # WinRT for Windows Hello (`KeyCredentialManager`), which `windows-sys` does not cover.
 # Both are already in the Windows build through Slint; pinned to those versions so the

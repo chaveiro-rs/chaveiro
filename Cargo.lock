@@ -897,11 +897,13 @@ dependencies = [
  "aes-gcm",
  "chaveiro-i18n",
  "getrandom 0.4.4",
+ "idna",
  "rayon",
  "serde",
  "serde_json",
  "toml",
  "toml_edit",
+ "unicode-segmentation",
  "zeroize",
 ]
 

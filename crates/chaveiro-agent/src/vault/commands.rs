@@ -373,7 +373,7 @@ pub(crate) fn unlock(
     };
     let question = Question {
         ask: prompt::Ask::MasterPassword,
-        subject: prompt::Subject::Vault { account: account.clone(), server: vault.source.clone() },
+        subject: vault.dialog_subject(&account),
         action: prompt::Action::Unlock,
         origin: prompt::Origin::Local,
         process: caller.requester.process.clone(),
@@ -610,7 +610,7 @@ pub(crate) fn enable_quick_unlock(
         .map_err(|failure| refused(&failure.to_string()))?;
     let question = Question {
         ask: prompt::Ask::MasterPassword,
-        subject: prompt::Subject::Vault { account: account.clone(), server: vault.source.clone() },
+        subject: vault.dialog_subject(&account),
         action: prompt::Action::EnableQuickUnlock {
             max_age_seconds: settings.limits.max_age_seconds,
             password_after_restart: !settings.after_restart,

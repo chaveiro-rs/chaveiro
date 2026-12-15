@@ -48,8 +48,12 @@ component FactRow inherits HorizontalLayout {
         wrap: word-wrap;
     }
 
+    // No minimum width: a value with a word longer than the column, such as a host shown
+    // whole, wraps inside the word instead of running past the list's edge, where its end
+    // would be cut off.
     Text {
         horizontal-stretch: 1;
+        min-width: 0px;
         text: root.fact.value;
         color: root.fact.caution ? Theme.caution : Theme.text;
         font-size: Theme.secondary;
@@ -256,6 +260,10 @@ export component PromptWindow inherits Window {
     in property <string> headline;
     // The secret the request is about, such as "work · ED25519 · file".
     in property <string> subject;
+    // The subject names a vault's server, which wraps whole rather than losing its end:
+    // the end tells one server from another. Any other subject keeps to one line, cut at
+    // its end.
+    in property <bool> subject-wraps;
     in property <Emblem> emblem;
     in property <[Fact]> facts;
     // A sentence shown in a highlighted band; empty for a routine request.
@@ -363,6 +371,13 @@ export component PromptWindow inherits Window {
     out property <bool> list-overflows: root.facts-scroll || root.upper-scrolls;
     // True when the list is taller than its own box.
     out property <bool> facts-scroll: facts-view.content-height > facts-view.height + 1px;
+    // How tall the list is whole, for the tests: one no taller than the list box's
+    // threshold below is never cut, however short the window.
+    out property <length> facts-content-height: facts-view.content-height;
+    // How far the list's longest unbreakable word reaches past the box's width, for the
+    // tests: zero or less when every line wraps inside the box and nothing is cut at the
+    // right.
+    out property <length> facts-width-overflow: facts-layout.min-width - facts-view.width;
     // True when the question, the warning and the list do not fit above the buttons. The
     // host then starts the keyboard on deny rather than on the list: focusing the list
     // would scroll the question and the warning out of view.
@@ -710,7 +725,10 @@ export component PromptWindow inherits Window {
                             spacing: Theme.gap-tight;
                             alignment: center;
 
+                            // No minimum width: a server shown whole wraps inside its words
+                            // instead of pushing the column past the window's edge.
                             Text {
+                                min-width: 0px;
                                 text: root.headline;
                                 color: Theme.text;
                                 font-size: Theme.heading;
@@ -719,9 +737,11 @@ export component PromptWindow inherits Window {
                             }
 
                             Text {
+                                min-width: 0px;
                                 text: root.subject;
                                 color: Theme.muted;
                                 font-size: Theme.secondary;
+                                wrap: root.subject-wraps ? TextWrap.word-wrap : TextWrap.no-wrap;
                                 overflow: elide;
                             }
                         }
@@ -808,7 +828,7 @@ export component PromptWindow inherits Window {
                                     root.report-list();
                                 }
 
-                                VerticalLayout {
+                                facts-layout := VerticalLayout {
                                     padding: 12px;
                                     spacing: Theme.gap;
                                     for fact in root.facts: FactRow {

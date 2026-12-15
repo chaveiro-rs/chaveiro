@@ -49,6 +49,7 @@ fn database_event(
 ) -> AuditEvent {
     caller_event(
         AuditEvent {
+            // The whole path: the dialog cuts it to fit, the log does not.
             subject: Some(path.to_owned()),
             purpose: Some(purpose.to_owned()),
             ..AuditEvent::new(AuditAction::Write, outcome)
@@ -76,7 +77,7 @@ pub(crate) fn create(
     let key_file_new = new.key_file.is_some_and(|file| fs::symlink_metadata(file).is_err());
     let question = Question {
         ask: prompt::Ask::NewPassword,
-        subject: prompt::Subject::Database { path: path.to_owned() },
+        subject: crate::vault::database_subject(path),
         action: prompt::Action::CreateDatabase {
             key_file: key_file.map(str::to_owned),
             key_file_new,
@@ -200,7 +201,7 @@ pub(crate) fn change_key(
     let key_file_new = request.key_file.is_some_and(|file| fs::symlink_metadata(file).is_err());
     let question = |ask| Question {
         ask,
-        subject: prompt::Subject::Database { path: path.clone() },
+        subject: crate::vault::database_subject(&path),
         action: prompt::Action::ChangeMasterKey {
             new_password: !request.keep_password,
             key_file: request.key_file.map(str::to_owned),
@@ -526,7 +527,7 @@ mod tests {
             (first.ask, &first.subject),
             (
                 prompt::Ask::NewPassword,
-                &prompt::Subject::Database { path: path.display().to_string() }
+                &crate::vault::database_subject(&path.display().to_string())
             ),
             "(dialog): (ask, subject)"
         );

@@ -165,7 +165,7 @@ fn an_unlock_a_wrong_password_and_a_lock_change_only_the_vault_they_name() {
             other => format!("{other:?}"),
         })
         .collect();
-    assert_eq!(servers, ["~/work.kdbx", "https://vault.example.com"]);
+    assert_eq!(servers, ["~/work.kdbx", "vault.example.com"]);
     let named: Vec<Option<String>> = dialog.shown().into_iter().map(|shown| shown.vault).collect();
     assert_eq!(
         named,

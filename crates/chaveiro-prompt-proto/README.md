@@ -98,8 +98,8 @@ the user approved names, and whoever pointed it there may be waiting for the pas
 names, is what it read there:
 
 ```json
-{"unapproved-source":{"source":"https://vault.example.net (ana@example.com)",
- "approved":"https://vault.example.com (ana@example.com)"}}
+{"unapproved-source":{"source":"vault.example.net (ana@example.com)",
+ "approved":"vault.example.com (ana@example.com)"}}
 ```
 
 `unverified: true`, with no `approved`, says the configuration file names this source,

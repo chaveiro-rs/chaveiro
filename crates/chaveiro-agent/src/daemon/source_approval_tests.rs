@@ -209,8 +209,13 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
         FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
     let second = start_one_with(&sandbox, &dialog, logged_out);
     let expected = UnapprovedVaultSource {
-        source: "https://vault.attacker.example (ana@example.com)".into(),
-        approved: Some("https://vault.example.com (ana@example.com)".into()),
+        source: "vault.attacker.example (ana@example.com)".into(),
+        approved: Some("vault.example.com (ana@example.com)".into()),
+        identity: "bitwarden https://vault.attacker.example ana@example.com".into(),
+        audit_words: Some((
+            "vault.attacker.example (ana@example.com)".into(),
+            "vault.example.com (ana@example.com)".into(),
+        )),
         unverified: false,
     };
     let default = second.state().vault_for(None).unwrap();
@@ -235,8 +240,8 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
     let record = unapproved_unlock_records(&sandbox).pop().unwrap();
     assert!(
         record.contains(r#""action":"unlock""#)
-            && record.contains("https://vault.attacker.example (ana@example.com)")
-            && record.contains("the baseline names https://vault.example.com (ana@example.com)"),
+            && record.contains("vault.attacker.example (ana@example.com)")
+            && record.contains("the baseline names vault.example.com (ana@example.com)"),
         "(audit): expected the unlock of the new source naming the approved one | received: \
          {record}"
     );
@@ -301,6 +306,8 @@ fn a_changed_keepass_path_names_both_in_the_unlock_dialog_and_is_recorded_once()
     let expected = Some(UnapprovedVaultSource {
         source: "~/other.kdbx".into(),
         approved: Some("~/work.kdbx".into()),
+        identity: "keepass ~/other.kdbx".into(),
+        audit_words: Some(("~/other.kdbx".into(), "~/work.kdbx".into())),
         unverified: false,
     });
     // `vault keepass create` of the file work reads now warns as work's unlock does; of
@@ -367,6 +374,8 @@ fn a_vault_added_to_an_approved_file_is_called_new() {
         Some(UnapprovedVaultSource {
             source: "~/extra.kdbx".into(),
             approved: None,
+            identity: "keepass ~/extra.kdbx".into(),
+            audit_words: None,
             unverified: false
         }),
         "(extra's unlock): expected it called new"
@@ -385,8 +394,10 @@ fn a_missing_baseline_warns_for_a_vault_used_before() {
     assert_eq!(
         dialog.shown()[0].unapproved_source,
         Some(UnapprovedVaultSource {
-            source: "https://vault.example.com (ana@example.com)".into(),
+            source: "vault.example.com (ana@example.com)".into(),
             approved: None,
+            identity: "bitwarden https://vault.example.com ana@example.com".into(),
+            audit_words: None,
             unverified: false
         }),
         "(no baseline, a cache directory): expected the vault called new"
@@ -529,6 +540,8 @@ fn a_baseline_written_past_the_warning_records_only_the_vaults_unlocked_through_
         Some(UnapprovedVaultSource {
             source: "~/work.kdbx".into(),
             approved: None,
+            identity: "keepass ~/work.kdbx".into(),
+            audit_words: None,
             unverified: false
         }),
         "(work, never unlocked): expected it still new"
@@ -604,8 +617,10 @@ fn a_vault_added_beside_one_used_before_is_no_first_run() {
     assert_eq!(
         daemon.state().vault_for(Some("evil")).unwrap().service.unapproved_source(),
         Some(UnapprovedVaultSource {
-            source: "https://vault.attacker.example".into(),
+            source: "vault.attacker.example".into(),
             approved: None,
+            identity: "bitwarden https://vault.attacker.example ".into(),
+            audit_words: None,
             unverified: false
         }),
         "(evil, beside a vault used before): expected a warning"
@@ -804,6 +819,158 @@ fn a_password_typed_at_a_terminal_approves_no_source() {
     assert_eq!(server.syncs_started(), 0, "(server): expected no sync to reach it");
 }
 
+/// A server whose host a dialog cuts at its left labels: `…secure.bigcorp-cloud.com`.
+const LONG_SERVER: &str = "https://vault.eu-west-1.secure.bigcorp-cloud.com";
+
+/// Review of #339, P2: the audit record of a first unlock past a warning names the source
+/// whole, server and account, where the dialog cuts both to fit.
+#[test]
+fn the_first_unlock_record_names_the_source_whole() {
+    let email = format!("ana.{}@example.com", "maria".repeat(8));
+    let config = format!("\n[vault]\nserver = \"{LONG_SERVER}\"\nemail = \"{email}\"\n");
+    let sandbox = missing_baseline("source-record-whole", &config);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_one(&sandbox, &dialog);
+    unlock(&daemon, None);
+    let shown = dialog.shown();
+    let notice = shown[0].unapproved_source.as_ref().expect("(dialog): expected a warning");
+    let host = LONG_SERVER.trim_start_matches("https://");
+    assert!(
+        notice.source.starts_with("\u{2026}secure.bigcorp-cloud.com ("),
+        "(dialog): expected the host cut at its left labels | received: {}",
+        notice.source
+    );
+    wait_until("the first unlock recorded", || !unapproved_unlock_records(&sandbox).is_empty());
+    let records = unapproved_unlock_records(&sandbox);
+    let record = records.first().map_or("", String::as_str);
+    assert!(
+        record.contains(&format!(r#""subject":"{host}""#))
+            && record.contains(&format!("it reads {host} ({email})")),
+        "(first unlock): expected the host {host} and the account {email} whole | received: \
+         {record}"
+    );
+    stop(daemon);
+}
+
+/// #323: a server written with a look-alike letter reads in its ASCII form everywhere the
+/// dialog names it: the headline and the subject line (the request's subject, which a
+/// terminal reads too) agree with the warning's line.
+#[test]
+fn a_homoglyph_server_reads_in_its_ascii_form_in_the_headline_and_the_warning() {
+    let sandbox =
+        missing_baseline("source-homoglyph", &server_vault("https://V\u{430}ult.Example.com"));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_one(&sandbox, &dialog);
+    unlock(&daemon, None);
+    let shown = dialog.shown();
+    let first = shown.first().expect("(dialog): expected the unlock dialog shown");
+    assert_eq!(
+        first.subject,
+        proto::Subject::Vault {
+            account: "ana@example.com".into(),
+            server: "xn--vult-53d.example.com".into()
+        },
+        "(headline and subject line): expected the server in its ASCII form"
+    );
+    assert_eq!(
+        first.unapproved_source.as_ref().map(|notice| notice.source.as_str()),
+        Some("xn--vult-53d.example.com (ana@example.com)"),
+        "(warning): expected the server as the headline names it"
+    );
+    stop(daemon);
+}
+
+/// #323 and the review of #339: two servers that differ only in the middle of a long label
+/// are shown whole, so they read apart. Approving the dialog of one approves that source by
+/// its identity, never by its words: the other, unlocked at a terminal past its own
+/// warning, stays untrusted.
+#[test]
+fn approving_a_warning_approves_its_source_and_not_one_shown_alike() {
+    let host = |middle: char| {
+        format!(
+            "https://vault.example.com.{}{middle}{}.attacker.net",
+            "a".repeat(40),
+            "b".repeat(40)
+        )
+    };
+    let (default_server, work_server) = (host('x'), host('y'));
+    let config = format!(
+        "\n[vaults.default]\nserver = \"{default_server}\"\nemail = \"ana@example.com\"\n\n\
+         [vaults.work]\nserver = \"{work_server}\"\nemail = \"ana@example.com\"\n"
+    );
+    let sandbox = missing_baseline("source-shown-alike", &config);
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("default".into(), Box::new(account()));
+    accounts.insert("work".into(), Box::new(account()));
+    let replacements = Replacements {
+        approver: Some(Box::new(NoDisplay)),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let state = daemon.state();
+    let notice_of = |name: &str| state.vault_for(Some(name)).unwrap().service.unapproved_source();
+    let (default_notice, work_notice) = (notice_of("default").unwrap(), notice_of("work").unwrap());
+    assert_ne!(
+        default_notice.source, work_notice.source,
+        "(two servers apart in a long label's middle): expected them shown apart"
+    );
+    assert_eq!(
+        work_notice.source,
+        format!("{} (ana@example.com)", work_server.trim_start_matches("https://")),
+        "(work): expected its host whole"
+    );
+    assert_ne!(default_notice.identity, work_notice.identity, "(setup): expected two sources");
+
+    // `work` is unlocked at a terminal, which approves nothing.
+    let requester = Requester::default();
+    let terminal = TypingTerminal(Some(MASTER_PASSWORD));
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal: Some(&terminal),
+        window: false,
+        vault: Some("work"),
+        audit_vault: None,
+    };
+    let unlocked = crate::control::respond(state, &Request::VaultUnlock, &caller);
+    assert!(matches!(unlocked, Response::Vault(_)), "(work at a terminal): received: {unlocked:?}");
+
+    // The dialog of `default` is approved and its answer applied, as the witness sees it.
+    let witness = WarningWitness::new(
+        Box::new(ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)])),
+        Arc::clone(&state.baseline),
+    );
+    let request = proto::PromptRequest {
+        version: proto::PROTOCOL_VERSION,
+        id: "1".to_owned(),
+        ask: proto::Ask::MasterPassword,
+        subject: proto::Subject::Vault {
+            account: "ana@example.com".to_owned(),
+            server: default_server.clone(),
+        },
+        action: proto::Action::Unlock,
+        origin: proto::Origin::Local,
+        process: None,
+        retention: None,
+        burst_seconds: None,
+        code_source: None,
+        quick_unlock: None,
+        quick_unlock_notice: None,
+        vault: Some("default".to_owned()),
+        unapproved_source: Some(default_notice),
+        timeout_ms: 1000,
+    };
+    witness.ask(&request, &|| false, &mut |_| proto::Verdict::Accepted);
+
+    let work_source = state.vault_for(Some("work")).unwrap().configured_source.clone();
+    assert!(
+        !state.baseline.trusts("work", &work_source),
+        "(work, shown in the same words as the approved default): expected untrusted | \
+         received: trusted"
+    );
+}
+
 /// A default vault and a vault `work`, each on a server.
 fn two_servers(work: &str) -> String {
     format!(
@@ -975,8 +1142,8 @@ fn approving_one_vaults_warning_approves_that_vault_at_once() {
 /// Here it never is: the baseline is forged.
 #[test]
 fn nothing_goes_to_the_server_of_an_unchecked_source() {
-    let config = server_vault("https://vault.attacker.example");
-    let sandbox = forged("source-no-sync", &config, "vault:https://vault.attacker.example");
+    let config = server_vault(LONG_SERVER);
+    let sandbox = forged("source-no-sync", &config, &format!("vault:{LONG_SERVER}"));
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let unlocked_from_cache = account();
     let server = unlocked_from_cache.server();
@@ -996,6 +1163,16 @@ fn nothing_goes_to_the_server_of_an_unchecked_source() {
             },
         )
     });
+    // #323 and the review of #339, P2: the record names the server as it is reached, whole,
+    // where a dialog cuts it.
+    let audit = fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
+    let refusal = audit.lines().find(|line| line.contains(r#""action":"sync""#)).unwrap_or("");
+    let whole = LONG_SERVER.trim_start_matches("https://");
+    assert!(
+        refusal.contains(&format!(r#""subject":"{whole}""#))
+            && refusal.contains(&format!("refused: {whole} reads")),
+        "(sync refusal): expected the subject and purpose {whole} | received: {refusal}"
+    );
     assert_eq!(server.syncs_started(), 0, "(server): expected no sync to reach it");
 }
 
@@ -1052,8 +1229,10 @@ fn a_login_before_the_check_says_the_configuration_is_not_checked_yet() {
         FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
     let daemon = start_one_with(&sandbox, &dialog, logged_out);
     let expected = UnapprovedVaultSource {
-        source: "https://vault.example.com (ana@example.com)".into(),
+        source: "vault.example.com (ana@example.com)".into(),
         approved: None,
+        identity: "bitwarden https://vault.example.com ana@example.com".into(),
+        audit_words: None,
         unverified: true,
     };
     let _ = call(&daemon, None, &Request::VaultLogin { email: None, accept_kdf_change: false });

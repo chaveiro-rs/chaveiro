@@ -75,6 +75,7 @@ use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy::{Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent};
 use chaveiro_core::policy_change::{PolicyText, stricter_policy};
 use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::source_words::{self, Fit};
 use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_prompt_proto as proto;
 use chaveiro_proto::ProblemKind;
@@ -275,16 +276,22 @@ impl Approver for WarningWitness {
         cancelled: &dyn Fn() -> bool,
         respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
     ) -> AskOutcome {
-        let warned = request.unapproved_source.as_ref().map(|source| source.source.as_str());
+        // The source by its identity, never by the words shown: those are cut to fit the
+        // dialog, and another source may read the same (#323).
+        let warned = request
+            .unapproved_source
+            .as_ref()
+            .map(|source| source.identity.as_str())
+            .filter(|identity| !identity.is_empty());
         self.inner.ask(request, cancelled, &mut |response| {
             let approved = response.decision == proto::Decision::Approve;
             let verdict = respond(response);
             // Only an answer that was applied: a wrong password approves nothing.
-            if let Some(words) = warned
+            if let Some(identity) = warned
                 && approved
                 && verdict == proto::Verdict::Accepted
             {
-                self.baseline.approve_warning(words);
+                self.baseline.approve_warning(identity);
             }
             verdict
         })
@@ -667,23 +674,30 @@ fn seal(key: &MacKey, approved: &Approved) -> Result<String, String> {
     .map_err(|error| error.to_string())
 }
 
-/// A vault source as [`VaultSource::identity`] writes it, in the words a dialog shows: the
-/// server and, in brackets, the account (`https://vault.example.com (ana@example.com)`), or
-/// the database path. An identity of a kind this build does not know is shown as it is.
-fn source_words(identity: &str) -> String {
+/// What a baseline names for a vault: a source by its identity, or, in a baseline older
+/// than recorded sources, the label of the vault whose key sealed it.
+enum ApprovedSource {
+    Identity(String),
+    Label(String),
+}
+
+/// A vault source as [`VaultSource::identity`] writes it, in the words a dialog shows, as
+/// [`VaultSource::words`] gives them: the server and, in brackets, the account
+/// (`vault.example.com (ana@example.com)`), or the database path. An identity of a kind
+/// this build does not know is shown cleaned, as a path is.
+pub(crate) fn source_words(identity: &str, fit: Fit) -> String {
     if let Some(path) = identity.strip_prefix("keepass ") {
-        return path.to_owned();
+        return source_words::database_words(path, fit);
     }
     if let Some(rest) = identity.strip_prefix("bitwarden ") {
         // The server is a URL, which holds no space; the email follows it, empty when the
         // file names none.
         return match rest.split_once(' ') {
-            Some((server, "")) => server.to_owned(),
-            Some((server, email)) => format!("{server} ({email})"),
-            None => rest.to_owned(),
+            Some((server, email)) => source_words::bitwarden_source_words(server, Some(email), fit),
+            None => source_words::bitwarden_source_words(rest, None, fit),
         };
     }
-    identity.to_owned()
+    source_words::database_words(identity, fit)
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -822,9 +836,9 @@ struct Inner {
     /// The vault whose unlock checks a baseline that waits for its key, by name, with the
     /// id of that key: the default vault, or the first.
     checking_vault: Option<(String, String)>,
-    /// The sources, in the words the dialogs showed, of warnings the user approved since
-    /// the daemon last looked: it approves each vault warned in those words that is now
-    /// unlocked (see [`ConfigBaseline::take_approved_warnings`]).
+    /// The sources, by [`VaultSource::identity`], of warnings the user approved since the
+    /// daemon last looked: it approves each vault reading one of them that is now unlocked
+    /// (see [`ConfigBaseline::take_approved_warnings`]).
     approved_warnings: BTreeSet<String>,
 }
 
@@ -1062,18 +1076,18 @@ impl ConfigBaseline {
         *self.on_approved_warning.lock().unwrap_or_else(PoisonError::into_inner) = Some(run);
     }
 
-    /// Notes that the user approved a dialog that warned about `words`, as the dialog
-    /// showed them, and that the answer was applied. Which vault it was is decided by the
-    /// daemon: the one warned in those words that the answer unlocked.
-    pub(crate) fn approve_warning(&self, words: &str) {
-        self.inner().approved_warnings.insert(words.to_owned());
+    /// Notes that the user approved a dialog that warned about the source `identity` (see
+    /// [`VaultSource::identity`]), and that the answer was applied. Which vault it was is
+    /// decided by the daemon: the one reading that source that the answer unlocked.
+    pub(crate) fn approve_warning(&self, identity: &str) {
+        self.inner().approved_warnings.insert(identity.to_owned());
         if let Some(run) = &*self.on_approved_warning.lock().unwrap_or_else(PoisonError::into_inner)
         {
             run();
         }
     }
 
-    /// The words of the warnings approved since the last call.
+    /// The source identities of the warnings approved since the last call.
     pub(crate) fn take_approved_warnings(&self) -> BTreeSet<String> {
         std::mem::take(&mut self.inner().approved_warnings)
     }
@@ -1120,9 +1134,12 @@ impl ConfigBaseline {
                 settings
                     .sources
                     .get(name)
-                    .map(|known| (known == &identity, source_words(known)))
+                    .map(|known| (known == &identity, ApprovedSource::Identity(known.clone())))
                     .or_else(|| {
-                        settings.labels.get(name).map(|known| (known == label, known.clone()))
+                        settings
+                            .labels
+                            .get(name)
+                            .map(|known| (known == label, ApprovedSource::Label(known.clone())))
                     })
             })
         };
@@ -1132,7 +1149,7 @@ impl ConfigBaseline {
         let unverified = inner.verified.is_none()
             && matches!(inner.standing, Standing::Waiting { .. })
             && in_floor.as_ref().is_some_and(|(same, _)| *same);
-        // The words of what was approved: the verified baseline's, else the floor's.
+        // What was approved: the verified baseline's, else the floor's.
         let approved = inner
             .verified
             .as_ref()
@@ -1140,8 +1157,38 @@ impl ConfigBaseline {
             .flatten()
             .or(in_floor)
             .filter(|(same, _)| !same)
-            .map(|(_, words)| words);
-        Some(proto::UnapprovedVaultSource { source: source_words(&identity), approved, unverified })
+            .map(|(_, approved)| approved);
+        let reads_now = (identity.as_str(), |fit| source_words(&identity, fit));
+        // The two lines read apart however alike the sources look (#339): cut, else whole,
+        // else spelled out.
+        // The audit log's words start whole.
+        let recorded = (identity.as_str(), |fit: Fit| source_words(&identity, fit.max(Fit::Whole)));
+        let (shown, approved, audit_words) = match &approved {
+            None => (source_words(&identity, Fit::Cut), None, None),
+            Some(ApprovedSource::Identity(known)) => {
+                let (shown, approved) =
+                    source_words::shown_apart(reads_now, (known, |fit| source_words(known, fit)));
+                let audit = source_words::shown_apart(
+                    recorded,
+                    (known, |fit: Fit| source_words(known, fit.max(Fit::Whole))),
+                );
+                (shown, Some(approved), Some(audit))
+            }
+            // A label, from a baseline older than recorded sources, is written whole.
+            Some(ApprovedSource::Label(known)) => {
+                let (shown, approved) =
+                    source_words::shown_apart(reads_now, (known, |_| known.clone()));
+                let audit = source_words::shown_apart(recorded, (known, |_| known.clone()));
+                (shown, Some(approved), Some(audit))
+            }
+        };
+        Some(proto::UnapprovedVaultSource {
+            source: shown,
+            audit_words,
+            approved,
+            unverified,
+            identity,
+        })
     }
 
     /// Takes `config` and the key files `entries` serve for it as what the user approved:

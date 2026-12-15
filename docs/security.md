@@ -1297,8 +1297,28 @@ What a start does:
   reads: it shows what the vault reads now and, for a vault the baseline knows, what the
   baseline names, starts on Cancel with the password field left for the user to move to,
   keeps its approving button off until its list was read, and does not start Windows
-  Hello on its own. A prompter too old to show this refuses the request. The audit log
-  gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
+  Hello on its own. A prompter too old to show this refuses the request. A server is
+  shown as the agent reaches it, not as the file spells it: the host in lower case, an
+  internationalized name in its ASCII form (`xn--…`), so a Cyrillic `а` cannot pass for
+  a Latin `a`, the port only when it is not 443 (80 for `http`), the scheme only when it
+  is not `https`, and the path the server's API lives under. The host shown is the one
+  the connection reaches, taken from the same characters. A value too long for the
+  dialog is cut where it does not tell sources apart: a host loses labels at its left,
+  never at its right, so its registrable domain is always whole
+  (`…secure.example-cloud.com`), and a host whose last three labels do not fit, or that
+  has an empty label, is shown whole and wraps; an email keeps its domain and loses the
+  middle of the part before the `@`; a database path keeps its file name and the folder
+  holding it and loses the middle of the folders above. Characters that hide or reorder
+  text are left out of emails and paths. What the vault reads now and what the baseline
+  names, in the warning and in the reload dialog, always read apart: when they may look
+  the same cut (equal once hidden characters are left out, with any character outside
+  ASCII matching any other), both are shown whole; when they still may, both are shown
+  as the configuration writes them with every character outside printable ASCII spelled
+  as its code (`~/v\u{430}ult.kdbx`). The dialog's headline and subject line, the
+  terminal and the reload dialog show sources in the same words; the audit log records
+  them whole, spelled out the same way when they read alike whole. Approving a warned dialog approves the source by its full value, never by
+  these words, so a source shortened to read like another is not approved with it. The
+  audit log gets an `unlock` record with the reason `unapproved-source` at the first unlock of such
   a source in a run. A password login sends nothing to the server, not even the email,
   before its warned dialog is answered. An API key login is refused before the key is
   sent, since the key goes before any dialog; the audit log gets a refused `login` with

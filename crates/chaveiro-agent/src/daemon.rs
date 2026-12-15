@@ -17,6 +17,7 @@ use chaveiro_core::config::{
 };
 use chaveiro_core::engine::Protection;
 use chaveiro_core::policy::{Gate, RelockEvent};
+use chaveiro_core::source_words::Fit;
 use chaveiro_i18n::{Language, LanguageCell};
 use chaveiro_platform::credentials;
 use chaveiro_platform::display::DisplayEnvironment;
@@ -222,6 +223,28 @@ impl OpenVault {
     /// The name its audit records carry: see [`OpenVault::named_table`].
     pub(crate) fn audit_name(&self) -> Option<String> {
         self.named_table.then(|| self.name.clone())
+    }
+
+    /// The subject of a dialog that takes the password of `account` in this vault, in the
+    /// words of its source warnings: the headline, the subject line and a terminal show
+    /// the server as it is reached, never a look-alike as the file writes it.
+    pub(crate) fn dialog_subject(&self, account: &str) -> chaveiro_prompt_proto::Subject {
+        chaveiro_prompt_proto::Subject::Vault {
+            account: chaveiro_core::source_words::email_words(account, Fit::Cut),
+            server: self.source_label_words(Fit::Cut),
+        }
+    }
+
+    /// Its server or database in the words the source warnings show them (see
+    /// [`chaveiro_core::source_words`]): cut for a dialog, whole for the audit log.
+    pub(crate) fn source_label_words(&self, fit: Fit) -> String {
+        match self.kind {
+            chaveiro_proto::VaultKind::Bitwarden => {
+                chaveiro_core::source_words::server_words(&self.source, fit)
+            }
+            // A database path, or a kind this build does not know.
+            _ => chaveiro_core::source_words::database_words(&self.source, fit),
+        }
     }
 
     /// Whether it holds the served key with `fingerprint`: a vault key is at hand exactly
@@ -636,14 +659,15 @@ impl DaemonState {
             crate::vault::NetworkUse::Sync => (AuditAction::Sync, "sync"),
             crate::vault::NetworkUse::Write => (AuditAction::Write, "write"),
         };
+        // The log keeps the source whole: only a dialog's line is cut to fit.
+        let source = vault.source_label_words(Fit::Whole);
         self.audit.record(AuditEvent {
             purpose: Some(format!(
-                "{what} refused: {} reads a source the configuration baseline does not name \
-                 yet, so its session stays on the device",
-                vault.source
+                "{what} refused: {source} reads a source the configuration baseline does not \
+                 name yet, so its session stays on the device"
             )),
             reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
-            subject: Some(vault.source.clone()),
+            subject: Some(source),
             vault: vault.audit_name(),
             ..AuditEvent::new(action, AuditOutcome::Refused)
         });
@@ -662,12 +686,15 @@ impl DaemonState {
         let approved_warnings = self.baseline.take_approved_warnings();
         for vault in &self.vaults {
             // A warned dialog the user approved approves the vault it unlocked, by its
-            // name and source: another vault shown in the same words stays warned.
+            // source: another vault shown in the same words stays warned, since the words
+            // are cut to fit the dialog and two sources may read alike (#323).
+            let identity = vault.configured_source.identity();
             if let Some(shown) = vault.service.unapproved_source()
-                && approved_warnings.contains(&shown.source)
+                && shown.identity == identity
+                && approved_warnings.contains(&identity)
                 && vault.service.state().is_unlocked()
             {
-                self.baseline.approve_source(&vault.name, &vault.configured_source.identity());
+                self.baseline.approve_source(&vault.name, &identity);
             }
             let unapproved = self.baseline.unapproved_source(&vault.name, &vault.configured_source);
             let unlock_checks_the_floor = unapproved.is_some()
@@ -699,22 +726,23 @@ impl DaemonState {
                 }
             }
             let Some(unapproved) = unlocked_past else { continue };
-            let purpose = match &unapproved.approved {
-                Some(approved) => format!(
+            // The log keeps both sources whole, spelled out when they read alike whole: only
+            // a dialog's line is cut to fit.
+            let purpose = match &unapproved.audit_words {
+                Some((reads, approved)) => format!(
                     "first unlock of a source the configuration baseline does not name: it \
-                     reads {} and the baseline names {approved}",
-                    unapproved.source
+                     reads {reads} and the baseline names {approved}"
                 ),
                 None => format!(
                     "first unlock of a source the configuration baseline does not name: it \
                      reads {} and the baseline names no such vault",
-                    unapproved.source
+                    crate::baseline::source_words(&unapproved.identity, Fit::Whole)
                 ),
             };
             self.audit.record(AuditEvent {
                 purpose: Some(purpose),
                 reason: Some(UNAPPROVED_SOURCE_REASON.to_owned()),
-                subject: Some(vault.source.clone()),
+                subject: Some(vault.source_label_words(Fit::Whole)),
                 vault: vault.audit_name(),
                 ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
             });

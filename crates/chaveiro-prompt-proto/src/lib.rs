@@ -178,9 +178,21 @@ pub struct QuickUnlock {
 /// A vault source the configuration the user last approved does not name: see
 /// [`PromptRequest::unapproved_source`]. Someone who can edit the configuration file could
 /// have pointed the vault at a server or a database of their own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct UnapprovedVaultSource {
+    /// The daemon's own key for the source, as the configuration writes it in full: its
+    /// kind, then the server and the account, or the database path. Never sent to the
+    /// prompter and empty in a request it reads. The words below are cut to fit the
+    /// dialog, so two sources may read alike; an approved warning approves the source
+    /// this names, and no other.
+    #[serde(skip)]
+    pub identity: String,
+    /// What the vault reads now and what `approved` names, as the audit log records them:
+    /// whole, and spelled out when the whole words read alike. Absent with `approved`.
+    /// Never sent to the prompter.
+    #[serde(skip)]
+    pub audit_words: Option<(String, String)>,
     /// What the vault reads now, in words: the server and the account, or the database.
     pub source: String,
     /// What the vault read in the configuration the user last approved, when that one
@@ -1471,8 +1483,10 @@ mod tests {
         let changed = PromptRequest {
             quick_unlock: None,
             unapproved_source: Some(UnapprovedVaultSource {
-                source: "https://evil.example (ana@example.com)".into(),
-                approved: Some("https://vault.example.com (ana@example.com)".into()),
+                source: "evil.example (ana@example.com)".into(),
+                approved: Some("vault.example.com (ana@example.com)".into()),
+                identity: String::new(),
+                audit_words: None,
                 unverified: false,
             }),
             ..vault_unlock_with_hello()
@@ -1481,8 +1495,8 @@ mod tests {
         assert_eq!(
             json["unapproved-source"],
             serde_json::json!({
-                "source": "https://evil.example (ana@example.com)",
-                "approved": "https://vault.example.com (ana@example.com)"
+                "source": "evil.example (ana@example.com)",
+                "approved": "vault.example.com (ana@example.com)"
             })
         );
         let line = serde_json::to_string(&changed).unwrap();
@@ -1491,6 +1505,8 @@ mod tests {
         let new = UnapprovedVaultSource {
             source: "~/work.kdbx".into(),
             approved: None,
+            identity: String::new(),
+            audit_words: None,
             unverified: false,
         };
         assert_eq!(

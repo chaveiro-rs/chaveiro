@@ -495,6 +495,161 @@ fn an_unapproved_vault_source_starts_the_keyboard_on_cancel() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// A request like `request`, for a vault reached at `server` with the account `email`,
+/// whose source the warning shows as `source` beside `approved`: worded as the agent words
+/// them, the headline and subject line included.
+fn vault_request_for(
+    request: &PromptRequest,
+    server: &str,
+    email: &str,
+    approved: Option<String>,
+) -> PromptRequest {
+    use chaveiro_core::source_words::{Fit, bitwarden_source_words, email_words, server_words};
+    let mut request = request.clone();
+    request.subject = chaveiro_prompt_proto::Subject::Vault {
+        account: email_words(email, Fit::Cut),
+        server: server_words(server, Fit::Cut),
+    };
+    request.unapproved_source = Some(chaveiro_prompt_proto::UnapprovedVaultSource {
+        source: bitwarden_source_words(server, Some(email), Fit::Cut),
+        approved,
+        ..chaveiro_prompt_proto::UnapprovedVaultSource::default()
+    });
+    request
+}
+
+/// The requests of [`a_long_unapproved_source_stays_whole_above_the_field_at_the_smallest_height`],
+/// each worded as the agent words them, with the tallest the list may be with the line that
+/// names the source alone: `None` for a source shown whole, which may wrap past the box and
+/// is scrolled to by the reading gate.
+fn long_unapproved_sources() -> Result<Vec<(String, PromptRequest, Option<f32>)>, String> {
+    use chaveiro_core::source_words::{Fit, bitwarden_source_words, database_words};
+    let email = format!("ana.{}@mail.example.com", "maria".repeat(12));
+    let login = example_request("vault-login-changed-source.json")?;
+    let approved =
+        Some(bitwarden_source_words("https://vault.example.com", Some(&email), Fit::Cut));
+    // A host cut at its left labels, with a port, a long path and a long account.
+    let cut = vault_request_for(
+        &login,
+        &format!(
+            "https://vault.eu-west-1.secure.internal.bigcorp-cloud.com:8443/{}/vw",
+            "bitwarden".repeat(6)
+        ),
+        &email,
+        approved.clone(),
+    );
+    // A host whose last three labels do not fit: shown whole, and wrapped.
+    let whole = vault_request_for(
+        &login,
+        &format!("https://vault.example.com.{}.attacker-example.net:8443", "m".repeat(63)),
+        &email,
+        approved,
+    );
+    // The widest letters, with a port and a path that make one word of the whole server.
+    let widest = vault_request_for(
+        &login,
+        &format!("https://{}.mw:65535/{}", "wm".repeat(31), "mw".repeat(30)),
+        &format!("{}@{}.mw", "wm".repeat(30), "mw".repeat(30)),
+        None,
+    );
+    let path = format!(
+        "C:\\Users\\ana\\Documents\\{}\\team-vault-2026.kdbx",
+        "Shared with me\\Projects\\".repeat(8)
+    );
+    let mut database = example_request("keepass-change-key-new-source.json")?;
+    database.unapproved_source = Some(chaveiro_prompt_proto::UnapprovedVaultSource {
+        source: database_words(&path, Fit::Cut),
+        ..chaveiro_prompt_proto::UnapprovedVaultSource::default()
+    });
+    Ok(vec![
+        ("long server cut at its labels".into(), cut, Some(SHORT_LIST_HEIGHT)),
+        ("long server shown whole".into(), whole, None),
+        ("widest letters".into(), widest, None),
+        ("deep database path".into(), database, Some(SHORT_LIST_HEIGHT)),
+    ])
+}
+
+/// The tallest list the list box shows whole at any window height (its `min-height` in
+/// `prompt.slint`): a taller one gives way to 64 px on a short screen.
+const SHORT_LIST_HEIGHT: f32 = 80.0;
+
+/// #323 and the review of #339: a long account or database path is cut in its middle, and
+/// a long host at its left labels, before it reaches the dialog; a host too long for that
+/// is shown whole. At the smallest height the line that says where the password goes has
+/// nothing past the list's width, where its telling end would be cut off: a whole host
+/// wraps. A cut line shows whole in the list's box without scrolling it, and the password
+/// field and the buttons stay in the window, under a headline and subject line that name
+/// the server too.
+#[test]
+fn a_long_unapproved_source_stays_whole_above_the_field_at_the_smallest_height() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let limit = view::dialog_height_limit(Some(0.0));
+    let requests = long_unapproved_sources().unwrap_or_else(|error| panic!("{error}"));
+    let failures = in_each_language(|| {
+        let mut failures = Vec::new();
+        for (case, request, tallest) in &requests {
+            let prompt_view = view::describe(request);
+            let place = format!("({case}, limit {limit} px)");
+            failures.extend(render_view(&display, &prompt_view, &place, case, limit, true));
+            // The whole dialog: the field is there, under the list, and the buttons fit.
+            display.forget_windows();
+            let window = match new_window() {
+                Ok(window) => window,
+                Err(error) => {
+                    failures.push(format!("{place}: expected the window | received: {error}"));
+                    continue;
+                }
+            };
+            dress(&window, &prompt_view, limit, true);
+            if let Err(error) = window.show() {
+                failures.push(format!("{place}: expected it shown | received: {error}"));
+                continue;
+            }
+            place_keyboard(&window, &prompt_view);
+            if let Err(error) = redraw(&display, &window) {
+                failures.push(format!("{place}: {error}"));
+            }
+            if !window.get_secret_entry_shown() {
+                failures
+                    .push(format!("{place}: expected the password field shown | received: none"));
+            }
+            // The line that names the source alone.
+            let mut first_line = prompt_view.clone();
+            first_line.facts.truncate(1);
+            dress(&window, &first_line, limit, true);
+            if let Err(error) = redraw(&display, &window) {
+                failures.push(format!("{place}: {error}"));
+            }
+            // A host or path holds no space: past the box's width it would be cut at the
+            // right, where the telling end of a host is.
+            let overflow = window.get_facts_width_overflow();
+            if overflow > 0.5 {
+                failures.push(format!(
+                    "{place}: expected every word of the source line {:?} inside the list's \
+                     width | received: {overflow} px past it",
+                    first_line.facts.first().map(|fact| fact.value.as_str())
+                ));
+            }
+            let height = window.get_facts_content_height();
+            if let Some(tallest) = tallest
+                && height > *tallest
+            {
+                failures.push(format!(
+                    "{place}: expected the source line {:?} whole in a list no taller than \
+                     {tallest} px | received: {height} px",
+                    first_line.facts.first().map(|fact| fact.value.as_str())
+                ));
+            }
+            for message in display.take_log() {
+                failures
+                    .push(format!("{place}: expected Slint to log nothing | received: {message}"));
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// An unlock with Windows Hello opens on it: the password field gives way to the waiting
 /// line and the line that says to cancel Windows Hello for the password. There is no button
 /// that would close Windows Hello's prompt (issue 92), so Enter changes nothing, and Unlock

@@ -55,6 +55,11 @@ pub struct PromptView {
     pub headline: String,
     /// The secret the request is about.
     pub subject: String,
+    /// True when the subject names a vault's server: it wraps whole rather than losing its
+    /// end, which tells one server from another. A database's path, kept to one line, can
+    /// lose its file name at the end; a database whose source the user has not approved
+    /// shows the path in the list too, where it wraps.
+    pub subject_wraps: bool,
     /// The picture next to the headline.
     pub emblem: Emblem,
     /// Where the request comes from and who made it.
@@ -488,6 +493,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
     PromptView {
         headline: headline(&request.action, &request.subject),
         subject: subject_line(&request.subject),
+        subject_wraps: matches!(request.subject, Subject::Vault { .. }),
         emblem,
         facts,
         warning: with_source_warning(
@@ -2167,6 +2173,36 @@ mod tests {
         assert!(!view.source_unapproved && !view.starts_on_deny(), "(approved source)");
     }
 
+    /// #323: the agent names a server in the words of `source_words`, so a look-alike host
+    /// reads in its ASCII form in the headline and the subject line, as in the warning, in
+    /// each language.
+    #[test]
+    fn a_homoglyph_server_reads_in_its_ascii_form_in_the_headline() {
+        use chaveiro_core::source_words::{Fit, bitwarden_source_words, email_words, server_words};
+        let server = "https://v\u{430}ult.example.com";
+        let mut request = unapproved_vault_login(Some(UnapprovedVaultSource {
+            source: bitwarden_source_words(server, Some("ana@example.com"), Fit::Cut),
+            ..UnapprovedVaultSource::default()
+        }));
+        request.subject = Subject::Vault {
+            account: email_words("ana@example.com", Fit::Cut),
+            server: server_words(server, Fit::Cut),
+        };
+        assert!(describe(&request).subject_wraps, "(vault subject): expected it to wrap");
+        let mut database = request.clone();
+        database.subject = Subject::Database { path: "~/vault.kdbx".into() };
+        assert!(!describe(&database).subject_wraps, "(database subject): expected one line");
+        for (language, headline) in [
+            (chaveiro_i18n::Language::English, "Log in to xn--vult-53d.example.com?"),
+            (chaveiro_i18n::Language::BrazilianPortuguese, "Entrar em xn--vult-53d.example.com?"),
+        ] {
+            let view = chaveiro_i18n::with_language(language, || describe(&request));
+            assert_eq!(view.headline, headline, "({language:?}): headline");
+            assert_eq!(view.subject, "ana@example.com \u{b7} xn--vult-53d.example.com");
+            assert_eq!(view.facts[0].value, "xn--vult-53d.example.com (ana@example.com)");
+        }
+    }
+
     /// A vault login whose source the user approved, then the same login after the file
     /// pointed the vault at another server.
     fn unapproved_vault_login(unapproved: Option<UnapprovedVaultSource>) -> PromptRequest {
@@ -2185,8 +2221,10 @@ mod tests {
     #[test]
     fn a_changed_vault_source_names_both_and_holds_the_password_field_back() {
         let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
-            source: "https://evil.example (ana@example.com)".into(),
-            approved: Some("https://vault.example.com (ana@example.com)".into()),
+            source: "evil.example (ana@example.com)".into(),
+            approved: Some("vault.example.com (ana@example.com)".into()),
+            identity: String::new(),
+            audit_words: None,
             unverified: false,
         })));
 
@@ -2196,12 +2234,12 @@ mod tests {
             [
                 Fact {
                     label: "Reads now",
-                    value: "https://evil.example (ana@example.com)".into(),
+                    value: "evil.example (ana@example.com)".into(),
                     caution: true
                 },
                 Fact {
                     label: "Approved",
-                    value: "https://vault.example.com (ana@example.com)".into(),
+                    value: "vault.example.com (ana@example.com)".into(),
                     caution: false
                 },
             ]
@@ -2227,6 +2265,8 @@ mod tests {
         let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
             source: "https://vault.example.com".into(),
             approved: None,
+            identity: String::new(),
+            audit_words: None,
             unverified: true,
         })));
         assert_eq!(view.emblem, Emblem::Caution);
@@ -2244,6 +2284,8 @@ mod tests {
         let view = describe(&unapproved_vault_login(Some(UnapprovedVaultSource {
             source: "~/work.kdbx".into(),
             approved: None,
+            identity: String::new(),
+            audit_words: None,
             unverified: false,
         })));
 
@@ -2270,6 +2312,8 @@ mod tests {
         let mut request = unapproved_vault_login(Some(UnapprovedVaultSource {
             source: "~/work.kdbx".into(),
             approved: None,
+            identity: String::new(),
+            audit_words: None,
             unverified: false,
         }));
         request.action = Action::Unlock;

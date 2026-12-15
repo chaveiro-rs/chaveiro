@@ -1603,7 +1603,7 @@ mod tests {
             .collect();
         let subject = TerminalSubject::Vault {
             account: "ana@example.com".into(),
-            server: "https://vault.example.com".into(),
+            server: "vault.example.com".into(),
         };
         assert_eq!(
             asked,

@@ -31,10 +31,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
-use crate::config::{Config, VaultConfig, VaultSource, default_file_key_policy};
+use crate::config::{Config, VaultConfig, default_file_key_policy};
 use crate::duration::format_duration;
 use crate::policy::{Gate, KeyPolicy, RelockEvent};
 use crate::policy_change::{PolicyChange, policy_changes};
+use crate::source_words::Fit;
 
 /// How the `purpose` of the audit record of a loosening reload starts, before its changes:
 /// it tells the record from the one of a policy edit, which has the same action.
@@ -56,11 +57,17 @@ pub struct SettingChange {
     pub to: String,
     /// True when the new value asks for less or keeps a secret at hand for longer.
     pub loosens: bool,
+    /// Its values before and after in full, for the audit log, when the dialog shows them
+    /// cut to fit: a vault's source (see [`crate::source_words`]).
+    pub whole: Option<(String, String)>,
 }
 
 impl fmt::Display for SettingChange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} → {}", self.setting, self.from, self.to)
+        // The line goes to the audit log, which keeps a value the dialog cut whole.
+        let (from, to) =
+            self.whole.as_ref().map_or((&self.from, &self.to), |(from, to)| (from, to));
+        write!(f, "{} {from} → {to}", self.setting)
     }
 }
 
@@ -96,13 +103,34 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         // one the user did not approve is not taken in unasked, and neither is a name the
         // user approved pointed at another database or account.
         match (before, after) {
-            (None, Some(added)) => {
-                let to = source_text(&added.source);
-                push_change(&mut changes, table.to_owned(), "none".to_owned(), to, true);
-            }
+            (None, Some(added)) => changes.push(SettingChange {
+                setting: table.to_owned(),
+                from: "none".to_owned(),
+                to: added.source.words(Fit::Cut),
+                loosens: true,
+                whole: Some(("none".to_owned(), added.source.words(Fit::Whole))),
+            }),
             (Some(before), Some(after)) if before.source.identity() != after.source.identity() => {
-                let (from, to) = (source_text(&before.source), source_text(&after.source));
-                push_change(&mut changes, table.to_owned(), from, to, true);
+                let (before_identity, after_identity) =
+                    (before.source.identity(), after.source.identity());
+                // The two read apart however alike they look, so the user never approves
+                // text that cannot be told from the other: cut, else whole, else spelled
+                // out. The audit line has them whole, else spelled out.
+                let (from, to) = crate::source_words::shown_apart(
+                    (&before_identity, |fit| before.source.words(fit)),
+                    (&after_identity, |fit| after.source.words(fit)),
+                );
+                let whole = crate::source_words::shown_apart(
+                    (&before_identity, |fit| before.source.words(fit.max(Fit::Whole))),
+                    (&after_identity, |fit| after.source.words(fit.max(Fit::Whole))),
+                );
+                changes.push(SettingChange {
+                    setting: table.to_owned(),
+                    from,
+                    to,
+                    loosens: true,
+                    whole: Some(whole),
+                });
             }
             _ => {}
         }
@@ -111,15 +139,6 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         before.push_changes_to(&after, table, &mut changes);
     }
     changes
-}
-
-/// The source of a vault in a dialog row: the database path, or the server with the
-/// account the file names.
-fn source_text(source: &VaultSource) -> String {
-    match source.email() {
-        Some(email) => format!("{} ({email})", source.label()),
-        None => source.label().to_owned(),
-    }
 }
 
 /// Adds the change of `setting` to `changes`, when there is one.
@@ -131,7 +150,7 @@ fn push_change(
     loosens: bool,
 ) {
     if from != to {
-        changes.push(SettingChange { setting, from, to, loosens });
+        changes.push(SettingChange { setting, from, to, loosens, whole: None });
     }
 }
 
@@ -276,11 +295,15 @@ pub struct SecuritySettings {
     /// The settings of each vault, by its name.
     pub vaults: BTreeMap<String, VaultSettings>,
     /// What each vault reads, by its name, as [`VaultSource::identity`] writes it.
+    ///
+    /// [`VaultSource::identity`]: crate::config::VaultSource::identity
     pub sources: BTreeMap<String, String>,
     /// What names each vault, by its name, as [`VaultSource::label`] writes it. For a vault
     /// of `vaults` with no source, a baseline written before the sources were recorded, it
     /// is the label of the vault whose key sealed that baseline: all the record vouches
     /// for. A vault with neither is one these settings do not know.
+    ///
+    /// [`VaultSource::label`]: crate::config::VaultSource::label
     pub labels: BTreeMap<String, String>,
 }
 
@@ -659,10 +682,115 @@ mod tests {
             changes(&account("me@example.com"), &account("them@example.com")),
             [row(
                 "vault",
-                "https://vault.example.com (me@example.com)",
-                "https://vault.example.com (them@example.com)",
+                "vault.example.com (me@example.com)",
+                "vault.example.com (them@example.com)",
                 true
             )]
+        );
+        // #323: the reload dialog shows a server as the warnings do. A homoglyph host is in
+        // its ASCII form, and a server written another way is a change, shown as the file
+        // writes it since it reads the same reached.
+        let server = |server: &str| format!("[vault]\nserver = \"{server}\"\n");
+        assert_eq!(
+            changes(
+                &server("https://vault.example.com"),
+                &server("https://v\u{430}ult.example.com")
+            ),
+            [row("vault", "vault.example.com", "xn--vult-53d.example.com", true)]
+        );
+        assert_eq!(
+            changes(&server("https://vault.example.com"), &server("https://Vault.example.com:443")),
+            [row("vault", "https://vault.example.com", "https://Vault.example.com:443", true)]
+        );
+    }
+
+    /// Second review of #339, P2-b: a path or an email apart only in a hidden character or
+    /// a look-alike letter reads alike even whole, so the reload row and its audit line
+    /// spell both out.
+    #[test]
+    fn sources_apart_only_in_hidden_or_look_alike_characters_are_spelled_out() {
+        let account = |email: &str| {
+            format!("[vault]\nserver = \"https://vault.example.com\"\nemail = \"{email}\"\n")
+        };
+        let database =
+            |path: &str| format!("[vaults.work]\nkind = \"keepass\"\npath = \"{path}\"\n");
+        let cases = [
+            (
+                database("~/vault.kdbx"),
+                database("~/vault\u{200b}.kdbx"),
+                "vaults.work",
+                "~/vault.kdbx",
+                "~/vault\\u{200b}.kdbx",
+            ),
+            (
+                database("~/vault.kdbx"),
+                database("~/v\u{430}ult.kdbx"),
+                "vaults.work",
+                "~/vault.kdbx",
+                "~/v\\u{430}ult.kdbx",
+            ),
+            (
+                account("ana@example.com"),
+                account("ana\u{200b}@example.com"),
+                "vault",
+                "https://vault.example.com (ana@example.com)",
+                "https://vault.example.com (ana\\u{200b}@example.com)",
+            ),
+            (
+                account("ana@example.com"),
+                account("\u{430}na@example.com"),
+                "vault",
+                "https://vault.example.com (ana@example.com)",
+                "https://vault.example.com (\\u{430}na@example.com)",
+            ),
+        ];
+        for (before, after, setting, from, to) in cases {
+            assert_eq!(changes(&before, &after), [row(setting, from, to, true)], "({after:?})");
+            let found = setting_changes(&config(&before), &config(&after));
+            assert_eq!(found[0].to_string(), format!("{setting} {from} → {to}"), "(audit line)");
+        }
+    }
+
+    /// Review of #339, P1-a and P2: two sources whose cut words read alike are shown whole
+    /// in the reload dialog, and the audit line keeps every source whole.
+    #[test]
+    fn sources_that_read_alike_cut_are_shown_whole() {
+        let account = |email: &str| {
+            format!("[vault]\nserver = \"https://vault.example.com\"\nemail = \"{email}\"\n")
+        };
+        let (before, after) = (
+            format!("ana.{}x{}@example.com", "a".repeat(20), "b".repeat(20)),
+            format!("ana.{}y{}@example.com", "a".repeat(20), "b".repeat(20)),
+        );
+        let cut = |email: &str| {
+            crate::source_words::bitwarden_source_words(
+                "https://vault.example.com",
+                Some(email),
+                Fit::Cut,
+            )
+        };
+        assert_eq!(cut(&before), cut(&after), "(setup): expected the cut words alike");
+        let found = setting_changes(&config(&account(&before)), &config(&account(&after)));
+        assert_eq!(
+            changes(&account(&before), &account(&after)),
+            [row(
+                "vault",
+                &format!("vault.example.com ({before})"),
+                &format!("vault.example.com ({after})"),
+                true
+            )]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            format!("vault vault.example.com ({before}) → vault.example.com ({after})")
+        );
+        // Told apart when cut: the dialog shows the cut words, the audit line the whole.
+        let long = format!("{}@example.com", "c".repeat(60));
+        let found = setting_changes(&config(VAULT), &config(&account(&long)));
+        assert_eq!(found[0].to, cut(&long));
+        assert_eq!(
+            found[0].to_string(),
+            format!("vault vault.example.com → vault.example.com ({long})")
         );
     }
 
@@ -681,6 +809,7 @@ mod tests {
             from: "confirm".into(),
             to: "none".into(),
             loosens: true,
+            whole: None,
         };
         assert_eq!(change.to_string(), "vault.cli_gate confirm → none");
     }

@@ -7,7 +7,8 @@ use std::fmt;
 use super::ApiError;
 
 /// A validated server base URL: `https://host[:port][/path]`, or `http://` for a loopback
-/// host only. No credentials, query or fragment; no trailing slash.
+/// host only. No credentials, query or fragment; no trailing slash. An internationalized
+/// host name is kept in its ASCII form (`xn--…`).
 ///
 /// The configuration layer validates the user's value too. This check is repeated here
 /// because this is where the master password hash leaves the process.
@@ -48,6 +49,21 @@ impl ServerUrl {
         };
         if host.is_empty() {
             return Err(invalid("a host"));
+        }
+        // An internationalized name is reached by its ASCII form (`xn--…`), the form the
+        // dialogs show: the base keeps that form, so every check below and every request
+        // sees the name the resolver looks up.
+        if !host.is_ascii() {
+            let ascii = chaveiro_core::source_words::ascii_host(host)
+                .ok_or(invalid("a host name with an ASCII form"))?;
+            // The host opens the authority, right after `<scheme>://`.
+            let after_host = trimmed.get(scheme.len() + 3 + host.len()..).unwrap_or_default();
+            let rebuilt = format!("{scheme}://{ascii}{after_host}");
+            // The same checks on the ASCII form, reported against what was written.
+            return Self::parse(&rebuilt).map_err(|error| match error {
+                ApiError::InvalidServerUrl { reason, .. } => invalid(reason),
+                other => other,
+            });
         }
         // `127.0.0.01` reads as loopback here but not to `IpAddr`, and some resolvers
         // read a leading zero as octal. Refused, so every parser sees the same address.
@@ -121,6 +137,10 @@ mod tests {
             ("http://localhost:8222", "http://localhost:8222"),
             ("http://127.0.0.1:8222/", "http://127.0.0.1:8222"),
             ("http://[::1]:8222", "http://[::1]:8222"),
+            // An internationalized name is reached by its ASCII form; a Cyrillic `а`
+            // (U+0430) is not a Latin `a`.
+            ("https://B\u{fc}cher.example:8443/vw/", "https://xn--bcher-kva.example:8443/vw"),
+            ("https://v\u{430}ult.example.com", "https://xn--vult-53d.example.com"),
         ] {
             let url = ServerUrl::parse(input).unwrap();
             assert_eq!(url.as_str(), expected, "input {input}");
@@ -148,6 +168,11 @@ mod tests {
             ("http://127.0.0.01", "IPv4 octets without leading zeros"),
             ("http://127.000.000.001:8222", "IPv4 octets without leading zeros"),
             ("https://010.0.0.1", "IPv4 octets without leading zeros"),
+            ("https://vault\u{ff20}evil.example", "a host name with an ASCII form"),
+            // Checked on the ASCII form: fullwidth digits are digits, a leading zero
+            // included.
+            ("http://\u{ff10}127.0.0.1", "IPv4 octets without leading zeros"),
+            ("http://v\u{430}ult.example.com", "https (http only for a loopback host)"),
         ];
         for (input, reason) in cases {
             let error = ServerUrl::parse(input).unwrap_err();
@@ -156,6 +181,69 @@ mod tests {
                 format!("(server URL): expected {reason} | received: {input:?}"),
                 "input {input}"
             );
+        }
+    }
+
+    /// Hosts whose shown form and connected form could part: joiners the IDN mapping keeps,
+    /// characters it maps or drops, and look-alikes.
+    const TRICKY_HOSTS: &[&str] = &[
+        "Vault.Example.com",
+        "v\u{430}ult.example.com",
+        "B\u{fc}cher.example",
+        // Devanagari with a zero-width joiner after the virama, and Persian with a
+        // zero-width non-joiner: valid joiners, kept by the mapping.
+        "\u{915}\u{94d}\u{200d}\u{937}.example",
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}.example",
+        // A joiner where none may be, a soft hyphen, a zero-width space and a word joiner.
+        "vault\u{200d}.example.com",
+        "vault\u{ad}.example.com",
+        "va\u{200b}ult.example.com",
+        "va\u{2060}ult.example.com",
+        // Sharp s (kept, not turned into `ss`), fullwidth letters, an ideographic full stop.
+        "fa\u{df}.example",
+        "\u{ff36}ault.example.com",
+        "vault.example\u{3002}com",
+        "xn--vult-53d.example.com",
+        "127.0.0.1",
+        "[::1]",
+        "[2001:DB8::1]",
+    ];
+
+    /// Review of #339, P1-b: the host a dialog shows is the host the connection reaches,
+    /// for every host the connection takes.
+    #[test]
+    fn the_shown_host_is_the_host_reached() {
+        use chaveiro_core::source_words::{Fit, server_words};
+        let mut taken = 0;
+        for host in TRICKY_HOSTS {
+            let text = format!("https://{host}");
+            let Ok(url) = ServerUrl::parse(&text) else { continue };
+            taken += 1;
+            // DNS names are compared without case; the base keeps an ASCII host as written.
+            let reached = url.authority().to_ascii_lowercase();
+            assert_eq!(
+                server_words(&text, Fit::Whole),
+                reached,
+                "(host {host:?}): expected the shown host to be the one reached"
+            );
+            assert_eq!(server_words(&text, Fit::Cut), reached, "(host {host:?}, cut)");
+        }
+        assert!(taken >= 10, "(tricky hosts): expected most taken | received: {taken}");
+    }
+
+    /// Review of #339, P1-b: a joiner the mapping keeps changes the name reached, so it
+    /// is not dropped from the name shown.
+    #[test]
+    fn a_kept_joiner_is_in_the_host_shown_and_reached() {
+        use chaveiro_core::source_words::{Fit, server_words};
+        for host in [TRICKY_HOSTS[3], TRICKY_HOSTS[4]] {
+            let text = format!("https://{host}");
+            let reached = ServerUrl::parse(&text)
+                .unwrap_or_else(|error| panic!("(host {host:?}): expected taken | {error}"));
+            let without = chaveiro_core::display_text::without_disguises(host);
+            let dropped = ServerUrl::parse(&format!("https://{without}")).unwrap();
+            assert_ne!(reached, dropped, "(host {host:?}): expected the joiner to count");
+            assert_eq!(server_words(&text, Fit::Whole), reached.authority());
         }
     }
 

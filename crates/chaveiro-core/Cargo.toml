@@ -16,12 +16,14 @@ getrandom = { workspace = true }
 # The languages `[agent] language` may name. No `system` feature: the core reads no
 # operating system state.
 chaveiro-i18n = { workspace = true }
+idna = { workspace = true }
 # A pool of threads that wipe their stacks, for Argon2's parallel lanes.
 rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
+unicode-segmentation = { workspace = true }
 zeroize = { workspace = true }
 
 [lints]
