@@ -607,6 +607,12 @@ msgstr "{name} · cofre · nova, em relação aos padrões"
 msgid "{name} · vault"
 msgstr "{name} · cofre"
 
+msgid "{name} · security key · new, compared with the defaults"
+msgstr "{name} · chave de segurança · nova, em relação aos padrões"
+
+msgid "{name} · security key"
+msgstr "{name} · chave de segurança"
+
 msgid "Key"
 msgstr "Chave"
 
@@ -726,6 +732,9 @@ msgstr "{name} · {algorithm} · arquivo de chave"
 
 msgid "{name} · {algorithm} · vault"
 msgstr "{name} · {algorithm} · cofre"
+
+msgid "{name} · {algorithm} · security key"
+msgstr "{name} · {algorithm} · chave de segurança"
 
 msgid "{item} · vault"
 msgstr "{item} · cofre"

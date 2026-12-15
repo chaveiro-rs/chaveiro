@@ -1117,6 +1117,10 @@ fn reloaded_key_fact(key: &KeyPolicyChanges) -> Fact {
             tr!("{name} \u{b7} vault \u{b7} new, compared with the defaults", name = name)
         }
         (KeySource::Vault, false) => tr!("{name} \u{b7} vault", name = name),
+        (KeySource::SecurityKey, true) => {
+            tr!("{name} \u{b7} security key \u{b7} new, compared with the defaults", name = name)
+        }
+        (KeySource::SecurityKey, false) => tr!("{name} \u{b7} security key", name = name),
     };
     Fact { label: tr!("Key"), value, caution: false }
 }
@@ -1266,6 +1270,11 @@ fn subject_line(subject: &Subject) -> String {
             KeySource::Vault => {
                 tr!("{name} \u{b7} {algorithm} \u{b7} vault", name = name, algorithm = algorithm)
             }
+            KeySource::SecurityKey => tr!(
+                "{name} \u{b7} {algorithm} \u{b7} security key",
+                name = name,
+                algorithm = algorithm
+            ),
         },
         Subject::VaultField { item, field } => {
             format!("{item} \u{b7} {}", field_words(field).bare)

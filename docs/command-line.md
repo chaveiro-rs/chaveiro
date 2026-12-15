@@ -472,6 +472,8 @@ asking, which is what a machine without a graphical session needs.
 
 - a vault key: `chaveiro vault unlock` unlocks the vault and its keys;
 - a key file without a passphrase: there is nothing to unlock;
+- a [security key](configuration.md#security-keys), which its device signs for after a
+  touch: it shows as `on device`;
 - a key kept for no time, `gate = "passphrase"` or `max_retain = "never"`: each signature
   asks for the passphrase anyway;
 - a `prompt = "gui-only"` key when only the terminal could ask.
@@ -1227,7 +1229,9 @@ A file with a passphrase is decrypted here, after you type the passphrase withou
 and the vault keeps the key without it, encrypted with the vault's keys
 ([why](security.md#the-vault)). The public key and fingerprint come from the private key;
 a `.pub` file beside it is not read. The item takes the key's comment as its name unless
-`--name` gives one, and the file's name when the key has no comment.
+`--name` gives one, and the file's name when the key has no comment. A FIDO security key
+file (`id_ed25519_sk`) is refused: it holds no private key to store. It is served from its
+file by a [`source = "security-key"` entry](configuration.md#security-keys).
 
 Refused before the dialog, and checked again once you approve:
 

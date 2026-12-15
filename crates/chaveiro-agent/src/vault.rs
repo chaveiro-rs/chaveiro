@@ -2908,7 +2908,7 @@ impl VaultScope<'_> {
             ConfiguredSource::Vault { vault: Some(named), .. } => {
                 self.name.is_none_or(|name| name == named)
             }
-            ConfiguredSource::File { .. } => false,
+            ConfiguredSource::File { .. } | ConfiguredSource::SecurityKey { .. } => false,
         }
     }
 }
@@ -2927,7 +2927,7 @@ pub fn claimed_fingerprints(
         .filter(|key| scope.holds(&key.source))
         .filter_map(|key| match &key.source {
             ConfiguredSource::Vault { selector, .. } => Some(selector),
-            ConfiguredSource::File { .. } => None,
+            ConfiguredSource::File { .. } | ConfiguredSource::SecurityKey { .. } => None,
         })
         .collect();
     service

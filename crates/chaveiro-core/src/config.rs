@@ -276,6 +276,16 @@ pub enum KeySource {
         /// The local restrictions.
         tighten: PolicyOverride,
     },
+    /// A FIDO security key: an `id_*_sk` file holding the handle of a key its device keeps.
+    /// The agent holds no secret for it, so only the settings that apply to a request
+    /// can be set: `gate` (`none` or `confirm`), `origins`, `prompt` and `burst`.
+    SecurityKey {
+        /// Path of the `id_*_sk` file as written, possibly starting with `~/`. See
+        /// [`expand_home`].
+        path: String,
+        /// The key's policy. Nothing is unlocked or kept, so its retention is `never`.
+        policy: KeyPolicy,
+    },
 }
 
 impl KeySource {
@@ -285,7 +295,18 @@ impl KeySource {
     pub fn is_held_by_vault(&self, vault: &str) -> bool {
         match self {
             Self::Vault { vault: named, .. } => named.as_deref().is_none_or(|name| name == vault),
-            Self::File { .. } => false,
+            Self::File { .. } | Self::SecurityKey { .. } => false,
+        }
+    }
+
+    /// The whole policy the entry sets, for a key whose entry is the only place its
+    /// policy lives: a key file or a security key. `None` for a vault key, whose item
+    /// carries the policy and whose entry can only tighten it.
+    #[must_use]
+    pub fn own_policy(&self) -> Option<&KeyPolicy> {
+        match self {
+            Self::File { policy, .. } | Self::SecurityKey { policy, .. } => Some(policy),
+            Self::Vault { .. } => None,
         }
     }
 }
@@ -1081,10 +1102,105 @@ fn validate_key(
                 },
             })
         }
+        "security-key" => {
+            for (field, present) in [
+                ("vault", raw.vault.is_some()),
+                ("item_id", raw.item_id.is_some()),
+                ("fingerprint", raw.fingerprint.is_some()),
+                ("item", raw.item.is_some()),
+            ] {
+                if present {
+                    problems.add(
+                        at(field),
+                        "expected no vault selector on a security key | received: a value",
+                    );
+                }
+            }
+            for (field, present) in [
+                ("allow_unencrypted", raw.allow_unencrypted.is_some()),
+                ("certificate", raw.certificate.is_some()),
+            ] {
+                if present {
+                    problems.add(
+                        at(field),
+                        "expected this field only on a file key | received: a value",
+                    );
+                }
+            }
+            // Nothing is unlocked for a key its device signs with, so nothing is kept or
+            // locked: refusing the settings is better than accepting what never applies.
+            for (field, present) in [
+                ("retain", raw.retain.is_some()),
+                ("max_retain", raw.max_retain.is_some()),
+                ("relock_on", raw.relock_on.is_some()),
+            ] {
+                if present {
+                    problems.add(
+                        at(field),
+                        "expected no retention or relock setting on a security key | received: a \
+                         value (the device signs after each touch; nothing is kept unlocked)",
+                    );
+                }
+            }
+            let Some(path) = raw.path.filter(|path| !path.is_empty()) else {
+                problems.add(
+                    at("path"),
+                    "expected the path of a security key file (id_ed25519_sk, id_ecdsa_sk) | \
+                     received: nothing",
+                );
+                return None;
+            };
+            let policy = security_key_policy(
+                location,
+                FilePolicyInput {
+                    gate,
+                    retain: None,
+                    max_retain: None,
+                    relock_on: None,
+                    origins,
+                    prompt,
+                    burst: raw.burst,
+                },
+                problems,
+            );
+            Some(KeySource::SecurityKey { path, policy })
+        }
         other => {
-            problems.add(at("source"), format!("expected file | vault | received: {other:?}"));
+            problems.add(
+                at("source"),
+                format!("expected file | vault | security-key | received: {other:?}"),
+            );
             None
         }
+    }
+}
+
+/// Builds the policy of a security key: the gate is `none` or `confirm`, and the settings
+/// about unlocking take the values that mean nothing is unlocked.
+fn security_key_policy(
+    location: &str,
+    input: FilePolicyInput,
+    problems: &mut Problems,
+) -> KeyPolicy {
+    let gate = input.gate.unwrap_or(Gate::Confirm);
+    if matches!(gate, Gate::Passphrase | Gate::Master) {
+        problems.add(
+            format!("{location}.gate"),
+            format!(
+                "expected none | confirm for a security key | received: \"{gate}\" (the key has \
+                 no passphrase or master password; the device asks for its own touch or PIN)"
+            ),
+        );
+    }
+    KeyPolicy {
+        gate,
+        retain: Retention::Never,
+        max_retain: Retention::Never,
+        // The default, so that an entry that sets nothing is not a change from the defaults.
+        relock_on: RelockEvent::defaults(),
+        origins: input.origins.unwrap_or_else(|| vec![OriginRule::Local]),
+        prompt: input.prompt.unwrap_or_default(),
+        burst: input.burst.unwrap_or(gate == Gate::Confirm),
     }
 }
 
@@ -1812,11 +1928,127 @@ prompt = "tty"
     fn unknown_source_and_empty_origins_are_errors() {
         assert_eq!(
             errors("[keys.a]\nsource = \"tpm\"\npath = \"a\"\n"),
-            ["(keys.a.source): expected file | vault | received: \"tpm\""]
+            ["(keys.a.source): expected file | vault | security-key | received: \"tpm\""]
         );
         assert_eq!(
             errors("[keys.a]\npath = \"a\"\norigins = []\n"),
             ["(keys.a.origins): expected at least one origin | received: []"]
+        );
+    }
+
+    fn security_key_entry(config: &Config) -> (&str, &KeyPolicy) {
+        match &config.keys[0].source {
+            KeySource::SecurityKey { path, policy } => (path, policy),
+            other => panic!("expected a security key entry | received: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_security_key_entry_takes_a_path_and_the_settings_of_a_request() {
+        let config: Config =
+            "[keys.fido]\nsource = \"security-key\"\npath = \"~/.ssh/id_ed25519_sk\"\n"
+                .parse()
+                .unwrap();
+        let (path, policy) = security_key_entry(&config);
+        assert_eq!(path, "~/.ssh/id_ed25519_sk");
+        assert_eq!(policy.gate, Gate::Confirm, "(default gate): expected confirm");
+        assert_eq!(policy.origins, [OriginRule::Local]);
+        assert!(policy.burst, "(burst under confirm): expected the default of a confirm gate");
+        // Nothing is unlocked for a device key, so nothing is retained, and the rest is as
+        // an entry that sets nothing, so adding one is no change from the defaults.
+        assert_eq!((policy.retain, policy.max_retain), (Retention::Never, Retention::Never));
+        assert_eq!(policy.relock_on, RelockEvent::defaults());
+
+        let open: Config = "[keys.fido]\nsource = \"security-key\"\npath = \"/k/id_ecdsa_sk\"\n\
+                            gate = \"none\"\norigins = [\"local\", \"wsl\"]\nprompt = \"gui-only\"\n\
+                            burst = false\n"
+            .parse()
+            .unwrap();
+        let (_, policy) = security_key_entry(&open);
+        assert_eq!(policy.gate, Gate::None);
+        assert_eq!(policy.origins, [OriginRule::Local, OriginRule::Wsl]);
+        assert_eq!(policy.prompt, PromptMode::GuiOnly);
+        assert!(!policy.burst);
+    }
+
+    #[test]
+    fn a_security_key_entry_needs_a_path_and_refuses_what_never_applies() {
+        assert_eq!(
+            errors("[keys.fido]\nsource = \"security-key\"\n"),
+            ["(keys.fido.path): expected the path of a security key file (id_ed25519_sk, \
+                 id_ecdsa_sk) | received: nothing"]
+        );
+        let gate = |gate: &str| {
+            errors(&format!(
+                "[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\ngate = \"{gate}\"\n"
+            ))
+        };
+        for refused in ["passphrase", "master"] {
+            let problems = gate(refused);
+            assert_eq!(problems.len(), 1, "(gate {refused}): received: {problems:?}");
+            assert!(
+                problems[0].starts_with(&format!(
+                    "(keys.fido.gate): expected none | confirm for a security key | received: \"{refused}\""
+                )),
+                "(gate {refused}): received: {problems:?}"
+            );
+        }
+        let unlock_setting = |setting: &str| {
+            errors(&format!("[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\n{setting}\n"))
+        };
+        for (field, line) in [
+            ("retain", "retain = \"8h\""),
+            ("max_retain", "max_retain = \"8h\""),
+            ("relock_on", "relock_on = [\"suspend\"]"),
+        ] {
+            let problems = unlock_setting(line);
+            assert_eq!(problems.len(), 1, "({field}): received: {problems:?}");
+            assert!(
+                problems[0].starts_with(&format!(
+                    "(keys.fido.{field}): expected no retention or relock setting on a security key | received: a value"
+                )),
+                "({field}): received: {problems:?}"
+            );
+        }
+        for (field, line) in [
+            ("allow_unencrypted", "allow_unencrypted = true"),
+            ("certificate", "certificate = \"/k-cert.pub\""),
+        ] {
+            assert_eq!(
+                unlock_setting(line),
+                [format!(
+                    "(keys.fido.{field}): expected this field only on a file key | received: a value"
+                )]
+            );
+        }
+        for (field, line) in [
+            ("vault", "vault = \"work\""),
+            ("item", "item = \"x\""),
+            ("item_id", "item_id = \"x\""),
+        ] {
+            assert_eq!(
+                unlock_setting(line),
+                [format!(
+                    "(keys.fido.{field}): expected no vault selector on a security key | received: a value"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_security_key_is_not_held_by_a_vault_and_owns_its_policy() {
+        let config: Config =
+            "[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\n".parse().unwrap();
+        let source = &config.keys[0].source;
+        assert!(!source.is_held_by_vault(VaultConfig::DEFAULT_NAME));
+        assert!(source.own_policy().is_some(), "(own_policy of a security key): expected Some");
+        let vault: Config =
+            "[vault]\nserver = \"https://v\"\n[keys.a]\nsource = \"vault\"\nitem = \"x\"\n"
+                .parse()
+                .unwrap();
+        assert!(
+            vault.keys[0].source.own_policy().is_none(),
+            "(own_policy of a vault key): expected None, its item carries the policy"
         );
     }
 

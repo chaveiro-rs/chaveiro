@@ -888,3 +888,23 @@ fn ssh_key_reads_back_what_this_module_encodes() {
         KeyData::SkEcdsaSha2NistP256(_)
     ));
 }
+
+#[test]
+fn only_a_system_with_an_authenticator_offers_one() {
+    let offered = platform_authenticator();
+    if cfg!(windows) {
+        assert!(
+            offered.is_ok(),
+            "(authenticator on Windows): expected the WebAuthn service | received: {:?}",
+            offered.err()
+        );
+    } else {
+        let reason = offered.err().unwrap_or_default();
+        assert!(
+            reason.starts_with("(security key): expected an authenticator for this system")
+                && reason.contains(std::env::consts::OS)
+                && reason.contains("Windows only for now"),
+            "(authenticator off Windows): expected the reason | received: {reason}"
+        );
+    }
+}

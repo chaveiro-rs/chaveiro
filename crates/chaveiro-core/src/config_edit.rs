@@ -25,7 +25,7 @@ use crate::policy_change::{PolicyChange, PolicySetting, policy_changes};
 /// The key an edit is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditedKey<'a> {
-    /// A key file: its `[keys.<name>]` entry.
+    /// A key file or a security key: its `[keys.<name>]` entry.
     File {
         /// The entry's name.
         name: &'a str,
@@ -209,7 +209,7 @@ fn entry_document(
             let exists = before
                 .keys
                 .iter()
-                .any(|entry| entry.name == *name && matches!(entry.source, KeySource::File { .. }));
+                .any(|entry| entry.name == *name && entry.source.own_policy().is_some());
             if !exists {
                 return Err(PolicyEditError::NoSuchEntry((*name).to_owned()));
             }
@@ -230,7 +230,7 @@ fn entry_document(
                     KeySource::Vault { selector: VaultKeySelector::ItemName(name), .. } => {
                         name == item_name
                     }
-                    KeySource::File { .. } => false,
+                    KeySource::File { .. } | KeySource::SecurityKey { .. } => false,
                 });
             if let Some(existing) = existing {
                 let mut document = parse(text)?;
@@ -341,7 +341,10 @@ fn write_setting(entry: &mut EntryTable<'_>, setting: PolicySetting, policy: &Ke
 fn policy_of_entry(config: &Config, entry: &str, key: &EditedKey<'_>) -> Option<KeyPolicy> {
     let configured = config.keys.iter().find(|configured| configured.name == entry)?;
     match (&configured.source, key) {
-        (KeySource::File { policy, .. }, EditedKey::File { .. }) => Some(policy.clone()),
+        (
+            KeySource::File { policy, .. } | KeySource::SecurityKey { policy, .. },
+            EditedKey::File { .. },
+        ) => Some(policy.clone()),
         (KeySource::Vault { tighten, .. }, EditedKey::Vault { carried, .. }) => {
             Some(carried.tightened_by(tighten))
         }
@@ -384,16 +387,16 @@ mod tests {
     fn override_of(config: &Config, entry: &str) -> PolicyOverride {
         match &config.keys.iter().find(|key| key.name == entry).unwrap().source {
             KeySource::Vault { tighten, .. } => tighten.clone(),
-            KeySource::File { .. } => panic!("expected a vault entry | received: a file entry"),
+            other => panic!("expected a vault entry | received: {other:?}"),
         }
     }
 
     fn file_policy(text: &str, name: &str) -> KeyPolicy {
         let config: Config = text.parse().unwrap();
-        match &config.keys.iter().find(|key| key.name == name).unwrap().source {
-            KeySource::File { policy, .. } => policy.clone(),
-            KeySource::Vault { .. } => panic!("expected a file key | received: a vault key"),
-        }
+        let source = &config.keys.iter().find(|key| key.name == name).unwrap().source;
+        source.own_policy().cloned().unwrap_or_else(|| {
+            panic!("expected a key file or a security key | received: {source:?}")
+        })
     }
 
     /// Edits file key `name` of `text` with `edit`, and returns the new text.
@@ -460,6 +463,32 @@ gate = "passphrase"
             "origins = [ \"local\" ]\nrelock_on = [\"suspend\"]\nburst = false\n",
         );
         assert_text("added settings", &received, &expected);
+    }
+
+    #[test]
+    fn a_security_key_entry_is_edited_like_a_key_file_and_keeps_to_what_applies() {
+        let text = "[keys.fido]\nsource = \"security-key\"\npath = \"~/.ssh/id_ed25519_sk\" # on the red key\n";
+        let received = edit_file_key(text, "fido", |policy| {
+            policy.gate = Gate::None;
+            policy.burst = false;
+        });
+        assert_text(
+            "security key entry",
+            &received,
+            "[keys.fido]\nsource = \"security-key\"\npath = \"~/.ssh/id_ed25519_sk\" # on the red key\ngate = \"none\"\nburst = false\n",
+        );
+
+        // A retention a device key cannot have is refused, as the file would refuse it.
+        let current = file_policy(text, "fido");
+        let mut requested = current.clone();
+        requested.retain = Retention::Session;
+        let error = rewrite_policy(text, &EditedKey::File { name: "fido" }, &current, &requested)
+            .unwrap_err();
+        assert!(
+            matches!(&error, PolicyEditError::InvalidAfter(errors)
+                if errors.to_string().contains("keys.fido.retain")),
+            "(retention on a security key): expected InvalidAfter naming keys.fido.retain | received: {error}"
+        );
     }
 
     #[test]

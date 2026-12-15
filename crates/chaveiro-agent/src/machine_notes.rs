@@ -40,7 +40,8 @@ pub const CREDENTIAL_STORE_SETTING: &str = "credential-store";
 pub const SUSPEND_WAIT_SETTING: &str = "suspend-wait";
 
 /// Whether a suspend locks anything: the vault (`vault_locks_on_suspend`), or a key of
-/// `keys` that is not the vault's and whose own `relock_on` names it.
+/// `keys` that is a key file and whose own `relock_on` names it. A security key holds
+/// nothing in memory, so it has nothing to lock.
 #[must_use]
 pub fn something_locks_on_suspend<'a>(
     vault_locks_on_suspend: Option<bool>,
@@ -48,7 +49,7 @@ pub fn something_locks_on_suspend<'a>(
 ) -> bool {
     vault_locks_on_suspend == Some(true)
         || keys.into_iter().any(|(source, relock_on)| {
-            source != KeySource::Vault && relock_on.contains(&RelockEvent::Suspend)
+            source == KeySource::File && relock_on.contains(&RelockEvent::Suspend)
         })
 }
 
@@ -74,8 +75,8 @@ fn suspend_wait_note(wait: &SuspendWait) -> Option<MachineNote> {
 }
 
 /// Whether a suspend locks everything that holds a secret: the vault, when there is one
-/// (`vault_locks_on_suspend`), and each key of `keys` that is not the vault's, whose own
-/// `relock_on` has to name it. A key of the vault goes when the vault locks.
+/// (`vault_locks_on_suspend`), and each key file of `keys`, whose own `relock_on` has to
+/// name it. A key of the vault goes when the vault locks; a security key holds no secret.
 #[must_use]
 pub fn everything_locks_on_suspend<'a>(
     vault_locks_on_suspend: Option<bool>,
@@ -83,7 +84,7 @@ pub fn everything_locks_on_suspend<'a>(
 ) -> bool {
     vault_locks_on_suspend.unwrap_or(true)
         && keys.into_iter().all(|(source, relock_on)| {
-            source == KeySource::Vault || relock_on.contains(&RelockEvent::Suspend)
+            source != KeySource::File || relock_on.contains(&RelockEvent::Suspend)
         })
 }
 
@@ -199,6 +200,8 @@ mod tests {
             ("a file key that stays", Some(false), vec![(KeySource::File, &screen_lock)], false),
             // The vault's keys go with the vault, which says for them.
             ("a vault key", Some(false), vec![(KeySource::Vault, &suspend)], false),
+            // A device holds the key, so a suspend has nothing of it to lock.
+            ("a security key", None, vec![(KeySource::SecurityKey, &suspend)], false),
         ];
         for (case, vault, keys, expected) in cases {
             assert_eq!(
@@ -226,6 +229,8 @@ mod tests {
                 vec![(KeySource::Vault, &screen_lock)],
                 true,
             ),
+            // A security key keeps no secret in memory, whatever its relock settings.
+            ("a security key", None, vec![(KeySource::SecurityKey, &screen_lock)], true),
         ];
         for (case, vault, keys, expected) in cases {
             assert_eq!(

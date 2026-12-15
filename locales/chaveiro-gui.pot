@@ -2018,6 +2018,10 @@ msgid "{algorithm} · vault"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "{algorithm} · security key"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "{policy} · locks on {events}"
 msgstr ""
 

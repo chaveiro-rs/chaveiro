@@ -3,13 +3,18 @@
 //! Turning the configuration's key entries into the keys the agent serves.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chaveiro_core::config::{Config, KeySource, expand_home};
+use chaveiro_core::policy::KeyPolicy;
 use chaveiro_prompt_proto as proto;
 use chaveiro_proto::ProblemKind;
 use chaveiro_ssh::agent::KeyEntry;
 use chaveiro_ssh::certificate::FileCertificate;
 use chaveiro_ssh::key::{FileKeySource, KeyBacking};
+use chaveiro_ssh::security_key::{
+    Authenticator, SecurityKeyFile, SecurityKeySource, platform_authenticator,
+};
 
 /// Something the agent reports as a problem in its status: a configured key it cannot
 /// serve, and why, or a notice about the vault or a setting a reload could not apply.
@@ -39,52 +44,121 @@ pub struct LoadedKeys {
     pub problems: Vec<KeyProblem>,
 }
 
-/// Opens every key file the configuration names. `home` replaces a leading `~`.
+/// Opens every key file the configuration names, security key files included. `home`
+/// replaces a leading `~`.
 ///
 /// Vault keys are not loaded here: they appear when the vault is synced.
 #[must_use]
 pub fn load_file_keys(config: &Config, home: &Path) -> LoadedKeys {
+    load_keys_with(config, home, &platform_authenticator)
+}
+
+/// The authenticator the security keys of a configuration are served through, or why this
+/// system has none. Asked at the first security key entry only, so that a configuration
+/// without one never loads what an authenticator needs.
+type AuthenticatorFor<'a> = &'a dyn Fn() -> Result<Arc<dyn Authenticator>, String>;
+
+/// [`load_file_keys`] with the authenticator for security keys given, which tests fake.
+pub(crate) fn load_keys_with(
+    config: &Config,
+    home: &Path,
+    authenticator: AuthenticatorFor<'_>,
+) -> LoadedKeys {
     let mut loaded = LoadedKeys::default();
     for key in &config.keys {
-        let KeySource::File { path, policy, allow_unencrypted, certificate } = &key.source else {
-            continue;
+        let opened = match &key.source {
+            KeySource::File { path, policy, allow_unencrypted, certificate } => open_key_file(
+                key.name.clone(),
+                home,
+                path,
+                policy,
+                *allow_unencrypted,
+                certificate.as_deref(),
+            ),
+            KeySource::SecurityKey { path, policy } => {
+                open_security_key(key.name.clone(), home, path, policy, authenticator)
+            }
+            KeySource::Vault { .. } => continue,
         };
-        let path = expand_home(path, home);
-        let problem = |message: String| KeyProblem::key(key.name.clone(), message);
-        match FileKeySource::open(&path, *allow_unencrypted) {
-            Ok((source, public)) => {
-                let earlier = loaded.entries.iter().find(|entry| entry.public.blob == public.blob);
+        match opened {
+            Ok((entry, path)) => {
+                // `ssh` names a key by its public half, so two entries for one key would
+                // make the second unreachable and its policy a surprise.
+                let earlier =
+                    loaded.entries.iter().find(|earlier| earlier.public.blob == entry.public.blob);
                 if let Some(earlier) = earlier {
-                    // `ssh` names a key by its public half, so two entries for one key
-                    // would make the second unreachable and its policy a surprise.
-                    loaded.problems.push(problem(format!(
-                        "(key file {}): expected a key no other entry uses | received: the key of \"{}\"",
-                        path.display(),
-                        earlier.name
-                    )));
+                    loaded.problems.push(KeyProblem::key(
+                        key.name.clone(),
+                        format!(
+                            "(key file {}): expected a key no other entry uses | received: the key of \"{}\"",
+                            path.display(),
+                            earlier.name
+                        ),
+                    ));
                     continue;
                 }
-                // The setting names the file; without it the OpenSSH convention does, and a
-                // file that is not there is simply no certificate.
-                let certificate_file = match certificate {
-                    Some(named) => {
-                        FileCertificate::named(expand_home(named, home), public.blob.clone())
-                    }
-                    None => FileCertificate::beside(&path, public.blob.clone()),
-                };
-                loaded.entries.push(KeyEntry {
-                    name: key.name.clone(),
-                    public,
-                    policy: policy.clone(),
-                    kind: proto::KeySource::File,
-                    source: KeyBacking::PrivateKey(Box::new(source)),
-                    certificate: Some(Box::new(certificate_file)),
-                });
+                loaded.entries.push(entry);
             }
-            Err(error) => loaded.problems.push(problem(error.to_string())),
+            Err(message) => loaded.problems.push(KeyProblem::key(key.name.clone(), message)),
         }
     }
     loaded
+}
+
+/// The entry of a key file, and its expanded path; or why it does not load.
+fn open_key_file(
+    name: String,
+    home: &Path,
+    path: &str,
+    policy: &KeyPolicy,
+    allow_unencrypted: bool,
+    certificate: Option<&str>,
+) -> Result<(KeyEntry, PathBuf), String> {
+    let path = expand_home(path, home);
+    let (source, public) =
+        FileKeySource::open(&path, allow_unencrypted).map_err(|error| error.to_string())?;
+    // The setting names the file; without it the OpenSSH convention does, and a file that
+    // is not there is simply no certificate.
+    let certificate_file = match certificate {
+        Some(named) => FileCertificate::named(expand_home(named, home), public.blob.clone()),
+        None => FileCertificate::beside(&path, public.blob.clone()),
+    };
+    let entry = KeyEntry {
+        name,
+        public,
+        policy: policy.clone(),
+        kind: proto::KeySource::File,
+        source: KeyBacking::PrivateKey(Box::new(source)),
+        certificate: Some(Box::new(certificate_file)),
+    };
+    Ok((entry, path))
+}
+
+/// The entry of a security key file, and its expanded path; or why it does not load.
+///
+/// The file is read before the authenticator is asked for: a passphrase, or a key of
+/// another kind, is the user's to fix on any system.
+fn open_security_key(
+    name: String,
+    home: &Path,
+    path: &str,
+    policy: &KeyPolicy,
+    authenticator: AuthenticatorFor<'_>,
+) -> Result<(KeyEntry, PathBuf), String> {
+    let path = expand_home(path, home);
+    let listed = SecurityKeyFile::read(&path).map_err(|error| error.to_string())?;
+    let (source, public) = SecurityKeySource::listing(&path, listed, authenticator()?);
+    let entry = KeyEntry {
+        name,
+        public,
+        policy: policy.clone(),
+        kind: proto::KeySource::SecurityKey,
+        source: KeyBacking::Device(Box::new(source)),
+        // A certificate for a security key (`sk-…-cert-v01@openssh.com`) is not served
+        // yet.
+        certificate: None,
+    };
+    Ok((entry, path))
 }
 
 /// Puts `entries` in the order `ssh` should be offered them: the keys the configuration
@@ -125,7 +199,9 @@ pub fn forwarded_host_candidates(config: &Config) -> Vec<String> {
         .keys
         .iter()
         .flat_map(|key| match &key.source {
-            KeySource::File { policy, .. } => policy.origins.as_slice(),
+            KeySource::File { policy, .. } | KeySource::SecurityKey { policy, .. } => {
+                policy.origins.as_slice()
+            }
             KeySource::Vault { tighten, .. } => tighten.origins.as_deref().unwrap_or_default(),
         })
         .filter_map(|rule| rule.exact_host().map(str::to_owned))
@@ -255,6 +331,138 @@ mod tests {
         assert_eq!(loaded.problems.len(), 1);
         assert_eq!(loaded.problems[0].name, "second");
         assert_eq!(loaded.problems[0].kind, ProblemKind::Key);
+        assert!(
+            loaded.problems[0].message.contains("the key of \"first\""),
+            "received: {}",
+            loaded.problems[0].message
+        );
+    }
+
+    /// An authenticator whose device is never there. Loading a key does not sign, so the
+    /// tests of the loader need no more of one.
+    struct AbsentDeviceAuthenticator;
+
+    impl Authenticator for AbsentDeviceAuthenticator {
+        fn get_assertion(
+            &self,
+            _request: &chaveiro_ssh::security_key::AssertionRequest<'_>,
+            _cancelled: &dyn Fn() -> bool,
+        ) -> Result<
+            chaveiro_ssh::security_key::Assertion,
+            chaveiro_ssh::security_key::AuthenticatorError,
+        > {
+            Err(chaveiro_ssh::security_key::AuthenticatorError::NoDevice)
+        }
+    }
+
+    fn absent_device() -> Result<Arc<dyn Authenticator>, String> {
+        Ok(Arc::new(AbsentDeviceAuthenticator))
+    }
+
+    fn no_authenticator() -> Result<Arc<dyn Authenticator>, String> {
+        Err("(security key): expected an authenticator for this system | received: none on test"
+            .to_owned())
+    }
+
+    #[test]
+    fn a_security_key_loads_beside_a_key_file_as_a_key_the_device_signs_with() {
+        let keys = KeyDirectory::new("sk-load", &["id_ed25519_sk", "id_rsa"]);
+        let config = config(
+            "[keys.legacy]\npath = \"~/id_rsa\"\n\n[keys.fido]\nsource = \"security-key\"\n\
+             path = \"~/id_ed25519_sk\"\ngate = \"none\"\n",
+        );
+
+        let loaded = load_keys_with(&config, &keys.0, &absent_device);
+
+        assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
+        let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["legacy", "fido"]);
+        let fido = &loaded.entries[1];
+        assert_eq!(fido.kind, proto::KeySource::SecurityKey);
+        assert_eq!(fido.policy.gate, chaveiro_core::policy::Gate::None);
+        assert_eq!(
+            fido.source.protection(),
+            chaveiro_core::engine::Protection::Device,
+            "(security key): expected a device to hold the key"
+        );
+        assert!(fido.public.algorithm.contains("SK"), "received: {}", fido.public.algorithm);
+        assert!(
+            fido.certificate.is_none(),
+            "(security key certificate): expected none, since none is served yet"
+        );
+    }
+
+    #[test]
+    fn a_system_without_an_authenticator_says_so_for_each_security_key_and_serves_the_rest() {
+        let keys = KeyDirectory::new("sk-none", &["id_ed25519_sk", "id_ed25519_plain"]);
+        let config = config(
+            "[keys.fido]\nsource = \"security-key\"\npath = \"~/id_ed25519_sk\"\n\n\
+             [keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n",
+        );
+
+        let loaded = load_keys_with(&config, &keys.0, &no_authenticator);
+
+        let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["plain"], "(served keys): expected the key file only");
+        assert_eq!(loaded.problems.len(), 1);
+        assert_eq!(loaded.problems[0].name, "fido");
+        assert_eq!(loaded.problems[0].kind, ProblemKind::Key);
+        assert!(
+            loaded.problems[0].message.contains("expected an authenticator for this system"),
+            "received: {}",
+            loaded.problems[0].message
+        );
+    }
+
+    #[test]
+    fn a_configuration_without_a_security_key_never_asks_for_an_authenticator() {
+        let keys = KeyDirectory::new("sk-lazy", &["id_ed25519_plain"]);
+        let config =
+            config("[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n");
+        let asked = std::cell::Cell::new(false);
+        let asking = || {
+            asked.set(true);
+            no_authenticator()
+        };
+
+        let loaded = load_keys_with(&config, &keys.0, &asking);
+
+        assert_eq!(loaded.entries.len(), 1);
+        assert!(!asked.get(), "(authenticator): expected it not asked for | received: asked");
+    }
+
+    #[test]
+    fn a_security_key_entry_for_another_kind_of_file_is_refused_with_what_it_found() {
+        let keys = KeyDirectory::new("sk-wrong-file", &["id_ed25519_plain"]);
+        let config =
+            config("[keys.fido]\nsource = \"security-key\"\npath = \"~/id_ed25519_plain\"\n");
+
+        // The file is read before the authenticator is asked for, so the user hears about
+        // the file whatever the system.
+        for authenticator in [absent_device as fn() -> _, no_authenticator] {
+            let loaded = load_keys_with(&config, &keys.0, &authenticator);
+            assert!(loaded.entries.is_empty());
+            assert_eq!(loaded.problems.len(), 1);
+            assert!(
+                loaded.problems[0].message.contains("expected a FIDO security key file"),
+                "received: {}",
+                loaded.problems[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn two_entries_for_one_security_key_keep_the_first() {
+        let keys = KeyDirectory::new("sk-duplicate", &["id_ed25519_sk"]);
+        let config = config(
+            "[keys.first]\nsource = \"security-key\"\npath = \"~/id_ed25519_sk\"\n\n\
+             [keys.second]\nsource = \"security-key\"\npath = \"~/id_ed25519_sk\"\n",
+        );
+
+        let loaded = load_keys_with(&config, &keys.0, &absent_device);
+
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.problems.len(), 1);
         assert!(
             loaded.problems[0].message.contains("the key of \"first\""),
             "received: {}",

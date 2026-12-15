@@ -1533,6 +1533,9 @@ msgstr "{algorithm} · arquivo de chave"
 msgid "{algorithm} · vault"
 msgstr "{algorithm} · cofre"
 
+msgid "{algorithm} · security key"
+msgstr "{algorithm} · chave de segurança"
+
 msgid "{policy} · locks on {events}"
 msgstr "{policy} · bloqueia em {events}"
 

@@ -16,7 +16,7 @@ use chaveiro_proto::{
     VaultIdentityChanges, VaultItem, VaultLogin, VaultNewSshKey, VaultQuickUnlock, VaultState,
     capability,
 };
-use chaveiro_ssh::key::UnlockError;
+use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use zeroize::Zeroizing;
@@ -1059,7 +1059,7 @@ pub fn new_key_notice() -> &'static str {
 /// the file, never its content or the passphrase.
 pub fn read_key_file(file: &str, read_hidden: ReadHiddenValue<'_>) -> Result<NewKey, Failure> {
     let key_file = KeyFile::read(Path::new(file))
-        .map_err(|error| Failure::KeyInput(format!("(ssh import {file}) {error}")))?;
+        .map_err(|error| Failure::KeyInput(unreadable_import_words(file, &error)))?;
     let passphrase = if key_file.is_encrypted() {
         let typed = read_hidden(&tr!("Passphrase for {file}: ", file = file), "passphrase")
             .map_err(Failure::KeyInput)?;
@@ -1076,6 +1076,21 @@ pub fn read_key_file(file: &str, read_hidden: ReadHiddenValue<'_>) -> Result<New
             other => format!("(ssh import {file}): {other}"),
         })
     })
+}
+
+/// Why `ssh import` cannot read `file`. A FIDO security key file is told where it goes
+/// instead: the vault stores private keys, and this one has none to store, so the agent
+/// serves the file itself from a configuration entry.
+fn unreadable_import_words(file: &str, error: &KeyError) -> String {
+    let words = format!("(ssh import {file}) {error}");
+    if matches!(error, KeyError::SecurityKey) {
+        format!(
+            "{words}; the vault cannot hold it. To serve the file, add a [keys.<name>] entry \
+             with source = \"security-key\" and path = \"{file}\" to the configuration"
+        )
+    } else {
+        words
+    }
 }
 
 /// The name `ssh import` gives a key when none is given: its comment, else the file's
@@ -4256,6 +4271,25 @@ mod tests {
         let (result, _, _, prompts) = converse_new_key(&import("id_ed25519", None), &[locked], "");
         assert!(matches!(result, Err(Failure::VaultNotReady(_))), "received: {result:?}");
         assert!(prompts.is_empty());
+    }
+
+    #[test]
+    fn importing_a_security_key_file_points_to_the_configuration_entry_that_serves_it() {
+        let words = unreadable_import_words("id_ed25519_sk", &KeyError::SecurityKey);
+        assert!(
+            words.starts_with(
+                "(ssh import id_ed25519_sk) (private key): expected a key the agent signs with"
+            ) && words.ends_with(
+                "add a [keys.<name>] entry with source = \"security-key\" and path = \
+                     \"id_ed25519_sk\" to the configuration"
+            ),
+            "(security key file): expected the refusal and the entry to add | received: {words}"
+        );
+        let other = unreadable_import_words("id_x", &KeyError::Unencrypted);
+        assert!(
+            !other.contains("security-key"),
+            "(another read failure): expected no hint | received: {other}"
+        );
     }
 
     #[test]

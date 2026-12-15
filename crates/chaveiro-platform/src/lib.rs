@@ -46,6 +46,8 @@
 //! - [`system_log`]: the journal and the Application event log, where the agent mirrors its
 //!   audit entries out of reach of the user's programs.
 //! - [`hello`]: Windows Hello, whose signature of a challenge is the key of quick unlock.
+//! - [`webauthn`]: asking a FIDO security key for an assertion through Windows' WebAuthn
+//!   service, which owns the device.
 //! - [`termination`]: hearing `SIGTERM`, Ctrl+C and a closing console in time to clean up.
 //! - [`terminal`]: reading a secret from the terminal a command runs in, without echo.
 //! - [`standard_input`]: standard input read without a buffer that would keep a secret,
@@ -88,5 +90,6 @@ pub mod standard_input;
 pub mod system_log;
 pub mod terminal;
 pub mod termination;
+pub mod webauthn;
 #[cfg(windows)]
 mod win32;

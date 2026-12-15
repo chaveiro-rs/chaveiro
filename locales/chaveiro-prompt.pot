@@ -802,6 +802,14 @@ msgid "{name} · vault"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · security key · new, compared with the defaults"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · security key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Key"
 msgstr ""
 
@@ -959,6 +967,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "{name} · {algorithm} · vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · {algorithm} · security key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

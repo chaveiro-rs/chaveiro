@@ -440,9 +440,19 @@ impl SecurityKeySource {
         path: &Path,
         authenticator: Arc<dyn Authenticator>,
     ) -> Result<(Self, PublicKeyInfo), KeyError> {
-        let listed = SecurityKeyFile::read(path)?;
+        Ok(Self::listing(path, SecurityKeyFile::read(path)?, authenticator))
+    }
+
+    /// Serves `listed`, which was read from the file at `path`, through `authenticator`.
+    /// For a caller that read the file before it had an authenticator to give.
+    #[must_use]
+    pub fn listing(
+        path: &Path,
+        listed: SecurityKeyFile,
+        authenticator: Arc<dyn Authenticator>,
+    ) -> (Self, PublicKeyInfo) {
         let public = listed.public.clone();
-        Ok((Self { path: path.to_path_buf(), listed, authenticator }, public))
+        (Self { path: path.to_path_buf(), listed, authenticator }, public)
     }
 
     /// Checks that the file still says what it said when the key was listed.
@@ -523,6 +533,56 @@ impl SigningSource for SecurityKeySource {
     }
 }
 
+/// The authenticator this system offers for security keys, or the reason it offers none,
+/// worded for the user.
+///
+/// # Errors
+///
+/// The reason, in the form `(what): expected X | received: Y`.
+pub fn platform_authenticator() -> Result<Arc<dyn Authenticator>, String> {
+    platform::authenticator()
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::sync::{Arc, OnceLock};
+
+    use chaveiro_platform::webauthn::{SystemWebAuthn, WebAuthnApi};
+
+    use super::Authenticator;
+    use super::webauthn::WebAuthnAuthenticator;
+
+    /// Windows' WebAuthn service, loaded at the first security key and kept: a reload asks
+    /// again, and the library stays loaded either way.
+    pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
+        static SERVICE: OnceLock<Result<Arc<dyn WebAuthnApi>, String>> = OnceLock::new();
+        let service = SERVICE.get_or_init(|| {
+            SystemWebAuthn::load().map(|service| Arc::new(service) as Arc<dyn WebAuthnApi>)
+        });
+        match service {
+            Ok(service) => Ok(Arc::new(WebAuthnAuthenticator::new(Arc::clone(service)))),
+            Err(reason) => Err(format!(
+                "(security key): expected the Windows WebAuthn service | received: {reason}"
+            )),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use std::sync::Arc;
+
+    use super::Authenticator;
+
+    pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
+        Err(format!(
+            "(security key): expected an authenticator for this system | received: none on {}; \
+             security keys are served on Windows only for now",
+            std::env::consts::OS
+        ))
+    }
+}
+
 /// The [`DeviceError`] for `error`, worded for the user. `timeout` is the one the request
 /// gave the device.
 fn device_error(error: &AuthenticatorError, timeout: Duration) -> DeviceError {
@@ -545,6 +605,8 @@ fn device_error(error: &AuthenticatorError, timeout: Duration) -> DeviceError {
         )),
     }
 }
+
+pub mod webauthn;
 
 #[cfg(test)]
 pub(crate) mod tests;

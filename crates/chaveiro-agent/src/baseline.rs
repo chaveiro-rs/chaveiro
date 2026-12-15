@@ -9,7 +9,7 @@
 //!
 //! # What it holds
 //!
-//! The name, fingerprint and policy of each key file served, the settings a reload
+//! The name, fingerprint and policy of each key file and security key served, the settings a reload
 //! compares (`agent.burst` and the settings of each vault, by its name) and
 //! `agent.prompter`. A vault key is
 //! not in it: its policy comes from its item, which the file can only tighten, and the
@@ -468,7 +468,7 @@ impl Approved {
         Self {
             keys: entries
                 .iter()
-                .filter(|entry| entry.kind == proto::KeySource::File)
+                .filter(|entry| entry.kind.policy_is_in_file())
                 .map(|entry| ApprovedKey {
                     name: entry.name.clone(),
                     fingerprint: entry.public.fingerprint.clone(),
@@ -587,7 +587,7 @@ impl Approved {
         {
             return true;
         }
-        entries.iter().filter(|entry| entry.kind == proto::KeySource::File).any(|entry| {
+        entries.iter().filter(|entry| entry.kind.policy_is_in_file()).any(|entry| {
             let held = self.policy_for(&entry.public.fingerprint, &entry.name);
             stricter_policy(&held, &entry.policy) != entry.policy
         })
@@ -999,7 +999,7 @@ impl ConfigBaseline {
     pub(crate) fn hold_back_entries(&self, entries: &mut [KeyEntry]) {
         let inner = self.inner();
         let Some(floor) = &inner.floor else { return };
-        for entry in entries.iter_mut().filter(|entry| entry.kind == proto::KeySource::File) {
+        for entry in entries.iter_mut().filter(|entry| entry.kind.policy_is_in_file()) {
             let approved = floor.policy_for(&entry.public.fingerprint, &entry.name);
             entry.policy = stricter_policy(&approved, &entry.policy);
         }

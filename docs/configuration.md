@@ -134,6 +134,44 @@ defaults are built around:
 
 Durations are written `30s`, `15m`, `8h`, `90d`, or combined as `1h30m`.
 
+### Security keys
+
+An entry with `source = "security-key"` serves a FIDO security key made with
+`ssh-keygen -t ed25519-sk` or `-t ecdsa-sk`, from its `id_*_sk` file. The file holds the
+public key and the handle the device derives its key from, not the key: the device keeps
+that, and signs when you touch it.
+
+```toml
+[keys.fido]
+source = "security-key"
+path = "~/.ssh/id_ed25519_sk"
+gate = "confirm"                  # none | confirm; the default is confirm
+origins = ["local"]
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `path` | required | The `id_ed25519_sk` or `id_ecdsa_sk` file. `~/` is your home directory. |
+| `gate` | `confirm` | `none` or `confirm`. The device asks for its own touch, and its PIN or biometric check when the key was made with `verify-required`, whatever the gate. `passphrase` and `master` are refused: the key has neither. |
+| `origins`, `burst`, `prompt` | as for a key file | |
+
+A security key is never unlocked, retained or locked, so `retain`, `max_retain`,
+`relock_on`, `allow_unencrypted`, `certificate` and the vault fields are refused on its
+entry. It appears in `chaveiro ssh keys` as `on device`, and `chaveiro ssh unlock`
+refuses it. A reload that adds one is compared with a key file's defaults, so a `gate` of
+`none` or a `forwarded:` origin on a new entry is asked first, as for any key.
+
+A file with a passphrase is refused: it holds nothing to protect, and the agent has nowhere
+to ask for it. Remove the passphrase with `ssh-keygen -p -N "" -f <path>`; the key on the
+device is unchanged. `chaveiro ssh import` does not take a security key file, since the
+vault stores private keys and this one has none.
+
+Only Windows serves security keys so far, through the system's WebAuthn service, which
+shows its own touch prompt. On Linux and macOS the entry is reported under `problems` with
+the reason, and the other keys are served. See
+[Keys a device keeps](security.md#keys-a-device-keeps) for what is checked, and
+[the Windows test recipe](security.md#trying-a-security-key-on-windows) to try one.
+
 ### Certificates
 
 A key can carry an OpenSSH user certificate, the way `ssh-keygen -s` issues one. The agent

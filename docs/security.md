@@ -146,9 +146,9 @@ No measure below closes these, at either level:
 
 - **Root using what is unlocked**, or reading what you type, as above. The only key root
   cannot carry away today is the [quick unlock](#quick-unlock) key, which Windows Hello
-  keeps in the TPM when the machine has one. SSH keys are served from files and vaults:
-  the agent does not sign with FIDO security keys (the `sk-` key types), and keeps no SSH
-  key in a TPM or an enclave yet (#207).
+  keeps in the TPM when the machine has one. SSH keys are served from files and vaults, and
+  on Windows from [a FIDO security key](#keys-a-device-keeps), whose private key root
+  cannot copy either; the agent keeps no SSH key in a TPM or an enclave yet (#207).
 - **Someone at your unlocked session.** The agent cannot tell them from you. A click
   approves for whoever clicks; a passphrase gate or `cli_gate = "master"` asks for
   something they would have to know. With quick unlock on, your Windows PIN also opens the
@@ -882,6 +882,98 @@ What a program of yours, or root, can do with such a key: copy the file, which i
 secret, and ask the agent or the device for signatures. Each signature still takes a touch
 on the device, unless the key was made with `no-touch-required`, and what the agent
 forwards is still held to the key's gate. Nobody can copy the private key off the device.
+
+The file is not a secret, so it does not take the agent to ask the device: any program
+running as you can read the file and put its handle to the system's WebAuthn service itself.
+What stops such a program is the touch, and the PIN of a `verify-required` key, which
+Windows asks for in its own prompt. The agent's gate and `origins` hold clients of the
+agent only. Root can do no more than that program: it cannot sign without the touch, and it
+cannot read the key, which was never in the computer's memory or on its disk.
+
+### On Windows
+
+Windows keeps the channels to a security key for itself, so the agent asks its WebAuthn
+service (`webauthn.dll` from System32, loaded when the first security key entry is
+loaded, and not at all without one) and Windows shows the touch and PIN prompt. The agent
+runs without elevation, as the service allows.
+
+- The request is an assertion for the key's application with the key handle as the one
+  allowed credential. The bytes the client asked to sign go in as the client data, which
+  Windows hashes with SHA-256: the hash OpenSSH gives a security key middleware, so the
+  signature is the one `sshd` checks.
+- A `verify-required` key asks Windows to require the PIN or biometric check; any other asks
+  it to discourage it. A key made with `no-touch-required` may still get a touch prompt,
+  since Windows asks for one; the agent does not depend on the touch it sees.
+- The prompt belongs to the foreground window, or to the console's. It cannot be restyled
+  or translated by the agent.
+- When the client goes away, the request is cancelled through the service's cancellation
+  identifier and the prompt closes. A request that ends neither by touch nor by its 30 s
+  timeout is cancelled 10 s after it. A client that is gone before the request reaches
+  Windows starts nothing, since a cancel sent early would find no request to end.
+- Windows answers one request at a time. If the service is slow to end one the client left,
+  the next gets `device-failed` with "a previous security key request is still open", and
+  works once Windows has ended the first.
+- Windows' answers are mapped to the reasons above: no key plugged in is `device-missing`,
+  a closed prompt `device-refused`, no touch `device-timeout`; a key the device does not
+  know and any other error are `device-failed`, with Windows' error code and name in
+  `detail`.
+- The agent's own hardening (code signed by Microsoft only, no dynamic code) stays on when
+  the library is loaded: the agent loads it, lists a security key and reaches the wait for
+  the touch with every mitigation in effect, from a shell that is not elevated. What the
+  hardening cannot check is what the Windows service does with the request, which is
+  Windows' to protect.
+
+### Trying a security key on Windows
+
+Without a key none of this can be tested, and CI has none, so the signing path is covered by
+tests against a scripted service and a scripted device. With a key, this checks the whole
+path, in a throwaway directory that touches neither your agent nor your configuration.
+
+1. Make a key for the test, without a passphrase. Windows' `ssh-keygen` asks the service,
+   and the key is made for the application `ssh:`:
+
+   ```powershell
+   $trial = Join-Path $env:TEMP 'chaveiro-security-key-trial'
+   New-Item -ItemType Directory -Force $trial | Out-Null
+   ssh-keygen -t ed25519-sk -N '""' -f "$trial\id_ed25519_sk"
+   ```
+
+2. Run the library test, which signs once and checks the signature as `sshd` does:
+
+   ```powershell
+   $env:CHAVEIRO_TEST_SECURITY_KEY = "$trial\id_ed25519_sk"
+   cargo test -p chaveiro-ssh --lib -- --ignored a_real_security_key_signs
+   ```
+
+   Touch the key when Windows asks, and type its PIN if it asks that.
+
+3. Run the agent on the key, with its own pipes and directories:
+
+   ```powershell
+   @"
+   [keys.fido]
+   source = "security-key"
+   path = "$($trial.Replace('\', '/'))/id_ed25519_sk"
+   gate = "none"
+   "@ | Out-File -Encoding ascii "$trial\config.toml"
+   $env:CHAVEIRO_CONFIG_DIR = $trial; $env:CHAVEIRO_STATE_DIR = "$trial\state"
+   $env:CHAVEIRO_CACHE_DIR = "$trial\cache"; $env:CHAVEIRO_PIPE_PREFIX = 'chaveiro-security-key-trial'
+   Start-Process chaveiro-agent -WindowStyle Hidden
+   chaveiro ssh keys                         # fido: on device
+   $env:SSH_AUTH_SOCK = '\\.\pipe\chaveiro-security-key-trial-agent'
+   'hello' | Out-File -Encoding ascii "$trial\data.txt"
+   ssh-keygen -Y sign -f "$trial\id_ed25519_sk.pub" -n file -U "$trial\data.txt"
+   cmd /c "ssh-keygen -Y check-novalidate -n file -s $trial\data.txt.sig < $trial\data.txt"
+   ```
+
+4. What to look for: the Windows prompt appears, and a touch signs; closing the prompt gives
+   `device-refused` in `chaveiro log`; unplugging the key first gives `device-missing`;
+   ending `ssh-keygen` while the prompt waits closes the prompt (`cancelled`); a PIN is asked
+   for a key made with `-O verify-required` and not for one made without; and the same
+   steps work from a shell that is not elevated.
+
+5. Stop the agent you started (`chaveiro stop` with the same environment) and delete
+   `$trial`; the key's file holds no secret.
 
 ## The audit log
 

@@ -792,6 +792,7 @@ pub(crate) fn ssh_key(status: &KeyStatus, policy_edit: SshKeyPolicyEdit) -> SshK
         source: match status.kind {
             KeySource::File => SshKeySource::File,
             KeySource::Vault => SshKeySource::Vault,
+            KeySource::SecurityKey => SshKeySource::SecurityKey,
         },
         state: match status.state {
             KeyState::Locked => SshKeyState::Locked,
