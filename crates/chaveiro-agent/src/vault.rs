@@ -3397,6 +3397,10 @@ pub(crate) mod tests {
         on_the_device: bool,
         /// See [`FakeVaultAccount::accepting_any_password`].
         accepts_any_password: bool,
+        /// See [`FakeVaultAccount::rewrapped_under`].
+        rewrapped_under: Option<String>,
+        /// See [`FakeVaultAccount::with_rotated_user_key`].
+        user_key_rotations: u8,
     }
 
     #[derive(Clone)]
@@ -3951,7 +3955,23 @@ pub(crate) mod tests {
                 server: Arc::new(FakeVaultServer::default()),
                 on_the_device: false,
                 accepts_any_password: false,
+                rewrapped_under: None,
+                user_key_rotations: 0,
             }
+        }
+
+        /// The cached account after the master password changed elsewhere and a sync
+        /// brought it: the same user key, now wrapped under `password`.
+        pub(crate) fn rewrapped_under(mut self, password: &str) -> Self {
+            self.rewrapped_under = Some(password.to_owned());
+            self
+        }
+
+        /// The cached account after the user key was rotated and a sync brought it: a
+        /// new user key, so every key derived from it differs.
+        pub(crate) fn with_rotated_user_key(mut self) -> Self {
+            self.user_key_rotations += 1;
+            self
         }
 
         /// The same account as one whose source accepts any password, as a server or a
@@ -4172,14 +4192,19 @@ pub(crate) mod tests {
                     .into(),
                 ));
             }
-            if password != MASTER_PASSWORD && !self.accepts_any_password {
+            let wrapping_password = self.rewrapped_under.as_deref().unwrap_or(MASTER_PASSWORD);
+            if password != wrapping_password && !self.accepts_any_password {
                 return Err(VaultError::WrongPassword);
             }
             let mut key = Zeroizing::new([0x5a_u8; 32]);
             for (slot, byte) in key.iter_mut().zip(label) {
                 *slot ^= byte;
             }
-            if password != MASTER_PASSWORD {
+            // A rotated user key makes every derived key another one.
+            for slot in key.iter_mut() {
+                *slot = slot.wrapping_add(self.user_key_rotations);
+            }
+            if password != wrapping_password {
                 for (slot, byte) in key.iter_mut().zip(password.bytes()) {
                     *slot = slot.wrapping_add(byte | 1);
                 }

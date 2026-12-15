@@ -113,6 +113,42 @@ fn a_source_that_makes_no_key_stops_the_question_instead_of_failing_it_open() {
 }
 
 #[test]
+fn a_bitwarden_account_rewrapped_under_a_new_password_takes_the_new_one_and_refuses_the_old() {
+    let baseline = baseline_verified_by(&FakeVaultAccount::locked());
+    // The master password changed elsewhere and a sync brought the re-wrapped user key:
+    // the user key is the same, so the key derived from it still verifies the baseline.
+    let (service, _changes) =
+        service(FakeVaultAccount::locked().rewrapped_under("the new master password"));
+
+    let new = judge_sealing_password(&baseline, &service, "the new master password");
+    let old = judge_sealing_password(&baseline, &service, MASTER_PASSWORD);
+
+    assert_eq!(new, Judgement::Accept, "(new password): expected Accept | received: {new:?}");
+    assert!(
+        matches!(old, Judgement::Wrong(_)),
+        "(old password after a re-wrap): expected Wrong | received: {old:?}"
+    );
+}
+
+#[test]
+fn a_rotated_user_key_approves_with_neither_password_until_a_baseline_is_made_again() {
+    let baseline = baseline_verified_by(&FakeVaultAccount::locked());
+    let (service, _changes) = service(
+        FakeVaultAccount::locked()
+            .rewrapped_under("the new master password")
+            .with_rotated_user_key(),
+    );
+
+    for password in ["the new master password", MASTER_PASSWORD] {
+        let judged = judge_sealing_password(&baseline, &service, password);
+        assert!(
+            matches!(judged, Judgement::Wrong(_)),
+            "(password {password:?} after a rotation): expected Wrong | received: {judged:?}"
+        );
+    }
+}
+
+#[test]
 fn neither_the_typed_password_nor_the_derived_key_outlive_the_check() {
     let account = FakeVaultAccount::locked();
     let key_bytes = *account

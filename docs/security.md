@@ -1642,8 +1642,16 @@ What a start does:
   - If the sealing vault's own source changed since the baseline, it refuses, since its
     cache may not be yours. A baseline sealed by a key file, or one not yet checked by an
     unlock, refuses too, saying why; a reload at a device with a dialog still works.
-  - After a rekey of the sealing vault the old master password still proves, since the
-    key that checked the baseline is the one kept; the new one does not.
+  - When the sealing vault's master password changes after the baseline was checked, the
+    answer depends on the backend, and the comparison is always against the key that
+    checked the baseline. A KeePass database derives the key from the typed password
+    and key file without opening the database, so only the password that made the
+    baseline's key proves; a new one does not. A Bitwarden account derives it from the
+    cached account (its KDF settings and wrapped user key). After a master password
+    change elsewhere, once a sync brings the re-wrapped user key, the new password
+    proves, since the user key is the same, and the old one is refused. After a user
+    key rotation neither does, and the command refuses until a baseline is checked
+    again at the next start.
   - It approves only a vault's source. Gates, retention, origins and every other
     loosening of a reload stay dialog-only. It refuses while a dialog can open, and with
     no terminal. Wrong guesses are limited like any secret question.
