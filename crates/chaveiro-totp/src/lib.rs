@@ -210,25 +210,7 @@ impl Totp {
     /// gone and another program decodes the same secret.
     #[must_use]
     pub fn secret_base32(&self) -> Zeroizing<String> {
-        const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        // Sized up front so growing never leaves a copy of the secret behind.
-        let mut out = Zeroizing::new(String::with_capacity(self.secret.len() * 8 / 5 + 2));
-        let (mut buffer, mut bits) = (0u32, 0u32);
-        for byte in self.secret.iter() {
-            buffer = (buffer << 8) | u32::from(*byte);
-            bits += 8;
-            while bits >= 5 {
-                bits -= 5;
-                let index = usize::try_from((buffer >> bits) & 31).unwrap_or(0);
-                out.push(char::from(ALPHABET.get(index).copied().unwrap_or(b'A')));
-            }
-            buffer &= (1 << bits) - 1;
-        }
-        if bits > 0 {
-            let index = usize::try_from((buffer << (5 - bits)) & 31).unwrap_or(0);
-            out.push(char::from(ALPHABET.get(index).copied().unwrap_or(b'A')));
-        }
-        out
+        base32_encode(&self.secret)
     }
 
     /// The hash algorithm.
@@ -285,6 +267,31 @@ impl Totp {
         }
         code
     }
+}
+
+/// `secret` as canonical base32 (RFC 4648 alphabet, no padding), for a secret that arrives in
+/// another encoding and is read here through [`Totp::parse`].
+#[must_use]
+pub fn base32_encode(secret: &[u8]) -> Zeroizing<String> {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    // Sized up front so growing never leaves a copy of the secret behind.
+    let mut out = Zeroizing::new(String::with_capacity(secret.len() * 8 / 5 + 2));
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for byte in secret {
+        buffer = (buffer << 8) | u32::from(*byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let index = usize::try_from((buffer >> bits) & 31).unwrap_or(0);
+            out.push(char::from(ALPHABET.get(index).copied().unwrap_or(b'A')));
+        }
+        buffer &= (1 << bits) - 1;
+    }
+    if bits > 0 {
+        let index = usize::try_from((buffer << (5 - bits)) & 31).unwrap_or(0);
+        out.push(char::from(ALPHABET.get(index).copied().unwrap_or(b'A')));
+    }
+    out
 }
 
 fn hmac_digest<M: Mac + KeyInit>(key: &[u8], message: &[u8]) -> Zeroizing<Vec<u8>> {
@@ -522,6 +529,29 @@ mod tests {
         let totp = Totp::parse("jbsw y3dp-ehpk 3pxp 1!").unwrap();
         assert_eq!(totp.secret_base32().as_str(), "JBSWY3DPEHPK3PXP");
         assert_eq!(Totp::parse("PIUDISEQYA").unwrap().secret_base32().as_str(), "PIUDISEQYA");
+    }
+
+    #[test]
+    fn base32_encode_is_the_canonical_form_the_parser_reads_back() {
+        // RFC 4648 section 10's vectors, without padding.
+        for (bytes, expected) in [
+            (b"".as_slice(), ""),
+            (b"f", "MY"),
+            (b"fo", "MZXQ"),
+            (b"foo", "MZXW6"),
+            (b"foob", "MZXW6YQ"),
+            (b"fooba", "MZXW6YTB"),
+            (b"foobar", "MZXW6YTBOI"),
+        ] {
+            assert_eq!(base32_encode(bytes).as_str(), expected, "(bytes {bytes:?})");
+        }
+        // Every length up to a few blocks, with all byte values: nothing is lost on the way.
+        let bytes: Vec<u8> = (0..=255).collect();
+        for length in 1..=bytes.len() {
+            let secret = &bytes[..length];
+            let parsed = Totp::parse(base32_encode(secret).as_str()).unwrap();
+            assert_eq!(parsed.secret.as_slice(), secret, "(length {length})");
+        }
     }
 
     #[test]

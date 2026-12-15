@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 
 use super::entries::{OTP_FIELD, STANDARD_FIELDS, custom_fields, is_extra_url, is_totp_field};
 use super::entry_totp::{keep_one_definition, login_totp_value, remove_definitions};
-use super::otp::keepass_otp_of;
+use super::otp::checked_otp_of;
 use crate::vault::WriteError;
 
 /// The string a login's one-time password is kept in.
@@ -247,7 +247,7 @@ pub(super) fn new_login(uuid: Uuid, item: &LoginItem) -> Result<NewEntry, WriteE
     fields.extend(url_strings(&item.uris));
     fields.push(NewField::new("Notes", item.notes.as_deref().map_or("", String::as_str)));
     if let Some(totp) = item.totp.as_deref().filter(|totp| !totp.is_empty()) {
-        let otp = keepass_otp_of(totp, &item.name);
+        let otp = checked_otp_of(totp, &item.name).map_err(WriteError::Refused)?;
         fields.push(NewField::new(OTP, otp.as_str()).protected(true));
     }
     fields.extend(custom);
@@ -422,7 +422,7 @@ pub(super) fn login_edit(
     match (secret_text(old.totp.as_ref()), secret_text(new.totp.as_ref())) {
         (before, after) if before == after => {}
         (_, Some(after)) if !after.is_empty() => {
-            let otp = keepass_otp_of(after, &new.name);
+            let otp = checked_otp_of(after, &new.name).map_err(WriteError::Refused)?;
             edit.set_fields.push(NewField::new(OTP, otp.as_str()).protected(true));
             // The strings of other programs would give the old code, or win over `otp`.
             keep_one_definition(entry, after, &mut edit);
