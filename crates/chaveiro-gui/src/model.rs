@@ -1074,9 +1074,16 @@ impl AppModel {
                             Some(words::refusal_words(tr!("list the items"), &error));
                     }
                 }
-                // Another read is already due (a folder write landed while this one was on
-                // its way): its answer is the one that carries the new folder paths. A read
-                // that failed does not hold the forms back for good.
+                // A change was announced while this read was on its way (a folder write
+                // landed): the read may predate it, and the poll that would start the next
+                // one skipped itself while this one ran. Read again now rather than at the
+                // poll after, which can be a minute away; that answer carries the new
+                // folder paths. A read that failed does not hold the forms back for good.
+                if self.items_stale && self.unlocked() {
+                    self.items_loading = true;
+                    self.items_stale = false;
+                    return vec![Effect::Run(Job::FetchItems)];
+                }
                 if !self.items_stale {
                     self.folder_panel.items_read();
                 }
@@ -2937,6 +2944,8 @@ impl AppModel {
             return None;
         }
         self.items_loading = true;
+        // This read starts after any change announced so far: none of them is left to read for.
+        self.items_stale = false;
         Some(Effect::Run(Job::FetchItems))
     }
 

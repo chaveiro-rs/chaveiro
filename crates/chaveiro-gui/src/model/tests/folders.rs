@@ -695,6 +695,37 @@ fn a_form_opened_after_a_rename_starts_from_the_new_path_not_the_old_one() {
     );
 }
 
+/// The agent announces a change as it writes. Whichever of the announcement and the answer
+/// to the write reaches the window first, the items are read after both, and the panel's
+/// actions come back: on a loaded machine the announcement landed while the first read
+/// was on its way, and nothing read again before the next poll, a minute away.
+#[test]
+fn the_items_are_read_again_when_the_agent_announces_a_change_beside_a_folder_write() {
+    let announcement =
+        || Event::Changed(DaemonEvent::Vault { change: VaultChange::Replaced, vault: None });
+    for announced_first in [false, true] {
+        let daemon = keepass_daemon(|_| {});
+        let (mut model, now) = open_panel(&daemon);
+        let (write, what) = folder_job(&rename(&mut model, now, "Work", "Job"));
+        if announced_first {
+            model.apply(announcement(), now);
+        }
+        let effects = answer(&mut model, &daemon, &Job::WriteFolder { write, what }, now);
+        if !announced_first {
+            // The first read is on its way.
+            model.apply(announcement(), now);
+        }
+        settle(&mut model, &daemon, effects, now);
+        let view = model.view(now).vault;
+        assert!(
+            view.writes.can_create,
+            "(announcement {}, then the reads): expected the New menu back | received: {:?}",
+            if announced_first { "before the answer" } else { "after the answer" },
+            view.writes
+        );
+    }
+}
+
 #[test]
 fn a_form_waits_for_the_items_after_every_kind_of_folder_change_that_went_through() {
     let daemon = keepass_daemon(|_| {});
