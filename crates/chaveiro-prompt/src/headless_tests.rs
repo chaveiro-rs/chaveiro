@@ -796,6 +796,10 @@ fn turning_quick_unlock_on_opens_on_the_password_field() {
 #[test]
 fn the_password_field_reports_when_it_gains_and_loses_the_keyboard() {
     let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    // The field also reports `true` every 250 ms while it has the keyboard. With the clock
+    // held that heartbeat never comes, however long a loaded machine takes to draw, and
+    // only the changes below are reported.
+    let _held_clock = display.hold_clock();
     let name = "vault-enable-quick-unlock.json";
     let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
         .unwrap_or_else(|error| panic!("{error}"));

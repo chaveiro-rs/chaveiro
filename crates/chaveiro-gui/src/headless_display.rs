@@ -71,17 +71,13 @@ impl DisplayClock {
 /// The display's clock while a test holds it, from [`HeadlessDisplay::hold_clock`]. The
 /// clock follows the wall clock again when this is dropped, so the next test on the thread
 /// finds it running.
-#[allow(
-    dead_code,
-    reason = "chaveiro-prompt compiles this file too, and its tests never hold the clock"
-)]
 pub(crate) struct HeldClock {
     clock: Rc<DisplayClock>,
 }
 
 #[allow(
     dead_code,
-    reason = "chaveiro-prompt compiles this file too, and its tests never hold the clock"
+    reason = "chaveiro-prompt compiles this file too, and its tests never move the clock"
 )]
 impl HeldClock {
     /// Moves the clock on by `by`, as if that much time had passed.
@@ -175,10 +171,6 @@ impl HeadlessDisplay {
 
     /// Stops the clock Slint's timers and animations run on where it is, until the
     /// returned guard is dropped; the guard moves it on.
-    #[allow(
-        dead_code,
-        reason = "chaveiro-prompt compiles this file too, and its tests never hold the clock"
-    )]
     pub(crate) fn hold_clock(&self) -> HeldClock {
         self.clock.hold();
         HeldClock { clock: Rc::clone(&self.clock) }
