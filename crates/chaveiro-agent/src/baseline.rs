@@ -916,6 +916,13 @@ struct Inner {
     /// daemon last looked: it approves each vault reading one of them that is now unlocked
     /// (see [`ConfigBaseline::take_approved_warnings`]).
     approved_warnings: BTreeSet<String>,
+    /// What each vault reads, by name, as the configuration said at start: the one source
+    /// an approval may name in the baseline for it.
+    configured_sources: BTreeMap<String, String>,
+    /// A source an approval named in the floor while the baseline waited for its unlock:
+    /// written by the offer that verifies it, since a source change loosens nothing and
+    /// would not be written otherwise.
+    sources_unwritten: bool,
 }
 
 /// Whether the vault called `name`, reading `identity` (or, for a record from before
@@ -992,6 +999,12 @@ impl ConfigBaseline {
             expected_keys: None,
             checking_vault: None,
             approved_warnings: BTreeSet::new(),
+            configured_sources: config
+                .vaults
+                .iter()
+                .map(|vault| (vault.name.clone(), vault.source.identity()))
+                .collect(),
+            sources_unwritten: false,
         };
         let on_approved_warning = Mutex::new(None);
         let read = file
@@ -1134,18 +1147,42 @@ impl ConfigBaseline {
         trusts(&self.inner(), name, Some(&source.identity()), Some(source.label()))
     }
 
-    /// Notes that a dialog the user approved named the vault called `name` with `source`:
-    /// a reload that listed it, or a warning about it. Written at once into a baseline
-    /// already written in this run, so it reads as approved at the next start.
-    pub(crate) fn approve_source(&self, name: &str, identity: &str) {
+    /// Notes that a dialog the user approved named the vault called `name` with `identity`:
+    /// a reload that listed it, or a warning about it. The baseline names that source from
+    /// now on where it already names the vault (the floor keeps the old one otherwise, so
+    /// no later write would carry the new), and is written at once when it already was in
+    /// this run, so the next start finds it approved too (#374). Returns whether the
+    /// baseline on disk names it now; a vault the baseline never knew is trusted for this
+    /// run only, since its settings were never approved. Only the source the vault reads
+    /// is ever named: another identity under its name is trusted for the run and recorded
+    /// nowhere. While the baseline waits for its unlock, the write is left to the offer
+    /// that verifies it.
+    pub(crate) fn approve_source(&self, name: &str, identity: &str) -> bool {
         let mut inner = self.inner();
-        if !inner.approved_sources.insert((name.to_owned(), identity.to_owned())) {
-            return;
+        inner.approved_sources.insert((name.to_owned(), identity.to_owned()));
+        let configured = inner.configured_sources.get(name).is_some_and(|read| read == identity);
+        let named = configured
+            && inner.floor.as_mut().is_some_and(|floor| floor.name_source(name, identity));
+        if !named {
+            return false;
         }
-        if !inner.unwritten && matches!(inner.standing, Standing::Recorded | Standing::Verified) {
-            let written = self.write(&inner);
-            inner.unwritten = !written;
+        if matches!(inner.standing, Standing::Waiting { .. }) {
+            inner.sources_unwritten = true;
+            return false;
         }
+        // A verified baseline whose file this run refused to load is still the one on
+        // disk: what the user approved here is a source, not that file.
+        if inner.unwritten
+            || !matches!(
+                inner.standing,
+                Standing::Recorded | Standing::Verified | Standing::Refused(_)
+            )
+        {
+            return false;
+        }
+        let written = self.write(&inner);
+        inner.unwritten = !written;
+        written
     }
 
     /// The vault whose master password a terminal approval of a vault source may ask for:
@@ -1217,31 +1254,6 @@ impl ConfigBaseline {
             }
             None => (whole(identity, Fit::Whole), None),
         }
-    }
-
-    /// Notes that the user approved, at a terminal, that the vault called `name` reads
-    /// `identity`: [`ConfigBaseline::approve_source`], and the baseline names that source
-    /// from now on where it already names the vault, so the next start finds it approved
-    /// too. Returns whether the baseline on disk names it now; a vault the baseline never
-    /// knew is trusted for this run only, since its settings were never approved.
-    pub(crate) fn approve_source_at_terminal(&self, name: &str, identity: &str) -> bool {
-        let mut inner = self.inner();
-        inner.approved_sources.insert((name.to_owned(), identity.to_owned()));
-        let named = inner.floor.as_mut().is_some_and(|floor| floor.name_source(name, identity));
-        // A verified baseline whose file this run refused to load is still the one on
-        // disk: what the user approved here is a source, not that file.
-        if !named
-            || inner.unwritten
-            || !matches!(
-                inner.standing,
-                Standing::Recorded | Standing::Verified | Standing::Refused(_)
-            )
-        {
-            return false;
-        }
-        let written = self.write(&inner);
-        inner.unwritten = !written;
-        written
     }
 
     /// Sets what runs once the user approved a warned dialog.
@@ -1489,10 +1501,12 @@ impl ConfigBaseline {
             }
             inner.stored = None;
             inner.standing = Standing::Verified;
-            // What a reload approved while the baseline waited, now that it is checked.
-            if inner.unwritten {
+            // What a reload approved while the baseline waited, and the sources a warning
+            // approved, now that it is checked.
+            if inner.unwritten || inner.sources_unwritten {
                 let written = self.write(&inner);
-                inner.unwritten = !written;
+                inner.unwritten = inner.unwritten && !written;
+                inner.sources_unwritten = !written;
             }
             Offer::Verified
         } else {

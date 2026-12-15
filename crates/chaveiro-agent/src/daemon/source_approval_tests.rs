@@ -191,7 +191,7 @@ fn after_a_first_session(label: &str, config: &str, two: bool) -> Sandbox {
 }
 
 #[test]
-fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() {
+fn a_changed_server_names_both_in_the_login_dialog_and_the_approved_login_is_recorded() {
     let sandbox = after_a_first_session(
         "source-changed-server",
         &server_vault("https://vault.example.com"),
@@ -248,17 +248,18 @@ fn a_changed_server_names_both_in_the_login_dialog_until_a_reload_approves_it() 
          {record}"
     );
 
-    // The user approves the file in the reload dialog, which asks about the vault: the
-    // warning goes, and a second unlock records nothing.
+    // The login dialog named both servers and was approved: that approval is recorded (#374),
+    // so a reload has nothing left to ask about and the warning is gone, and a second
+    // unlock records nothing.
+    assert_eq!(default.service.unapproved_source(), None, "(after the login): expected approved");
     let reloaded = call(&second, None, &Request::Reload);
     assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received: {reloaded:?}");
-    let proto::Action::ReloadConfiguration { settings, .. } = &dialog.shown()[1].action else {
-        panic!("(second dialog): expected the reload | received: {:?}", dialog.shown()[1].action);
-    };
     assert_eq!(
-        settings.iter().map(|change| change.setting.as_str()).collect::<Vec<_>>(),
-        ["vault"],
-        "(reload dialog): expected the vault asked about"
+        dialog.shown().len(),
+        1,
+        "(dialogs): expected the reload to ask nothing about a source the login approved | \
+         received: {:?}",
+        dialog.shown().iter().map(|request| &request.action).collect::<Vec<_>>()
     );
     assert_eq!(default.service.unapproved_source(), None, "(after the reload): expected approved");
     call(&second, None, &Request::VaultLock);

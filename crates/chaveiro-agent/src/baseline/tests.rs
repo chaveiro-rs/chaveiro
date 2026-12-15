@@ -2315,7 +2315,7 @@ fn a_source_approved_at_a_terminal_is_named_by_the_baseline_the_next_start_reads
     );
     assert!(!next.names_verified("work", &identity), "(work): expected the baseline not to");
 
-    assert!(next.approve_source_at_terminal("work", &identity), "(approval): expected it recorded");
+    assert!(next.approve_source("work", &identity), "(approval): expected it recorded");
     assert!(next.trusts("work", &source), "(after): expected the source trusted in this run");
 
     let later = next_start_checking_the_default_vault(&file, &after);
@@ -2329,6 +2329,96 @@ fn a_source_approved_at_a_terminal_is_named_by_the_baseline_the_next_start_reads
     assert!(!later.trusts("work", &other), "(another source): expected it untrusted");
 }
 
+/// #374: a warning the user approved in its dialog is recorded like one approved at a
+/// terminal, whether the standing is verified or the file was refused, so the next start
+/// trusts the source without warning again.
+#[test]
+fn a_warning_approved_in_its_dialog_is_named_by_the_baseline_the_next_start_reads() {
+    for refused in [false, true] {
+        let standing = if refused { "refused" } else { "verified" };
+        let before = two_vault_text("https://work");
+        let after = two_vault_text("https://changed.example");
+        let file = recorded_by_the_default_vault(&before, 7);
+        let next = next_start_checking_the_default_vault(&file, &after);
+        assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+        if refused {
+            next.refused("the file loosens work".to_owned());
+        }
+        let source = config_of(&after).vault("work").unwrap().source.clone();
+        assert!(
+            next.unapproved_source("work", &source).is_some(),
+            "({standing}): expected the changed source warned before the approval"
+        );
+
+        next.approve_source("work", &source.identity());
+        assert_eq!(
+            next.unapproved_source("work", &source),
+            None,
+            "({standing}): expected no warning in this run"
+        );
+
+        let later = next_start_checking_the_default_vault(&file, &after);
+        assert_eq!(later.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified, "({standing})");
+        assert_eq!(
+            later.unapproved_source("work", &source),
+            None,
+            "({standing}): expected the approved source named by the baseline at the next start"
+        );
+        let other = config_of(&two_vault_text("https://third.example"))
+            .vault("work")
+            .unwrap()
+            .source
+            .clone();
+        assert!(
+            later.unapproved_source("work", &other).is_some(),
+            "({standing}): expected another source still warned"
+        );
+    }
+}
+
+/// Review of #377: a warning approved before the unlock that verifies the baseline is
+/// written by that unlock, since a changed source loosens nothing and nothing else would.
+#[test]
+fn a_warning_approved_while_the_baseline_waits_is_written_when_it_verifies() {
+    let before = two_vault_text("https://work");
+    let after = two_vault_text("https://changed.example");
+    let file = recorded_by_the_default_vault(&before, 7);
+    let next = next_start_checking_the_default_vault(&file, &after);
+    let source = config_of(&after).vault("work").unwrap().source.clone();
+
+    // The warned dialog of `work` is approved before the default vault's unlock.
+    next.approve_source("work", &source.identity());
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified, "(verifying unlock)");
+
+    let later = next_start_checking_the_default_vault(&file, &after);
+    assert_eq!(later.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified, "(next start)");
+    assert_eq!(
+        later.unapproved_source("work", &source),
+        None,
+        "(next start): expected the source approved while waiting to be named by the baseline"
+    );
+}
+
+/// Review of #377: an approval names in the baseline only what the vault reads.
+#[test]
+fn an_approval_of_a_source_the_vault_does_not_read_is_never_recorded() {
+    let before = two_vault_text("https://work");
+    let file = recorded_by_the_default_vault(&before, 7);
+    let next = next_start_checking_the_default_vault(&file, &before);
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+
+    let elsewhere = "bitwarden https://elsewhere.example ana@example.com";
+    assert!(!next.approve_source("work", elsewhere), "(another source): expected nothing recorded");
+    let later = next_start_checking_the_default_vault(&file, &before);
+    assert_eq!(later.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+    let work = config_of(&before).vault("work").unwrap().source.clone();
+    assert!(later.trusts("work", &work), "(next start): expected the approved source kept");
+    assert!(
+        !later.names_verified("work", elsewhere),
+        "(next start): expected the other source not named"
+    );
+}
+
 #[test]
 fn a_vault_the_baseline_never_knew_is_trusted_for_the_run_only() {
     let before = "[vaults.default]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n";
@@ -2339,7 +2429,7 @@ fn a_vault_the_baseline_never_knew_is_trusted_for_the_run_only() {
     let source = config_of(&after).vault("work").unwrap().source.clone();
 
     assert!(
-        !next.approve_source_at_terminal("work", &source.identity()),
+        !next.approve_source("work", &source.identity()),
         "(a vault added to the file): expected nothing recorded: its settings were never approved"
     );
     assert!(next.trusts("work", &source), "(this run): expected it trusted");
