@@ -68,6 +68,7 @@ mod create;
 mod entries;
 mod mapping;
 mod move_check;
+mod otp;
 mod quick;
 mod rekey;
 mod remembered;

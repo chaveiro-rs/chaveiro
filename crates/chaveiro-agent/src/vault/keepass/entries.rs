@@ -766,6 +766,11 @@ fn totp_of(entry: &Entry) -> Option<Result<Totp, String>> {
     }
     let seed = filled(entry, LEGACY_TOTP_SEED)?;
     let settings = filled(entry, LEGACY_TOTP_SETTINGS).unwrap_or("30;6");
+    // `period;S` is Steam's generator, as KeePassXC writes it: five characters, and the period
+    // is not read.
+    if settings.split_once(';').is_some_and(|(_, encoder)| encoder == "S") {
+        return Some(parse(&Zeroizing::new(format!("steam://{seed}"))));
+    }
     let numbers = settings.split_once(';').filter(|(period, digits)| {
         let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
         is_number(period) && is_number(digits)
