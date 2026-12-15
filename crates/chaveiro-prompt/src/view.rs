@@ -1115,6 +1115,10 @@ fn move_facts(
                 "the protection of {string}; the new entry keeps it unprotected",
                 string = string
             ),
+            LeftBehind::LeftOut { what } => tr!(
+                "the {what} of the original; the item it merges into keeps its own",
+                what = what
+            ),
         };
         facts.push(Fact { label: tr!("Not moved"), value, caution: true });
     }
@@ -3373,6 +3377,46 @@ mod tests {
         let looser = describe(&vault_write_request(Ask::Confirm, looser));
         assert_eq!(looser.emblem, Emblem::Caution);
         assert!(looser.starts_on_deny(), "(looser merge): expected the keyboard on deny");
+    }
+
+    #[test]
+    fn a_value_a_merge_leaves_out_is_a_not_moved_line_naming_it() {
+        let merge = Action::MoveItem {
+            from: "home".into(),
+            to: "work".into(),
+            into: Some("GitHub (work)".into()),
+            changes: Vec::new(),
+            left_behind: vec![
+                LeftBehind::LeftOut { what: "user name".into() },
+                LeftBehind::LeftOut { what: "field team".into() },
+            ],
+            deletes_for_good: false,
+            looser: false,
+        };
+        let view = describe(&vault_write_request(Ask::Confirm, merge));
+        let left_out: Vec<(&str, &str, bool)> = view
+            .facts
+            .iter()
+            .filter(|fact| fact.label == "Not moved")
+            .map(|fact| (fact.label, fact.value.as_str(), fact.caution))
+            .collect();
+        assert_eq!(
+            left_out,
+            [
+                (
+                    "Not moved",
+                    "the user name of the original; the item it merges into keeps its own",
+                    true
+                ),
+                (
+                    "Not moved",
+                    "the field team of the original; the item it merges into keeps its own",
+                    true
+                ),
+            ],
+            "(merge): expected each value left out named | received: {:?}",
+            view.facts
+        );
     }
 
     fn folder_write_request(ask: Ask, action: Action) -> PromptRequest {

@@ -221,6 +221,84 @@ fn the_dialog_names_the_target_item_and_what_changes_and_no_value_reaches_a_log(
     assert_no_secret("audit", &audit);
 }
 
+/// What the target's pick sets aside or leaves out is in the target or named: the original
+/// goes to the trash, so a value that is nowhere is lost.
+#[test]
+fn a_pick_of_target_sets_the_sources_secrets_aside_and_names_what_it_leaves_out() {
+    const TARGET_TOTP: &str = "WORKTOTPSECRET234";
+    let work = LoginItem {
+        totp: Some(Zeroizing::new(TARGET_TOTP.into())),
+        username: Some("octo-work".into()),
+        ..work_github()
+    };
+    let moving = Moving::two(
+        "merge-target-pick",
+        home_with_github(),
+        FakeVaultAccount::locked().with_content(TARGET_ID, &EditableItem::Login(work)),
+        &[DialogAnswer::Approve],
+    );
+    let mut given = picks(VaultMergeKeep::Target, VaultMergeKeep::Target, VaultMergeKeep::Target);
+    given.push(pick("totp", VaultMergeKeep::Target));
+    given.push(pick("username", VaultMergeKeep::Target));
+    moved(moving.merge_item("home", "GitHub", "work", "GitHub", given));
+
+    let work = moving.server("work");
+    let login = work.written_login(TARGET_ID).expect("(work): the merged login");
+    assert_eq!(login.totp.as_deref().map(String::as_str), Some(TARGET_TOTP));
+    assert_eq!(field_text(&login, "totp (from home)").as_deref(), Some("JBSWY3DPEHPK3PXP"));
+    assert_eq!(field_text(&login, "pin (from home)").as_deref(), Some(HIDDEN_PIN));
+    assert_eq!(work.earlier_passwords_of(TARGET_ID), [PASSWORD]);
+
+    // The dialog and the audit record name what is left out, and the notes are not a secret
+    // to name but the text of one.
+    let shown = moving.shown();
+    let prompt::Action::MoveItem { left_behind, .. } = &shown[0].action else {
+        panic!("(dialog): expected a move | received: {:?}", shown[0].action);
+    };
+    for expected in ["user name", "notes"] {
+        assert!(
+            left_behind.contains(&prompt::LeftBehind::LeftOut { what: expected.to_owned() }),
+            "(dialog): expected {expected:?} left out | received: {left_behind:?}"
+        );
+    }
+    let audit = moving.audit();
+    for expected in ["user name left out", "notes left out", "hidden field totp (from home)"] {
+        assert!(audit.contains(expected), "(audit): expected {expected:?} | received: {audit}");
+    }
+    assert_no_secret("dialog", &format!("{:?}", shown[0].action));
+    assert_no_secret("audit", &audit);
+    assert!(!audit.contains(TARGET_TOTP) && !audit.contains("octo-work"), "{audit}");
+}
+
+/// An earlier merge left `password (from home)` in the item that moves: a pick of both on
+/// the password would set the moved one aside under the same name and the source's field
+/// would erase it.
+#[test]
+fn a_source_field_named_like_the_value_a_pick_of_both_adds_is_refused_and_nothing_is_written() {
+    let mut earlier = github();
+    earlier.fields.push(CustomField::hidden(
+        "password (from home)",
+        Zeroizing::new("from-an-earlier-merge".into()),
+    ));
+    let moving = Moving::two(
+        "merge-set-aside-name-taken",
+        FakeVaultAccount::locked().with_content("login-1", &EditableItem::Login(earlier)),
+        work_with_github(),
+        &[DialogAnswer::Approve],
+    );
+    let error = refused(moving.merge_item(
+        "home",
+        "GitHub",
+        "work",
+        "GitHub",
+        picks(VaultMergeKeep::Both, VaultMergeKeep::Target, VaultMergeKeep::Target),
+    ));
+    assert_eq!(error.reason.as_deref(), Some("not-mergeable"), "{}", error.message);
+    assert!(error.message.contains("\"password (from home)\""), "{}", error.message);
+    assert!(moving.shown().is_empty(), "(dialog): expected none");
+    assert!(moving.server("work").writes().is_empty() && moving.server("home").writes().is_empty());
+}
+
 #[test]
 fn a_conflict_without_a_pick_or_a_pick_that_fits_nothing_is_refused_before_the_dialog() {
     let moving = merging("merge-invalid-picks");

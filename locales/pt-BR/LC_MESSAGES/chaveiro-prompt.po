@@ -564,6 +564,9 @@ msgstr "a verificação de qualidade da senha, desligada; a nova entrada a tem l
 msgid "the protection of {string}; the new entry keeps it unprotected"
 msgstr "a proteção de {string}; a nova entrada o guarda sem proteção"
 
+msgid "the {what} of the original; the item it merges into keeps its own"
+msgstr "{what} do original; o item em que é mesclado mantém o seu"
+
 msgid "Not moved"
 msgstr "Não movido"
 

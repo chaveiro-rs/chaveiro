@@ -436,7 +436,12 @@ pub(crate) fn move_item(
                 .to_owned(),
             ));
         }
-        if again.left_behind != prepared.left_behind {
+        // What a merge leaves out is told by the values compared above, not by the vault.
+        let promised = prepared
+            .left_behind
+            .iter()
+            .filter(|part| !matches!(part, prompt::LeftBehind::LeftOut { .. }));
+        if !again.left_behind.iter().eq(promised) {
             return Err(changed(
                 "what stays with the original changed since the dialog".to_owned(),
             ));
@@ -1016,7 +1021,7 @@ fn prepare_merge(
     let context = format!("{OPERATION} {:?} into {:?}", shown_name(found), shown_name(into));
     let (before, revision) = read_target(route, into, &context)?;
     let merged = merge::merge(&read.read, &before, picks, &source.name, &context)?;
-    let merge::Merged { item: merged, earlier_password, changed } = merged;
+    let merge::Merged { item: merged, earlier_password, changed, discarded } = merged;
     let merge = Merge { before, merged, earlier_password, revision };
     // The target must be able to hold the result as it is, and not read part of it as a
     // field reference to another entry.
@@ -1044,12 +1049,20 @@ fn prepare_merge(
             named.join(", "),
         ));
     }
-    let parts = if changed.is_empty() { vec!["nothing new".to_owned()] } else { changed.clone() };
+    // What the target's pick leaves out is named in the dialog and the audit record, so the
+    // user sees it before the original goes to the trash.
+    let mut parts = changed.clone();
+    parts.extend(discarded.iter().map(|what| format!("{what} left out")));
+    if parts.is_empty() {
+        parts.push("nothing new".to_owned());
+    }
     let changes = changed.iter().map(|part| named(part)).collect();
+    let mut left_behind = merge_left_behind(read.left_behind);
+    left_behind.extend(discarded.into_iter().map(|what| prompt::LeftBehind::LeftOut { what }));
     Ok(Prepared {
         content: MovedContent::Item(read.read),
         changes,
-        left_behind: merge_left_behind(read.left_behind),
+        left_behind,
         parts,
         revision: read.revision,
         merge: Some(merge),

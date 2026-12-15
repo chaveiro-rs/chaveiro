@@ -857,6 +857,12 @@ pub enum LeftBehind {
         /// The string: `Title`, `UserName`, `URL` or `Notes`.
         string: String,
     },
+    /// A value of the item that moves which a merge leaves out because the user kept the one
+    /// of the item it merges into. Only its name travels, never the value.
+    LeftOut {
+        /// What is left out, as the dialog names a change: `user name`, `notes`, `field team`.
+        what: String,
+    },
 }
 
 /// The SSH user certificate an [`Action::SshLogin`] presents. The daemon has not verified

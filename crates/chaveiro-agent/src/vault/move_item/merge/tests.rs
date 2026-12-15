@@ -57,6 +57,13 @@ fn all_picks(keep: VaultMergeKeep) -> Vec<VaultMergePick> {
     vec![pick("password", keep), pick("notes", keep), pick("field:pin", keep)]
 }
 
+/// [`all_picks`] and a pick for the TOTP, for a target that holds another one.
+fn all_picks_with_totp(keep: VaultMergeKeep) -> Vec<VaultMergePick> {
+    let mut picks = all_picks(keep);
+    picks.push(pick("totp", keep));
+    picks
+}
+
 fn merged_login(picks: &[VaultMergePick]) -> (LoginItem, Merged) {
     let merged = merge(
         &EditableItem::Login(source_login()),
@@ -187,7 +194,163 @@ fn what_only_the_source_has_is_added_and_the_rest_of_the_target_is_kept() {
     assert_eq!(text_of(field_named(&login, "team")).as_deref(), Some("platform"));
     assert_eq!(text_of(field_named(&login, "region")).as_deref(), Some("eu"));
     assert_eq!(login.name, "GitHub");
-    assert_eq!(merged.changed, ["TOTP", "URI", "field team", "password history"]);
+    // The target's pick sets the source's hidden `pin` aside in a field of its own; the notes
+    // it leaves out are in `discarded`, and neither is in the other's list.
+    assert_eq!(
+        merged.changed,
+        ["TOTP", "URI", "hidden field pin (from home)", "field team", "password history"]
+    );
+    assert_eq!(merged.discarded, ["notes"]);
+}
+
+#[test]
+fn a_pick_of_target_keeps_the_sources_totp_in_a_hidden_field() {
+    let mut target = target_login();
+    target.totp = secret("TARGETTOTPSECRET");
+    let merged = merge(
+        &EditableItem::Login(source_login()),
+        &EditableItem::Login(target),
+        &all_picks_with_totp(VaultMergeKeep::Target),
+        "home",
+        "vault move",
+    )
+    .unwrap();
+    let EditableItem::Login(login) = merged.item.clone() else { panic!("(merged item): a login") };
+    assert_eq!(login.totp.as_deref().map(String::as_str), Some("TARGETTOTPSECRET"));
+    let kept = field_named(&login, "totp (from home)");
+    assert!(
+        matches!(&kept.value, CustomValue::Hidden(Some(value)) if value.as_str() == "JBSWY3DPEHPK3PXP"),
+        "(totp field): expected a hidden field holding the source's TOTP | received: {:?}",
+        kept.value
+    );
+    assert!(
+        merged.changed.contains(&"hidden field totp (from home)".to_owned()),
+        "(changed): expected the set-aside TOTP named | received: {:?}",
+        merged.changed
+    );
+    assert!(!merged.discarded.iter().any(|name| name.contains("totp")), "{:?}", merged.discarded);
+}
+
+#[test]
+fn a_pick_of_target_names_every_other_value_it_leaves_out_and_keeps_no_text_of_it() {
+    let mut source = source_login();
+    source.username = Some("source-user".into());
+    source.fields.push(CustomField::boolean("active", true));
+    let mut target = target_login();
+    target.fields.push(CustomField::boolean("active", false));
+    let merged = merge(
+        &EditableItem::Login(source),
+        &EditableItem::Login(target),
+        &[
+            pick("username", VaultMergeKeep::Target),
+            pick("password", VaultMergeKeep::Target),
+            pick("notes", VaultMergeKeep::Target),
+            pick("field:pin", VaultMergeKeep::Target),
+            pick("field:active", VaultMergeKeep::Target),
+        ],
+        "home",
+        "vault move",
+    )
+    .unwrap();
+    assert_eq!(merged.discarded, ["user name", "notes", "checkbox active"]);
+    let words = format!("{merged:?}");
+    for value in ["source-user", "source notes", SOURCE_PASSWORD, TARGET_PASSWORD, "pin-source"] {
+        assert!(!words.contains(value), "(merged debug): expected no value | received: {words}");
+    }
+}
+
+#[test]
+fn a_pick_of_source_or_both_leaves_nothing_out() {
+    for keep in [VaultMergeKeep::Source, VaultMergeKeep::Both] {
+        let (_, merged) = merged_login(&all_picks(keep));
+        assert!(
+            merged.discarded.is_empty(),
+            "(left out under {keep:?}): expected none | received: {:?}",
+            merged.discarded
+        );
+    }
+}
+
+#[test]
+fn a_source_field_already_named_like_a_set_aside_value_is_refused_and_nothing_is_lost() {
+    // An earlier merge from this vault left `password (from home)` in the source.
+    let mut source = source_login();
+    // Without the guard the source's field would land on the set-aside password.
+    source.fields.push(CustomField::hidden("password (from home)", Zeroizing::new("old".into())));
+    let refusal = merge(
+        &EditableItem::Login(source),
+        &EditableItem::Login(target_login()),
+        &all_picks(VaultMergeKeep::Both),
+        "home",
+        "vault move",
+    )
+    .unwrap_err();
+    assert_eq!(refusal.reason, "not-mergeable");
+    assert!(
+        refusal.error.message.contains("\"password (from home)\""),
+        "(refusal): expected the field named | received: {}",
+        refusal.error.message
+    );
+    // The same name from a pick of target: a TOTP set aside meets a source field of its name.
+    let mut target = target_login();
+    target.totp = secret("TARGETTOTPSECRET");
+    let mut source = source_login();
+    source.fields.push(CustomField::text("totp (from home)", "x"));
+    let refusal = merge(
+        &EditableItem::Login(source),
+        &EditableItem::Login(target),
+        &all_picks_with_totp(VaultMergeKeep::Target),
+        "home",
+        "vault move",
+    )
+    .unwrap_err();
+    assert_eq!(refusal.reason, "not-mergeable");
+}
+
+#[test]
+fn two_values_set_aside_never_share_a_name() {
+    // A custom field is named like the other value a pick would set aside under that name.
+    let mut source = source_login();
+    source.fields = vec![CustomField::text("username", "source-side")];
+    let mut target = target_login();
+    target.fields = vec![CustomField::text("username", "target-side")];
+    source.username = Some("source-user".into());
+    let refusal = merge(
+        &EditableItem::Login(source),
+        &EditableItem::Login(target),
+        &[
+            pick("username", VaultMergeKeep::Both),
+            pick("field:username", VaultMergeKeep::Both),
+            pick("password", VaultMergeKeep::Target),
+            pick("notes", VaultMergeKeep::Target),
+        ],
+        "home",
+        "vault move",
+    )
+    .unwrap_err();
+    assert_eq!(refusal.reason, "not-mergeable");
+    assert!(
+        refusal.error.message.contains("\"username (from home)\""),
+        "(refusal): expected the shared name | received: {}",
+        refusal.error.message
+    );
+}
+
+#[test]
+fn putting_a_field_over_the_name_of_a_set_aside_value_is_refused() {
+    let mut fields = vec![CustomField::text("region", "eu")];
+    let aside = vec!["password (from home)".to_owned()];
+    let refusal = put_field(
+        &mut fields,
+        CustomField::text("password (from home)", "x"),
+        &aside,
+        "vault move",
+    )
+    .unwrap_err();
+    assert_eq!(refusal.reason, "not-mergeable");
+    assert_eq!(fields.len(), 1, "(fields): expected the list untouched | received: {fields:?}");
+    put_field(&mut fields, CustomField::text("region", "us"), &aside, "vault move").unwrap();
+    assert_eq!(text_of(&fields[0]).as_deref(), Some("us"));
 }
 
 #[test]

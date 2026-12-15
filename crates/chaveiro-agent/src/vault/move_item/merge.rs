@@ -12,6 +12,12 @@
 //! values stay as they are; two held values that differ are a conflict, and the caller picks
 //! per conflict which stays. The addresses of a login are a set: the target's, then the ones
 //! only the source has, and they never conflict. Custom fields are matched by name.
+//!
+//! The source goes to the trash once the merge is written, so no value of it may vanish
+//! without a trace. When the target's value wins, a password of the source goes to the
+//! target's history, a TOTP secret or hidden field is set aside in a hidden field named
+//! `<field> (from <vault>)` (as a pick of both does), and anything else is named in
+//! [`Merged::discarded`] for the dialog and the audit record.
 
 use chaveiro_proto::{VaultMergeField, VaultMergeKeep, VaultMergePick};
 use chaveiro_vault::model::{CustomField, CustomValue, LoginItem, LoginUri, NoteItem, UriMatch};
@@ -303,6 +309,10 @@ pub(super) struct Merged {
     pub(super) earlier_password: Option<Zeroizing<String>>,
     /// What changes in the target, by name: the lines of the dialog and the audit record.
     pub(super) changed: Vec<String>,
+    /// The values of the source that go nowhere because the target's was picked, by name:
+    /// shown in the dialog as left out and written in the audit record. A source password
+    /// is in the target's history, and a secret is set aside in a field, so neither is here.
+    pub(super) discarded: Vec<String>,
 }
 
 impl std::fmt::Debug for Merged {
@@ -310,6 +320,7 @@ impl std::fmt::Debug for Merged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Merged")
             .field("changed", &self.changed)
+            .field("discarded", &self.discarded)
             .field("earlier_password", &self.earlier_password.as_ref().map(|_| "<redacted>"))
             .finish_non_exhaustive()
     }
@@ -413,12 +424,80 @@ fn parts_of(item: &mut EditableItem) -> Option<Parts<'_>> {
     }
 }
 
-/// Puts `field` in `fields`, over the one of its name.
-fn put_field(fields: &mut Vec<CustomField>, field: CustomField) {
+/// Puts `field` in `fields`, over the one of its name, unless a value set aside holds that
+/// name: the put would erase it.
+fn put_field(
+    fields: &mut Vec<CustomField>,
+    field: CustomField,
+    set_aside_names: &[String],
+    context: &str,
+) -> Result<(), Refusal> {
+    if let Some(name) =
+        field.name.as_deref().filter(|name| set_aside_names.iter().any(|n| n == name))
+    {
+        return Err(not_mergeable(
+            context,
+            "no field named like the one a merge sets a value aside in",
+            format!("a field named {name:?} would replace it"),
+        ));
+    }
     match fields.iter_mut().find(|other| other.name == field.name) {
         Some(other) => *other = field,
         None => fields.push(field),
     }
+    Ok(())
+}
+
+/// What a merge does with one field both items hold differently, or only the source holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// The source's value goes in the target, over the target's if it has one.
+    Take,
+    /// The target's password stays; the source's goes in the target's password history.
+    History,
+    /// The target's value stays; the source's goes in a hidden or shown field of its own.
+    SetAside,
+    /// The target's value stays; the source's goes nowhere and the dialog and audit name it.
+    Discard,
+}
+
+/// What happens to the source's value of `row`, which the source holds and the target either
+/// lacks or holds differently.
+fn fate_of(row: &Row, keep: Option<VaultMergeKeep>, source: &View<'_>) -> Fate {
+    if !row.in_target || keep == Some(VaultMergeKeep::Source) {
+        return Fate::Take;
+    }
+    if keep == Some(VaultMergeKeep::Both) {
+        return Fate::SetAside;
+    }
+    // The target's value wins. A secret of the source is kept as a hidden field, since the
+    // original may be deleted for good; a password goes in the history; the rest is named.
+    match &row.key {
+        FieldKey::Password => Fate::History,
+        FieldKey::Totp => Fate::SetAside,
+        FieldKey::Custom(name)
+            if source
+                .field(name)
+                .is_some_and(|field| matches!(field.value, CustomValue::Hidden(Some(_)))) =>
+        {
+            Fate::SetAside
+        }
+        _ => Fate::Discard,
+    }
+}
+
+/// The name of `key` for the field a set-aside value goes in, as `<name> (from <vault>)`.
+fn set_aside_name(key: &FieldKey, source_vault: &str) -> String {
+    let display = match key {
+        FieldKey::Username => "username",
+        FieldKey::Password => "password",
+        FieldKey::Totp => "totp",
+        FieldKey::Notes => "notes",
+        FieldKey::Custom(name) => name,
+        // An address never conflicts, so it is never set aside.
+        FieldKey::Uri(_) => "address",
+    };
+    format!("{display} (from {source_vault})")
 }
 
 /// The target as it is once `source` is merged into it and `picks` decide each conflict.
@@ -438,38 +517,68 @@ pub(super) fn merge(
     let rows = rows_of(&source_view, &target_view);
     let chosen = picks_by_field(&rows, picks, context)?;
 
+    // What happens to each value of the source that the target does not already hold.
+    let fates: Vec<(&Row, Fate)> = rows
+        .iter()
+        .filter(|row| row.in_source && !row.same)
+        .map(|row| (row, fate_of(row, chosen.get(&row.key.name()).copied(), &source_view)))
+        .collect();
+    // A value set aside goes in a field named after it. A name an item already has would
+    // lose one of the two values, so no field of either item may carry it, and no two may
+    // share it. This is checked before anything is applied: the fields of the source that
+    // come over later would otherwise land on it.
+    let mut set_aside_names: Vec<String> = Vec::new();
+    for (row, _) in fates.iter().filter(|(_, fate)| *fate == Fate::SetAside) {
+        let name = set_aside_name(&row.key, source_vault);
+        let taken = set_aside_names.contains(&name)
+            || source_view.field(&name).is_some()
+            || target_view.field(&name).is_some();
+        if taken {
+            return Err(not_mergeable(
+                context,
+                "no field named like the one a merge sets a value aside in",
+                format!("a field named {name:?} is already in one of the two items"),
+            ));
+        }
+        set_aside_names.push(name);
+    }
+
     let mut item = target.clone();
     let mut earlier_password = None;
     let mut changed: Vec<String> = Vec::new();
+    let mut discarded: Vec<String> = Vec::new();
     let mut password_history = false;
     let Some(parts) = parts_of(&mut item) else {
         return Err(not_mergeable(context, "a login or a secure note", "another type".to_owned()));
     };
     let Parts { mut username, mut password, mut totp, notes, mut uris, fields } = parts;
-    // Under `both` a field is added: its name must not be one the item already has.
-    let mut added_names: Vec<String> = Vec::new();
     let note = |words: String, changed: &mut Vec<String>| {
         if !changed.contains(&words) {
             changed.push(words);
         }
     };
 
-    for row in &rows {
-        // The target keeps what it holds when the source holds nothing, and what both hold
-        // equally.
-        if !row.in_source || row.same {
-            continue;
-        }
-        let keep = chosen.get(&row.key.name()).copied();
-        if row.in_target && keep == Some(VaultMergeKeep::Target) {
-            if row.key == FieldKey::Password {
+    for (row, fate) in fates {
+        match fate {
+            Fate::History => {
                 earlier_password = source_view.password.map(|text| Zeroizing::new(text.to_owned()));
                 password_history = true;
+                continue;
             }
-            continue;
+            Fate::Discard => {
+                discarded.push(match &row.key {
+                    FieldKey::Username => "user name".to_owned(),
+                    FieldKey::Notes => "notes".to_owned(),
+                    FieldKey::Custom(name) => {
+                        source_view.field(name).map_or_else(String::new, custom_words)
+                    }
+                    other => other.name(),
+                });
+                continue;
+            }
+            Fate::Take | Fate::SetAside => {}
         }
-        let from_source = keep == Some(VaultMergeKeep::Source) || !row.in_target;
-        if from_source {
+        if fate == Fate::Take {
             match &row.key {
                 FieldKey::Username => {
                     if let (Some(slot), Some(value)) =
@@ -514,38 +623,27 @@ pub(super) fn merge(
                 FieldKey::Custom(name) => {
                     if let Some(field) = source_view.field(name) {
                         note(custom_words(field), &mut changed);
-                        put_field(fields, field.clone());
+                        put_field(fields, field.clone(), &set_aside_names, context)?;
                     }
                 }
             }
             continue;
         }
-        // Both: the target keeps its value, the source's goes in a field of its own.
-        debug_assert_eq!(keep, Some(VaultMergeKeep::Both));
-        let (display, extra) = match &row.key {
-            FieldKey::Username => (
-                "username".to_owned(),
-                source_view.username.map(|text| CustomValue::Text(Some(text.to_owned()))),
-            ),
-            FieldKey::Password => (
-                "password".to_owned(),
-                source_view
-                    .password
-                    .map(|text| CustomValue::Hidden(Some(Zeroizing::new(text.to_owned())))),
-            ),
-            FieldKey::Totp => (
-                "totp".to_owned(),
-                source_view
-                    .totp
-                    .map(|text| CustomValue::Hidden(Some(Zeroizing::new(text.to_owned())))),
-            ),
-            FieldKey::Notes => (
-                "notes".to_owned(),
-                source_view.notes.map(|text| CustomValue::Text(Some(text.to_owned()))),
-            ),
-            FieldKey::Custom(name) => {
-                (name.clone(), source_view.field(name).map(|field| field.value.clone()))
+        // Set aside: the target keeps its value, the source's goes in a field of its own.
+        let extra = match &row.key {
+            FieldKey::Username => {
+                source_view.username.map(|text| CustomValue::Text(Some(text.to_owned())))
             }
+            FieldKey::Password => source_view
+                .password
+                .map(|text| CustomValue::Hidden(Some(Zeroizing::new(text.to_owned())))),
+            FieldKey::Totp => source_view
+                .totp
+                .map(|text| CustomValue::Hidden(Some(Zeroizing::new(text.to_owned())))),
+            FieldKey::Notes => {
+                source_view.notes.map(|text| CustomValue::Text(Some(text.to_owned())))
+            }
+            FieldKey::Custom(name) => source_view.field(name).map(|field| field.value.clone()),
             FieldKey::Uri(_) => {
                 return Err(invalid_pick(
                     context,
@@ -554,27 +652,17 @@ pub(super) fn merge(
                 ));
             }
         };
-        let new_name = format!("{display} (from {source_vault})");
-        let taken =
-            fields.iter().any(|field| field.is_named(&new_name)) || added_names.contains(&new_name);
-        if taken {
-            return Err(not_mergeable(
-                context,
-                "no field named like the one a pick of both adds",
-                format!("a field named {new_name:?} is already in the item it merges into"),
-            ));
-        }
+        let new_name = set_aside_name(&row.key, source_vault);
         if let Some(value) = extra {
             let field = CustomField { name: Some(new_name.clone()), value };
             note(custom_words(&field), &mut changed);
             fields.push(field);
-            added_names.push(new_name);
         }
     }
     if password_history {
         changed.push("password history".to_owned());
     }
-    Ok(Merged { item, earlier_password, changed })
+    Ok(Merged { item, earlier_password, changed, discarded })
 }
 
 /// The `number`th address of the rows (counted from 1 over the target's, then the source's

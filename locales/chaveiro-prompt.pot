@@ -744,6 +744,10 @@ msgid "the protection of {string}; the new entry keeps it unprotected"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "the {what} of the original; the item it merges into keeps its own"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Not moved"
 msgstr ""
 
