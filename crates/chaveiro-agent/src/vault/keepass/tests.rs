@@ -859,6 +859,7 @@ fn every_totp_layout_gives_a_code_and_an_entry_with_nothing_to_log_in_with_is_a_
             vec![field("TOTP Seed", seed, true), field("TOTP Settings", "60;7", false)],
         ),
         entry(4, "hex seed", vec![field("TimeOtp-Secret-Hex", "48656c6c6f", true)]),
+        entry(10, "odd hex seed", vec![field("TimeOtp-Secret-Hex", "48656c6c6", true)]),
         entry(
             5,
             "steam",
@@ -890,9 +891,14 @@ fn every_totp_layout_gives_a_code_and_an_entry_with_nothing_to_log_in_with_is_a_
     account.unlock(WRITTEN_PASSWORD).unwrap();
     let items = account.items().unwrap();
 
-    for (name, digits) in
-        [("uri", 8), ("keepass2", 8), ("plugin", 7), ("steam", 5), ("uri steam", 5)]
-    {
+    for (name, digits) in [
+        ("uri", 8),
+        ("keepass2", 8),
+        ("plugin", 7),
+        ("steam", 5),
+        ("uri steam", 5),
+        ("hex seed", 6),
+    ] {
         let item = item_named(&items, name);
         assert_eq!(item.item_type, ItemType::Login, "{name}");
         assert_eq!(item.custom_fields, [], "(custom fields of {name}): expected no seed");
@@ -900,7 +906,7 @@ fn every_totp_layout_gives_a_code_and_an_entry_with_nothing_to_log_in_with_is_a_
         assert_eq!(code.len(), digits, "(code of {name}): received {code}");
     }
     for (name, expected) in [
-        ("hex seed", "expected the seed in TimeOtp-Secret-Base32"),
+        ("odd hex seed", "expected an even number of hex digits | received: 9 characters"),
         ("settings", "expected period;digits, such as 30;6 | received: 30;steam"),
     ] {
         let item = item_named(&items, name);

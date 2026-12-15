@@ -11,7 +11,7 @@
 //! |-------|-----------------------------------------------------|----------------------------|
 //! | 1     | `TOTP Settings` with `TOTP Seed`, or a URI in it    | KeePassXC's older format   |
 //! | 2     | `otp`: an `otpauth://` URI or the KeeOtp form       | KeePassXC, KeeOtp          |
-//! | 3     | `TimeOtp-Secret-Base32`, `-Algorithm`, `-Length`, `-Period` | KeePass 2          |
+//! | 3     | `TimeOtp-Secret*` (see [`super::time_otp`]), `-Algorithm`, `-Length`, `-Period` | KeePass 2 |
 //! | 4     | `TOTP Seed` alone, as `30;6`                        | (chaveiro only, see below) |
 //!
 //! KeePassXC stops at the first string that exists, even an empty one, and shows no code
@@ -19,10 +19,17 @@
 //! counts, so the only entries where this differs from KeePassXC are those where it shows
 //! no code. The 4th row is not read by KeePassXC at all; it stays because chaveiro read it
 //! before. `otp` also takes what KeePassXC does not: a bare base32 seed or `steam://` value,
-//! the forms Bitwarden stores.
+//! the forms Bitwarden stores. KeePassXC reads only `TimeOtp-Secret-Base32` of KeePass 2's
+//! seeds; the other three give a code here, as they do in KeePass 2.
 //!
 //! The strings of a TOTP are never shown, and the error for one that cannot be read names
 //! the string it came from (`(entry "Bank" otp): ...`).
+//!
+//! # The step
+//!
+//! A TOTP whose step is longer than 86400 seconds (a day) is an error, on read and on edit
+//! (see [`step_beyond_limit`]). KeePassXC cuts such a step to 86400; KeePass 2 and Bitwarden
+//! keep it, so any code shown for it would be another program's wrong one.
 //!
 //! # What an edit of the TOTP leaves
 //!
@@ -53,7 +60,11 @@ use super::entries::{
     LEGACY_TOTP_SEED, LEGACY_TOTP_SETTINGS, OTP_FIELD, TIME_OTP_PREFIX, TIME_OTP_SECRET_BASE32,
     filled, is_totp_field, name_of,
 };
-use super::otp::{bitwarden_totp_of, bitwarden_value_of, is_keeotp, is_otpauth, totp_of_keeotp};
+use super::otp::{
+    bitwarden_totp_of, bitwarden_value_of, is_keeotp, is_otpauth, step_beyond_limit,
+    step_of_value_beyond_limit, totp_of_keeotp,
+};
+use super::time_otp::{seed_base32, seed_string, seed_strings};
 
 const TIME_OTP_ALGORITHM: &str = "TimeOtp-Algorithm";
 const TIME_OTP_LENGTH: &str = "TimeOtp-Length";
@@ -94,12 +105,9 @@ fn defines(entry: &Entry, source: TotpSource) -> bool {
                     || filled(entry, LEGACY_TOTP_SEED).is_some())
         }
         TotpSource::Otp => filled(entry, OTP_FIELD).is_some(),
-        // Any encoding of the secret: one that is not base32 is read as an error that says
-        // so, not as no TOTP.
-        TotpSource::TimeOtp => entry
-            .fields
-            .iter()
-            .any(|field| field.key.starts_with(TIME_OTP_SECRET_PREFIX) && !field.value.is_empty()),
+        // Any encoding of the secret; one that cannot be decoded is an error that says so,
+        // not no TOTP.
+        TotpSource::TimeOtp => seed_string(entry).is_some(),
         TotpSource::TotpSeed => {
             filled(entry, LEGACY_TOTP_SEED).is_some() && entry.field(LEGACY_TOTP_SETTINGS).is_none()
         }
@@ -122,8 +130,29 @@ pub(super) fn entry_totp(entry: &Entry) -> Option<Result<Totp, String>> {
     Some(read(entry, totp_source(entry)?))
 }
 
-/// The generator of `entry`'s definition of `source`'s kind, which must have one.
+/// The string of `source`'s kind that holds the period of its generator.
+fn period_string(source: TotpSource) -> &'static str {
+    match source {
+        TotpSource::TotpSettings => LEGACY_TOTP_SETTINGS,
+        TotpSource::Otp => OTP_FIELD,
+        TotpSource::TimeOtp => TIME_OTP_PERIOD,
+        TotpSource::TotpSeed => LEGACY_TOTP_SEED,
+    }
+}
+
+/// The generator of `entry`'s definition of `source`'s kind, which must have one. A period
+/// KeePassXC would cut short is an error: another program would show another code.
 fn read(entry: &Entry, source: TotpSource) -> Result<Totp, String> {
+    let totp = read_definition(entry, source)?;
+    match step_beyond_limit(&totp) {
+        Some(detail) => {
+            Err(format!("(entry \"{}\" {}): {detail}", name_of(entry), period_string(source)))
+        }
+        None => Ok(totp),
+    }
+}
+
+fn read_definition(entry: &Entry, source: TotpSource) -> Result<Totp, String> {
     let fail = |field: &str, detail: &dyn std::fmt::Display| {
         format!("(entry \"{}\" {field}): {detail}", name_of(entry))
     };
@@ -159,16 +188,23 @@ fn assembled(seed: &str, digits: &str, period: &str, algorithm: &str) -> Zeroizi
     ))
 }
 
-/// KeePass 2's strings: the base32 seed, and what differs from six digits every thirty
-/// seconds with SHA-1.
+/// KeePass 2's strings: the seed in the encoding it reads first (see [`super::time_otp`]), and
+/// what differs from six digits every thirty seconds with SHA-1.
+///
+/// The hash is one of the three names KeePass 2 takes, spelled as it does. For any other,
+/// KeePass 2 shows no code, so this is an error as well; KeePassXC, which reads an unknown
+/// name in a URI or in `TimeOtp-Algorithm` as SHA-1, would show a code KeePass 2 does not.
 fn time_otp(entry: &Entry) -> Result<Totp, String> {
     let name = name_of(entry);
-    let Some(seed) = filled(entry, TIME_OTP_SECRET_BASE32) else {
+    let Some((encoding, text)) = seed_string(entry) else {
         return Err(format!(
-            "(entry \"{name}\" {TIME_OTP_SECRET_PREFIX}): expected the seed in \
-             {TIME_OTP_SECRET_BASE32} | received: another encoding of it"
+            "(entry \"{name}\" {TIME_OTP_SECRET_PREFIX}): expected a seed in one of the \
+             TimeOtp-Secret strings | received: none"
         ));
     };
+    let seed_field = encoding.string();
+    let seed = seed_base32(encoding, text)
+        .map_err(|detail| format!("(entry \"{name}\" {seed_field}): {detail}"))?;
     let algorithm = match filled(entry, TIME_OTP_ALGORITHM) {
         None | Some("HMAC-SHA-1") => "SHA1",
         Some("HMAC-SHA-256") => "SHA256",
@@ -176,14 +212,14 @@ fn time_otp(entry: &Entry) -> Result<Totp, String> {
         Some(other) => {
             return Err(format!(
                 "(entry \"{name}\" {TIME_OTP_ALGORITHM}): expected HMAC-SHA-1, HMAC-SHA-256 or \
-                 HMAC-SHA-512 | received: {other}"
+                 HMAC-SHA-512, the only names KeePass 2 shows a code for | received: {other}"
             ));
         }
     };
     let digits = filled(entry, TIME_OTP_LENGTH).unwrap_or("6");
     let period = filled(entry, TIME_OTP_PERIOD).unwrap_or("30");
-    Totp::parse(&assembled(seed, digits, period, algorithm))
-        .map_err(|error| format!("(entry \"{name}\" {TIME_OTP_SECRET_BASE32}): {error}"))
+    Totp::parse(&assembled(seed.as_str(), digits, period, algorithm))
+        .map_err(|error| format!("(entry \"{name}\" {seed_field}): {error}"))
 }
 
 /// The older plugins' layout: the seed in base32, and `period;digits` or `period;S` (Steam)
@@ -255,7 +291,9 @@ fn strings_of(entry: &Entry, source: TotpSource) -> Vec<&'static str> {
         }
         TotpSource::Otp => vec![OTP_FIELD],
         TotpSource::TimeOtp => {
-            vec![TIME_OTP_SECRET_BASE32, TIME_OTP_ALGORITHM, TIME_OTP_LENGTH, TIME_OTP_PERIOD]
+            let mut strings = seed_strings(entry);
+            strings.extend([TIME_OTP_ALGORITHM, TIME_OTP_LENGTH, TIME_OTP_PERIOD]);
+            strings
         }
         TotpSource::TotpSeed => vec![LEGACY_TOTP_SEED],
     }
@@ -277,7 +315,10 @@ pub(super) fn carried_strings(entry: &Entry) -> Vec<&'static str> {
     let Some(winner) = totp_source(entry) else { return Vec::new() };
     let reference = read(entry, winner).ok();
     let mut carried = Vec::new();
-    if reference.is_some() || verbatim_value(entry, winner).is_some() {
+    // A value that is read as it is still cannot be written when its step is too long.
+    let verbatim =
+        verbatim_value(entry, winner).filter(|value| step_of_value_beyond_limit(value).is_none());
+    if reference.is_some() || verbatim.is_some() {
         carried.extend(strings_of(entry, winner));
     }
     let Some(reference) = reference else { return carried };
@@ -327,7 +368,8 @@ pub(super) fn keep_one_definition(entry: &Entry, value: &str, edit: &mut EntryEd
     }
     match Totp::parse(value).ok().as_ref().and_then(time_otp_strings) {
         Some(strings) => {
-            // KeePass 2 wants exactly one encoding of the secret.
+            // KeePass 2 reads the UTF-8 and hex seeds before the base32 one, so they would win
+            // over the new seed; the base64 one goes too, to leave one encoding.
             for field in time_otp_keys() {
                 if field.key.starts_with(TIME_OTP_SECRET_PREFIX)
                     && field.key != TIME_OTP_SECRET_BASE32

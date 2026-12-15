@@ -600,6 +600,10 @@ fn two_databases_in(
 const RFC_SHA1_SEED: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 const RFC_SHA256_SEED: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA";
 const RFC_SHA1_CODE_AT_59: &str = "94287082";
+/// The SHA-1 seed as KeePass 2's other strings hold it: the text it is, in hex and in base64.
+const RFC_SHA1_TEXT: &str = "12345678901234567890";
+const RFC_SHA1_HEX: &str = "3132333435363738393031323334353637383930";
+const RFC_SHA1_BASE64: &str = "MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=";
 const RFC_SHA256_CODE_AT_59: &str = "46119246";
 
 #[test]
@@ -619,6 +623,32 @@ fn a_totp_in_the_strings_of_another_program_moves_with_the_same_codes() {
         (
             "legacy",
             vec![field("TOTP Seed", RFC_SHA1_SEED), field("TOTP Settings", "30;8")],
+            RFC_SHA1_CODE_AT_59,
+        ),
+        // The other seeds KeePass 2 reads: the SHA-1 seed as text, hex and base64.
+        (
+            "KeePass 2 UTF-8 seed",
+            vec![field("TimeOtp-Secret", RFC_SHA1_TEXT), field("TimeOtp-Length", "8")],
+            RFC_SHA1_CODE_AT_59,
+        ),
+        (
+            "KeePass 2 hex seed",
+            vec![field("TimeOtp-Secret-Hex", RFC_SHA1_HEX), field("TimeOtp-Length", "8")],
+            RFC_SHA1_CODE_AT_59,
+        ),
+        (
+            "KeePass 2 base64 seed",
+            vec![field("TimeOtp-Secret-Base64", RFC_SHA1_BASE64), field("TimeOtp-Length", "8")],
+            RFC_SHA1_CODE_AT_59,
+        ),
+        (
+            // Two encodings of one seed: both go, one TOTP arrives.
+            "KeePass 2 hex seed beside the same in base32",
+            vec![
+                field("TimeOtp-Secret-Hex", RFC_SHA1_HEX),
+                field("TimeOtp-Secret-Base32", RFC_SHA1_SEED),
+                field("TimeOtp-Length", "8"),
+            ],
             RFC_SHA1_CODE_AT_59,
         ),
         (
@@ -672,8 +702,23 @@ fn a_totp_the_edit_cannot_stand_for_is_refused_and_both_databases_stay_as_they_w
         protected: true,
     };
     let layouts = [
-        // KeePass 2's seed is in an encoding the read does not take.
-        ("hex seed", vec![field("TimeOtp-Secret-Hex", "48656c6c6f")], "TimeOtp-Secret-Hex"),
+        // KeePass 2's seed is not hex, so no code is read from it.
+        ("bad hex seed", vec![field("TimeOtp-Secret-Hex", "zz")], "TimeOtp-Secret-Hex"),
+        // A second seed that differs: KeePass 2 reads the hex one, and the other would be lost.
+        (
+            "two seeds",
+            vec![
+                field("TimeOtp-Secret-Hex", RFC_SHA1_HEX),
+                field("TimeOtp-Secret-Base32", RFC_SHA256_SEED),
+            ],
+            "TimeOtp-Secret-Base32",
+        ),
+        // A step KeePassXC would cut short: no program shows the same code.
+        (
+            "long step",
+            vec![field("otp", &format!("otpauth://totp/x?secret={RFC_SHA1_SEED}&period=100000"))],
+            "\"otp\"",
+        ),
         // A counter-based code has no clock to follow.
         ("KeeOtp counter", vec![field("otp", &format!("key={RFC_SHA1_SEED}&type=Hotp"))], "otp"),
         // Two definitions, two codes: one would be lost.

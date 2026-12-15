@@ -364,14 +364,25 @@ What the entries are to the agent:
   fields, hidden when the database protects them.
 - A TOTP code is read in the order KeePassXC reads it, so both show the same code for an
   entry: `TOTP Settings` (with `TOTP Seed`, or holding a URI), then `otp`, then KeePass 2's
-  `TimeOtp-Secret-Base32` with `TimeOtp-Algorithm`, `-Length` and `-Period`. The first that
-  holds a value wins, and a lone `TOTP Seed` counts last. `otp` is an `otpauth://` URI, a
-  bare base32 seed, or the KeeOtp plugin's `key=...&size=...&step=...&otpHashMode=...`
-  (`%3d` for the padding of the key); a KeeOtp `type=Hotp` has no clock and is an error.
-  Another encoding of KeePass 2's secret (`TimeOtp-Secret-Hex`, `-Base64`, UTF-8) is not
-  read. A TOTP that cannot be read is an error that names its string. The seed is never
-  shown. Steam's codes are read from an `otp` URI with `encoder=steam` or from
-  `TOTP Settings` set to `30;S`, as KeePassXC writes them.
+  `TimeOtp-*` strings. The first that holds a value wins, and a lone `TOTP Seed` counts
+  last. `otp` is an `otpauth://` URI, a bare base32 seed, or the KeeOtp plugin's
+  `key=...&size=...&step=...&otpHashMode=...` (`%3d` for the padding of the key); a KeeOtp
+  `type=Hotp` has no clock and is an error.
+- KeePass 2 keeps its seed in one of four strings and reads them in its own order, whatever
+  the order in the file: `TimeOtp-Secret` (the seed as UTF-8 text), `TimeOtp-Secret-Hex`,
+  `TimeOtp-Secret-Base32`, `TimeOtp-Secret-Base64`. The first that is not empty is the seed,
+  and one that cannot be decoded is an error, not a reason to try the next, as in KeePass 2.
+  Hex needs an even number of digits and no spaces; base64 needs the standard alphabet and
+  its `=` padding. `TimeOtp-Algorithm` is `HMAC-SHA-1`, `HMAC-SHA-256` or `HMAC-SHA-512`,
+  written exactly so, or empty for SHA-1: KeePass 2 shows no code for any other name, so
+  neither does chaveiro (KeePassXC would read it as SHA-1 and show a code that KeePass 2
+  does not). KeePassXC reads only the base32 seed.
+- A step (period) longer than a day, 86400 seconds, is an error when read and is refused
+  when an edit writes it. KeePassXC cuts such a step to a day, while KeePass 2 and Bitwarden
+  use it as it is, so any code shown for it would be wrong in one of them.
+- A TOTP that cannot be read is an error that names its string. The seed is never shown.
+  Steam's codes are read from an `otp` URI with `encoder=steam` or from `TOTP Settings`
+  set to `30;S`, as KeePassXC writes them.
 - An edit that changes a login's TOTP leaves one definition: `otp` is written, and
   `TOTP Settings` and `TOTP Seed` are removed, since they would win over it. When the entry
   has `TimeOtp-*` strings they are rewritten to the new TOTP, because KeePass 2 reads only

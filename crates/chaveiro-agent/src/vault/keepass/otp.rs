@@ -46,6 +46,22 @@ const FALLBACK_LABEL: &str = "entry";
 const KEEOTP_DEFAULT_DIGITS: u32 = 6;
 const KEEOTP_DEFAULT_STEP: u32 = 30;
 
+/// The longest step KeePassXC keeps: it cuts a longer one to this. KeePass 2 and Bitwarden
+/// keep it, so for a longer step the programs would show different codes.
+const KEEPASSXC_MAX_STEP: u32 = 86_400;
+
+/// Why `totp`'s step is more than a program here can share, or `None` when it is not. The
+/// error is in `expected | received` words.
+pub(super) fn step_beyond_limit(totp: &Totp) -> Option<String> {
+    (totp.period() > KEEPASSXC_MAX_STEP).then(|| {
+        format!(
+            "(TOTP period): expected at most {KEEPASSXC_MAX_STEP} seconds, the longest step \
+             KeePassXC keeps | received: {} seconds",
+            totp.period()
+        )
+    })
+}
+
 pub(super) fn is_otpauth(value: &str) -> bool {
     value.get(.."otpauth://".len()).is_some_and(|head| head.eq_ignore_ascii_case("otpauth://"))
 }
@@ -88,6 +104,22 @@ pub(super) fn keepass_otp_of(value: &str, name: &str) -> Zeroizing<String> {
         // A bare seed or `steam://` never parses as another hash.
         _ => verbatim(),
     }
+}
+
+/// As [`keepass_otp_of`], for a value to write: one whose step is beyond
+/// [`step_beyond_limit`] is refused, since the entry would show another code in KeePassXC.
+/// A value that parses as nothing is kept as it is, as there.
+pub(super) fn checked_otp_of(value: &str, name: &str) -> Result<Zeroizing<String>, String> {
+    match step_of_value_beyond_limit(value) {
+        Some(detail) => Err(detail),
+        None => Ok(keepass_otp_of(value, name)),
+    }
+}
+
+/// [`step_beyond_limit`] for the TOTP value `value`, which gives none when it parses as
+/// nothing.
+pub(super) fn step_of_value_beyond_limit(value: &str) -> Option<String> {
+    Totp::parse(value).ok().as_ref().and_then(step_beyond_limit)
 }
 
 /// The Bitwarden TOTP value for the `otp` string `otp`: `steam://<seed>` for KeePassXC's

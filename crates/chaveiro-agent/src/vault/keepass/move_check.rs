@@ -347,10 +347,46 @@ mod tests {
         // One generator spelled in each program's strings: the read gives the same codes.
         let seed = "JBSWY3DPEHPK3PXP";
         let uri = format!("otpauth://totp/x?secret={seed}&digits=8&period=60");
-        let layouts: [(&str, Vec<Field>); 5] = [
+        let layouts: [(&str, Vec<Field>); 9] = [
             (
                 "KeePass 2 alone",
                 vec![
+                    string("TimeOtp-Secret-Base32", seed, true),
+                    string("TimeOtp-Length", "8", false),
+                    string("TimeOtp-Period", "60", false),
+                ],
+            ),
+            // `JBSWY3DPEHPK3PXP` is the ten bytes `Hello!` and DE AD BE EF.
+            (
+                "KeePass 2 hex seed",
+                vec![
+                    string("TimeOtp-Secret-Hex", "48656c6c6f21deadbeef", true),
+                    string("TimeOtp-Length", "8", false),
+                    string("TimeOtp-Period", "60", false),
+                ],
+            ),
+            (
+                "KeePass 2 base64 seed",
+                vec![
+                    string("TimeOtp-Secret-Base64", "SGVsbG8h3q2+7w==", true),
+                    string("TimeOtp-Length", "8", false),
+                    string("TimeOtp-Period", "60", false),
+                ],
+            ),
+            (
+                "KeePass 2 UTF-8 seed with otp that agrees",
+                vec![
+                    // `Hello!`, as the base32 `JBSWY3DPEE`.
+                    string("otp", "otpauth://totp/x?secret=JBSWY3DPEE&digits=8&period=60", true),
+                    string("TimeOtp-Secret", "Hello!", true),
+                    string("TimeOtp-Length", "8", false),
+                    string("TimeOtp-Period", "60", false),
+                ],
+            ),
+            (
+                "KeePass 2 hex and base32 seeds that agree",
+                vec![
+                    string("TimeOtp-Secret-Hex", "48656c6c6f21deadbeef", true),
                     string("TimeOtp-Secret-Base32", seed, true),
                     string("TimeOtp-Length", "8", false),
                     string("TimeOtp-Period", "60", false),
@@ -384,7 +420,7 @@ mod tests {
     #[test]
     fn a_totp_string_that_the_read_does_not_stand_for_is_not_carried() {
         let seed = "JBSWY3DPEHPK3PXP";
-        let cases: [(&str, Vec<Field>, Vec<&str>); 5] = [
+        let cases: [(&str, Vec<Field>, Vec<&str>); 7] = [
             (
                 "another seed in KeePass 2's strings",
                 vec![
@@ -403,12 +439,23 @@ mod tests {
                 vec!["the string \"TimeOtp-Secret-Base32\""],
             ),
             (
+                // KeePass 2 reads the hex seed first: the base32 one would be lost.
                 "KeePass 2's seed in another encoding",
                 vec![
                     string("TimeOtp-Secret-Base32", seed, true),
                     string("TimeOtp-Secret-Hex", "48656c6c6f", true),
                 ],
+                vec!["the string \"TimeOtp-Secret-Base32\""],
+            ),
+            (
+                "KeePass 2's seed that cannot be decoded",
+                vec![string("TimeOtp-Secret-Hex", "48656c6c6", true)],
                 vec!["the string \"TimeOtp-Secret-Hex\""],
+            ),
+            (
+                "a step KeePassXC would cut short",
+                vec![string("otp", &format!("otpauth://totp/x?secret={seed}&period=86401"), true)],
+                vec!["the string \"otp\""],
             ),
             (
                 "a TOTP the read cannot generate",

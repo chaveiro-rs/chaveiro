@@ -73,6 +73,7 @@ mod otp;
 mod quick;
 mod rekey;
 mod remembered;
+mod time_otp;
 mod typed;
 mod write;
 
