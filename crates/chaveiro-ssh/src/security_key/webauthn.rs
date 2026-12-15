@@ -269,6 +269,8 @@ mod tests {
         registered: AtomicBool,
         /// Cancels that came when no call was registered, and so did nothing.
         lost_cancels: Mutex<usize>,
+        /// Set once the worker has reached the service's call.
+        entered: (Mutex<bool>, Condvar),
     }
 
     impl ScriptedWebAuthn {
@@ -283,7 +285,24 @@ mod tests {
                 released: (Mutex::new(false), Condvar::new()),
                 registered: AtomicBool::new(false),
                 lost_cancels: Mutex::new(0),
+                entered: (Mutex::new(false), Condvar::new()),
             })
+        }
+
+        /// Blocks until the worker is inside the service's call. A test that gives up on a
+        /// request calls this first: a worker that starts late on a busy machine would
+        /// otherwise see the request abandoned and end before it ever asked the service.
+        fn wait_for_call(&self) {
+            let (lock, signal) = &self.entered;
+            let (entered, timeout) = signal
+                .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |entered| {
+                    !*entered
+                })
+                .unwrap();
+            assert!(
+                !timeout.timed_out() && *entered,
+                "(service call): expected the worker to reach it within 30 s | received: none"
+            );
         }
 
         fn next(&self, script: Script) {
@@ -321,6 +340,8 @@ mod tests {
             _cancellation: &CancellationId,
         ) -> Result<RawAssertion, WebAuthnFailure> {
             self.calls.lock().unwrap().push(call.clone());
+            *self.entered.0.lock().unwrap() = true;
+            self.entered.1.notify_all();
             let script = self.script.lock().unwrap().pop_front();
             match script {
                 Some(Script::Answers(answer)) => answer,
@@ -424,6 +445,23 @@ mod tests {
     fn gone_from_the_second_look() -> impl Fn() -> bool {
         let looks = std::sync::atomic::AtomicUsize::new(0);
         move || looks.fetch_add(1, Ordering::SeqCst) >= 1
+    }
+
+    /// As [`gone_from_the_second_look`], but the client leaves only once the worker is inside
+    /// the service's call, so the request is abandoned while the service holds it however
+    /// late the worker thread was scheduled.
+    fn gone_once_the_service_has_the_call(
+        service: &Arc<ScriptedWebAuthn>,
+    ) -> impl Fn() -> bool + use<> {
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let service = Arc::clone(service);
+        move || {
+            if looks.fetch_add(1, Ordering::SeqCst) == 0 {
+                return false;
+            }
+            service.wait_for_call();
+            true
+        }
     }
 
     /// Waits for the open request of `authenticator` to end, as the service ends it.
@@ -561,8 +599,19 @@ mod tests {
         }));
         let opener = {
             let latch = Arc::clone(&latch);
+            let service = Arc::clone(&service);
             thread::spawn(move || {
-                thread::sleep(Duration::from_millis(30));
+                // Let the worker go only once the client has given up on the request: the
+                // first cancel the service gets is sent after the request is marked
+                // abandoned. A fixed delay would race the client on a busy machine.
+                let limit = Instant::now() + Duration::from_secs(30);
+                while service.cancelled.lock().unwrap().is_empty() {
+                    assert!(
+                        Instant::now() < limit,
+                        "(cancel): expected the client to give up within 30 s | received: none"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
                 *latch.0.lock().unwrap() = true;
                 latch.1.notify_all();
             })
@@ -622,7 +671,10 @@ mod tests {
         let started = Instant::now();
 
         let error = quick(&service)
-            .get_assertion(&request(b"handle", b"data", false), &gone_from_the_second_look())
+            .get_assertion(
+                &request(b"handle", b"data", false),
+                &gone_once_the_service_has_the_call(&service),
+            )
             .unwrap_err();
         let waited = started.elapsed();
         service.release();
@@ -684,8 +736,10 @@ mod tests {
         service.next(Script::Hangs);
         service.next(Script::Answers(Ok(raw())));
         let authenticator = quick(&service);
-        let first = authenticator
-            .get_assertion(&request(b"handle", b"data", false), &gone_from_the_second_look());
+        let first = authenticator.get_assertion(
+            &request(b"handle", b"data", false),
+            &gone_once_the_service_has_the_call(&service),
+        );
         assert_eq!(first.unwrap_err(), AuthenticatorError::Cancelled);
 
         let second = authenticator.get_assertion(&request(b"handle", b"data", false), &|| false);
