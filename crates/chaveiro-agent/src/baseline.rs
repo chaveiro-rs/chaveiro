@@ -1134,18 +1134,31 @@ impl ConfigBaseline {
         trusts(&self.inner(), name, Some(&source.identity()), Some(source.label()))
     }
 
-    /// Notes that a dialog the user approved named the vault called `name` with `source`:
-    /// a reload that listed it, or a warning about it. Written at once into a baseline
-    /// already written in this run, so it reads as approved at the next start.
-    pub(crate) fn approve_source(&self, name: &str, identity: &str) {
+    /// Notes that a dialog the user approved named the vault called `name` with `identity`:
+    /// a reload that listed it, or a warning about it. The baseline names that source from
+    /// now on where it already names the vault (the floor keeps the old one otherwise, so
+    /// no later write would carry the new), and is written at once when it already was in
+    /// this run, so the next start finds it approved too (#374). Returns whether the
+    /// baseline on disk names it now; a vault the baseline never knew is trusted for this
+    /// run only, since its settings were never approved.
+    pub(crate) fn approve_source(&self, name: &str, identity: &str) -> bool {
         let mut inner = self.inner();
-        if !inner.approved_sources.insert((name.to_owned(), identity.to_owned())) {
-            return;
+        inner.approved_sources.insert((name.to_owned(), identity.to_owned()));
+        let named = inner.floor.as_mut().is_some_and(|floor| floor.name_source(name, identity));
+        // A verified baseline whose file this run refused to load is still the one on
+        // disk: what the user approved here is a source, not that file.
+        if !named
+            || inner.unwritten
+            || !matches!(
+                inner.standing,
+                Standing::Recorded | Standing::Verified | Standing::Refused(_)
+            )
+        {
+            return false;
         }
-        if !inner.unwritten && matches!(inner.standing, Standing::Recorded | Standing::Verified) {
-            let written = self.write(&inner);
-            inner.unwritten = !written;
-        }
+        let written = self.write(&inner);
+        inner.unwritten = !written;
+        written
     }
 
     /// The vault whose master password a terminal approval of a vault source may ask for:
@@ -1217,31 +1230,6 @@ impl ConfigBaseline {
             }
             None => (whole(identity, Fit::Whole), None),
         }
-    }
-
-    /// Notes that the user approved, at a terminal, that the vault called `name` reads
-    /// `identity`: [`ConfigBaseline::approve_source`], and the baseline names that source
-    /// from now on where it already names the vault, so the next start finds it approved
-    /// too. Returns whether the baseline on disk names it now; a vault the baseline never
-    /// knew is trusted for this run only, since its settings were never approved.
-    pub(crate) fn approve_source_at_terminal(&self, name: &str, identity: &str) -> bool {
-        let mut inner = self.inner();
-        inner.approved_sources.insert((name.to_owned(), identity.to_owned()));
-        let named = inner.floor.as_mut().is_some_and(|floor| floor.name_source(name, identity));
-        // A verified baseline whose file this run refused to load is still the one on
-        // disk: what the user approved here is a source, not that file.
-        if !named
-            || inner.unwritten
-            || !matches!(
-                inner.standing,
-                Standing::Recorded | Standing::Verified | Standing::Refused(_)
-            )
-        {
-            return false;
-        }
-        let written = self.write(&inner);
-        inner.unwritten = !written;
-        written
     }
 
     /// Sets what runs once the user approved a warned dialog.

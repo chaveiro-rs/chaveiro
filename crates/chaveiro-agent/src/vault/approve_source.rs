@@ -239,8 +239,7 @@ pub(crate) fn approve(
 
     let mut recorded = true;
     for candidate in &candidates {
-        recorded &=
-            state.baseline.approve_source_at_terminal(&candidate.vault.name, &candidate.identity);
+        recorded &= state.baseline.approve_source(&candidate.vault.name, &candidate.identity);
     }
     record(AuditOutcome::Allowed, None, Some("master-password"));
     // Each vault's dialogs stop warning, and a sync held back for the source goes ahead.

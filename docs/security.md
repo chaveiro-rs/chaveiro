@@ -1616,7 +1616,11 @@ What a start does:
   dialog's warning is refreshed at once. A wrong password, Cancel, a dialog that did not
   warn, a background quick unlock and a database that needs no password approve nothing;
   each still gets its audit record. Once trusted, a
-  source stays trusted for the run, whatever happens to the baseline later.
+  source stays trusted for the run, whatever happens to the baseline later. An approved
+  warning is also recorded, like a reload's approval: for a vault the baseline already
+  names, it is written with the new source at once, so the next start does not warn
+  again, even when this run refused to load the file; a vault it does not know holds
+  for the run and `chaveiro reload` approves it.
 - `chaveiro vault approve [<vault>]` is the one approval a terminal can give, for a
   device with no dialog to give it. It works only once this run has checked the
   baseline's MAC through an unlock of the vault whose key sealed it, and it asks for
