@@ -27,6 +27,7 @@
 //! - [`fields`]: the fields of each kind of item.
 //! - [`words`]: how times, keys, policies and refusals read.
 //! - [`policy_editor`]: the editor of a key's policy.
+//! - [`settings_page`]: the Settings page, which the agent writes into the configuration.
 //! - [`login_editor`]: the form that creates and edits a login.
 //! - [`item_editor`]: the form that creates and edits a secure note, a card or an identity.
 //! - [`custom_fields`]: the custom fields both forms edit.
@@ -60,6 +61,7 @@ pub mod model;
 pub mod offers;
 pub mod policy_editor;
 pub mod rows;
+pub mod settings_page;
 pub mod tray;
 pub mod view;
 pub mod words;

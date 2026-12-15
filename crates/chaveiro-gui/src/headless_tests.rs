@@ -75,6 +75,16 @@ fn first_login(app: &App<'_>) -> i32 {
     first_of(app, ui::Kind::Login)
 }
 
+/// The first toggle of the Settings page that is off: allow screen capture, whose turning
+/// on loosens.
+fn first_toggle_off(app: &App<'_>) -> i32 {
+    app.get_settings_rows()
+        .iter()
+        .position(|row| row.kind == ui::SettingKind::Toggle && !row.on)
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(-1)
+}
+
 /// Whether the item form is open on a `kind`, for a new item or an edit (`editing`).
 fn item_form_on(app: &App<'_>, kind: ui::Kind, editing: bool) -> bool {
     app.get_form_open()
@@ -248,9 +258,23 @@ const UNLOCKED_WALK: &[Step] = &[
         |actions, _| actions.invoke_activity_click(0),
         |app| app.get_activity_detail_open(),
     ),
+    step(
+        "settings",
+        |actions, _| actions.invoke_show_section(ui::Section::Settings),
+        |app| {
+            app.get_section() == ui::Section::Settings
+                && app.get_settings_screen() == ui::SettingsScreen::Ready
+        },
+    ),
+    step(
+        "settings with a change that loosens",
+        |actions, app| actions.invoke_settings_flag(first_toggle_off(app), true),
+        |app| app.get_settings_loosens() && app.get_settings_can_save(),
+    ),
 ];
 
-/// The screens an agent older than writes and policy edits still offers.
+/// The screens an agent older than writes and policy edits still offers, and the Settings
+/// page saying it is too old.
 fn old_agent_walk() -> Vec<Step> {
     UNLOCKED_WALK
         .iter()
@@ -261,6 +285,14 @@ fn old_agent_walk() -> Vec<Step> {
             )
         })
         .copied()
+        .chain([step(
+            "settings, older agent",
+            |actions, _| actions.invoke_show_section(ui::Section::Settings),
+            |app| {
+                app.get_section() == ui::Section::Settings
+                    && app.get_settings_screen() == ui::SettingsScreen::Problem
+            },
+        )])
         .collect()
 }
 

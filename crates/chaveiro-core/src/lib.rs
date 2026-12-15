@@ -44,6 +44,7 @@ pub mod quick_unlock;
 pub mod refusal_pause;
 pub mod seal;
 pub mod secret;
+pub mod settings_edit;
 pub mod synced_policy;
 pub mod timestamp;
 pub mod vault_item;

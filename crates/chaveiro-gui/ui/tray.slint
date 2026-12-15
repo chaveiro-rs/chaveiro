@@ -11,6 +11,8 @@ export component TrayIcon inherits SystemTrayIcon {
     in property <bool> anything-unlocked;
 
     callback open-window();
+    // Open the window on its Settings page.
+    callback open-settings();
     callback lock-everything();
     callback quit-window();
 
@@ -28,6 +30,13 @@ export component TrayIcon inherits SystemTrayIcon {
             title: @tr("Open chaveiro");
             activated => {
                 root.open-window();
+            }
+        }
+
+        MenuItem {
+            title: @tr("Settings");
+            activated => {
+                root.open-settings();
             }
         }
 

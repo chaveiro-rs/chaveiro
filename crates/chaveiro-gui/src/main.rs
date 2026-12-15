@@ -33,6 +33,9 @@ use chaveiro_gui::minimized::{WindowSignal, minimized_after};
 use chaveiro_gui::model::{self, AppModel, Effect, Section};
 use chaveiro_gui::policy_editor::{ChoiceView, PolicyEdit, PolicyEditorView};
 use chaveiro_gui::rows::FilteredRows;
+use chaveiro_gui::settings_page::{
+    SettingRowKind, SettingRowView, SettingsInput, SettingsScreen, SettingsView,
+};
 use chaveiro_gui::tray::{self, TrayPresence};
 use chaveiro_gui::view::{
     self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, Tone, VaultScreen, View,
@@ -273,6 +276,15 @@ fn probe_tray_host() -> Result<(), String> {
 
 fn connect_tray(icon: &ui::TrayIcon) {
     icon.on_open_window(|| with_shell(|shell| shell.update(|_, _| vec![Effect::Raise])));
+    icon.on_open_settings(|| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                let mut effects = model.select_section(Section::Settings);
+                effects.push(Effect::Raise);
+                effects
+            })
+        })
+    });
     icon.on_lock_everything(|| {
         with_shell(|shell| shell.update(|model, _| model.lock_everything()))
     });
@@ -474,6 +486,7 @@ fn connect_actions(window: &AppWindow) {
                     ui::Section::Vault => Section::Vault,
                     ui::Section::Keys => Section::SshKeys,
                     ui::Section::Activity => Section::Activity,
+                    ui::Section::Settings => Section::Settings,
                 })
             })
         })
@@ -626,6 +639,28 @@ fn connect_actions(window: &AppWindow) {
     actions.on_refresh_activity(|| {
         with_shell(|shell| shell.update(|model, _| model.refresh_activity()))
     });
+    let edit_setting = |row: i32, input: SettingsInput| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.edit_setting(usize::try_from(row).unwrap_or(usize::MAX), input);
+                Vec::new()
+            })
+        });
+    };
+    actions.on_settings_text(move |row, text| edit_setting(row, SettingsInput::Text(text.into())));
+    actions.on_settings_flag(move |row, on| edit_setting(row, SettingsInput::Flag(on)));
+    actions.on_settings_choose(move |row, choice| {
+        edit_setting(row, SettingsInput::Choose(usize::try_from(choice).unwrap_or(usize::MAX)));
+    });
+    actions.on_settings_save(|| with_shell(|shell| shell.update(|model, _| model.save_settings())));
+    actions.on_settings_revert(|| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.revert_settings();
+                Vec::new()
+            })
+        })
+    });
     actions.on_copy_key(|index, fingerprint| {
         with_shell(|shell| {
             shell.update(|model, now| {
@@ -678,6 +713,8 @@ struct Shell {
     custom_fields: CustomFieldRows,
     /// The list of the new key's form, kept for the same reason.
     new_key: NewKeyRows,
+    /// The rows of the Settings page, kept for the same reason.
+    settings: SettingsRows,
     /// The window was closed; the process waits for the clipboard to be cleared.
     closing: Cell<bool>,
     /// Whether the window has a tray icon, and so whether closing hides it there.
@@ -733,6 +770,7 @@ impl Shell {
             item_form: ItemFormRows::default(),
             custom_fields: CustomFieldRows::default(),
             new_key: NewKeyRows::default(),
+            settings: SettingsRows::default(),
             closing: Cell::new(false),
             presence: Cell::new(TrayPresence::Off),
             tray: RefCell::new(None),
@@ -852,6 +890,7 @@ impl Shell {
         self.item_form.attach(&app);
         self.custom_fields.attach(&app);
         self.new_key.attach(&app);
+        self.settings.attach(&app);
     }
 
     /// Runs `change` on the model, carries out what it asks for, and shows the result.
@@ -1111,7 +1150,9 @@ impl Shell {
             Section::Vault => ui::Section::Vault,
             Section::SshKeys => ui::Section::Keys,
             Section::Activity => ui::Section::Activity,
+            Section::Settings => ui::Section::Settings,
         });
+        self.settings.show(&app, &view.settings);
         let (down, down_title, down_detail, down_note) = match &view.connection {
             ConnectionView::Down { title, detail, note } => {
                 (true, title.as_str(), detail.as_str(), note.as_str())
@@ -1675,6 +1716,84 @@ impl CustomFieldRows {
                 .collect()
         };
         sync_rows(&self.rows, rows);
+    }
+}
+
+/// The lists of the Settings page.
+#[derive(Default)]
+struct SettingsRows {
+    rows: Rc<VecModel<ui::SettingRow>>,
+    changes: Rc<VecModel<ui::ChangeLine>>,
+    /// The [`SettingsView::generation`] the rows were built from.
+    built: Cell<Option<u64>>,
+}
+
+impl SettingsRows {
+    fn attach(&self, app: &App<'_>) {
+        app.set_settings_rows(ModelRc::from(
+            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::SettingRow>>
+        ));
+        app.set_settings_changes(ModelRc::from(
+            Rc::clone(&self.changes) as Rc<dyn Model<Data = ui::ChangeLine>>
+        ));
+    }
+
+    fn show(&self, app: &App<'_>, view: &SettingsView) {
+        app.set_settings_screen(match view.screen {
+            SettingsScreen::Loading => ui::SettingsScreen::Loading,
+            SettingsScreen::Problem => ui::SettingsScreen::Problem,
+            SettingsScreen::Ready => ui::SettingsScreen::Ready,
+        });
+        app.set_settings_problem(view.problem.as_str().into());
+        let rows: Vec<ui::SettingRow> = view.rows.iter().map(setting_row).collect();
+        // Values put back rather than typed: a text field the user typed in no longer
+        // follows its binding, so the rows are built again.
+        if self.built.replace(Some(view.generation)) == Some(view.generation) {
+            sync_rows(&self.rows, rows);
+        } else {
+            self.rows.set_vec(rows);
+        }
+        sync_rows(
+            &self.changes,
+            view.changes
+                .iter()
+                .map(|(text, loosens)| ui::ChangeLine {
+                    text: text.as_str().into(),
+                    loosens: *loosens,
+                })
+                .collect(),
+        );
+        app.set_settings_loosens(view.changes.iter().any(|(_, loosens)| *loosens));
+        app.set_settings_notice(view.notice.1.as_str().into());
+        app.set_settings_notice_tone(tone(view.notice.0));
+        app.set_settings_saving(view.saving);
+        app.set_settings_can_save(view.can_save);
+    }
+}
+
+fn setting_row(row: &SettingRowView) -> ui::SettingRow {
+    ui::SettingRow {
+        kind: match row.kind {
+            SettingRowKind::Heading => ui::SettingKind::Heading,
+            SettingRowKind::Fact => ui::SettingKind::Fact,
+            SettingRowKind::Text => ui::SettingKind::Text,
+            SettingRowKind::Toggle => ui::SettingKind::Toggle,
+            SettingRowKind::Choice => ui::SettingKind::Choice,
+        },
+        label: row.label.as_str().into(),
+        note: row.note.as_str().into(),
+        value: row.value.as_str().into(),
+        on: row.on,
+        choices: ModelRc::new(VecModel::from(
+            row.choices
+                .iter()
+                .map(|choice| SharedString::from(choice.as_str()))
+                .collect::<Vec<_>>(),
+        )),
+        chosen: count(row.chosen),
+        changed: row.changed,
+        loosens: row.loosens,
+        caution: row.caution,
     }
 }
 

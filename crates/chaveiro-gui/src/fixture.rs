@@ -40,6 +40,11 @@
 //! Quick unlock is off and available unless the scenario says otherwise, whatever system
 //! the fixture runs on; turning it on waits for the dialog, as an unlock does. An agent
 //! older than events or than item types does not know its requests.
+//!
+//! The settings of the Settings page are made from the status, and a save changes them in
+//! memory. A save that loosens one waits for a dialog answered from the scenario's
+//! `policy_answers`, as a policy edit does. An agent older than events does not know the
+//! settings requests.
 
 pub mod several_vaults;
 
@@ -52,8 +57,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaveiro_proto::{
-    AuditAction, AuditEvent, AuditOutcome, AuditProcess, AuditRecord, ControlError, DaemonStatus,
-    ErrorCode, Event, PasswordRules, Request, Response, SecretText, SshKey, SshKeyMaterial,
+    AuditAction, AuditEvent, AuditOutcome, AuditProcess, AuditRecord, ConfigSettings, ControlError,
+    DaemonStatus, ErrorCode, Event, PasswordRules, Request, Response, SecretText, SettingEdit,
+    SettingValue, SettingsAgent, SettingsVault, SettingsWindow, SshKey, SshKeyMaterial,
     SshKeyPolicy, SshKeyPolicyEdit, SshKeySource, SshKeyState, VaultCard, VaultCardChanges,
     VaultChange, VaultCustomField, VaultFieldKind, VaultFieldSummary, VaultFieldValue,
     VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultItem, VaultItemType, VaultKind,
@@ -192,6 +198,8 @@ struct FixtureState {
     quick_unlock_on: Option<bool>,
     /// When the master password was last typed, from which quick unlock counts its age.
     password_typed_at: Instant,
+    /// The settings as the session changed them; `None` until the first save.
+    settings: Option<ConfigSettings>,
 }
 
 /// A daemon that answers from a scenario directory. See the [module documentation](self).
@@ -546,6 +554,7 @@ impl FixtureDaemon {
                 subscribers: Vec::new(),
                 quick_unlock_on: None,
                 password_typed_at: now,
+                settings: None,
             }),
         })
     }
@@ -1025,6 +1034,117 @@ impl FixtureDaemon {
         });
         let saved = SshKey { policy_edit: Some(self.policy_edit_of(&saved)), ..saved };
         Ok(Response::SshPolicySet { key: Box::new(saved), changes: lines })
+    }
+
+    /// The settings in force: those the session saved, or those the status implies.
+    fn settings(&self) -> ConfigSettings {
+        if let Some(saved) = &self.state().settings {
+            return saved.clone();
+        }
+        let vault = self.vault_status().ok();
+        let state = self.state();
+        let status = &state.status;
+        let source = |vault: &VaultStatus| SettingsVault {
+            name: String::new(),
+            table: "vault".to_owned(),
+            kind: vault.kind,
+            source: vault.server.clone(),
+            email: vault.configured_email.clone(),
+            lock_after: "15m".to_owned(),
+            relock_on: vec!["screen-lock".to_owned(), "suspend".to_owned()],
+            cli_gate: vault.cli_gate.clone().unwrap_or_else(|| "confirm".to_owned()),
+            clipboard_clear: format!("{}s", vault.clipboard_clear_seconds.unwrap_or(30)),
+            sync_interval: "5m".to_owned(),
+            quick_unlock_max_age: "7d".to_owned(),
+            quick_unlock_after_restart: false,
+        };
+        let vaults = if status.vaults.len() > 1 {
+            status
+                .vaults
+                .iter()
+                .map(|row| SettingsVault {
+                    name: row.name.clone(),
+                    table: format!("vaults.{}", row.name),
+                    lock_after: row.lock_after.clone(),
+                    relock_on: row.relock_on.clone(),
+                    ..source(&row.status)
+                })
+                .collect()
+        } else {
+            vault.iter().map(source).collect()
+        };
+        ConfigSettings {
+            config_file: status.config_file.clone(),
+            agent: SettingsAgent {
+                prompt_timeout: "1m".to_owned(),
+                burst: "10s".to_owned(),
+                language: None,
+                allow_screen_capture: false,
+                prompter: None,
+            },
+            window: SettingsWindow { tray: true, start_in_tray: false },
+            vaults,
+        }
+    }
+
+    /// Saves `edits` to the settings in memory, after a dialog when one loosens.
+    fn set_settings(&self, edits: &[SettingEdit]) -> Result<Response, DaemonError> {
+        let before = self.settings();
+        let mut after = before.clone();
+        let mut changes = Vec::new();
+        let mut loosens = false;
+        for edit in edits {
+            let Some((was, is)) = apply_setting(&mut after, edit) else {
+                return Err(refusal_for(
+                    ErrorCode::NotAllowed,
+                    "not-editable",
+                    format!(
+                        "(setting): expected one the Settings page changes | received: {:?}",
+                        edit.setting
+                    ),
+                ));
+            };
+            if was != is {
+                loosens |= setting_loosens(&edit.setting, &was, &is);
+                changes.push(format!("{} {was} → {is}", edit.setting));
+            }
+        }
+        if changes.is_empty() {
+            return Ok(Response::SettingsSet { settings: Box::new(before), changes });
+        }
+        if loosens {
+            self.answer_dialog();
+            let answer = {
+                let mut state = self.state();
+                let answer = self.scenario.policy_answers.get(state.policy_dialogs).cloned();
+                state.policy_dialogs += 1;
+                answer
+            };
+            if answer.as_deref() == Some("deny") {
+                self.record_audit(AuditEvent {
+                    subject: Some("settings".to_owned()),
+                    purpose: Some(format!("settings: {}", changes.join("; "))),
+                    reason: Some("user-denied".to_owned()),
+                    ..AuditEvent::new(AuditAction::Policy, AuditOutcome::Denied)
+                });
+                return Err(refusal_for(
+                    ErrorCode::NotApproved,
+                    "user-denied",
+                    "(settings): expected an approval in the dialog | received: the dialog was \
+                     denied. Nothing was written."
+                        .to_owned(),
+                ));
+            }
+        }
+        self.state().settings = Some(after.clone());
+        self.record_audit(AuditEvent {
+            subject: Some("settings".to_owned()),
+            purpose: Some(format!("settings: {}", changes.join("; "))),
+            approval: Some(if loosens { "master-password" } else { "confirm" }.to_owned()),
+            ..AuditEvent::new(AuditAction::Policy, AuditOutcome::Allowed)
+        });
+        self.publish(&Event::Reloaded);
+        Ok(Response::SettingsSet { settings: Box::new(after), changes })
     }
 
     /// The answer to `vault-items`, or with `trashed` to `vault-trashed`: the items that
@@ -2690,6 +2810,17 @@ impl FixtureDaemon {
                 self.publish(&Event::Reloaded);
                 Ok(Response::Reloaded { keys, problems: Vec::new() })
             }
+            Request::Settings | Request::SettingsSet { .. } if self.scenario.without_events => {
+                Err(refusal(
+                    ErrorCode::UnknownRequest,
+                    format!(
+                        "(request): expected a request this daemon knows | received: {:?}",
+                        request.name()
+                    ),
+                ))
+            }
+            Request::Settings => Ok(Response::Settings(Box::new(self.settings()))),
+            Request::SettingsSet { settings } => self.set_settings(settings),
             Request::AuditTail { limit } => Ok(self.audit_tail(*limit)),
             // The fixture's records are made, not written in a chain: nothing to break.
             Request::AuditVerify => Ok(Response::AuditChain { breaks: Vec::new() }),
@@ -2869,6 +3000,101 @@ impl FixtureDaemon {
                 ),
             )),
         }
+    }
+}
+
+/// Sets `edit` in `settings`, giving the value before and after as the file writes them;
+/// `None` for a setting the page does not change.
+fn apply_setting(settings: &mut ConfigSettings, edit: &SettingEdit) -> Option<(String, String)> {
+    let (table, key) = edit.setting.rsplit_once('.')?;
+    let text = |default: &str| match &edit.value {
+        Some(SettingValue::Text(text)) => Some(text.clone()),
+        None => Some(default.to_owned()),
+        _ => None,
+    };
+    let flag = |default: bool| match &edit.value {
+        Some(SettingValue::Flag(on)) => Some(*on),
+        None => Some(default),
+        _ => None,
+    };
+    let swap_text = |slot: &mut String, default: &str| {
+        let new = text(default)?;
+        Some((std::mem::replace(slot, new.clone()), new))
+    };
+    let swap_flag = |slot: &mut bool, default: bool| {
+        let new = flag(default)?;
+        Some((std::mem::replace(slot, new).to_string(), new.to_string()))
+    };
+    let agent = &mut settings.agent;
+    match (table, key) {
+        ("agent", "prompt_timeout") => swap_text(&mut agent.prompt_timeout, "1m"),
+        ("agent", "burst") => swap_text(&mut agent.burst, "10s"),
+        ("agent", "allow_screen_capture") => swap_flag(&mut agent.allow_screen_capture, false),
+        ("agent", "language") => {
+            let new = match &edit.value {
+                Some(SettingValue::Text(text)) => Some(text.clone()),
+                None => None,
+                _ => return None,
+            };
+            let words =
+                |language: &Option<String>| language.clone().unwrap_or_else(|| "system".to_owned());
+            let was = std::mem::replace(&mut agent.language, new);
+            Some((words(&was), words(&agent.language)))
+        }
+        ("window", "tray") => swap_flag(&mut settings.window.tray, true),
+        ("window", "start_in_tray") => swap_flag(&mut settings.window.start_in_tray, false),
+        _ => {
+            let vault = settings.vaults.iter_mut().find(|vault| vault.table == table)?;
+            match key {
+                "lock_after" => swap_text(&mut vault.lock_after, "15m"),
+                "cli_gate" => swap_text(&mut vault.cli_gate, "confirm"),
+                "clipboard_clear" => swap_text(&mut vault.clipboard_clear, "30s"),
+                "sync_interval" => swap_text(&mut vault.sync_interval, "5m"),
+                "quick_unlock_max_age" => swap_text(&mut vault.quick_unlock_max_age, "7d"),
+                "quick_unlock_after_restart" => {
+                    swap_flag(&mut vault.quick_unlock_after_restart, false)
+                }
+                "relock_on" => {
+                    let new = match &edit.value {
+                        Some(SettingValue::List(events)) => events.clone(),
+                        None => vec!["screen-lock".to_owned(), "suspend".to_owned()],
+                        _ => return None,
+                    };
+                    let was = std::mem::replace(&mut vault.relock_on, new);
+                    Some((
+                        format!("[{}]", was.join(", ")),
+                        format!("[{}]", vault.relock_on.join(", ")),
+                    ))
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Whether `setting` going from `was` to `is` loosens, by the agent's rules in brief: a
+/// longer time, a weaker gate, an event or a protection taken off.
+fn setting_loosens(setting: &str, was: &str, is: &str) -> bool {
+    use chaveiro_core::duration::parse_duration;
+
+    let key = setting.rsplit_once('.').map_or(setting, |(_, key)| key);
+    let time = |text: &str| match text {
+        "never" | "0" | "0s" => Duration::MAX,
+        _ => parse_duration(text).unwrap_or(Duration::ZERO),
+    };
+    let gate = |text: &str| ["none", "confirm", "master"].iter().position(|gate| *gate == text);
+    match key {
+        "lock_after" | "burst" | "clipboard_clear" | "quick_unlock_max_age" => time(is) > time(was),
+        "cli_gate" => gate(is) < gate(was),
+        "allow_screen_capture" | "quick_unlock_after_restart" => is == "true",
+        "relock_on" => {
+            let events = |text: &str| -> Vec<String> {
+                text.trim_matches(['[', ']']).split(", ").map(str::to_owned).collect()
+            };
+            let now = events(is);
+            events(was).iter().any(|event| !event.is_empty() && !now.contains(event))
+        }
+        _ => false,
     }
 }
 
@@ -3490,6 +3716,53 @@ mod tests {
         assert_eq!(replacing.call(&Request::ReplaceWindow), Ok(Response::WindowReplaced));
         let not_its_window = with(true, false);
         assert_eq!(code(not_its_window.call(&Request::ReplaceWindow)), Some(ErrorCode::NotAllowed));
+    }
+
+    fn settings_edit(setting: &str, value: SettingValue) -> SettingEdit {
+        SettingEdit { setting: setting.to_owned(), value: Some(value) }
+    }
+
+    #[test]
+    fn a_settings_save_that_tightens_asks_nothing_and_a_denied_loosening_changes_nothing() {
+        let daemon = quick(Scenario { policy_answers: vec!["deny".into()], ..Scenario::default() });
+        let Ok(Response::Settings(before)) = daemon.call(&Request::Settings) else {
+            panic!("(settings): expected the settings")
+        };
+        assert_eq!(before.vaults[0].table, "vault", "(single vault): expected its [vault] table");
+
+        let tighter = Request::SettingsSet {
+            settings: vec![settings_edit("vault.lock_after", SettingValue::Text("5m".into()))],
+        };
+        let Ok(Response::SettingsSet { settings, changes }) = daemon.call(&tighter) else {
+            panic!("(tightening save): expected it written")
+        };
+        assert_eq!(changes, ["vault.lock_after 15m → 5m"]);
+        assert_eq!(settings.vaults[0].lock_after, "5m");
+        assert_eq!(daemon.state().policy_dialogs, 0, "(tightening save): expected no dialog");
+
+        let looser = Request::SettingsSet {
+            settings: vec![settings_edit("vault.cli_gate", SettingValue::Text("none".into()))],
+        };
+        match daemon.call(&looser) {
+            Err(DaemonError::Refused(refusal)) => assert_eq!(refusal.code, ErrorCode::NotApproved),
+            other => panic!("(denied loosening): expected not-approved | received: {other:?}"),
+        }
+        assert_eq!(daemon.state().policy_dialogs, 1, "(loosening save): expected one dialog");
+        let Ok(Response::Settings(after)) = daemon.call(&Request::Settings) else {
+            panic!("(settings): expected the settings")
+        };
+        assert_eq!(after.vaults[0].cli_gate, before.vaults[0].cli_gate);
+    }
+
+    #[test]
+    fn an_agent_older_than_events_does_not_know_the_settings() {
+        let daemon = quick(Scenario { without_events: true, ..Scenario::default() });
+        match daemon.call(&Request::Settings) {
+            Err(DaemonError::Refused(refusal)) => {
+                assert_eq!(refusal.code, ErrorCode::UnknownRequest);
+            }
+            other => panic!("(old agent settings): expected unknown-request | received: {other:?}"),
+        }
     }
 
     fn next_of(feed: &mut dyn EventFeed) -> Option<Event> {

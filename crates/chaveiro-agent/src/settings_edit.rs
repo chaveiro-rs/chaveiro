@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Answers `settings` and `settings-set`: the settings outside the keys, as the window's
+//! Settings page shows and changes them.
+//!
+//! The daemon does the whole edit, as for a policy edit: it writes the change into the file
+//! it loaded, keeping comments and layout ([`rewrite_settings`]), and loads what it wrote.
+//! What the new file loosens is found and asked about exactly as for a reload
+//! ([`crate::reload_approval::approve_loosening`]): a longer timer, a lock event turned off, a
+//! weaker gate open the reload's dialog, in the daemon's own dialog only, and are recorded
+//! as `policy`. A change that loosens nothing is written at once and recorded too.
+
+use std::sync::PoisonError;
+
+use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
+use chaveiro_core::config::{Config, VaultSource};
+use chaveiro_core::config_loosening::{SETTINGS_PURPOSE_PREFIX, setting_changes};
+use chaveiro_core::duration::format_duration;
+use chaveiro_core::engine::Prompter;
+use chaveiro_core::settings_edit::{
+    SettingEdit, SettingValue, SettingsEditError, rewrite_settings,
+};
+use chaveiro_platform::config_file::ConfigFile;
+use chaveiro_proto::{
+    ConfigSettings, ControlError, ErrorCode, Response, SOURCES_UNAPPROVED_REASON, SettingsAgent,
+    SettingsVault, SettingsWindow, VaultKind,
+};
+
+use crate::control::Caller;
+use crate::daemon::DaemonState;
+use crate::reload_approval::{
+    LooseningVerdict, PrompterCounts, approve_loosening, approves_with_a_click,
+};
+use crate::vault::commands::{audit_outcome_of, not_answered, vault_event};
+
+/// Answers `settings`: the configuration in force.
+pub(crate) fn settings(state: &DaemonState) -> Response {
+    Response::Settings(Box::new(settings_of(state)))
+}
+
+/// The settings of the configuration in force, as the window shows them.
+pub(crate) fn settings_of(state: &DaemonState) -> ConfigSettings {
+    let config = state.config_in_effect();
+    ConfigSettings {
+        config_file: state.options.config_file.display().to_string(),
+        agent: SettingsAgent {
+            prompt_timeout: format_duration(config.agent.prompt_timeout),
+            burst: format_duration(config.agent.burst),
+            language: config.agent.language.map(|language| language.tag().to_owned()),
+            allow_screen_capture: config.agent.allow_screen_capture,
+            prompter: config.agent.prompter.clone(),
+        },
+        window: SettingsWindow {
+            tray: config.window.tray,
+            start_in_tray: config.window.start_in_tray,
+        },
+        vaults: config
+            .vaults
+            .iter()
+            .map(|vault| SettingsVault {
+                name: vault.name.clone(),
+                table: vault.table.clone(),
+                kind: match vault.source {
+                    VaultSource::Bitwarden { .. } => VaultKind::Bitwarden,
+                    VaultSource::KeePass { .. } => VaultKind::Keepass,
+                },
+                source: vault.source.label().to_owned(),
+                email: vault.source.email().map(str::to_owned),
+                lock_after: vault.lock_after.map_or_else(|| "never".to_owned(), format_duration),
+                relock_on: vault.relock_on.iter().map(ToString::to_string).collect(),
+                cli_gate: vault.cli_gate.to_string(),
+                clipboard_clear: format_duration(vault.clipboard_clear),
+                sync_interval: format_duration(vault.sync_interval),
+                quick_unlock_max_age: format_duration(vault.quick_unlock_max_age),
+                quick_unlock_after_restart: vault.quick_unlock_after_restart,
+            })
+            .collect(),
+    }
+}
+
+/// An edit that did not happen.
+fn refused(code: ErrorCode, reason: &str, message: String) -> Response {
+    Response::Error(ControlError::new(code, message).with_reason(reason))
+}
+
+/// Answers `settings-set`. One edit, policy edit or reload runs at a time.
+pub(crate) fn set_settings(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    wanted: &[chaveiro_proto::SettingEdit],
+) -> Response {
+    let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
+    let file = config_file(state);
+    let path = file.path().display().to_string();
+    let before = match file.read() {
+        Ok(text) => text,
+        Err(error) => {
+            return refused(
+                ErrorCode::Failed,
+                "config-unreadable",
+                format!(
+                    "({path}): expected a configuration file the agent may rewrite | received: \
+                     {error}"
+                ),
+            );
+        }
+    };
+    if before != state.config_text() {
+        return refused(
+            ErrorCode::Failed,
+            "config-changed",
+            format!(
+                "({path}): expected the configuration the agent loaded | received: a file \
+                 edited since; nothing was written. Run `chaveiro reload` to load it, then \
+                 change the settings again"
+            ),
+        );
+    }
+    if state.file_is_held_back() {
+        return refused(
+            ErrorCode::Failed,
+            "config-not-approved",
+            format!(
+                "({path}): expected a configuration the user approved | received: a file that \
+                 loosens what was approved before the agent started; nothing was written. Run \
+                 `chaveiro reload` to be asked about it, then change the settings again"
+            ),
+        );
+    }
+    let edits: Vec<SettingEdit> = wanted.iter().map(core_edit).collect();
+    let rewrite = match rewrite_settings(before.as_deref().unwrap_or_default(), &edits) {
+        Ok(rewrite) => rewrite,
+        Err(error) => {
+            let (code, reason) = match &error {
+                SettingsEditError::NotEditable(_) => (ErrorCode::NotAllowed, "not-editable"),
+                SettingsEditError::NoSuchVault(_) => (ErrorCode::NoVault, "no-vault"),
+                SettingsEditError::InvalidBefore(_)
+                | SettingsEditError::WrongKind { .. }
+                | SettingsEditError::InvalidAfter(_) => {
+                    (ErrorCode::InvalidConfiguration, "invalid-setting")
+                }
+            };
+            return refused(code, reason, error.to_string());
+        }
+    };
+    let in_effect = state.config_in_effect();
+    let changes = changes_between(&in_effect, &rewrite.config);
+    if changes.is_empty() {
+        return Response::SettingsSet { settings: Box::new(settings_of(state)), changes };
+    }
+
+    // A settings change never names a prompter: one the file already names, unapproved
+    // before the first unlock, is not this change's to answer for.
+    // Each vault whose source no checked baseline or approved dialog vouches for is listed
+    // in the dialog as added (see `Loosening::of`). The dialog approved, that is the user
+    // approving its source, as for a reload; never without it.
+    let untrusted: Vec<(String, String)> = rewrite
+        .config
+        .vaults
+        .iter()
+        .filter(|vault| !state.baseline.trusts(&vault.name, &vault.source))
+        .map(|vault| (vault.name.clone(), vault.source.identity()))
+        .collect();
+    // A save is quick to make: one that would trust a source on a click alone is refused,
+    // and the source is approved with a proof, or by a reload, which shows the whole file.
+    if !untrusted.is_empty() && approves_with_a_click(state, &rewrite.config, PrompterCounts::No) {
+        let names: Vec<&str> = untrusted.iter().map(|(name, _)| name.as_str()).collect();
+        record_settings(
+            state,
+            caller,
+            &changes,
+            AuditOutcome::Refused,
+            None,
+            Some(SOURCES_UNAPPROVED_REASON),
+        );
+        return refused(
+            ErrorCode::NotAllowed,
+            SOURCES_UNAPPROVED_REASON,
+            format!(
+                "(vault {}): expected a source you approved, or a password to approve it with \
+                 | received: a source no approved configuration names, and only a click to \
+                 approve it; nothing was written. Unlock or log in to the vault first, or \
+                 approve it with `chaveiro reload`, then change the settings again",
+                names.join(", ")
+            ),
+        );
+    }
+    // The record lists every change the page made and every row the dialog listed: a vault
+    // whose source the dialog approves is one of those.
+    let mut lines = changes.clone();
+    let approval = match approve_loosening(state, caller, &rewrite.config, PrompterCounts::No) {
+        LooseningVerdict::Nothing => None,
+        LooseningVerdict::Asked(asked) => {
+            for line in asked.listed() {
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+            if !asked.accepted() {
+                if asked.outcome.is_worth_recording() {
+                    record_settings(
+                        state,
+                        caller,
+                        &lines,
+                        audit_outcome_of(&asked.outcome),
+                        None,
+                        asked.outcome.audit_reason(),
+                    );
+                }
+                let refused = not_answered(
+                    "settings",
+                    "an approval of what it loosens",
+                    asked.outcome,
+                    Prompter::Graphical,
+                );
+                return Response::Error(ControlError {
+                    message: format!("{}\nNothing was written.", refused.message),
+                    ..refused
+                });
+            }
+            Some(asked.approval)
+        }
+    };
+
+    // The dialog may have stayed open a while: the file is checked again just before it is
+    // replaced. Each way out is recorded once, with what became of the change.
+    if file.read().ok() != Some(before) {
+        record_settings(
+            state,
+            caller,
+            &lines,
+            AuditOutcome::Refused,
+            approval,
+            Some("config-changed"),
+        );
+        return refused(
+            ErrorCode::Failed,
+            "config-changed",
+            format!(
+                "({path}): expected the configuration the agent loaded | received: a file \
+                 edited while the dialog was open; nothing was written"
+            ),
+        );
+    }
+    if let Err(error) = file.replace(&rewrite.text) {
+        record_settings(
+            state,
+            caller,
+            &lines,
+            AuditOutcome::Failed,
+            approval,
+            Some("config-unwritable"),
+        );
+        return refused(
+            ErrorCode::Failed,
+            "config-unwritable",
+            format!("({path}): expected the configuration written | received: {error}"),
+        );
+    }
+    record_settings(state, caller, &lines, AuditOutcome::Allowed, approval, None);
+    if approval.is_some() {
+        for (name, identity) in &untrusted {
+            state.baseline.approve_source(name, identity);
+        }
+    }
+    // The text approved and written is what is loaded, not the file read again.
+    state.load_edited(rewrite.config, Some(rewrite.text));
+    Response::SettingsSet { settings: Box::new(settings_of(state)), changes }
+}
+
+/// How a test puts the configuration file in place.
+#[cfg(test)]
+type Rename = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+
+#[cfg(test)]
+thread_local! {
+    /// What puts the file in place in this thread's tests, when one makes the write fail.
+    pub(crate) static TEST_RENAME: std::cell::Cell<Option<Rename>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The configuration file the agent loaded.
+fn config_file(state: &DaemonState) -> ConfigFile {
+    let file = ConfigFile::new(&state.options.config_file);
+    #[cfg(test)]
+    if let Some(rename) = TEST_RENAME.get() {
+        return file.with_rename(rename);
+    }
+    file
+}
+
+/// Records a settings change once, with every setting it changed (what loosened and what
+/// did not), how it was approved, and why it was not written when it was not. The log then
+/// holds every change of the file the agent made, as it does for a policy edit.
+fn record_settings(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    changes: &[String],
+    outcome: AuditOutcome,
+    approval: Option<&str>,
+    reason: Option<&str>,
+) {
+    state.audit.record(AuditEvent {
+        purpose: Some(format!("{SETTINGS_PURPOSE_PREFIX}{}", changes.join("; "))),
+        approval: approval.map(str::to_owned),
+        reason: reason.map(str::to_owned),
+        ..vault_event(AuditAction::Policy, outcome, "settings", caller)
+    });
+}
+
+/// Every setting the page can change that differs from `old` to `new`, one line each in
+/// the form of a reload's changes: `vault.lock_after 15m → 5m`. The ones a reload compares
+/// come first, in its order; then those that loosen nothing in any direction.
+fn changes_between(old: &Config, new: &Config) -> Vec<String> {
+    let mut lines: Vec<String> =
+        setting_changes(old, new).iter().map(ToString::to_string).collect();
+    let mut push = |setting: String, from: String, to: String| {
+        if from != to {
+            lines.push(format!("{setting} {from} → {to}"));
+        }
+    };
+    let language = |config: &Config| {
+        config.agent.language.map_or_else(|| "system".to_owned(), |l| l.tag().to_owned())
+    };
+    push(
+        "agent.prompt_timeout".to_owned(),
+        format_duration(old.agent.prompt_timeout),
+        format_duration(new.agent.prompt_timeout),
+    );
+    push("agent.language".to_owned(), language(old), language(new));
+    push("window.tray".to_owned(), old.window.tray.to_string(), new.window.tray.to_string());
+    push(
+        "window.start_in_tray".to_owned(),
+        old.window.start_in_tray.to_string(),
+        new.window.start_in_tray.to_string(),
+    );
+    for vault in &new.vaults {
+        if let Some(before) = old.vault(&vault.name) {
+            push(
+                format!("{}.sync_interval", vault.table),
+                format_duration(before.sync_interval),
+                format_duration(vault.sync_interval),
+            );
+        }
+    }
+    lines
+}
+
+/// `wanted` as the configuration editor takes it.
+fn core_edit(wanted: &chaveiro_proto::SettingEdit) -> SettingEdit {
+    let value = match &wanted.value {
+        None => SettingValue::Default,
+        Some(chaveiro_proto::SettingValue::Flag(flag)) => SettingValue::Flag(*flag),
+        Some(chaveiro_proto::SettingValue::Text(text)) => SettingValue::Text(text.clone()),
+        Some(chaveiro_proto::SettingValue::List(items)) => SettingValue::Events(items.clone()),
+    };
+    SettingEdit { setting: wanted.setting.clone(), value }
+}
+
+#[cfg(test)]
+mod tests;

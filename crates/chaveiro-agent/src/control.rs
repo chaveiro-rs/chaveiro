@@ -46,6 +46,7 @@ use crate::machine_notes;
 use crate::policy_edit::{self, EditLimits};
 use crate::reload_approval;
 use crate::requester::requester_of;
+use crate::settings_edit;
 use crate::terminal::{Connection, ConnectionTerminal};
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::write::{Changes, NewItem};
@@ -303,6 +304,8 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             Err(error) => Response::Error(error),
         },
         Request::Reload => reload_approval::reload(state, caller),
+        Request::Settings => settings_edit::settings(state),
+        Request::SettingsSet { settings } => settings_edit::set_settings(state, caller, settings),
         Request::AuditTail { limit } => {
             let limit = usize::try_from((*limit).min(MAX_AUDIT_RECORDS)).unwrap_or(usize::MAX);
             match state.audit.recent(limit) {

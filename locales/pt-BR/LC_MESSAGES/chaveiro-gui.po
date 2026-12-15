@@ -1281,6 +1281,183 @@ msgstr "mantida por {duration}"
 msgid "The vault item allows at most: {gate}, {kept}, from {origins}. Looser choices are off."
 msgstr "O item do cofre permite no máximo: {gate}, {kept}, de {origins}. As escolhas mais permissivas ficam desativadas."
 
+msgid "This agent is older than the Settings page. Restart it with the new version to change its settings here; until then, change them in its configuration file."
+msgstr "Este agente é anterior à página de Configurações. Reinicie-o com a nova versão para mudar as configurações aqui; até lá, mude-as no arquivo de configuração dele."
+
+msgid "Waiting for the agent…"
+msgstr "Aguardando o agente…"
+
+msgid "Nothing changed."
+msgstr "Nada mudou."
+
+msgid "Saved. The agent wrote its configuration file."
+msgstr "Salvo. O agente gravou o arquivo de configuração."
+
+msgid "Not saved: the agent's dialog was not approved."
+msgstr "Não salvo: o diálogo do agente não foi aprovado."
+
+msgid "Not saved: a vault's server or database is not one you approved, and only a click could approve it here. Unlock or log in to the vault first, or approve it with `chaveiro reload`."
+msgstr "Não salvo: o servidor ou o banco de dados de um cofre não é um que você aprovou, e aqui só um clique poderia aprová-lo. Desbloqueie o cofre ou entre nele antes, ou aprove-o com `chaveiro reload`."
+
+msgid "This agent is older than the Settings page and cannot change its settings."
+msgstr "Este agente é anterior à página de Configurações e não pode mudar as configurações dele."
+
+msgid "Not saved: {reason}"
+msgstr "Não salvo: {reason}"
+
+msgid "The bundled dialog"
+msgstr "O diálogo incluído"
+
+msgid "General"
+msgstr "Geral"
+
+msgid "Language"
+msgstr "Idioma"
+
+msgid "Of the dialog, the window and the command line. Applies to the next dialog or window."
+msgstr "Do diálogo, da janela e da linha de comando. Vale a partir do próximo diálogo ou janela."
+
+msgid "The system's"
+msgstr "O do sistema"
+
+msgid "Dialog timeout"
+msgstr "Tempo limite do diálogo"
+
+msgid "How long a dialog waits before it denies, from 5s to 1m50s."
+msgstr "Quanto um diálogo espera antes de negar, de 5s a 1m50s."
+
+msgid "Allow this process for"
+msgstr "Permitir este processo por"
+
+msgid "How long \"allow this process\" lasts, at most 5m. Longer asks first."
+msgstr "Quanto dura \"permitir este processo\", no máximo 5m. Mais tempo pede aprovação antes."
+
+msgid "Allow screen capture"
+msgstr "Permitir captura de tela"
+
+msgid "Lets screenshots and screen sharing show the dialog and the window. Turning it on asks first."
+msgstr "Deixa capturas e compartilhamento de tela mostrarem o diálogo e a janela. Ligar pede aprovação antes."
+
+msgid "Tray icon"
+msgstr "Ícone na bandeja"
+
+msgid "Closing the window hides it in the tray. Applies to the next window."
+msgstr "Fechar a janela a esconde na bandeja. Vale a partir da próxima janela."
+
+msgid "Start in the tray"
+msgstr "Iniciar na bandeja"
+
+msgid "The agent starts its window hidden in the tray. Read when the agent starts."
+msgstr "O agente abre a janela escondida na bandeja. Lido quando o agente inicia."
+
+msgid "Start at login"
+msgstr "Iniciar ao entrar"
+
+msgid "Not a setting of the file: run `chaveiro autostart enable` or `disable`."
+msgstr "Não é uma configuração do arquivo: execute `chaveiro autostart enable` ou `disable`."
+
+msgid "Approval program"
+msgstr "Programa de aprovação"
+
+msgid "Change it in the configuration file: a program that answers the agent's questions is approved on its own."
+msgstr "Mude-o no arquivo de configuração: um programa que responde às perguntas do agente é aprovado à parte."
+
+msgid "Vault {name}"
+msgstr "Cofre {name}"
+
+msgid "Vault"
+msgstr "Cofre"
+
+msgid "Database"
+msgstr "Banco de dados"
+
+msgid "Server"
+msgstr "Servidor"
+
+msgid "Change it in {file}; the agent opens the vault when it starts, so restart the agent after."
+msgstr "Mude-o em {file}; o agente abre o cofre ao iniciar, então reinicie o agente depois."
+
+msgid "Lock after"
+msgstr "Bloquear após"
+
+msgid "Idle time before the vault locks: a duration, or never. Longer asks first."
+msgstr "Tempo ocioso até o cofre bloquear: uma duração, ou never. Mais tempo pede aprovação antes."
+
+msgid "Lock when the screen locks"
+msgstr "Bloquear quando a tela bloquear"
+
+msgid "Lock on suspend"
+msgstr "Bloquear ao suspender"
+
+msgid "Lock on logout"
+msgstr "Bloquear ao sair da sessão"
+
+msgid "Fields read from the command line"
+msgstr "Campos lidos pela linha de comando"
+
+msgid "What `chaveiro vault get` needs for a secret field. Weaker asks first."
+msgstr "O que `chaveiro vault get` exige para um campo secreto. Menos pede aprovação antes."
+
+msgid "Nothing"
+msgstr "Nada"
+
+msgid "A click"
+msgstr "Um clique"
+
+msgid "The master password"
+msgstr "A senha mestra"
+
+msgid "Clear the clipboard after"
+msgstr "Limpar a área de transferência após"
+
+msgid "How long a copied secret stays on the clipboard. Longer asks first."
+msgstr "Quanto um segredo copiado fica na área de transferência. Mais tempo pede aprovação antes."
+
+msgid "Sync every"
+msgstr "Sincronizar a cada"
+
+msgid "How often an unlocked vault is brought from the server, at least 1m."
+msgstr "Com que frequência um cofre desbloqueado é trazido do servidor, no mínimo 1m."
+
+msgid "Quick unlock lasts"
+msgstr "O desbloqueio rápido dura"
+
+msgid "How long quick unlock works after the master password, from 1h to 90d. Longer asks first."
+msgstr "Quanto o desbloqueio rápido funciona após a senha mestra, de 1h a 90d. Mais tempo pede aprovação antes."
+
+msgid "Quick unlock after a restart"
+msgstr "Desbloqueio rápido após reiniciar"
+
+msgid "Off, the first unlock after the agent starts takes the master password. Turning it on asks first."
+msgstr "Desligado, o primeiro desbloqueio após o agente iniciar exige a senha mestra. Ligar pede aprovação antes."
+
+msgid "Security"
+msgstr "Segurança"
+
+msgid "Configuration file"
+msgstr "Arquivo de configuração"
+
+msgid "None in effect"
+msgstr "Nenhuma em vigor"
+
+msgid "Process protections"
+msgstr "Proteções do processo"
+
+msgid "Sealing of unlocked secrets"
+msgstr "Selagem dos segredos desbloqueados"
+
+msgid "Approved configuration"
+msgstr "Configuração aprovada"
+
+msgid "Checked against what you approved"
+msgstr "Conferida com o que você aprovou"
+
+msgid "Not checked yet"
+msgstr "Ainda não conferida"
+
+msgid "{setting}: {from} → {to}"
+msgstr "{setting}: {from} → {to}"
+
 msgid "{seconds}s"
 msgstr "{seconds}s"
 
@@ -1623,6 +1800,9 @@ msgstr "A política não é uma que a configuração aceita"
 msgid "The configuration could not be written"
 msgstr "Não foi possível gravar a configuração"
 
+msgid "A vault's source was not approved, and a click cannot approve it"
+msgstr "A origem de um cofre não foi aprovada, e um clique não pode aprová-la"
+
 msgid "Sign with {key}"
 msgstr "Assinar com {key}"
 
@@ -1670,6 +1850,9 @@ msgstr "Ativar o desbloqueio rápido"
 
 msgid "Turn quick unlock off"
 msgstr "Desativar o desbloqueio rápido"
+
+msgid "Change the settings"
+msgstr "Mudar as configurações"
 
 msgid "Load a configuration that loosens {keys}"
 msgstr "Carregar uma configuração que afrouxa {keys}"
@@ -1865,14 +2048,14 @@ msgstr "Nenhuma atividade ainda"
 msgid "{}, {}"
 msgstr "{}, {}"
 
-msgid "Vault"
-msgstr "Cofre"
-
 msgid "SSH keys"
 msgstr "Chaves SSH"
 
 msgid "Activity"
 msgstr "Atividade"
+
+msgid "Settings"
+msgstr "Configurações"
 
 msgid "Show what the agent reports as not working"
 msgstr "Mostrar o que o agente informa que não está funcionando"
@@ -2202,6 +2385,18 @@ msgstr "Responda ao diálogo do chaveiro…"
 
 msgid "Enter saves · Escape cancels · Page Up and Page Down scroll"
 msgstr "Enter salva · Esc cancela · Page Up e Page Down rolam"
+
+msgid "asks first"
+msgstr "pede antes"
+
+msgid "The settings could not be read"
+msgstr "Não foi possível ler as configurações"
+
+msgid "What loosens is asked first in the agent's dialog."
+msgstr "O que afrouxa é perguntado antes no diálogo do agente."
+
+msgid "Revert"
+msgstr "Desfazer"
 
 msgid "chaveiro · {}"
 msgstr "chaveiro · {}"

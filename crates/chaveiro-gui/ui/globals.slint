@@ -5,7 +5,7 @@
 
 export enum Tone { neutral, good, caution, danger }
 
-export enum Section { vault, keys, activity }
+export enum Section { vault, keys, activity, settings }
 
 export enum ActivityScreen { loading, failed, empty, list }
 
@@ -81,6 +81,33 @@ export struct Choice {
     explanation: string,
     selected: bool,
     enabled: bool,
+}
+
+// What a row of the Settings page holds.
+export enum SettingKind { heading, fact, text, toggle, choice }
+
+// What the Settings page shows instead of its rows, if anything.
+export enum SettingsScreen { loading, problem, ready }
+
+// One row of the Settings page.
+export struct SettingRow {
+    kind: SettingKind,
+    label: string,
+    // Under the control: what the setting does, or why it cannot change here.
+    note: string,
+    // The text of a text row and of a fact.
+    value: string,
+    // A toggle's state.
+    on: bool,
+    // A choice's options, and the one chosen.
+    choices: [string],
+    chosen: int,
+    // It differs from what the agent holds.
+    changed: bool,
+    // That difference loosens something: the agent asks first.
+    loosens: bool,
+    // A fact that is a warning.
+    caution: bool,
 }
 
 // One line of what a policy edit changes.
@@ -402,6 +429,18 @@ export global App {
     in property <ActivityKind> activity-detail-kind;
     in property <[ActivityFact]> activity-facts;
 
+    in property <SettingsScreen> settings-screen;
+    in property <string> settings-problem;
+    in property <[SettingRow]> settings-rows;
+    // What differs from the agent's settings, one line each.
+    in property <[ChangeLine]> settings-changes;
+    // One of those loosens: the agent's dialog asks first.
+    in property <bool> settings-loosens;
+    in property <string> settings-notice;
+    in property <Tone> settings-notice-tone;
+    in property <bool> settings-saving;
+    in property <bool> settings-can-save;
+
     in property <string> toast;
     in property <Tone> toast-tone;
 }
@@ -507,4 +546,11 @@ export global Actions {
     callback activity-click(int);
     callback activity-close();
     callback refresh-activity();
+    // The Settings page: the row at an index of `App.settings-rows` takes a text, a
+    // toggle's state or the option at an index of its choices.
+    callback settings-text(int, string);
+    callback settings-flag(int, bool);
+    callback settings-choose(int, int);
+    callback settings-save();
+    callback settings-revert();
 }

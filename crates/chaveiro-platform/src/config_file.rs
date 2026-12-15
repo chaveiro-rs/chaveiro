@@ -41,6 +41,13 @@ impl ConfigFile {
         }
     }
 
+    /// The same file, put in place by `rename`: a test of a caller makes the write fail
+    /// with it, as a full disk or a file locked by another program would.
+    #[must_use]
+    pub fn with_rename(self, rename: fn(&Path, &Path) -> io::Result<()>) -> Self {
+        Self { rename, ..self }
+    }
+
     /// The path the agent was given.
     #[must_use]
     pub fn path(&self) -> &Path {

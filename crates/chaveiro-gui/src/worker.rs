@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, QUICK_ANSWER_WAIT, Request,
-    Response, SecretText, SshKey, SshKeyMaterial, SshKeyPolicy, VaultCard, VaultCardChanges,
-    VaultIdentity, VaultIdentityChanges, VaultLogin, VaultLoginChanges, VaultNewSshKey, VaultNote,
-    VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
+    Response, SecretText, SettingEdit, SshKey, SshKeyMaterial, SshKeyPolicy, VaultCard,
+    VaultCardChanges, VaultIdentity, VaultIdentityChanges, VaultLogin, VaultLoginChanges,
+    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
 };
 
 use crate::activity::REQUESTED_RECORDS;
@@ -98,6 +98,13 @@ pub enum Job {
     },
     /// The newest records of the audit log.
     FetchActivity,
+    /// The settings outside the keys, for the Settings page.
+    FetchSettings,
+    /// Settings changed on the Settings page; the agent asks about what loosens.
+    SetSettings {
+        /// Each setting and its new value.
+        edits: Vec<SettingEdit>,
+    },
     /// A random password made to `rules`; the daemon asks nothing.
     GeneratePassword {
         /// What it is made of.
@@ -325,6 +332,8 @@ impl Job {
             }
             // One more than the window keeps, to know whether the log holds older ones.
             Self::FetchActivity => Request::AuditTail { limit: REQUESTED_RECORDS },
+            Self::FetchSettings => Request::Settings,
+            Self::SetSettings { edits } => Request::SettingsSet { settings: edits.clone() },
             Self::GeneratePassword { rules, .. } => {
                 Request::VaultGeneratePassword { rules: *rules }
             }
@@ -359,6 +368,8 @@ impl Job {
             | Self::UnlockKey { .. }
             | Self::SetPolicy { .. }
             | Self::FetchActivity
+            | Self::FetchSettings
+            | Self::SetSettings { .. }
             | Self::GeneratePassword { .. }
             | Self::ReplaceWindow
             | Self::CheckStanding => false,
@@ -1186,6 +1197,8 @@ mod tests {
             Job::LockVaults,
             Job::LockKeys { key: None },
             Job::FetchActivity,
+            Job::FetchSettings,
+            Job::SetSettings { edits: Vec::new() },
             Job::GeneratePassword { rules: PasswordRules::default(), asked: 1 },
             Job::ReplaceWindow,
         ] {
@@ -1471,6 +1484,8 @@ mod tests {
                 "ssh-set-policy",
             ),
             (Job::FetchActivity, "audit-tail"),
+            (Job::FetchSettings, "settings"),
+            (Job::SetSettings { edits: Vec::new() }, "settings-set"),
             (
                 Job::GeneratePassword { rules: PasswordRules::default(), asked: 1 },
                 "vault-generate-password",

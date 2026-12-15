@@ -487,6 +487,33 @@ The agent writes only a file that still holds what it loaded. After an edit by h
 refused with `config-changed` and the file is left alone. A file that is a symbolic link is
 written through it, and the link stays. On Linux a file another user owns is not written.
 
+## Changing settings from the window
+
+The window's [Settings page](window.md#settings) changes the settings outside the keys, in
+the same way: the window sends the change, and the agent writes this file and loads it.
+Comments, order and the settings it did not touch stay as they are; a setting set back to
+its default leaves the file. The page can change:
+
+- `[agent]`: `prompt_timeout`, `burst`, `language` and `allow_screen_capture`;
+- `[window]`: `tray` and `start_in_tray`, adding the table at the end of the file when it
+  has none;
+- each vault, in its `[vault]` or `[vaults.<name>]` table: `lock_after`, `relock_on`,
+  `cli_gate`, `clipboard_clear`, `sync_interval`, `quick_unlock_max_age` and
+  `quick_unlock_after_restart`.
+
+The rest is changed here only. `prompter` names a program that answers the agent's
+questions, and a vault's `kind`, `server`, `path`, `email`, `key_file` and
+`accept_weak_kdf` are read when the agent starts.
+
+A change that loosens anything (a longer `lock_after`, an event taken out of `relock_on`, a
+weaker `cli_gate`, and the rest of those listed under
+[Reloading the configuration](security.md#reloading-the-configuration)) opens the same
+dialog as a reload that loosens, with the same proof, before anything is written. Denied,
+the file and the settings in force stay as they were. A change that loosens nothing is
+written at once. Both are in the audit log as `policy`, with a purpose that starts with
+`settings:`. As for a policy edit, the agent writes only a file that still holds what it
+loaded, and refuses with `config-changed` after an edit by hand until `chaveiro reload`.
+
 ## Locations
 
 | What | Linux | macOS | Windows |

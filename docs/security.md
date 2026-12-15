@@ -1233,6 +1233,18 @@ loosening: the program answers every question the agent puts, so naming one is w
 program of yours would write to approve its own requests. It takes effect at the next
 start only; approving it is what lets that start use it.
 
+A change from the window's [Settings page](window.md#settings) is compared the same way
+before the agent writes it: what loosens opens this dialog with this proof, and a Deny
+leaves the file untouched. The window sends the change and never writes the file itself;
+the page cannot name a prompter, a vault's source or a key. A vault whose source nothing
+vouches for yet (before the first unlock checks a stored baseline, say) is listed as
+added, as for a reload, so even a save that only tightens asks first; approving that
+dialog approves the source, and a Deny trusts nothing. The save's audit record names each
+such vault and its source. When the only proof the dialog could take is a click (no vault
+logged in, no key with a passphrase), a save that would approve a source is refused before
+any dialog with the reason `sources-unapproved`: unlock or log in to the vault first, or
+approve the source with `chaveiro reload`, which shows the whole file.
+
 ### Restarting
 
 A restart has no running configuration to compare the file with, so the agent keeps one: a

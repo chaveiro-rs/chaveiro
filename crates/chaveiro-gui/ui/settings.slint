@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The Settings page: the agent's settings, its window's and each vault's, and what protects
+// the agent, in one column. Every row comes from the host. Save sends what changed to the
+// agent, which writes its configuration file and asks first, in its own dialog, about
+// anything that loosens.
+
+import { LineEdit, ScrollView, Spinner } from "std-widgets.slint";
+import { Theme } from "@chaveiro/theme.slint";
+import { Actions, App, SettingKind, SettingRow, SettingsScreen, Tone } from "globals.slint";
+import { EditorCheck, Segment } from "policy.slint";
+import { FlatButton, Icons, StatePanel, Tones } from "widgets.slint";
+
+// A row's note, under its control.
+component Note inherits Text {
+    color: Theme.faint;
+    font-size: Theme.caption;
+    wrap: word-wrap;
+}
+
+// One row of the page.
+component SettingLine inherits VerticalLayout {
+    in property <SettingRow> setting;
+    in property <int> index;
+    spacing: 4px;
+
+    if root.setting.kind == SettingKind.heading: Text {
+        text: root.setting.label;
+        color: Theme.text;
+        font-size: 1.05rem;
+        font-weight: 600;
+        accessible-role: AccessibleRole.text;
+    }
+
+    if root.setting.kind != SettingKind.heading && root.setting.kind != SettingKind.toggle: Text {
+        text: root.setting.label;
+        color: root.setting.caution ? Theme.caution : Theme.muted;
+        font-size: Theme.caption;
+        font-weight: 600;
+    }
+
+    if root.setting.kind == SettingKind.fact: Text {
+        text: root.setting.value;
+        color: root.setting.caution ? Theme.caution : Theme.text;
+        font-size: Theme.secondary;
+        wrap: word-wrap;
+    }
+
+    if root.setting.kind == SettingKind.text: HorizontalLayout {
+        spacing: Theme.gap;
+
+        LineEdit {
+            // A setting's value is short: a duration or a word.
+            width: 200px;
+            text: root.setting.value;
+            accessible-label: root.setting.label;
+            edited(text) => {
+                Actions.settings-text(root.index, text);
+            }
+            accepted => {
+                Actions.settings-save();
+            }
+        }
+
+        if root.setting.loosens: Text {
+            text: @tr("asks first");
+            color: Theme.caution;
+            font-size: Theme.caption;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+
+    if root.setting.kind == SettingKind.toggle: HorizontalLayout {
+        spacing: Theme.gap;
+
+        EditorCheck {
+            horizontal-stretch: 1;
+            text: root.setting.label;
+            checked: root.setting.on;
+            toggled(on) => {
+                Actions.settings-flag(root.index, on);
+            }
+        }
+
+        if root.setting.loosens: Text {
+            text: @tr("asks first");
+            color: Theme.caution;
+            font-size: Theme.caption;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.setting.kind == SettingKind.choice: HorizontalLayout {
+        spacing: Theme.gap-tight;
+
+        for choice[choice-index] in root.setting.choices: Segment {
+            choice: {
+                label: choice,
+                explanation: "",
+                selected: choice-index == root.setting.chosen,
+                enabled: true,
+            };
+            picked => {
+                Actions.settings-choose(root.index, choice-index);
+            }
+        }
+
+        if root.setting.loosens: Text {
+            text: @tr("asks first");
+            color: Theme.caution;
+            font-size: Theme.caption;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.setting.note != "": Note {
+        text: root.setting.note;
+    }
+}
+
+export component SettingsPane inherits Rectangle {
+    if App.settings-screen == SettingsScreen.loading: VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Spinner {
+                indeterminate: true;
+                width: 28px;
+                height: 28px;
+            }
+        }
+    }
+
+    if App.settings-screen == SettingsScreen.problem: StatePanel {
+        icon: Icons.sliders;
+        caution: true;
+        heading: @tr("The settings could not be read");
+        explanation: App.settings-problem;
+    }
+
+    if App.settings-screen == SettingsScreen.ready: VerticalLayout {
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding: Theme.gap-wide;
+                padding-right: Theme.gap-wide + 12px;
+                spacing: Theme.gap-medium;
+                alignment: start;
+
+                for row[index] in App.settings-rows: SettingLine {
+                    setting: row;
+                    index: index;
+                }
+            }
+        }
+
+        // What Save would do, and the buttons, pinned under the list.
+        Rectangle {
+            background: Theme.sidebar;
+            border-width: 1px;
+            border-color: Theme.hairline;
+
+            VerticalLayout {
+                padding: Theme.gap-medium;
+                padding-left: Theme.gap-wide;
+                padding-right: Theme.gap-wide;
+                spacing: Theme.gap-tight;
+
+                for change in App.settings-changes: Text {
+                    text: change.text;
+                    color: change.loosens ? Theme.caution : Theme.text;
+                    font-size: Theme.secondary;
+                    wrap: word-wrap;
+                }
+
+                if App.settings-loosens: Note {
+                    text: @tr("What loosens is asked first in the agent's dialog.");
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.gap;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: App.settings-notice;
+                        color: App.settings-notice-tone == Tone.neutral ? Theme.muted : Tones.color(App.settings-notice-tone);
+                        font-size: Theme.secondary;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    FlatButton {
+                        label: @tr("Revert");
+                        enabled: App.settings-changes.length > 0 && !App.settings-saving;
+                        clicked => {
+                            Actions.settings-revert();
+                        }
+                    }
+
+                    FlatButton {
+                        label: @tr("Save");
+                        emphasized: true;
+                        enabled: App.settings-can-save;
+                        clicked => {
+                            Actions.settings-save();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

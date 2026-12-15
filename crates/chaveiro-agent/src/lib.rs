@@ -51,6 +51,7 @@ pub mod prompter;
 mod reload_approval;
 pub mod requester;
 pub mod server;
+mod settings_edit;
 mod terminal;
 #[cfg(test)]
 mod test_support;

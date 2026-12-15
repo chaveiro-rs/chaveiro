@@ -350,13 +350,13 @@ fn policy_of_entry(config: &Config, entry: &str, key: &EditedKey<'_>) -> Option<
 }
 
 /// True when every line of `text` ends in `\r\n`, as in a file written on Windows.
-fn uses_crlf(text: &str) -> bool {
+pub(crate) fn uses_crlf(text: &str) -> bool {
     text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count()
 }
 
 /// `rewritten` with the line endings of `original`: the lines the edit added end in
 /// `\r\n` when every line of the original does.
-fn with_line_endings_of(original: &str, rewritten: &str) -> String {
+pub(crate) fn with_line_endings_of(original: &str, rewritten: &str) -> String {
     if !uses_crlf(original) {
         return rewritten.to_owned();
     }
