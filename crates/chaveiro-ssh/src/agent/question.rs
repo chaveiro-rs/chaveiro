@@ -120,6 +120,7 @@ const fn answer_required_message(ask: proto::Ask) -> &'static str {
         proto::Ask::Passphrase => "Type the passphrase.",
         proto::Ask::Code => "Type the code.",
         proto::Ask::NewPassword => "Type the new password, twice.",
+        proto::Ask::Pin => "Type the PIN.",
         proto::Ask::Confirm => "",
     }
 }

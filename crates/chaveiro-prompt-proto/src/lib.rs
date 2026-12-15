@@ -276,6 +276,13 @@ pub enum Ask {
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this ask fails to read the request, which counts as a denial.
     NewPassword,
+    /// The PIN of a security key made to verify the user. The subject is the key. Typing it
+    /// is the approval, and the agent may answer with a rejection when the key does not
+    /// take it, so the person tries again in the same dialog.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this ask fails to read the request, which counts as a denial.
+    Pin,
 }
 
 impl Ask {
@@ -2077,6 +2084,20 @@ mod tests {
         assert!(Ask::Passphrase.needs_secret());
         assert!(Ask::MasterPassword.needs_secret());
         assert!(Ask::Code.needs_secret());
+        assert!(Ask::Pin.needs_secret(), "(pin): expected a secret in the answer");
+    }
+
+    #[test]
+    fn a_pin_request_is_named_pin_on_the_wire() {
+        let request = PromptRequest { ask: Ask::Pin, ..login_request() };
+
+        let json = serde_json::to_string(&request).unwrap();
+
+        assert!(
+            json.contains(r#""ask":"pin""#),
+            "(wire form): expected ask pin | received: {json}"
+        );
+        assert_eq!(serde_json::from_str::<PromptRequest>(&json).unwrap(), request);
     }
 
     #[test]

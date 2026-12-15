@@ -216,7 +216,8 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Ask::MasterPassword => TerminalSecret::MasterPassword,
         prompt::Ask::Code => TerminalSecret::Code,
         prompt::Ask::NewPassword => TerminalSecret::NewPassword,
-        prompt::Ask::Confirm => return None,
+        // A security key's PIN is only asked in the dialog: a signature has no terminal.
+        prompt::Ask::Confirm | prompt::Ask::Pin => return None,
     };
     let action = match request.action {
         prompt::Action::Unlock => TerminalAction::Unlock,

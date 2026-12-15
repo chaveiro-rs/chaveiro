@@ -951,6 +951,9 @@ msgstr "Frase secreta"
 msgid "New master password"
 msgstr "Nova senha mestra"
 
+msgid "PIN for {name}"
+msgstr "PIN de {name}"
+
 msgid "Master password for {account}"
 msgstr "Senha mestra de {account}"
 
