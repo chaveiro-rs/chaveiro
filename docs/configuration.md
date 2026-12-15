@@ -166,11 +166,15 @@ to ask for it. Remove the passphrase with `ssh-keygen -p -N "" -f <path>`; the k
 device is unchanged. `chaveiro ssh import` does not take a security key file, since the
 vault stores private keys and this one has none.
 
-Only Windows serves security keys so far, through the system's WebAuthn service, which
-shows its own touch prompt. On Linux and macOS the entry is reported under `problems` with
-the reason, and the other keys are served. See
-[Keys a device keeps](security.md#keys-a-device-keeps) for what is checked, and
-[the Windows test recipe](security.md#trying-a-security-key-on-windows) to try one.
+Windows and Linux serve security keys so far. Windows asks the system's WebAuthn service,
+which shows its own touch prompt. Linux speaks CTAP to the key over its `/dev/hidraw*` node,
+which needs [a rule that lets your user open it](security.md#security-keys-on-linux), and
+the key blinks for the touch. On macOS the entry is reported under `problems` with the
+reason, and the other keys are served. A key made with `verify-required` signs on Linux only
+on a device that checks you itself, since the agent cannot ask for a PIN yet. See
+[Keys a device keeps](security.md#keys-a-device-keeps) for what is checked, and the recipes
+for [Windows](security.md#trying-a-security-key-on-windows) and
+[Linux](security.md#trying-a-security-key-on-linux) to try one.
 
 ### Certificates
 

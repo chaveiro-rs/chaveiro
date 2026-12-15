@@ -569,7 +569,25 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::sync::{Arc, OnceLock};
+
+    use super::Authenticator;
+    use super::ctap::authenticator::HidAuthenticator;
+    use super::ctap::system::system_authenticator;
+
+    /// The FIDO devices of this system, spoken to over hidraw. One authenticator serves
+    /// every key, so that its one-request-at-a-time guard covers them all: the devices
+    /// are shared, and a second request would find them busy.
+    pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
+        static SYSTEM: OnceLock<Arc<HidAuthenticator>> = OnceLock::new();
+        let system = SYSTEM.get_or_init(|| Arc::new(system_authenticator()));
+        Ok(Arc::clone(system) as Arc<dyn Authenticator>)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use std::sync::Arc;
 
@@ -578,7 +596,7 @@ mod platform {
     pub(super) fn authenticator() -> Result<Arc<dyn Authenticator>, String> {
         Err(format!(
             "(security key): expected an authenticator for this system | received: none on {}; \
-             security keys are served on Windows only for now",
+             security keys are served on Windows and Linux only for now",
             std::env::consts::OS
         ))
     }

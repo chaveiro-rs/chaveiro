@@ -906,10 +906,11 @@ fn ssh_key_reads_back_what_this_module_encodes() {
 #[test]
 fn only_a_system_with_an_authenticator_offers_one() {
     let offered = platform_authenticator();
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "linux")) {
         assert!(
             offered.is_ok(),
-            "(authenticator on Windows): expected the WebAuthn service | received: {:?}",
+            "(authenticator on {}): expected one | received: {:?}",
+            std::env::consts::OS,
             offered.err()
         );
     } else {
@@ -917,7 +918,7 @@ fn only_a_system_with_an_authenticator_offers_one() {
         assert!(
             reason.starts_with("(security key): expected an authenticator for this system")
                 && reason.contains(std::env::consts::OS)
-                && reason.contains("Windows only for now"),
+                && reason.contains("Windows and Linux only for now"),
             "(authenticator off Windows): expected the reason | received: {reason}"
         );
     }

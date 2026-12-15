@@ -147,8 +147,8 @@ No measure below closes these, at either level:
 - **Root using what is unlocked**, or reading what you type, as above. The only key root
   cannot carry away today is the [quick unlock](#quick-unlock) key, which Windows Hello
   keeps in the TPM when the machine has one. SSH keys are served from files and vaults, and
-  on Windows from [a FIDO security key](#keys-a-device-keeps), whose private key root
-  cannot copy either; the agent keeps no SSH key in a TPM or an enclave yet (#207).
+  on Windows and Linux from [a FIDO security key](#keys-a-device-keeps), whose private key
+  root cannot copy either; the agent keeps no SSH key in a TPM or an enclave yet (#207).
 - **Someone at your unlocked session.** The agent cannot tell them from you. A click
   approves for whoever clicks; a passphrase gate or `cli_gate = "master"` asks for
   something they would have to know. With quick unlock on, your Windows PIN also opens the
@@ -884,7 +884,8 @@ on the device, unless the key was made with `no-touch-required`, and what the ag
 forwards is still held to the key's gate. Nobody can copy the private key off the device.
 
 The file is not a secret, so it does not take the agent to ask the device: any program
-running as you can read the file and put its handle to the system's WebAuthn service itself.
+running as you can read the file and put its handle to the system's WebAuthn service itself
+(on Linux, to the device's hidraw node, which your user may open for the agent to work).
 What stops such a program is the touch, and the PIN of a `verify-required` key, which
 Windows asks for in its own prompt. The agent's gate and `origins` hold clients of the
 agent only. Root can do no more than that program: it cannot sign without the touch, and it
@@ -971,6 +972,132 @@ path, in a throwaway directory that touches neither your agent nor your configur
    ending `ssh-keygen` while the prompt waits closes the prompt (`cancelled`); a PIN is asked
    for a key made with `-O verify-required` and not for one made without; and the same
    steps work from a shell that is not elevated.
+
+5. Stop the agent you started (`chaveiro stop` with the same environment) and delete
+   `$trial`; the key's file holds no secret.
+
+### Security keys on Linux
+
+Linux hands a FIDO device to any program that may open its `/dev/hidraw*` node, so the agent
+speaks CTAP to the key itself, with no library for it: the HID report framing (CTAPHID),
+CTAP2's `authenticatorGetAssertion` and, for a key that speaks only U2F, CTAP1's
+authenticate command. Nothing is linked but the standard library and `libc`, and nothing
+runs as root.
+
+- The devices are the entries of `/sys/class/hidraw/` whose report descriptor names usage
+  page 0xF1D0, usage 0x01: the kernel's own listing, with no `udev` library. At most 64
+  entries are looked at, and a descriptor over 4 KiB is skipped.
+- Each device is asked, in node order, whether it holds the key: a request without a touch
+  (a CTAP2 assertion with `up` false and a hash of zeros, or U2F's check-only
+  authenticate), as OpenSSH's `sk-usbhid` does. The first that holds it is asked for the
+  signature, with the touch the key's flags require, and no other device is. A second key
+  that does not hold the credential never blinks, and one that does but comes later is left
+  alone.
+- The request is the same as on Windows: the key's application, the key handle as the one
+  allowed credential, and the SHA-256 of the bytes to sign as the client data hash, so the
+  signature is the one `sshd` checks. It waits up to 30 s for the touch, while the key
+  blinks; the agent shows no prompt of its own for it.
+- When the client goes away, or the 30 s end, the agent sends `CTAPHID_CANCEL` and the key
+  stops waiting for the touch. A signature that still arrives is discarded.
+- Every read and write on the node waits at most a bounded time, and every length the key
+  announces is checked against the 7609 bytes CTAPHID allows before anything is allocated,
+  so a key that sends nonsense, or none, cannot hang or grow the agent. Reports for other
+  channels, which every program that has the node open receives, are ignored.
+- One request is served at a time, for all security key entries: a second gets
+  `device-failed` with "a previous security key request is still open", and works once the
+  first has ended.
+- A key made with `verify-required` signs only on a device that checks the user itself, such
+  as a fingerprint reader. A PIN is not asked for yet (#360): such a key is refused with
+  `device-failed` before any touch is asked for, naming the reason. A device that speaks
+  only U2F cannot check the user at all, and is refused the same way.
+- No FIDO device plugged in is `device-missing`, and so are devices that answer and do not
+  hold the key (with that reason); a touch that does not come is `device-timeout`; a key
+  that goes away mid-request is `device-missing`; a device that is busy, silent or refuses
+  the request, or a node the user may not open, is `device-failed` with the reason in
+  `detail`.
+
+The agent needs your user to be allowed to open the node. Most distributions give a
+logged-in user the hidraw nodes of FIDO keys through `udev`'s `uaccess` tag. Where yours
+does not, the request fails with `device-failed`:
+
+```text
+(security key): expected permission to use /dev/hidraw3 | received: permission denied. Give your user access to the security key with a udev rule ...
+```
+
+Add a rule, then unplug the key and plug it in again:
+
+```text
+# /etc/udev/rules.d/70-fido-uaccess.rules
+SUBSYSTEM=="hidraw", ENV{ID_FIDO_TOKEN}=="1", TAG+="uaccess"
+```
+
+`ID_FIDO_TOKEN` is set by systemd's own rules from version 249. Without it, tag the key by
+vendor instead (`ATTRS{idVendor}=="1050"` is Yubico's; `lsusb` shows yours), or install the
+`libu2f-udev` package on Debian and Ubuntu, which carries rules for the common keys.
+`sudo udevadm control --reload` and `sudo udevadm trigger --subsystem-match=hidraw` apply
+it to a key that is already plugged in.
+
+What this access means: any program running as you can then open the node, as it can on
+Windows ask the WebAuthn service. It still needs the touch to get a signature, and a
+program that has the node open at the same time sees the reports the agent exchanges. They
+hold no secret: the request is the key handle and a hash, and the answer is the assertion
+that goes to the SSH client anyway. Inside WSL
+the keys of the Windows machine are not hidraw nodes; use the Windows agent through the
+[WSL relay](wsl.md).
+
+### Trying a security key on Linux
+
+Without a key none of this can be tested end to end, and CI has none, so the signing path is
+covered by tests against a scripted device that speaks CTAPHID from the device's side, over
+a fake `sysfs`. The real node code, which opens, polls, reads and writes a descriptor, is
+tested over a socket pair, because a virtual device (`uhid`) needs a kernel module that WSL's
+kernel does not have. With a key, this checks the whole path, in a throwaway directory that
+touches neither your agent nor your configuration:
+
+1. Make a key for the test, without a passphrase. The key is made for the application
+   `ssh:`; touch it when it blinks:
+
+   ```sh
+   trial=$(mktemp -d)
+   ssh-keygen -t ed25519-sk -N '' -f "$trial/id_ed25519_sk"
+   ```
+
+2. Run the library test, which signs once and checks the signature as `sshd` does:
+
+   ```sh
+   CHAVEIRO_TEST_SECURITY_KEY="$trial/id_ed25519_sk" \
+     cargo test -p chaveiro-ssh --lib -- --ignored a_real_security_key_signs
+   ```
+
+   Touch the key when it blinks.
+
+3. Run the agent on the key, with its own sockets and directories, and sign through a socket
+   you made, not your own agent's:
+
+   ```sh
+   mkdir -p "$trial/run" && chmod 700 "$trial/run"
+   cat > "$trial/config.toml" <<EOF
+   [keys.fido]
+   source = "security-key"
+   path = "$trial/id_ed25519_sk"
+   gate = "none"
+   EOF
+   export CHAVEIRO_CONFIG_DIR="$trial" CHAVEIRO_STATE_DIR="$trial/state"
+   export CHAVEIRO_CACHE_DIR="$trial/cache" CHAVEIRO_RUNTIME_DIR="$trial/run"
+   chaveiro-agent &
+   chaveiro ssh keys                          # fido: on device
+   export SSH_AUTH_SOCK="$trial/run/agent.sock"
+   echo hello > "$trial/data.txt"
+   ssh-keygen -Y sign -f "$trial/id_ed25519_sk.pub" -n file -U "$trial/data.txt"
+   ssh-keygen -Y check-novalidate -n file -s "$trial/data.txt.sig" < "$trial/data.txt"
+   ```
+
+4. What to look for: the key blinks and a touch signs; with a second key plugged in that
+   does not hold this credential, only the right one blinks; unplugging the key first gives
+   `device-missing` in `chaveiro log`; ending `ssh-keygen` while the key blinks stops the
+   blinking (`cancelled`); a key made with `-O verify-required` is refused with the PIN
+   reason unless it checks you by itself; and, without the udev rule, the permission
+   message above.
 
 5. Stop the agent you started (`chaveiro stop` with the same environment) and delete
    `$trial`; the key's file holds no secret.
