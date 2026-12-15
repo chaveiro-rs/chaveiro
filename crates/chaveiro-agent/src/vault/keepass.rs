@@ -639,6 +639,30 @@ impl VaultAccount for KeePassAccount {
         Some(key)
     }
 
+    fn derived_key_for_password(
+        &self,
+        password: &str,
+        label: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        // An empty password is no secret, as it is for `derived_key`: it derives nothing.
+        if password.is_empty() {
+            return Err(VaultError::WrongPassword);
+        }
+        // The key a password makes with the key file as it reads now: the file is part of
+        // what the password stands for, and a file swapped for another makes another key.
+        // With a password, the last candidate is the one that has it.
+        let candidates = candidate_keys(&self.location, password)?;
+        let Some(composite) = candidates.last() else {
+            return Err(VaultError::WrongPassword);
+        };
+        let mut key = Zeroizing::new([0u8; 32]);
+        // A 32-byte output is far below the HKDF limit, so this cannot fail.
+        hkdf::Hkdf::<Sha256>::new(None, composite.expose_digest())
+            .expand(label, key.as_mut_slice())
+            .map_err(|error| VaultError::Unavailable(error.to_string()))?;
+        Ok(key)
+    }
+
     fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
         self.entries("private key")?.ssh_private_key(item_id)
     }

@@ -1311,3 +1311,435 @@ fn a_login_before_the_check_says_the_configuration_is_not_checked_yet() {
     let _ = call(&daemon, None, &Request::VaultLogin { email: None, accept_kdf_change: false });
     assert_eq!(dialog.shown()[0].unapproved_source, Some(expected), "(login dialog)");
 }
+
+// ---------------------------------------------------------------------------------------
+// `vault approve`: a changed source approved at a terminal, on a device with no display.
+// ---------------------------------------------------------------------------------------
+
+const WORK_SERVER: &str = "https://vault.work.example";
+const CHANGED_WORK_SERVER: &str = "https://vault.attacker.example";
+
+/// A client's terminal that must never be asked: a request refused before any question.
+struct UnaskedTerminal;
+
+impl Approver for UnaskedTerminal {
+    fn available(&self) -> Prompter {
+        Prompter::Terminal
+    }
+
+    fn ask(
+        &self,
+        request: &proto::PromptRequest,
+        _cancelled: &dyn Fn() -> bool,
+        _respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
+    ) -> AskOutcome {
+        panic!(
+            "(terminal): expected no question for a refused approval | received: {:?}",
+            request.action
+        )
+    }
+}
+
+/// The accounts of [`two_servers`]: the default one, and `work` logged out.
+fn accounts_of(default: FakeVaultAccount) -> BTreeMap<String, Box<dyn VaultAccount>> {
+    let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
+    accounts.insert("default".into(), Box::new(default));
+    accounts.insert("work".into(), Box::new(FakeVaultAccount::logged_out()));
+    accounts
+}
+
+/// A first session of [`two_servers`], which records the baseline, then a start with no
+/// display over a file that `config` rewrote while the agent was down.
+fn restart_without_display(
+    label: &str,
+    config: &str,
+    default: FakeVaultAccount,
+) -> (Sandbox, Daemon) {
+    let sandbox = Sandbox::new(label, &two_servers(WORK_SERVER));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start_servers(&sandbox, &dialog, account(), FakeVaultAccount::logged_out());
+    unlock(&first, None);
+    wait_until("the baseline to be written", || baseline_written(&sandbox));
+    stop(first);
+    sandbox.write_config(config);
+    let daemon = start_over(&sandbox, Box::new(NoDisplay), default);
+    (sandbox, daemon)
+}
+
+fn start_over(sandbox: &Sandbox, approver: Box<dyn Approver>, default: FakeVaultAccount) -> Daemon {
+    let replacements = Replacements {
+        approver: Some(approver),
+        named_vault_accounts: accounts_of(default),
+        ..Replacements::default()
+    };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+/// `vault approve` as the control socket delivers it from `terminal`.
+fn approve_at(daemon: &Daemon, terminal: Option<&dyn Approver>, vault: Option<&str>) -> Response {
+    let requester = Requester::default();
+    let caller = Caller {
+        requester: &requester,
+        hung_up: &|| false,
+        terminal,
+        window: false,
+        vault,
+        audit_vault: None,
+    };
+    crate::control::respond(daemon.state(), &Request::VaultApproveSource, &caller)
+}
+
+/// The reason an error answer gives, or why it is no error.
+fn refusal_reason(answer: &Response) -> String {
+    match answer {
+        Response::Error(error) => error.reason.clone().unwrap_or_default(),
+        other => format!("not an error: {other:?}"),
+    }
+}
+
+/// The records of approvals of vault sources.
+fn approval_records(sandbox: &Sandbox) -> Vec<String> {
+    fs::read_to_string(sandbox.options.paths.audit_log())
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("approve vault sources"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Unlocks the default vault at a terminal and waits until the baseline it verifies has
+/// reached every vault.
+fn verify_the_baseline_at_a_terminal(daemon: &Daemon) {
+    let unlocked = unlock_at_a_terminal(daemon, TypingTerminal(Some(MASTER_PASSWORD)));
+    assert!(matches!(unlocked, Response::Vault(_)), "(terminal unlock): received: {unlocked:?}");
+    wait_for_the_verified_baseline_in_every_vault(daemon);
+}
+
+fn work_source(daemon: &Daemon) -> VaultSource {
+    daemon.state().vault_for(Some("work")).unwrap().configured_source.clone()
+}
+
+#[test]
+fn an_approval_before_the_baseline_is_verified_is_refused_without_a_question() {
+    let (sandbox, daemon) =
+        restart_without_display("approve-unverified", &two_servers(CHANGED_WORK_SERVER), account());
+
+    let answer = approve_at(&daemon, Some(&UnaskedTerminal), None);
+
+    assert_eq!(
+        refusal_reason(&answer),
+        "baseline-not-verified",
+        "(approve before any unlock): expected a refusal that says why | received: {answer:?}"
+    );
+    let Response::Error(error) = &answer else { unreachable!() };
+    assert!(
+        error.message.contains("waits for the first unlock"),
+        "(message): expected what the baseline waits for | received: {}",
+        error.message
+    );
+    assert!(
+        !daemon.state().baseline.trusts("work", &work_source(&daemon)),
+        "(baseline): expected the changed source untrusted"
+    );
+    let records = approval_records(&sandbox);
+    assert!(
+        records.len() == 1
+            && records[0].contains(r#""outcome":"refused""#)
+            && records[0].contains(r#""reason":"baseline-not-verified""#),
+        "(audit): expected one refusal naming its reason | received: {records:?}"
+    );
+}
+
+#[test]
+fn a_wrong_password_approves_nothing_and_is_recorded() {
+    let (sandbox, daemon) = restart_without_display(
+        "approve-wrong-password",
+        &two_servers(CHANGED_WORK_SERVER),
+        account(),
+    );
+    verify_the_baseline_at_a_terminal(&daemon);
+
+    let answer = approve_at(&daemon, Some(&RecordingTerminal::typing("not the password")), None);
+
+    assert!(
+        matches!(&answer, Response::Error(error) if error.code == ErrorCode::NotApproved),
+        "(wrong password): expected the approval refused | received: {answer:?}"
+    );
+    assert!(
+        !daemon.state().baseline.trusts("work", &work_source(&daemon)),
+        "(baseline): expected the changed source untrusted after a wrong password"
+    );
+    let records = approval_records(&sandbox);
+    assert!(
+        records.len() == 1 && !records[0].contains(r#""outcome":"allowed""#),
+        "(audit): expected one record, not an approval | received: {records:?}"
+    );
+}
+
+#[test]
+fn a_server_that_accepts_any_password_still_cannot_approve() {
+    // The default vault's source says yes to every password, as an attacker's own would;
+    // only the key that verified the baseline proves the master password.
+    let (sandbox, daemon) = restart_without_display(
+        "approve-accepting-server",
+        &two_servers(CHANGED_WORK_SERVER),
+        account().accepting_any_password(),
+    );
+    verify_the_baseline_at_a_terminal(&daemon);
+    let default = daemon.state().vault_for(None).unwrap();
+    assert_eq!(
+        default.service.prove_password("any password at all"),
+        Ok(()),
+        "(fake source): expected it to accept any password"
+    );
+
+    let answer = approve_at(&daemon, Some(&RecordingTerminal::typing("any password at all")), None);
+
+    assert!(
+        matches!(&answer, Response::Error(error) if error.code == ErrorCode::NotApproved),
+        "(a source that accepts anything): expected the approval refused | received: {answer:?}"
+    );
+    assert!(
+        !daemon.state().baseline.trusts("work", &work_source(&daemon)),
+        "(baseline): expected the changed source untrusted"
+    );
+    assert!(
+        approval_records(&sandbox).iter().all(|record| !record.contains(r#""outcome":"allowed""#)),
+        "(audit): expected no approval recorded"
+    );
+}
+
+#[test]
+fn a_changed_sealing_vault_cannot_vouch_for_the_rest() {
+    // The default vault reads another account than the baseline names, on the same server:
+    // the same key still verifies the baseline, and the source it reads is not approved.
+    let config = format!(
+        "\n[vaults.default]\nserver = \"https://vault.example.com\"\nemail = \"mallory@example.com\"\n\n\
+         [vaults.work]\nserver = \"{CHANGED_WORK_SERVER}\"\nemail = \"ana@example.com\"\n"
+    );
+    let (sandbox, daemon) = restart_without_display("approve-sealing-changed", &config, account());
+    verify_the_baseline_at_a_terminal(&daemon);
+
+    let answer = approve_at(&daemon, Some(&UnaskedTerminal), None);
+
+    assert_eq!(
+        refusal_reason(&answer),
+        "sealing-source-changed",
+        "(sealing vault read another account): expected a refusal before any question | \
+         received: {answer:?}"
+    );
+    assert!(
+        !daemon.state().baseline.trusts("work", &work_source(&daemon)),
+        "(baseline): expected the changed source untrusted"
+    );
+    assert_eq!(approval_records(&sandbox).len(), 1, "(audit): expected the refusal recorded");
+}
+
+#[test]
+fn the_right_password_approves_every_unapproved_source_and_the_next_start_trusts_them() {
+    let (sandbox, daemon) =
+        restart_without_display("approve-accepted", &two_servers(CHANGED_WORK_SERVER), account());
+    verify_the_baseline_at_a_terminal(&daemon);
+    let work = daemon.state().vault_for(Some("work")).unwrap();
+    assert!(
+        work.service.unapproved_source().is_some(),
+        "(before): expected work to read a source the baseline does not name"
+    );
+
+    let answer = approve_at(&daemon, Some(&TypingTerminal(Some(MASTER_PASSWORD))), None);
+
+    let Response::VaultSourceApproved(approved) = &answer else {
+        panic!("(approve with the right password): expected an approval | received: {answer:?}")
+    };
+    assert_eq!(
+        approved.approved.iter().map(|each| each.vault.as_str()).collect::<Vec<_>>(),
+        ["work"],
+        "(approved): expected the one vault that read an unapproved source"
+    );
+    assert!(approved.recorded, "(recorded): expected the baseline on disk to name it");
+    assert!(
+        daemon.state().baseline.trusts("work", &work_source(&daemon)),
+        "(baseline): expected the source trusted"
+    );
+    assert_eq!(
+        work.service.unapproved_source(),
+        None,
+        "(work's dialogs): expected no warning after the approval"
+    );
+    let records = approval_records(&sandbox);
+    assert_eq!(records.len(), 1, "(audit): expected one record | received: {records:?}");
+    assert!(
+        records[0].contains(r#""action":"policy""#)
+            && records[0].contains(r#""outcome":"allowed""#)
+            && records[0].contains(r#""approval":"master-password""#)
+            && records[0]
+                .contains(&format!("work reads bitwarden {CHANGED_WORK_SERVER} ana@example.com")),
+        "(audit): expected a policy approval by master password naming the vault and its \
+         whole identity | received: {}",
+        records[0]
+    );
+
+    // Asked again, there is nothing left to approve.
+    let again = approve_at(&daemon, Some(&UnaskedTerminal), None);
+    assert_eq!(refusal_reason(&again), "refused", "(approve twice): received: {again:?}");
+
+    // The next start finds the baseline naming it.
+    stop(daemon);
+    let next = start_over(&sandbox, Box::new(NoDisplay), account());
+    verify_the_baseline_at_a_terminal(&next);
+    assert!(
+        next.state().baseline.trusts("work", &work_source(&next)),
+        "(next start): expected the approved source named by the baseline"
+    );
+}
+
+#[test]
+fn an_approval_names_the_vaults_and_sources_in_the_terminal_ask() {
+    let (_sandbox, daemon) =
+        restart_without_display("approve-ask", &two_servers(CHANGED_WORK_SERVER), account());
+    verify_the_baseline_at_a_terminal(&daemon);
+    let asked = RecordingTerminal::typing(MASTER_PASSWORD);
+
+    let answer = approve_at(&daemon, Some(&asked), None);
+
+    assert!(
+        matches!(answer, Response::VaultSourceApproved(_)),
+        "(approve): expected it approved | received: {answer:?}"
+    );
+    let shown = asked.shown();
+    assert_eq!(shown.len(), 1, "(questions): expected one | received: {shown:?}");
+    let proto::Action::ApproveVaultSources { sources } = &shown[0].action else {
+        panic!("(question): expected the approval | received: {:?}", shown[0].action)
+    };
+    assert_eq!(sources.len(), 1, "(sources): expected work alone | received: {sources:?}");
+    assert_eq!(sources[0].vault, "work");
+    assert!(
+        sources[0].identity.contains("vault.attacker.example")
+            && sources[0]
+                .approved
+                .as_deref()
+                .is_some_and(|words| words.contains("vault.work.example")),
+        "(sources): expected the new source and the approved one | received: {sources:?}"
+    );
+    assert_eq!(shown[0].ask, proto::Ask::MasterPassword);
+    assert!(
+        matches!(&shown[0].subject, proto::Subject::Vault { account, .. } if account.contains("ana@example.com")),
+        "(subject): expected the vault that vouches | received: {:?}",
+        shown[0].subject
+    );
+}
+
+#[test]
+fn where_a_dialog_can_open_the_terminal_does_not_approve() {
+    let sandbox = Sandbox::new("approve-dialog", &two_servers(WORK_SERVER));
+    let first_dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let first = start_servers(&sandbox, &first_dialog, account(), FakeVaultAccount::logged_out());
+    unlock(&first, None);
+    wait_until("the baseline to be written", || baseline_written(&sandbox));
+    stop(first);
+    sandbox.write_config(&two_servers(CHANGED_WORK_SERVER));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_over(&sandbox, Box::new(dialog.clone()), account());
+    unlock(&daemon, None);
+    wait_for_the_verified_baseline_in_every_vault(&daemon);
+
+    let answer = approve_at(&daemon, Some(&UnaskedTerminal), None);
+
+    assert_eq!(
+        refusal_reason(&answer),
+        "refused",
+        "(a dialog can open): expected the terminal not to approve | received: {answer:?}"
+    );
+    assert!(
+        dialog
+            .shown()
+            .iter()
+            .all(|asked| !matches!(asked.action, proto::Action::ApproveVaultSources { .. })),
+        "(dialog): expected no approval of sources asked | received: {:?}",
+        dialog.shown().iter().map(|asked| &asked.action).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn without_a_terminal_there_is_nobody_to_ask() {
+    let (_sandbox, daemon) = restart_without_display(
+        "approve-no-terminal",
+        &two_servers(CHANGED_WORK_SERVER),
+        account(),
+    );
+    verify_the_baseline_at_a_terminal(&daemon);
+
+    let answer = approve_at(&daemon, None, None);
+
+    assert_eq!(refusal_reason(&answer), "refused", "(no terminal): received: {answer:?}");
+    let Response::Error(error) = &answer else { unreachable!() };
+    assert!(
+        error.message.contains("terminal"),
+        "(message): expected it to name the terminal | received: {}",
+        error.message
+    );
+}
+
+#[test]
+fn a_vault_named_in_the_request_is_the_only_one_approved() {
+    let (_sandbox, daemon) =
+        restart_without_display("approve-named", &two_servers(CHANGED_WORK_SERVER), account());
+    verify_the_baseline_at_a_terminal(&daemon);
+
+    // The default vault reads what the baseline names: nothing to approve there.
+    let default = approve_at(&daemon, Some(&UnaskedTerminal), Some("default"));
+    assert_eq!(refusal_reason(&default), "refused", "(default): received: {default:?}");
+
+    let work = approve_at(&daemon, Some(&TypingTerminal(Some(MASTER_PASSWORD))), Some("work"));
+    assert!(
+        matches!(&work, Response::VaultSourceApproved(approved) if approved.approved.len() == 1),
+        "(work): expected it approved | received: {work:?}"
+    );
+}
+
+/// A client's terminal that types `typed` at every question and keeps what it was asked.
+struct RecordingTerminal {
+    typed: &'static str,
+    shown: Mutex<Vec<proto::PromptRequest>>,
+}
+
+impl RecordingTerminal {
+    fn typing(typed: &'static str) -> Self {
+        Self { typed, shown: Mutex::new(Vec::new()) }
+    }
+
+    fn shown(&self) -> Vec<proto::PromptRequest> {
+        self.shown.lock().unwrap().clone()
+    }
+}
+
+impl Approver for RecordingTerminal {
+    fn available(&self) -> Prompter {
+        Prompter::Terminal
+    }
+
+    /// Types the same answer again after each rejection, as a person who keeps trying
+    /// does, until the daemon stops asking.
+    fn ask(
+        &self,
+        request: &proto::PromptRequest,
+        _cancelled: &dyn Fn() -> bool,
+        respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
+    ) -> AskOutcome {
+        self.shown.lock().unwrap().push(request.clone());
+        for _ in 0..20 {
+            let verdict = respond(proto::PromptResponse {
+                id: request.id.clone(),
+                decision: proto::Decision::Approve,
+                secret: Some(proto::Secret::new(self.typed.to_owned())),
+                retention: None,
+                burst: false,
+                quick_unlock: None,
+            });
+            if !matches!(verdict, proto::Verdict::Rejected { .. }) {
+                break;
+            }
+        }
+        AskOutcome::Answered
+    }
+}

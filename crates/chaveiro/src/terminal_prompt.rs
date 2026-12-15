@@ -193,7 +193,19 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
         }
         (TerminalSecret::Passphrase, _) => tr!("Passphrase: ").to_owned(),
         (TerminalSecret::MasterPassword, TerminalSubject::Vault { account, server }) => {
-            tr!("Master password for {account} on {server}: ", account = account, server = server)
+            match ask.action {
+                // The vault asked is the one that vouches, not the one approved.
+                TerminalAction::ApproveSource => tr!(
+                    "Master password for {account} on {server}, to approve the sources above: ",
+                    account = account,
+                    server = server
+                ),
+                _ => tr!(
+                    "Master password for {account} on {server}: ",
+                    account = account,
+                    server = server
+                ),
+            }
         }
         (TerminalSecret::MasterPassword, TerminalSubject::VaultField { item, field }) => {
             tr!("Master password, to read the {field} of {item}: ", field = field, item = item)
@@ -878,6 +890,39 @@ mod tests {
             Some("Senha mestra, para apagar GitHub de vez: "),
             "(delete prompt, pt-BR): expected the deletion in words"
         );
+    }
+
+    #[test]
+    fn the_prompt_for_an_approval_names_the_vault_that_vouches_in_each_language() {
+        let asked = TerminalAsk {
+            action: TerminalAction::ApproveSource,
+            ..ask(
+                TerminalSecret::MasterPassword,
+                TerminalSubject::Vault {
+                    account: "ana@example.com".into(),
+                    server: "vault.example.com".into(),
+                },
+            )
+        };
+        assert_eq!(
+            with_language(Language::English, || prompt_for(&asked)).as_deref(),
+            Some(
+                "Master password for ana@example.com on vault.example.com, to approve the \
+                 sources above: "
+            )
+        );
+        for language in Language::ALL {
+            let prompt = with_language(language, || prompt_for(&asked)).unwrap_or_default();
+            assert!(
+                prompt.contains("ana@example.com")
+                    && prompt.contains("vault.example.com")
+                    && prompt.ends_with(": ")
+                    && !prompt.contains('{'),
+                "({tag}): expected the account and server in a prompt ending in \": \" | \
+                 received: {prompt:?}",
+                tag = language.tag()
+            );
+        }
     }
 
     #[test]

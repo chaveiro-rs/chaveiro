@@ -81,6 +81,12 @@ pub fn usage() -> String {
         ("  vault lock", tr!("Lock the vault and every key it holds")),
         ("  vault sync", tr!("Bring the vault from the server now")),
         (
+            "  vault approve [<vault>]",
+            tr!("Approve a changed vault source at this terminal, on a device\n\
+                 with no dialog; asks for the master password of the vault that\n\
+                 checked the configuration baseline"),
+        ),
+        (
             "  vault list [<search>]",
             tr!("The items of the vault, without their secrets; with --trash,\n\
                  the items in the trash"),
@@ -476,6 +482,10 @@ pub enum Command {
     VaultLogout,
     /// `chaveiro vault sync`.
     VaultSync,
+    /// `chaveiro vault approve [<vault>]`: approve at this terminal the vault sources the
+    /// baseline of the configuration does not name, on a device with no dialog. The vault
+    /// is the invocation's, as for every command that acts on one.
+    VaultApproveSource,
     /// `chaveiro vault quick-unlock [status | enable [--yes] | disable]`.
     VaultQuickUnlock(QuickUnlockAction),
     /// `chaveiro vault list [<search>] [--trash] [--folder <path> | --no-folder]`.
@@ -1105,6 +1115,7 @@ fn command_words(words: &[String]) -> (String, usize) {
             "unlock",
             "lock",
             "sync",
+            "approve",
             "list",
             "get",
             "add",
@@ -1149,6 +1160,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "vault add" => Some("one name"),
         "vault edit" | "vault rm" | "vault restore" => Some("one item"),
         "vault login" => Some("at most one email"),
+        "vault approve" => Some("at most one vault"),
         "vault keepass" => Some("create <file> or change-key"),
         "vault folder" => {
             Some("list, rename <folder> <name>, move <folder>, remove <folder> or restore <folder>")
@@ -2047,6 +2059,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultLoginApiKey { .. }
             | Command::VaultLogout
             | Command::VaultSync
+            | Command::VaultApproveSource
             | Command::VaultQuickUnlock(_)
             | Command::VaultList { .. }
             | Command::VaultGet { .. }
@@ -2068,7 +2081,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
 
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
 const VAULT_COMMANDS: &str = "vault, vault status, unlock, lock, login, logout, sync, \
-     quick-unlock, list, get, add, edit, rm, move, restore, folder, keepass change-key, ssh new \
+     approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, keepass change-key, ssh new \
      or ssh import";
 
 /// Parses the arguments after the program name into the command alone; see
@@ -2254,6 +2267,19 @@ pub fn parse_invocation(
         }
         ["vault", "logout"] => Command::VaultLogout,
         ["vault", "sync"] => Command::VaultSync,
+        ["vault", "approve"] => Command::VaultApproveSource,
+        // The vault by name, as with `--vault`; the two cannot name different ones.
+        ["vault", "approve", name] => {
+            if vault.as_deref().is_some_and(|given| given != *name) {
+                return Err(format!(
+                    "(vault approve): expected one vault, named once | received: {name:?} and \
+                     --vault {:?}",
+                    vault.as_deref().unwrap_or_default()
+                ));
+            }
+            vault = Some((*name).to_owned());
+            Command::VaultApproveSource
+        }
         ["vault", "quick-unlock"] | ["vault", "quick-unlock", "status"] => {
             Command::VaultQuickUnlock(QuickUnlockAction::Status { json })
         }
@@ -2531,6 +2557,29 @@ mod tests {
         parse(arguments.iter().map(OsString::from))
     }
 
+    #[test]
+    fn vault_approve_takes_its_vault_by_name_once() {
+        let invocation = |arguments: &[&str]| {
+            parse_invocation(arguments.iter().map(OsString::from))
+                .map(|invocation| (invocation.command, invocation.vault))
+        };
+        assert_eq!(
+            invocation(&["vault", "approve", "work", "--vault", "work"]),
+            Ok((Command::VaultApproveSource, Some("work".to_owned())))
+        );
+        assert_eq!(
+            invocation(&["vault", "approve", "work", "--vault", "home"]),
+            Err("(vault approve): expected one vault, named once | received: \"work\" and \
+                 --vault \"home\""
+                .to_owned())
+        );
+        let two = invocation(&["vault", "approve", "work", "home"]);
+        assert!(
+            matches!(&two, Err(message) if message.contains("at most one vault")),
+            "(two vaults): expected the usage error | received: {two:?}"
+        );
+    }
+
     /// #208: `--vault <name>` goes anywhere on the line of a command that acts on a vault,
     /// and is a usage error on one that does not.
     #[test]
@@ -2556,6 +2605,8 @@ mod tests {
             &["vault", "login", "--api-key", "--vault", "work"],
             &["vault", "logout", "--vault", "work"],
             &["vault", "sync", "--vault", "work"],
+            &["vault", "approve", "--vault", "work"],
+            &["vault", "approve", "work"],
             &["vault", "list", "--vault", "work"],
             &["vault", "get", "GitHub", "--vault", "work"],
             &["vault", "add", "GitHub", "--vault", "work"],
@@ -2625,7 +2676,7 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&[&str], Command); 46] = [
+        let cases: [(&[&str], Command); 47] = [
             (&["stop", "--force"], Command::ForceStop),
             (&["--force", "stop"], Command::ForceStop),
             (&["ssh", "unlock", "work"], unlock(None)),
@@ -2658,6 +2709,7 @@ mod tests {
             ),
             (&["vault", "logout"], Command::VaultLogout),
             (&["vault", "sync"], Command::VaultSync),
+            (&["vault", "approve"], Command::VaultApproveSource),
             (
                 &["vault", "quick-unlock"],
                 Command::VaultQuickUnlock(QuickUnlockAction::Status { json: false }),
@@ -2964,6 +3016,7 @@ mod tests {
             "vault unlock",
             "vault lock",
             "vault sync",
+            "vault approve [<vault>]",
             "vault list [<search>]",
             "vault get <item> [<field>]",
             "vault login [<email>]",

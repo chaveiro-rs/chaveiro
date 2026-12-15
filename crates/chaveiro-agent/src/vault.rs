@@ -41,6 +41,7 @@ use zeroize::Zeroizing;
 
 use crate::keys::{KeyProblem, LoadedKeys};
 
+pub(crate) mod approve_source;
 pub mod client;
 pub(crate) mod commands;
 pub(crate) mod folders;
@@ -1094,6 +1095,26 @@ pub trait VaultAccount: Send {
         None
     }
 
+    /// The key [`VaultAccount::derived_key`] gives for `label`, as `password` works it out
+    /// from what the account keeps on this device: the same bytes when the password is the
+    /// one that opens the vault this account holds, and different ones for a password that
+    /// opens another vault of the same shape. Never taken from the source's say-so, so a
+    /// server that accepts any password gives no key for it. It works locked or unlocked
+    /// and changes nothing. A source that derives no key (see
+    /// [`VaultAccount::derived_key`]) says so.
+    fn derived_key_for_password(
+        &self,
+        password: &str,
+        label: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        let _ = (password, label);
+        Err(VaultError::Unavailable(
+            "(derived key): expected a source whose master password makes a key | received: a \
+             source that makes none"
+                .to_owned(),
+        ))
+    }
+
     /// The private key of the SSH key item `item_id`, as the OpenSSH text the item stores.
     /// Needs an unlocked vault.
     fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError>;
@@ -2069,6 +2090,17 @@ impl VaultService {
             self.lock_if_sealer_failed();
         }
         key
+    }
+
+    /// The key of [`VaultAccount::derived_key_for_password`] for `label`: what `password`
+    /// derives from the account on this device, locked or unlocked. A wrong password is
+    /// [`VaultError::WrongPassword`]; the password and the key stay in this call.
+    pub fn derived_key_for_password(
+        &self,
+        password: &str,
+        label: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        self.account().derived_key_for_password(password, label)
     }
 
     /// The SSH key items, less the ones moved to the trash since the latest sync.
@@ -3363,6 +3395,8 @@ pub(crate) mod tests {
         server: Arc<FakeVaultServer>,
         /// No login: see [`FakeVaultAccount::on_the_device`].
         on_the_device: bool,
+        /// See [`FakeVaultAccount::accepting_any_password`].
+        accepts_any_password: bool,
     }
 
     #[derive(Clone)]
@@ -3916,7 +3950,16 @@ pub(crate) mod tests {
                 extras: BTreeMap::new(),
                 server: Arc::new(FakeVaultServer::default()),
                 on_the_device: false,
+                accepts_any_password: false,
             }
+        }
+
+        /// The same account as one whose source accepts any password, as a server or a
+        /// database an attacker made does: a password it was not made with still unlocks it,
+        /// and works out a key of its own from that password.
+        pub(crate) fn accepting_any_password(mut self) -> Self {
+            self.accepts_any_password = true;
+            self
         }
 
         /// The same account as a database on the device, as a KeePass one is: it has no
@@ -4114,6 +4157,36 @@ pub(crate) mod tests {
             Some(key)
         }
 
+        /// The key of `derived_key` for the master password, and another one for any other
+        /// password an account that accepts any password takes: it opens a user key of its
+        /// own then, which a real account does not share with the genuine one.
+        fn derived_key_for_password(
+            &self,
+            password: &str,
+            label: &[u8],
+        ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+            if !self.logged_in {
+                return Err(VaultError::Unavailable(
+                    "(derive a key): expected the account locked or unlocked | received: logged \
+                     out"
+                    .into(),
+                ));
+            }
+            if password != MASTER_PASSWORD && !self.accepts_any_password {
+                return Err(VaultError::WrongPassword);
+            }
+            let mut key = Zeroizing::new([0x5a_u8; 32]);
+            for (slot, byte) in key.iter_mut().zip(label) {
+                *slot ^= byte;
+            }
+            if password != MASTER_PASSWORD {
+                for (slot, byte) in key.iter_mut().zip(password.bytes()) {
+                    *slot = slot.wrapping_add(byte | 1);
+                }
+            }
+            Ok(key)
+        }
+
         fn state(&self) -> VaultState {
             match (self.logged_in, self.unlocked) {
                 (false, _) => VaultState::LoggedOut { reason: None },
@@ -4164,7 +4237,11 @@ pub(crate) mod tests {
         }
 
         fn verify_password(&self, password: &str) -> Result<(), VaultError> {
-            if password == MASTER_PASSWORD { Ok(()) } else { Err(VaultError::WrongPassword) }
+            if password == MASTER_PASSWORD || self.accepts_any_password {
+                Ok(())
+            } else {
+                Err(VaultError::WrongPassword)
+            }
         }
 
         fn lock(&mut self) {

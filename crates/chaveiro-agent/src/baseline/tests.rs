@@ -2179,3 +2179,188 @@ fn the_label_is_read_back_out_of_an_identity() {
     }
     assert_eq!(label_of_identity("other thing"), None, "(unknown kind)");
 }
+
+// ---------------------------------------------------------------------------------------
+// The vault that vouches for a terminal approval of a source.
+// ---------------------------------------------------------------------------------------
+
+const DEFAULT_KEY_ID: &str = "vault:https://v";
+
+fn two_vault_text(work_server: &str) -> String {
+    format!(
+        "[vaults.default]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n\
+         [vaults.work]\nserver = \"{work_server}\"\nemail = \"ana@example.com\"\n"
+    )
+}
+
+/// A file that recorded `text` in a first run, signed with the default vault's key
+/// (bytes all `byte`).
+fn recorded_by_the_default_vault(text: &str, byte: u8) -> Arc<MemoryBaselineFile> {
+    let file = Arc::new(MemoryBaselineFile::default());
+    let config = config_of(text);
+    let baseline = baseline_over(&file, &Arc::new(CollectedAudit::default()), &config, true);
+    baseline.begin(&config, &[], false, BTreeSet::new(), None);
+    assert_eq!(baseline.offer(mac_key(DEFAULT_KEY_ID, byte)), Offer::Recorded, "(recording)");
+    file
+}
+
+/// The next start over `file` with `text` as the configuration, as an unlock of the
+/// default vault checks it.
+fn next_start_checking_the_default_vault(
+    file: &Arc<MemoryBaselineFile>,
+    text: &str,
+) -> ConfigBaseline {
+    let config = config_of(text);
+    let next = baseline_over(file, &Arc::new(CollectedAudit::default()), &config, true);
+    let checking = Some(("default".to_owned(), DEFAULT_KEY_ID.to_owned()));
+    next.begin(&config, &[], true, [DEFAULT_KEY_ID.to_owned()].into(), checking);
+    next
+}
+
+#[test]
+fn no_vault_vouches_before_the_baseline_is_verified_by_an_unlock() {
+    let text = two_vault_text("https://work");
+    let no_baseline = {
+        let config = config_of(&text);
+        let baseline = baseline_over(
+            &Arc::new(MemoryBaselineFile::default()),
+            &Arc::new(CollectedAudit::default()),
+            &config,
+            true,
+        );
+        baseline.begin(&config, &[], false, BTreeSet::new(), None);
+        baseline
+    };
+    assert_eq!(no_baseline.sealing(), Err(SealingRefusal::NoBaseline), "(no baseline)");
+
+    let file = recorded_by_the_default_vault(&text, 7);
+    let waiting = next_start_checking_the_default_vault(&file, &text);
+    assert!(
+        matches!(waiting.sealing(), Err(SealingRefusal::NotYetVerified(_))),
+        "(before the unlock): expected a baseline that waits | received: {:?}",
+        waiting.sealing()
+    );
+
+    assert_eq!(waiting.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+    assert_eq!(
+        waiting.sealing(),
+        Ok(Sealing { vault: "default".to_owned() }),
+        "(after the unlock): expected the default vault"
+    );
+}
+
+#[test]
+fn a_baseline_that_fails_its_code_has_no_vault_to_vouch() {
+    let text = two_vault_text("https://work");
+    let file = recorded_by_the_default_vault(&text, 7);
+    let next = next_start_checking_the_default_vault(&file, &text);
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 8)), Offer::Tampered);
+    assert_eq!(next.sealing(), Err(SealingRefusal::Tampered), "(forged or another key)");
+    assert!(
+        !next.is_the_verifying_key(&[8; 32]),
+        "(forged): expected the key that failed to prove nothing"
+    );
+}
+
+#[test]
+fn a_baseline_a_key_file_verified_has_no_master_password_to_ask_for() {
+    let directory = key_directory("baseline-sealing-key-file");
+    let text = work_key("confirm");
+    let file = recorded(&directory, &text, mac_key("key-file:SHA256:work", 7));
+    let next = baseline_over(&file, &Arc::new(CollectedAudit::default()), &config_of(&text), true);
+    assert_eq!(next.offer(mac_key("key-file:SHA256:work", 7)), Offer::Verified);
+    assert_eq!(next.sealing(), Err(SealingRefusal::SealedByKeyFile));
+}
+
+#[test]
+fn only_the_key_that_verified_the_baseline_proves_the_sealing_password() {
+    let text = two_vault_text("https://work");
+    let file = recorded_by_the_default_vault(&text, 7);
+    let next = next_start_checking_the_default_vault(&file, &text);
+    assert!(!next.is_the_verifying_key(&[7; 32]), "(before the unlock): expected no key held");
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+
+    assert!(next.is_the_verifying_key(&[7; 32]), "(the key that verified)");
+    let mut off_by_one = [7u8; 32];
+    off_by_one[31] = 8;
+    assert!(!next.is_the_verifying_key(&off_by_one), "(last byte differs)");
+    off_by_one = [7u8; 32];
+    off_by_one[0] = 6;
+    assert!(!next.is_the_verifying_key(&off_by_one), "(first byte differs)");
+    // A rekey after the verification changes what the baseline is sealed with, and not
+    // what verified it: the old master password still proves, the new one does not.
+    next.offer(mac_key(DEFAULT_KEY_ID, 9));
+    assert!(next.is_the_verifying_key(&[7; 32]), "(after a rekey): the key that verified");
+    assert!(!next.is_the_verifying_key(&[9; 32]), "(after a rekey): a key that did not");
+}
+
+#[test]
+fn a_source_approved_at_a_terminal_is_named_by_the_baseline_the_next_start_reads() {
+    let before = two_vault_text("https://work");
+    let after = two_vault_text("https://attacker.example");
+    let file = recorded_by_the_default_vault(&before, 7);
+    let next = next_start_checking_the_default_vault(&file, &after);
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+    let source = config_of(&after).vault("work").unwrap().source.clone();
+    let identity = source.identity();
+    assert!(!next.trusts("work", &source), "(before): expected the changed source untrusted");
+    assert!(
+        next.names_verified(
+            "default",
+            &config_of(&after).vault("default").unwrap().source.identity()
+        ),
+        "(default): expected the verified baseline to name it"
+    );
+    assert!(!next.names_verified("work", &identity), "(work): expected the baseline not to");
+
+    assert!(next.approve_source_at_terminal("work", &identity), "(approval): expected it recorded");
+    assert!(next.trusts("work", &source), "(after): expected the source trusted in this run");
+
+    let later = next_start_checking_the_default_vault(&file, &after);
+    assert_eq!(later.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified, "(next start)");
+    assert!(
+        later.trusts("work", &source),
+        "(next start): expected the approved source named by the baseline"
+    );
+    let other =
+        config_of(&two_vault_text("https://third.example")).vault("work").unwrap().source.clone();
+    assert!(!later.trusts("work", &other), "(another source): expected it untrusted");
+}
+
+#[test]
+fn a_vault_the_baseline_never_knew_is_trusted_for_the_run_only() {
+    let before = "[vaults.default]\nserver = \"https://v\"\nemail = \"ana@example.com\"\n";
+    let after = two_vault_text("https://added.example");
+    let file = recorded_by_the_default_vault(before, 7);
+    let next = next_start_checking_the_default_vault(&file, &after);
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+    let source = config_of(&after).vault("work").unwrap().source.clone();
+
+    assert!(
+        !next.approve_source_at_terminal("work", &source.identity()),
+        "(a vault added to the file): expected nothing recorded: its settings were never approved"
+    );
+    assert!(next.trusts("work", &source), "(this run): expected it trusted");
+    let later = next_start_checking_the_default_vault(&file, &after);
+    assert_eq!(later.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+    assert!(!later.trusts("work", &source), "(next start): expected it untrusted again");
+}
+
+#[test]
+fn the_words_of_an_approval_name_the_source_whole_beside_the_one_the_baseline_names() {
+    let file = recorded_by_the_default_vault(&two_vault_text("https://work"), 7);
+    let after = two_vault_text("https://attacker.example");
+    let next = next_start_checking_the_default_vault(&file, &after);
+    let source = config_of(&after).vault("work").unwrap().source.clone();
+    assert_eq!(next.words_of_approval("work", &source.identity()).1, None, "(not verified yet)");
+    assert_eq!(next.offer(mac_key(DEFAULT_KEY_ID, 7)), Offer::Verified);
+
+    let (shown, approved) = next.words_of_approval("work", &source.identity());
+    assert!(
+        shown.contains("attacker.example")
+            && approved.as_deref().is_some_and(|words| words.contains("work")),
+        "(words): expected the new source and the approved one | received: {shown:?} / {approved:?}"
+    );
+    let (_, none) = next.words_of_approval("extra", "bitwarden https://x ");
+    assert_eq!(none, None, "(a vault the baseline does not name)");
+}

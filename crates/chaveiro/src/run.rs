@@ -301,6 +301,8 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::SshImport { .. }
             | Command::VaultKeepassCreate { .. }
             | Command::VaultKeepassChangeKey { .. }
+            // The master password of the vault that authenticated the baseline.
+            | Command::VaultApproveSource
     )
 }
 
@@ -1470,6 +1472,7 @@ pub fn execute<S: Read + Write + Sync>(
         }
         Command::VaultLogout => Request::VaultLogout,
         Command::VaultSync => Request::VaultSync,
+        Command::VaultApproveSource => Request::VaultApproveSource,
         Command::VaultQuickUnlock(QuickUnlockAction::Status { .. }) => {
             Request::VaultQuickUnlockStatus
         }
@@ -1577,6 +1580,9 @@ pub fn execute<S: Read + Write + Sync>(
         }
         (Command::VaultLogout, Response::Vault(_)) => render::vault_logged_out(),
         (Command::VaultSync, Response::Vault(vault)) => render::vault_synced(&vault),
+        (Command::VaultApproveSource, Response::VaultSourceApproved(approved)) => {
+            render::vault_sources_approved(&approved)
+        }
         (
             Command::VaultQuickUnlock(QuickUnlockAction::Status { json: true }),
             Response::VaultQuickUnlock(held),
@@ -2955,6 +2961,59 @@ mod tests {
             result.unwrap_err().to_string().ends_with("`chaveiro vault unlock` first"),
             "(locked vault): expected the daemon's words passed on"
         );
+    }
+
+    #[test]
+    fn vault_approve_names_each_vault_approved_and_whether_the_baseline_keeps_it() {
+        let approved = |recorded| {
+            Response::VaultSourceApproved(chaveiro_proto::VaultSourceApproved {
+                approved: vec![chaveiro_proto::ApprovedVaultSource {
+                    vault: "work".into(),
+                    source: "vault.attacker.example (ana@example.com)".into(),
+                }],
+                recorded,
+            })
+        };
+
+        let (result, sent, notices) = converse(&Command::VaultApproveSource, &[approved(true)]);
+        assert_eq!(
+            result.unwrap(),
+            "Approved the vault work, which reads vault.attacker.example (ana@example.com).\n\
+             The baseline of the configuration names them now.\n"
+        );
+        assert_eq!(sent, "{\"version\":1,\"request\":\"vault-approve-source\"}\n");
+        assert!(notices.is_empty(), "(notices): expected none | received: {notices:?}");
+
+        let (result, _, _) = converse(&Command::VaultApproveSource, &[approved(false)]);
+        let text = result.unwrap();
+        assert!(
+            text.contains("Trusted until the agent stops") && text.contains("chaveiro reload"),
+            "(not recorded): expected the limit and the way out | received: {text}"
+        );
+    }
+
+    #[test]
+    fn vault_approve_passes_a_refusal_on_in_the_daemons_words() {
+        let refused = [Response::Error(
+            chaveiro_proto::ControlError::new(
+                chaveiro_proto::ErrorCode::Failed,
+                "(vault approve-source): expected a baseline of the configuration that an unlock \
+                 of this run verified | received: a baseline that waits for the first unlock of \
+                 the vault; unlock it first",
+            )
+            .with_reason("baseline-not-verified"),
+        )];
+        let (result, _, _) = converse(&Command::VaultApproveSource, &refused);
+        let failure = result.unwrap_err();
+        assert!(
+            failure.to_string().ends_with("unlock it first"),
+            "(refusal): expected the daemon's words | received: {failure}"
+        );
+    }
+
+    #[test]
+    fn vault_approve_offers_the_terminal_because_the_password_is_typed_there() {
+        assert!(may_ask_for_a_secret(&Command::VaultApproveSource));
     }
 
     #[test]

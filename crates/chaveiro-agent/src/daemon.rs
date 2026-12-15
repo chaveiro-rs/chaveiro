@@ -683,7 +683,7 @@ impl DaemonState {
     /// Tells each vault whether the baseline names its source, for the dialogs that take
     /// its secrets, and records the first unlock of a vault whose source it does not name.
     /// Called after each change of the baseline and each change of a vault.
-    fn follow_source_approvals(&self) {
+    pub(crate) fn follow_source_approvals(&self) {
         let _one_at_a_time = self.source_approvals.lock().unwrap_or_else(PoisonError::into_inner);
         let approved_warnings = self.baseline.take_approved_warnings();
         for vault in &self.vaults {

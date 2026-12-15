@@ -13,7 +13,9 @@
 //! every loosened key and setting and asks for one proof (see [`Proof`]); the text read
 //! and shown is what is loaded on approval, and on anything else the configuration in force
 //! stays. Like a policy edit, the reload is asked in the daemon's own dialog only: never a
-//! client's terminal, never the window's trust or a burst. A change from the window's
+//! client's terminal (a terminal approves nothing but the source of a vault, with the master
+//! password of the vault that verified the baseline: see `vault::approve_source`), never the
+//! window's trust or a burst. A change from the window's
 //! Settings page is asked about the same way ([`approve_loosening`]).
 
 use std::sync::PoisonError;
@@ -433,6 +435,11 @@ fn ask_about_reload(
         unapproved_source: None,
     };
     // No terminal: a loosening reload is approved in the daemon's own dialog or not at all.
+    // The one thing a terminal may approve is the source of a vault the baseline does not
+    // name, and only on the master password of the vault that verified the baseline
+    // (`crate::vault::approve_source`): a loosened gate, retention or origin has no such
+    // proof to check, since a click or a typed word is all a program driving the control
+    // socket needs to give.
     state.agent.ask_question(question, None, caller.hung_up, &mut |response| proof.judge(response))
 }
 

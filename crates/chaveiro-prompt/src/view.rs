@@ -393,6 +393,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         Action::ReloadConfiguration { .. } => true,
         // Quick unlock trades some of the vault's protection for convenience.
         Action::EnableQuickUnlock { .. } => true,
+        // A source the baseline does not name goes on to receive the vault's secrets.
+        Action::ApproveVaultSources { .. } => true,
         Action::SaveSshKey { policy, .. } | Action::RestoreSshKey { policy, .. } => {
             policy.iter().any(|setting| setting.caution)
         }
@@ -412,7 +414,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             | Action::MoveItem { deletes_for_good: true, .. }
     );
     // A password typed for a source the user did not approve may go to whoever chose it.
-    let source_unapproved = request.unapproved_source.is_some();
+    // The approval of a source is the same hazard turned around: the password typed in it
+    // is what approves, so the keyboard starts on Cancel too.
+    let source_unapproved = request.unapproved_source.is_some()
+        || matches!(request.action, Action::ApproveVaultSources { .. });
     let emblem =
         if unusual_origin || unrecognized || loosening || deletes_for_good || source_unapproved {
             Emblem::Caution
@@ -440,6 +445,20 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
                 caution: false,
             }))
             .chain(settings.iter().map(policy_change_fact))
+            .collect(),
+        // Each vault with the source it would read, whole: the user approves what the
+        // line says.
+        Action::ApproveVaultSources { sources } => sources
+            .iter()
+            .map(|source| Fact {
+                label: tr!("Vault"),
+                value: tr!(
+                    "{vault} reads {identity}",
+                    vault = source.vault,
+                    identity = source.identity
+                ),
+                caution: true,
+            })
             .collect(),
         Action::SaveLogin { changes, .. } | Action::SaveItem { changes, .. } => {
             login_change_facts(changes)
@@ -530,6 +549,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::Reveal => tr!("Reveal"),
             Action::ChangePolicy { .. } => tr!("Save"),
             Action::ReloadConfiguration { .. } => tr!("Load"),
+            Action::ApproveVaultSources { .. } => tr!("Approve"),
             Action::SaveLogin { .. } | Action::SaveSshKey { .. } | Action::SaveItem { .. } => {
                 tr!("Save")
             }
@@ -726,6 +746,10 @@ fn headline(action: &Action, subject: &Subject) -> String {
             }
         }
         Action::EnableQuickUnlock { .. } => tr!("Turn on quick unlock with Windows Hello?").into(),
+        Action::ApproveVaultSources { sources } => match sources.as_slice() {
+            [source] => tr!("Approve the source of the vault {vault}?", vault = source.vault),
+            _ => tr!("Approve the sources of several vaults?").into(),
+        },
         Action::CreateDatabase { .. } => match subject {
             Subject::Database { path } => {
                 tr!("Create the KeePass database {name}?", name = file_name_of(path))
@@ -1091,6 +1115,7 @@ fn decline_label(action: &Action) -> &'static str {
         | Action::ChangePolicy { .. }
         | Action::ReloadConfiguration { .. }
         | Action::EnableQuickUnlock { .. }
+        | Action::ApproveVaultSources { .. }
         | Action::CreateDatabase { .. }
         | Action::ChangeMasterKey { .. } => tr!("Cancel"),
         _ => tr!("Deny"),
@@ -1947,7 +1972,7 @@ pub fn label_changes_in(left: Duration) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use chaveiro_prompt_proto::{PROTOCOL_VERSION, RetentionChoices};
+    use chaveiro_prompt_proto::{PROTOCOL_VERSION, RetentionChoices, VaultSourceApproval};
 
     use super::*;
 
@@ -3692,6 +3717,53 @@ mod tests {
         assert_eq!((view.approve_label, view.decline_label), ("Load", "Cancel"));
         assert_eq!(view.secret_label, None);
         assert!(view.starts_on_deny(), "(loosening reload): expected Enter to cancel");
+    }
+
+    fn approval_request(sources: Vec<VaultSourceApproval>) -> PromptRequest {
+        PromptRequest {
+            ask: Ask::MasterPassword,
+            action: Action::ApproveVaultSources { sources },
+            subject: Subject::Vault {
+                account: "ana@example.com".into(),
+                server: "vault.example.com".into(),
+            },
+            ..login_request()
+        }
+    }
+
+    #[test]
+    fn an_approval_of_vault_sources_names_each_vault_with_the_source_it_would_read() {
+        let one = describe(&approval_request(vec![VaultSourceApproval {
+            vault: "work".into(),
+            identity: "vault.attacker.example (ana@example.com)".into(),
+            approved: Some("vault.work.example (ana@example.com)".into()),
+        }]));
+        assert_eq!(one.headline, "Approve the source of the vault work?");
+        assert_eq!(one.emblem, Emblem::Caution);
+        assert_eq!(
+            one.facts
+                .iter()
+                .map(|fact| (fact.label, fact.value.as_str(), fact.caution))
+                .take(1)
+                .collect::<Vec<_>>(),
+            [("Vault", "work reads vault.attacker.example (ana@example.com)", true)]
+        );
+        assert_eq!((one.approve_label, one.decline_label), ("Approve", "Cancel"));
+        assert_eq!(one.secret_label.as_deref(), Some("Master password for ana@example.com"));
+        assert!(one.starts_on_deny(), "(approval of a source): expected Enter to cancel");
+
+        let source = |vault: &str| VaultSourceApproval {
+            vault: vault.into(),
+            identity: "vault.attacker.example (ana@example.com)".into(),
+            approved: None,
+        };
+        let several = describe(&approval_request(vec![source("work"), source("home")]));
+        assert_eq!(several.headline, "Approve the sources of several vaults?");
+        assert_eq!(
+            several.facts.iter().filter(|fact| fact.label == "Vault").count(),
+            2,
+            "(several vaults): expected a line for each"
+        );
     }
 
     #[test]

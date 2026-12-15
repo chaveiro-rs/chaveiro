@@ -672,6 +672,33 @@ fn a_derived_key_needs_a_password_in_the_key_and_differs_by_label_and_by_databas
 }
 
 #[test]
+fn a_key_made_from_a_typed_password_is_the_one_the_unlocked_database_derives() {
+    let scratch = Scratch::new("derived-key-from-password");
+    let label = b"label one";
+    scratch.hold_fixture("kdbx3-password.kdbx");
+    let mut account = scratch.account();
+
+    // Locked or unlocked, the typed password makes the same key, and only the right one.
+    let locked = account.derived_key_for_password(FIXTURE_PASSWORD, label).unwrap();
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+    let held = account.derived_key(label).expect("(password alone): expected a key");
+    assert_eq!(*locked, *held, "(locked): expected the key the unlocked database holds");
+    let unlocked = account.derived_key_for_password(FIXTURE_PASSWORD, label).unwrap();
+    assert_eq!(*unlocked, *held, "(unlocked): expected the key the database holds");
+    let wrong = account.derived_key_for_password("not the password", label).unwrap();
+    assert_ne!(*wrong, *held, "(wrong password): expected another key");
+    assert_ne!(
+        *account.derived_key_for_password(FIXTURE_PASSWORD, b"label two").unwrap(),
+        *held,
+        "(another label): expected another key"
+    );
+    assert!(
+        matches!(account.derived_key_for_password("", label), Err(VaultError::WrongPassword)),
+        "(empty password): expected it to be no password"
+    );
+}
+
+#[test]
 fn a_type_marker_on_a_key_entry_is_an_unknown_setting_that_makes_the_policy_strict() {
     let scratch = Scratch::new("policy-type-marker");
     let mut writer = Kdbx4Writer::new();

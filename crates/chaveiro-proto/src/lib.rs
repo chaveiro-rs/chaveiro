@@ -490,6 +490,16 @@ pub enum Request {
         /// for a folder with `trashed` set.
         folder: String,
     },
+    /// Approves, at the client's terminal, the vault sources that the configuration
+    /// baseline does not name, on a device where no dialog can open. The vault is the one the
+    /// request head names (the default one without it). Needs a baseline whose
+    /// authentication code this run verified through an unlock of the vault whose key sealed
+    /// it, and a terminal; the daemon names every vault and source it would approve and asks
+    /// for the master password of that sealing vault, never taking it on this line. Answered
+    /// with [`Response::VaultSourceApproved`].
+    ///
+    /// A daemon older than this request answers [`ErrorCode::UnknownRequest`].
+    VaultApproveSource,
     /// Locks every key and ends the daemon.
     Stop,
     /// Turns the connection into a subscription: after [`Response::Watching`] the daemon
@@ -555,6 +565,7 @@ impl Request {
             Self::VaultFolderMove { .. } => "vault-folder-move",
             Self::VaultFolderRemove { .. } => "vault-folder-remove",
             Self::VaultFolderRestore { .. } => "vault-folder-restore",
+            Self::VaultApproveSource => "vault-approve-source",
             Self::Stop => "stop",
             Self::Watch => "watch",
             Self::OpenWindow => "open-window",
@@ -622,6 +633,8 @@ impl Request {
             | Self::VaultFolderMove { .. }
             | Self::VaultFolderRemove { .. }
             | Self::VaultFolderRestore { .. }
+            // A password typed at a terminal, then a key derivation.
+            | Self::VaultApproveSource
             // A dialog, then a key derivation and a write to disk.
             | Self::VaultKeepassCreate { .. }
             | Self::VaultKeepassChangeKey { .. } => AnswerWait::OnPerson,
@@ -761,6 +774,8 @@ pub enum Response {
     /// Answer to [`Request::VaultKeepassChangeKey`]: the database is saved under the new
     /// key, and the vault holds it.
     KeepassKeyChanged(KeepassKeyChanged),
+    /// Answer to [`Request::VaultApproveSource`]: the sources are trusted from now on.
+    VaultSourceApproved(VaultSourceApproved),
     /// Answer to [`Request::Stop`]. The daemon ends after sending it.
     Stopping,
     /// Answer to [`Request::Watch`]: [`Event`] lines follow.
@@ -2507,6 +2522,27 @@ pub struct VaultSshKeyCreated {
     pub not_served: Option<String>,
 }
 
+/// Answer to [`Request::VaultApproveSource`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultSourceApproved {
+    /// The vaults approved, each with the source it reads now.
+    pub approved: Vec<ApprovedVaultSource>,
+    /// The baseline on disk names every one of them now, so the next start trusts them
+    /// too. False when some vault was not in the baseline: it is trusted for this run only,
+    /// and a reload approves the rest.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recorded: bool,
+}
+
+/// One vault of a [`VaultSourceApproved`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedVaultSource {
+    /// The vault's name in the configuration.
+    pub vault: String,
+    /// What it reads, whole: the server and account, or the database path.
+    pub source: String,
+}
+
 /// Answer to [`Request::VaultKeepassCreate`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeepassCreated {
@@ -2902,6 +2938,10 @@ pub enum TerminalAction {
     /// Rename the folder in the subject; the ask's details give the new name. A client
     /// older than it reads [`TerminalAction::Other`].
     Rename,
+    /// Approve the vault sources the ask's details list, on the master password of the vault
+    /// in the subject. A client older than it reads [`TerminalAction::Other`], and shows the
+    /// details above a plain master password prompt.
+    ApproveSource,
     /// An action from a newer daemon.
     #[serde(other)]
     Other,
@@ -3315,7 +3355,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 48] = [
+const KNOWN_REQUESTS: [&str; 49] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -3360,6 +3400,7 @@ const KNOWN_REQUESTS: [&str; 48] = [
     "vault-folder-move",
     "vault-folder-remove",
     "vault-folder-restore",
+    "vault-approve-source",
     "stop",
     "watch",
     "open-window",
@@ -3868,6 +3909,7 @@ mod tests {
             Request::VaultFolderMove { folder: "Bank".into(), parent: Some("Work".into()) },
             Request::VaultFolderRemove { folder: "Work/Bank".into() },
             Request::VaultFolderRestore { folder: "Bank".into() },
+            Request::VaultApproveSource,
             Request::Stop,
             Request::Watch,
             Request::OpenWindow,
@@ -5938,6 +5980,13 @@ mod tests {
                 quick_unlock_turned_off: false,
                 vault_locked: true,
             }),
+            Response::VaultSourceApproved(VaultSourceApproved {
+                approved: vec![ApprovedVaultSource {
+                    vault: "work".into(),
+                    source: "https://vault.example.com as ana@example.com".into(),
+                }],
+                recorded: true,
+            }),
             Response::VaultField(sample_field()),
             Response::VaultQuickUnlock(sample_quick_unlock()),
             Response::VaultQuickUnlock(VaultQuickUnlock {
@@ -6311,6 +6360,7 @@ mod tests {
                 | "vault-folder-move"
                 | "vault-folder-remove"
                 | "vault-folder-restore"
+                | "vault-approve-source"
                 | "vault-keepass-create"
                 | "vault-keepass-change-key" => AnswerWait::OnPerson,
                 "vault-items" | "vault-trashed" | "vault-get" | "vault-folders" => {
