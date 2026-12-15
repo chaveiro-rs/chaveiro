@@ -2464,7 +2464,7 @@ impl AppModel {
     /// Opens the panel that merges the selected item into an item of the vault `to`, in the
     /// detail's place. The picker lists that vault's items, the one of the same name
     /// selected. Nothing happens unless the agent compares items (see
-    /// [`Self::merge_selectable`]) and the item may move to `to`.
+    /// `merge_selectable`) and the item may move to `to`.
     pub fn open_merge(&mut self, to: &str) -> Vec<Effect> {
         if self.write_waiting()
             || self.form_open()

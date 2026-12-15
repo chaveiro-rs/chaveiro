@@ -164,7 +164,7 @@ impl MergePanel {
     }
 
     /// Opens the picker for `source` going to vault `to`. Until an item is picked, the one
-    /// of the same name is the selection (see [`Self::selection`]).
+    /// of the same name is the selection (see `selection`).
     pub fn open(&mut self, source: MergeSource, to: &str) {
         self.into = None;
         self.open = true;
