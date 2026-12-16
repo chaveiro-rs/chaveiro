@@ -7,15 +7,31 @@
 //! values are big-endian") and section 10.4 (the `TPM2B_*` types: a `UINT16` size, then that
 //! many bytes).
 
-/// Appends TPM structures to a buffer.
+use zeroize::{Zeroize, Zeroizing};
+
+/// Appends TPM structures to a buffer. The buffer is wiped when the writer is dropped, since
+/// a command can carry a key's authorization value; a command that does gives the writer the
+/// capacity it needs ([`Writer::with_capacity`]) so that the buffer never moves to a larger
+/// allocation that this wipe cannot reach.
 #[derive(Debug, Default)]
 pub(super) struct Writer {
     bytes: Vec<u8>,
 }
 
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
 impl Writer {
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    /// A writer whose buffer holds `capacity` bytes before it grows.
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self { bytes: Vec::with_capacity(capacity) }
     }
 
     pub(super) fn u8(&mut self, value: u8) -> &mut Self {
@@ -49,8 +65,13 @@ impl Writer {
         self
     }
 
-    pub(super) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+    pub(super) fn into_bytes(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bytes)
+    }
+
+    /// The bytes, wiped when the caller drops them.
+    pub(super) fn into_zeroizing(self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.into_bytes())
     }
 
     /// A copy of the bytes written so far, for a test that builds a value in one expression.

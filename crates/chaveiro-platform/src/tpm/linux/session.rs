@@ -188,8 +188,13 @@ impl HmacSession {
         getrandom::fill(&mut nonce_caller).map_err(|error| {
             format!("(random source): expected a session nonce | received: {error}")
         })?;
-        let mut hmac_key = Zeroizing::new(self.session_key.to_vec());
-        hmac_key.extend_from_slice(trimmed_auth(auth_value));
+        // The capacity is the final size: a buffer that grew would leave the session key in a
+        // freed allocation this wipe cannot reach.
+        let auth_value = trimmed_auth(auth_value);
+        let mut hmac_key =
+            Zeroizing::new(Vec::with_capacity(self.session_key.len() + auth_value.len()));
+        hmac_key.extend_from_slice(&self.session_key);
+        hmac_key.extend_from_slice(auth_value);
 
         if attributes & SESSION_DECRYPT != 0 {
             // The mask of a command's parameter: the newer nonce is the caller's.

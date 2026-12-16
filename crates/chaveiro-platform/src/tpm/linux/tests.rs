@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::tpm::swtpm::{SocketTransport, Swtpm};
 
+use super::commands::{TPM_CC_CREATE_PRIMARY, TPM_CC_FLUSH_CONTEXT, TPM_CC_START_AUTH_SESSION};
+
 const KEY_NAME: &str = "chaveiro-ssh-tester-laptop";
 const PIN: &str = "correct horse battery staple";
 
@@ -44,9 +46,17 @@ impl Scratch {
             COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
+        make_private_directory(&path);
         Self(path)
     }
+}
+
+/// A directory only the user reaches, whatever the umask: the store refuses to keep keys in
+/// a directory others can write.
+fn make_private_directory(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 impl Drop for Scratch {
@@ -262,19 +272,21 @@ fn a_wrapped_key_of_one_tpm_does_not_load_into_another() {
     let made = store.create_key(KEY_NAME, None).unwrap();
 
     // The file is copied to a machine with another TPM, as a backup restored there would be.
-    fs::create_dir_all(&elsewhere).unwrap();
+    make_private_directory(&elsewhere);
     fs::copy(home.join(format!("{KEY_NAME}.tpmkey")), elsewhere.join(format!("{KEY_NAME}.tpmkey")))
         .unwrap();
     let other = store_over(&second, &elsewhere);
 
+    // The other TPM's storage key is another one (another owner seed), so its Name is not
+    // the one the file records: refused as that, before the blob is loaded.
     assert_eq!(
         other.open_key(KEY_NAME),
-        Err(TpmFailure::KeyNotOfThisTpm),
+        Err(TpmFailure::StorageKeyChanged),
         "(open on the other TPM)"
     );
     assert_eq!(
         other.sign_digest(KEY_NAME, &digest_of(b"data"), None),
-        Err(TpmFailure::KeyNotOfThisTpm),
+        Err(TpmFailure::StorageKeyChanged),
         "(sign on the other TPM)"
     );
     // Where it was made it still works.
@@ -290,8 +302,9 @@ fn a_key_file_changed_after_it_was_written_does_not_load() {
 
     let path = scratch.0.join(format!("{KEY_NAME}.tpmkey"));
     let mut bytes = fs::read(&path).unwrap();
-    // A byte inside the wrapped private part (after the 5-byte header, the flags and the size).
-    let target = 5 + 1 + 2 + 40;
+    // A byte inside the wrapped private part: after the 5-byte header, the flags, the storage
+    // key's Name (a size and 34 bytes) and the private part's size.
+    let target = 5 + 1 + 2 + 34 + 2 + 40;
     bytes[target] ^= 0x01;
     fs::write(&path, &bytes).unwrap();
 
@@ -333,4 +346,93 @@ fn nothing_stays_loaded_in_the_tpm_between_requests() {
         store.sign_digest(KEY_NAME, &digest_of(b"x"), Some("wrong")).unwrap_err();
     }
     store.sign_digest(KEY_NAME, &digest_of(b"x"), Some(PIN)).unwrap();
+}
+
+/// What an attacker on the bus between the program and the TPM could do: every command goes
+/// to the real TPM, except `TPM2_CreatePrimary`, which another TPM (one with another owner
+/// seed, so another storage key) answers. Records what it was sent.
+struct ImpostorStorageKeyTransport {
+    real: SocketTransport,
+    impostor: SocketTransport,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl TpmTransport for ImpostorStorageKeyTransport {
+    fn exchange(&mut self, command: &[u8]) -> Result<Vec<u8>, TpmFailure> {
+        self.sent.lock().unwrap().push(command.to_vec());
+        // The command code is the third field of the header: tag, size, code.
+        if command.get(6..10) == Some(&TPM_CC_CREATE_PRIMARY.to_be_bytes()[..]) {
+            self.impostor.exchange(command)
+        } else {
+            self.real.exchange(command)
+        }
+    }
+}
+
+#[test]
+fn a_storage_key_that_is_not_the_recorded_one_is_refused_before_the_pin_goes_anywhere() {
+    let Some(genuine) = Swtpm::requested() else { return };
+    let impostor = Swtpm::start();
+    let scratch = Scratch::new("impostor-storage-key");
+    let made = store_over(&genuine, &scratch.0).create_key(KEY_NAME, Some(PIN)).unwrap();
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let interposed = SystemTpm::with_transport(
+        Box::new(ImpostorStorageKeyTransport {
+            real: genuine.transport(),
+            impostor: impostor.transport(),
+            sent: Arc::clone(&sent),
+        }),
+        scratch.0.clone(),
+    );
+
+    assert_eq!(
+        interposed.sign_digest(KEY_NAME, &digest_of(b"data"), Some(PIN)),
+        Err(TpmFailure::StorageKeyChanged),
+        "(sign under a swapped storage key): expected a refusal"
+    );
+    assert_eq!(interposed.open_key(KEY_NAME), Err(TpmFailure::StorageKeyChanged), "(open)");
+    let commands: Vec<u32> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|command| u32::from_be_bytes(command[6..10].try_into().unwrap()))
+        .collect();
+    assert!(
+        !commands.contains(&TPM_CC_START_AUTH_SESSION),
+        "(commands sent): expected no session started under a swapped storage key | received: {commands:#x?}"
+    );
+    assert!(
+        commands.iter().all(|code| [TPM_CC_CREATE_PRIMARY, TPM_CC_FLUSH_CONTEXT].contains(code)),
+        "(commands sent): expected only CreatePrimary and FlushContext | received: {commands:#x?}"
+    );
+    let auth = auth_value_of(PIN);
+    assert!(!on_the_bus(&sent, &auth), "(PIN on the bus): expected its hash never sent");
+
+    // The same key over the genuine TPM still works. The software TPM takes one connection
+    // at a time, so the interposed store lets go of it first.
+    drop(interposed);
+    assert_eq!(store_over(&genuine, &scratch.0).open_key(KEY_NAME).unwrap(), made);
+}
+
+#[test]
+fn the_storage_key_name_is_recorded_when_a_key_is_made() {
+    let Some(swtpm) = Swtpm::requested() else { return };
+    let scratch = Scratch::new("recorded-name");
+    store_over(&swtpm, &scratch.0).create_key(KEY_NAME, None).unwrap();
+    let file = KeyDirectory::new(scratch.0.clone()).read(KEY_NAME).unwrap();
+    // A Name is the algorithm (SHA-256) and the digest of the public area.
+    assert_eq!(file.storage_name.len(), 34, "(storage key name length)");
+    assert_eq!(file.storage_name.get(..2), Some(&[0x00, 0x0B][..]), "(storage key name algorithm)");
+    // Another owner seed makes another storage key, so another Name.
+    let again = Swtpm::start();
+    let other = tempdir_key_name(&again);
+    assert_ne!(other, file.storage_name, "(another TPM): expected another storage key");
+}
+
+/// The Name of the storage key a TPM makes.
+fn tempdir_key_name(swtpm: &Swtpm) -> Vec<u8> {
+    let scratch = Scratch::new("name-of");
+    store_over(swtpm, &scratch.0).create_key(KEY_NAME, None).unwrap();
+    KeyDirectory::new(scratch.0.clone()).read(KEY_NAME).unwrap().storage_name
 }

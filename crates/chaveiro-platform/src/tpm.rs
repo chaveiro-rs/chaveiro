@@ -134,6 +134,11 @@ pub enum TpmFailure {
     /// wrapped it, since the storage key is derived from each TPM's own seed, or the blob was
     /// changed. Linux only.
     KeyNotOfThisTpm,
+    /// The TPM's storage key is not the one the key file was made under: the TPM answered
+    /// `TPM2_CreatePrimary` with another public key than the one whose Name the file
+    /// records. The TPM was cleared or replaced, or something on the way to it answered in its
+    /// place. Refused before any secret is sent. Linux only.
+    StorageKeyChanged,
     /// The provider answered with something that is not what it documents, such as a public
     /// key blob of another curve. Holds the whole reason.
     Malformed(String),
@@ -171,6 +176,9 @@ impl fmt::Display for TpmFailure {
             Self::ResponseCode { call, code } => {
                 write!(f, "({call}): expected success | received: {}", tpm_rc_text(*code))
             }
+            Self::StorageKeyChanged => f.write_str(
+                "(TPM storage key): expected the key this TPM made when the key file was written | received: another public key; the TPM was cleared or replaced, or something between this program and the TPM answered in its place",
+            ),
             Self::KeyNotOfThisTpm => f.write_str(
                 "(TPM key): expected a key wrapped by this TPM's storage key | received: one it cannot load (TPM_RC_INTEGRITY); another TPM made it, or its file was changed",
             ),

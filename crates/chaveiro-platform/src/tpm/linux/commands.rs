@@ -19,19 +19,20 @@ use crate::tpm::TpmFailure;
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
+use sha2::{Digest, Sha256};
 
 const TPM_ST_NO_SESSIONS: u16 = 0x8001;
 const TPM_ST_SESSIONS: u16 = 0x8002;
 /// `TPM_ST_HASHCHECK`, the tag of a validation ticket for a digest the TPM did not compute.
 const TPM_ST_HASHCHECK: u16 = 0x8024;
 
-const TPM_CC_CREATE_PRIMARY: u32 = 0x0000_0131;
+pub(super) const TPM_CC_CREATE_PRIMARY: u32 = 0x0000_0131;
 const TPM_CC_CREATE: u32 = 0x0000_0153;
 const TPM_CC_LOAD: u32 = 0x0000_0157;
 const TPM_CC_SIGN: u32 = 0x0000_015D;
-const TPM_CC_FLUSH_CONTEXT: u32 = 0x0000_0165;
+pub(super) const TPM_CC_FLUSH_CONTEXT: u32 = 0x0000_0165;
 const TPM_CC_READ_PUBLIC: u32 = 0x0000_0173;
-const TPM_CC_START_AUTH_SESSION: u32 = 0x0000_0176;
+pub(super) const TPM_CC_START_AUTH_SESSION: u32 = 0x0000_0176;
 
 const TPM_RH_OWNER: u32 = 0x4000_0001;
 const TPM_RH_NULL: u32 = 0x4000_0007;
@@ -326,7 +327,16 @@ impl<'t> Commands<'t> {
             reader.u16("creationTicket tag")?;
             reader.u32("creationTicket hierarchy")?;
             reader.sized("creationTicket digest")?;
-            let name = reader.sized("name")?.to_vec();
+            let reported_name = reader.sized("name")?;
+            // The name is computed from the public area, never taken from the answer: it is
+            // what a key file records, and what every later use is compared with.
+            let name = object_name(public);
+            if reported_name != name {
+                return Err(
+                    "name: expected the Name of outPublic (nameAlg and its SHA-256) | received: another"
+                        .to_owned(),
+                );
+            }
             let area = parse_public_area(public)?;
             let is_p256 = area.is_p256();
             let (x, y) = area
@@ -402,11 +412,18 @@ impl<'t> Commands<'t> {
             1,
         )?;
         let handle = response.handles.first().copied().unwrap_or_default();
-        let nonce_tpm = Reader::new(&response.parameters)
+        // The TPM holds the session from here: one that cannot be used is flushed, or each
+        // such answer would use up one of the TPM's few session slots.
+        let session = Reader::new(&response.parameters)
             .sized("nonceTPM")
-            .map(<[u8]>::to_vec)
-            .map_err(|reason| CommandError::malformed(CALL, &reason))?;
-        HmacSession::new(handle, &salt, &nonce_caller, &nonce_tpm).map_err(other)
+            .map_err(|reason| CommandError::malformed(CALL, &reason))
+            .and_then(|nonce_tpm| {
+                HmacSession::new(handle, &salt, &nonce_caller, nonce_tpm).map_err(other)
+            });
+        if session.is_err() {
+            let _ = self.flush(handle);
+        }
+        session
     }
 
     /// The authorization entry and the check of the answer for one command.
@@ -470,11 +487,16 @@ impl<'t> Commands<'t> {
         const CALL: &str = "TPM2_Create";
         let session =
             if user_auth.is_empty() { None } else { Some(self.start_salted_session(storage)?) };
-        let mut sensitive = Writer::new();
+        // The authorization value is in these buffers in the clear until the session masks
+        // it: they are sized for it up front, so that no copy is left in a freed allocation,
+        // and wiped when dropped.
+        let mut sensitive = Writer::with_capacity(user_auth.len() + 4);
         sensitive.sized(user_auth).sized(&[]);
-        let mut parameters = Writer::new();
-        parameters.sized(&sensitive.into_bytes()).sized(&signing_key_template()).sized(&[]).u32(0);
-        let mut parameters = parameters.into_bytes();
+        let sensitive = sensitive.into_zeroizing();
+        let template = signing_key_template();
+        let mut parameters = Writer::with_capacity(sensitive.len() + template.len() + 10);
+        parameters.sized(&sensitive).sized(&template).sized(&[]).u32(0);
+        let mut parameters = parameters.into_zeroizing();
         let outcome = (|| {
             let proof = match &session {
                 // The storage key's own authorization is empty.
@@ -527,11 +549,15 @@ impl<'t> Commands<'t> {
             1,
         )?;
         let handle = response.handles.first().copied().unwrap_or_default();
-        let name = Reader::new(&response.parameters)
-            .sized("name")
-            .map(<[u8]>::to_vec)
-            .map_err(|reason| CommandError::malformed(CALL, &reason))?;
-        Ok(LoadedKey { handle, name })
+        // The TPM holds the key from here: an answer that cannot be read still has to be
+        // flushed.
+        match Reader::new(&response.parameters).sized("name") {
+            Ok(name) => Ok(LoadedKey { handle, name: name.to_vec() }),
+            Err(reason) => {
+                let _ = self.flush(handle);
+                Err(CommandError::malformed(CALL, &reason))
+            }
+        }
     }
 
     /// `TPM2_ReadPublic`: the public area the TPM holds for a loaded key.
@@ -607,6 +633,15 @@ impl<'t> Commands<'t> {
     fn flush_ignoring_gone(&mut self, handle: u32) {
         let _ = self.flush(handle);
     }
+}
+
+/// The `Name` of an object whose public area is `public_contents` (a `TPMT_PUBLIC`): its
+/// `nameAlg` as two bytes, then the digest of the area with that algorithm. Every key this
+/// program makes has SHA-256 as its `nameAlg`.
+pub(super) fn object_name(public_contents: &[u8]) -> Vec<u8> {
+    let mut name = TPM_ALG_SHA256.to_be_bytes().to_vec();
+    name.extend_from_slice(&Sha256::digest(public_contents));
+    name
 }
 
 /// The SEC1 point of a storage key, from its coordinates.
@@ -914,5 +949,112 @@ mod tests {
             .u32(TPM_RH_NULL)
             .u16(0);
         assert_eq!(transport.seen, [expected.into_bytes()], "(TPM2_Sign bytes)");
+    }
+
+    /// The bytes of a `TPM2_FlushContext` of `handle`.
+    fn flush_command(handle: u32) -> Vec<u8> {
+        let mut bytes = Writer::new();
+        bytes.u16(TPM_ST_NO_SESSIONS).u32(14).u32(TPM_CC_FLUSH_CONTEXT).u32(handle);
+        bytes.into_bytes()
+    }
+
+    /// A storage key on the curve, for the commands that derive a secret from its point.
+    fn storage_key_on_the_curve() -> StorageKey {
+        let secret = SecretKey::try_generate_from_rng(&mut getrandom::SysRng).unwrap();
+        let point = secret.public_key().to_sec1_point(false);
+        let bytes = point.as_bytes();
+        StorageKey {
+            key: LoadedKey { handle: 0x8000_0000, name: vec![] },
+            x: bytes.get(1..33).unwrap().to_vec(),
+            y: bytes.get(33..65).unwrap().to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_loaded_key_whose_answer_has_no_name_is_flushed_not_left_in_the_tpm() {
+        // The TPM loaded the key (it answers with a handle) and then the answer ends where the
+        // name should be.
+        let mut transport = Canned {
+            answers: vec![
+                answer(TPM_ST_NO_SESSIONS, 0, &0x8000_0001u32.to_be_bytes()),
+                answer(TPM_ST_NO_SESSIONS, 0, &[]),
+            ],
+            seen: Vec::new(),
+        };
+        let storage = storage_key_on_the_curve();
+        let wrapped = WrappedKey { private: vec![0, 0], public: vec![0, 0] };
+        let error = Commands::new(&mut transport).load(&storage, &wrapped).unwrap_err();
+        assert!(
+            matches!(&error, CommandError::Other(TpmFailure::Malformed(text)) if text.contains("TPM2_Load")),
+            "(truncated TPM2_Load answer): expected a malformed-answer refusal | received: {error:?}"
+        );
+        assert_eq!(transport.seen.len(), 2, "(commands sent): expected Load, then FlushContext");
+        assert_eq!(
+            transport.seen.get(1),
+            Some(&flush_command(0x8000_0001)),
+            "(second command): expected the flush of the loaded handle 0x80000001"
+        );
+    }
+
+    #[test]
+    fn a_session_whose_answer_has_no_nonce_is_flushed_not_left_in_the_tpm() {
+        let mut transport = Canned {
+            answers: vec![
+                answer(TPM_ST_NO_SESSIONS, 0, &0x0200_0000u32.to_be_bytes()),
+                answer(TPM_ST_NO_SESSIONS, 0, &[]),
+            ],
+            seen: Vec::new(),
+        };
+        let storage = storage_key_on_the_curve();
+        let error = Commands::new(&mut transport).start_salted_session(&storage).unwrap_err();
+        assert!(
+            matches!(&error, CommandError::Other(TpmFailure::Malformed(text)) if text.contains("TPM2_StartAuthSession")),
+            "(truncated TPM2_StartAuthSession answer): expected a malformed-answer refusal | received: {error:?}"
+        );
+        assert_eq!(transport.seen.len(), 2, "(commands sent): expected Start, then FlushContext");
+        assert_eq!(
+            transport.seen.get(1),
+            Some(&flush_command(0x0200_0000)),
+            "(second command): expected the flush of the session handle 0x02000000"
+        );
+    }
+
+    #[test]
+    fn a_storage_key_whose_name_is_not_the_digest_of_its_public_area_is_flushed_and_refused() {
+        let secret = SecretKey::try_generate_from_rng(&mut getrandom::SysRng).unwrap();
+        let point = secret.public_key().to_sec1_point(false);
+        let bytes = point.as_bytes();
+        let mut public = storage_key_template();
+        public.truncate(public.len() - 4);
+        public.extend(
+            Writer::new()
+                .sized(bytes.get(1..33).unwrap())
+                .sized(bytes.get(33..65).unwrap())
+                .to_bytes(),
+        );
+        let mut lying_name = object_name(&public);
+        *lying_name.last_mut().unwrap() ^= 1;
+        let mut body = Writer::new();
+        body.u32(0x8000_0000)
+            .sized(&public)
+            .sized(&[])
+            .sized(&[])
+            .u16(0x8021)
+            .u32(TPM_RH_OWNER)
+            .sized(&[])
+            .sized(&lying_name);
+        let mut transport = Canned {
+            answers: vec![
+                answer(TPM_ST_NO_SESSIONS, 0, &body.into_bytes()),
+                answer(TPM_ST_NO_SESSIONS, 0, &[]),
+            ],
+            seen: Vec::new(),
+        };
+        let error = Commands::new(&mut transport).create_storage_key().unwrap_err();
+        assert!(
+            matches!(&error, CommandError::Other(TpmFailure::Malformed(text)) if text.contains("expected the Name of outPublic")),
+            "(storage key with a name that does not match its area): expected a refusal | received: {error:?}"
+        );
+        assert_eq!(transport.seen.get(1), Some(&flush_command(0x8000_0000)), "(flush)");
     }
 }

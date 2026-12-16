@@ -30,6 +30,8 @@ libc = { workspace = true }
 getrandom = { workspace = true, features = ["sys_rng"] }
 hmac = { workspace = true }
 p256 = { workspace = true, features = ["arithmetic", "ecdh"] }
+# The hasher wipes its state and block buffer when dropped: the PIN passes through them.
+sha2 = { workspace = true, features = ["zeroize"] }
 
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
 # The Secret Service store (`credentials::secret_service`) calls `org.freedesktop.secrets` over

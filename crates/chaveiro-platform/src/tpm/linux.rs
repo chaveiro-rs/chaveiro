@@ -82,13 +82,26 @@ impl SystemTpm {
     }
 
     /// Runs `operation` with the storage key made and loaded, and flushes it afterwards.
+    ///
+    /// `recorded_name` is the Name the key file holds for the storage key. The storage key is
+    /// made again on every use, from the TPM's owner seed, and its public point is what the
+    /// salted session's secret is derived from: a point that something between this program
+    /// and the TPM swapped would let it learn the session key and, with it, the PIN. The Name
+    /// is the digest of that public area, so one that is not the recorded one is refused
+    /// here, before the session or any secret is sent. `None` is the first creation of a key,
+    /// where there is nothing to compare with (trust on first use).
     fn with_storage_key<T>(
         &self,
+        recorded_name: Option<&[u8]>,
         operation: impl FnOnce(&mut Commands<'_>, &StorageKey) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
         let mut transport = self.transport.lock().unwrap_or_else(PoisonError::into_inner);
         let mut commands = Commands::new(transport.as_mut());
         let storage = commands.create_storage_key()?;
+        if recorded_name.is_some_and(|recorded| recorded != storage.key.name.as_slice()) {
+            let _ = commands.flush(storage.key.handle);
+            return Err(CommandError::Other(TpmFailure::StorageKeyChanged));
+        }
         let outcome = operation(&mut commands, &storage);
         let _ = commands.flush(storage.key.handle);
         outcome
@@ -102,7 +115,7 @@ impl SystemTpm {
         file: &KeyFile,
         operation: impl FnOnce(&mut Commands<'_>, &StorageKey, &LoadedKey) -> Result<T, CommandError>,
     ) -> Result<T, TpmFailure> {
-        self.with_storage_key(|commands, storage| {
+        self.with_storage_key(Some(&file.storage_name), |commands, storage| {
             let loaded = commands.load(storage, &file.wrapped)?;
             let outcome = operation(commands, storage, &loaded);
             let _ = commands.flush(loaded.handle);
@@ -124,8 +137,8 @@ fn failure_of(error: CommandError, key_authorization: bool) -> TpmFailure {
 /// The authorization value of a key with the PIN `pin`: the SHA-256 of the PIN's bytes, with
 /// the trailing zero bytes a TPM ignores dropped. Wiped when dropped.
 fn auth_value_of(pin: &str) -> Zeroizing<Vec<u8>> {
-    let digest = Zeroizing::new(Sha256::digest(pin.as_bytes()).to_vec());
-    Zeroizing::new(session::trimmed_auth(&digest).to_vec())
+    let digest: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(pin.as_bytes()).into());
+    Zeroizing::new(session::trimmed_auth(&*digest).to_vec())
 }
 
 /// The description of a key from its public area.
@@ -158,11 +171,15 @@ impl TpmKeyStore for SystemTpm {
         self.keys.ensure_unused(key_name)?;
         let auth = pin.map(auth_value_of);
         let auth_bytes = auth.as_deref().map_or(&[][..], Vec::as_slice);
-        let (wrapped, area) = self
-            .with_storage_key(|commands, storage| commands.create_signing_key(storage, auth_bytes))
+        let (storage_name, wrapped, area) = self
+            .with_storage_key(None, |commands, storage| {
+                let (wrapped, area) = commands.create_signing_key(storage, auth_bytes)?;
+                Ok((storage.key.name.clone(), wrapped, area))
+            })
             .map_err(|error| failure_of(error, false))?;
         let description = describe(&area, pin.is_some())?;
-        self.keys.write_new(key_name, &KeyFile { wrapped, pin_required: pin.is_some() })?;
+        self.keys
+            .write_new(key_name, &KeyFile { storage_name, wrapped, pin_required: pin.is_some() })?;
         Ok(description)
     }
 
