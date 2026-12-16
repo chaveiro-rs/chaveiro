@@ -24,6 +24,8 @@ fn held(enabled: bool) -> VaultQuickUnlock {
         expires_in_seconds: enabled.then_some(5 * 3600),
         needs_password_first: false,
         max_age_seconds: 14 * 86_400,
+        login_password: false,
+        key_login_password: None,
         warning: Vec::new(),
     }
 }

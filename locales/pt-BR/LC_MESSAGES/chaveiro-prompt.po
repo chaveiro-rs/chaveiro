@@ -1323,6 +1323,9 @@ msgstr "Ativar desbloqueio por Touch ID?"
 msgid "Turn on quick unlock with Windows Hello?"
 msgstr "Ativar desbloqueio por Windows Hello?"
 
+msgid "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks the vault without the master password. A new fingerprint no longer turns quick unlock off."
+msgstr "Qualquer digital cadastrada neste Mac, e quem souber a senha de login dele, desbloqueia o cofre sem a senha mestra. Uma digital nova não desativa mais o desbloqueio rápido."
+
 msgid "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns quick unlock off."
 msgstr "Qualquer digital cadastrada neste Mac desbloqueia o cofre; uma cadastrada depois desativa o desbloqueio rápido."
 

@@ -2282,6 +2282,14 @@ msgid "Off, the first unlock after the agent starts takes the master password. T
 msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
+msgid "Quick unlock with the login password"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Off, only the fingerprints enrolled when quick unlock was turned on open it. On, anyone who knows this Mac's login password can unlock the vault without the master password, and a new fingerprint no longer turns quick unlock off. Turning it on asks first, and changing it asks for the master password to make a new key."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
 msgid "Security"
 msgstr ""
 
@@ -2487,6 +2495,14 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "The vault unlocks with {mechanism}. A click turns quick unlock off."
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The key in use still opens with the Mac's login password, though the setting is off. Turn quick unlock off and on again to make a new key."
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The setting asks for the Mac's login password, but the key in use opens with fingerprints only. Turn quick unlock off and on again to make a new key."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

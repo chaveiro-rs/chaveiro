@@ -799,6 +799,27 @@ fn turning_quick_unlock_on_opens_on_the_password_field() {
     );
 }
 
+/// The login password variant of Touch ID quick unlock says who else unlocks and that a new
+/// fingerprint changes nothing. Windows Hello has no such choice: its dialog is the plain one.
+#[test]
+fn turning_quick_unlock_on_with_the_login_password_says_what_it_gives_up() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "vault-enable-quick-unlock-login-password.json";
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let expected = if cfg!(target_os = "macos") {
+        "anyone who knows its login password, unlocks the vault without the master password. \
+         A new fingerprint no longer turns quick unlock off."
+    } else {
+        "Windows PIN also unlocks the vault"
+    };
+    assert!(
+        window.get_warning().contains(expected),
+        "(request {name}): expected the warning to contain {expected:?} | received: {}",
+        window.get_warning()
+    );
+}
+
 #[test]
 fn the_password_field_reports_when_it_gains_and_loses_the_keyboard() {
     let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));

@@ -215,6 +215,11 @@ pub struct VaultConfig {
     /// Whether quick unlock works for the first unlock after the agent starts, as after a
     /// restart of the computer. When false, that unlock takes the master password.
     pub quick_unlock_after_restart: bool,
+    /// Whether the Touch ID key of quick unlock also opens with the Mac's login password
+    /// (`biometryCurrentSet` or `devicePasscode`). The access control is fixed inside the
+    /// key, so a change takes a new enrolment. Only Touch ID has the choice: the daemon
+    /// refuses it on a system whose quick unlock is Windows Hello.
+    pub quick_unlock_login_password: bool,
 }
 
 impl VaultConfig {
@@ -239,6 +244,9 @@ impl VaultConfig {
     pub const MAX_QUICK_UNLOCK_MAX_AGE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
     /// Whether quick unlock works after a restart, when the configuration does not say.
     pub const DEFAULT_QUICK_UNLOCK_AFTER_RESTART: bool = true;
+    /// Whether Touch ID quick unlock also takes the Mac's login password, when the
+    /// configuration does not say: no, only a fingerprint.
+    pub const DEFAULT_QUICK_UNLOCK_LOGIN_PASSWORD: bool = false;
 }
 
 /// One `[keys.<name>]` entry.
@@ -505,6 +513,7 @@ struct RawVault {
     sync_interval: Option<String>,
     quick_unlock_max_age: Option<String>,
     quick_unlock_after_restart: Option<bool>,
+    quick_unlock_login_password: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -925,6 +934,9 @@ fn validate_vault(name: &str, table: &str, raw: RawVault, problems: &mut Problem
         quick_unlock_after_restart: raw
             .quick_unlock_after_restart
             .unwrap_or(VaultConfig::DEFAULT_QUICK_UNLOCK_AFTER_RESTART),
+        quick_unlock_login_password: raw
+            .quick_unlock_login_password
+            .unwrap_or(VaultConfig::DEFAULT_QUICK_UNLOCK_LOGIN_PASSWORD),
     }
 }
 
@@ -1990,6 +2002,26 @@ prompt = "tty"
         let vault = set.vaults.into_iter().next().unwrap();
         assert_eq!(vault.quick_unlock_max_age, Duration::from_secs(7 * 24 * 3600));
         assert!(!vault.quick_unlock_after_restart);
+    }
+
+    #[test]
+    fn the_login_password_for_touch_id_is_off_until_the_file_turns_it_on() {
+        let default: Config = "[vault]\nserver = \"https://v\"\n".parse().unwrap();
+        let vault = default.vaults.into_iter().next().unwrap();
+        assert!(
+            !vault.quick_unlock_login_password,
+            "(vault.quick_unlock_login_password): expected off by default | received: on"
+        );
+
+        let set: Config = "[vault]\nserver = \"https://v\"\nquick_unlock_login_password = true\n"
+            .parse()
+            .unwrap();
+        let vault = set.vaults.into_iter().next().unwrap();
+        assert!(vault.quick_unlock_login_password);
+
+        let wrong =
+            errors("[vault]\nserver = \"https://v\"\nquick_unlock_login_password = \"yes\"\n");
+        assert_eq!(wrong.len(), 1, "(quick_unlock_login_password = \"yes\"): received: {wrong:?}");
     }
 
     #[test]

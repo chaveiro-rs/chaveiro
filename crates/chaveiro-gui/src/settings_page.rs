@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use chaveiro_core::duration::parse_duration;
 use chaveiro_core::policy::Gate;
+use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
     ConfigSettings, DaemonStatus, ErrorCode, Response, SOURCES_UNAPPROVED_REASON, SettingEdit,
@@ -213,11 +214,15 @@ pub struct SettingsPage {
     notice: Option<(Tone, String)>,
     /// See [`SettingsView::generation`].
     generation: u64,
+    /// The way this system unlocks a vault without the master password: it decides which of
+    /// the quick unlock rows are offered.
+    mechanism: Mechanism,
 }
 
 impl Default for SettingsPage {
     fn default() -> Self {
         Self {
+            mechanism: Mechanism::of_this_system(),
             loaded: None,
             draft: BTreeMap::new(),
             phase: Phase::Idle,
@@ -497,7 +502,7 @@ impl SettingsPage {
         let mut rows = general_rows(loaded);
         let several = loaded.vaults.len() > 1;
         for vault in &loaded.vaults {
-            rows.extend(vault_rows(loaded, vault, several));
+            rows.extend(vault_rows(loaded, vault, several, self.mechanism));
         }
         rows.extend(security_rows(loaded, status));
         rows
@@ -598,6 +603,7 @@ fn vault_rows(
     loaded: &ConfigSettings,
     vault: &chaveiro_proto::SettingsVault,
     several: bool,
+    mechanism: Mechanism,
 ) -> Vec<Row> {
     let setting = |key: &str| format!("{}.{key}", vault.table);
     let text = |label: &str, note: &str, key: &str| {
@@ -687,6 +693,22 @@ fn vault_rows(
         .to_owned(),
         Binding::Flag(setting("quick_unlock_after_restart")),
     ));
+    // The Mac's login password is a choice of Touch ID; no other system has it to offer.
+    if mechanism == Mechanism::TouchId {
+        rows.push(Row::bound(
+            SettingRowKind::Toggle,
+            tr!("Quick unlock with the login password").to_owned(),
+            tr!(
+                "Off, only the fingerprints enrolled when quick unlock was turned on open it. On, \
+                 anyone who knows this Mac's login password can unlock the vault without the \
+                 master password, and a new fingerprint no longer turns quick unlock off. \
+                 Turning it on asks first, and changing it asks for the master password to make \
+                 a new key."
+            )
+            .to_owned(),
+            Binding::Flag(setting("quick_unlock_login_password")),
+        ));
+    }
     rows
 }
 
@@ -767,6 +789,10 @@ fn values_of(settings: &ConfigSettings) -> BTreeMap<String, Value> {
                 format!("{table}.quick_unlock_after_restart"),
                 Value::Flag(vault.quick_unlock_after_restart),
             ),
+            (
+                format!("{table}.quick_unlock_login_password"),
+                Value::Flag(vault.quick_unlock_login_password),
+            ),
         ]);
     }
     values
@@ -806,7 +832,13 @@ fn loosens(setting: &str, binding: &Binding, from: Option<&Value>, to: Option<&V
         // An event turned off.
         (Binding::Event { .. }, Some(Value::Flag(was)), Some(Value::Flag(is))) => *was && !*is,
         (_, Some(Value::Flag(was)), Some(Value::Flag(is))) => {
-            matches!(key, "allow_screen_capture" | "quick_unlock_after_restart") && !*was && *is
+            matches!(
+                key,
+                "allow_screen_capture"
+                    | "quick_unlock_after_restart"
+                    | "quick_unlock_login_password"
+            ) && !*was
+                && *is
         }
         (_, Some(Value::Text(was)), Some(Value::Text(is))) => match key {
             "cli_gate" => match (was.parse::<Gate>(), is.parse::<Gate>()) {

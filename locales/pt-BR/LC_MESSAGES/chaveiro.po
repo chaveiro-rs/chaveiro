@@ -694,6 +694,10 @@ msgid "max age"
 msgstr "prazo máx."
 
 msgctxt "row label"
+msgid "login password"
+msgstr "senha de login"
+
+msgctxt "row label"
 msgid "here"
 msgstr "aqui"
 
@@ -702,6 +706,23 @@ msgstr "{mechanism} pronto"
 
 msgid "quick unlock"
 msgstr "desbloqueio rápido"
+
+msgctxt "setting value"
+msgid "on"
+msgstr "ligada"
+
+msgctxt "setting value"
+msgid "off"
+msgstr "desligada"
+
+msgid "on: the Mac's login password also unlocks the vault"
+msgstr "ligada: a senha de login do Mac também desbloqueia o cofre"
+
+msgid "off: fingerprints only"
+msgstr "desligada: só digitais"
+
+msgid "set to {setting}, but the key held is {key}; turn quick unlock on again to apply it"
+msgstr "configurada como {setting}, mas a chave em uso é {key}; ative o desbloqueio rápido de novo para aplicar"
 
 msgid "Quick unlock is on: the vault unlocks with {mechanism}. It turns off in {time}; turn it on again with the master password.\n"
 msgstr "Desbloqueio rápido ativado: o cofre desbloqueia com o {mechanism}. Ele desativa em {time}; ative de novo com a senha mestra.\n"

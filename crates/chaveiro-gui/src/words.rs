@@ -226,7 +226,7 @@ pub fn quick_unlock_words(held: &VaultQuickUnlock, unlocked: bool) -> String {
             mechanism = mechanism
         );
     }
-    match held.expires_in_seconds {
+    let mut words = match held.expires_in_seconds {
         Some(seconds) => tr!(
             "The vault unlocks with {mechanism} until quick unlock turns off in {left}. A click \
              turns quick unlock off.",
@@ -237,7 +237,25 @@ pub fn quick_unlock_words(held: &VaultQuickUnlock, unlocked: bool) -> String {
             "The vault unlocks with {mechanism}. A click turns quick unlock off.",
             mechanism = mechanism
         ),
+    };
+    // The key keeps the access control it was made with: a setting changed since, whose new
+    // key was not made, is said, most of all when the key is the looser one.
+    let mismatch = match held.key_login_password {
+        Some(true) if !held.login_password => Some(tr!(
+            "The key in use still opens with the Mac's login password, though the setting is \
+             off. Turn quick unlock off and on again to make a new key."
+        )),
+        Some(false) if held.login_password => Some(tr!(
+            "The setting asks for the Mac's login password, but the key in use opens with \
+             fingerprints only. Turn quick unlock off and on again to make a new key."
+        )),
+        _ => None,
+    };
+    if let Some(note) = mismatch {
+        words.push(' ');
+        words.push_str(note);
     }
+    words
 }
 
 /// A reason the agent gives, without the house form's `(subject): expected … | received: `
@@ -2070,6 +2088,8 @@ mod tests {
             expires_in_seconds: enabled.then_some(3 * 86_400 + 4 * 3600),
             needs_password_first: false,
             max_age_seconds: 14 * 86_400,
+            login_password: false,
+            key_login_password: None,
             warning: Vec::new(),
         }
     }
@@ -2149,6 +2169,39 @@ mod tests {
                 "(quick unlock hint, {what}): expected the sentence for that state"
             );
         }
+    }
+
+    #[test]
+    fn the_quick_unlock_hint_says_when_the_key_and_the_login_password_setting_differ() {
+        let on = quick_unlock_held(true);
+        let plain = quick_unlock_words(&on, true);
+        let same = |login_password, key| VaultQuickUnlock {
+            login_password,
+            key_login_password: key,
+            ..on.clone()
+        };
+        // A key made as the setting says, or one whose variant is not known, adds nothing.
+        for (login_password, key) in [(false, None), (false, Some(false)), (true, Some(true))] {
+            assert_eq!(quick_unlock_words(&same(login_password, key), true), plain);
+        }
+        let looser = quick_unlock_words(&same(false, Some(true)), true);
+        assert_eq!(
+            looser,
+            format!(
+                "{plain} The key in use still opens with the Mac's login password, though the \
+                 setting is off. Turn quick unlock off and on again to make a new key."
+            ),
+            "(key takes the login password, setting off): expected the warning about the key"
+        );
+        let stricter = quick_unlock_words(&same(true, Some(false)), true);
+        assert_eq!(
+            stricter,
+            format!(
+                "{plain} The setting asks for the Mac's login password, but the key in use opens \
+                 with fingerprints only. Turn quick unlock off and on again to make a new key."
+            ),
+            "(setting on, key fingerprints only): expected the note about the key"
+        );
     }
 
     /// Runs `work` in Brazilian Portuguese, for the tests of the translated wording.

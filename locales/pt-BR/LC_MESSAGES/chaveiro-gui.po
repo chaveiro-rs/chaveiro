@@ -1735,6 +1735,12 @@ msgstr "Desbloqueio rápido após reiniciar"
 msgid "Off, the first unlock after the agent starts takes the master password. Turning it on asks first."
 msgstr "Desligado, o primeiro desbloqueio após o agente iniciar exige a senha mestra. Ligar pede aprovação antes."
 
+msgid "Quick unlock with the login password"
+msgstr "Desbloqueio rápido com a senha de login"
+
+msgid "Off, only the fingerprints enrolled when quick unlock was turned on open it. On, anyone who knows this Mac's login password can unlock the vault without the master password, and a new fingerprint no longer turns quick unlock off. Turning it on asks first, and changing it asks for the master password to make a new key."
+msgstr "Desligado, só as digitais cadastradas quando o desbloqueio rápido foi ativado o abrem. Ligado, quem souber a senha de login deste Mac pode desbloquear o cofre sem a senha mestra, e uma digital nova deixa de desativar o desbloqueio rápido. Ligar pede aprovação antes, e mudar pede a senha mestra para criar uma chave nova."
+
 msgid "Security"
 msgstr "Segurança"
 
@@ -1890,6 +1896,12 @@ msgstr "O cofre desbloqueia com o {mechanism} até o desbloqueio rápido se desa
 
 msgid "The vault unlocks with {mechanism}. A click turns quick unlock off."
 msgstr "O cofre desbloqueia com o {mechanism}. Um clique desativa o desbloqueio rápido."
+
+msgid "The key in use still opens with the Mac's login password, though the setting is off. Turn quick unlock off and on again to make a new key."
+msgstr "A chave em uso ainda abre com a senha de login do Mac, embora a opção esteja desligada. Desative e ative o desbloqueio rápido de novo para criar uma chave nova."
+
+msgid "The setting asks for the Mac's login password, but the key in use opens with fingerprints only. Turn quick unlock off and on again to make a new key."
+msgstr "A opção pede a senha de login do Mac, mas a chave em uso abre só com digitais. Desative e ative o desbloqueio rápido de novo para criar uma chave nova."
 
 msgid "Could not {doing}: the agent is not running."
 msgstr "Não foi possível {doing}: o agente não está em execução."

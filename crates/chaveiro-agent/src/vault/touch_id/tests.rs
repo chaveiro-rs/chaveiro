@@ -462,7 +462,7 @@ fn a_store_that_cannot_delete_does_not_stop_forgetting() {
 }
 
 fn slot(number: u8, blob: Vec<u8>, sealed: Vec<u8>) -> Slot {
-    Slot { challenge: [number; CHALLENGE_LEN], blob, sealed }
+    Slot { challenge: [number; CHALLENGE_LEN], accepts_login_password: false, blob, sealed }
 }
 
 #[test]
@@ -485,18 +485,21 @@ fn material_that_is_cut_or_of_another_version_is_refused_with_what_was_wrong() {
     cut_slot.extend_from_slice(&[0; CHALLENGE_LEN - 1]);
     let mut blob_past_the_end = header(1);
     blob_past_the_end.extend_from_slice(&[0; CHALLENGE_LEN]);
-    blob_past_the_end.extend_from_slice(&[0, 9, 0, 1, 1, 2]);
+    blob_past_the_end.extend_from_slice(&[ACCESS_FINGERPRINTS, 0, 9, 0, 1, 1, 2]);
     let mut cipher_past_the_end = header(1);
     cipher_past_the_end.extend_from_slice(&[0; CHALLENGE_LEN]);
-    cipher_past_the_end.extend_from_slice(&[0, 1, 0, 9, 1, 2]);
+    cipher_past_the_end.extend_from_slice(&[ACCESS_FINGERPRINTS, 0, 1, 0, 9, 1, 2]);
     let mut empty_blob = header(1);
     empty_blob.extend_from_slice(&[0; CHALLENGE_LEN]);
-    empty_blob.extend_from_slice(&[0, 0, 0, 1, 9]);
+    empty_blob.extend_from_slice(&[ACCESS_FINGERPRINTS, 0, 0, 0, 1, 9]);
+    let mut unknown_access = header(1);
+    unknown_access.extend_from_slice(&[0; CHALLENGE_LEN]);
+    unknown_access.extend_from_slice(&[7, 0, 1, 0, 1, 1, 2]);
     let mut trailing = good[..good.len() - DIGEST_LENGTH].to_vec();
     trailing.push(0);
     let mut flipped = good.clone();
-    flipped[CHALLENGE_LEN + 6] ^= 1;
-    let cases: [(&str, Vec<u8>, &str); 13] = [
+    flipped[CHALLENGE_LEN + 7] ^= 1;
+    let cases: [(&str, Vec<u8>, &str); 14] = [
         ("nothing", vec![], "nothing"),
         ("another version", [vec![1], good[1..].to_vec()].concat(), "version 1"),
         ("no checksum", vec![MATERIAL_VERSION, 1], "a cut-off header"),
@@ -515,6 +518,7 @@ fn material_that_is_cut_or_of_another_version_is_refused_with_what_was_wrong() {
             "a ciphertext longer than",
         ),
         ("an empty blob", with_checksum(empty_blob), "a blob or a ciphertext of no bytes"),
+        ("an unknown access control", with_checksum(unknown_access), "access control 7"),
         ("trailing bytes", with_checksum(trailing), "bytes after the last key"),
         ("a flipped byte of the blob", flipped, "a checksum that does not match"),
         ("a cut-off end", good[..good.len() - 1].to_vec(), "a checksum that does not match"),
@@ -522,8 +526,9 @@ fn material_that_is_cut_or_of_another_version_is_refused_with_what_was_wrong() {
     for (label, stored, expected) in cases {
         let error = Material::decode(&stored).unwrap_err();
         assert!(
-            error.starts_with("(Touch ID key material): expected version 2 | received: ")
-                && error.contains(expected),
+            error.starts_with(&format!(
+                "(Touch ID key material): expected version {MATERIAL_VERSION} | received: "
+            )) && error.contains(expected),
             "({label}): expected a message naming {expected:?} | received: {error}"
         );
     }
@@ -535,7 +540,7 @@ fn material_with_a_flipped_byte_says_the_key_is_gone_without_asking_the_enclave(
     enrol(&setup.system, VAULT_A);
     let decrypted_before = setup.enclave.decrypted().len();
     let mut stored = setup.store.stored(VAULT_A).unwrap();
-    stored[CHALLENGE_LEN + 6] ^= 1;
+    stored[CHALLENGE_LEN + 7] ^= 1;
     setup.store.put(VAULT_A, &stored);
     let outcome = derive(&setup.system, VAULT_A);
     let Err(ProviderError::CredentialGone { reason }) = outcome else {
@@ -550,6 +555,137 @@ fn material_with_a_flipped_byte_says_the_key_is_gone_without_asking_the_enclave(
         decrypted_before,
         "(enclave decryptions): expected none for material that fails its checksum"
     );
+}
+
+fn enrol_accepting_the_login_password(
+    system: &TouchIdSystem,
+    credential: &str,
+    challenge: &[u8; CHALLENGE_LEN],
+) -> SecretBytes {
+    provider(system, credential)
+        .enrol(challenge, &ProviderContext::default().accepting_device_password())
+        .expect("(enrol): expected the secret | received: an error")
+}
+
+#[test]
+fn each_value_of_the_login_password_setting_makes_its_own_access_control() {
+    let setup = setup();
+    enrol_with(&setup.system, VAULT_A, &[1; CHALLENGE_LEN]);
+    enrol_accepting_the_login_password(&setup.system, VAULT_A, &[2; CHALLENGE_LEN]);
+    assert_eq!(
+        setup.enclave.accesses(),
+        vec![EnclaveAccess::BiometryCurrentSet, EnclaveAccess::BiometryCurrentSetOrPasscode],
+        "(access controls of the keys, off then on): expected the fingerprints only, then \
+         the fingerprints or the login password"
+    );
+}
+
+#[test]
+fn a_system_made_for_the_passcode_keeps_it_when_the_setting_is_off() {
+    // `with_access` is the base the setting adds to: an enrolment that does not ask for the
+    // login password gets the base, whatever it is.
+    let enclave = Arc::new(FakeEnclaveKeys::new());
+    let system = TouchIdSystem::with_access(
+        enclave.clone(),
+        Box::new(SharedMaterialStore::default()),
+        EnclaveAccess::BiometryCurrentSetOrPasscode,
+    );
+    enrol(&system, VAULT_A);
+    enrol_accepting_the_login_password(&system, VAULT_B, &CHALLENGE);
+    assert_eq!(enclave.accesses(), vec![EnclaveAccess::BiometryCurrentSetOrPasscode; 2]);
+}
+
+#[test]
+fn the_key_variant_is_what_the_key_was_made_with_and_not_what_the_setting_says_now() {
+    let setup = setup();
+    assert_eq!(
+        setup.system.key_accepts_login_password(VAULT_A),
+        None,
+        "(key of a vault with none): expected no variant"
+    );
+    enrol_with(&setup.system, VAULT_A, &[1; CHALLENGE_LEN]);
+    assert_eq!(setup.system.key_accepts_login_password(VAULT_A), Some(false));
+    enrol_accepting_the_login_password(&setup.system, VAULT_A, &[2; CHALLENGE_LEN]);
+    assert_eq!(
+        setup.system.key_accepts_login_password(VAULT_A),
+        Some(true),
+        "(key variant after enrolling again with the login password): expected the new key's"
+    );
+    assert_eq!(
+        setup.system.key_accepts_login_password(VAULT_B),
+        None,
+        "(key variant of another vault): expected none"
+    );
+}
+
+#[test]
+fn changing_the_setting_stages_the_new_key_and_drops_the_old_one_at_the_first_unlock() {
+    let setup = setup();
+    let old_challenge = [1; CHALLENGE_LEN];
+    let new_challenge = [2; CHALLENGE_LEN];
+    let old_secret = enrol_with(&setup.system, VAULT_A, &old_challenge);
+    let new_secret = enrol_accepting_the_login_password(&setup.system, VAULT_A, &new_challenge);
+    // The new envelope may not have been written: the old one still opens with its key.
+    assert_eq!(
+        derive_with(&setup.system, VAULT_A, &old_challenge).unwrap().expose(),
+        old_secret.expose(),
+        "(old envelope while the new one is not in use): expected its own secret"
+    );
+    assert_eq!(
+        only_slots(&setup.store, VAULT_A)
+            .iter()
+            .map(|slot| slot.accepts_login_password)
+            .collect::<Vec<_>>(),
+        vec![false, true],
+        "(variants of the staged keys): expected the old one, then the new one"
+    );
+    // The first unlock with the new envelope drops the key that did not take the password.
+    assert_eq!(
+        derive_with(&setup.system, VAULT_A, &new_challenge).unwrap().expose(),
+        new_secret.expose()
+    );
+    let kept = only_slots(&setup.store, VAULT_A);
+    assert_eq!(
+        kept.iter().map(|slot| (slot.challenge, slot.accepts_login_password)).collect::<Vec<_>>(),
+        vec![(new_challenge, true)],
+        "(keys after the first unlock with the new envelope): expected only the new one"
+    );
+}
+
+#[test]
+fn each_variant_of_a_key_is_kept_through_the_stored_material() {
+    let material = Material {
+        slots: vec![
+            Slot { accepts_login_password: true, ..slot(1, vec![1], vec![2]) },
+            slot(2, vec![3], vec![4]),
+        ],
+    };
+    let decoded = Material::decode(&material.encode().unwrap()).unwrap();
+    assert_eq!(
+        decoded.slots.iter().map(|slot| slot.accepts_login_password).collect::<Vec<_>>(),
+        vec![true, false]
+    );
+}
+
+#[test]
+fn material_stored_before_the_setting_existed_is_read_as_fingerprints_only() {
+    // The layout of version 2: no access byte in a slot.
+    let mut body = vec![MATERIAL_VERSION_WITHOUT_ACCESS, 1];
+    body.extend_from_slice(&[5; CHALLENGE_LEN]);
+    body.extend_from_slice(&[0, 2, 0, 1, 0xAA, 0xBB, 0xCC]);
+    let stored = [body.clone(), Sha256::digest(&body).to_vec()].concat();
+    let decoded = Material::decode(&stored).expect("(version 2 material): expected it to decode");
+    assert_eq!(
+        decoded.slots,
+        vec![Slot {
+            challenge: [5; CHALLENGE_LEN],
+            accepts_login_password: false,
+            blob: vec![0xAA, 0xBB],
+            sealed: vec![0xCC],
+        }]
+    );
+    // It is written back in the current layout, which keeps the variant.
+    assert_eq!(decoded.encode().unwrap()[0], MATERIAL_VERSION);
 }
 
 #[test]

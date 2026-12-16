@@ -405,8 +405,11 @@ mod tests {
 
     #[test]
     fn turning_quick_unlock_on_says_so_and_how_to_go_back() {
-        let enable =
-            Action::EnableQuickUnlock { max_age_seconds: 1_209_600, password_after_restart: true };
+        let enable = Action::EnableQuickUnlock {
+            max_age_seconds: 1_209_600,
+            password_after_restart: true,
+            login_password: false,
+        };
         let line =
             text(&request(enable, Origin::Local, Some("chaveiro-gui.exe")), QuickUnlockMode::Enrol);
         assert_eq!(

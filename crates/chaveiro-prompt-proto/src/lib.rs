@@ -609,6 +609,13 @@ pub enum Action {
         /// (`quick_unlock_after_restart = false`). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         password_after_restart: bool,
+        /// The Touch ID key also opens with the Mac's login password
+        /// (`quick_unlock_login_password = true`): the dialog then says that anyone who
+        /// knows it unlocks the vault, and that a new fingerprint no longer turns quick
+        /// unlock off. Omitted when false, and ignored by a prompter that runs Windows
+        /// Hello.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        login_password: bool,
     },
     /// Approve `sources`, vault sources the configuration baseline does not name, on the
     /// master password of the vault in the subject: the one whose key verified the
@@ -2055,6 +2062,7 @@ mod tests {
             action: Action::EnableQuickUnlock {
                 max_age_seconds: 1_209_600,
                 password_after_restart: false,
+                login_password: false,
             },
             quick_unlock: Some(QuickUnlock {
                 mode: QuickUnlockMode::Enrol,
@@ -2160,8 +2168,11 @@ mod tests {
         let line = serde_json::to_string(&expired).unwrap();
         assert_eq!(serde_json::from_str::<PromptRequest>(&line).unwrap(), expired);
 
-        let restart =
-            Action::EnableQuickUnlock { max_age_seconds: 3600, password_after_restart: true };
+        let restart = Action::EnableQuickUnlock {
+            max_age_seconds: 3600,
+            password_after_restart: true,
+            login_password: false,
+        };
         assert_eq!(
             serde_json::to_value(&restart).unwrap(),
             serde_json::json!({
@@ -2170,6 +2181,21 @@ mod tests {
                 "password-after-restart": true
             })
         );
+        let login_password = Action::EnableQuickUnlock {
+            max_age_seconds: 3600,
+            password_after_restart: false,
+            login_password: true,
+        };
+        let json = serde_json::to_value(&login_password).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "enable-quick-unlock",
+                "max-age-seconds": 3600,
+                "login-password": true
+            })
+        );
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), login_password);
         let error = serde_json::from_str::<RequestBeforeQuickUnlock>(&line).unwrap_err();
         assert!(
             error.to_string().contains("unknown field `quick-unlock-notice`"),

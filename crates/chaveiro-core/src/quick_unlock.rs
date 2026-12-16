@@ -136,12 +136,18 @@ impl Mechanism {
         }
     }
 
-    /// What the user trades for it: [`warning`] or [`touch_id_warning`].
+    /// What the user trades for it: [`warning`] or [`touch_id_warning`]. `login_password` is
+    /// `quick_unlock_login_password`; Windows Hello has no such choice and ignores it.
     #[must_use]
-    pub fn warning(self, max_age: Duration, after_restart: bool) -> [String; 3] {
+    pub fn warning(
+        self,
+        max_age: Duration,
+        after_restart: bool,
+        login_password: bool,
+    ) -> [String; 3] {
         match self {
             Self::WindowsHello => warning(max_age, after_restart),
-            Self::TouchId => touch_id_warning(max_age, after_restart),
+            Self::TouchId => touch_id_warning(max_age, after_restart, login_password),
         }
     }
 }
@@ -149,13 +155,26 @@ impl Mechanism {
 /// [`warning`] for a Mac. The key is one of the Secure Enclave with the access control of
 /// the fingerprints enrolled when quick unlock is turned on: no password opens it, and a
 /// fingerprint enrolled later makes it useless, so quick unlock turns itself off.
+///
+/// With `login_password` (`quick_unlock_login_password`) the access control also takes the
+/// Mac's login password: then anyone who knows it unlocks the vault without the master
+/// password, and a new fingerprint no longer turns quick unlock off.
 #[must_use]
-pub fn touch_id_warning(max_age: Duration, after_restart: bool) -> [String; 3] {
+pub fn touch_id_warning(
+    max_age: Duration,
+    after_restart: bool,
+    login_password: bool,
+) -> [String; 3] {
     let restart = if after_restart { "" } else { ", and a restart needs the password first" };
-    [
+    let about_who_unlocks = if login_password {
+        "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks \
+         the vault without the master password. A new fingerprint no longer turns quick unlock off."
+    } else {
         "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns \
          quick unlock off."
-            .to_owned(),
+    };
+    [
+        about_who_unlocks.to_owned(),
         "Any program you run can start the Touch ID prompt, which does not say who asks. \
          Touch the sensor only after you asked chaveiro to unlock."
             .to_owned(),
@@ -164,6 +183,20 @@ pub fn touch_id_warning(max_age: Duration, after_restart: bool) -> [String; 3] {
             age_in_words(max_age)
         ),
     ]
+}
+
+/// Why `quick_unlock_login_password` cannot be on for `mechanism`, or `None` where it can.
+/// Only Touch ID has the choice, as the access control of its Secure Enclave key; Windows
+/// Hello already takes the Windows PIN, and has nothing to add.
+#[must_use]
+pub fn login_password_refusal(mechanism: Mechanism) -> Option<String> {
+    (mechanism != Mechanism::TouchId).then(|| {
+        format!(
+            "(quick_unlock_login_password): expected Touch ID on a Mac | received: {}; the \
+             Mac's login password is a choice of Touch ID quick unlock only",
+            mechanism.name()
+        )
+    })
 }
 
 /// The line an unlock dialog shows when quick unlock just turned off because the master
@@ -309,7 +342,7 @@ mod tests {
     #[test]
     fn the_touch_id_warning_says_what_a_mac_gives_up_and_never_a_windows_word() {
         let [fingers, programs, password] =
-            touch_id_warning(Duration::from_secs(14 * 86_400), true);
+            touch_id_warning(Duration::from_secs(14 * 86_400), true, false);
         assert!(
             fingers.contains("Any fingerprint enrolled on this Mac")
                 && fingers.contains("one enrolled later turns quick unlock off"),
@@ -325,7 +358,7 @@ mod tests {
             password.contains("turns off after 14 days") && !password.contains("restart"),
             "(third sentence): expected the age and no restart rule | received: {password}"
         );
-        let [_, _, password] = touch_id_warning(Duration::from_secs(14 * 86_400), false);
+        let [_, _, password] = touch_id_warning(Duration::from_secs(14 * 86_400), false, false);
         assert!(
             password.ends_with("turned on again, and a restart needs the password first."),
             "(quick_unlock_after_restart off): expected the restart sentence | received: {password}"
@@ -339,15 +372,59 @@ mod tests {
     }
 
     #[test]
+    fn the_login_password_variant_says_who_else_unlocks_and_that_a_new_finger_changes_nothing() {
+        let age = Duration::from_secs(14 * 86_400);
+        let [fingers, programs, password] = touch_id_warning(age, true, true);
+        assert!(
+            fingers.contains("anyone who knows its login password")
+                && fingers.contains("unlocks the vault without the master password")
+                && fingers.contains("A new fingerprint no longer turns quick unlock off"),
+            "(first sentence): expected the login password and the new fingerprint | received: \
+             {fingers}"
+        );
+        // The other two sentences are the same as without the setting.
+        let [_, plain_programs, plain_password] = touch_id_warning(age, true, false);
+        assert_eq!((programs, password), (plain_programs, plain_password));
+        // Without the setting, the sentence says nothing of a login password.
+        let [plain_fingers, _, _] = touch_id_warning(age, true, false);
+        assert!(
+            !plain_fingers.contains("login password"),
+            "(first sentence without the setting): expected no login password | received: \
+             {plain_fingers}"
+        );
+    }
+
+    #[test]
     fn each_mechanism_has_its_name_and_its_own_warning() {
         let age = Duration::from_secs(3600);
         assert_eq!(Mechanism::WindowsHello.name(), "Windows Hello");
         assert_eq!(Mechanism::TouchId.name(), "Touch ID");
-        assert_eq!(Mechanism::WindowsHello.warning(age, true), warning(age, true));
-        assert_eq!(Mechanism::TouchId.warning(age, false), touch_id_warning(age, false));
+        assert_eq!(Mechanism::WindowsHello.warning(age, true, false), warning(age, true));
+        // Windows Hello has no login password choice: the flag changes nothing there.
+        assert_eq!(Mechanism::WindowsHello.warning(age, true, true), warning(age, true));
+        assert_eq!(
+            Mechanism::TouchId.warning(age, false, false),
+            touch_id_warning(age, false, false)
+        );
+        assert_eq!(
+            Mechanism::TouchId.warning(age, false, true),
+            touch_id_warning(age, false, true)
+        );
         assert_ne!(
-            Mechanism::WindowsHello.warning(age, true),
-            Mechanism::TouchId.warning(age, true)
+            Mechanism::WindowsHello.warning(age, true, false),
+            Mechanism::TouchId.warning(age, true, false)
+        );
+    }
+
+    #[test]
+    fn only_touch_id_may_take_the_login_password() {
+        assert_eq!(login_password_refusal(Mechanism::TouchId), None);
+        let refusal = login_password_refusal(Mechanism::WindowsHello)
+            .expect("(Windows Hello): expected a refusal | received: none");
+        assert_eq!(
+            refusal,
+            "(quick_unlock_login_password): expected Touch ID on a Mac | received: Windows \
+             Hello; the Mac's login password is a choice of Touch ID quick unlock only"
         );
     }
 

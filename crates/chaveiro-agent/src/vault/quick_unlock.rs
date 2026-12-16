@@ -65,6 +65,14 @@ pub trait QuickUnlockSystem: Send + Sync {
         let _ = name;
         None
     }
+
+    /// Whether the key held for the credential `name` also opens with the Mac's login
+    /// password, as it was made. `None` when there is no key, it cannot be read, or the
+    /// system has no such choice, which is every system but Touch ID.
+    fn key_accepts_login_password(&self, name: &str) -> Option<bool> {
+        let _ = name;
+        None
+    }
 }
 
 /// Windows Hello, through `chaveiro-platform`.
@@ -116,23 +124,34 @@ pub(crate) struct QuickUnlockSettings {
     pub(crate) max_age: Duration,
     /// `quick_unlock_after_restart`.
     pub(crate) after_restart: bool,
+    /// `quick_unlock_login_password`: the Touch ID key made by the next enrolment also
+    /// opens with the Mac's login password.
+    pub(crate) login_password: bool,
 }
 
 impl QuickUnlockSettings {
     /// The settings `config` gives the vault called `vault`; the defaults when it has no
     /// table for it, as after a reload that dropped the table.
     pub(crate) fn of(config: &Config, vault: &str) -> Self {
-        let (max_age, after_restart) = config.vault(vault).map_or(
+        let (max_age, after_restart, login_password) = config.vault(vault).map_or(
             (
                 chaveiro_core::config::VaultConfig::DEFAULT_QUICK_UNLOCK_MAX_AGE,
                 chaveiro_core::config::VaultConfig::DEFAULT_QUICK_UNLOCK_AFTER_RESTART,
+                chaveiro_core::config::VaultConfig::DEFAULT_QUICK_UNLOCK_LOGIN_PASSWORD,
             ),
-            |vault| (vault.quick_unlock_max_age, vault.quick_unlock_after_restart),
+            |vault| {
+                (
+                    vault.quick_unlock_max_age,
+                    vault.quick_unlock_after_restart,
+                    vault.quick_unlock_login_password,
+                )
+            },
         );
         Self {
             limits: QuickUnlockLimits { max_age_seconds: max_age.as_secs(), max_unlocks: None },
             max_age,
             after_restart,
+            login_password,
         }
     }
 }
@@ -513,6 +532,12 @@ pub(crate) mod fake {
         fn local_provider(&self, _name: &str) -> Option<Box<dyn QuickUnlockKeyProvider + '_>> {
             let provider = self.in_the_daemon.as_ref()?;
             Some(Box::new(SharedProvider(Arc::clone(provider))))
+        }
+
+        /// What the latest enrolment of the shared provider was told, as Touch ID records it
+        /// for the key it makes.
+        fn key_accepts_login_password(&self, _name: &str) -> Option<bool> {
+            self.in_the_daemon.as_ref()?.enrolled_with_device_password().last().copied()
         }
     }
 }

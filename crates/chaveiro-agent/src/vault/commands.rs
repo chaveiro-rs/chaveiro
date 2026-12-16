@@ -619,6 +619,13 @@ pub(crate) fn quick_unlock_status_of(
         Availability::Available => None,
         Availability::Unavailable { reason } => Some(reason),
     };
+    // What the key held was made with, which differs from the setting until quick unlock is
+    // turned on again after the setting changed.
+    let key_login_password = vault
+        .service
+        .quick_unlock_credential()
+        .filter(|_| enabled)
+        .and_then(|credential| vault.quick_unlock.key_accepts_login_password(&credential));
     Ok(VaultQuickUnlock {
         enabled,
         unusable,
@@ -628,10 +635,18 @@ pub(crate) fn quick_unlock_status_of(
             && !settings.after_restart
             && !vault.service.password_proved_since_start(),
         max_age_seconds: settings.limits.max_age_seconds,
+        login_password: settings.login_password,
+        key_login_password,
+        // The warning says what unlocks the vault: while a key is held that is what the key
+        // allows, not what the setting asks of the next one.
         warning: vault
             .quick_unlock
             .mechanism()
-            .warning(settings.max_age, settings.after_restart)
+            .warning(
+                settings.max_age,
+                settings.after_restart,
+                key_login_password.unwrap_or(settings.login_password),
+            )
             .into(),
     })
 }
@@ -683,6 +698,14 @@ pub(crate) fn enable_quick_unlock(
     if let Availability::Unavailable { reason } = vault.quick_unlock.availability() {
         return Err(refused(&reason));
     }
+    let settings = state.quick_unlock_settings(&vault.name);
+    // The login password is a choice of Touch ID: a file that asks for it elsewhere is
+    // refused here, not silently ignored, as the dialog would then promise too much.
+    if settings.login_password
+        && let Some(reason) = chaveiro_core::quick_unlock::login_password_refusal(mechanism)
+    {
+        return Err(ControlError::new(ErrorCode::Failed, reason));
+    }
     let credential = vault
         .service
         .quick_unlock_credential()
@@ -696,7 +719,6 @@ pub(crate) fn enable_quick_unlock(
              graphical session",
         ));
     }
-    let settings = state.quick_unlock_settings(&vault.name);
     // Without an envelope, a credential the dialog makes serves nothing unless this
     // enrolment finishes; with one, the dialog reuses its credential, which stays.
     let was_off = matches!(
@@ -713,6 +735,7 @@ pub(crate) fn enable_quick_unlock(
         action: prompt::Action::EnableQuickUnlock {
             max_age_seconds: settings.limits.max_age_seconds,
             password_after_restart: !settings.after_restart,
+            login_password: settings.login_password,
         },
         origin: prompt::Origin::Local,
         process: caller.requester.process.clone(),
@@ -727,10 +750,17 @@ pub(crate) fn enable_quick_unlock(
     };
     let mut pending = Some(pending);
     let mut enabled = false;
+    // The key is made with the access control the setting says now, which is why changing
+    // the setting is done by enrolling again: the old key keeps the one it was made with.
+    let context = if settings.login_password {
+        ProviderContext::default().accepting_device_password()
+    } else {
+        ProviderContext::default()
+    };
     // No terminal: the dialog takes the password, and runs Windows Hello when it is the
     // one that does.
     let outcome = state.agent.ask_question(question, None, caller.hung_up, &mut |response| {
-        judge_enrolment(vault, &mut pending, response, local.as_deref(), &mut enabled)
+        judge_enrolment(vault, &mut pending, response, local.as_deref(), &context, &mut enabled)
     });
     // Hand the turn back before deleting anything, as a finished one would.
     drop(pending);
@@ -784,6 +814,7 @@ fn judge_enrolment(
     pending: &mut Option<PendingQuickUnlockEnrolment<'_>>,
     response: &prompt::PromptResponse,
     local: Option<&dyn QuickUnlockKeyProvider>,
+    context: &ProviderContext,
     enabled: &mut bool,
 ) -> Judgement {
     if !vault.service.state().is_unlocked() {
@@ -812,7 +843,7 @@ fn judge_enrolment(
         );
     };
     let password = response.secret.as_ref().map_or("", prompt::Secret::expose);
-    match started.finish(password, provider, &ProviderContext::default()) {
+    match started.finish(password, provider, context) {
         Ok(()) => {
             *pending = None;
             *enabled = true;
@@ -2077,6 +2108,109 @@ mod tests {
     }
 
     #[test]
+    fn turning_on_with_the_login_password_setting_says_so_and_makes_the_key_accordingly() {
+        for (setting, on) in [("", false), ("quick_unlock_login_password = true\n", true)] {
+            let provider = Arc::new(FakeQuickUnlockProvider::new());
+            let running = QuickDaemon::start_in_the_daemon(
+                // One daemon per value: a name of its own keeps the first one's pipe free.
+                &format!("touch-id-enable-login-password-{on}"),
+                setting,
+                FakeVaultAccount::locked().already_unlocked(),
+                &[DialogAnswer::Secret(MASTER_PASSWORD)],
+                &provider,
+                false,
+            );
+            let before = running.quick_unlock(&Request::VaultQuickUnlockStatus);
+            assert_eq!(
+                (before.login_password, before.key_login_password),
+                (on, None),
+                "(status before turning it on, setting {on}): expected the setting and no key"
+            );
+            assert_eq!(
+                before.warning[0].contains("anyone who knows its login password"),
+                on,
+                "(warning before turning it on, setting {on}): received {:?}",
+                before.warning
+            );
+
+            let held = running.quick_unlock(&Request::VaultQuickUnlockEnable);
+
+            assert!(held.enabled, "(after enable, setting {on}): expected on | received: {held:?}");
+            assert_eq!(
+                provider.enrolled_with_device_password(),
+                [on],
+                "(key made, setting {on}): expected the context to follow the setting"
+            );
+            assert_eq!(
+                (held.login_password, held.key_login_password),
+                (on, Some(on)),
+                "(status after, setting {on}): expected the key made as the setting says"
+            );
+            let shown = running.dialog.shown();
+            assert!(
+                matches!(
+                    shown[0].action,
+                    prompt::Action::EnableQuickUnlock { login_password, .. } if login_password == on
+                ),
+                "(dialog, setting {on}): expected the action to carry the setting | received: {:?}",
+                shown[0].action
+            );
+        }
+    }
+
+    #[test]
+    fn the_status_says_what_the_key_held_allows_when_the_setting_changed_since() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        // A key made with the login password, under a file that now says no.
+        provider
+            .enrol(
+                &crate::vault::tests::FAKE_CHALLENGE,
+                &ProviderContext::default().accepting_device_password(),
+            )
+            .unwrap();
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-status-stale-key",
+            "",
+            FakeVaultAccount::locked().with_quick_unlock(),
+            &[],
+            &provider,
+            false,
+        );
+        let held = running.quick_unlock(&Request::VaultQuickUnlockStatus);
+        assert_eq!(
+            (held.login_password, held.key_login_password),
+            (false, Some(true)),
+            "(status): expected the setting off and the key as it was made"
+        );
+        assert!(
+            held.warning[0].contains("anyone who knows its login password"),
+            "(warning): expected what the key held allows, not what the setting asks | \
+             received: {:?}",
+            held.warning
+        );
+    }
+
+    #[test]
+    fn a_file_that_asks_for_the_login_password_off_a_mac_is_refused_with_the_reason() {
+        let running = QuickDaemon::start(
+            "quick-unlock-login-password-off-a-mac",
+            "quick_unlock_login_password = true\n",
+            FakeVaultAccount::locked().already_unlocked(),
+            &[DialogAnswer::Secret(MASTER_PASSWORD)],
+        );
+        let Response::Error(error) = running.call(&Request::VaultQuickUnlockEnable) else {
+            panic!("(enable with the login password off a Mac): expected an error");
+        };
+        assert!(
+            error.message.starts_with("(quick_unlock_login_password): expected Touch ID on a Mac")
+                && error.message.contains("received: Windows Hello"),
+            "(refusal): expected the setting and the mechanism named | received: {}",
+            error.message
+        );
+        assert!(running.dialog.shown().is_empty(), "(refused): expected no dialog");
+    }
+
+    #[test]
     fn a_touch_id_that_cannot_enrol_keeps_the_dialog_open_and_forgets_what_it_made() {
         let provider = Arc::new(FakeQuickUnlockProvider::new());
         let running = QuickDaemon::start_in_the_daemon(
@@ -2188,6 +2322,7 @@ mod tests {
             prompt::Action::EnableQuickUnlock {
                 max_age_seconds: 7 * 24 * 3600,
                 password_after_restart: false,
+                login_password: false,
             }
         );
         assert_eq!(

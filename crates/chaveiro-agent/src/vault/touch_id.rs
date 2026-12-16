@@ -7,7 +7,8 @@
 //! # The construction
 //!
 //! Turning it on makes, for the vault, a P-256 key in the enclave with the access control
-//! `biometryCurrentSet` and a random 32-byte secret `S` here. `S` is encrypted to the key's
+//! `biometryCurrentSet` (or, with `quick_unlock_login_password`, `biometryCurrentSet` or
+//! `devicePasscode`) and a random 32-byte secret `S` here. `S` is encrypted to the key's
 //! public half and the pair is stored: the key's wrapped blob (`chaveiro_platform::enclave_key`
 //! explains why that needs no keychain item and no entitlement) and the ciphertext. Opening
 //! the vault decrypts the ciphertext in the enclave, which asks for Touch ID, and the
@@ -52,6 +53,13 @@
 //! A fingerprint enrolled later changes the set `biometryCurrentSet` names, the enclave
 //! refuses the key, and the account reads that as a credential that is gone: the envelope
 //! is deleted and the next unlock says why.
+//!
+//! The access control is fixed inside the key, so `quick_unlock_login_password` takes effect
+//! only for a key made after it changed. Turning quick unlock on again is that: the staged
+//! slots above keep the old key until the new envelope is written, and each slot records
+//! which access control its key was made with ([`QuickUnlockSystem::key_accepts_login_password`]).
+//! A key that also opens with the Mac's login password survives a new fingerprint, so the
+//! paragraph above holds only for the fingerprint-only variant.
 
 use std::sync::Arc;
 
@@ -71,8 +79,20 @@ use crate::diagnostics;
 /// Bytes of the secret that wraps the vault key: the length the envelope asks for at least.
 const SECRET_LENGTH: usize = 32;
 
-/// The first byte of what is stored, so a later layout can tell itself apart.
-const MATERIAL_VERSION: u8 = 2;
+/// The first byte of what is stored, so a later layout can tell itself apart. Version 3 adds
+/// the access control byte of each key; version 2, which has none, is read as keys made with
+/// the fingerprints only, as every key of that version is.
+const MATERIAL_VERSION: u8 = 3;
+
+/// The version before the access control byte of each key.
+const MATERIAL_VERSION_WITHOUT_ACCESS: u8 = 2;
+
+/// The access control byte of a key that opens with the fingerprints enrolled when it was
+/// made.
+const ACCESS_FINGERPRINTS: u8 = 0;
+
+/// The access control byte of a key that also opens with the Mac's login password.
+const ACCESS_FINGERPRINTS_OR_LOGIN_PASSWORD: u8 = 1;
 
 /// Bytes of the SHA-256 that ends what is stored.
 const DIGEST_LENGTH: usize = 32;
@@ -96,7 +116,9 @@ impl TouchIdSystem {
         Self::with_access(keys, material, EnclaveAccess::BiometryCurrentSet)
     }
 
-    /// As [`TouchIdSystem::new`] with the access control `access` for new keys.
+    /// As [`TouchIdSystem::new`] with the access control `access` for new keys. An
+    /// enrolment whose context accepts the device's password makes its key with
+    /// [`EnclaveAccess::BiometryCurrentSetOrPasscode`] whatever `access` says.
     #[must_use]
     pub fn with_access(
         keys: Arc<dyn EnclaveKeys>,
@@ -104,6 +126,15 @@ impl TouchIdSystem {
         access: EnclaveAccess,
     ) -> Self {
         Self { keys, material, access }
+    }
+
+    /// The access control an enrolment under `context` makes its key with.
+    fn access_for(&self, context: &ProviderContext) -> EnclaveAccess {
+        if context.accepts_device_password {
+            EnclaveAccess::BiometryCurrentSetOrPasscode
+        } else {
+            self.access
+        }
     }
 }
 
@@ -143,6 +174,15 @@ impl QuickUnlockSystem for TouchIdSystem {
     fn local_provider(&self, credential: &str) -> Option<Box<dyn QuickUnlockKeyProvider + '_>> {
         Some(Box::new(EnclaveSecret { system: self, credential: credential.to_owned() }))
     }
+
+    /// The newest key made for `credential`: until an unlock shows which envelope is in
+    /// use, that is the key of the last enrolment, which is the one in use unless writing
+    /// its envelope failed.
+    fn key_accepts_login_password(&self, credential: &str) -> Option<bool> {
+        let material =
+            EnclaveSecret { system: self, credential: credential.to_owned() }.material().ok()?;
+        material.slots.last().map(|slot| slot.accepts_login_password)
+    }
 }
 
 /// One enrolment's key: the enclave key's blob, what its public half encrypted, and the
@@ -151,6 +191,8 @@ impl QuickUnlockSystem for TouchIdSystem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Slot {
     challenge: [u8; CHALLENGE_LEN],
+    /// Whether the key was made to open with the Mac's login password too.
+    accepts_login_password: bool,
     blob: Vec<u8>,
     sealed: Vec<u8>,
 }
@@ -167,8 +209,9 @@ struct Material {
 }
 
 impl Material {
-    /// `version || count || per slot: challenge || blob length (u16, big-endian) ||
-    /// ciphertext length (u16) || blob || ciphertext`, then the SHA-256 of all of that.
+    /// `version || count || per slot: challenge || access (u8) || blob length (u16,
+    /// big-endian) || ciphertext length (u16) || blob || ciphertext`, then the SHA-256 of all
+    /// of that.
     fn encode(&self) -> Result<Vec<u8>, String> {
         let too_long = |what: &str, length: usize| {
             format!(
@@ -189,6 +232,11 @@ impl Material {
             let sealed_length = u16::try_from(slot.sealed.len())
                 .map_err(|_| too_long("a ciphertext", slot.sealed.len()))?;
             stored.extend_from_slice(&slot.challenge);
+            stored.push(if slot.accepts_login_password {
+                ACCESS_FINGERPRINTS_OR_LOGIN_PASSWORD
+            } else {
+                ACCESS_FINGERPRINTS
+            });
             stored.extend_from_slice(&blob_length.to_be_bytes());
             stored.extend_from_slice(&sealed_length.to_be_bytes());
             stored.extend_from_slice(&slot.blob);
@@ -206,9 +254,10 @@ impl Material {
             )
         };
         let (&version, _) = stored.split_first().ok_or_else(|| damaged("nothing"))?;
-        if version != MATERIAL_VERSION {
+        if version != MATERIAL_VERSION && version != MATERIAL_VERSION_WITHOUT_ACCESS {
             return Err(damaged(&format!("version {version}")));
         }
+        let has_access_byte = version == MATERIAL_VERSION;
         // The blob is Apple's format and the framework alone can judge it, but this file is
         // ours: a cut or flipped byte is told here, and not by the framework's error for a
         // blob it does not know, which is no ground to delete anything for.
@@ -228,6 +277,18 @@ impl Material {
             let (challenge, after) = rest
                 .split_first_chunk::<CHALLENGE_LEN>()
                 .ok_or_else(|| damaged("a cut-off header"))?;
+            let (accepts_login_password, after) = if has_access_byte {
+                let (&access, after) =
+                    after.split_first().ok_or_else(|| damaged("a cut-off header"))?;
+                let accepts = match access {
+                    ACCESS_FINGERPRINTS => false,
+                    ACCESS_FINGERPRINTS_OR_LOGIN_PASSWORD => true,
+                    other => return Err(damaged(&format!("access control {other}"))),
+                };
+                (accepts, after)
+            } else {
+                (false, after)
+            };
             let (blob_length, after) =
                 after.split_first_chunk::<2>().ok_or_else(|| damaged("a cut-off header"))?;
             let (sealed_length, after) =
@@ -243,6 +304,7 @@ impl Material {
             }
             slots.push(Slot {
                 challenge: *challenge,
+                accepts_login_password,
                 blob: blob.to_vec(),
                 sealed: sealed.to_vec(),
             });
@@ -344,10 +406,13 @@ impl QuickUnlockKeyProvider for EnclaveSecret<'_> {
     fn enrol(
         &self,
         challenge: &[u8; CHALLENGE_LEN],
-        _context: &ProviderContext,
+        context: &ProviderContext,
     ) -> Result<SecretBytes, ProviderError> {
         let keys = &*self.system.keys;
-        let created = keys.create_key(self.system.access).map_err(provider_error)?;
+        // The access control is fixed inside the key: it is chosen here, for this
+        // enrolment, and the key keeps it until a new enrolment replaces the key.
+        let access = self.system.access_for(context);
+        let created = keys.create_key(access).map_err(provider_error)?;
         let mut secret = Zeroizing::new([0_u8; SECRET_LENGTH]);
         getrandom::fill(&mut *secret).map_err(|error| ProviderError::Failed {
             reason: format!("(Touch ID secret): expected random bytes | received: {error}"),
@@ -371,7 +436,12 @@ impl QuickUnlockKeyProvider for EnclaveSecret<'_> {
         // replaced when the caller writes the new one, which can fail.
         let mut slots = self.stored_slots()?;
         slots.retain(|slot| &slot.challenge != challenge);
-        slots.push(Slot { challenge: *challenge, blob: created.blob, sealed });
+        slots.push(Slot {
+            challenge: *challenge,
+            accepts_login_password: access == EnclaveAccess::BiometryCurrentSetOrPasscode,
+            blob: created.blob,
+            sealed,
+        });
         if slots.len() > MAX_SLOTS {
             slots.drain(..slots.len() - MAX_SLOTS);
         }
