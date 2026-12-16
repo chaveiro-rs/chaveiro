@@ -557,6 +557,34 @@ fn a_security_key_offers_the_gates_and_settings_that_apply_and_no_others() {
 }
 
 #[test]
+fn a_secure_enclave_key_offers_what_a_security_key_does_and_names_the_enclave() {
+    let key = SshKey {
+        algorithm: "ECDSA P-256".into(),
+        source: SshKeySource::SecureEnclave,
+        ..security_key()
+    };
+    let view = editor(&key).view();
+    assert_eq!(
+        labels(&view.gates),
+        ["No approval", "Confirm"],
+        "(gates of a Secure Enclave key): expected the ones the configuration takes"
+    );
+    for setting in PolicySetting::ALL {
+        assert_eq!(
+            view.offers(setting),
+            setting.applies_to_security_key(),
+            "({setting}): expected a control exactly when it applies to a device key"
+        );
+    }
+    assert!(
+        view.device_note.contains("Secure Enclave signs")
+            && view.device_note.contains("nothing is kept unlocked"),
+        "(device note): expected the Secure Enclave named | received: {:?}",
+        view.device_note
+    );
+}
+
+#[test]
 fn the_other_keys_offer_every_setting_and_say_nothing_of_a_device() {
     for key in [file_key(), vault_key()] {
         let view = editor(&key).view();

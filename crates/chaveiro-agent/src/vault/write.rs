@@ -4243,6 +4243,7 @@ mod tests {
                     idle_clock: None,
                     tpm: None,
                     authenticator: None,
+                    enclave: None,
                 };
                 let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
                 Self { sandbox, daemon, dialog, server }

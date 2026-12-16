@@ -330,7 +330,7 @@ impl PolicyEditor {
         match self.source {
             SshKeySource::File => vec!["none", "confirm", "passphrase"],
             SshKeySource::Vault => vec!["none", "confirm", "master"],
-            SshKeySource::SecurityKey | SshKeySource::Tpm => {
+            SshKeySource::SecurityKey | SshKeySource::Tpm | SshKeySource::SecureEnclave => {
                 Gate::SECURITY_KEY.map(Gate::as_str).to_vec()
             }
         }
@@ -619,6 +619,11 @@ impl PolicyEditor {
             device_note: if self.source == SshKeySource::Tpm {
                 tr!(
                     "The TPM signs for each request, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
+                )
+                .to_owned()
+            } else if self.source == SshKeySource::SecureEnclave {
+                tr!(
+                    "The Secure Enclave signs after each Touch ID or password check, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
                 )
                 .to_owned()
             } else if self.source == SshKeySource::SecurityKey {

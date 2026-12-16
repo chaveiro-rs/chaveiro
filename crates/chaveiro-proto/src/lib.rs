@@ -202,6 +202,24 @@ pub enum Request {
         /// The name the key is served under.
         name: String,
     },
+    /// Makes an ECDSA P-256 key in the Secure Enclave of this Mac and serves it under `name`:
+    /// the daemon asks the user in its own dialog, makes the key with the access control
+    /// `access` names, loads it back from its wrapped blob, and writes a `[keys.<name>]`
+    /// entry with `source = "secure-enclave"`, the blob and the public key into its
+    /// configuration file. The private half never leaves the chip, and the blob opens
+    /// nothing on another Mac.
+    ///
+    /// Refused on a Mac without a Secure Enclave and on a system that is not macOS. Answered
+    /// with [`Response::SshEnclaveCreated`]. Only a daemon that reports
+    /// [`SshKeySource::SecureEnclave`] knows this request; an older one answers
+    /// [`ErrorCode::UnknownRequest`]. The key is removed with [`Request::SshTpmDelete`],
+    /// which the daemon answers for any key of a device it holds an entry for.
+    SshEnclaveCreate {
+        /// The name the key is served under: the entry's name in the configuration.
+        name: String,
+        /// What each signature asks of the person.
+        access: SshEnclaveAccess,
+    },
     /// Reads the configuration and the keys again.
     Reload,
     /// The settings of the configuration in force outside the keys: the agent's, the
@@ -695,6 +713,7 @@ impl Request {
             Self::SshSetPolicy { .. } => "ssh-set-policy",
             Self::SshTpmCreate { .. } => "ssh-tpm-create",
             Self::SshTpmDelete { .. } => "ssh-tpm-delete",
+            Self::SshEnclaveCreate { .. } => "ssh-enclave-create",
             Self::Reload => "reload",
             Self::Settings => "settings",
             Self::SettingsSet { .. } => "settings-set",
@@ -787,6 +806,7 @@ impl Request {
             | Self::SshSetPolicy { .. }
             | Self::SshTpmCreate { .. }
             | Self::SshTpmDelete { .. }
+            | Self::SshEnclaveCreate { .. }
             | Self::Reload
             | Self::SettingsSet { .. }
             | Self::VaultUnlock
@@ -912,6 +932,23 @@ pub enum Response {
         /// the entry was removed and this key, named as the TPM names it, stays.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kept_key_name: Option<String>,
+    },
+    /// Answer to [`Request::SshEnclaveCreate`]: the key is made, the entry written, and the
+    /// agent serves the key.
+    SshEnclaveCreated {
+        /// The key as the agent serves it now.
+        key: Box<SshKey>,
+        /// What each signature asks of the person.
+        access: SshEnclaveAccess,
+    },
+    /// Answer to [`Request::SshTpmDelete`] for a Secure Enclave key: the entry is gone from the
+    /// file. The wrapped key is not deleted from the chip (it was never stored there, only
+    /// wrapped by it), so a copy of the entry's text still gives the key back on this Mac.
+    SshEnclaveDeleted {
+        /// The name the key was served under.
+        name: String,
+        /// The key's SHA256 fingerprint, for a server's authorized keys.
+        fingerprint: String,
     },
     /// Answer to [`Request::Settings`].
     Settings(Box<ConfigSettings>),
@@ -3330,14 +3367,38 @@ pub enum SshKeySource {
     SecurityKey,
     /// A key made in the machine's TPM (Windows), whose private half never leaves it.
     Tpm,
+    /// A key made in this Mac's Secure Enclave, whose private half never leaves the chip.
+    SecureEnclave,
 }
 
 impl SshKeySource {
     /// Whether a device signs for the key, so that nothing is unlocked or kept in the
-    /// agent: a security key or a TPM key.
+    /// agent: a security key, a TPM key or a Secure Enclave key.
     #[must_use]
     pub const fn is_device(self) -> bool {
-        matches!(self, Self::SecurityKey | Self::Tpm)
+        matches!(self, Self::SecurityKey | Self::Tpm | Self::SecureEnclave)
+    }
+}
+
+/// What each signature of a Secure Enclave key asks of the person at the Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SshEnclaveAccess {
+    /// Touch ID, or the login password where Touch ID is not there or fails.
+    Presence,
+    /// Touch ID only, and only with the fingers enrolled when the key was made: enrolling
+    /// another finger makes the key unusable.
+    Biometry,
+}
+
+impl SshEnclaveAccess {
+    /// The word for it on the command line and in the dialog.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Presence => "presence",
+            Self::Biometry => "biometry",
+        }
     }
 }
 
@@ -3926,7 +3987,7 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 /// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 58] = [
+const KNOWN_REQUESTS: [&str; 59] = [
     "status",
     "ssh-keys",
     "ssh-lock",
@@ -3934,6 +3995,7 @@ const KNOWN_REQUESTS: [&str; 58] = [
     "ssh-set-policy",
     "ssh-tpm-create",
     "ssh-tpm-delete",
+    "ssh-enclave-create",
     "reload",
     "settings",
     "settings-set",
@@ -4407,6 +4469,8 @@ mod tests {
             Request::SshTpmCreate { name: "work".into(), pin: false },
             Request::SshTpmCreate { name: "work".into(), pin: true },
             Request::SshTpmDelete { name: "work".into() },
+            Request::SshEnclaveCreate { name: "work".into(), access: SshEnclaveAccess::Presence },
+            Request::SshEnclaveCreate { name: "work".into(), access: SshEnclaveAccess::Biometry },
             Request::Reload,
             Request::Settings,
             Request::SettingsSet {
@@ -6861,6 +6925,11 @@ mod tests {
                 fingerprint: "SHA256:abc".into(),
                 kept_key_name: Some("chaveiro-ssh-ana-work".into()),
             },
+            Response::SshEnclaveCreated {
+                key: Box::new(sample_key()),
+                access: SshEnclaveAccess::Biometry,
+            },
+            Response::SshEnclaveDeleted { name: "work".into(), fingerprint: "SHA256:abc".into() },
             Response::Reloaded { keys: 3, problems: Vec::new() },
             Response::AuditTail {
                 records: vec![AuditRecord {
@@ -7141,6 +7210,29 @@ mod tests {
         assert_eq!(serde_json::from_str::<SshKey>(&json).unwrap(), security_key);
     }
 
+    #[test]
+    fn a_secure_enclave_key_is_a_device_key_with_its_own_source_word_and_access_words() {
+        let enclave = SshKey { source: SshKeySource::SecureEnclave, ..sample_key() };
+        let json = serde_json::to_string(&enclave).unwrap();
+        assert!(json.contains(r#""source":"secure-enclave""#), "received: {json}");
+        assert_eq!(serde_json::from_str::<SshKey>(&json).unwrap(), enclave);
+        assert!(SshKeySource::SecureEnclave.is_device(), "(secure-enclave): expected a device key");
+        for (access, word) in
+            [(SshEnclaveAccess::Presence, "presence"), (SshEnclaveAccess::Biometry, "biometry")]
+        {
+            assert_eq!(access.as_str(), word);
+            assert_eq!(serde_json::to_string(&access).unwrap(), format!("\"{word}\""));
+            assert_eq!(
+                serde_json::from_str::<SshEnclaveAccess>(&format!("\"{word}\"")).unwrap(),
+                access
+            );
+        }
+        assert!(
+            serde_json::from_str::<SshEnclaveAccess>("\"unprompted\"").is_err(),
+            "(unprompted): expected the wire to refuse the test-only access"
+        );
+    }
+
     fn refusal(line: &str) -> ControlError {
         read_request(&mut Cursor::new(format!("{line}\n"))).unwrap().unwrap().unwrap_err()
     }
@@ -7329,6 +7421,7 @@ mod tests {
                 | "ssh-set-policy"
                 | "ssh-tpm-create"
                 | "ssh-tpm-delete"
+                | "ssh-enclave-create"
                 | "reload"
                 | "settings-set"
                 | "vault-unlock"

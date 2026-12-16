@@ -250,10 +250,12 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         // Only the agent's own dialog approves a policy edit or a loosening reload, whatever
         // it asks for: the daemon never offers it to a terminal, and a terminal never
         // answers it. The same goes for turning quick unlock on, which needs the dialog's
-        // Windows Hello. Making and deleting a TPM key is the dialog's too.
+        // Windows Hello. Making and deleting a TPM or Secure Enclave key is the dialog's too.
         prompt::Action::ChangePolicy { .. }
         | prompt::Action::CreateTpmKey { .. }
         | prompt::Action::DeleteTpmKey { .. }
+        | prompt::Action::CreateEnclaveKey { .. }
+        | prompt::Action::DeleteEnclaveKey
         | prompt::Action::ReloadConfiguration { .. }
         | prompt::Action::EnableQuickUnlock { .. } => {
             return None;

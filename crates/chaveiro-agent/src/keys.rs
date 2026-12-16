@@ -7,11 +7,13 @@ use std::sync::Arc;
 
 use chaveiro_core::config::{Config, KeySource, expand_home};
 use chaveiro_core::policy::KeyPolicy;
+use chaveiro_platform::enclave_key::{EnclaveFailure, EnclaveKeys};
 use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 use chaveiro_prompt_proto as proto;
 use chaveiro_proto::ProblemKind;
 use chaveiro_ssh::agent::KeyEntry;
 use chaveiro_ssh::certificate::FileCertificate;
+use chaveiro_ssh::enclave::{EnclaveKeySource, decode_blob, platform_enclave};
 use chaveiro_ssh::key::{FileKeySource, KeyBacking, PublicKeyInfo};
 use chaveiro_ssh::security_key::{
     Authenticator, SecurityKeyFile, SecurityKeySource, platform_authenticator,
@@ -64,21 +66,26 @@ type AuthenticatorFor<'a> = &'a dyn Fn() -> Result<Arc<dyn Authenticator>, Strin
 /// Asked at the first TPM key entry only, like the authenticator.
 type TpmFor<'a> = &'a dyn Fn() -> Result<Arc<dyn TpmKeyStore>, TpmFailure>;
 
+/// The Secure Enclave the Secure Enclave keys of a configuration are served from, or why this
+/// Mac has none. Asked at the first Secure Enclave key entry only, like the TPM.
+type EnclaveFor<'a> = &'a dyn Fn() -> Result<Arc<dyn EnclaveKeys>, EnclaveFailure>;
+
 /// [`load_file_keys`] with the authenticator for security keys given, which tests fake.
 pub(crate) fn load_keys_with(
     config: &Config,
     home: &Path,
     authenticator: AuthenticatorFor<'_>,
 ) -> LoadedKeys {
-    load_keys_with_devices(config, home, authenticator, &platform_tpm)
+    load_keys_with_devices(config, home, authenticator, &platform_tpm, &platform_enclave)
 }
 
-/// [`load_keys_with`] with the TPM given too.
+/// [`load_keys_with`] with the TPM and the Secure Enclave given too.
 pub(crate) fn load_keys_with_devices(
     config: &Config,
     home: &Path,
     authenticator: AuthenticatorFor<'_>,
     tpm: TpmFor<'_>,
+    enclave: EnclaveFor<'_>,
 ) -> LoadedKeys {
     let mut loaded = LoadedKeys::default();
     for key in &config.keys {
@@ -96,6 +103,9 @@ pub(crate) fn load_keys_with_devices(
             }
             KeySource::Tpm { key_name, public_key, policy } => {
                 open_tpm_key(key.name.clone(), key_name, public_key, policy, tpm)
+            }
+            KeySource::SecureEnclave { blob, public_key, policy } => {
+                open_enclave_key(key.name.clone(), blob, public_key, policy, enclave)
             }
             KeySource::Vault { .. } => continue,
         };
@@ -218,6 +228,43 @@ fn open_tpm_key(
     Ok((entry, PathBuf::from(key_name)))
 }
 
+/// Opens the Secure Enclave key an entry names.
+///
+/// The enclave is asked at load, without a prompt: a Mac without one, a blob it does not take
+/// and a blob of another key than the listed one are reported as the key's problem instead
+/// of listed and failing each login.
+fn open_enclave_key(
+    name: String,
+    blob: &str,
+    public_key: &str,
+    policy: &KeyPolicy,
+    enclave: EnclaveFor<'_>,
+) -> Result<(KeyEntry, PathBuf), String> {
+    let public = PublicKeyInfo::from_openssh_line(public_key).map_err(|error| {
+        format!("(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: {error}")
+    })?;
+    if public.algorithm != "ECDSA P-256" {
+        return Err(format!(
+            "(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: {}",
+            public.algorithm
+        ));
+    }
+    let wrapped = decode_blob(blob).map_err(|reason| format!("(keys.{name}.blob): {reason}"))?;
+    let keys = enclave().map_err(|failure| failure.reason().to_owned())?;
+    let source = EnclaveKeySource::listing(keys, &name, wrapped, public.clone());
+    source.check_blob().map_err(|error| error.to_string())?;
+    let entry = KeyEntry {
+        name: name.clone(),
+        public,
+        policy: policy.clone(),
+        kind: proto::KeySource::SecureEnclave,
+        source: KeyBacking::Device(Box::new(source)),
+        // The enclave holds no certificate and the entry has no field for a file.
+        certificate: None,
+    };
+    Ok((entry, PathBuf::from(name)))
+}
+
 /// Puts `entries` in the order `ssh` should be offered them: the keys the configuration
 /// names, in the order of the file, then the others in the order they came.
 ///
@@ -258,7 +305,8 @@ pub fn forwarded_host_candidates(config: &Config) -> Vec<String> {
         .flat_map(|key| match &key.source {
             KeySource::File { policy, .. }
             | KeySource::SecurityKey { policy, .. }
-            | KeySource::Tpm { policy, .. } => policy.origins.as_slice(),
+            | KeySource::Tpm { policy, .. }
+            | KeySource::SecureEnclave { policy, .. } => policy.origins.as_slice(),
             KeySource::Vault { tighten, .. } => tighten.origins.as_deref().unwrap_or_default(),
         })
         .filter_map(|rule| rule.exact_host().map(str::to_owned))
@@ -272,8 +320,11 @@ pub fn forwarded_host_candidates(config: &Config) -> Vec<String> {
 mod tests {
     use std::fs;
 
+    use chaveiro_platform::enclave_key::EnclaveAccess;
     use chaveiro_ssh::certificate::testing::{CertificateSpec, certificate_line_for_blob};
     use chaveiro_ssh::certificate::{CertificateReading, UserCertificate};
+    use chaveiro_ssh::enclave::create_enclave_key;
+    use chaveiro_ssh::enclave::testing::FakeEnclaveKeys;
 
     use super::*;
 
@@ -553,12 +604,199 @@ mod tests {
         }
     }
 
+    /// The loader's answer for a Mac with no Secure Enclave, for the tests that serve none.
+    fn no_enclave() -> Result<Arc<dyn EnclaveKeys>, EnclaveFailure> {
+        Err(EnclaveFailure::NoEnclave(
+            "(Secure Enclave key): expected a Mac with a Secure Enclave | received: none on test"
+                .to_owned(),
+        ))
+    }
+
+    /// The Secure Enclave the loader is handed: `keys`.
+    fn enclave_of(
+        keys: &Arc<FakeEnclaveKeys>,
+    ) -> impl Fn() -> Result<Arc<dyn EnclaveKeys>, EnclaveFailure> {
+        let keys = Arc::clone(keys);
+        move || {
+            let keys: Arc<dyn EnclaveKeys> = keys.clone();
+            Ok(keys)
+        }
+    }
+
+    /// A fake enclave holding one key, and the configuration that serves it as `mac`.
+    fn enclave_with_a_key() -> (Arc<FakeEnclaveKeys>, Config) {
+        let keys = Arc::new(FakeEnclaveKeys::new());
+        let created = create_enclave_key(keys.as_ref(), EnclaveAccess::UserPresence)
+            .expect("(fake Secure Enclave): expected the key made");
+        let line = created.public.authorized_keys_line("mac").unwrap();
+        let config = config(&format!(
+            "[keys.mac]\nsource = \"secure-enclave\"\nblob = \"{}\"\n\
+             public_key = \"{line}\"\ngate = \"none\"\n",
+            created.blob
+        ));
+        (keys, config)
+    }
+
+    #[test]
+    fn a_secure_enclave_key_loads_as_a_key_the_enclave_signs_with() {
+        let keys = KeyDirectory::new("enclave-load", &[]);
+        let (enclave, config) = enclave_with_a_key();
+
+        let loaded = load_keys_with_devices(
+            &config,
+            &keys.0,
+            &no_authenticator,
+            &|| Err(TpmFailure::NoTpm("none on test".to_owned())),
+            &enclave_of(&enclave),
+        );
+
+        assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
+        assert_eq!(loaded.entries.len(), 1);
+        let entry = &loaded.entries[0];
+        assert_eq!(entry.name, "mac");
+        assert_eq!(entry.kind, proto::KeySource::SecureEnclave);
+        assert_eq!(entry.public.algorithm, "ECDSA P-256");
+        assert!(
+            matches!(entry.source, KeyBacking::Device(_)),
+            "(Secure Enclave key): expected a device that signs"
+        );
+        assert!(entry.certificate.is_none(), "(Secure Enclave key): expected no certificate");
+    }
+
+    #[test]
+    fn a_mac_without_an_enclave_reports_why_for_each_enclave_key_and_serves_the_rest() {
+        let keys = KeyDirectory::new("enclave-none", &["id_ed25519_plain"]);
+        let (_, enclave_config) = enclave_with_a_key();
+        let mut config = enclave_config;
+        config.keys.extend(
+            self::config("[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n")
+                .keys,
+        );
+
+        let loaded = load_keys_with_devices(
+            &config,
+            &keys.0,
+            &no_authenticator,
+            &|| Err(TpmFailure::NoTpm("none on test".to_owned())),
+            &no_enclave,
+        );
+
+        assert_eq!(loaded.entries.len(), 1, "(the key file): expected it served");
+        assert_eq!(loaded.problems.len(), 1, "received: {:?}", loaded.problems);
+        assert_eq!(loaded.problems[0].name, "mac");
+        assert!(
+            loaded.problems[0].message.contains("expected a Mac with a Secure Enclave"),
+            "received: {}",
+            loaded.problems[0].message
+        );
+    }
+
+    #[test]
+    fn a_blob_this_enclave_does_not_take_or_of_another_key_is_a_problem_not_a_key() {
+        let keys = KeyDirectory::new("enclave-bad", &[]);
+        let (enclave, config) = enclave_with_a_key();
+        let load = |config: &Config, enclave: &Arc<FakeEnclaveKeys>| {
+            load_keys_with_devices(
+                config,
+                &keys.0,
+                &no_authenticator,
+                &|| Err(TpmFailure::NoTpm("none on test".to_owned())),
+                &enclave_of(enclave),
+            )
+        };
+
+        enclave.reject_every_blob();
+        let loaded = load(&config, &enclave);
+        assert!(loaded.entries.is_empty(), "(rejected blob): expected no key served");
+        assert!(
+            loaded.problems[0].message.contains("made on another Mac"),
+            "(rejected blob): received: {}",
+            loaded.problems[0].message
+        );
+
+        // The entry lists the first key beside the blob of a second one.
+        let (enclave, config) = enclave_with_a_key();
+        let other = create_enclave_key(enclave.as_ref(), EnclaveAccess::UserPresence).unwrap();
+        let KeySource::SecureEnclave { public_key, policy, .. } = &config.keys[0].source else {
+            panic!("expected a Secure Enclave entry | received: {:?}", config.keys[0].source);
+        };
+        let mixed = Config {
+            keys: vec![chaveiro_core::config::KeyConfig {
+                name: "mac".into(),
+                source: KeySource::SecureEnclave {
+                    blob: other.blob,
+                    public_key: public_key.clone(),
+                    policy: policy.clone(),
+                },
+            }],
+            ..Config::default()
+        };
+        let loaded = load(&mixed, &enclave);
+        assert!(loaded.entries.is_empty(), "(blob of another key): expected no key served");
+        assert!(
+            loaded.problems[0].message.contains("expected the key that was listed"),
+            "(blob of another key): received: {}",
+            loaded.problems[0].message
+        );
+    }
+
+    #[test]
+    fn a_secure_enclave_entry_with_the_public_key_of_another_algorithm_is_refused_before_the_enclave_is_asked()
+     {
+        let (_, config) = enclave_with_a_key();
+        let KeySource::SecureEnclave { blob, policy, .. } = &config.keys[0].source else {
+            panic!("expected a Secure Enclave entry | received: {:?}", config.keys[0].source);
+        };
+        let asked = std::cell::Cell::new(false);
+        let asking = || {
+            asked.set(true);
+            no_enclave()
+        };
+        let ed25519 =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+        let error = open_enclave_key("mac".into(), blob, ed25519, policy, &asking).unwrap_err();
+        assert!(
+            error.starts_with("(keys.mac.public_key): expected an ecdsa-sha2-nistp256 public key"),
+            "received: {error}"
+        );
+        assert!(!asked.get(), "(Secure Enclave): expected it not asked for | received: asked");
+    }
+
+    #[test]
+    fn a_configuration_without_a_secure_enclave_key_never_asks_for_an_enclave() {
+        let keys = KeyDirectory::new("enclave-lazy", &["id_ed25519_plain"]);
+        let config =
+            config("[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n");
+        let asked = std::cell::Cell::new(false);
+        let asking = || {
+            asked.set(true);
+            no_enclave()
+        };
+
+        let loaded = load_keys_with_devices(
+            &config,
+            &keys.0,
+            &no_authenticator,
+            &|| Err(TpmFailure::NoTpm("none on test".to_owned())),
+            &asking,
+        );
+
+        assert_eq!(loaded.entries.len(), 1);
+        assert!(!asked.get(), "(Secure Enclave): expected it not asked for | received: asked");
+    }
+
     #[test]
     fn a_tpm_key_loads_as_a_key_the_tpm_signs_with() {
         let keys = KeyDirectory::new("tpm-load", &[]);
         let (store, config) = tpm_with_a_key();
 
-        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+        let loaded = load_keys_with_devices(
+            &config,
+            &keys.0,
+            &no_authenticator,
+            &tpm_of(&store),
+            &no_enclave,
+        );
 
         assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
         assert_eq!(loaded.entries.len(), 1);
@@ -589,7 +827,13 @@ mod tests {
              does not open (HRESULT 0x80090030)",
         ));
 
-        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+        let loaded = load_keys_with_devices(
+            &config,
+            &keys.0,
+            &no_authenticator,
+            &tpm_of(&store),
+            &no_enclave,
+        );
 
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["plain"], "(served keys): expected the key file only");
@@ -610,7 +854,13 @@ mod tests {
 
         let (store, config) = tpm_with_a_key();
         let _ = store.delete_key(TPM_KEY_NAME);
-        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+        let loaded = load_keys_with_devices(
+            &config,
+            &keys.0,
+            &no_authenticator,
+            &tpm_of(&store),
+            &no_enclave,
+        );
         assert!(loaded.entries.is_empty(), "(missing key): expected no key served");
         assert_eq!(loaded.problems.len(), 1, "(missing key): {:?}", loaded.problems);
         assert!(
@@ -623,7 +873,13 @@ mod tests {
         store.change_the_key_named(TPM_KEY_NAME, |_, export_policy| {
             *export_policy = chaveiro_ssh::tpm::testing::EXPORTABLE;
         });
-        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+        let loaded = load_keys_with_devices(
+            &config,
+            &keys.0,
+            &no_authenticator,
+            &tpm_of(&store),
+            &no_enclave,
+        );
         assert!(loaded.entries.is_empty(), "(exportable key): expected no key served");
         assert!(
             loaded.problems[0].message.contains("export"),
@@ -633,7 +889,13 @@ mod tests {
 
         let (store, config) = tpm_with_a_key();
         store.replace_the_key_named(TPM_KEY_NAME);
-        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &tpm_of(&store));
+        let loaded = load_keys_with_devices(
+            &config,
+            &keys.0,
+            &no_authenticator,
+            &tpm_of(&store),
+            &no_enclave,
+        );
         assert!(loaded.entries.is_empty(), "(replaced key): expected no key served");
         assert_eq!(loaded.problems.len(), 1, "(replaced key): {:?}", loaded.problems);
     }
@@ -676,7 +938,8 @@ mod tests {
             Err(TpmFailure::NoTpm("none on test".to_owned()))
         };
 
-        let loaded = load_keys_with_devices(&config, &keys.0, &no_authenticator, &asking);
+        let loaded =
+            load_keys_with_devices(&config, &keys.0, &no_authenticator, &asking, &no_enclave);
 
         assert_eq!(loaded.entries.len(), 1);
         assert!(!asked.get(), "(TPM): expected it not asked for | received: asked");

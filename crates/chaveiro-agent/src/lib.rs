@@ -41,6 +41,7 @@ pub mod check;
 mod control;
 pub mod daemon;
 pub mod diagnostics;
+mod enclave_keys;
 mod events;
 pub mod hardening;
 pub mod helpers;
