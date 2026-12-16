@@ -1413,6 +1413,193 @@ fn the_burst_button_uses_windows_hello_and_its_answer_carries_the_burst() {
     );
 }
 
+/// The key dialog of a vault whose Touch ID the daemon asks: the dialog opens on the
+/// password field with a "Use Touch ID" button, even in front, and nothing starts without
+/// it. The press, or the burst button with the field empty, only tells the daemon, and waits
+/// for its verdict with the time held. Windows Hello is never asked.
+#[test]
+fn a_touch_id_press_tells_the_daemon_and_waits_for_its_verdict() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "git-signature-vault-touch-id.json";
+    let presses: [(&str, Press, bool); 2] = [
+        ("the burst button", |window| window.invoke_approve(SharedString::new(), true), true),
+        ("Use Touch ID", |window| window.invoke_use_hello(), false),
+    ];
+    for (button, press, burst) in presses {
+        let place = format!("(request {name}, {button} with the field empty)");
+        let hello = FakeHello::with_key(&credential_of(name));
+        let opened = open_dialog(&display, name, true, &hello, hold_over());
+        let window = &opened.window;
+        let closed = (
+            window.get_hello_waiting(),
+            window.get_secret_entry_shown(),
+            window.get_hello_offer_shown(),
+            window.get_hello_offer_label().to_string(),
+        );
+        assert_eq!(
+            closed,
+            (false, true, true, quick_unlock::use_touch_id().to_owned()),
+            "{place} as it opens: (waiting, field, button, button label)"
+        );
+        assert_eq!(opened.answers.responses().len(), 0, "{place} as it opens: expected no answer");
+
+        press(window);
+        redraw(&display, window).unwrap_or_else(|error| panic!("{error}"));
+        let waiting = (
+            window.get_hello_waiting(),
+            window.get_secret_entry_shown(),
+            window.get_hello_status().to_string(),
+            window.get_hello_cancel_hint().to_string(),
+            window.get_busy(),
+        );
+        let expected = (
+            true,
+            false,
+            quick_unlock::waiting_for_touch_id().to_owned(),
+            quick_unlock::cancel_touch_id_for_password().to_owned(),
+            true,
+        );
+        assert_eq!(
+            waiting, expected,
+            "{place} after the press: (waiting, field, status, hint, busy)"
+        );
+        let sent: Vec<_> = opened
+            .answers
+            .responses()
+            .iter()
+            .map(|response| (response.decision, response.burst, response.quick_unlock.clone()))
+            .collect();
+        assert_eq!(
+            sent,
+            [(Decision::Approve, burst, Some(QuickUnlockAnswer::Pressed))],
+            "{place} after the press: expected [(decision, burst, answer)]"
+        );
+        assert_eq!(hello.counts(), (0, 0), "{place}: expected Windows Hello never asked");
+
+        // The user cancels the sheet: the daemon's line comes over the password field, the
+        // press is not offered again, and the password goes alone.
+        let cancelled = "Touch ID was cancelled.";
+        opened.dialog.verdict(Verdict::Rejected { message: cancelled.into(), reason: None });
+        redraw(&display, window).unwrap_or_else(|error| panic!("{error}"));
+        let refused = (
+            window.get_hello_waiting(),
+            window.get_secret_entry_shown(),
+            window.get_hello_offer_shown(),
+            window.get_error().to_string(),
+            window.get_busy(),
+        );
+        assert_eq!(
+            refused,
+            (false, true, false, cancelled.to_owned(), false),
+            "{place} after Touch ID was cancelled: (waiting, field, button, error line, busy)"
+        );
+        opened.dialog.approve(&SharedString::from("open sesame"), false);
+        let answers: Vec<_> = opened
+            .answers
+            .responses()
+            .iter()
+            .map(|response| {
+                (
+                    response.quick_unlock.is_some(),
+                    response.secret.as_ref().map(|secret| secret.expose().to_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            answers,
+            [(true, None), (false, Some("open sesame".to_owned()))],
+            "{place}: expected [(check sent, password sent)] for the press, then the password"
+        );
+    }
+    let logged = display.take_log();
+    assert!(
+        logged.is_empty(),
+        "(request {name}): expected Slint to log nothing | received: {logged:?}"
+    );
+}
+
+/// A refusal (deny, Escape, closing the window) made while the daemon's Touch ID sheet is up
+/// is kept, as for Windows Hello: it goes to the daemon at once, so a sheet that then
+/// succeeds approves nothing, and the dialog ends with the daemon's verdict, whatever it is.
+#[test]
+fn a_refusal_while_the_touch_id_sheet_is_up_reaches_the_daemon_and_ends_the_dialog() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "git-signature-vault-touch-id.json";
+    let verdicts = [
+        ("the sheet succeeds", Verdict::Accepted),
+        (
+            "the sheet is cancelled",
+            Verdict::Rejected { message: "Touch ID was cancelled.".into(), reason: None },
+        ),
+        ("the daemon gives up", Verdict::Cancelled),
+    ];
+    let mut failures = Vec::new();
+    for (attempt, refuse) in refusals() {
+        for (outcome, verdict) in verdicts.clone() {
+            let place =
+                format!("(request {name}, {attempt} while the sheet is up, then {outcome})");
+            let hello = FakeHello::with_key(&credential_of(name));
+            let opened = open_dialog(&display, name, true, &hello, hold_over());
+            opened.window.invoke_use_hello();
+
+            refuse(&opened);
+            refuse(&opened);
+
+            let state = (hello_state(&opened), opened.window.get_hello_cancel_hint().to_string());
+            let expected =
+                ((true, true, true, 2), quick_unlock::refused_waiting_for_touch_id().to_owned());
+            if state != expected {
+                failures.push(format!(
+                    "{place}: expected ((waiting, line stands out, visible, answers), line) = \
+                     {expected:?} | received: {state:?}"
+                ));
+            }
+            opened.dialog.verdict(verdict);
+            let ended = (decisions_sent(&opened), opened.window.window().is_visible());
+            // The press carried the check's answer; the refusal went once, after it.
+            let expected = ((vec![Decision::Approve, Decision::Deny], true), false);
+            if ended != expected {
+                failures.push(format!(
+                    "{place}: expected ((decisions, a check answer sent), visible) = \
+                     {expected:?} | received: {ended:?}"
+                ));
+            }
+        }
+    }
+    let logged = display.take_log();
+    assert!(
+        logged.is_empty(),
+        "(request {name}): expected Slint to log nothing | received: {logged:?}"
+    );
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// While the daemon's Touch ID sheet is up the dialog's time waits, as it does for Windows
+/// Hello, and runs again once the daemon answers.
+#[test]
+fn the_dialogs_time_waits_for_the_daemons_touch_id_sheet() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "git-signature-vault-touch-id.json";
+    let hello = FakeHello::with_key(&credential_of(name));
+    let opened = open_dialog(&display, name, true, &hello, hold_over());
+
+    opened.window.invoke_use_hello();
+    let after_timeout = opened.times_out_at + Duration::from_secs(1);
+    let over = opened.dialog.deadline().is_over(after_timeout);
+    let held = opened.dialog.deadline().is_held();
+    assert_eq!(
+        (over, held),
+        (false, true),
+        "(sheet up, a second past the timeout): expected (over, held)"
+    );
+
+    opened
+        .dialog
+        .verdict(Verdict::Rejected { message: "Touch ID was cancelled.".into(), reason: None });
+    let held = opened.dialog.deadline().is_held();
+    assert!(!held, "(after the verdict): expected the time to run again");
+}
+
 /// Types `text` into whatever has the keyboard, a key at a time.
 fn type_text(window: &PromptWindow, text: &str) {
     for character in text.chars() {

@@ -258,6 +258,14 @@ fn rejection_words(rejection: &Rejection) -> Option<String> {
         Rejection::VaultChangedDuringHello => {
             tr!("The vault changed while Windows Hello was open.").to_owned()
         }
+        Rejection::TouchIdCancelled => tr!("Touch ID was cancelled.").to_owned(),
+        Rejection::TouchIdTurnedOff => tr!(
+            "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
+        )
+        .to_owned(),
+        Rejection::VaultChangedDuringTouchId => {
+            tr!("The vault changed while Touch ID was open.").to_owned()
+        }
         Rejection::Other => return None,
     })
 }
@@ -920,6 +928,19 @@ mod tests {
                 Rejection::VaultChangedDuringHello,
                 "The vault changed while Windows Hello was open.",
                 "O cofre mudou enquanto o Windows Hello estava aberto.",
+            ),
+            (Rejection::TouchIdCancelled, "Touch ID was cancelled.", "O Touch ID foi cancelado."),
+            (
+                Rejection::TouchIdTurnedOff,
+                "Quick unlock turned off: Touch ID no longer opens its key, as after a new \
+                 fingerprint. Turn it on again once unlocked.",
+                "Desbloqueio r\u{e1}pido desativado: o Touch ID n\u{e3}o abre mais a chave, como \
+                 ap\u{f3}s uma nova digital. Ative-o de novo depois de desbloquear.",
+            ),
+            (
+                Rejection::VaultChangedDuringTouchId,
+                "The vault changed while Touch ID was open.",
+                "O cofre mudou enquanto o Touch ID estava aberto.",
             ),
         ]
     }

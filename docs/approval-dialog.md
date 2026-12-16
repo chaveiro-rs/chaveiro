@@ -237,6 +237,23 @@ chaveiro · Windows Hello unlocks the vault for git signing (ssh-keygen) · Canc
 Only the bundled dialog is sent the check: a prompter named by `agent.prompter` never sees
 it, and asks for the master password as before.
 
+### Touch ID
+
+On a Mac, the dialog of a vault SSH key (`ssh`, `git`) offers **Use Touch ID** by the same
+rules as Windows Hello above, with one difference: the agent runs Touch ID, not the dialog.
+The check carries the mode `unlock-in-daemon`, and the dialog signs nothing. The button is
+always held, in front or not: the system's sheet does not say who asked, so nothing starts
+until you press it. The press, or the burst button, which reads "Touch ID · allow ssh for
+30 s" while the password field is empty, answers `pressed`. The dialog then reads "Waiting
+for Touch ID…", holds its time as it does for Windows Hello, and waits for the agent's
+verdict. The agent raises the sheet, and on a cancel or a failure it refuses the answer
+with one line ("Touch ID was cancelled.") and the dialog shows the password field again.
+A refusal (Deny, Escape, closing the window) made while the sheet is up is kept, as for
+Windows Hello: the dialog says "Refused. Close the Touch ID prompt to finish.", sends the
+refusal to the agent at once, and closes with the agent's verdict. The agent reads the
+refusal once the sheet ends, so a sheet that succeeds still signs nothing. The unlock it
+did stays, and is recorded as it happened. The example `git-signature-vault-touch-id.json` shows it.
+
 ## Language
 
 The dialog speaks English or Brazilian Portuguese. The agent tells it which with the

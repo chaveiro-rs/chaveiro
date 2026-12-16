@@ -14,7 +14,8 @@ use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
     Action, Ask, CodeSource, EnclaveAccess, FieldBecomes, FieldKindChange, ItemKind, ItemPart,
     KeyPolicyChanges, KeySource, LeftBehind, LoginCertificate, LoginChange, Origin, PolicyChange,
-    PolicySetting, Process, PromptRequest, Rejection, Subject, UnapprovedVaultSource,
+    PolicySetting, Process, PromptRequest, QuickUnlockMode, Rejection, Subject,
+    UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -94,6 +95,10 @@ pub struct PromptView {
     /// True when the dialog offers Windows Hello in place of the password: an unlock that
     /// carries a quick unlock check. See [`PromptView::opens_on_hello`] for when it starts.
     pub offers_hello: bool,
+    /// True when that check is the daemon's own, Touch ID: the button says so, nothing
+    /// starts without a press, and the press only tells the daemon to ask. Only with
+    /// `offers_hello`.
+    pub offers_touch_id: bool,
     /// True when the request asks for the unlock alone, so Windows Hello may start without
     /// a press. A signature whose key unlocks the vault asks for the use of the key too:
     /// its Windows Hello waits for the button, whose press is the approval a click on
@@ -727,13 +732,14 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::MoveItem { .. } | Action::MoveFolder { .. } => tr!("Move"),
         },
         decline_label: decline_label(&request.action),
-        offers_hello: request
-            .quick_unlock
-            .as_ref()
-            .is_some_and(|check| check.mode == chaveiro_prompt_proto::QuickUnlockMode::Unlock),
+        offers_hello: unlock_check_mode(request).is_some(),
+        offers_touch_id: unlock_check_mode(request) == Some(QuickUnlockMode::UnlockInDaemon),
         // Windows Hello would unlock what the user has not read about yet: it waits for its
-        // button, as the password waits for its field.
-        hello_starts_unpressed: matches!(request.action, Action::Unlock) && !source_unapproved,
+        // button, as the password waits for its field. Touch ID's sheet does not say who
+        // asked, so it always waits.
+        hello_starts_unpressed: matches!(request.action, Action::Unlock)
+            && !source_unapproved
+            && unlock_check_mode(request) == Some(QuickUnlockMode::Unlock),
         source_unapproved,
         burst_label: burst_label(request),
         burst_hello_label: burst_hello_label(request).filter(|_| burst_starts_hello(request)),
@@ -759,29 +765,43 @@ fn burst_label(request: &PromptRequest) -> Option<String> {
     })
 }
 
-/// The text of the same button while pressing it starts Windows Hello.
+/// The mode of the request's check when it answers an unlock: run in the dialog (Windows
+/// Hello) or by the daemon (Touch ID). `None` without a check, and for the check of
+/// turning quick unlock on.
+fn unlock_check_mode(request: &PromptRequest) -> Option<QuickUnlockMode> {
+    request
+        .quick_unlock
+        .as_ref()
+        .map(|check| check.mode)
+        .filter(|mode| matches!(mode, QuickUnlockMode::Unlock | QuickUnlockMode::UnlockInDaemon))
+}
+
+/// The text of the same button while pressing it starts Windows Hello, or Touch ID.
 fn burst_hello_label(request: &PromptRequest) -> Option<String> {
+    let touch_id = unlock_check_mode(request) == Some(QuickUnlockMode::UnlockInDaemon);
     request.burst_seconds.map(|seconds| {
         let span = human_span(u64::from(seconds), "s");
-        match &request.process {
-            Some(process) => tr!(
+        match (&request.process, touch_id) {
+            (Some(process), false) => tr!(
                 "Windows Hello \u{b7} allow {program} for {span}",
                 program = program_name(&process.name),
                 span = span
             ),
-            None => tr!("Windows Hello \u{b7} allow for {span}", span = span),
+            (None, false) => tr!("Windows Hello \u{b7} allow for {span}", span = span),
+            (Some(process), true) => tr!(
+                "Touch ID \u{b7} allow {program} for {span}",
+                program = program_name(&process.name),
+                span = span
+            ),
+            (None, true) => tr!("Touch ID \u{b7} allow for {span}", span = span),
         }
     })
 }
 
 /// True when the burst button, pressed with the password field empty, starts Windows
-/// Hello: the use of a key whose vault is locked, with a quick unlock check.
+/// Hello or Touch ID: the use of a key whose vault is locked, with a quick unlock check.
 fn burst_starts_hello(request: &PromptRequest) -> bool {
-    !matches!(request.action, Action::Unlock)
-        && request
-            .quick_unlock
-            .as_ref()
-            .is_some_and(|check| check.mode == chaveiro_prompt_proto::QuickUnlockMode::Unlock)
+    !matches!(request.action, Action::Unlock) && unlock_check_mode(request).is_some()
 }
 
 fn headline(action: &Action, subject: &Subject) -> String {
@@ -1243,6 +1263,13 @@ pub fn rejection_words(message: &str) -> String {
         Rejection::QuickUnlockOff => tr!("Quick unlock is off."),
         Rejection::VaultChangedDuringHello => {
             tr!("The vault changed while Windows Hello was open.")
+        }
+        Rejection::TouchIdCancelled => tr!("Touch ID was cancelled."),
+        Rejection::TouchIdTurnedOff => tr!(
+            "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
+        ),
+        Rejection::VaultChangedDuringTouchId => {
+            tr!("The vault changed while Touch ID was open.")
         }
         Rejection::Other => return message.to_owned(),
     }
@@ -3108,7 +3135,7 @@ mod tests {
         request.action = Action::Unlock;
         request.origin = Origin::Unknown;
         request.quick_unlock = Some(chaveiro_prompt_proto::QuickUnlock {
-            mode: chaveiro_prompt_proto::QuickUnlockMode::Unlock,
+            mode: QuickUnlockMode::Unlock,
             credential: "chaveiro-quick-unlock-0123456789abcdef".into(),
             challenge: "AAEC".into(),
         });
@@ -3138,7 +3165,7 @@ mod tests {
         assert_eq!(describe(&request).quick_unlock_notice, notice, "(unlock): expected it trimmed");
 
         request.quick_unlock = Some(chaveiro_prompt_proto::QuickUnlock {
-            mode: chaveiro_prompt_proto::QuickUnlockMode::Unlock,
+            mode: QuickUnlockMode::Unlock,
             credential: "chaveiro-quick-unlock-0123456789abcdef".into(),
             challenge: "AAEC".into(),
         });
@@ -3302,7 +3329,7 @@ mod tests {
     #[test]
     fn an_unlock_with_a_quick_unlock_check_opens_on_windows_hello_only_when_active() {
         let check = chaveiro_prompt_proto::QuickUnlock {
-            mode: chaveiro_prompt_proto::QuickUnlockMode::Unlock,
+            mode: QuickUnlockMode::Unlock,
             credential: "chaveiro-quick-unlock-0123456789abcdef".into(),
             challenge: "AAEC".into(),
         };
@@ -3330,7 +3357,7 @@ mod tests {
     #[test]
     fn the_use_of_a_key_never_starts_windows_hello_without_its_button() {
         let check = chaveiro_prompt_proto::QuickUnlock {
-            mode: chaveiro_prompt_proto::QuickUnlockMode::Unlock,
+            mode: QuickUnlockMode::Unlock,
             credential: "chaveiro-quick-unlock-0123456789abcdef".into(),
             challenge: "AAEC".into(),
         };
@@ -3365,6 +3392,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Touch ID, which the daemon asks: the dialog offers a button for any request, in front
+    /// or not, even an unlock that Windows Hello would start by itself, since the system's
+    /// sheet does not say who asked.
+    #[test]
+    fn a_check_the_daemon_runs_is_a_button_that_nothing_starts_for_it() {
+        let check = chaveiro_prompt_proto::QuickUnlock {
+            mode: QuickUnlockMode::UnlockInDaemon,
+            credential: "chaveiro-quick-unlock-0123456789abcdef".into(),
+            challenge: "AAEC".into(),
+        };
+        for action in [
+            Action::Unlock,
+            Action::SshSignature { namespace: "git".into() },
+            Action::SshUnrecognized,
+        ] {
+            let request = PromptRequest {
+                ask: Ask::MasterPassword,
+                quick_unlock: Some(check.clone()),
+                retention: None,
+                action: action.clone(),
+                ..login_request()
+            };
+            let view = describe(&request);
+            assert!(
+                view.offers_hello && view.offers_touch_id,
+                "({action:?}): expected Touch ID offered | received: hello {}, touch id {}",
+                view.offers_hello,
+                view.offers_touch_id
+            );
+            for opened_active in [true, false] {
+                let opening =
+                    (view.opens_on_hello(opened_active), view.offers_hello_button(opened_active));
+                assert_eq!(
+                    opening,
+                    (false, true),
+                    "({action:?}, opened active {opened_active}): expected (starts at once, \
+                     button) | received: {opening:?}"
+                );
+            }
+        }
+        // The check of Windows Hello is not Touch ID.
+        let windows = PromptRequest {
+            quick_unlock: Some(chaveiro_prompt_proto::QuickUnlock {
+                mode: QuickUnlockMode::Unlock,
+                ..check
+            }),
+            ..vault_write_request(Ask::MasterPassword, Action::Unlock)
+        };
+        assert!(
+            describe(&windows).offers_hello && !describe(&windows).offers_touch_id,
+            "(Windows Hello check): expected no Touch ID"
+        );
     }
 
     #[test]
@@ -4292,6 +4373,16 @@ mod tests {
                 Rejection::VaultChangedDuringHello,
                 "O cofre mudou enquanto o Windows Hello estava aberto.",
             ),
+            (Rejection::TouchIdCancelled, "O Touch ID foi cancelado."),
+            (
+                Rejection::TouchIdTurnedOff,
+                "Desbloqueio r\u{e1}pido desativado: o Touch ID n\u{e3}o abre mais a chave, como \
+                 ap\u{f3}s uma nova digital. Ative-o de novo depois de desbloquear.",
+            ),
+            (
+                Rejection::VaultChangedDuringTouchId,
+                "O cofre mudou enquanto o Touch ID estava aberto.",
+            ),
         ] {
             assert_eq!(
                 portuguese(reason.english()),
@@ -5114,7 +5205,7 @@ mod tests {
     #[test]
     fn the_burst_button_names_windows_hello_only_where_it_starts_it() {
         let check = chaveiro_prompt_proto::QuickUnlock {
-            mode: chaveiro_prompt_proto::QuickUnlockMode::Unlock,
+            mode: QuickUnlockMode::Unlock,
             credential: "chaveiro-quick-unlock-0123456789abcdef".into(),
             challenge: "AAEC".into(),
         };
@@ -5124,10 +5215,8 @@ mod tests {
             quick_unlock: Some(check.clone()),
             ..login_request()
         };
-        let enrol = chaveiro_prompt_proto::QuickUnlock {
-            mode: chaveiro_prompt_proto::QuickUnlockMode::Enrol,
-            ..check.clone()
-        };
+        let enrol =
+            chaveiro_prompt_proto::QuickUnlock { mode: QuickUnlockMode::Enrol, ..check.clone() };
         let cases = [
             (
                 "key use with a check",
@@ -5141,7 +5230,18 @@ mod tests {
             ),
             ("key use, no burst", PromptRequest { burst_seconds: None, ..key_use.clone() }, None),
             ("an enrolment", PromptRequest { quick_unlock: Some(enrol), ..key_use.clone() }, None),
-            ("an unlock", PromptRequest { action: Action::Unlock, ..key_use }, None),
+            ("an unlock", PromptRequest { action: Action::Unlock, ..key_use.clone() }, None),
+            (
+                "key use with a check the daemon runs",
+                PromptRequest {
+                    quick_unlock: Some(chaveiro_prompt_proto::QuickUnlock {
+                        mode: QuickUnlockMode::UnlockInDaemon,
+                        ..check
+                    }),
+                    ..key_use
+                },
+                Some("Touch ID \u{b7} allow ssh for 30 s"),
+            ),
         ];
         for (place, request, expected) in cases {
             assert_eq!(

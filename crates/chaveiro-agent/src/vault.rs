@@ -3227,9 +3227,20 @@ impl KeySource for VaultKeySource {
             give_up,
         );
         QuickUnlockOffer {
-            check: offered.check.map(|(check, pending)| {
-                let started: Box<dyn StartedQuickUnlock + '_> =
-                    Box::new(VaultKeyStartedUnlock { source: self, support, account, pending });
+            check: offered.check.map(|(mut check, pending)| {
+                // A system the daemon asks itself (Touch ID) has the dialog show a button
+                // and nothing else: the sheet is asked once the button is pressed.
+                let daemon_credential = support.system.runs_in_daemon().then(|| {
+                    check.mode = proto::QuickUnlockMode::UnlockInDaemon;
+                    check.credential.clone()
+                });
+                let started: Box<dyn StartedQuickUnlock + '_> = Box::new(VaultKeyStartedUnlock {
+                    source: self,
+                    support,
+                    account,
+                    pending,
+                    daemon_credential,
+                });
                 (check, started)
             }),
             notice: offered.notice,
@@ -3245,28 +3256,50 @@ struct VaultKeyStartedUnlock<'source> {
     /// The account the unlock record names.
     account: String,
     pending: PendingQuickUnlock<'source>,
+    /// The credential the daemon asks the system for itself when the dialog's button is
+    /// pressed (Touch ID); `None` when the dialog runs the check (Windows Hello).
+    daemon_credential: Option<String>,
 }
 
 impl StartedQuickUnlock for VaultKeyStartedUnlock<'_> {
-    /// Unlocks the vault with the check's signature, records it as `vault-unlock` does
-    /// (`approval: quick-unlock`), and reads the key. A lock that came while the check
-    /// was open throws the answer away, and the vault stays locked.
+    /// Unlocks the vault with the check's signature, or with what the system gives the
+    /// daemon when the answer is the press of a Touch ID button, records it as
+    /// `vault-unlock` does (`approval: quick-unlock`), and reads the key. A lock that came
+    /// while the check was open throws the answer away, and the vault stays locked.
     fn finish(
         self: Box<Self>,
         answer: &proto::QuickUnlockAnswer,
         record: AuditEvent,
     ) -> Result<SecretBytes, QuickUnlockRefusal> {
-        let Self { source, support, account, pending } = *self;
+        let Self { source, support, account, pending, daemon_credential } = *self;
         let record = AuditEvent { subject: Some(account), vault: support.vault.clone(), ..record };
-        let provider = quick_unlock::CheckAnswer::new(answer);
-        match commands::finish_quick_unlock(&*support.audit, record, pending, &provider) {
+        // What an answer that does not fit the check is worth: nothing, said as a failure.
+        let misfit = |reason: String| {
+            quick_unlock::CheckAnswer::new(&proto::QuickUnlockAnswer::Failed { reason })
+        };
+        let provider: Box<dyn QuickUnlockKeyProvider + '_> = match (&daemon_credential, answer) {
+            (Some(credential), proto::QuickUnlockAnswer::Pressed) => {
+                match support.system.local_provider(credential) {
+                    Some(provider) => provider,
+                    None => Box::new(misfit(format!(
+                        "(Touch ID): expected the system to ask the daemon | received: no provider for {credential}"
+                    ))),
+                }
+            }
+            (Some(_), other) => Box::new(misfit(format!(
+                "(dialog answer): expected a press of the Touch ID button | received: {other:?}"
+            ))),
+            (None, answer) => Box::new(quick_unlock::CheckAnswer::new(answer)),
+        };
+        match commands::finish_quick_unlock(&*support.audit, record, pending, &*provider) {
             Ok(_) => source
                 .service
                 .private_key(&source.item_id, &source.public_blob)
                 .map_err(QuickUnlockRefusal::Key),
-            Err(failure) => {
-                Err(QuickUnlockRefusal::Fallback(quick_unlock::fallback_line(&failure)))
-            }
+            Err(failure) => Err(QuickUnlockRefusal::Fallback(quick_unlock::fallback_line_for(
+                support.system.mechanism(),
+                &failure,
+            ))),
         }
     }
 }
@@ -7381,6 +7414,134 @@ pub(crate) mod tests {
 
         // Nothing left to unlock.
         assert!(source.quick_unlock(&|| true).check.is_none(), "(unlocked): expected no check");
+    }
+
+    /// The keys of a locked vault whose quick unlock is Touch ID, asked by the daemon
+    /// through `provider`.
+    fn touch_id_keys(
+        provider: &Arc<chaveiro_vault::account::FakeQuickUnlockProvider>,
+        records: &Arc<KeptUnlockRecords>,
+    ) -> (Arc<VaultService>, LoadedKeys, mpsc::Receiver<VaultChange>) {
+        use quick_unlock::QuickUnlockSettings;
+        use quick_unlock::fake::FakeQuickUnlockSystem;
+
+        let (service, changes) = service(
+            FakeVaultAccount::locked()
+                .with_key("item-1", "deploy", strict_policy())
+                .with_quick_unlock(),
+        );
+        provider.enrol(&FAKE_CHALLENGE, &ProviderContext::default()).unwrap();
+        let config = config(SERVER);
+        let support = Arc::new(VaultKeyQuickUnlock {
+            system: Arc::new(FakeQuickUnlockSystem::in_the_daemon(Arc::clone(provider))),
+            settings: QuickUnlockSettings::of(&config, "default"),
+            audit: Arc::clone(records) as Arc<dyn chaveiro_core::audit::AuditSink>,
+            server: "https://vault.example.com".into(),
+            vault: None,
+        });
+        let loaded = load_vault_keys(&service, &config, &[], Some(&support));
+        (service, loaded, changes)
+    }
+
+    #[test]
+    fn a_touch_id_key_dialog_asks_the_system_for_a_press_and_for_nothing_else() {
+        use chaveiro_core::audit::{AuditAction, AuditOutcome};
+
+        let provider = Arc::new(chaveiro_vault::account::FakeQuickUnlockProvider::new());
+        let records = Arc::new(KeptUnlockRecords::default());
+        let (service, loaded, _changes) = touch_id_keys(&provider, &records);
+        let source = loaded.entries[0].source.private_key_source().unwrap();
+        let template = || AuditEvent {
+            origin: Some("local".into()),
+            ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
+        };
+        let offered = || source.quick_unlock(&|| true).check.expect("(locked): expected a check");
+
+        // The check is a button for the daemon, and carries no challenge to sign.
+        let (check, started) = offered();
+        assert_eq!(check.mode, proto::QuickUnlockMode::UnlockInDaemon);
+        // Anything but a press is no proof: nothing is asked of the system.
+        let refused = started.finish(&proto::QuickUnlockAnswer::Cancelled, template());
+        assert!(
+            matches!(&refused, Err(QuickUnlockRefusal::Fallback(line)) if line.starts_with("Touch ID did not unlock: ")),
+            "(an answer that is no press): expected the Touch ID failure line | received: {refused:?}"
+        );
+        assert_eq!(provider.derives(), 0, "(Touch ID prompts after a non-press): expected none");
+
+        // A cancelled sheet falls back with its own line and leaves the vault locked.
+        provider.fail_next_derive(ProviderError::Cancelled);
+        let (_, started) = offered();
+        let cancelled = started.finish(&proto::QuickUnlockAnswer::Pressed, template());
+        assert!(
+            matches!(&cancelled, Err(QuickUnlockRefusal::Fallback(line)) if line == proto::Rejection::TouchIdCancelled.english()),
+            "(cancelled sheet): expected the fallback line | received: {cancelled:?}"
+        );
+        assert!(!service.state().is_unlocked(), "(cancelled sheet): expected a locked vault");
+
+        // A press the system honours unlocks the vault and hands over the key.
+        let (_, started) = offered();
+        let material = started
+            .finish(&proto::QuickUnlockAnswer::Pressed, template())
+            .expect("(press): expected the key");
+        assert!(service.state().is_unlocked(), "(after a press): expected an unlocked vault");
+        assert_eq!(
+            Some(material.expose().to_vec()),
+            source.ready().map(|ready| ready.expose().to_vec())
+        );
+        assert_eq!(provider.derives(), 2, "(Touch ID prompts): expected one per press");
+
+        let kept: Vec<_> = records
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| (event.outcome, event.approval.clone(), event.reason.clone()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (AuditOutcome::Failed, None, Some("unavailable".to_owned())),
+                (AuditOutcome::Denied, None, Some("cancelled".to_owned())),
+                (AuditOutcome::Allowed, Some("quick-unlock".to_owned()), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_dialog_of_a_vault_whose_check_the_dialog_runs_refuses_a_press() {
+        use chaveiro_core::audit::{AuditAction, AuditOutcome};
+        use quick_unlock::QuickUnlockSettings;
+        use quick_unlock::fake::FakeQuickUnlockSystem;
+
+        let (service, _changes) = service(
+            FakeVaultAccount::locked()
+                .with_key("item-1", "deploy", strict_policy())
+                .with_quick_unlock(),
+        );
+        let config = config(SERVER);
+        let support = Arc::new(VaultKeyQuickUnlock {
+            system: Arc::new(FakeQuickUnlockSystem::default()),
+            settings: QuickUnlockSettings::of(&config, "default"),
+            audit: Arc::new(KeptUnlockRecords::default()),
+            server: "https://vault.example.com".into(),
+            vault: None,
+        });
+        let loaded = load_vault_keys(&service, &config, &[], Some(&support));
+        let source = loaded.entries[0].source.private_key_source().unwrap();
+        let template = AuditEvent {
+            origin: Some("local".into()),
+            ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
+        };
+
+        let (check, started) = source.quick_unlock(&|| true).check.expect("(locked): a check");
+        assert_eq!(check.mode, proto::QuickUnlockMode::Unlock);
+        let refused = started.finish(&proto::QuickUnlockAnswer::Pressed, template);
+
+        assert!(
+            matches!(&refused, Err(QuickUnlockRefusal::Fallback(line)) if line.starts_with("Windows Hello did not unlock: ")),
+            "(press for a Windows Hello check): expected a refusal | received: {refused:?}"
+        );
+        assert!(!service.state().is_unlocked(), "(refused press): expected a locked vault");
     }
 
     #[test]

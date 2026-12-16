@@ -2136,6 +2136,18 @@ msgid "The vault changed while Windows Hello was open."
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
+msgid "Touch ID was cancelled."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The vault changed while Touch ID was open."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
 msgid "URI"
 msgstr ""
 

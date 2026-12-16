@@ -414,7 +414,13 @@ pub fn approval_words(approval: &str) -> String {
         "master-password+code" => tr!("Master password and login code typed"),
         "burst" => tr!("Covered by an earlier approval"),
         "window" => tr!("Approved by a click in this window"),
-        "quick-unlock" => tr!("Confirmed with Windows Hello"),
+        // Windows Hello or Touch ID, whichever this system's quick unlock is.
+        "quick-unlock" => {
+            return tr!(
+                "Confirmed with {mechanism}",
+                mechanism = Mechanism::of_this_system().name()
+            );
+        }
         other => other,
     }
     .to_owned()
@@ -2050,8 +2056,10 @@ mod tests {
             approval: Some("quick-unlock".into()),
             ..event_of(AuditAction::Unlock, AuditOutcome::Allowed)
         };
-        assert_eq!(how_words(&unlocked), "Confirmed with Windows Hello");
-        assert_eq!(approval_words("quick-unlock"), "Confirmed with Windows Hello");
+        // The approval names what this system's quick unlock is: Touch ID on a Mac.
+        let confirmed = format!("Confirmed with {}", Mechanism::of_this_system().name());
+        assert_eq!(how_words(&unlocked), confirmed);
+        assert_eq!(approval_words("quick-unlock"), confirmed);
     }
 
     fn quick_unlock_held(enabled: bool) -> VaultQuickUnlock {

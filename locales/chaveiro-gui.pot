@@ -2614,7 +2614,7 @@ msgid "Approved by a click in this window"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "Confirmed with Windows Hello"
+msgid "Confirmed with {mechanism}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

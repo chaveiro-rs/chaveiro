@@ -23,7 +23,9 @@
 //!   variable `name` holds `value`
 //!
 //! Each step may end in `+burst` to tick "allow this process", and `+retain=<value>` to
-//! pick a retention.
+//! pick a retention. `+then-deny` follows the answer at once with a denial, before the
+//! daemon's verdict: the user refusing while the daemon is still busy with the answer, as
+//! with Touch ID's sheet.
 //!
 //! A script may hold one list per kind of question, separated by `;` and introduced by
 //! `code=`, `master-password=`, `passphrase=` or `confirm=`. A list with no introduction
@@ -69,10 +71,12 @@ fn main() -> ExitCode {
             burst: false,
             quick_unlock: None,
         };
+        let mut then_deny = false;
         for option in parts {
             match option.split_once('=') {
                 Some(("retain", value)) => response.retention = Some(value.to_owned()),
                 None if option == "burst" => response.burst = true,
+                None if option == "then-deny" => then_deny = true,
                 _ => return ExitCode::from(2),
             }
         }
@@ -125,6 +129,18 @@ fn main() -> ExitCode {
 
         if write_message(&mut output, &response).is_err() {
             return ExitCode::from(2);
+        }
+        if then_deny {
+            let denial = PromptResponse {
+                decision: Decision::Deny,
+                secret: None,
+                retention: None,
+                burst: false,
+                ..response
+            };
+            if write_message(&mut output, &denial).is_err() {
+                return ExitCode::from(2);
+            }
         }
         match read_message::<Verdict>(&mut input) {
             Ok(Some(Verdict::Rejected { .. })) => {}

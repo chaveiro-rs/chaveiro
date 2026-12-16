@@ -458,7 +458,12 @@ fn show_view(window: &PromptWindow, prompt_view: &PromptView, opened_active: boo
         window.set_keys_hint(SharedString::new());
     }
     let offer = prompt_view.offers_hello_button(opened_active);
-    window.set_hello_offer_label(if offer { quick_unlock::use_hello() } else { "" }.into());
+    let offer_label = match (offer, prompt_view.offers_touch_id) {
+        (false, _) => "",
+        (true, false) => quick_unlock::use_hello(),
+        (true, true) => quick_unlock::use_touch_id(),
+    };
+    window.set_hello_offer_label(offer_label.into());
     window.set_hold_hint(view::hold_hint().into());
     window.set_key_hold_hint(view::key_hold_hint().into());
 }
@@ -516,6 +521,9 @@ struct Dialog {
     hello: Option<HelloRun>,
     /// The window as a banner while Windows Hello is up; see [`banner_window`].
     banner: Banner,
+    /// True from the press of a Touch ID button until the daemon's verdict: the daemon's
+    /// sheet is up, and the dialog's time waits for it as it does for Windows Hello.
+    asking_daemon: std::sync::atomic::AtomicBool,
     /// The clock runs: [`Dialog::start_clock`] was called. The tests that drive the dialog
     /// with a clock of their own never start it.
     clock_started: std::sync::atomic::AtomicBool,
@@ -624,6 +632,7 @@ impl Dialog {
                 checks: Mutex::new(Checks::new()),
             }),
             banner: Banner::new(desktop),
+            asking_daemon: std::sync::atomic::AtomicBool::new(false),
             clock_started: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -709,12 +718,21 @@ impl Dialog {
     fn start_unlock_check(self: &Arc<Self>, burst: bool) {
         let (Some(window), Some(hello)) = (
             self.window.upgrade(),
-            self.hello.as_ref().filter(|hello| hello.check.mode == QuickUnlockMode::Unlock),
+            self.hello.as_ref().filter(|hello| {
+                matches!(
+                    hello.check.mode,
+                    QuickUnlockMode::Unlock | QuickUnlockMode::UnlockInDaemon
+                )
+            }),
         ) else {
             return;
         };
         // A password already with the daemon is answer enough, and one prompt at a time.
         if window.get_busy() || hello.checks().pending() {
+            return;
+        }
+        if hello.check.mode == QuickUnlockMode::UnlockInDaemon {
+            self.ask_daemon_to_unlock(&window, burst);
             return;
         }
         window.set_hello_offer_label(SharedString::new());
@@ -725,6 +743,45 @@ impl Dialog {
             let step = dialog.session().checked(answer, burst);
             dialog.act(step);
         });
+    }
+
+    /// An unlock with Touch ID, which the daemon asks in the system's own sheet: the press
+    /// only tells it to. The dialog waits for the verdict with its time held, as it waits for
+    /// Windows Hello, and the sheet's own Cancel brings the password field back with the
+    /// line the daemon sends. Nothing starts without the press, as the sheet does not say
+    /// who asked.
+    fn ask_daemon_to_unlock(self: &Arc<Self>, window: &PromptWindow, burst: bool) {
+        let step = self.session().checked(QuickUnlockAnswer::Pressed, burst);
+        if !matches!(step, Ok(Step::AwaitVerdict)) {
+            self.act(step);
+            return;
+        }
+        self.asking_daemon.store(true, std::sync::atomic::Ordering::Relaxed);
+        let left = {
+            let mut deadline = self.deadline();
+            deadline.hold();
+            deadline.left(Instant::now())
+        };
+        window.set_hello_offer_label(SharedString::new());
+        window.set_hello_status(quick_unlock::waiting_for_touch_id().into());
+        window.set_hello_cancel_hint(quick_unlock::cancel_touch_id_for_password().into());
+        window.set_hello_cancel_stressed(false);
+        window.set_hello_waiting(true);
+        window.set_keys_hint(SharedString::new());
+        self.show_time_left(left);
+        self.rearm_clock();
+        self.act(step);
+    }
+
+    /// The daemon answered the press of a Touch ID button: its sheet is gone, so the time
+    /// runs again, with room to type, and the password field is back for a refusal.
+    fn daemon_answered(self: &Arc<Self>) {
+        if !self.asking_daemon.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        self.deadline().release(Instant::now());
+        self.rearm_clock();
+        self.show_password_field();
     }
 
     /// Runs the check on a thread of its own, the window's event loop going on meanwhile,
@@ -866,6 +923,10 @@ impl Dialog {
     /// the dialog refuses as soon as the check returns; the line under the waiting one
     /// says so and stands out.
     fn waits_for_hello(&self) -> bool {
+        if self.asking_daemon.load(std::sync::atomic::Ordering::Relaxed) {
+            self.refuse_while_daemon_asks();
+            return true;
+        }
         if !self.hello_pending() {
             return false;
         }
@@ -878,6 +939,25 @@ impl Dialog {
             self.banner.say(&window, quick_unlock::refused_waiting());
         }
         true
+    }
+
+    /// The user refused while the daemon's Touch ID sheet is up. The sheet is the system's
+    /// and the dialog cannot close it, so the refusal waits, as for Windows Hello, but it
+    /// goes to the daemon now: the sheet may still succeed, and the daemon then signs
+    /// nothing. The dialog ends with the daemon's verdict, whatever it is.
+    fn refuse_while_daemon_asks(&self) {
+        let sent = self.session().refuse_while_daemon_checks();
+        if let Err(error) = sent {
+            self.fail(format!(
+                "(refusal to the daemon): expected it to be written | received: {error}"
+            ));
+            return;
+        }
+        self.refusal().get_or_insert_with(Instant::now);
+        if let Some(window) = self.window.upgrade() {
+            window.set_hello_cancel_hint(quick_unlock::refused_waiting_for_touch_id().into());
+            window.set_hello_cancel_stressed(true);
+        }
     }
 
     fn refusal(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
@@ -1020,7 +1100,8 @@ impl Dialog {
         self.act(step);
     }
 
-    fn verdict(&self, verdict: Verdict) {
+    fn verdict(self: &Arc<Self>, verdict: Verdict) {
+        self.daemon_answered();
         let step = self.session().verdict(verdict);
         self.act(Ok(step));
     }

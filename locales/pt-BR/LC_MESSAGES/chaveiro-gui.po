@@ -1984,8 +1984,8 @@ msgstr "Coberto por uma aprovação anterior"
 msgid "Approved by a click in this window"
 msgstr "Aprovado com um clique nesta janela"
 
-msgid "Confirmed with Windows Hello"
-msgstr "Confirmado com o Windows Hello"
+msgid "Confirmed with {mechanism}"
+msgstr "Confirmado com o {mechanism}"
 
 msgid "The key does not allow requests from there"
 msgstr "A chave não aceita solicitações de lá"
