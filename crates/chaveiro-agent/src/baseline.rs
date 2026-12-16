@@ -268,6 +268,10 @@ impl Approver for ApprovedPrompter {
         self.in_use().runs_quick_unlock()
     }
 
+    fn shows_quick_unlock_notice(&self) -> bool {
+        self.in_use().shows_quick_unlock_notice()
+    }
+
     fn names_vaults(&self) -> bool {
         self.in_use().names_vaults()
     }
@@ -321,6 +325,10 @@ impl Approver for WarningWitness {
 
     fn runs_quick_unlock(&self) -> bool {
         self.inner.runs_quick_unlock()
+    }
+
+    fn shows_quick_unlock_notice(&self) -> bool {
+        self.inner.shows_quick_unlock_notice()
     }
 
     fn names_vaults(&self) -> bool {

@@ -15,7 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chaveiro_core::audit::AuditSink;
 use chaveiro_core::config::Config;
-use chaveiro_core::quick_unlock::NOT_SUPPORTED;
+use chaveiro_core::quick_unlock::{Mechanism, NOT_SUPPORTED};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::hello;
 use chaveiro_prompt_proto as prompt;
@@ -46,6 +46,25 @@ pub trait QuickUnlockSystem: Send + Sync {
     /// Deletes the credential `name`. One that is gone already is no error; a failure is
     /// logged and changes nothing else, as the envelope it opened is gone.
     fn forget(&self, name: &str);
+
+    /// What opens the vault in place of the password, for the words the user reads.
+    fn mechanism(&self) -> Mechanism {
+        Mechanism::WindowsHello
+    }
+
+    /// Whether the daemon asks the user itself, through [`QuickUnlockSystem::local_provider`]:
+    /// Touch ID needs no window of the dialog to show its sheet. False where the bundled
+    /// dialog runs the check, as Windows Hello does, over its own window.
+    fn runs_in_daemon(&self) -> bool {
+        false
+    }
+
+    /// The provider that asks the user in the daemon itself, for the credential `name`;
+    /// `Some` exactly when [`QuickUnlockSystem::runs_in_daemon`].
+    fn local_provider(&self, name: &str) -> Option<Box<dyn QuickUnlockKeyProvider + '_>> {
+        let _ = name;
+        None
+    }
 }
 
 /// Windows Hello, through `chaveiro-platform`.
@@ -348,6 +367,38 @@ pub(crate) fn enrolment_line(failure: &QuickUnlockFailure) -> String {
     }
 }
 
+/// [`fallback_line`] in the words of `mechanism`. The sentences that name no mechanism are
+/// the same for both.
+pub(crate) fn fallback_line_for(mechanism: Mechanism, failure: &QuickUnlockFailure) -> String {
+    if mechanism == Mechanism::WindowsHello {
+        return fallback_line(failure);
+    }
+    match failure {
+        QuickUnlockFailure::Cancelled => "Touch ID was cancelled.".to_owned(),
+        QuickUnlockFailure::Invalidated(_) => super::touch_id::TURNED_OFF_NOTICE.to_owned(),
+        QuickUnlockFailure::Superseded(_) => {
+            "The vault changed while Touch ID was open.".to_owned()
+        }
+        QuickUnlockFailure::Unavailable(reason) => {
+            format!("Touch ID did not unlock: {}", short_reason(reason))
+        }
+        QuickUnlockFailure::Expired { .. }
+        | QuickUnlockFailure::NotEnrolled
+        | QuickUnlockFailure::WrongPassword => fallback_line(failure),
+    }
+}
+
+/// [`enrolment_line`] in the words of `mechanism`.
+pub(crate) fn enrolment_line_for(mechanism: Mechanism, failure: &QuickUnlockFailure) -> String {
+    if mechanism == Mechanism::WindowsHello {
+        return enrolment_line(failure);
+    }
+    match failure {
+        QuickUnlockFailure::Cancelled => "Touch ID was cancelled. Try again.".to_owned(),
+        other => format!("Touch ID did not finish: {}", short_reason(&other.to_string())),
+    }
+}
+
 /// The part of an error the user reads: the `received` part of `(subject): expected … |
 /// received: …`, or all of it.
 fn short_reason(reason: &str) -> &str {
@@ -356,19 +407,63 @@ fn short_reason(reason: &str) -> &str {
 
 #[cfg(test)]
 pub(crate) mod fake {
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError};
 
-    use super::{Availability, QuickUnlockSystem};
+    use chaveiro_core::quick_unlock::Mechanism;
+    use chaveiro_core::secret::SecretBytes;
+    use chaveiro_vault::account::FakeQuickUnlockProvider;
+
+    use super::{
+        Availability, CHALLENGE_LEN, ProviderContext, ProviderError, QuickUnlockKeyProvider,
+        QuickUnlockSystem,
+    };
 
     /// A system that is always ready unless told otherwise, and keeps what it was asked
-    /// to forget.
+    /// to forget. Made [`FakeQuickUnlockSystem::in_the_daemon`], it stands for Touch ID:
+    /// the daemon asks its provider itself.
     #[derive(Debug, Default)]
     pub(crate) struct FakeQuickUnlockSystem {
         not_ready: Mutex<Option<String>>,
         forgotten: Mutex<Vec<String>>,
+        in_the_daemon: Option<Arc<FakeQuickUnlockProvider>>,
+    }
+
+    /// The provider of a system that runs in the daemon: the test's fake, shared, so the
+    /// test can say what the user did at the prompt.
+    struct SharedProvider(Arc<FakeQuickUnlockProvider>);
+
+    impl QuickUnlockKeyProvider for SharedProvider {
+        fn availability(&self) -> Availability {
+            self.0.availability()
+        }
+
+        fn enrol(
+            &self,
+            challenge: &[u8; CHALLENGE_LEN],
+            context: &ProviderContext,
+        ) -> Result<SecretBytes, ProviderError> {
+            self.0.enrol(challenge, context)
+        }
+
+        fn derive(
+            &self,
+            challenge: &[u8; CHALLENGE_LEN],
+            context: &ProviderContext,
+        ) -> Result<SecretBytes, ProviderError> {
+            self.0.derive(challenge, context)
+        }
+
+        fn forget(&self) {
+            self.0.forget();
+        }
     }
 
     impl FakeQuickUnlockSystem {
+        /// A system whose daemon asks `provider` itself, as it asks Touch ID.
+        pub(crate) fn in_the_daemon(provider: Arc<FakeQuickUnlockProvider>) -> Self {
+            Self { in_the_daemon: Some(provider), ..Self::default() }
+        }
+
         /// From now on, not ready, for `reason`.
         pub(crate) fn refuse(&self, reason: &str) {
             *self.not_ready.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -398,6 +493,19 @@ pub(crate) mod fake {
 
         fn forget(&self, name: &str) {
             self.forgotten.lock().unwrap_or_else(PoisonError::into_inner).push(name.to_owned());
+        }
+
+        fn mechanism(&self) -> Mechanism {
+            if self.in_the_daemon.is_some() { Mechanism::TouchId } else { Mechanism::WindowsHello }
+        }
+
+        fn runs_in_daemon(&self) -> bool {
+            self.in_the_daemon.is_some()
+        }
+
+        fn local_provider(&self, _name: &str) -> Option<Box<dyn QuickUnlockKeyProvider + '_>> {
+            let provider = self.in_the_daemon.as_ref()?;
+            Some(Box::new(SharedProvider(Arc::clone(provider))))
         }
     }
 }

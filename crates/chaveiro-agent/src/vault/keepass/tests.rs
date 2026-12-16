@@ -986,6 +986,8 @@ mod sealed;
 
 mod measure;
 
+mod touch_id;
+
 mod quick_unlock {
     use std::sync::{Arc, Mutex};
 

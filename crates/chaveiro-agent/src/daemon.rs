@@ -59,7 +59,7 @@ use crate::vault::keepass::{KeePassAccount, KeePassLocation};
 use crate::vault::quick_unlock::QuickUnlockSettings;
 use crate::vault::{
     QuickUnlockSystem, VaultAccount, VaultChange, VaultKeyQuickUnlock, VaultScope, VaultService,
-    WindowsHelloSystem, claimed_fingerprints, commands, load_scoped_vault_keys,
+    claimed_fingerprints, commands, load_scoped_vault_keys,
 };
 use crate::window::{ProgramWindowLauncher, WindowLauncher, WindowSlot};
 use chaveiro_proto::{ControlError, ErrorCode};
@@ -1238,7 +1238,7 @@ fn open_vault(
         VaultSource::KeePass { .. } => chaveiro_proto::VaultKind::Keepass,
     };
     let quick_unlock: Arc<dyn QuickUnlockSystem> =
-        quick_unlock_system.unwrap_or_else(|| Arc::new(WindowsHelloSystem));
+        quick_unlock_system.unwrap_or_else(|| platform_quick_unlock_system(options));
     // Set where an account is built on a store, to tell `chaveiro status` which one.
     let mut credential_store: Option<String> = None;
     let mut credential_store_in_files = false;
@@ -1341,6 +1341,25 @@ fn open_vault(
             VaultAtStart::Failed(VaultFailure { name: configured.name.clone(), source, problem })
         }
     }
+}
+
+/// What quick unlock opens with on this system: Touch ID through the Secure Enclave on a
+/// Mac, with the key material in the credential store the daemon uses; Windows Hello
+/// elsewhere, which refuses to be turned on off Windows.
+#[cfg(target_os = "macos")]
+fn platform_quick_unlock_system(options: &Options) -> Arc<dyn QuickUnlockSystem> {
+    let selected =
+        credentials::select_store(&options.paths.state_dir, &options.paths.credential_namespace);
+    Arc::new(crate::vault::TouchIdSystem::new(
+        Arc::new(chaveiro_platform::enclave_key::SystemEnclaveKeys),
+        selected.store,
+    ))
+}
+
+/// See the macOS one.
+#[cfg(not(target_os = "macos"))]
+fn platform_quick_unlock_system(_options: &Options) -> Arc<dyn QuickUnlockSystem> {
+    Arc::new(crate::vault::WindowsHelloSystem)
 }
 
 /// The database file `source` opens, as [`database_key`] reads it once the home folder is

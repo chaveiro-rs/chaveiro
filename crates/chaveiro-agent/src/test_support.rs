@@ -38,6 +38,9 @@ struct ScriptedDialogState {
     while_open: Option<Box<dyn FnOnce() + Send>>,
     /// Says it runs the Windows Hello check of quick unlock, as the bundled dialog does.
     runs_quick_unlock: bool,
+    /// Says it shows the line about quick unlock without running the check, as the bundled
+    /// dialog does on a Mac.
+    shows_quick_unlock_notice: bool,
 }
 
 /// The daemon's dialog, answering from a script and keeping what it was shown.
@@ -57,6 +60,12 @@ impl ScriptedDialog {
         self
     }
 
+    /// From now on, says it shows the line about quick unlock though it runs no check.
+    pub(crate) fn showing_the_quick_unlock_notice(self) -> Self {
+        self.0.lock().unwrap().shows_quick_unlock_notice = true;
+        self
+    }
+
     pub(crate) fn while_open(&self, event: impl FnOnce() + Send + 'static) {
         self.0.lock().unwrap().while_open = Some(Box::new(event));
     }
@@ -73,6 +82,11 @@ impl Approver for ScriptedDialog {
 
     fn runs_quick_unlock(&self) -> bool {
         self.0.lock().unwrap().runs_quick_unlock
+    }
+
+    fn shows_quick_unlock_notice(&self) -> bool {
+        let state = self.0.lock().unwrap();
+        state.runs_quick_unlock || state.shows_quick_unlock_notice
     }
 
     // As the bundled prompter, which shows the vault of a request.

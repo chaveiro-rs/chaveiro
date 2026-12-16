@@ -15,7 +15,7 @@ use chaveiro_proto::{ControlError, ErrorCode, VaultLoginMethod, VaultQuickUnlock
 use chaveiro_ssh::agent::{Judgement, QUICK_UNLOCK_SPENT, Question, QuestionOutcome, Said};
 
 use super::quick_unlock::{
-    CheckAnswer, Forgetting, VaultQuickUnlockOffer, check, enrolment_line, fallback_line,
+    CheckAnswer, Forgetting, VaultQuickUnlockOffer, check, enrolment_line_for, fallback_line_for,
     offer_quick_unlock, unsigned,
 };
 use super::{
@@ -364,9 +364,21 @@ pub(crate) fn unlock(
     // The dialog of a signature may unlock the vault while this request waits behind it:
     // then there is nothing left to ask.
     let no_longer_needed = || (caller.hung_up)() || vault.service.state().is_unlocked();
+    // Touch ID first, when quick unlock is on: the daemon asks for it itself, and the
+    // password dialog follows only if it did not unlock.
+    let mut touch_id_notice = None;
+    match unlock_with_local_quick_unlock(state, vault, &account, caller, &no_longer_needed) {
+        LocalQuickUnlock::Unlocked => {
+            state.rebuild_keys();
+            return Ok(status_of(state, vault));
+        }
+        LocalQuickUnlock::Notice(line) => touch_id_notice = Some(line),
+        LocalQuickUnlock::Nothing => {}
+    }
     // Windows Hello first, when quick unlock is on and the dialog can run it.
     let VaultQuickUnlockOffer { check, notice } =
         quick_unlock_offer(state, vault, &no_longer_needed);
+    let notice = notice.or(touch_id_notice);
     let (check, mut pending) = match check {
         Some((check, pending)) => (Some(check), Some(pending)),
         None => (None, None),
@@ -400,7 +412,10 @@ pub(crate) fn unlock(
                             quick_unlocked = true;
                             Judgement::Accept
                         }
-                        Err(failure) => Judgement::Retry(Said::words(fallback_line(&failure))),
+                        Err(failure) => Judgement::Retry(Said::words(fallback_line_for(
+                            vault.quick_unlock.mechanism(),
+                            &failure,
+                        ))),
                     }
                 }
                 (Some(_), None) => Judgement::Retry(Said::words(QUICK_UNLOCK_SPENT)),
@@ -433,14 +448,15 @@ pub(crate) fn unlock(
 }
 
 /// What `vault`'s unlock dialog is offered of quick unlock: nothing unless the dialog runs
-/// Windows Hello. `give_up` ends the wait for another quick unlock's dialog, when the
-/// caller went away or the vault opened meanwhile.
+/// Windows Hello, and nothing where the daemon asks itself. `give_up` ends the wait for
+/// another quick unlock's dialog, when the caller went away or the vault opened meanwhile.
 fn quick_unlock_offer<'vault>(
     state: &DaemonState,
     vault: &'vault OpenVault,
     give_up: &dyn Fn() -> bool,
 ) -> VaultQuickUnlockOffer<'vault> {
-    if !state.agent.dialog_runs_quick_unlock() {
+    // A system that asks in the daemon (Touch ID) has had its turn in `unlock`.
+    if vault.quick_unlock.runs_in_daemon() || !state.agent.dialog_runs_quick_unlock() {
         return VaultQuickUnlockOffer::default();
     }
     offer_quick_unlock(
@@ -450,6 +466,74 @@ fn quick_unlock_offer<'vault>(
         &vault.source,
         give_up,
     )
+}
+
+/// What an unlock the daemon asks the user for itself (Touch ID) came to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LocalQuickUnlock {
+    /// The vault is unlocked.
+    Unlocked,
+    /// The vault is not; the line says why, for the password dialog that follows.
+    Notice(String),
+    /// Nothing was asked: quick unlock is off, runs in the dialog, or is not offered now.
+    Nothing,
+}
+
+/// Unlocks `vault` with the provider its system runs in the daemon, if it has one and
+/// quick unlock is on, by the rules the dialog's check follows: the age limit, the password
+/// first after a restart when the configuration asks, and one quick unlock at a time.
+/// The unlock is recorded as `finish_quick_unlock` does, with `approval: quick-unlock`.
+///
+/// A cancelled prompt or a refused key leaves the password dialog to the caller, with the
+/// line that says what happened. A key the enclave no longer opens has deleted the
+/// envelope by then.
+pub(crate) fn unlock_with_local_quick_unlock(
+    state: &DaemonState,
+    vault: &OpenVault,
+    account: &str,
+    caller: &Caller<'_>,
+    give_up: &dyn Fn() -> bool,
+) -> LocalQuickUnlock {
+    let settings = state.quick_unlock_settings(&vault.name);
+    if !settings.after_restart && !vault.service.password_proved_since_start() {
+        return LocalQuickUnlock::Nothing;
+    }
+    let Some(credential) = vault.service.quick_unlock_credential() else {
+        return LocalQuickUnlock::Nothing;
+    };
+    let Some(provider) = vault.quick_unlock.local_provider(&credential) else {
+        return LocalQuickUnlock::Nothing;
+    };
+    let mechanism = vault.quick_unlock.mechanism();
+    if let Err(reason) = vault.quick_unlock.ready() {
+        diagnostics::info(format_args!(
+            "vault {}: quick unlock not offered: {reason}",
+            vault.source
+        ));
+        return LocalQuickUnlock::Nothing;
+    }
+    match vault.service.start_quick_unlock_unless(&settings.limits, give_up) {
+        Ok(Some(pending)) => {
+            let record = vault_event(AuditAction::Unlock, AuditOutcome::Allowed, account, caller);
+            match finish_quick_unlock(&*state.audit, record, pending, &*provider) {
+                Ok(_) => LocalQuickUnlock::Unlocked,
+                Err(failure) => LocalQuickUnlock::Notice(fallback_line_for(mechanism, &failure)),
+            }
+        }
+        Ok(None) | Err(QuickUnlockFailure::NotEnrolled) => LocalQuickUnlock::Nothing,
+        Err(QuickUnlockFailure::Expired { max_age_seconds }) => {
+            LocalQuickUnlock::Notice(chaveiro_core::quick_unlock::expired_notice(
+                std::time::Duration::from_secs(max_age_seconds),
+            ))
+        }
+        Err(failure) => {
+            diagnostics::info(format_args!(
+                "vault {}: quick unlock not offered: {failure}",
+                vault.source
+            ));
+            LocalQuickUnlock::Nothing
+        }
+    }
 }
 
 /// Finishes the quick unlock `pending` with what `provider` holds, and records it in
@@ -522,11 +606,16 @@ pub(crate) fn quick_unlock_status_of(
         ),
         QuickUnlockStatus::Unusable { reason } => (true, Some(reason), None),
     };
+    // Touch ID is asked by the daemon; Windows Hello by the dialog, which must be in use.
+    let runs_in_daemon = vault.quick_unlock.runs_in_daemon();
     let unavailable = match vault.quick_unlock.availability() {
-        Availability::Available if !state.agent.dialog_runs_quick_unlock() => Some(
-            "the dialog that runs Windows Hello is not in use: chaveiro's own prompter is needed"
-                .to_owned(),
-        ),
+        Availability::Available if !runs_in_daemon && !state.agent.dialog_runs_quick_unlock() => {
+            Some(
+                "the dialog that runs Windows Hello is not in use: chaveiro's own prompter is \
+                 needed"
+                    .to_owned(),
+            )
+        }
         Availability::Available => None,
         Availability::Unavailable { reason } => Some(reason),
     };
@@ -539,7 +628,10 @@ pub(crate) fn quick_unlock_status_of(
             && !settings.after_restart
             && !vault.service.password_proved_since_start(),
         max_age_seconds: settings.limits.max_age_seconds,
-        warning: chaveiro_core::quick_unlock::warning(settings.max_age, settings.after_restart)
+        warning: vault
+            .quick_unlock
+            .mechanism()
+            .warning(settings.max_age, settings.after_restart)
             .into(),
     })
 }
@@ -578,25 +670,32 @@ pub(crate) fn enable_quick_unlock(
         }
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "turn quick unlock on")),
     };
+    let mechanism = vault.quick_unlock.mechanism();
     let refused = |received: &str| {
         ControlError::new(
             ErrorCode::Failed,
-            format!("(quick unlock): expected Windows Hello ready to use | received: {received}"),
+            format!(
+                "(quick unlock): expected {} ready to use | received: {received}",
+                mechanism.name()
+            ),
         )
     };
     if let Availability::Unavailable { reason } = vault.quick_unlock.availability() {
         return Err(refused(&reason));
     }
-    if !state.agent.dialog_runs_quick_unlock() {
+    let credential = vault
+        .service
+        .quick_unlock_credential()
+        .ok_or_else(|| logged_out(vault, "turn quick unlock on"))?;
+    // Touch ID is asked by the daemon after the dialog took the password; Windows Hello is
+    // run by the dialog, which must be there.
+    let local = vault.quick_unlock.local_provider(&credential);
+    if local.is_none() && !state.agent.dialog_runs_quick_unlock() {
         return Err(refused(
             "no dialog that runs Windows Hello: chaveiro's own prompter is needed, in a \
              graphical session",
         ));
     }
-    let credential = vault
-        .service
-        .quick_unlock_credential()
-        .ok_or_else(|| logged_out(vault, "turn quick unlock on"))?;
     let settings = state.quick_unlock_settings(&vault.name);
     // Without an envelope, a credential the dialog makes serves nothing unless this
     // enrolment finishes; with one, the dialog reuses its credential, which stays.
@@ -619,26 +718,25 @@ pub(crate) fn enable_quick_unlock(
         process: caller.requester.process.clone(),
         asker: caller.asker(),
         code_source: None,
-        quick_unlock: Some(check(
-            prompt::QuickUnlockMode::Enrol,
-            credential.clone(),
-            pending.challenge(),
-        )),
+        quick_unlock: local.is_none().then(|| {
+            check(prompt::QuickUnlockMode::Enrol, credential.clone(), pending.challenge())
+        }),
         quick_unlock_notice: None,
         vault: state.vault_name_for_dialog(vault),
         unapproved_source: vault.service.unapproved_source_for_unlock(),
     };
     let mut pending = Some(pending);
     let mut enabled = false;
-    // No terminal: only the dialog runs Windows Hello.
+    // No terminal: the dialog takes the password, and runs Windows Hello when it is the
+    // one that does.
     let outcome = state.agent.ask_question(question, None, caller.hung_up, &mut |response| {
-        judge_enrolment(vault, &mut pending, response, &mut enabled)
+        judge_enrolment(vault, &mut pending, response, local.as_deref(), &mut enabled)
     });
     // Hand the turn back before deleting anything, as a finished one would.
     drop(pending);
     if !enabled && was_off {
-        // The dialog may have made a Windows Hello key before it was cancelled or failed:
-        // delete it, as no envelope uses it. Best effort, and without a prompt.
+        // The dialog or the provider may have made a key before the enrolment was cancelled
+        // or failed: delete it, as no envelope uses it. Best effort, and without a prompt.
         vault.quick_unlock.forget(&credential);
     }
 
@@ -658,12 +756,8 @@ pub(crate) fn enable_quick_unlock(
         });
     }
     let asker = state.agent.prompter_with(None);
-    Err(not_answered(
-        "turn quick unlock on",
-        "the master password and Windows Hello",
-        outcome,
-        asker,
-    ))
+    let answer = format!("the master password and {}", mechanism.name());
+    Err(not_answered("turn quick unlock on", &answer, outcome, asker))
 }
 
 /// The purpose of the record of turning quick unlock on.
@@ -681,31 +775,44 @@ const ENROLMENT_ON_A_LOCKED_VAULT: &str =
 /// meanwhile. The enrolment proves the password, once; a wrong one leaves it to try again
 /// with the signature the dialog keeps, and a Windows Hello check that did not sign leaves
 /// it too, for the dialog to run again.
+///
+/// With a `local` provider (Touch ID) the dialog runs no check: the provider is asked here,
+/// after the password proved right, and a prompt the user cancelled or a key that could
+/// not be made leaves the dialog open with the reason, as a check that did not sign does.
 fn judge_enrolment(
     vault: &OpenVault,
     pending: &mut Option<PendingQuickUnlockEnrolment<'_>>,
     response: &prompt::PromptResponse,
+    local: Option<&dyn QuickUnlockKeyProvider>,
     enabled: &mut bool,
 ) -> Judgement {
     if !vault.service.state().is_unlocked() {
         return Judgement::Stop(ENROLMENT_ON_A_LOCKED_VAULT.to_owned());
     }
-    let Some(answer) = &response.quick_unlock else {
-        return Judgement::Stop(
-            "(quick unlock): expected the dialog to run Windows Hello | received: no answer from it"
-                .to_owned(),
-        );
+    let mechanism = vault.quick_unlock.mechanism();
+    let from_dialog;
+    let provider: &dyn QuickUnlockKeyProvider = if let Some(local) = local {
+        local
+    } else {
+        let Some(answer) = &response.quick_unlock else {
+            return Judgement::Stop(
+                "(quick unlock): expected the dialog to run Windows Hello | received: no answer from it"
+                    .to_owned(),
+            );
+        };
+        if let Some(failure) = unsigned(answer) {
+            return Judgement::Retry(Said::words(enrolment_line_for(mechanism, &failure)));
+        }
+        from_dialog = CheckAnswer::new(answer);
+        &from_dialog
     };
-    if let Some(failure) = unsigned(answer) {
-        return Judgement::Retry(Said::words(enrolment_line(&failure)));
-    }
     let Some(started) = pending.as_mut() else {
         return Judgement::Stop(
             "(quick unlock): expected one enrolment per dialog | received: a second one".to_owned(),
         );
     };
     let password = response.secret.as_ref().map_or("", prompt::Secret::expose);
-    match started.finish(password, &CheckAnswer::new(answer), &ProviderContext::default()) {
+    match started.finish(password, provider, &ProviderContext::default()) {
         Ok(()) => {
             *pending = None;
             *enabled = true;
@@ -717,6 +824,11 @@ fn judge_enrolment(
         // A lock between the check above and the finish.
         Err(QuickUnlockFailure::Superseded(_)) if !vault.service.state().is_unlocked() => {
             Judgement::Stop(ENROLMENT_ON_A_LOCKED_VAULT.to_owned())
+        }
+        Err(failure @ (QuickUnlockFailure::Cancelled | QuickUnlockFailure::Unavailable(_)))
+            if local.is_some() =>
+        {
+            Judgement::Retry(Said::words(enrolment_line_for(mechanism, &failure)))
         }
         Err(failure) => Judgement::Stop(failure.to_string()),
     }
@@ -891,7 +1003,7 @@ mod tests {
     use chaveiro_core::policy::{Gate, KeyPolicy};
     use chaveiro_proto::{Request, Response};
     use chaveiro_ssh::agent::Requester;
-    use chaveiro_vault::account::{FakeQuickUnlockProvider, ProviderError};
+    use chaveiro_vault::account::{FakeQuickUnlockProvider, ProviderError, QuickUnlockKeyProvider};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -1147,8 +1259,39 @@ mod tests {
             account: FakeVaultAccount,
             dialog: ScriptedDialog,
         ) -> Self {
+            Self::start_over(name, extra, account, dialog, FakeQuickUnlockSystem::default())
+        }
+
+        /// As the bundled dialog of a Mac: it runs no check, shows the line about quick
+        /// unlock, and the daemon asks `provider` itself, as it asks Touch ID. With `turned_on`
+        /// the provider holds a credential, as one that quick unlock was turned on with.
+        fn start_in_the_daemon(
+            name: &str,
+            extra: &str,
+            account: FakeVaultAccount,
+            answers: &[DialogAnswer],
+            provider: &Arc<FakeQuickUnlockProvider>,
+            turned_on: bool,
+        ) -> Self {
+            if turned_on {
+                provider
+                    .enrol(&crate::vault::tests::FAKE_CHALLENGE, &ProviderContext::default())
+                    .unwrap();
+            }
+            let dialog = ScriptedDialog::answering(answers).showing_the_quick_unlock_notice();
+            let system = FakeQuickUnlockSystem::in_the_daemon(Arc::clone(provider));
+            Self::start_over(name, extra, account, dialog, system)
+        }
+
+        fn start_over(
+            name: &str,
+            extra: &str,
+            account: FakeVaultAccount,
+            dialog: ScriptedDialog,
+            system: FakeQuickUnlockSystem,
+        ) -> Self {
             let sandbox = Sandbox::new(name, &format!("{VAULT_SECTION}{extra}"));
-            let system = Arc::new(FakeQuickUnlockSystem::default());
+            let system = Arc::new(system);
             let replacements = Replacements {
                 approver: Some(Box::new(dialog.clone())),
                 vault_account: Some(Box::new(account)),
@@ -1501,6 +1644,185 @@ mod tests {
         assert!(matches!(running.call(&Request::VaultUnlock), Response::Vault(_)));
         let held = running.quick_unlock(&Request::VaultQuickUnlockStatus);
         assert!(!held.enabled, "(quick unlock after a gone credential): expected off");
+    }
+
+    #[test]
+    fn a_touch_id_unlock_is_asked_by_the_daemon_and_shows_no_dialog() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-unlock",
+            "",
+            FakeVaultAccount::locked().with_quick_unlock(),
+            &[],
+            &provider,
+            true,
+        );
+        assert!(matches!(running.call(&Request::VaultUnlock), Response::Vault(_)));
+        assert_eq!(running.vault_state(), chaveiro_proto::VaultState::Unlocked);
+        assert_eq!(provider.derives(), 1, "(Touch ID prompts): expected one");
+        assert!(
+            running.dialog.shown().is_empty(),
+            "(dialogs): expected none | received: {:?}",
+            running.dialog.shown()
+        );
+        let audit = running.audit();
+        assert!(
+            audit.len() == 1
+                && audit[0].contains(r#""action":"unlock""#)
+                && audit[0].contains(r#""approval":"quick-unlock""#),
+            "(audit): expected one quick unlock record | received: {audit:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_touch_id_prompt_falls_back_to_the_password_with_one_line() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-cancelled",
+            "",
+            FakeVaultAccount::locked().with_quick_unlock(),
+            &[DialogAnswer::Secret(MASTER_PASSWORD)],
+            &provider,
+            true,
+        );
+        provider.fail_next_derive(ProviderError::Cancelled);
+        assert!(matches!(running.call(&Request::VaultUnlock), Response::Vault(_)));
+        let shown = running.dialog.shown();
+        assert_eq!(shown.len(), 1, "(dialogs): expected the password dialog | received: {shown:?}");
+        assert_eq!(shown[0].quick_unlock, None, "(dialog): expected no check to run");
+        assert_eq!(shown[0].quick_unlock_notice.as_deref(), Some("Touch ID was cancelled."));
+        // Cancelled, not turned off: the next unlock asks Touch ID again.
+        assert!(running.quick_unlock(&Request::VaultQuickUnlockStatus).enabled);
+    }
+
+    #[test]
+    fn a_key_touch_id_no_longer_opens_turns_quick_unlock_off_and_says_so() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-invalidated",
+            "",
+            FakeVaultAccount::locked().with_quick_unlock(),
+            &[DialogAnswer::Secret(MASTER_PASSWORD)],
+            &provider,
+            true,
+        );
+        provider.lose_credential();
+        assert!(matches!(running.call(&Request::VaultUnlock), Response::Vault(_)));
+        let shown = running.dialog.shown();
+        assert_eq!(
+            shown[0].quick_unlock_notice.as_deref(),
+            Some(crate::vault::touch_id::TURNED_OFF_NOTICE),
+            "(dialog): expected the line that a new fingerprint turned it off"
+        );
+        assert!(!running.quick_unlock(&Request::VaultQuickUnlockStatus).enabled);
+    }
+
+    #[test]
+    fn touch_id_waits_for_the_password_after_a_restart_when_the_configuration_wants_it() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-restart",
+            "quick_unlock_after_restart = false\n",
+            FakeVaultAccount::locked().with_quick_unlock(),
+            &[DialogAnswer::Secret(MASTER_PASSWORD)],
+            &provider,
+            true,
+        );
+        running.call(&Request::VaultUnlock);
+        assert_eq!(provider.derives(), 0, "(Touch ID prompts before the password): expected none");
+        running.call(&Request::VaultLock);
+        running.call(&Request::VaultUnlock);
+        assert_eq!(provider.derives(), 1, "(Touch ID prompts after the password): expected one");
+        assert_eq!(running.dialog.shown().len(), 1, "(dialogs): expected the first unlock's only");
+    }
+
+    #[test]
+    fn an_expired_touch_id_quick_unlock_tells_the_password_dialog_why() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-expired",
+            "",
+            FakeVaultAccount::locked().with_expired_quick_unlock(14 * 24 * 3600),
+            &[DialogAnswer::Secret(MASTER_PASSWORD)],
+            &provider,
+            true,
+        );
+        assert!(matches!(running.call(&Request::VaultUnlock), Response::Vault(_)));
+        assert_eq!(provider.derives(), 0, "(Touch ID prompts): expected none, it was expired");
+        assert_eq!(
+            running.dialog.shown()[0].quick_unlock_notice.as_deref(),
+            Some("Quick unlock turned off after 14 days. Turn it on again once unlocked.")
+        );
+    }
+
+    #[test]
+    fn turning_on_with_touch_id_takes_the_password_in_the_dialog_and_touch_id_in_the_daemon() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-enable",
+            "",
+            FakeVaultAccount::locked().already_unlocked(),
+            // A wrong password first: Touch ID is asked only for a right one.
+            &[DialogAnswer::Secret("wrong"), DialogAnswer::Secret(MASTER_PASSWORD)],
+            &provider,
+            false,
+        );
+        let held = running.quick_unlock(&Request::VaultQuickUnlockEnable);
+        assert!(held.enabled, "(after enable): expected on | received: {held:?}");
+        assert_eq!(provider.enrols(), 1, "(Touch ID enrolments): expected one, after the password");
+        let shown = running.dialog.shown();
+        assert_eq!(shown.len(), 1, "(dialogs): expected one, answered twice");
+        assert_eq!(shown[0].quick_unlock, None, "(dialog): expected no check to run");
+        assert!(
+            held.warning[0].contains("fingerprint enrolled on this Mac")
+                && held.warning.iter().all(|line| !line.contains("Windows")),
+            "(warning): expected the Touch ID words | received: {:?}",
+            held.warning
+        );
+        assert_eq!(
+            held.unavailable, None,
+            "(status): expected Touch ID usable without a dialog check"
+        );
+    }
+
+    #[test]
+    fn a_touch_id_that_cannot_enrol_keeps_the_dialog_open_and_forgets_what_it_made() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-enable-unavailable",
+            "",
+            FakeVaultAccount::locked().already_unlocked(),
+            &[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Deny],
+            &provider,
+            false,
+        );
+        provider.set_unavailable("Touch ID is not set up on this Mac");
+        // The right password, whose Touch ID fails: the dialog stays for another try, and
+        // the second answer, a denial, ends it.
+        assert!(matches!(running.call(&Request::VaultQuickUnlockEnable), Response::Error(_)));
+        assert_eq!(provider.enrols(), 0, "(Touch ID enrolments): expected none to succeed");
+        assert!(!running.quick_unlock(&Request::VaultQuickUnlockStatus).enabled);
+        assert_eq!(
+            running.system.forgotten(),
+            [running.credential()],
+            "(unfinished first enrolment): expected the key it may have made deleted"
+        );
+    }
+
+    #[test]
+    fn turning_it_on_needs_no_dialog_that_runs_a_check_when_the_daemon_asks() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        // The dialog runs no check, as the bundled one of a Mac does not.
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-enable-plain-dialog",
+            "",
+            FakeVaultAccount::locked().already_unlocked(),
+            &[DialogAnswer::Secret(MASTER_PASSWORD)],
+            &provider,
+            false,
+        );
+        assert!(!running.daemon.state().agent.dialog_runs_quick_unlock());
+        assert!(running.quick_unlock(&Request::VaultQuickUnlockEnable).enabled);
     }
 
     #[test]
