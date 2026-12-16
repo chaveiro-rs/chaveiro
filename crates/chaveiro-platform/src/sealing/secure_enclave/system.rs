@@ -22,12 +22,11 @@ use std::ptr;
 
 use chaveiro_core::seal::SealError;
 use chaveiro_core::secret::SecretBytes;
-use zeroize::Zeroize;
 
 use super::{BACKEND, EnclaveKey, SecureEnclave};
 use crate::corefoundation::{
-    CFDataAppendBytes, CFDataCreateMutable, CFDataRef, CFDictionaryRef, CFErrorRef, CFStringRef,
-    CfFailure, Owned, bytes, data, dictionary, kCFBooleanFalse, number,
+    CFDataRef, CFDictionaryRef, CFErrorRef, CFStringRef, CfFailure, Owned, SecretData, bytes, data,
+    dictionary, kCFBooleanFalse, number,
 };
 
 type SecKeyRef = *const c_void;
@@ -63,42 +62,6 @@ unsafe extern "C" {
         ciphertext: CFDataRef,
         error: *mut CFErrorRef,
     ) -> CFDataRef;
-}
-
-/// A secret in a `CFData` this code made or received and alone refers to, wiped before it
-/// is released.
-struct SecretData(Owned);
-
-impl SecretData {
-    /// A mutable `CFData` with a copy of `secret`. Its capacity is `secret`'s length, so the
-    /// one append fills it without growing it, and no copy is left behind in a freed buffer.
-    fn copy_of(secret: &[u8]) -> Result<Self, SealError> {
-        // SAFETY: a null allocator is the default one; a non-zero capacity is a fixed
-        // maximum. The result follows the Create rule.
-        let created = unsafe { CFDataCreateMutable(ptr::null(), secret.len() as isize) };
-        let held = Self(Owned::new(created.cast_const(), "copy the session key", ptr::null())?);
-        // SAFETY: `created` is a valid mutable CFData and `secret` is valid for its length.
-        unsafe { CFDataAppendBytes(created, secret.as_ptr(), secret.len() as isize) };
-        Ok(held)
-    }
-}
-
-impl Drop for SecretData {
-    fn drop(&mut self) {
-        let length = bytes(&self.0).len();
-        if length == 0 {
-            return;
-        }
-        // `CFDataGetBytePtr`, not `CFDataGetMutableBytePtr`: the data
-        // `SecKeyCreateDecryptedData` returns is immutable, and may be a bridged `NSData`
-        // that raises when asked for mutable bytes.
-        let pointer = bytes(&self.0).as_ptr().cast_mut();
-        // SAFETY: this value holds the only reference to the CFData: either it made it, or
-        // `SecKeyCreateDecryptedData` returned it under the Create rule and nothing else
-        // has seen it. Its bytes are writable heap memory that no one else reads, and the
-        // pointer covers the `length` of them read above.
-        unsafe { std::slice::from_raw_parts_mut(pointer, length) }.zeroize();
-    }
 }
 
 /// The Secure Enclave of this Mac.
@@ -149,7 +112,7 @@ impl SystemEnclaveKey {
 
 impl EnclaveKey for SystemEnclaveKey {
     fn wrap(&self, key: &[u8]) -> Result<Vec<u8>, SealError> {
-        let plaintext = SecretData::copy_of(key)?;
+        let plaintext = SecretData::copy_of(key, "copy the session key")?;
         let mut error: CFErrorRef = ptr::null();
         // SAFETY: the key, the algorithm constant and the data are valid objects, `error` a
         // writable out pointer; the result and an error follow the Create rule.

@@ -27,6 +27,48 @@ fn every_code_the_framework_answers_to_a_signature_maps_to_the_failure_the_agent
 }
 
 #[test]
+fn every_code_the_framework_answers_to_a_decryption_maps_to_the_failure_quick_unlock_acts_on() {
+    // A key that is gone or no longer opens (fingerprints enrolled since, another Mac) is a
+    // blob the enclave does not take; a prompt the user failed is retried.
+    let table: [(Option<isize>, &str); 9] = [
+        (Some(-128), "Cancelled"),
+        (Some(-2), "Cancelled"),
+        (Some(-25_293), "NotAuthenticated"),
+        (Some(-8), "NotAuthenticated"),
+        (Some(-25_300), "BlobRejected"),
+        (Some(-7), "BlobRejected"),
+        (Some(-25_308), "Failed"),
+        (Some(-50), "Failed"),
+        (None, "Failed"),
+    ];
+    for (code, expected) in table {
+        let kind = match decryption_failure(code, "error text") {
+            EnclaveFailure::Cancelled(_) => "Cancelled",
+            EnclaveFailure::NotAuthenticated(_) => "NotAuthenticated",
+            EnclaveFailure::BlobRejected(_) => "BlobRejected",
+            EnclaveFailure::Failed(_) => "Failed",
+            EnclaveFailure::NoEnclave(_) => "NoEnclave",
+        };
+        assert_eq!(
+            kind, expected,
+            "(decryption code {code:?}): expected the failure the table names"
+        );
+    }
+}
+
+#[test]
+fn a_decryption_failure_names_what_was_expected_and_what_the_system_said() {
+    for code in [Some(-128), Some(-25_293), Some(-25_300), Some(-25_308), Some(-50), None] {
+        let text = decryption_failure(code, "OSStatus -50 - the text").to_string();
+        assert!(
+            text.starts_with("(Secure Enclave decryption): expected ")
+                && text.contains("| received: OSStatus -50 - the text"),
+            "(code {code:?}): expected the form `(what): expected X | received: Y` | received: {text}"
+        );
+    }
+}
+
+#[test]
 fn a_signature_failure_names_what_was_expected_and_what_the_system_said() {
     for code in [Some(-128), Some(-25_293), Some(-25_308), Some(-50), None] {
         let text = signing_failure(code, "OSStatus -50 - the text").to_string();

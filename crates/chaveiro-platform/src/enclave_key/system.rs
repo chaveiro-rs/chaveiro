@@ -22,13 +22,15 @@
 use std::ffi::c_void;
 use std::ptr;
 
+use chaveiro_core::secret::SecretBytes;
+
 use super::{
     CreatedEnclaveKey, EnclaveAccess, EnclaveFailure, EnclaveKeys, P256_POINT_LENGTH,
-    signing_failure,
+    decryption_failure, signing_failure,
 };
 use crate::corefoundation::{
     CFDataRef, CFDictionaryGetValue, CFDictionaryRef, CFErrorRef, CFRetain, CFStringRef, CFTypeRef,
-    CfFailure, Owned, bytes, data, dictionary, kCFBooleanFalse, number, string,
+    CfFailure, Owned, SecretData, bytes, data, dictionary, kCFBooleanFalse, number, string,
 };
 
 type SecKeyRef = *const c_void;
@@ -38,6 +40,10 @@ type SecAccessControlRef = *const c_void;
 const ACCESS_USER_PRESENCE: usize = 1 << 0;
 /// `kSecAccessControlBiometryCurrentSet`.
 const ACCESS_BIOMETRY_CURRENT_SET: usize = 1 << 3;
+/// `kSecAccessControlDevicePasscode`.
+const ACCESS_DEVICE_PASSCODE: usize = 1 << 4;
+/// `kSecAccessControlOr`: any one of the constraints is enough.
+const ACCESS_OR: usize = 1 << 14;
 /// `kSecAccessControlPrivateKeyUsage`: the key may be used for signing in the enclave.
 const ACCESS_PRIVATE_KEY_USAGE: usize = 1 << 30;
 
@@ -55,6 +61,7 @@ unsafe extern "C" {
     static kSecAttrAccessControl: CFStringRef;
     static kSecAttrAccessibleWhenUnlockedThisDeviceOnly: CFTypeRef;
     static kSecKeyAlgorithmECDSASignatureMessageX962SHA256: CFStringRef;
+    static kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM: CFStringRef;
 
     fn SecAccessControlCreateWithFlags(
         allocator: CFTypeRef,
@@ -75,6 +82,18 @@ unsafe extern "C" {
         key: SecKeyRef,
         algorithm: CFStringRef,
         data_to_sign: CFDataRef,
+        error: *mut CFErrorRef,
+    ) -> CFDataRef;
+    fn SecKeyCreateEncryptedData(
+        key: SecKeyRef,
+        algorithm: CFStringRef,
+        plaintext: CFDataRef,
+        error: *mut CFErrorRef,
+    ) -> CFDataRef;
+    fn SecKeyCreateDecryptedData(
+        key: SecKeyRef,
+        algorithm: CFStringRef,
+        ciphertext: CFDataRef,
         error: *mut CFErrorRef,
     ) -> CFDataRef;
 }
@@ -132,6 +151,9 @@ impl EnclaveKeys for SystemEnclaveKeys {
             | match access {
                 EnclaveAccess::UserPresence => ACCESS_USER_PRESENCE,
                 EnclaveAccess::BiometryCurrentSet => ACCESS_BIOMETRY_CURRENT_SET,
+                EnclaveAccess::BiometryCurrentSetOrPasscode => {
+                    ACCESS_BIOMETRY_CURRENT_SET | ACCESS_DEVICE_PASSCODE | ACCESS_OR
+                }
                 EnclaveAccess::Unprompted => 0,
             };
         let mut error: CFErrorRef = ptr::null();
@@ -203,6 +225,56 @@ impl EnclaveKeys for SystemEnclaveKeys {
         let rejected = |failure: CfFailure| EnclaveFailure::BlobRejected(failure.to_string());
         let key = Self::load(blob).map_err(rejected)?;
         Self::public_point_of(&key).map_err(rejected)
+    }
+
+    fn encrypt(&self, blob: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
+        let private = Self::load(blob)
+            .map_err(|failure| EnclaveFailure::BlobRejected(failure.to_string()))?;
+        let failed = |failure: CfFailure| EnclaveFailure::Failed(failure.to_string());
+        // SAFETY: `private` is a valid SecKey; the result follows the Copy rule.
+        let public = unsafe { SecKeyCopyPublicKey(private.0) };
+        let public =
+            Owned::new(public, "copy the key's public half", ptr::null()).map_err(failed)?;
+        // Wiped once the call returns: the enclave's caller owns the secret, not this copy.
+        let message = SecretData::copy_of(plaintext, "copy the data to encrypt").map_err(failed)?;
+        let mut error: CFErrorRef = ptr::null();
+        // SAFETY: the key, the algorithm constant and the data are valid objects, `error` a
+        // writable out pointer; the result and an error follow the Create rule.
+        let encrypted = unsafe {
+            SecKeyCreateEncryptedData(
+                public.0,
+                kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM,
+                message.0.0,
+                &raw mut error,
+            )
+        };
+        let encrypted =
+            Owned::new(encrypted, "encrypt to the Secure Enclave key", error).map_err(failed)?;
+        Ok(bytes(&encrypted).to_vec())
+    }
+
+    fn decrypt(&self, blob: &[u8], ciphertext: &[u8]) -> Result<SecretBytes, EnclaveFailure> {
+        let key = Self::load(blob)
+            .map_err(|failure| EnclaveFailure::BlobRejected(failure.to_string()))?;
+        let encrypted = data(ciphertext, "copy the data to decrypt")
+            .map_err(|failure| EnclaveFailure::Failed(failure.to_string()))?;
+        let mut error: CFErrorRef = ptr::null();
+        // SAFETY: as in `encrypt`, with the private key, which the enclave uses; the call
+        // waits for the user when the key's access control asks.
+        let decrypted = unsafe {
+            SecKeyCreateDecryptedData(
+                key.0,
+                kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM,
+                encrypted.0,
+                &raw mut error,
+            )
+        };
+        let decrypted = Owned::new(decrypted, "decrypt with the Secure Enclave key", error)
+            .map_err(|failure| decryption_failure(failure.code, &failure.detail))?;
+        // The framework's copy is wiped when `decrypted` drops, after the one `SecretBytes`
+        // keeps.
+        let decrypted = SecretData(decrypted);
+        Ok(SecretBytes::new(bytes(&decrypted.0).to_vec()))
     }
 
     fn sign(&self, blob: &[u8], to_sign: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {

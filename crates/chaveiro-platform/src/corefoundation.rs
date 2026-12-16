@@ -13,6 +13,8 @@ use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
 use std::ptr;
 
+use zeroize::Zeroize;
+
 pub(crate) type CFTypeRef = *const c_void;
 pub(crate) type CFIndex = isize;
 pub(crate) type CFErrorRef = *const c_void;
@@ -207,6 +209,42 @@ pub(crate) fn bytes(data: &Owned) -> &[u8] {
     // SAFETY: the pointer covers `length` bytes for as long as the CFData lives, which the
     // borrow of `data` guarantees.
     unsafe { std::slice::from_raw_parts(pointer, length) }
+}
+
+/// A secret in a `CFData` this code made or received and alone refers to, wiped before it
+/// is released.
+pub(crate) struct SecretData(pub(crate) Owned);
+
+impl SecretData {
+    /// A mutable `CFData` with a copy of `secret`. Its capacity is `secret`'s length, so the
+    /// one append fills it without growing it, and no copy is left behind in a freed buffer.
+    pub(crate) fn copy_of(secret: &[u8], step: &'static str) -> Result<Self, CfFailure> {
+        // SAFETY: a null allocator is the default one; a non-zero capacity is a fixed
+        // maximum. The result follows the Create rule.
+        let created = unsafe { CFDataCreateMutable(ptr::null(), secret.len() as isize) };
+        let held = Self(Owned::new(created.cast_const(), step, ptr::null())?);
+        // SAFETY: `created` is a valid mutable CFData and `secret` is valid for its length.
+        unsafe { CFDataAppendBytes(created, secret.as_ptr(), secret.len() as isize) };
+        Ok(held)
+    }
+}
+
+impl Drop for SecretData {
+    fn drop(&mut self) {
+        let length = bytes(&self.0).len();
+        if length == 0 {
+            return;
+        }
+        // `CFDataGetBytePtr`, not `CFDataGetMutableBytePtr`: the data
+        // `SecKeyCreateDecryptedData` returns is immutable, and may be a bridged `NSData`
+        // that raises when asked for mutable bytes.
+        let pointer = bytes(&self.0).as_ptr().cast_mut();
+        // SAFETY: this value holds the only reference to the CFData: either it made it, or
+        // `SecKeyCreateDecryptedData` returned it under the Create rule and nothing else
+        // has seen it. Its bytes are writable heap memory that no one else reads, and the
+        // pointer covers the `length` of them read above.
+        unsafe { std::slice::from_raw_parts_mut(pointer, length) }.zeroize();
+    }
 }
 
 /// A `CFString` of `text`.
