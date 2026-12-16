@@ -354,27 +354,7 @@ impl Stream {
     pub(super) fn connect(endpoint: &Endpoint, wait: Duration) -> io::Result<Self> {
         let path = socket_path(endpoint)?;
         let stream = connect_socket(path, wait)?;
-        let user_id = effective_user_id();
-        // Who is listening, from the kernel where it tells, else from the owner of the
-        // socket file: only that user can have bound it.
-        let listener_user_id = match Peer::of_unix_stream(&stream) {
-            Ok(peer) => peer.user_id(),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
-            Err(error) => return Err(error),
-        };
-        let listener_user_id = match listener_user_id {
-            Some(listener_user_id) => listener_user_id,
-            None => fs::metadata(path)?.uid(),
-        };
-        if listener_user_id != user_id {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "(listener of {}): expected uid {user_id} | received: uid {listener_user_id}",
-                    path.display()
-                ),
-            ));
-        }
+        require_own_listener(path, &stream, effective_user_id())?;
         Ok(Self::new(stream))
     }
 
@@ -415,6 +395,65 @@ impl Stream {
         // A closed or broken connection reads at once too: as the end of the stream.
         ready > 0 && poll.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
     }
+}
+
+/// Fails with [`io::ErrorKind::PermissionDenied`] unless the listener at `path`, on the
+/// other end of the freshly connected `stream`, runs as the user `user_id`.
+///
+/// The listener's user comes from the kernel where it tells, else from the owner of the
+/// socket file: only that user can have bound it.
+fn require_own_listener(path: &Path, stream: &UnixStream, user_id: u32) -> io::Result<()> {
+    let listener_user_id = match kernel_listener_user_id(stream) {
+        Ok(listener_user_id) => listener_user_id,
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
+        Err(error) => return Err(error),
+    };
+    let listener_user_id = match listener_user_id {
+        Some(listener_user_id) => listener_user_id,
+        None => fs::metadata(path)?.uid(),
+    };
+    if listener_user_id != user_id {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "(listener of {}): expected uid {user_id} | received: uid {listener_user_id}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The user id of the process that listens on the other end of the freshly connected
+/// `stream`, or `None` where the kernel does not tell.
+///
+/// macOS asks `getpeereid` alone. The full [`Peer`] also reads `LOCAL_PEERPID`, which fails
+/// with `ENOTCONN` once a listener that accepted the connection has closed it, and the
+/// client needs only the user id to decide whether to trust the listener. A listener that
+/// turns clients away right after `accept` must reach them as an ended stream, not as a
+/// failed connect. Linux keeps `SO_PEERCRED` after the peer closes, so there the full
+/// identification is safe.
+#[cfg(target_os = "macos")]
+fn kernel_listener_user_id(stream: &UnixStream) -> io::Result<Option<u32>> {
+    let mut user_id: libc::uid_t = 0;
+    let mut group_id: libc::gid_t = 0;
+    // SAFETY: both outputs are writable and live for the call; the descriptor is open for
+    // as long as `stream` is borrowed.
+    let result =
+        unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut user_id, &raw mut group_id) };
+    if result != 0 {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("(getpeereid): expected the user of a connected listener | received: {error}"),
+        ));
+    }
+    Ok(Some(user_id))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn kernel_listener_user_id(stream: &UnixStream) -> io::Result<Option<u32>> {
+    Peer::of_unix_stream(stream).map(|peer| peer.user_id())
 }
 
 /// Connects to the socket at `path`, waiting at most `wait` while the listener's queue is
@@ -658,6 +697,74 @@ mod tests {
 
         client.stream.shutdown(Shutdown::Write).unwrap();
         assert!(!server.peer_has_hung_up());
+        remove(&endpoint);
+    }
+
+    /// A listener that accepts a connection and closes it before the client asks who
+    /// listens, which macOS answers with `ENOTCONN` to `LOCAL_PEERPID` (#293). The check
+    /// runs after the end of the stream is already visible, so the order is not left to
+    /// chance.
+    #[test]
+    fn the_listener_check_passes_for_a_connection_the_listener_already_closed() {
+        let endpoint = unique_endpoint("closed-before-check");
+        let listener = Listener::bind(&endpoint).unwrap();
+        let stream = connect_socket(path_of(&endpoint), CONNECT_WAIT).unwrap();
+        drop(listener.accept().unwrap());
+        let mut client = Stream::new(stream);
+        wait_for_input(&client);
+
+        let checked = require_own_listener(path_of(&endpoint), &client.stream, effective_user_id());
+        assert!(
+            checked.is_ok(),
+            "(listener check after the listener closed the connection): expected Ok | received: \
+             {checked:?}"
+        );
+        let mut buffer = [0_u8; 16];
+        let read = client.read(&mut buffer).unwrap();
+        assert_eq!(read, 0, "(first read after the listener closed): expected 0 bytes");
+        remove(&endpoint);
+    }
+
+    #[test]
+    fn a_listener_that_closes_every_connection_at_once_gives_clients_an_ended_stream() {
+        const CLIENTS: usize = 50;
+        let endpoint = unique_endpoint("accept-and-close");
+        let listener = Arc::new(Listener::bind(&endpoint).unwrap());
+        let turning_away = Arc::clone(&listener);
+        let turned_away = std::thread::spawn(move || {
+            for _ in 0..CLIENTS {
+                drop(turning_away.accept().unwrap());
+            }
+        });
+
+        for client_number in 0..CLIENTS {
+            let mut client = Stream::connect(&endpoint, CONNECT_WAIT).unwrap_or_else(|error| {
+                panic!("(connect #{client_number} to a listener that closes at once): expected a stream | received: {error}")
+            });
+            let mut buffer = [0_u8; 16];
+            let read = client.read(&mut buffer).unwrap();
+            assert_eq!(read, 0, "(first read #{client_number}): expected 0 bytes");
+        }
+        turned_away.join().unwrap();
+        remove(&endpoint);
+    }
+
+    #[test]
+    fn the_listener_check_refuses_a_listener_of_another_user() {
+        let endpoint = unique_endpoint("other-user");
+        let listener = Listener::bind(&endpoint).unwrap();
+        let client = Stream::connect(&endpoint, CONNECT_WAIT).unwrap();
+        let _server = listener.accept().unwrap();
+        let own = effective_user_id();
+
+        let error = require_own_listener(path_of(&endpoint), &client.stream, own.wrapping_add(1))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "received: {error}");
+        let expected = format!("expected uid {} | received: uid {own}", own.wrapping_add(1));
+        assert!(
+            error.to_string().contains(&expected),
+            "(refusal): expected `{expected}` | received: {error}"
+        );
         remove(&endpoint);
     }
 
