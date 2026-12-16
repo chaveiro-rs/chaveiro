@@ -6422,10 +6422,8 @@ mod tests {
         for password_after_restart in [true, false] {
             let dialog =
                 speaking(English, || quick_unlock_warning(1_209_600, password_after_restart));
-            let shared = chaveiro_core::quick_unlock::warning(
-                Duration::from_secs(1_209_600),
-                !password_after_restart,
-            );
+            let shared = chaveiro_core::quick_unlock::Mechanism::of_this_system()
+                .warning(Duration::from_secs(1_209_600), !password_after_restart);
             assert_eq!(dialog, shared, "(en, password after restart {password_after_restart})");
         }
     }
