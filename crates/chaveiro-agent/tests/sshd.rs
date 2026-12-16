@@ -829,7 +829,18 @@ fn logs_in_with_a_security_key(label: &str, algorithm: &str, device: ScriptedAut
     let user = current_user(&sandbox.directory);
     let sshd = Sshd::start(&openssh, &sandbox.directory, &user, algorithm, &sandbox.public_key);
 
-    let login = log_in(&openssh, &sandbox, &user, sshd.port, algorithm);
+    // Whatever the agent lists, not `-i <id_fido_sk.pub>`: OpenSSH 10.5 takes an sk
+    // identity file for a key that lives on an authenticator, and skips it when it has no
+    // provider (the agent's key is then never matched). A user with the key only in the
+    // agent logs in this way.
+    let login = log_in_offering(
+        &openssh,
+        &sandbox,
+        &user,
+        sshd.port,
+        algorithm,
+        &Offer::EverythingTheAgentLists,
+    );
 
     assert_logged_in_with_the_key(&sandbox, &sshd, &user, algorithm, &login, "none");
     let asked_of_the_device = device.seen();
