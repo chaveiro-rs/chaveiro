@@ -285,7 +285,14 @@ fn part_name(part: &ItemPart) -> Option<String> {
         ItemPart::Field { name } => tr!("field {name}", name = quoted(name)),
         ItemPart::HiddenField { name } => tr!("hidden field {name}", name = quoted(name)),
         ItemPart::Checkbox { name } => tr!("checkbox {name}", name = quoted(name)),
-        ItemPart::Other => return None,
+        // What an edit of an item writes. The terminal asks about a merge, never about an
+        // edit, so the daemon sends none of these here; one that comes is shown in English.
+        ItemPart::UriOrder
+        | ItemPart::FieldOrder
+        | ItemPart::FieldRemoval { .. }
+        | ItemPart::NoLongerFavorite
+        | ItemPart::Policy
+        | ItemPart::Other => return None,
     })
 }
 

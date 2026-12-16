@@ -887,7 +887,8 @@ pub enum LeftBehind {
 }
 
 /// A part of an item, named without its value: what a merge changes in the item it goes
-/// into, and what it leaves out or replaces. The prompter words it in its own language;
+/// into, what it leaves out or replaces, and what an edit of an item writes. The prompter
+/// words it in its own language;
 /// a custom field's name is the user's own text and is shown as they wrote it.
 ///
 /// Never holds a value, only the name of the part.
@@ -972,6 +973,19 @@ pub enum ItemPart {
         /// Its name, as the user wrote it.
         name: String,
     },
+    /// The order of the URIs of a login, when an edit changes only that.
+    UriOrder,
+    /// The order of the custom fields of an item.
+    FieldOrder,
+    /// The removal of a custom field of an item.
+    FieldRemoval {
+        /// Its name, as the user wrote it.
+        name: String,
+    },
+    /// An item that stops being a favorite.
+    NoLongerFavorite,
+    /// The policy an SSH key item carries, when an edit writes it without a setting changing.
+    Policy,
     /// A part from a newer daemon. Its words are in the `what` beside it.
     #[serde(other)]
     Other,
@@ -980,8 +994,11 @@ pub enum ItemPart {
 /// Why the daemon did not take an answer, for the sentences a terminal words itself. The
 /// English text of each is in the `message` of [`Verdict::Rejected`] beside it.
 ///
-/// A prompter never sees this on its wire: it shows the message. The daemon hands it to a
-/// terminal client, which words it in the language of its user.
+/// A prompter never sees this on its wire: a field it did not know would fail the verdict
+/// and turn a retry into a denial. It finds the reason by the English words of the message
+/// ([`Rejection::from_english`]) and words it in its own language, or shows the message as
+/// it came. The daemon hands the reason itself to a terminal client, which words it in the
+/// language of its user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "kebab-case")]
 pub enum Rejection {
@@ -1026,6 +1043,31 @@ impl Rejection {
             Self::Other => "",
         }
     }
+
+    /// The reason whose English words are exactly `message`, if there is one.
+    ///
+    /// This is how a prompter words a rejection in its own language without a new field on
+    /// its wire: an old prompter would refuse a [`Verdict`] with a field it does not know,
+    /// and that would turn a retry into a denial. A message that is no reason's words (a
+    /// sentence with a number in it, one from a newer daemon) gives `None` and is shown as
+    /// it came.
+    #[must_use]
+    pub fn from_english(message: &str) -> Option<Self> {
+        Self::KNOWN.into_iter().find(|reason| reason.english() == message)
+    }
+
+    /// Every reason a daemon sends, which is every one but [`Rejection::Other`].
+    pub const KNOWN: [Self; 9] = [
+        Self::WrongPassphrase,
+        Self::WrongMasterPassword,
+        Self::WrongLoginSecret,
+        Self::CodeNotAccepted,
+        Self::TypeMasterPassword,
+        Self::TypePassphrase,
+        Self::TypeCode,
+        Self::TypeNewPassword,
+        Self::EmptyNewPassword,
+    ];
 }
 
 /// The SSH user certificate an [`Action::SshLogin`] presents. The daemon has not verified
@@ -1426,7 +1468,7 @@ pub enum Verdict {
         message: String,
         /// Why, for a daemon to hand to a terminal client that words it in its own language.
         /// Never on the wire to a prompter: [`Verdict`] is read and written as before, and
-        /// a prompter shows `message`.
+        /// a prompter words `message` by [`Rejection::from_english`].
         #[serde(skip)]
         reason: Option<Rejection>,
     },
@@ -2658,6 +2700,11 @@ mod tests {
             named(ItemPart::Field { name: "team".into() }, "field", "team"),
             named(ItemPart::HiddenField { name: "pin".into() }, "hidden-field", "pin"),
             named(ItemPart::Checkbox { name: "ok".into() }, "checkbox", "ok"),
+            plain(ItemPart::UriOrder, "uri-order"),
+            plain(ItemPart::FieldOrder, "field-order"),
+            named(ItemPart::FieldRemoval { name: "old".into() }, "field-removal", "old"),
+            plain(ItemPart::NoLongerFavorite, "no-longer-favorite"),
+            plain(ItemPart::Policy, "policy"),
         ]
     }
 
@@ -2710,6 +2757,62 @@ mod tests {
         assert_eq!(older, LoginChange::Named { what: "notes".into(), part: None });
     }
 
+    /// #397, a mixed install: what a prompter written before the parts and the reasons does
+    /// with the lines of a daemon that sends them. The shapes below are the contract as it
+    /// stood, with the same `deny_unknown_fields` the real types have.
+    ///
+    /// - A verdict line is the line it always was: a refusal to try again stays a retry.
+    /// - A change without a part is the line it always was, so a request that names nothing
+    ///   with a part is read.
+    /// - A change with a part is refused, which ends the dialog as a denial: the prompter
+    ///   and the daemon ship together, and a daemon older than its prompter sends none.
+    #[test]
+    fn a_prompter_before_the_parts_reads_what_it_always_read_and_refuses_a_part() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "verdict", rename_all = "kebab-case", deny_unknown_fields)]
+        enum VerdictBefore {
+            Accepted,
+            Rejected { message: String },
+            Cancelled,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "change", rename_all = "kebab-case", deny_unknown_fields)]
+        enum ChangeBefore {
+            Named { what: String },
+        }
+
+        let rejected = Verdict::Rejected {
+            message: Rejection::WrongMasterPassword.english().into(),
+            reason: Some(Rejection::WrongMasterPassword),
+        };
+        let line = serde_json::to_string(&rejected).unwrap();
+        assert_eq!(
+            serde_json::from_str::<VerdictBefore>(&line).unwrap(),
+            VerdictBefore::Rejected { message: "Wrong master password. Try again.".into() },
+            "(verdict line read by an older prompter): expected a retry"
+        );
+
+        let without =
+            serde_json::to_string(&LoginChange::Named { what: "notes".into(), part: None })
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChangeBefore>(&without).unwrap(),
+            ChangeBefore::Named { what: "notes".into() },
+            "(change without a part read by an older prompter)"
+        );
+
+        let with = serde_json::to_string(&LoginChange::Named {
+            what: "notes".into(),
+            part: Some(ItemPart::Notes),
+        })
+        .unwrap();
+        let refused = serde_json::from_str::<ChangeBefore>(&with).unwrap_err().to_string();
+        assert!(
+            refused.contains("unknown field `part`"),
+            "(change with a part read by an older prompter): expected it refused for the part | received: {refused}"
+        );
+    }
+
     #[test]
     fn what_a_merge_leaves_out_or_replaces_has_a_part_on_the_wire() {
         let left_out = LeftBehind::LeftOut {
@@ -2746,6 +2849,7 @@ mod tests {
 
     #[test]
     fn every_rejection_has_a_stable_wire_form_and_its_english_sentence() {
+        let mut listed = 0;
         for (reason, name, english) in [
             (Rejection::WrongPassphrase, "wrong-passphrase", "Wrong passphrase. Try again."),
             (
@@ -2777,13 +2881,46 @@ mod tests {
             assert_eq!(serde_json::to_value(reason).unwrap(), json, "(wire form of {reason:?})");
             assert_eq!(serde_json::from_value::<Rejection>(json).unwrap(), reason);
             assert_eq!(reason.english(), english, "(English sentence of {reason:?})");
+            assert!(
+                Rejection::KNOWN.contains(&reason),
+                "(Rejection::KNOWN): expected {reason:?} listed"
+            );
+            listed += 1;
         }
+        assert_eq!(
+            listed,
+            Rejection::KNOWN.len(),
+            "(Rejection::KNOWN): expected exactly the reasons of the table"
+        );
         assert_eq!(
             serde_json::from_value::<Rejection>(serde_json::json!({ "reason": "locked-out" }))
                 .unwrap(),
             Rejection::Other,
             "(unknown reason): expected the catch-all variant"
         );
+    }
+
+    /// #397: a prompter finds the reason of a message by its English words, since the reason
+    /// is not on its wire.
+    #[test]
+    fn a_message_is_the_english_of_the_one_reason_it_says() {
+        for reason in Rejection::KNOWN {
+            assert_eq!(
+                Rejection::from_english(reason.english()),
+                Some(reason),
+                "(reason of {:?})",
+                reason.english()
+            );
+        }
+        for message in
+            ["", "Wrong PIN. Tries left: 7.", "Wrong passphrase.", "wrong passphrase. try again."]
+        {
+            assert_eq!(
+                Rejection::from_english(message),
+                None,
+                "(reason of {message:?}): expected none for words that are no reason's"
+            );
+        }
     }
 
     #[test]

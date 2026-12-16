@@ -764,6 +764,42 @@ msgid "The two passwords differ. Type the same password in both fields."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Wrong passphrase. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Wrong master password. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Wrong email or master password. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "That code was not accepted. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the master password."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the passphrase."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the code."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the new password, twice."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type a password: the database needs one."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "{path} (made now)"
 msgstr ""
 
@@ -1173,6 +1209,26 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "the checkbox “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "URI order"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "custom field order"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "removal of field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "no longer a favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "policy"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

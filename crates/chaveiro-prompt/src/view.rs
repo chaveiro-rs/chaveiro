@@ -14,7 +14,7 @@ use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
     Action, Ask, CodeSource, ItemKind, ItemPart, KeyPolicyChanges, KeySource, LeftBehind,
     LoginCertificate, LoginChange, Origin, PolicyChange, PolicySetting, Process, PromptRequest,
-    Subject, UnapprovedVaultSource,
+    Rejection, Subject, UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -1148,6 +1148,34 @@ pub fn new_passwords_differ() -> &'static str {
     tr!("The two passwords differ. Type the same password in both fields.")
 }
 
+/// What the error line says after the daemon refused an answer: `message` in the language of
+/// the dialog when it is the English of a reason the daemon names, else as it came (a
+/// sentence with a number in it, the line of a check, a sentence of a newer daemon).
+///
+/// The reason is not on the wire of a prompter, so it is found by the English words: a
+/// prompter that read a field it did not know would fail the verdict, and a retry would end
+/// as a denial.
+#[must_use]
+pub fn rejection_words(message: &str) -> String {
+    let Some(reason) = Rejection::from_english(message) else {
+        return message.to_owned();
+    };
+    // One call of `tr!` per sentence: the catalogs are built from the literals.
+    match reason {
+        Rejection::WrongPassphrase => tr!("Wrong passphrase. Try again."),
+        Rejection::WrongMasterPassword => tr!("Wrong master password. Try again."),
+        Rejection::WrongLoginSecret => tr!("Wrong email or master password. Try again."),
+        Rejection::CodeNotAccepted => tr!("That code was not accepted. Try again."),
+        Rejection::TypeMasterPassword => tr!("Type the master password."),
+        Rejection::TypePassphrase => tr!("Type the passphrase."),
+        Rejection::TypeCode => tr!("Type the code."),
+        Rejection::TypeNewPassword => tr!("Type the new password, twice."),
+        Rejection::EmptyNewPassword => tr!("Type a password: the database needs one."),
+        Rejection::Other => return message.to_owned(),
+    }
+    .to_owned()
+}
+
 /// The last part of `path`, whichever separator it uses: what a headline names a file by.
 fn file_name_of(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
@@ -1422,9 +1450,30 @@ fn part_words(part: &ItemPart) -> Option<FieldWords> {
                 with_article: tr!("the checkbox \u{201c}{name}\u{201d}", name = name),
             });
         }
-        ItemPart::Other => return None,
+        // What an edit writes is worded by `edit_part_words`, not by the name of a field.
+        ItemPart::UriOrder
+        | ItemPart::FieldOrder
+        | ItemPart::FieldRemoval { .. }
+        | ItemPart::NoLongerFavorite
+        | ItemPart::Policy
+        | ItemPart::Other => return None,
     };
     Some(field_words(english))
+}
+
+/// How a name in the `Also` line of a save reads in the language of the dialog: what an edit
+/// writes, or a part of an item; `None` for a part this version does not know.
+fn named_change_words(part: &ItemPart) -> Option<String> {
+    Some(match part {
+        ItemPart::UriOrder => tr!("URI order").to_owned(),
+        ItemPart::FieldOrder => tr!("custom field order").to_owned(),
+        ItemPart::FieldRemoval { name } => {
+            tr!("removal of field \u{201c}{name}\u{201d}", name = name)
+        }
+        ItemPart::NoLongerFavorite => tr!("no longer a favorite").to_owned(),
+        ItemPart::Policy => tr!("policy").to_owned(),
+        other => return part_words(other).map(|words| words.bare),
+    })
 }
 
 /// The word on the button that refuses. Unlocking, logging in, editing a policy and
@@ -1494,10 +1543,9 @@ fn login_change_facts(changes: &[LoginChange]) -> Vec<Fact> {
             // A part the dialog knows is worded in its language; a name with no part, or a
             // part from a newer daemon, is the daemon's English as it came.
             LoginChange::Named { what, part } => {
-                named.push(match part.as_ref().and_then(part_words) {
-                    Some(words) => words.bare,
-                    None => what.clone(),
-                })
+                named.push(
+                    part.as_ref().and_then(named_change_words).unwrap_or_else(|| what.clone()),
+                );
             }
             LoginChange::Brand { brand } => {
                 lines.push(fact(tr!("Brand"), quoted_or_removed(brand)));
@@ -3899,6 +3947,94 @@ mod tests {
             ["o a new thing; o item em que é mesclado mantém o seu"],
             "(pt-BR left out): expected the unknown part by its English words"
         );
+    }
+
+    /// #397: what a save names is worded in the language of the dialog from its part, a name
+    /// without a part or with one this dialog lacks is the daemon's English, and a custom
+    /// field's name stays as written.
+    #[test]
+    fn the_names_a_save_writes_are_worded_in_the_language_of_the_dialog() {
+        let named = |what: &str, part| LoginChange::Named { what: what.into(), part };
+        let save = Action::SaveLogin {
+            new: false,
+            changes: vec![
+                named("password", Some(ItemPart::Password)),
+                named("TOTP", Some(ItemPart::Totp)),
+                named("URI order", Some(ItemPart::UriOrder)),
+                named("custom field order", Some(ItemPart::FieldOrder)),
+                named("removal of field {x}", Some(ItemPart::FieldRemoval { name: "{x}".into() })),
+                named("no longer a favorite", Some(ItemPart::NoLongerFavorite)),
+                named("policy", Some(ItemPart::Policy)),
+                named("hidden field pin", Some(ItemPart::HiddenField { name: "pin".into() })),
+                named("notes", None),
+                named("a new thing", Some(ItemPart::Other)),
+            ],
+        };
+        let request = vault_write_request(Ask::MasterPassword, save);
+        let also = |view: &PromptView| {
+            change_lines(view)
+                .into_iter()
+                .find(|(label, _)| ["Also", "Também"].contains(label))
+                .map(|(_, value)| value.to_owned())
+        };
+        assert_eq!(
+            also(&describe(&request)).as_deref(),
+            Some(
+                "password, TOTP code, URI order, custom field order, removal of field \u{201c}{x}\u{201d}, no longer a favorite, policy, hidden field \u{201c}pin\u{201d}, notes, a new thing"
+            ),
+            "(English dialog): expected the parts worded as the daemon words them, in place"
+        );
+        let view =
+            chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                describe(&request)
+            });
+        assert_eq!(
+            also(&view).as_deref(),
+            Some(
+                "senha, c\u{f3}digo TOTP, ordem dos URIs, ordem dos campos personalizados, remo\u{e7}\u{e3}o do campo \u{201c}{x}\u{201d}, n\u{e3}o \u{e9} mais favorito, pol\u{ed}tica, campo oculto \u{201c}pin\u{201d}, notes, a new thing"
+            ),
+            "(pt-BR dialog): expected the parts worded, the part-less and unknown names as the daemon words them"
+        );
+    }
+
+    /// #397: the sentence of a refusal is worded in the language of the dialog when it is a
+    /// reason the daemon names, and shown as it came when it is not.
+    #[test]
+    fn a_refusal_the_daemon_names_is_worded_in_the_language_of_the_dialog() {
+        let portuguese = |message: &str| {
+            chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                rejection_words(message)
+            })
+        };
+        for (reason, expected) in [
+            (Rejection::WrongPassphrase, "Frase secreta incorreta. Tente de novo."),
+            (Rejection::WrongMasterPassword, "Senha mestra incorreta. Tente de novo."),
+            (Rejection::WrongLoginSecret, "E-mail ou senha mestra incorretos. Tente de novo."),
+            (Rejection::CodeNotAccepted, "Esse c\u{f3}digo n\u{e3}o foi aceito. Tente de novo."),
+            (Rejection::TypeMasterPassword, "Digite a senha mestra."),
+            (Rejection::TypePassphrase, "Digite a frase secreta."),
+            (Rejection::TypeCode, "Digite o c\u{f3}digo."),
+            (Rejection::TypeNewPassword, "Digite a nova senha, duas vezes."),
+            (Rejection::EmptyNewPassword, "Digite uma senha: o banco de dados precisa de uma."),
+        ] {
+            assert_eq!(
+                portuguese(reason.english()),
+                expected,
+                "(pt-BR dialog, refusal {reason:?})"
+            );
+            assert_eq!(
+                rejection_words(reason.english()),
+                reason.english(),
+                "(English dialog, refusal {reason:?}): expected the sentence of the daemon"
+            );
+        }
+        for message in ["Wrong PIN. Tries left: 7.", "Windows Hello was cancelled.", ""] {
+            assert_eq!(
+                portuguese(message),
+                message,
+                "(pt-BR dialog): expected a sentence no reason names to be shown as it came"
+            );
+        }
     }
 
     /// #397: a custom field's name is shown as the user wrote it, between quotes, whatever it

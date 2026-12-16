@@ -579,6 +579,33 @@ msgstr "Não movido"
 msgid "The two passwords differ. Type the same password in both fields."
 msgstr "As duas senhas são diferentes. Digite a mesma senha nos dois campos."
 
+msgid "Wrong passphrase. Try again."
+msgstr "Frase secreta incorreta. Tente de novo."
+
+msgid "Wrong master password. Try again."
+msgstr "Senha mestra incorreta. Tente de novo."
+
+msgid "Wrong email or master password. Try again."
+msgstr "E-mail ou senha mestra incorretos. Tente de novo."
+
+msgid "That code was not accepted. Try again."
+msgstr "Esse código não foi aceito. Tente de novo."
+
+msgid "Type the master password."
+msgstr "Digite a senha mestra."
+
+msgid "Type the passphrase."
+msgstr "Digite a frase secreta."
+
+msgid "Type the code."
+msgstr "Digite o código."
+
+msgid "Type the new password, twice."
+msgstr "Digite a nova senha, duas vezes."
+
+msgid "Type a password: the database needs one."
+msgstr "Digite uma senha: o banco de dados precisa de uma."
+
 msgid "{path} (made now)"
 msgstr "{path} (criado agora)"
 
@@ -887,6 +914,21 @@ msgstr "caixa de seleção “{name}”"
 
 msgid "the checkbox “{name}”"
 msgstr "a caixa de seleção “{name}”"
+
+msgid "URI order"
+msgstr "ordem dos URIs"
+
+msgid "custom field order"
+msgstr "ordem dos campos personalizados"
+
+msgid "removal of field “{name}”"
+msgstr "remoção do campo “{name}”"
+
+msgid "no longer a favorite"
+msgstr "não é mais favorito"
+
+msgid "policy"
+msgstr "política"
 
 msgid "Cancel"
 msgstr "Cancelar"
