@@ -15,8 +15,15 @@
   - An install or an upgrade while a program runs goes through Windows Installer's Restart
     Manager: the interactive wizard lists what it finds in its "files in use" page, and a
     quiet install closes it, as it does the WSL relay. Neither schedules a reboot to replace a
-    program. The agent is not found: it restricts access to its own process, so it keeps
-    running its old program (measured on Windows 11; docs/install.md says to stop it first).
+    program. The agent is not found: it restricts access to its own process, so Restart
+    Manager cannot list it (measured on Windows 11).
+  - So the installer stops the agent itself, through its control channel: the installed
+    `chaveiro stop` with its force option, run before the old files are replaced (StopAgent
+    below). (A double hyphen cannot appear in an XML comment, hence no option spelled out.) The process access list stays as it is. The agent's pipe admits only its own
+    user, so the action runs as the installing user (an immediate action does, whatever the
+    elevation) and not as SYSTEM. It never fails the install: WixQuietExec writes the
+    command's output and exit status to the installer log, and Return="ignore" goes on.
+    The agent is not started again; docs/install.md says how.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
@@ -48,6 +55,25 @@
     <Feature Id="Programs" Title="chaveiro" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="ProgramFiles" />
     </Feature>
+
+    <!-- Stops a running agent before RemoveExistingProducts (an upgrade) or InstallValidate
+         (a repair or an uninstall) touches the installed programs, which are still the old
+         ones at that point. The force option of `stop` asks the agent to lock its keys and
+         exit, waits for the process to be gone, and ends it only when it does not answer:
+         replacing the program under a running agent is what this prevents.
+
+         Not on a first install (nothing of ours is there yet). WixQuietExec reads its command
+         line from WixQuietExecCmdLine, runs it with no console window, and logs its output.
+         A missing program or a failed stop is logged and ignored: it must not fail the
+         install. Not deferred: a deferred action runs inside the install script, after
+         RemoveExistingProducts has already removed the old files unless that action is
+         moved after InstallInitialize, which changes how components shared with the old
+         product are costed. -->
+    <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[INSTALLFOLDER]chaveiro.exe&quot; stop --force" Before="StopAgent" Sequence="execute" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+    <CustomAction Id="StopAgent" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="StopAgent" Before="RemoveExistingProducts" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+    </InstallExecuteSequence>
   </Package>
 
   <Fragment>

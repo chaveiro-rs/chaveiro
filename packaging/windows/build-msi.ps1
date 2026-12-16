@@ -4,9 +4,10 @@
 #
 #   build-msi.ps1 -Version 0.1.0 -Architecture x64 -ProgramsDir <unpacked archive> -Output chaveiro.msi
 #
-# Needs `wix` (the WiX v6 dotnet tool) on the PATH, with the WixToolset.UI.wixext extension
-# added: `dotnet tool install --global wix --version 6.0.2` and
-# `wix extension add --global WixToolset.UI.wixext/6.0.2`.
+# Needs `wix` (the WiX v6 dotnet tool) on the PATH, with the WixToolset.UI.wixext and
+# WixToolset.Util.wixext extensions added: `dotnet tool install --global wix --version 6.0.2`,
+# `wix extension add --global WixToolset.UI.wixext/6.0.2` and
+# `wix extension add --global WixToolset.Util.wixext/6.0.2`.
 [CmdletBinding()]
 param(
     # The workspace version. An MSI version has three numeric fields, so a pre-release
@@ -51,6 +52,7 @@ try {
         -arch $Architecture `
         -pdbtype none `
         -ext WixToolset.UI.wixext `
+        -ext WixToolset.Util.wixext `
         -d "Version=$Version" `
         -d "BinDir=$((Resolve-Path -LiteralPath $ProgramsDir).Path)" `
         -d "LicenseRtf=$rtfPath" `

@@ -485,8 +485,11 @@ jobs:
           dotnet tool install wix --version $env:WIX_VERSION --tool-path $tools
           if ($LASTEXITCODE -ne 0) { throw "(dotnet tool install wix): expected exit status 0 | received: $LASTEXITCODE" }
           $tools | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          & "$tools\wix.exe" extension add --global "WixToolset.UI.wixext/$env:WIX_VERSION"
-          if ($LASTEXITCODE -ne 0) { throw "(wix extension add): expected exit status 0 | received: $LASTEXITCODE" }
+          # UI: the wizard. Util: WixQuietExec, which stops the agent before an upgrade.
+          foreach ($extension in 'WixToolset.UI.wixext', 'WixToolset.Util.wixext') {
+            & "$tools\wix.exe" extension add --global "$extension/$env:WIX_VERSION"
+            if ($LASTEXITCODE -ne 0) { throw "(wix extension add $extension): expected exit status 0 | received: $LASTEXITCODE" }
+          }
       - name: Build the MSI
         run: |
           $unpacked = Join-Path $env:RUNNER_TEMP unpacked
