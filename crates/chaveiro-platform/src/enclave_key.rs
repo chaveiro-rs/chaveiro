@@ -204,11 +204,32 @@ const ERR_SEC_INTERACTION_NOT_ALLOWED: isize = -25_308;
 const ERR_SEC_ITEM_NOT_FOUND: isize = -25_300;
 /// `LAErrorBiometryNotEnrolled`.
 const LA_ERROR_BIOMETRY_NOT_ENROLLED: isize = -7;
+/// `errSecParam`: what the framework answers for bytes that are no key.
+const ERR_SEC_PARAM: isize = -50;
+/// `errSecDecode`.
+const ERR_SEC_DECODE: isize = -26_275;
 
 /// The failure of a signature the framework refused with `code` and `detail`.
 #[must_use]
 pub fn signing_failure(code: Option<isize>, detail: &str) -> EnclaveFailure {
     prompted_failure("signature", "a signature", code, detail)
+}
+
+/// The failure of loading a key from its blob, as the framework worded it in `message`.
+///
+/// Only the codes that say the blob is not a key of this enclave (`errSecParam`,
+/// `errSecDecode`, `errSecItemNotFound`) are [`EnclaveFailure::BlobRejected`], which callers
+/// act on by deleting what depended on the key. Any other code is a call that may work
+/// later, such as the token daemon not being ready early in a login, and is
+/// [`EnclaveFailure::Failed`]: it must never cost anyone their envelope.
+#[must_use]
+pub fn load_failure(code: Option<isize>, message: String) -> EnclaveFailure {
+    match code {
+        Some(ERR_SEC_PARAM | ERR_SEC_DECODE | ERR_SEC_ITEM_NOT_FOUND) => {
+            EnclaveFailure::BlobRejected(message)
+        }
+        _ => EnclaveFailure::Failed(message),
+    }
 }
 
 /// The failure of a decryption the framework refused with `code` and `detail`.

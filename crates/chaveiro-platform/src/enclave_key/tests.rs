@@ -57,6 +57,34 @@ fn every_code_the_framework_answers_to_a_decryption_maps_to_the_failure_quick_un
 }
 
 #[test]
+fn only_the_codes_of_a_blob_that_is_no_key_make_a_load_failure_a_rejected_blob() {
+    // A rejected blob costs the caller its envelope, so a load that fails for a reason that
+    // may pass (the token daemon not ready, an XPC error, no code at all) stays `Failed`.
+    let table: [(Option<isize>, &str); 9] = [
+        (Some(-50), "BlobRejected"),
+        (Some(-26_275), "BlobRejected"),
+        (Some(-25_300), "BlobRejected"),
+        (Some(-25_308), "Failed"),
+        (Some(-128), "Failed"),
+        (Some(-108), "Failed"),
+        (Some(-4), "Failed"),
+        (Some(1), "Failed"),
+        (None, "Failed"),
+    ];
+    for (code, expected) in table {
+        let kind =
+            match load_failure(code, "(Secure Enclave): expected to load | received: x".into()) {
+                EnclaveFailure::BlobRejected(_) => "BlobRejected",
+                EnclaveFailure::Failed(_) => "Failed",
+                other => panic!(
+                    "(load code {code:?}): expected BlobRejected | Failed | received: {other:?}"
+                ),
+            };
+        assert_eq!(kind, expected, "(load code {code:?}): expected the failure the table names");
+    }
+}
+
+#[test]
 fn a_decryption_failure_names_what_was_expected_and_what_the_system_said() {
     for code in [Some(-128), Some(-25_293), Some(-25_300), Some(-25_308), Some(-50), None] {
         let text = decryption_failure(code, "OSStatus -50 - the text").to_string();

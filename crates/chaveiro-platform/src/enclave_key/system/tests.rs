@@ -113,17 +113,16 @@ fn a_blob_that_is_not_a_key_neither_encrypts_nor_decrypts() {
     let Some(created) = unprompted_key("encrypt refusal") else { return };
     let sealed = SystemEnclaveKeys.encrypt(&created.blob, b"x").unwrap();
     for blob in [vec![0x5a; 40], Vec::new()] {
+        let encrypted = SystemEnclaveKeys.encrypt(&blob, b"x");
         assert!(
-            matches!(SystemEnclaveKeys.encrypt(&blob, b"x"), Err(EnclaveFailure::BlobRejected(_))),
-            "(encryption with a blob of {} bytes that is no key): expected BlobRejected",
+            matches!(encrypted, Err(EnclaveFailure::BlobRejected(_))),
+            "(encryption with a blob of {} bytes that is no key): expected BlobRejected | received: {encrypted:?}",
             blob.len()
         );
+        let decrypted = SystemEnclaveKeys.decrypt(&blob, &sealed);
         assert!(
-            matches!(
-                SystemEnclaveKeys.decrypt(&blob, &sealed),
-                Err(EnclaveFailure::BlobRejected(_))
-            ),
-            "(decryption with a blob of {} bytes that is no key): expected BlobRejected",
+            matches!(decrypted, Err(EnclaveFailure::BlobRejected(_))),
+            "(decryption with a blob of {} bytes that is no key): expected BlobRejected | received: {decrypted:?}",
             blob.len()
         );
     }
