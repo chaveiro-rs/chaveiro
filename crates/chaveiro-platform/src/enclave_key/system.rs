@@ -26,7 +26,7 @@ use chaveiro_core::secret::SecretBytes;
 
 use super::{
     CreatedEnclaveKey, EnclaveAccess, EnclaveFailure, EnclaveKeys, P256_POINT_LENGTH,
-    decryption_failure, load_failure, signing_failure,
+    blob_shape_failure, decryption_failure, load_failure, signing_failure,
 };
 use crate::corefoundation::{
     CFDataRef, CFDictionaryGetValue, CFDictionaryRef, CFErrorRef, CFRetain, CFStringRef, CFTypeRef,
@@ -119,6 +119,16 @@ impl SystemEnclaveKeys {
         let exported = unsafe { SecKeyCopyExternalRepresentation(public.0, &raw mut error) };
         let exported = Owned::new(exported, "export the key's public half", error)?;
         Ok(bytes(&exported).to_vec())
+    }
+
+    /// The key of a blob the caller will encrypt or decrypt with. A load that fails for any
+    /// other reason than a blob that is no key must not read as a key that is gone: the
+    /// caller deletes the envelope for that.
+    fn load_for_use(blob: &[u8]) -> Result<Owned, EnclaveFailure> {
+        if let Some(refusal) = blob_shape_failure(blob) {
+            return Err(refusal);
+        }
+        Self::load(blob).map_err(|failure| load_failure(failure.code, failure.to_string()))
     }
 
     /// The key the blob gives back.
@@ -228,8 +238,7 @@ impl EnclaveKeys for SystemEnclaveKeys {
     }
 
     fn encrypt(&self, blob: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
-        let private =
-            Self::load(blob).map_err(|failure| load_failure(failure.code, failure.to_string()))?;
+        let private = Self::load_for_use(blob)?;
         let failed = |failure: CfFailure| EnclaveFailure::Failed(failure.to_string());
         // SAFETY: `private` is a valid SecKey; the result follows the Copy rule.
         let public = unsafe { SecKeyCopyPublicKey(private.0) };
@@ -254,10 +263,7 @@ impl EnclaveKeys for SystemEnclaveKeys {
     }
 
     fn decrypt(&self, blob: &[u8], ciphertext: &[u8]) -> Result<SecretBytes, EnclaveFailure> {
-        // A load that fails for any other reason than a blob that is no key must not read
-        // as a key that is gone: the caller deletes the envelope for that.
-        let key =
-            Self::load(blob).map_err(|failure| load_failure(failure.code, failure.to_string()))?;
+        let key = Self::load_for_use(blob)?;
         let encrypted = data(ciphertext, "copy the data to decrypt")
             .map_err(|failure| EnclaveFailure::Failed(failure.to_string()))?;
         let mut error: CFErrorRef = ptr::null();

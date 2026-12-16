@@ -62,8 +62,9 @@ fn only_the_codes_of_a_blob_that_is_no_key_make_a_load_failure_a_rejected_blob()
     // may pass (the token daemon not ready, an XPC error, no code at all) stays `Failed`.
     let table: [(Option<isize>, &str); 10] = [
         (Some(-50), "BlobRejected"),
-        // CryptoTokenKit's "corrupted objectID detected", as a garbage blob gets on macOS.
-        (Some(-3), "BlobRejected"),
+        // CryptoTokenKit's TKErrorCodeCorruptedData ("corrupted objectID detected"), as a
+        // garbage blob gets on macOS: the code comes without its domain, so it is not enough.
+        (Some(-3), "Failed"),
         (Some(-26_275), "BlobRejected"),
         (Some(-25_300), "BlobRejected"),
         (Some(-25_308), "Failed"),
@@ -83,6 +84,31 @@ fn only_the_codes_of_a_blob_that_is_no_key_make_a_load_failure_a_rejected_blob()
                 ),
             };
         assert_eq!(kind, expected, "(load code {code:?}): expected the failure the table names");
+    }
+}
+
+#[test]
+fn a_blob_of_no_bytes_or_more_than_the_callers_store_is_refused_before_the_framework() {
+    for length in [0, 65_536, 100_000] {
+        let blob = vec![1; length];
+        let Some(EnclaveFailure::BlobRejected(reason)) = blob_shape_failure(&blob) else {
+            panic!(
+                "(blob of {length} bytes): expected BlobRejected | received: {:?}",
+                blob_shape_failure(&blob)
+            );
+        };
+        assert!(
+            reason.starts_with("(Secure Enclave key blob): expected 1 to 65535 bytes")
+                && reason.ends_with(&format!("received: {length} bytes")),
+            "(blob of {length} bytes): expected the limits and the length | received: {reason}"
+        );
+    }
+    for length in [1, 40, 65_535] {
+        assert_eq!(
+            blob_shape_failure(&vec![1; length]),
+            None,
+            "(blob of {length} bytes): expected it left to the framework"
+        );
     }
 }
 

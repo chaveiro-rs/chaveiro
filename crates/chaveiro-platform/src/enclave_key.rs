@@ -208,9 +208,8 @@ const LA_ERROR_BIOMETRY_NOT_ENROLLED: isize = -7;
 const ERR_SEC_PARAM: isize = -50;
 /// `errSecDecode`.
 const ERR_SEC_DECODE: isize = -26_275;
-/// `TKErrorCodeCorruptedData` of CryptoTokenKit, which the Secure Enclave token answers for a
-/// blob that is not one of its objects ("corrupted objectID detected", seen on a macOS runner).
-const TK_ERROR_CORRUPTED_DATA: isize = -3;
+/// The longest blob the callers store: their stored form gives its length two bytes.
+const MAX_BLOB_LENGTH: usize = 65_535;
 
 /// The failure of a signature the framework refused with `code` and `detail`.
 #[must_use]
@@ -225,14 +224,34 @@ pub fn signing_failure(code: Option<isize>, detail: &str) -> EnclaveFailure {
 /// act on by deleting what depended on the key. Any other code is a call that may work
 /// later, such as the token daemon not being ready early in a login, and is
 /// [`EnclaveFailure::Failed`]: it must never cost anyone their envelope.
+///
+/// That includes `-3`, which the token answers for a blob it does not know ("corrupted
+/// objectID detected", seen on a macOS runner for 40 bytes of garbage). `-3` is
+/// `TKErrorCodeCorruptedData` in CryptoTokenKit's `TKErrorDomain` (Apple's `TKError.Code`:
+/// "the system identified the data as corrupted"), but the code reaches here without its
+/// domain, and a bare `-3` is not specific enough to delete an envelope for. A blob that is
+/// plainly not one is refused by [`blob_shape_failure`] before the framework is asked.
 #[must_use]
 pub fn load_failure(code: Option<isize>, message: String) -> EnclaveFailure {
     match code {
-        Some(ERR_SEC_PARAM | ERR_SEC_DECODE | ERR_SEC_ITEM_NOT_FOUND | TK_ERROR_CORRUPTED_DATA) => {
+        Some(ERR_SEC_PARAM | ERR_SEC_DECODE | ERR_SEC_ITEM_NOT_FOUND) => {
             EnclaveFailure::BlobRejected(message)
         }
         _ => EnclaveFailure::Failed(message),
     }
+}
+
+/// The refusal of a blob that cannot be a key's wrapped blob whatever the framework says:
+/// none, or longer than the callers store. `None` for any other length, which only the
+/// framework can judge; its format is Apple's and is not documented.
+#[must_use]
+pub fn blob_shape_failure(blob: &[u8]) -> Option<EnclaveFailure> {
+    (blob.is_empty() || blob.len() > MAX_BLOB_LENGTH).then(|| {
+        EnclaveFailure::BlobRejected(format!(
+            "(Secure Enclave key blob): expected 1 to {MAX_BLOB_LENGTH} bytes | received: {} bytes",
+            blob.len()
+        ))
+    })
 }
 
 /// The failure of a decryption the framework refused with `code` and `detail`.
