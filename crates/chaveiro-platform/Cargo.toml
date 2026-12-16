@@ -23,6 +23,14 @@ zeroize = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The TPM 2.0 command layer over `/dev/tpmrm0` (`tpm::linux`): the nonces of its sessions and
+# the ephemeral key of their salt, the session HMACs and key derivations, and the P-256
+# agreement that salts a session.
+getrandom = { workspace = true, features = ["sys_rng"] }
+hmac = { workspace = true }
+p256 = { workspace = true, features = ["arithmetic", "ecdh"] }
+
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
 # The Secret Service store (`credentials::secret_service`) calls `org.freedesktop.secrets` over
 # the session bus. `serde` is the bound of `zbus`'s call bodies.
@@ -75,6 +83,10 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests verify the TPM's signatures with the key's public point.
+p256 = { workspace = true, features = ["ecdsa"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # CommandLineToArgvW, to check the command lines the spawner writes against the system's parser.
