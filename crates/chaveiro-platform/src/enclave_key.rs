@@ -208,6 +208,9 @@ const LA_ERROR_BIOMETRY_NOT_ENROLLED: isize = -7;
 const ERR_SEC_PARAM: isize = -50;
 /// `errSecDecode`.
 const ERR_SEC_DECODE: isize = -26_275;
+/// `TKErrorCodeCorruptedData` of CryptoTokenKit, which the Secure Enclave token answers for a
+/// blob that is not one of its objects ("corrupted objectID detected", seen on a macOS runner).
+const TK_ERROR_CORRUPTED_DATA: isize = -3;
 
 /// The failure of a signature the framework refused with `code` and `detail`.
 #[must_use]
@@ -225,7 +228,7 @@ pub fn signing_failure(code: Option<isize>, detail: &str) -> EnclaveFailure {
 #[must_use]
 pub fn load_failure(code: Option<isize>, message: String) -> EnclaveFailure {
     match code {
-        Some(ERR_SEC_PARAM | ERR_SEC_DECODE | ERR_SEC_ITEM_NOT_FOUND) => {
+        Some(ERR_SEC_PARAM | ERR_SEC_DECODE | ERR_SEC_ITEM_NOT_FOUND | TK_ERROR_CORRUPTED_DATA) => {
             EnclaveFailure::BlobRejected(message)
         }
         _ => EnclaveFailure::Failed(message),

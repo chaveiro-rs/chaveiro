@@ -60,8 +60,10 @@ fn every_code_the_framework_answers_to_a_decryption_maps_to_the_failure_quick_un
 fn only_the_codes_of_a_blob_that_is_no_key_make_a_load_failure_a_rejected_blob() {
     // A rejected blob costs the caller its envelope, so a load that fails for a reason that
     // may pass (the token daemon not ready, an XPC error, no code at all) stays `Failed`.
-    let table: [(Option<isize>, &str); 9] = [
+    let table: [(Option<isize>, &str); 10] = [
         (Some(-50), "BlobRejected"),
+        // CryptoTokenKit's "corrupted objectID detected", as a garbage blob gets on macOS.
+        (Some(-3), "BlobRejected"),
         (Some(-26_275), "BlobRejected"),
         (Some(-25_300), "BlobRejected"),
         (Some(-25_308), "Failed"),
