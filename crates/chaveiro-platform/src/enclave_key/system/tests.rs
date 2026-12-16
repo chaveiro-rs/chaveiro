@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The real Secure Enclave, from a test binary that carries no entitlement and only the
+//! linker's ad hoc signature. Where it gives no key, the tests print a `::notice::` with the
+//! system's reason and pass, unless the variable below says this Mac must have one.
+
+use std::time::Instant;
+
+use super::*;
+
+/// Set to `1` to make the tests fail, instead of noting the reason, where this Mac's
+/// Secure Enclave gives no key.
+const REQUIRE_VARIABLE: &str = "CHAVEIRO_TEST_SECURE_ENCLAVE";
+
+/// A key made without a prompt, or why this Mac gives none (printed for the CI log).
+fn unprompted_key(test: &str) -> Option<CreatedEnclaveKey> {
+    match SystemEnclaveKeys.create_key(EnclaveAccess::Unprompted) {
+        Ok(created) => Some(created),
+        Err(failure) => {
+            println!(
+                "::notice title=Secure Enclave SSH key::{test}: no key from this Mac: {failure}"
+            );
+            assert!(
+                std::env::var_os(REQUIRE_VARIABLE).is_none(),
+                "({REQUIRE_VARIABLE} set): expected a Secure Enclave key | received: {failure}"
+            );
+            None
+        }
+    }
+}
+
+/// A DER `SEQUENCE { INTEGER r, INTEGER s }`, as X9.62 writes an ECDSA signature.
+fn is_der_ecdsa_signature(der: &[u8]) -> bool {
+    der.first() == Some(&0x30)
+        && usize::from(der.get(1).copied().unwrap_or(0)) + 2 == der.len()
+        && der.get(2) == Some(&0x02)
+}
+
+#[test]
+fn a_key_made_without_a_prompt_comes_back_from_its_blob_and_signs() {
+    let started = Instant::now();
+    let Some(created) = unprompted_key("create") else { return };
+    let created_in = started.elapsed();
+    assert_eq!(created.public_point.len(), P256_POINT_LENGTH, "(public point length)");
+    assert_eq!(created.public_point.first(), Some(&0x04), "(public point): expected 0x04 first");
+    assert!(!created.blob.is_empty(), "(blob): expected the key's wrapped blob | received: none");
+
+    let again = SystemEnclaveKeys.public_point(&created.blob).unwrap();
+    assert_eq!(
+        again, created.public_point,
+        "(public half of the key loaded from its blob): expected the key that was made"
+    );
+    let started = Instant::now();
+    let signature =
+        SystemEnclaveKeys.sign(&created.blob, b"data the client asked to sign").unwrap();
+    let signed_in = started.elapsed();
+    assert!(
+        is_der_ecdsa_signature(&signature),
+        "(signature): expected a DER SEQUENCE of two INTEGERs | received: {signature:02x?}"
+    );
+    println!(
+        "::notice title=Secure Enclave SSH key::made in {created_in:?} with a blob of {} bytes; \
+         loaded and signed again from the blob in {signed_in:?}",
+        created.blob.len()
+    );
+}
+
+#[test]
+fn two_keys_have_two_blobs_and_each_blob_gives_back_its_own_key() {
+    let (Some(first), Some(second)) = (unprompted_key("first"), unprompted_key("second")) else {
+        return;
+    };
+    assert_ne!(first.blob, second.blob, "(blobs of two keys): expected them to differ");
+    assert_ne!(first.public_point, second.public_point, "(public halves of two keys)");
+    assert_eq!(SystemEnclaveKeys.public_point(&second.blob).unwrap(), second.public_point);
+    assert_eq!(SystemEnclaveKeys.public_point(&first.blob).unwrap(), first.public_point);
+}
+
+/// A blob the enclave does not take is refused, not turned into a new key: the call that
+/// loads a key makes one when it is not given the blob's attribute.
+#[test]
+fn a_blob_that_is_not_one_of_this_enclave_is_refused_not_replaced_by_a_new_key() {
+    let Some(created) = unprompted_key("refusal") else { return };
+    let mut corrupted = created.blob.clone();
+    for byte in corrupted.iter_mut().rev().take(8) {
+        *byte ^= 0xff;
+    }
+    for (label, blob) in [
+        ("garbage", vec![0x5a; 40]),
+        ("empty", Vec::new()),
+        ("the blob with its last bytes flipped", corrupted),
+    ] {
+        match SystemEnclaveKeys.public_point(&blob) {
+            Err(EnclaveFailure::BlobRejected(reason)) => assert!(
+                reason.starts_with("(Secure Enclave): expected to "),
+                "({label}): expected the framework's refusal worded `(what): expected X | received: Y` | received: {reason}"
+            ),
+            // A framework that loads a damaged blob must still give the key it was made as.
+            Ok(point) => assert_eq!(
+                point, created.public_point,
+                "({label}): expected a refusal, or the original key | received: another key"
+            ),
+            Err(other) => panic!("({label}): expected BlobRejected | received: {other:?}"),
+        }
+    }
+    for blob in [vec![0x5a; 40], Vec::new()] {
+        assert!(
+            matches!(SystemEnclaveKeys.sign(&blob, b"x"), Err(EnclaveFailure::BlobRejected(_))),
+            "(signature with a blob of {} bytes that is no key): expected BlobRejected",
+            blob.len()
+        );
+    }
+}

@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The few CoreFoundation calls the Secure Enclave code of this crate shares (macOS).
+//!
+//! No crate wraps them; as in `credentials::keychain`, the surface is a handful of functions
+//! and constants. [`Owned`] releases what a `Create` or `Copy` call returned, [`dictionary`]
+//! and [`data`] build the arguments of the Security framework's calls, and [`CfFailure`] says
+//! which step failed and why, for each caller to word in its own terms.
+
+#![allow(unsafe_code)]
+
+use std::ffi::{CStr, c_char, c_void};
+use std::fmt;
+use std::ptr;
+
+pub(crate) type CFTypeRef = *const c_void;
+pub(crate) type CFIndex = isize;
+pub(crate) type CFErrorRef = *const c_void;
+pub(crate) type CFStringRef = *const c_void;
+pub(crate) type CFDataRef = *const c_void;
+pub(crate) type CFMutableDataRef = *mut c_void;
+pub(crate) type CFDictionaryRef = *const c_void;
+
+/// `kCFNumberSInt32Type`.
+pub(crate) const CF_NUMBER_SINT32: CFIndex = 3;
+/// `kCFStringEncodingUTF8`.
+pub(crate) const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+/// The callback tables of `CFDictionaryCreate`, never read here, only passed by address.
+#[repr(C)]
+pub(crate) struct CFDictionaryCallBacks {
+    _opaque: [u8; 0],
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    pub(crate) static kCFTypeDictionaryKeyCallBacks: CFDictionaryCallBacks;
+    pub(crate) static kCFTypeDictionaryValueCallBacks: CFDictionaryCallBacks;
+    pub(crate) static kCFBooleanFalse: CFTypeRef;
+
+    pub(crate) fn CFRelease(object: CFTypeRef);
+    pub(crate) fn CFRetain(object: CFTypeRef) -> CFTypeRef;
+    pub(crate) fn CFDictionaryCreate(
+        allocator: CFTypeRef,
+        keys: *const CFTypeRef,
+        values: *const CFTypeRef,
+        count: CFIndex,
+        key_callbacks: *const CFDictionaryCallBacks,
+        value_callbacks: *const CFDictionaryCallBacks,
+    ) -> CFDictionaryRef;
+    pub(crate) fn CFNumberCreate(
+        allocator: CFTypeRef,
+        kind: CFIndex,
+        value: *const c_void,
+    ) -> CFTypeRef;
+    pub(crate) fn CFDataCreate(
+        allocator: CFTypeRef,
+        bytes: *const u8,
+        length: CFIndex,
+    ) -> CFDataRef;
+    pub(crate) fn CFDataCreateMutable(allocator: CFTypeRef, capacity: CFIndex) -> CFMutableDataRef;
+    pub(crate) fn CFDataAppendBytes(data: CFMutableDataRef, bytes: *const u8, length: CFIndex);
+    pub(crate) fn CFDataGetLength(data: CFDataRef) -> CFIndex;
+    pub(crate) fn CFDataGetBytePtr(data: CFDataRef) -> *const u8;
+    pub(crate) fn CFDictionaryGetValue(dictionary: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
+    pub(crate) fn CFStringCreateWithCString(
+        allocator: CFTypeRef,
+        text: *const c_char,
+        encoding: u32,
+    ) -> CFStringRef;
+    fn CFErrorGetCode(error: CFErrorRef) -> CFIndex;
+    fn CFErrorCopyDescription(error: CFErrorRef) -> CFStringRef;
+    fn CFStringGetCString(
+        string: CFStringRef,
+        buffer: *mut c_char,
+        buffer_size: CFIndex,
+        encoding: u32,
+    ) -> u8;
+}
+
+/// A step of a framework call that failed: which one, and the system's reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CfFailure {
+    /// What was being done.
+    pub(crate) step: &'static str,
+    /// The `CFError`'s code, when the call gave one.
+    pub(crate) code: Option<CFIndex>,
+    /// The system's error code and description, or why there is none.
+    pub(crate) detail: String,
+}
+
+impl fmt::Display for CfFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "(Secure Enclave): expected to {} | received: {}", self.step, self.detail)
+    }
+}
+
+impl std::error::Error for CfFailure {}
+
+/// A CoreFoundation object this code owns one reference to, released on drop.
+pub(crate) struct Owned(pub(crate) CFTypeRef);
+
+// SAFETY: the objects held here (keys, data, dictionaries) are immutable once made, and
+// CoreFoundation's reference counting is thread-safe; the Security framework documents
+// `SecKey` operations as safe to call from any thread.
+unsafe impl Send for Owned {}
+// SAFETY: as above.
+unsafe impl Sync for Owned {}
+
+impl Owned {
+    /// Takes over `object`, which a `Create` or `Copy` call returned. Null is the call's
+    /// failure: `error`, when it set one, says why.
+    pub(crate) fn new(
+        object: CFTypeRef,
+        step: &'static str,
+        error: CFErrorRef,
+    ) -> Result<Self, CfFailure> {
+        if object.is_null() {
+            let (code, detail) = describe_error(error);
+            return Err(CfFailure { step, code, detail });
+        }
+        Ok(Self(object))
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is non-null (checked in `new`) and this is the one reference
+        // `new` took over, released exactly once.
+        unsafe { CFRelease(self.0) };
+    }
+}
+
+/// The code and the text of `error`, a `CFError` the caller owns, which this releases.
+/// Null: the call gave no reason, and there is no code.
+fn describe_error(error: CFErrorRef) -> (Option<CFIndex>, String) {
+    if error.is_null() {
+        return (None, "no error from the system".to_owned());
+    }
+    let error = Owned(error);
+    // SAFETY: `error` is a valid CFError.
+    let code = unsafe { CFErrorGetCode(error.0) };
+    // SAFETY: as above; the result follows the Copy rule.
+    let description = unsafe { CFErrorCopyDescription(error.0) };
+    let text = if description.is_null() {
+        "no description".to_owned()
+    } else {
+        let description = Owned(description);
+        let mut buffer = [0 as c_char; 512];
+        // SAFETY: `description` is a valid CFString and `buffer` is writable for its full
+        // size; on success the function wrote a NUL-terminated string within it.
+        let written = unsafe {
+            CFStringGetCString(
+                description.0,
+                buffer.as_mut_ptr(),
+                buffer.len() as CFIndex,
+                CF_STRING_ENCODING_UTF8,
+            )
+        };
+        if written == 0 {
+            "a description longer than 512 bytes".to_owned()
+        } else {
+            // SAFETY: the call above NUL-terminated the buffer.
+            unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned()
+        }
+    };
+    (Some(code), format!("error {code}: {text}"))
+}
+
+/// A `CFDictionary` of `entries` (key, value), which it retains.
+pub(crate) fn dictionary(entries: &[(CFTypeRef, CFTypeRef)]) -> Result<Owned, CfFailure> {
+    let keys: Vec<CFTypeRef> = entries.iter().map(|(key, _)| *key).collect();
+    let values: Vec<CFTypeRef> = entries.iter().map(|(_, value)| *value).collect();
+    // SAFETY: `keys` and `values` each hold `entries.len()` valid CoreFoundation objects
+    // that outlive the call; the two statics are the framework's standard callback tables,
+    // of which only the addresses are taken. The result follows the Create rule.
+    let created = unsafe {
+        CFDictionaryCreate(
+            ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            entries.len() as CFIndex,
+            &raw const kCFTypeDictionaryKeyCallBacks,
+            &raw const kCFTypeDictionaryValueCallBacks,
+        )
+    };
+    Owned::new(created, "build the key's attributes", ptr::null())
+}
+
+/// A `CFData` copy of `bytes`, which are not secret.
+pub(crate) fn data(bytes: &[u8], step: &'static str) -> Result<Owned, CfFailure> {
+    // SAFETY: `bytes` is valid for its length and CoreFoundation copies it. The result
+    // follows the Create rule.
+    let created = unsafe { CFDataCreate(ptr::null(), bytes.as_ptr(), bytes.len() as CFIndex) };
+    Owned::new(created, step, ptr::null())
+}
+
+/// The bytes of `data`, a `CFData`, valid while it is borrowed.
+pub(crate) fn bytes(data: &Owned) -> &[u8] {
+    // SAFETY: `data` owns a valid CFData reference.
+    let length = usize::try_from(unsafe { CFDataGetLength(data.0) }).unwrap_or(0);
+    if length == 0 {
+        return &[];
+    }
+    // SAFETY: as above.
+    let pointer = unsafe { CFDataGetBytePtr(data.0) };
+    // SAFETY: the pointer covers `length` bytes for as long as the CFData lives, which the
+    // borrow of `data` guarantees.
+    unsafe { std::slice::from_raw_parts(pointer, length) }
+}
+
+/// A `CFString` of `text`.
+pub(crate) fn string(text: &CStr, step: &'static str) -> Result<Owned, CfFailure> {
+    // SAFETY: a NUL-terminated string that outlives the call, which copies it. The result
+    // follows the Create rule.
+    let created =
+        unsafe { CFStringCreateWithCString(ptr::null(), text.as_ptr(), CF_STRING_ENCODING_UTF8) };
+    Owned::new(created, step, ptr::null())
+}
+
+/// A `CFNumber` of the 32-bit `value`.
+pub(crate) fn number(value: i32, step: &'static str) -> Result<Owned, CfFailure> {
+    // SAFETY: `value` is a live i32, which `CFNumberCreate` copies. The result follows the
+    // Create rule.
+    let created =
+        unsafe { CFNumberCreate(ptr::null(), CF_NUMBER_SINT32, (&raw const value).cast()) };
+    Owned::new(created, step, ptr::null())
+}

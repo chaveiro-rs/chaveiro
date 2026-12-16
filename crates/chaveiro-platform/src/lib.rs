@@ -52,6 +52,8 @@
 //!   report at a time with every wait bounded.
 //! - [`tpm`]: keys kept in the machine's TPM, made and signed with through Windows' Platform
 //!   Crypto Provider.
+//! - [`enclave_key`]: SSH keys made in a Mac's Secure Enclave, kept as the blob that gives
+//!   them back and signed with through the Security framework.
 //! - [`iohid`]: a FIDO security key on macOS through IOKit's `IOHIDManager`, read and written
 //!   one report at a time with every wait bounded. Its IOKit calls run on macOS only; the
 //!   queue, the job mailbox and the choice of devices are tested everywhere.
@@ -71,8 +73,11 @@ pub mod autostart;
 pub mod capture;
 pub mod config_file;
 pub mod console;
+#[cfg(target_os = "macos")]
+mod corefoundation;
 pub mod credentials;
 pub mod display;
+pub mod enclave_key;
 pub mod environment;
 pub mod file_identity;
 #[cfg(all(windows, test))]
