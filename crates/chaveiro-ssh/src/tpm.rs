@@ -26,11 +26,8 @@ use chaveiro_prompt_proto::Rejection;
 use chaveiro_ssh_parse::SignFlags;
 use chaveiro_ssh_parse::wire::Writer;
 use sha2::{Digest, Sha256};
-use signature::Verifier;
-use ssh_key::public::{EcdsaPublicKey, KeyData};
-use ssh_key::{PublicKey, Signature};
 
-use crate::device::{DeviceError, SigningSource};
+use crate::device::{DeviceError, SigningSource, ecdsa_p256_public_key, verify_as_sshd_does};
 use crate::key::{KeyError, PublicKeyInfo};
 use crate::security_key::mpint;
 use crate::security_key::pin::{NobodyToAsk, PinAsked, PinAsker, PinCheck, PinQuestion};
@@ -67,15 +64,7 @@ pub fn tpm_key_name(user: &str, entry: &str) -> String {
 ///
 /// [`KeyError::Malformed`] for bytes that are not a P-256 point.
 pub fn public_key_of_point(point: &[u8]) -> Result<PublicKeyInfo, KeyError> {
-    let key = EcdsaPublicKey::from_sec1_bytes(point).map_err(|error| {
-        KeyError::Malformed(format!("(TPM public key): expected a P-256 point | received: {error}"))
-    })?;
-    if !matches!(key, EcdsaPublicKey::NistP256(_)) {
-        return Err(KeyError::Malformed(
-            "(TPM public key): expected a P-256 point | received: another curve".to_owned(),
-        ));
-    }
-    PublicKeyInfo::new(&PublicKey::from(KeyData::Ecdsa(key)))
+    ecdsa_p256_public_key(point, "TPM public key")
 }
 
 /// What a key needs for this source to serve it: the algorithm that was made, and export
@@ -240,14 +229,7 @@ impl TpmKeySource {
     /// Checks `signature` over `data` with the listed public key, as `sshd` will.
     fn check_signature(&self, data: &[u8], signature: &[u8]) -> Result<(), DeviceError> {
         let listed = &self.listed;
-        let verified = PublicKey::from_bytes(&listed.blob)
-            .map_err(|error| error.to_string())
-            .and_then(|public_key| {
-                let signature =
-                    Signature::try_from(signature).map_err(|error| error.to_string())?;
-                public_key.key_data().verify(data, &signature).map_err(|error| error.to_string())
-            });
-        verified.map_err(|error| {
+        verify_as_sshd_does(listed, data, signature).map_err(|error| {
             DeviceError::KeyChanged(format!(
                 "(TPM signature): expected one the listed key {} verifies | received: one it does not ({error})",
                 listed.fingerprint
