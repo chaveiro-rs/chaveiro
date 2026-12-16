@@ -244,7 +244,8 @@ fn entry_document(
                     }
                     KeySource::File { .. }
                     | KeySource::SecurityKey { .. }
-                    | KeySource::Tpm { .. } => false,
+                    | KeySource::Tpm { .. }
+                    | KeySource::SecureEnclave { .. } => false,
                 });
             if let Some(existing) = existing {
                 let mut document = parse(text)?;
@@ -306,19 +307,15 @@ pub fn add_tpm_entry(
     if before.keys.iter().any(|entry| entry.name == name) {
         return Err(PolicyEditError::EntryExists(name.to_owned()));
     }
-    let newline = if uses_crlf(text) { "\r\n" } else { "\n" };
-    let mut appended = text.to_owned();
-    if !appended.is_empty() && !appended.ends_with('\n') {
-        appended.push_str(newline);
-    }
-    if !appended.is_empty() {
-        appended.push_str(newline);
-    }
-    appended.push_str(&format!(
-        "[keys.{name}]{newline}source = \"tpm\"{newline}key_name = {}{newline}public_key = {}{newline}",
-        Value::from(key_name),
-        Value::from(public_key)
-    ));
+    let appended = append_entry(
+        text,
+        name,
+        &[
+            "source = \"tpm\"".to_owned(),
+            format!("key_name = {}", Value::from(key_name)),
+            format!("public_key = {}", Value::from(public_key)),
+        ],
+    );
     let after: Config = appended.parse().map_err(PolicyEditError::InvalidAfter)?;
     let written = after.keys.iter().find(|entry| entry.name == name).is_some_and(|entry| {
         matches!(&entry.source, KeySource::Tpm { key_name: k, public_key: p, .. }
@@ -328,6 +325,65 @@ pub fn add_tpm_entry(
         return Err(not_loaded_as_written(name));
     }
     Ok(appended)
+}
+
+/// `text` with a `[keys.<name>]` table for a Secure Enclave key appended: its wrapped blob
+/// (base64) and its public key line, and no setting of its own, so the key is served under the
+/// defaults. The rest of the file stays as it is.
+///
+/// # Errors
+///
+/// The same as [`add_tpm_entry`].
+pub fn add_enclave_entry(
+    text: &str,
+    name: &str,
+    blob: &str,
+    public_key: &str,
+) -> Result<String, PolicyEditError> {
+    let before: Config = text.parse().map_err(PolicyEditError::InvalidBefore)?;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(PolicyEditError::InvalidName(name.to_owned()));
+    }
+    if before.keys.iter().any(|entry| entry.name == name) {
+        return Err(PolicyEditError::EntryExists(name.to_owned()));
+    }
+    let appended = append_entry(
+        text,
+        name,
+        &[
+            "source = \"secure-enclave\"".to_owned(),
+            format!("blob = {}", Value::from(blob)),
+            format!("public_key = {}", Value::from(public_key)),
+        ],
+    );
+    let after: Config = appended.parse().map_err(PolicyEditError::InvalidAfter)?;
+    let written = after.keys.iter().find(|entry| entry.name == name).is_some_and(|entry| {
+        matches!(&entry.source, KeySource::SecureEnclave { blob: b, public_key: p, .. }
+            if b == blob && p == public_key)
+    });
+    if !written {
+        return Err(not_loaded_as_written(name));
+    }
+    Ok(appended)
+}
+
+/// `text` with the table `[keys.<name>]` and `lines` appended, in the file's own line ending.
+fn append_entry(text: &str, name: &str, lines: &[String]) -> String {
+    let newline = if uses_crlf(text) { "\r\n" } else { "\n" };
+    let mut appended = text.to_owned();
+    if !appended.is_empty() && !appended.ends_with('\n') {
+        appended.push_str(newline);
+    }
+    if !appended.is_empty() {
+        appended.push_str(newline);
+    }
+    appended.push_str(&format!("[keys.{name}]{newline}"));
+    for line in lines {
+        appended.push_str(line);
+        appended.push_str(newline);
+    }
+    appended
 }
 
 /// `text` without the `[keys.<name>]` entry, the rest of the file as it is.
@@ -447,7 +503,8 @@ fn policy_of_entry(config: &Config, entry: &str, key: &EditedKey<'_>) -> Option<
         (
             KeySource::File { policy, .. }
             | KeySource::SecurityKey { policy, .. }
-            | KeySource::Tpm { policy, .. },
+            | KeySource::Tpm { policy, .. }
+            | KeySource::SecureEnclave { policy, .. },
             EditedKey::File { .. },
         ) => Some(policy.clone()),
         (KeySource::Vault { tighten, .. }, EditedKey::Vault { carried, .. }) => {
@@ -952,6 +1009,88 @@ gate = "passphrase"
                 Err(PolicyEditError::InvalidAfter(_))
             ),
             "(public key of another algorithm): expected InvalidAfter"
+        );
+    }
+
+    const ENCLAVE_BLOB: &str = "AAECAwQFBgcICQ==";
+
+    #[test]
+    fn a_secure_enclave_entry_is_appended_and_the_rest_of_the_file_stays_byte_identical() {
+        let received = add_enclave_entry(COMMENTED, "mac", ENCLAVE_BLOB, TPM_PUBLIC_KEY).unwrap();
+        let expected = format!(
+            "{COMMENTED}\n[keys.mac]\nsource = \"secure-enclave\"\nblob = \"{ENCLAVE_BLOB}\"\npublic_key = \"{TPM_PUBLIC_KEY}\"\n"
+        );
+        assert_text("secure enclave entry appended", &received, &expected);
+        let config: Config = received.parse().unwrap();
+        let entry = config.keys.iter().find(|key| key.name == "mac").unwrap();
+        assert!(
+            matches!(&entry.source, KeySource::SecureEnclave { blob, public_key, .. }
+                if blob == ENCLAVE_BLOB && public_key == TPM_PUBLIC_KEY),
+            "(keys.mac): expected a Secure Enclave entry with the values written | received: {:?}",
+            entry.source
+        );
+        let windows = add_enclave_entry(
+            &COMMENTED.replace('\n', "\r\n"),
+            "mac",
+            ENCLAVE_BLOB,
+            TPM_PUBLIC_KEY,
+        )
+        .unwrap();
+        assert!(
+            windows.ends_with(&format!(
+                "[keys.mac]\r\nsource = \"secure-enclave\"\r\nblob = \"{ENCLAVE_BLOB}\"\r\npublic_key = \"{TPM_PUBLIC_KEY}\"\r\n"
+            )),
+            "(file with CRLF): expected the entry in CRLF | received: {windows:?}"
+        );
+    }
+
+    #[test]
+    fn a_secure_enclave_entry_refuses_a_taken_or_unsafe_name_and_values_that_do_not_load() {
+        assert!(
+            matches!(
+                add_enclave_entry(COMMENTED, "infra", ENCLAVE_BLOB, TPM_PUBLIC_KEY),
+                Err(PolicyEditError::EntryExists(name)) if name == "infra"
+            ),
+            "(taken name): expected EntryExists"
+        );
+        for name in ["", "a b", "a.b", "a]\n[keys.x", "ключ"] {
+            assert!(
+                matches!(
+                    add_enclave_entry(COMMENTED, name, ENCLAVE_BLOB, TPM_PUBLIC_KEY),
+                    Err(PolicyEditError::InvalidName(received)) if received == name
+                ),
+                "({name:?}): expected InvalidName"
+            );
+        }
+        assert!(
+            matches!(
+                add_enclave_entry("[keys.k\n", "mac", ENCLAVE_BLOB, TPM_PUBLIC_KEY),
+                Err(PolicyEditError::InvalidBefore(_))
+            ),
+            "(file that does not parse): expected InvalidBefore"
+        );
+        for (label, blob, public_key) in [
+            ("a blob that is not base64", "not base64!", TPM_PUBLIC_KEY),
+            ("a public key of another algorithm", ENCLAVE_BLOB, "ssh-ed25519 AAAA"),
+        ] {
+            assert!(
+                matches!(
+                    add_enclave_entry(COMMENTED, "mac", blob, public_key),
+                    Err(PolicyEditError::InvalidAfter(_))
+                ),
+                "({label}): expected InvalidAfter"
+            );
+        }
+    }
+
+    #[test]
+    fn adding_then_removing_a_secure_enclave_entry_gives_the_file_back() {
+        let with = add_enclave_entry(COMMENTED, "mac", ENCLAVE_BLOB, TPM_PUBLIC_KEY).unwrap();
+        let without = remove_entry(&with, "mac").unwrap();
+        assert_eq!(
+            without.trim_end(),
+            COMMENTED.trim_end(),
+            "(add then remove): expected the original file"
         );
     }
 
