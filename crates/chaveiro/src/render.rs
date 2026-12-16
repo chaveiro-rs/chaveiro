@@ -17,11 +17,11 @@ use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
     KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged, MachineNote,
-    Problem, SHORT_ITEM_ID_LENGTH, SshKey, SshKeyCertificate, SshKeyCertificateState, SshKeyState,
-    VaultFolder, VaultFolderWritten, VaultHistory, VaultHistoryField, VaultHistoryWritten,
-    VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock, VaultRow,
-    VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
-    VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
+    Problem, SHORT_ITEM_ID_LENGTH, SshEnclaveAccess, SshKey, SshKeyCertificate,
+    SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten, VaultHistory,
+    VaultHistoryField, VaultHistoryWritten, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved,
+    VaultQuickUnlock, VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus,
+    VaultTrashEmptied, VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -1117,6 +1117,41 @@ pub fn tpm_key_created(key: &SshKey, pin: bool) -> String {
     text.push_str(&key.public_key);
     text.push('\n');
     text
+}
+
+/// `chaveiro ssh new --source secure-enclave`: what was made and what each signature asks,
+/// then the public key alone on the last line.
+#[must_use]
+pub fn enclave_key_created(key: &SshKey, access: SshEnclaveAccess) -> String {
+    let mut text = tr!(
+        "Made the {algorithm} key {name} in the Secure Enclave, {fingerprint}. It cannot leave the chip.\n",
+        algorithm = key.algorithm,
+        name = key.name,
+        fingerprint = key.fingerprint
+    );
+    text.push_str(match access {
+        SshEnclaveAccess::Presence => {
+            tr!("Each signature asks for Touch ID or the login password.\n")
+        }
+        SshEnclaveAccess::Biometry => tr!(
+            "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
+        ),
+    });
+    text.push_str(tr!("The agent serves it now. Its public key:\n"));
+    text.push_str(&key.public_key);
+    text.push('\n');
+    text
+}
+
+/// `chaveiro ssh rm` for a Secure Enclave key: the entry, and with it the key, is gone.
+#[must_use]
+pub fn enclave_key_deleted(name: &str, fingerprint: &str) -> String {
+    tr!(
+        "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, \
+         so it cannot be made again, and a server that lists its public key no longer lets it in.\n",
+        name = name,
+        fingerprint = fingerprint
+    )
 }
 
 /// `chaveiro ssh rm`.
