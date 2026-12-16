@@ -12,9 +12,9 @@ use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
-    Action, Ask, CodeSource, FieldBecomes, FieldKindChange, ItemKind, ItemPart, KeyPolicyChanges,
-    KeySource, LeftBehind, LoginCertificate, LoginChange, Origin, PolicyChange, PolicySetting,
-    Process, PromptRequest, Rejection, Subject, UnapprovedVaultSource,
+    Action, Ask, CodeSource, EnclaveAccess, FieldBecomes, FieldKindChange, ItemKind, ItemPart,
+    KeyPolicyChanges, KeySource, LeftBehind, LoginCertificate, LoginChange, Origin, PolicyChange,
+    PolicySetting, Process, PromptRequest, Rejection, Subject, UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -347,6 +347,23 @@ fn create_tpm_key_warning(with_pin: bool) -> &'static str {
     }
 }
 
+fn delete_enclave_key_warning() -> &'static str {
+    tr!(
+        "The entry holds the only wrapped copy of the key, and it is removed with it. The key cannot be made again, and a server that lets its public key in stops letting you in."
+    )
+}
+
+fn create_enclave_key_warning(access: EnclaveAccess) -> &'static str {
+    match access {
+        EnclaveAccess::Presence => tr!(
+            "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open, so the key does not work on another Mac."
+        ),
+        EnclaveAccess::Biometry => tr!(
+            "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open. Enrolling another finger in Touch ID makes the key unusable for good."
+        ),
+    }
+}
+
 fn empty_trash_warning() -> &'static str {
     tr!(
         "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
@@ -460,6 +477,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             | Action::EmptyTrash { .. }
             | Action::RemoveHistory { .. }
             | Action::DeleteTpmKey { key_stays: false }
+            // The blob in the entry is the only way back to the key.
+            | Action::DeleteEnclaveKey
             | Action::MoveItem { deletes_for_good: true, .. }
     );
     // A password typed for a source the user did not approve may go to whoever chose it.
@@ -580,8 +599,29 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
                 caution: false,
             },
         ],
+        Action::CreateEnclaveKey { access } => vec![
+            Fact {
+                label: tr!("Type"),
+                value: tr!("ECDSA P-256, made in the Secure Enclave").into(),
+                caution: false,
+            },
+            Fact {
+                label: tr!("Each signature asks for"),
+                value: match access {
+                    EnclaveAccess::Presence => tr!("Touch ID or the login password").into(),
+                    EnclaveAccess::Biometry => tr!("Touch ID only").into(),
+                },
+                caution: false,
+            },
+        ],
         // Which key goes: its name is in the subject line, its fingerprint is what a server
         // lists.
+        Action::DeleteEnclaveKey => match &request.subject {
+            Subject::SshKey { fingerprint, .. } => {
+                vec![Fact { label: tr!("Fingerprint"), value: fingerprint.clone(), caution: true }]
+            }
+            _ => Vec::new(),
+        },
         Action::DeleteTpmKey { key_stays } => match &request.subject {
             // The key stays when the TPM's is another one: the fingerprint is only a name then.
             Subject::SshKey { fingerprint, .. } => vec![Fact {
@@ -668,6 +708,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::DeleteItem
             | Action::DeleteFolder { .. }
             | Action::RemoveHistory { .. }
+            | Action::DeleteEnclaveKey
             | Action::DeleteTpmKey { key_stays: false } => tr!("Delete for good"),
             Action::DeleteTpmKey { key_stays: true } => tr!("Remove the entry"),
             Action::EmptyTrash { .. } => tr!("Empty for good"),
@@ -679,7 +720,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::EnableQuickUnlock { .. } => tr!("Turn on"),
             Action::CreateDatabase { .. } => tr!("Create"),
             Action::CreateTpmKey { confirming_pin: true, .. } => tr!("Confirm"),
-            Action::CreateTpmKey { confirming_pin: false, .. } => tr!("Create"),
+            Action::CreateTpmKey { confirming_pin: false, .. }
+            | Action::CreateEnclaveKey { .. } => tr!("Create"),
             Action::ChangeMasterKey { .. } => tr!("Change key"),
             Action::MoveItem { into: Some(_), .. } => tr!("Merge"),
             Action::MoveItem { .. } | Action::MoveFolder { .. } => tr!("Move"),
@@ -1003,6 +1045,18 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 tr!("Remove the entry of the TPM key {name}?", name = name)
             }
             _ => tr!("Remove the entry of a TPM key?").into(),
+        },
+        Action::CreateEnclaveKey { .. } => match subject {
+            Subject::SshKey { name, .. } => {
+                tr!("Create the Secure Enclave key {name}?", name = name)
+            }
+            _ => tr!("Create a Secure Enclave key?").into(),
+        },
+        Action::DeleteEnclaveKey => match subject {
+            Subject::SshKey { name, .. } => {
+                tr!("Delete the Secure Enclave key {name} for good?", name = name)
+            }
+            _ => tr!("Delete a Secure Enclave key for good?").into(),
         },
     }
 }
@@ -1529,6 +1583,8 @@ fn decline_label(action: &Action) -> &'static str {
         | Action::CreateDatabase { .. }
         | Action::CreateTpmKey { .. }
         | Action::DeleteTpmKey { .. }
+        | Action::CreateEnclaveKey { .. }
+        | Action::DeleteEnclaveKey
         | Action::ChangeMasterKey { .. }
         | Action::ChangeDatabaseSettings { .. } => tr!("Cancel"),
         _ => tr!("Deny"),
@@ -1672,6 +1728,15 @@ fn reloaded_key_fact(key: &KeyPolicyChanges) -> Fact {
             tr!("{name} \u{b7} TPM key \u{b7} new, compared with the defaults", name = name)
         }
         (KeySource::Tpm, false) => tr!("{name} \u{b7} TPM key", name = name),
+        (KeySource::SecureEnclave, true) => {
+            tr!(
+                "{name} \u{b7} Secure Enclave key \u{b7} new, compared with the defaults",
+                name = name
+            )
+        }
+        (KeySource::SecureEnclave, false) => {
+            tr!("{name} \u{b7} Secure Enclave key", name = name)
+        }
     };
     Fact { label: tr!("Key"), value, caution: false }
 }
@@ -1857,6 +1922,11 @@ fn subject_line(subject: &Subject) -> String {
             KeySource::Tpm => {
                 tr!("{name} \u{b7} {algorithm} \u{b7} TPM key", name = name, algorithm = algorithm)
             }
+            KeySource::SecureEnclave => tr!(
+                "{name} \u{b7} {algorithm} \u{b7} Secure Enclave key",
+                name = name,
+                algorithm = algorithm
+            ),
         },
         Subject::VaultField { item, field } => {
             format!("{item} \u{b7} {}", field_words(field).bare)
@@ -2269,6 +2339,10 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         Some(remove_history_warning())
     } else if let Action::DeleteTpmKey { key_stays } = action {
         Some(delete_tpm_key_warning(*key_stays))
+    } else if matches!(action, Action::DeleteEnclaveKey) {
+        Some(delete_enclave_key_warning())
+    } else if let Action::CreateEnclaveKey { access } = action {
+        Some(create_enclave_key_warning(*access))
     } else if let Action::CreateTpmKey { pin, confirming_pin } = action {
         // The second question is only the PIN again: the warning was read with the first.
         (!confirming_pin).then_some(create_tpm_key_warning(*pin))
@@ -4506,6 +4580,86 @@ mod tests {
             ),
             (Action::DeleteTpmKey { key_stays: false }, "Delete a TPM key for good?"),
             (Action::DeleteTpmKey { key_stays: true }, "Remove the entry of a TPM key?"),
+        ] {
+            assert_eq!(describe(&about_nothing(action)).headline, headline);
+        }
+    }
+
+    fn enclave_key_request(action: Action, fingerprint: &str) -> PromptRequest {
+        PromptRequest {
+            subject: Subject::SshKey {
+                name: "laptop".into(),
+                fingerprint: fingerprint.into(),
+                algorithm: "ECDSA P-256".into(),
+                source: KeySource::SecureEnclave,
+            },
+            ..vault_write_request(Ask::Confirm, action)
+        }
+    }
+
+    #[test]
+    fn making_a_secure_enclave_key_says_what_each_signature_will_ask() {
+        let presence = describe(&enclave_key_request(
+            Action::CreateEnclaveKey { access: EnclaveAccess::Presence },
+            "",
+        ));
+        assert_eq!(presence.headline, "Create the Secure Enclave key laptop?");
+        assert_eq!(presence.subject, "laptop \u{b7} ECDSA P-256 \u{b7} Secure Enclave key");
+        assert_eq!((presence.approve_label, presence.decline_label), ("Create", "Cancel"));
+        assert_eq!(
+            folder_lines(&presence),
+            [
+                ("Type", "ECDSA P-256, made in the Secure Enclave", false),
+                ("Each signature asks for", "Touch ID or the login password", false)
+            ]
+        );
+        assert_eq!(presence.warning, create_enclave_key_warning(EnclaveAccess::Presence));
+        assert!(
+            !presence.warning.contains("another finger"),
+            "(presence): expected no word about enrolling a finger | received: {}",
+            presence.warning
+        );
+        assert_eq!(presence.emblem, Emblem::Key);
+
+        let biometry = describe(&enclave_key_request(
+            Action::CreateEnclaveKey { access: EnclaveAccess::Biometry },
+            "",
+        ));
+        assert_eq!(folder_lines(&biometry)[1], ("Each signature asks for", "Touch ID only", false));
+        assert_eq!(biometry.warning, create_enclave_key_warning(EnclaveAccess::Biometry));
+        assert!(
+            biometry.warning.contains("another finger"),
+            "(biometry): expected the loss on enrolling a finger said | received: {}",
+            biometry.warning
+        );
+    }
+
+    #[test]
+    fn deleting_a_secure_enclave_key_names_its_fingerprint_and_is_read_before_it_is_approved() {
+        let view = describe(&enclave_key_request(Action::DeleteEnclaveKey, "SHA256:abcdef"));
+        assert_eq!(view.headline, "Delete the Secure Enclave key laptop for good?");
+        assert_eq!((view.approve_label, view.decline_label), ("Delete for good", "Cancel"));
+        assert_eq!(folder_lines(&view), [("Fingerprint", "SHA256:abcdef", true)]);
+        assert_eq!(view.warning, delete_enclave_key_warning());
+        assert_eq!(view.emblem, Emblem::Caution);
+        assert!(
+            view.starts_on_deny(),
+            "(delete a Secure Enclave key): expected the keyboard on deny"
+        );
+    }
+
+    #[test]
+    fn a_secure_enclave_write_without_a_key_subject_still_says_what_it_does() {
+        let about_nothing = |action| PromptRequest {
+            subject: Subject::Vault { account: "ana".into(), server: "s".into() },
+            ..vault_write_request(Ask::Confirm, action)
+        };
+        for (action, headline) in [
+            (
+                Action::CreateEnclaveKey { access: EnclaveAccess::Presence },
+                "Create a Secure Enclave key?",
+            ),
+            (Action::DeleteEnclaveKey, "Delete a Secure Enclave key for good?"),
         ] {
             assert_eq!(describe(&about_nothing(action)).headline, headline);
         }

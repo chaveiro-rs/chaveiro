@@ -344,10 +344,17 @@ pub fn new_tpm_key_notice(pin: bool) -> &'static str {
     }
 }
 
-/// What `chaveiro ssh rm` says while the agent's dialog is open.
+/// What `chaveiro ssh new --source secure-enclave` says while the agent's dialog is open.
 #[must_use]
-pub fn delete_tpm_key_notice() -> &'static str {
-    tr!("Confirm the deletion of the TPM key in the chaveiro dialog.")
+pub fn new_enclave_key_notice() -> &'static str {
+    tr!("Confirm the new Secure Enclave key in the chaveiro dialog.")
+}
+
+/// What `chaveiro ssh rm` says while the agent's dialog is open: the key is a TPM key or a
+/// Secure Enclave key, which only the daemon knows.
+#[must_use]
+pub fn delete_device_key_notice() -> &'static str {
+    tr!("Confirm the deletion of the key in the chaveiro dialog.")
 }
 
 /// What `chaveiro vault keepass change-key` says while the agent's dialog is open.
@@ -1557,8 +1564,12 @@ pub fn execute<S: Read + Write + Sync>(
             notice(new_tpm_key_notice(*pin));
             Request::SshTpmCreate { name: name.clone(), pin: *pin }
         }
+        Command::SshEnclaveNew { name, access, .. } => {
+            notice(new_enclave_key_notice());
+            Request::SshEnclaveCreate { name: name.clone(), access: *access }
+        }
         Command::SshTpmRemove { name, .. } => {
-            notice(delete_tpm_key_notice());
+            notice(delete_device_key_notice());
             Request::SshTpmDelete { name: name.clone() }
         }
         Command::VaultStatus { .. } => Request::VaultStatus,
@@ -1728,6 +1739,22 @@ pub fn execute<S: Read + Write + Sync>(
             render::tpm_key_created(&key, pin)
         }
         (
+            Command::SshEnclaveNew { json: true, .. },
+            Response::SshEnclaveCreated { key, access },
+        ) => pretty_json(&serde_json::json!({ "key": key, "access": access })),
+        (
+            Command::SshEnclaveNew { json: false, .. },
+            Response::SshEnclaveCreated { key, access },
+        ) => render::enclave_key_created(&key, access),
+        (
+            Command::SshTpmRemove { json: true, .. },
+            Response::SshEnclaveDeleted { name, fingerprint },
+        ) => pretty_json(&serde_json::json!({ "name": name, "fingerprint": fingerprint })),
+        (
+            Command::SshTpmRemove { json: false, .. },
+            Response::SshEnclaveDeleted { name, fingerprint },
+        ) => render::enclave_key_deleted(&name, &fingerprint),
+        (
             Command::SshTpmRemove { json: true, .. },
             Response::SshTpmDeleted { name, fingerprint, kept_key_name },
         ) => pretty_json(&serde_json::json!({
@@ -1864,9 +1891,9 @@ mod tests {
     use chaveiro_i18n::{Language, with_language};
     use chaveiro_proto::{
         AuditChainBreak, AuditChainProblem, ControlError, DaemonStatus, ErrorCode, Problem,
-        SecretText, SshKey, SshKeyPolicy, SshKeySource, TerminalAction, TerminalSecret,
-        TerminalSubject, VaultItem, VaultItemType, VaultLoginChanges, VaultStatus, VaultWritten,
-        write_response, write_terminal_ask,
+        SecretText, SshEnclaveAccess, SshKey, SshKeyPolicy, SshKeySource, TerminalAction,
+        TerminalSecret, TerminalSubject, VaultItem, VaultItemType, VaultLoginChanges, VaultStatus,
+        VaultWritten, write_response, write_terminal_ask,
     };
 
     use super::*;
@@ -3686,7 +3713,7 @@ mod tests {
             Request::SshTpmDelete { name: key.name.clone() },
             "(ssh rm): request sent"
         );
-        assert_eq!(notices, [delete_tpm_key_notice()], "(ssh rm): notices");
+        assert_eq!(notices, [delete_device_key_notice()], "(ssh rm): notices");
         assert!(
             text.starts_with(&format!("Deleted the TPM key {}", key.name)),
             "(ssh rm): expected the deletion said | received:\n{}",
@@ -3716,6 +3743,106 @@ mod tests {
         assert_eq!(
             printed["kept_key_name"], "chaveiro-ssh-ana-laptop",
             "(ssh rm --json, key kept): received:\n{}",
+            *text
+        );
+    }
+
+    #[test]
+    fn the_secure_enclave_key_commands_send_their_request_and_say_what_each_signature_asks() {
+        let key = sample_key();
+        let created = Response::SshEnclaveCreated {
+            key: Box::new(key.clone()),
+            access: SshEnclaveAccess::Biometry,
+        };
+        let make = Command::SshEnclaveNew {
+            name: key.name.clone(),
+            access: SshEnclaveAccess::Biometry,
+            json: false,
+        };
+        let mut client = ScriptedDaemon::answering(&created);
+        let mut notices = Vec::new();
+        let text = execute(
+            &make,
+            &mut client,
+            Style::PLAIN,
+            &mut |line| notices.push(line.to_owned()),
+            None,
+        )
+        .unwrap();
+        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        assert_eq!(
+            sent,
+            Request::SshEnclaveCreate {
+                name: key.name.clone(),
+                access: SshEnclaveAccess::Biometry
+            },
+            "(ssh new --source secure-enclave --access biometry): request sent"
+        );
+        assert_eq!(
+            notices,
+            [new_enclave_key_notice()],
+            "(ssh new --source secure-enclave): notices"
+        );
+        assert!(
+            text.contains(&key.fingerprint)
+                && text.contains("Touch ID only")
+                && text.ends_with(&format!("{}\n", key.public_key)),
+            "(ssh new --source secure-enclave): expected the fingerprint, the access and the public key last | received:\n{}",
+            *text
+        );
+        let presence = Response::SshEnclaveCreated {
+            key: Box::new(key.clone()),
+            access: SshEnclaveAccess::Presence,
+        };
+        let mut client = ScriptedDaemon::answering(&presence);
+        let text = execute(&make, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        assert!(
+            text.contains("Touch ID or the login password"),
+            "(access presence): expected it said | received:\n{}",
+            *text
+        );
+
+        let json = Command::SshEnclaveNew {
+            name: key.name.clone(),
+            access: SshEnclaveAccess::Presence,
+            json: true,
+        };
+        let mut client = ScriptedDaemon::answering(&presence);
+        let text = execute(&json, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (printed["key"]["fingerprint"].as_str(), printed["access"].as_str()),
+            (Some(key.fingerprint.as_str()), Some("presence")),
+            "(ssh new --source secure-enclave --json): received:\n{}",
+            *text
+        );
+
+        // `ssh rm` sends the one request and words the answer of a Secure Enclave key.
+        let deleted = Response::SshEnclaveDeleted {
+            name: key.name.clone(),
+            fingerprint: key.fingerprint.clone(),
+        };
+        let remove = Command::SshTpmRemove { name: key.name.clone(), json: false };
+        let mut client = ScriptedDaemon::answering(&deleted);
+        let text = execute(&remove, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        assert_eq!(
+            sent,
+            Request::SshTpmDelete { name: key.name.clone() },
+            "(ssh rm): request sent"
+        );
+        assert!(
+            text.starts_with(&format!("Removed the Secure Enclave key {}", key.name)),
+            "(ssh rm, Secure Enclave): expected the removal said | received:\n{}",
+            *text
+        );
+        let json = Command::SshTpmRemove { name: key.name.clone(), json: true };
+        let mut client = ScriptedDaemon::answering(&deleted);
+        let text = execute(&json, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            printed["fingerprint"], key.fingerprint,
+            "(ssh rm --json, Secure Enclave): received:\n{}",
             *text
         );
     }

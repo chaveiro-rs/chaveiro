@@ -393,23 +393,39 @@ pub enum KeySource {
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this source fails to read the request, which counts as a denial.
     Tpm,
+    /// A key made in this Mac's Secure Enclave, whose private half never leaves the chip.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this source fails to read the request, which counts as a denial.
+    SecureEnclave,
 }
 
 impl KeySource {
     /// Whether the key's policy is written in the configuration file whole: a key file, a
-    /// security key or a TPM key. A vault key's policy comes from its item, which the file
-    /// can only tighten.
+    /// security key, a TPM key or a Secure Enclave key. A vault key's policy comes from its
+    /// item, which the file can only tighten.
     #[must_use]
     pub const fn policy_is_in_file(self) -> bool {
-        matches!(self, Self::File | Self::SecurityKey | Self::Tpm)
+        matches!(self, Self::File | Self::SecurityKey | Self::Tpm | Self::SecureEnclave)
     }
 
     /// Whether a device signs for the key, so that nothing is unlocked or kept in the
-    /// agent: a security key or a TPM key.
+    /// agent: a security key, a TPM key or a Secure Enclave key.
     #[must_use]
     pub const fn is_device(self) -> bool {
-        matches!(self, Self::SecurityKey | Self::Tpm)
+        matches!(self, Self::SecurityKey | Self::Tpm | Self::SecureEnclave)
     }
+}
+
+/// What each signature of a Secure Enclave key asks of the person at the Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EnclaveAccess {
+    /// Touch ID, or the login password where Touch ID is not there or fails.
+    Presence,
+    /// Touch ID only, with the fingers enrolled when the key was made: enrolling another
+    /// finger makes the key unusable.
+    Biometry,
 }
 
 /// What the requester wants to do.
@@ -800,6 +816,25 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "is_false")]
         key_stays: bool,
     },
+    /// Make the Secure Enclave key named in the subject: a key whose private half is made in
+    /// this Mac's Secure Enclave and never leaves it. The subject carries no fingerprint yet.
+    /// `access` is what each signature will ask of the person, which the dialog says.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    CreateEnclaveKey {
+        /// What each signature will ask of the person at the Mac.
+        access: EnclaveAccess,
+    },
+    /// Remove the Secure Enclave key in the subject from the configuration. The wrapped key
+    /// is only an entry's text, so a copy of that text still gives the key back on this Mac,
+    /// and a server that authorises the public half goes on letting it in until that is
+    /// removed there. The prompter marks the request as destructive, as for
+    /// [`Action::DeleteItem`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    DeleteEnclaveKey,
 }
 
 /// Something of an item an [`Action::MoveItem`] does not carry to the other vault. It stays
@@ -1797,15 +1832,20 @@ mod tests {
             serde_json::from_str::<KeySource>(r#""security-key""#).unwrap(),
             KeySource::SecurityKey
         );
-        let in_file: Vec<KeySource> =
-            [KeySource::File, KeySource::Vault, KeySource::SecurityKey, KeySource::Tpm]
-                .into_iter()
-                .filter(|source| source.policy_is_in_file())
-                .collect();
+        let in_file: Vec<KeySource> = [
+            KeySource::File,
+            KeySource::Vault,
+            KeySource::SecurityKey,
+            KeySource::Tpm,
+            KeySource::SecureEnclave,
+        ]
+        .into_iter()
+        .filter(|source| source.policy_is_in_file())
+        .collect();
         assert_eq!(
             in_file,
-            [KeySource::File, KeySource::SecurityKey, KeySource::Tpm],
-            "(sources whose policy is in the file): expected a file, a security key and a TPM key, not a vault"
+            [KeySource::File, KeySource::SecurityKey, KeySource::Tpm, KeySource::SecureEnclave],
+            "(sources whose policy is in the file): expected a file, a security key, a TPM key and a Secure Enclave key, not a vault"
         );
     }
 
@@ -1813,16 +1853,51 @@ mod tests {
     fn a_tpm_key_is_named_on_the_wire_and_is_a_device_key() {
         assert_eq!(serde_json::to_string(&KeySource::Tpm).unwrap(), r#""tpm""#);
         assert_eq!(serde_json::from_str::<KeySource>(r#""tpm""#).unwrap(), KeySource::Tpm);
-        let devices: Vec<KeySource> =
-            [KeySource::File, KeySource::Vault, KeySource::SecurityKey, KeySource::Tpm]
-                .into_iter()
-                .filter(|source| source.is_device())
-                .collect();
+        let devices: Vec<KeySource> = [
+            KeySource::File,
+            KeySource::Vault,
+            KeySource::SecurityKey,
+            KeySource::Tpm,
+            KeySource::SecureEnclave,
+        ]
+        .into_iter()
+        .filter(|source| source.is_device())
+        .collect();
         assert_eq!(
             devices,
-            [KeySource::SecurityKey, KeySource::Tpm],
-            "(sources a device signs for): expected a security key and a TPM key"
+            [KeySource::SecurityKey, KeySource::Tpm, KeySource::SecureEnclave],
+            "(sources a device signs for): expected a security key, a TPM key and a Secure Enclave key"
         );
+    }
+
+    #[test]
+    fn a_secure_enclave_key_is_named_on_the_wire() {
+        assert_eq!(
+            serde_json::to_string(&KeySource::SecureEnclave).unwrap(),
+            r#""secure-enclave""#
+        );
+        assert_eq!(
+            serde_json::from_str::<KeySource>(r#""secure-enclave""#).unwrap(),
+            KeySource::SecureEnclave
+        );
+    }
+
+    #[test]
+    fn secure_enclave_key_writes_have_a_stable_wire_form() {
+        for (action, json) in [
+            (
+                Action::CreateEnclaveKey { access: EnclaveAccess::Presence },
+                serde_json::json!({ "type": "create-enclave-key", "access": "presence" }),
+            ),
+            (
+                Action::CreateEnclaveKey { access: EnclaveAccess::Biometry },
+                serde_json::json!({ "type": "create-enclave-key", "access": "biometry" }),
+            ),
+            (Action::DeleteEnclaveKey, serde_json::json!({ "type": "delete-enclave-key" })),
+        ] {
+            assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");
+            assert_eq!(serde_json::from_value::<Action>(json).unwrap(), action);
+        }
     }
 
     #[test]

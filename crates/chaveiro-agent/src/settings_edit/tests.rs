@@ -36,6 +36,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
         idle_clock: None,
         tpm: None,
         authenticator: None,
+        enclave: None,
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }

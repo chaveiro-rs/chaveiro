@@ -10,8 +10,54 @@
 use std::fmt;
 
 use chaveiro_ssh_parse::SignFlags;
+use signature::Verifier;
+use ssh_key::public::{EcdsaPublicKey, KeyData};
+use ssh_key::{PublicKey, Signature};
 
+use crate::key::{KeyError, PublicKeyInfo};
 use crate::security_key::pin::PinAsker;
+
+/// The public key of the SEC1 point `point` an ECDSA P-256 key of a device has. `what` names
+/// the device's key in the message.
+///
+/// # Errors
+///
+/// [`KeyError::Malformed`] for bytes that are not a P-256 point.
+pub(crate) fn ecdsa_p256_public_key(point: &[u8], what: &str) -> Result<PublicKeyInfo, KeyError> {
+    // OpenSSH takes the uncompressed form only (`04 || x || y`), and `ssh-key` would pass a
+    // compressed point into the listed key, which sshd then refuses.
+    if point.first() != Some(&0x04) {
+        return Err(KeyError::Malformed(format!(
+            "({what}): expected a P-256 point | received: not an uncompressed point (first byte {:?})",
+            point.first()
+        )));
+    }
+    let key = EcdsaPublicKey::from_sec1_bytes(point).map_err(|error| {
+        KeyError::Malformed(format!("({what}): expected a P-256 point | received: {error}"))
+    })?;
+    if !matches!(key, EcdsaPublicKey::NistP256(_)) {
+        return Err(KeyError::Malformed(format!(
+            "({what}): expected a P-256 point | received: another curve"
+        )));
+    }
+    PublicKeyInfo::new(&PublicKey::from(KeyData::Ecdsa(key)))
+}
+
+/// Checks `signature`, in SSH wire encoding, over `data` with the public key `listed`, as
+/// `sshd` will.
+///
+/// # Errors
+///
+/// The reason sshd would not take it, as the text after `received:`.
+pub(crate) fn verify_as_sshd_does(
+    listed: &PublicKeyInfo,
+    data: &[u8],
+    signature: &[u8],
+) -> Result<(), String> {
+    let public_key = PublicKey::from_bytes(&listed.blob).map_err(|error| error.to_string())?;
+    let signature = Signature::try_from(signature).map_err(|error| error.to_string())?;
+    public_key.key_data().verify(data, &signature).map_err(|error| error.to_string())
+}
 
 /// A key that its device signs with.
 pub trait SigningSource: Send + Sync {
@@ -116,6 +162,9 @@ impl fmt::Display for DeviceError {
 }
 
 impl std::error::Error for DeviceError {}
+
+#[cfg(test)]
+pub(crate) mod ssh_keygen_interop;
 
 #[cfg(test)]
 mod tests {

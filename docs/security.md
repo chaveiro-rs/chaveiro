@@ -148,9 +148,9 @@ No measure below closes these, at either level:
   cannot carry away today is the [quick unlock](#quick-unlock) key, which Windows Hello
   keeps in the TPM when the machine has one. SSH keys are served from files and vaults, on
   Windows, Linux and macOS from [a FIDO security key](#keys-a-device-keeps), and on Windows
-  from [a key made in the TPM](#keys-the-tpm-keeps): root cannot copy the private key of
-  either. Root can still ask for signatures while it is there. The agent keeps no SSH key in
-  an enclave yet (#207).
+  from [a key made in the TPM](#keys-the-tpm-keeps), and on macOS from
+  [a key made in the Secure Enclave](#keys-the-secure-enclave-keeps): root cannot copy the
+  private key of any of them. Root can still ask for signatures while it is there.
 - **Someone at your unlocked session.** The agent cannot tell them from you. A click
   approves for whoever clicks; a passphrase gate or `cli_gate = "master"` asks for
   something they would have to know. With quick unlock on, your Windows PIN also opens the
@@ -1339,6 +1339,83 @@ be shown on one:
   generic one is missing;
 - a signature from a real TPM, and an OpenSSH login with it;
 - that all of this holds from a shell that is not elevated.
+
+## Keys the Secure Enclave keeps
+
+A `source = "secure-enclave"` key is an ECDSA P-256 key made in the Secure Enclave of a Mac,
+through the Security framework (`SecKeyCreateRandomKey` with the Secure Enclave token). The
+private half is made inside the chip and is used only there: the agent hands the data to
+`SecKeyCreateSignature` with `ecdsaSignatureMessageX962SHA256`, gets a DER signature back,
+and writes its two integers as the `mpint`s of an `ecdsa-sha2-nistp256` signature. Each
+signature is also checked against the listed public key before it is returned, as for a
+security key.
+
+**What is kept, and where.** The Secure Enclave stores no key of its own for this: the chip
+returns a blob, the private key wrapped under a key that never leaves this Mac's chip, and the
+configuration entry keeps it. This is the way age-plugin-se keeps CryptoKit keys. It is why
+a build signed ad hoc, with no keychain entitlement, can make and use the key: nothing goes
+to the data protection keychain. The agent loads the blob again by naming the key's token
+object, and compares the public key it gets with the entry's, because a call that left the
+object out would make a new, different key without an error.
+
+**What it protects against.** Copying the key. A program running as you, root, a memory dump,
+a stolen disk or a stolen backup find no private key: it was never in the agent's memory or on
+a disk, and the blob is no key: only this Mac's chip opens it, so copying the configuration
+to another Mac gets an entry that Mac refuses (`key-unavailable`). Of the keys chaveiro
+serves, only a [security key](#keys-a-device-keeps) and a [TPM key](#keys-the-tpm-keeps) share
+this.
+
+**What it does not protect against.** Use of the key while it is usable here. A program
+running as you can read the blob from the file and ask the chip to sign with it; the agent's
+gate and `origins` hold clients of the agent only. What stops it is the access control inside
+the blob, which every use of the key goes through, the agent's or not. With `--access
+presence`, the system asks for Touch ID or the login password at each signature; with
+`biometry`, for Touch ID alone, from the fingers enrolled when the key was made, and the key
+stops working for good if that set changes. A program that signs after you approve a prompt
+you did not expect gets one signature. Without a person at the Mac, such a program gets none.
+The prompt is the system's own and the agent cannot cancel one that is open: when the client
+that asked has gone, a signature approved afterwards is dropped and the client gets none.
+
+The system, and not chaveiro, keeps the Touch ID and password check; chaveiro's own dialog
+asks first for the gate, as for any key, so a `confirm` gate means a click and then the
+system's prompt.
+
+**What is checked.** Each key is loaded from its blob when the agent reads the file, and
+refused, as a key it does not serve, unless it is:
+
+- accepted by this Mac's chip (`key-unavailable` otherwise, with the system's reason: a blob
+  made on another Mac, or after the fingers changed);
+- the key that was listed: a blob that loads as another public key than the entry's is
+  refused;
+- a point OpenSSH reads: the uncompressed form only;
+- the signer of what comes back: the signature is checked against the listed public key.
+
+When the chip does not sign, the request fails as for a security key: `device-missing` (no
+Secure Enclave), `device-refused` (the prompt was cancelled, or Touch ID or the password was
+not accepted, or the client left), `device-failed`, and `key-unavailable` for a blob the chip
+rejects. A machine that is not a Mac, or an Intel Mac without a T2 chip, serves none of its
+Secure Enclave keys and says why under `problems`; making a key there is refused.
+
+**Creating and deleting.** `chaveiro ssh new --source secure-enclave` and `chaveiro ssh rm`
+are approved in the agent's dialog only, never in a terminal. Both change the configuration
+file as [an edit of a policy](#editing-a-policy) does: the file has to be the one the agent
+loaded, nothing else in it is touched, and the change is a `policy` record in the audit log.
+The dialog for a deletion says that the entry holds the only wrapped copy: removing it is
+deleting the key. A key whose entry cannot be written is not left behind, since the chip
+keeps none.
+
+**Not verified on a Mac with a person at it.** CI makes a key on a macOS runner with an
+ad-hoc signed binary and no entitlement, reloads it from the blob, signs, and checks the
+signature the way sshd does (`ssh-keygen -Y verify`); the daemon is tested against a named
+fake of the chip, and the refusals (no Secure Enclave, a blob the chip rejects, another key's
+blob, a bad signature) for real where they can be. A runner has nobody to touch the sensor,
+so what a Mac has to confirm is in [Signing the macOS release](macos-signing.md#what-ci-checks-and-what-only-a-mac-can):
+
+- the Touch ID or password prompt for each signature, with `presence` and with `biometry`;
+- that a `biometry` key stops working when a finger is enrolled;
+- what a cancelled prompt does to the waiting `ssh`;
+- that the entry copied to another Mac is refused;
+- a real OpenSSH login with the key.
 
 ## The audit log
 

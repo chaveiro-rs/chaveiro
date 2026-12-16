@@ -3,7 +3,8 @@
 use std::sync::Mutex;
 
 use chaveiro_ssh_parse::wire::Reader;
-use sha2::Sha512;
+use signature::Verifier;
+use ssh_key::{PublicKey, Signature};
 
 use super::testing::{EXPORTABLE, FakeTpmKeyStore};
 use super::*;
@@ -660,86 +661,14 @@ fn the_platform_provider_is_a_tpm_or_refuses_with_a_reason_in_the_expected_form(
 /// checks is the encoding of `r` and `s`, which is the part that is this crate's.
 #[test]
 fn ssh_keygen_verifies_a_signature_made_through_the_source() {
-    use base64::Engine as _;
-    use std::io::Write as _;
-
-    let Ok(version) = std::process::Command::new("ssh").arg("-V").output() else {
-        eprintln!("(ssh-keygen interop): skipped, no OpenSSH on the path");
-        return;
-    };
-    let version = String::from_utf8_lossy(&version.stderr).trim().to_owned();
     let (source, _store, created) = fake_source(None);
-    let directory =
-        std::env::temp_dir().join(format!("chaveiro-ssh-test-tpm-keygen-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).unwrap();
-    let signers = directory.join("allowed_signers");
-    let line = created.public.authorized_keys_line("").unwrap();
-    std::fs::write(&signers, format!("signer@example.com namespaces=\"git\" {line}\n")).unwrap();
-
-    // Several messages, so signatures of every mpint shape are among those OpenSSH reads.
-    for index in 0..40 {
-        let message = format!("a commit signed with the TPM key, {index}\n");
-        let mut signed = b"SSHSIG".to_vec();
-        Writer::new(&mut signed)
-            .string(b"git")
-            .string(b"")
-            .string(b"sha512")
-            .string(&Sha512::digest(message.as_bytes()));
-        let signature = source.sign(&signed, SignFlags(0), &|| false).unwrap();
-        let mut blob = b"SSHSIG".to_vec();
-        Writer::new(&mut blob)
-            .u32(1)
-            .string(&created.public.blob)
-            .string(b"git")
-            .string(b"")
-            .string(b"sha512")
-            .string(&signature);
-        let encoded = base64::engine::general_purpose::STANDARD.encode(blob);
-        let lines: Vec<&str> = encoded
-            .as_bytes()
-            .chunks(70)
-            .map(|chunk| std::str::from_utf8(chunk).unwrap())
-            .collect();
-        let signature_path = directory.join("message.sig");
-        std::fs::write(
-            &signature_path,
-            format!(
-                "-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n",
-                lines.join("\n")
-            ),
-        )
-        .unwrap();
-
-        let verify = |text: &str| {
-            let mut child = std::process::Command::new("ssh-keygen")
-                .args(["-Y", "verify", "-I", "signer@example.com", "-n", "git", "-f"])
-                .arg(&signers)
-                .arg("-s")
-                .arg(&signature_path)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
-            child.wait_with_output().unwrap()
-        };
-        let accepted = verify(&message);
-        assert!(
-            accepted.status.success(),
-            "(message {index}, {version}): expected ssh-keygen to accept the signature | received: {}{}",
-            String::from_utf8_lossy(&accepted.stdout),
-            String::from_utf8_lossy(&accepted.stderr)
-        );
-        assert!(
-            !verify("another message\n").status.success(),
-            "(message {index}, {version}): expected ssh-keygen to refuse the signature for other data"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&directory);
+    crate::device::ssh_keygen_interop::assert_ssh_keygen_accepts(
+        "TPM",
+        &source,
+        &created.public,
+        40,
+    );
 }
-
 /// On a machine with a TPM 2.0: a key made in the real provider signs and OpenSSH's ECDSA
 /// check (through `ssh-key`) accepts it, and the key is deleted at the end. Run by hand with
 /// `cargo test -p chaveiro-ssh tpm_hardware -- --ignored`.

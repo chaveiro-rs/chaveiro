@@ -144,6 +144,15 @@ jobs:
       - name: the Secure Enclave of the runner
         if: runner.os == 'macOS'
         run: cargo nextest run --workspace --locked --profile ci -E 'binary_id(chaveiro-platform) & test(/^sealing::secure_enclave::system::/) - test(a_child_holding_an_enclave_session_has_no_copy_of_its_key_in_memory)' --no-capture
+      # SSH keys of the Secure Enclave, kept as the blob of an enclave key that is not
+      # permanent, from the same ad hoc signed test binary: a key is made without a prompt,
+      # comes back from its blob, signs, and a blob that is not one is refused. A runner that
+      # gives no enclave key fails here: the nextest step above passes on it with a notice.
+      - name: Secure Enclave SSH keys of the runner
+        if: runner.os == 'macOS'
+        run: cargo nextest run --workspace --locked --profile ci -E 'test(/^enclave_key::system::/)' --no-capture
+        env:
+          CHAVEIRO_TEST_SECURE_ENCLAVE: "1"
       # `pmset displaysleepnow` locks the runner's session for real, some of the time. When
       # loginwindow posts its notify name, the monitor must have heard it; when it does not,
       # the test passes and emits a `::warning::` that the lock went unchecked. The session

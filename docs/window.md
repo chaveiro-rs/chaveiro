@@ -521,8 +521,8 @@ with an agent older than key files sent whole.
 A security key's device signs after each touch, so nothing is kept unlocked or locked again:
 its editor offers only **Approval** (no approval or a click), the origins, the dialog and the
 burst, under a line that says why. The configuration refuses the rest on such an entry, and
-the window reads the same rule. A [TPM key](security.md#keys-the-tpm-keeps) is edited the
-same way.
+the window reads the same rule. A [TPM key](security.md#keys-the-tpm-keeps) and a
+[Secure Enclave key](security.md#keys-the-secure-enclave-keeps) are edited the same way.
 
 A box at the bottom says what Save would change. A change that makes the key easier to use
 is marked in amber; the agent applies the same rules, so a key that goes from no approval to a

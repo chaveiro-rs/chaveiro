@@ -38,6 +38,7 @@ use chaveiro_ssh::certificate::Validity;
 use crate::acceptor::accept_each;
 use crate::daemon::{DaemonState, StopReason};
 use crate::diagnostics;
+use crate::enclave_keys;
 use crate::events::forward_events;
 use crate::hardening;
 use crate::helpers::{HelperGuard, SystemInstallAccess, helpers_readable, install_warnings};
@@ -240,6 +241,9 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         }
         Request::SshTpmCreate { name, pin } => tpm_keys::create(state, caller, name, *pin),
         Request::SshTpmDelete { name } => tpm_keys::delete(state, caller, name),
+        Request::SshEnclaveCreate { name, access } => {
+            enclave_keys::create(state, caller, name, *access)
+        }
         Request::VaultStatus => vault(commands::status(state, caller)),
         Request::VaultUnlock => vault(commands::unlock(state, caller)),
         Request::VaultLock => vault(commands::lock(state, caller)),
@@ -882,6 +886,7 @@ pub(crate) fn ssh_key(status: &KeyStatus, policy_edit: SshKeyPolicyEdit) -> SshK
             KeySource::Vault => SshKeySource::Vault,
             KeySource::SecurityKey => SshKeySource::SecurityKey,
             KeySource::Tpm => SshKeySource::Tpm,
+            KeySource::SecureEnclave => SshKeySource::SecureEnclave,
         },
         state: match status.state {
             KeyState::Locked => SshKeyState::Locked,

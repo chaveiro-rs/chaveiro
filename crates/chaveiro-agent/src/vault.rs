@@ -3326,7 +3326,8 @@ impl VaultScope<'_> {
             }
             ConfiguredSource::File { .. }
             | ConfiguredSource::SecurityKey { .. }
-            | ConfiguredSource::Tpm { .. } => false,
+            | ConfiguredSource::Tpm { .. }
+            | ConfiguredSource::SecureEnclave { .. } => false,
         }
     }
 }
@@ -3347,7 +3348,8 @@ pub fn claimed_fingerprints(
             ConfiguredSource::Vault { selector, .. } => Some(selector),
             ConfiguredSource::File { .. }
             | ConfiguredSource::SecurityKey { .. }
-            | ConfiguredSource::Tpm { .. } => None,
+            | ConfiguredSource::Tpm { .. }
+            | ConfiguredSource::SecureEnclave { .. } => None,
         })
         .collect();
     service

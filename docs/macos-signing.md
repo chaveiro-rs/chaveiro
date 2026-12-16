@@ -80,6 +80,26 @@ Mac with the first signed build, and the first two with an ad-hoc bundle too:
   stores its token in the login keychain and reads it back after `chaveiro stop` and a new
   start. `codesign --display --verbose=2 Chaveiro.app/Contents/MacOS/chaveiro-agent`
   shows `runtime` among the flags.
+- **Secure Enclave SSH keys (#226, #51).** CI makes a key from an ad-hoc binary, reloads it
+  from its blob and signs it, with the no-prompt access control that only the tests use.
+  The prompts need a person. On a Mac with Touch ID, from an ad-hoc bundle and from the
+  signed one:
+  1. `chaveiro ssh new mac --source secure-enclave`, approve the dialog, and add the printed
+     public key to `~/.ssh/authorized_keys` of a test account (or a local `sshd`).
+  2. `ssh -o IdentityAgent=<the agent's socket> test@localhost`: after the chaveiro click
+     (`gate = "confirm"`), the system asks for Touch ID or the login password, and the login
+     succeeds. Each login asks again.
+  3. Cancel the system prompt: the `ssh` fails with a refusal and no signature is logged.
+  4. `chaveiro ssh new mac2 --source secure-enclave --access biometry`: the prompt takes Touch
+     ID only, with no password button. Enroll another finger in System Settings, and the key
+     no longer signs: the `ssh` fails, and the agent's log and the audit record give the
+     system's reason.
+  5. Copy the entry of `mac` to another Mac's configuration: that Mac lists it under
+     `problems`.
+  6. `chaveiro ssh rm mac` removes the entry, and the public key no longer logs in once it is
+     off the server.
+  Also record what `codesign --display --entitlements -` shows on the bundle, to confirm no
+  keychain entitlement was needed.
 - **Start at login, ad hoc.** From an ad-hoc bundle `chaveiro autostart enable` writes a
   LaunchAgent; after a logout and login, the agent runs and `chaveiro status` answers.
 

@@ -84,6 +84,9 @@ pub fn key_origin_words(key: &SshKey) -> String {
         SshKeySource::Vault => tr!("{algorithm} · vault", algorithm = key.algorithm),
         SshKeySource::SecurityKey => tr!("{algorithm} · security key", algorithm = key.algorithm),
         SshKeySource::Tpm => tr!("{algorithm} · TPM", algorithm = key.algorithm),
+        SshKeySource::SecureEnclave => {
+            tr!("{algorithm} · Secure Enclave", algorithm = key.algorithm)
+        }
     }
 }
 
@@ -1511,6 +1514,13 @@ mod tests {
             ..sample_key()
         };
         assert_eq!(key_origin_words(&security_key), "ED25519 · security key");
+        let enclave_key = SshKey { source: SshKeySource::SecureEnclave, ..security_key.clone() };
+        assert_eq!(key_origin_words(&enclave_key), "ED25519 · Secure Enclave");
+        assert_eq!(
+            policy_words(&enclave_key),
+            "One click per use",
+            "(Secure Enclave policy): expected the approval alone, nothing kept unlocked or locked"
+        );
         assert_eq!(
             policy_words(&security_key),
             "One click per use",

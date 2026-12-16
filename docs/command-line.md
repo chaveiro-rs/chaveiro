@@ -141,7 +141,10 @@ chaveiro ssh new <name>      Make a new Ed25519 key in the vault and serve it
 chaveiro ssh import <file>   Save a private key file in the vault and serve it
 chaveiro ssh new <name> --source tpm [--pin]
                              Make an ECDSA P-256 key in the TPM (Windows) and serve it
-chaveiro ssh rm <name>       Delete a TPM key from the TPM and the configuration
+chaveiro ssh new <name> --source secure-enclave [--access presence|biometry]
+                             Make an ECDSA P-256 key in the Secure Enclave (macOS) and
+                             serve it
+chaveiro ssh rm <name>       Delete a TPM key, or remove a Secure Enclave key, and its entry
 chaveiro ssh setup           How to point ssh at the agent
 chaveiro vault               How the vault is doing: account, state, keys
 chaveiro vault status        The same as vault
@@ -513,7 +516,7 @@ asking, which is what a machine without a graphical session needs.
 - a [security key](configuration.md#security-keys), which its device signs for after a
   touch: it shows as `on device`;
 - a [TPM key](#tpm-keys), which the TPM signs with and the agent never holds: it shows
-  as `on device` too;
+  as `on device` too, and so does a [Secure Enclave key](#secure-enclave-keys);
 - a key kept for no time, `gate = "passphrase"` or `max_retain = "never"`: each signature
   asks for the passphrase anyway;
 - a `prompt = "gui-only"` key when only the terminal could ask.
@@ -1784,6 +1787,45 @@ only; remove a key file's entry from the configuration by hand, and a vault key 
 and the others) are refused with it. A TPM key is served under the defaults of a key
 file with `gate = "confirm"`; change its policy in the entry, or in the window's
 [policy editor](window.md#editing-a-keys-policy).
+
+### Secure Enclave keys
+
+`chaveiro ssh new <name> --source secure-enclave` makes an ECDSA P-256 SSH key inside the
+Secure Enclave of a Mac and serves it. The private half never leaves the chip. The chip
+hands back a wrapped copy of the key, which only this Mac's chip can open, and the command
+keeps that in the configuration entry; it needs no keychain entitlement, so a build signed
+ad hoc makes and uses these keys. A Mac without a Secure Enclave (an Intel Mac without a T2
+chip) and every other system refuse the command with the reason. How the entry looks and what
+the key protects is in [Configuration](configuration.md#secure-enclave-keys) and
+[Security](security.md#keys-the-secure-enclave-keeps).
+
+```console
+$ chaveiro ssh new mac --source secure-enclave
+Confirm the new Secure Enclave key in the chaveiro dialog.
+Made the ECDSA P-256 key mac in the Secure Enclave, SHA256:wF2yUDHG2QJXiXNE3m/bLs8Mq3a6DL7XL3pfPyUFhw8. It cannot leave the chip.
+Each signature asks for Touch ID or the login password.
+The agent serves it now. Its public key:
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABB... mac
+```
+
+`--access` chooses what each signature asks, and cannot be changed afterwards, because it is
+part of the wrapped key: `presence` (the default) is Touch ID or the login password, and
+`biometry` is Touch ID alone, from the fingers enrolled when the key was made. **Enrolling
+another finger, or removing all of them, makes a `biometry` key unusable for good**; make a
+new key and list its public key again. `--access` goes only with `--source secure-enclave`,
+and so do the refusals of the vault key's options and of `--pin`.
+
+The agent asks for the creation in its own dialog and nowhere else. A name an entry
+already has, a name with characters outside letters, digits, `-` and `_`, and a file edited
+since the agent read it are refused before the dialog. The last line is the public key,
+ready for `authorized_keys`; `--json` prints `key`, the entry as `ssh keys --json` lists it,
+and `access`, `presence` or `biometry`.
+
+`chaveiro ssh rm <name>` takes a Secure Enclave key too, after you confirm in the dialog.
+The chip keeps nothing of its own: the wrapped copy is in the entry, so removing the entry
+is deleting the key. It cannot be made again, and a server that lets its public key in stops
+letting you in. An entry that this Mac's chip no longer accepts can still be removed. The
+output says `Removed the Secure Enclave key`, and `--json` prints `name` and `fingerprint`.
 
 ### Starting at login
 

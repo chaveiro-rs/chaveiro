@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::ffi::c_char;
 use std::time::{Duration, Instant};
 
 use chaveiro_core::seal::{SESSION_KEY_LEN, SealingSession, SessionKey};
 
 use super::*;
+use crate::corefoundation::{CF_STRING_ENCODING_UTF8, CFTypeRef};
 use crate::sealing::detect_memory_sealer;
 
 /// Set to `1` to make the test fail, instead of noting the reason, where this Mac's

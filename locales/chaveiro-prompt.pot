@@ -160,6 +160,18 @@ msgid "The key is made in the TPM and cannot be copied out of it."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The entry holds the only wrapped copy of the key, and it is removed with it. The key cannot be made again, and a server that lets its public key in stops letting you in."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open, so the key does not work on another Mac."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open. Enrolling another finger in Touch ID makes the key unusable for good."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
 msgstr ""
 
@@ -241,6 +253,22 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "none"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "ECDSA P-256, made in the Secure Enclave"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Each signature asks for"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Touch ID or the login password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Touch ID only"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -629,6 +657,22 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Remove the entry of a TPM key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create the Secure Enclave key {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create a Secure Enclave key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete the Secure Enclave key {name} for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete a Secure Enclave key for good?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1396,6 +1440,14 @@ msgid "{name} · TPM key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · Secure Enclave key · new, compared with the defaults"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · Secure Enclave key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Key"
 msgstr ""
 
@@ -1581,6 +1633,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "{name} · {algorithm} · TPM key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{name} · {algorithm} · Secure Enclave key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

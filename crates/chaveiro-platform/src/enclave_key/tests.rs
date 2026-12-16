@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+#[test]
+fn every_code_the_framework_answers_to_a_signature_maps_to_the_failure_the_agent_acts_on() {
+    let table: [(Option<isize>, &str); 8] = [
+        (Some(-128), "Cancelled"),
+        (Some(-2), "Cancelled"),
+        (Some(-25_293), "NotAuthenticated"),
+        (Some(-1), "NotAuthenticated"),
+        (Some(-8), "NotAuthenticated"),
+        (Some(-25_308), "Failed"),
+        (Some(-4), "Failed"),
+        (None, "Failed"),
+    ];
+    for (code, expected) in table {
+        let failure = signing_failure(code, "error text");
+        let kind = match failure {
+            EnclaveFailure::Cancelled(_) => "Cancelled",
+            EnclaveFailure::NotAuthenticated(_) => "NotAuthenticated",
+            EnclaveFailure::Failed(_) => "Failed",
+            EnclaveFailure::NoEnclave(_) | EnclaveFailure::BlobRejected(_) => "Other",
+        };
+        assert_eq!(kind, expected, "(code {code:?}): expected the failure the table names");
+    }
+}
+
+#[test]
+fn a_signature_failure_names_what_was_expected_and_what_the_system_said() {
+    for code in [Some(-128), Some(-25_293), Some(-25_308), Some(-50), None] {
+        let text = signing_failure(code, "OSStatus -50 - the text").to_string();
+        assert!(
+            text.starts_with("(Secure Enclave signature): expected ")
+                && text.ends_with("| received: OSStatus -50 - the text"),
+            "(code {code:?}): expected the form `(what): expected X | received: Y` | received: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_created_key_prints_its_lengths_and_never_its_blob() {
+    let created = CreatedEnclaveKey { blob: vec![0xAB; 3], public_point: vec![4; 65] };
+    let shown = format!("{created:?}");
+    assert!(
+        shown.contains("blob_length: 3") && shown.contains("public_point_length: 65"),
+        "(Debug of a created key): expected the lengths | received: {shown}"
+    );
+    // 0xAB is 171 in the Debug of a byte vector.
+    assert!(!shown.contains("171"), "(Debug of a created key): the blob leaked: {shown}");
+}

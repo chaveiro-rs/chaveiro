@@ -35,13 +35,13 @@ const NEW_KEY_ALGORITHM: &str = "ECDSA P-256";
 
 /// What a request came to so far, for its audit record.
 #[derive(Debug, Default)]
-struct Attempt {
+pub(crate) struct Attempt {
     /// The key's fingerprint, once it is known.
-    fingerprint: Option<String>,
+    pub(crate) fingerprint: Option<String>,
     /// What was done, once it was.
-    purpose: Option<String>,
+    pub(crate) purpose: Option<String>,
     /// True for a retry refused during a pause after its first: it leaves no record.
-    unrecorded: bool,
+    pub(crate) unrecorded: bool,
 }
 
 /// Answers `ssh-tpm-create`: makes the key and serves it as `name`.
@@ -62,7 +62,14 @@ pub(crate) fn create(
 }
 
 /// Answers `ssh-tpm-delete`: deletes the key from the TPM and its entry from the file.
+///
+/// The request is the one `ssh rm` sends for every key a device holds an entry for, so an
+/// entry of a Secure Enclave key goes to [`crate::enclave_keys::delete`], which removes the
+/// entry alone: there is no key in the enclave to delete, only the blob in the entry.
 pub(crate) fn delete(state: &DaemonState, caller: &Caller<'_>, name: &str) -> Response {
+    if is_secure_enclave_entry(state, name) {
+        return crate::enclave_keys::delete(state, caller, name);
+    }
     let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
     let mut attempt = Attempt::default();
     let result = remove(state, caller, name, &mut attempt);
@@ -75,8 +82,18 @@ pub(crate) fn delete(state: &DaemonState, caller: &Caller<'_>, name: &str) -> Re
     }
 }
 
+/// Whether the configuration in effect has a Secure Enclave entry called `name`.
+fn is_secure_enclave_entry(state: &DaemonState, name: &str) -> bool {
+    let Some(text) = state.config_text() else { return false };
+    text.parse::<Config>().is_ok_and(|config| {
+        config.keys.iter().any(|entry| {
+            entry.name == name && matches!(entry.source, KeySource::SecureEnclave { .. })
+        })
+    })
+}
+
 /// Writes the audit record of a request, whatever its outcome.
-fn record(
+pub(crate) fn record(
     state: &DaemonState,
     caller: &Caller<'_>,
     name: &str,
@@ -154,7 +171,7 @@ fn make(
             Judgement::Accept
         },
     );
-    not_approved(name, "create", outcome, attempt)?;
+    not_approved("tpm", name, "create", outcome, attempt)?;
     if wants_pin {
         // The PIN cannot be read back from the TPM: a typo would leave a key nobody can
         // use, so it is typed twice.
@@ -174,7 +191,7 @@ fn make(
                 }
             },
         );
-        not_approved(name, "create", outcome, attempt)?;
+        not_approved("tpm", name, "create", outcome, attempt)?;
     }
 
     let created = create_tpm_key(&*tpm, &key_name, first_pin.as_ref().map(|pin| pin.as_str()))
@@ -298,7 +315,7 @@ fn remove(
         prompt::Action::DeleteTpmKey { key_stays },
         &mut |_| Judgement::Accept,
     );
-    not_approved(name, "delete", outcome, attempt)?;
+    not_approved("tpm", name, "delete", outcome, attempt)?;
     attempt.purpose = Some(if key_stays {
         format!(
             "removed the entry of the TPM key {key_name}; the TPM's key of that name is another and stays"
@@ -400,7 +417,7 @@ fn config_changed_after_delete(path: &str, key_name: &str) -> Refused {
 
 /// Loads the text just written, as a policy edit does: the dialog was its approval, and a
 /// file changed in between would load unasked.
-fn load_written(state: &DaemonState, path: &str, written: &str) -> Result<(), Refused> {
+pub(crate) fn load_written(state: &DaemonState, path: &str, written: &str) -> Result<(), Refused> {
     let config = written.parse::<Config>().map_err(|errors| {
         Refused::new(
             AuditOutcome::Failed,
@@ -413,8 +430,8 @@ fn load_written(state: &DaemonState, path: &str, written: &str) -> Result<(), Re
     Ok(())
 }
 
-/// Asks in the daemon's dialog only: a TPM key is made and deleted there or not at all.
-fn ask_in_dialog(
+/// Asks in the daemon's dialog only: a device key is made and deleted there or not at all.
+pub(crate) fn ask_in_dialog(
     state: &DaemonState,
     caller: &Caller<'_>,
     subject: &prompt::Subject,
@@ -438,8 +455,10 @@ fn ask_in_dialog(
     state.agent.ask_question(question, None, caller.hung_up, judge)
 }
 
-/// `Ok` for an accepted answer; otherwise the refusal that answers the request.
-fn not_approved(
+/// `Ok` for an accepted answer; otherwise the refusal that answers the request. `device` and
+/// `what` word the request in its message: `tpm` or `enclave`, then `create` or `delete`.
+pub(crate) fn not_approved(
+    device: &str,
     name: &str,
     what: &str,
     outcome: QuestionOutcome,
@@ -452,7 +471,7 @@ fn not_approved(
     Err(Refused {
         outcome: audit_outcome_of(&outcome),
         error: not_answered(
-            &format!("ssh tpm {what} {name:?}"),
+            &format!("ssh {device} {what} {name:?}"),
             "an approval",
             outcome,
             Prompter::Graphical,

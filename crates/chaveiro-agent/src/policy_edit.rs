@@ -201,7 +201,10 @@ fn edit(
     }
 
     let vault = match status.kind {
-        prompt::KeySource::File | prompt::KeySource::SecurityKey | prompt::KeySource::Tpm => None,
+        prompt::KeySource::File
+        | prompt::KeySource::SecurityKey
+        | prompt::KeySource::Tpm
+        | prompt::KeySource::SecureEnclave => None,
         prompt::KeySource::Vault => Some(vault_item_of(state, status)?),
     };
     let file = ConfigFile::new(&state.options.config_file);

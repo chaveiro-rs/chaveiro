@@ -972,8 +972,13 @@ impl FixtureDaemon {
     /// What an edit of `key`'s policy may do, as the agent reports it: anything for a key
     /// file; at most the item's policy for a vault key, and nothing while the vault is locked.
     fn policy_edit_of(&self, key: &SshKey) -> SshKeyPolicyEdit {
-        if matches!(key.source, SshKeySource::File | SshKeySource::SecurityKey | SshKeySource::Tpm)
-        {
+        if matches!(
+            key.source,
+            SshKeySource::File
+                | SshKeySource::SecurityKey
+                | SshKeySource::Tpm
+                | SshKeySource::SecureEnclave
+        ) {
             return SshKeyPolicyEdit::default();
         }
         let state = self.state();
@@ -1053,7 +1058,13 @@ impl FixtureDaemon {
             (false, _) => "confirm",
             (true, SshKeySource::Vault) => "master-password",
             (true, SshKeySource::File) if key.passphrase == Some(true) => "passphrase",
-            (true, SshKeySource::File | SshKeySource::SecurityKey | SshKeySource::Tpm) => "confirm",
+            (
+                true,
+                SshKeySource::File
+                | SshKeySource::SecurityKey
+                | SshKeySource::Tpm
+                | SshKeySource::SecureEnclave,
+            ) => "confirm",
         };
         self.answer_dialog();
         let answer = {
@@ -2996,8 +3007,10 @@ impl FixtureDaemon {
                 "(request): expected a request this daemon knows | received: \"ssh-set-policy\"",
             )),
             Request::SshSetPolicy { key, policy } => self.set_policy(key, policy),
-            // The window does not make or delete TPM keys; the command line does.
-            Request::SshTpmCreate { .. } | Request::SshTpmDelete { .. } => Err(refusal(
+            // The window does not make or delete TPM or Secure Enclave keys; the command line does.
+            Request::SshTpmCreate { .. }
+            | Request::SshTpmDelete { .. }
+            | Request::SshEnclaveCreate { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,
                 format!(
                     "(request): expected a request the window sends | received: {:?}",

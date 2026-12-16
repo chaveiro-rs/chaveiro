@@ -7,10 +7,10 @@ use std::ffi::OsString;
 use chaveiro_core::policy::Retention;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
-    KeepassSettingsChanges, PasswordRules, SecretText, SshKeyMaterial, VaultCard, VaultCardChanges,
-    VaultCustomField, VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultLogin,
-    VaultLoginChanges, VaultMergeKeep, VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges,
-    VaultSshKeyChanges, VaultSshKeyPolicy,
+    KeepassSettingsChanges, PasswordRules, SecretText, SshEnclaveAccess, SshKeyMaterial, VaultCard,
+    VaultCardChanges, VaultCustomField, VaultIdentity, VaultIdentityChanges, VaultIdentityFields,
+    VaultLogin, VaultLoginChanges, VaultMergeKeep, VaultMergePick, VaultNewSshKey, VaultNote,
+    VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
 };
 use lexopt::prelude::*;
 use zeroize::Zeroizing;
@@ -82,9 +82,16 @@ pub fn usage() -> String {
                  TPM; with --pin, each signature asks for a PIN typed in the dialog"),
         ),
         (
+            "  ssh new <name> --source secure-enclave",
+            tr!("Make an ECDSA P-256 key in this Mac's Secure Enclave, approved in\n\
+                 the agent's dialog, and serve it now. The key cannot leave the\n\
+                 chip; each signature asks for Touch ID or the login password, or\n\
+                 with --access biometry for Touch ID alone"),
+        ),
+        (
             "  ssh rm <name>",
-            tr!("Delete a TPM key from the TPM and the configuration, approved in\n\
-                 the agent's dialog"),
+            tr!("Delete a TPM key from the TPM, or remove a Secure Enclave key's\n\
+                 entry, and its configuration, approved in the agent's dialog"),
         ),
         ("  ssh setup", tr!("How to point ssh at the agent")),
         ("  vault", tr!("How the vault is doing: account, state, keys")),
@@ -303,9 +310,16 @@ pub fn usage() -> String {
         ),
         (
             "      --source <source>, --pin",
-            tr!("Where ssh new makes the key: vault (the default) or tpm, an ECDSA\n\
-                 P-256 key made in the TPM. --pin, with tpm, asks for a PIN typed\n\
+            tr!("Where ssh new makes the key: vault (the default), tpm, an ECDSA\n\
+                 P-256 key made in the TPM, or secure-enclave, one made in this\n\
+                 Mac's Secure Enclave. --pin, with tpm, asks for a PIN typed\n\
                  in the agent's dialog, and again at each signature"),
+        ),
+        (
+            "      --access <access>",
+            tr!("What each signature of a secure-enclave key asks: presence (the\n\
+                 default), Touch ID or the login password; or biometry, Touch ID\n\
+                 alone, with the fingers enrolled when the key was made"),
         ),
         (
             "      --username <name>, --uri <uri>, --notes <text>",
@@ -578,7 +592,18 @@ pub enum Command {
         /// Print JSON.
         json: bool,
     },
-    /// `chaveiro ssh rm <name>`: deletes a TPM key from the TPM and the configuration.
+    /// `chaveiro ssh new <name> --source secure-enclave [--access <access>]`: an ECDSA P-256
+    /// key made in this Mac's Secure Enclave.
+    SshEnclaveNew {
+        /// The configuration name of the key.
+        name: String,
+        /// What each signature asks of the person.
+        access: SshEnclaveAccess,
+        /// Print JSON.
+        json: bool,
+    },
+    /// `chaveiro ssh rm <name>`: deletes a TPM key from the TPM, or removes a Secure Enclave
+    /// key's entry, and the configuration's entry.
     SshTpmRemove {
         /// The configuration name of the key.
         name: String,
@@ -1355,7 +1380,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "ssh unlock" => Some("one key"),
         "ssh new" => Some("one name"),
         "ssh import" => Some("one key file"),
-        "ssh rm" => Some("one TPM key"),
+        "ssh rm" => Some("one TPM or Secure Enclave key"),
         "vault list" => Some("at most one search"),
         "vault get" => Some("one item and at most one field"),
         "vault add" => Some("one name"),
@@ -2488,9 +2513,10 @@ pub fn parse_invocation(
     let mut keeps: Vec<VaultMergePick> = Vec::new();
     let mut top_level = false;
     let (mut no_key_file, mut keep_password) = (false, false);
-    // `--source` of `ssh new`, and `--pin` for a TPM key.
+    // `--source` of `ssh new`, `--pin` for a TPM key and `--access` for a Secure Enclave key.
     let mut source: Option<String> = None;
     let mut pin = false;
+    let mut access: Option<SshEnclaveAccess> = None;
     while let Some(argument) = parser.next().map_err(|error| error.to_string())? {
         if let Some(secret) = &after_bare_secret
             && matches!(argument, Value(_))
@@ -2566,13 +2592,27 @@ pub fn parse_invocation(
             Long("top-level") => top_level = true,
             Long("keep-password") => keep_password = true,
             Long("source") => {
-                let value = option_value(&mut parser, "--source", "vault or tpm")?;
-                if !matches!(value.as_str(), "vault" | "tpm") {
-                    return Err(format!("(--source): expected vault | tpm | received: {value:?}"));
+                let value = option_value(&mut parser, "--source", "vault, tpm or secure-enclave")?;
+                if !matches!(value.as_str(), "vault" | "tpm" | "secure-enclave") {
+                    return Err(format!(
+                        "(--source): expected vault | tpm | secure-enclave | received: {value:?}"
+                    ));
                 }
                 source = Some(value);
             }
             Long("pin") => pin = true,
+            Long("access") => {
+                let value = option_value(&mut parser, "--access", "presence or biometry")?;
+                access = Some(match value.as_str() {
+                    "presence" => SshEnclaveAccess::Presence,
+                    "biometry" => SshEnclaveAccess::Biometry,
+                    _ => {
+                        return Err(format!(
+                            "(--access): expected presence | biometry | received: {value:?}"
+                        ));
+                    }
+                });
+            }
             Long("vault") => {
                 let name = option_value(&mut parser, "--vault", "a vault's name")?;
                 if name.is_empty() {
@@ -2600,7 +2640,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --source <vault | tpm> | --pin | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -2640,6 +2680,22 @@ pub fn parse_invocation(
             }
             write.refuse_others(&[], &words)?;
             Command::SshTpmNew { name: (*name).to_owned(), pin, json }
+        }
+        // Made in the Secure Enclave, likewise: only the access control is a choice.
+        ["ssh", "new", name] if source.as_deref() == Some("secure-enclave") => {
+            if let Some(option) = ssh_key.given.first() {
+                return Err(option_misplaced(
+                    option,
+                    "ssh new for a key in a vault, ssh import or vault edit --type ssh-key",
+                    &words,
+                ));
+            }
+            write.refuse_others(&[], &words)?;
+            Command::SshEnclaveNew {
+                name: (*name).to_owned(),
+                access: access.unwrap_or(SshEnclaveAccess::Presence),
+                json,
+            }
         }
         ["ssh", "rm", name] => Command::SshTpmRemove { name: (*name).to_owned(), json },
         ["ssh", "new" | "import", _] => ssh_key_command(
@@ -2845,6 +2901,7 @@ pub fn parse_invocation(
             | Command::SshNew { .. }
             | Command::SshImport { .. }
             | Command::SshTpmNew { .. }
+            | Command::SshEnclaveNew { .. }
             | Command::SshTpmRemove { .. }
             | Command::VaultStatus { .. }
             | Command::VaultQuickUnlock(QuickUnlockAction::Status { .. })
@@ -2923,8 +2980,16 @@ pub fn parse_invocation(
         return Err(option_misplaced(option, commands, &words));
     }
     // `--source vault` is the default and goes with the commands that make a key in a vault.
-    if source.is_some() && !matches!(command, Command::SshNew { .. } | Command::SshTpmNew { .. }) {
+    if source.is_some()
+        && !matches!(
+            command,
+            Command::SshNew { .. } | Command::SshTpmNew { .. } | Command::SshEnclaveNew { .. }
+        )
+    {
         return Err(option_misplaced("--source", "ssh new", &words));
+    }
+    if access.is_some() && !matches!(command, Command::SshEnclaveNew { .. }) {
+        return Err(option_misplaced("--access", "ssh new --source secure-enclave", &words));
     }
     if pin && !matches!(command, Command::SshTpmNew { .. }) {
         return Err(option_misplaced("--pin", "ssh new --source tpm", &words));
@@ -3445,6 +3510,78 @@ mod tests {
     }
 
     #[test]
+    fn a_secure_enclave_key_is_made_with_the_access_asked_and_presence_by_default() {
+        assert_eq!(
+            parse_all(&["ssh", "new", "mac", "--source", "secure-enclave"]).unwrap(),
+            Command::SshEnclaveNew {
+                name: "mac".into(),
+                access: SshEnclaveAccess::Presence,
+                json: false
+            }
+        );
+        assert_eq!(
+            parse_all(&[
+                "ssh",
+                "new",
+                "mac",
+                "--access",
+                "biometry",
+                "--source",
+                "secure-enclave",
+                "--json"
+            ])
+            .unwrap(),
+            Command::SshEnclaveNew {
+                name: "mac".into(),
+                access: SshEnclaveAccess::Biometry,
+                json: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_secure_enclave_key_refuses_the_options_of_other_keys_and_a_bad_access() {
+        for (arguments, expected) in [
+            (
+                &["ssh", "new", "mac", "--source", "secure-enclave", "--access", "touch"][..],
+                "(--access): expected presence | biometry | received: \"touch\"",
+            ),
+            (
+                &["ssh", "new", "mac", "--access", "presence"],
+                "(--access): expected it with ssh new --source secure-enclave | received: it with ssh new",
+            ),
+            (
+                &["ssh", "new", "mac", "--source", "tpm", "--access", "presence"],
+                "(--access): expected it with ssh new --source secure-enclave | received: it with ssh new",
+            ),
+            (
+                &["ssh", "new", "mac", "--source", "secure-enclave", "--pin"],
+                "(--pin): expected it with ssh new --source tpm | received: it with ssh new",
+            ),
+            (
+                &["ssh", "new", "mac", "--source", "secure-enclave", "--gate", "none"],
+                "(--gate): expected it with ssh new for a key in a vault, ssh import or vault \
+                 edit --type ssh-key | received: it with ssh new",
+            ),
+            (
+                &["ssh", "new", "mac", "--source", "secure-enclave", "--folder", "Work"],
+                "(--folder): expected it with vault add, vault edit, vault list, ssh new or ssh \
+                 import | received: it with ssh new",
+            ),
+            (
+                &["ssh", "keys", "--access", "presence"],
+                "(--access): expected it with ssh new --source secure-enclave | received: it with ssh keys",
+            ),
+        ] {
+            let error = parse_all(arguments).unwrap_err();
+            assert!(
+                error.starts_with(expected),
+                "({arguments:?}): expected {expected:?} | received: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_tpm_key_refuses_the_options_of_a_vault_key_and_a_pin_elsewhere() {
         for (arguments, expected) in [
             (
@@ -3471,9 +3608,9 @@ mod tests {
             ),
             (
                 &["ssh", "new", "laptop", "--source", "enclave"],
-                "(--source): expected vault | tpm | received: \"enclave\"",
+                "(--source): expected vault | tpm | secure-enclave | received: \"enclave\"",
             ),
-            (&["ssh", "rm"], "(ssh rm): expected one TPM key | received: none"),
+            (&["ssh", "rm"], "(ssh rm): expected one TPM or Secure Enclave key | received: none"),
         ] {
             let error = parse_all(arguments).unwrap_err();
             assert!(
@@ -3587,8 +3724,10 @@ mod tests {
             "ssh new <name>",
             "ssh import <file>",
             "ssh new <name> --source tpm",
+            "ssh new <name> --source secure-enclave",
             "ssh rm <name>",
             "--source <source>",
+            "--access <access>",
             "--accept-kdf-change",
             "--api-key",
             "gui",

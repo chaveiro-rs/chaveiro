@@ -21,6 +21,7 @@ use chaveiro_core::source_words::Fit;
 use chaveiro_i18n::{Language, LanguageCell};
 use chaveiro_platform::credentials;
 use chaveiro_platform::display::DisplayEnvironment;
+use chaveiro_platform::enclave_key::{EnclaveFailure, EnclaveKeys};
 use chaveiro_platform::ipc::Listener;
 use chaveiro_platform::own_executable::ExecutableWatch;
 use chaveiro_platform::paths::{Endpoint, Paths};
@@ -290,6 +291,8 @@ pub(crate) struct DaemonState {
     tpm_replacement: Option<Arc<dyn TpmKeyStore>>,
     /// The authenticator a test gave instead of the machine's security key devices.
     authenticator_replacement: Option<Arc<dyn Authenticator>>,
+    /// The Secure Enclave a test gave instead of the Mac's.
+    enclave_replacement: Option<Arc<dyn EnclaveKeys>>,
     /// Held for the whole of a vault login, its dialogs included: the check that no other
     /// vault holds the account and the login that takes it are one step, so two logins to
     /// one account in two vaults cannot both pass the check.
@@ -916,6 +919,11 @@ impl DaemonState {
         tpm_of(self.tpm_replacement.as_ref())
     }
 
+    /// The Secure Enclave this Mac signs Secure Enclave keys with, or why it has none.
+    pub(crate) fn enclave(&self) -> Result<Arc<dyn EnclaveKeys>, EnclaveFailure> {
+        enclave_of(self.enclave_replacement.as_ref())
+    }
+
     /// The keys `config` names and the ones the vault holds, as they stand now, without
     /// serving them.
     pub(crate) fn keys_of(&self, config: &Config) -> LoadedKeys {
@@ -924,6 +932,7 @@ impl DaemonState {
             &self.options.home,
             &|| authenticator_of(self.authenticator_replacement.as_ref()),
             &|| self.tpm(),
+            &|| self.enclave(),
         );
         // A key file's passphrase unlock yields a key for the baseline.
         let offers = self.baseline_keys.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -1110,6 +1119,9 @@ pub struct Replacements {
     /// The device security keys are served through, instead of the FIDO devices of this
     /// system.
     pub authenticator: Option<Arc<dyn Authenticator>>,
+    /// The Secure Enclave the Secure Enclave keys are served from and made in, instead of
+    /// the Mac's.
+    pub enclave: Option<Arc<dyn EnclaveKeys>>,
 }
 
 impl fmt::Debug for Replacements {
@@ -1117,6 +1129,7 @@ impl fmt::Debug for Replacements {
         f.debug_struct("Replacements")
             .field("tpm", &self.tpm.is_some())
             .field("authenticator", &self.authenticator.is_some())
+            .field("enclave", &self.enclave.is_some())
             .field("executable", &self.executable.is_some())
             .field("idle_clock", &self.idle_clock.is_some())
             .field("display_finder", &self.display_finder.is_some())
@@ -1148,6 +1161,17 @@ fn authenticator_of(
     match replacement {
         Some(authenticator) => Ok(Arc::clone(authenticator)),
         None => platform_authenticator(),
+    }
+}
+
+/// The Secure Enclave Secure Enclave keys are served from: `replacement` when a test gave
+/// one, else this Mac's, or the reason there is none.
+fn enclave_of(
+    replacement: Option<&Arc<dyn EnclaveKeys>>,
+) -> Result<Arc<dyn EnclaveKeys>, EnclaveFailure> {
+    match replacement {
+        Some(keys) => Ok(Arc::clone(keys)),
+        None => chaveiro_ssh::enclave::platform_enclave(),
     }
 }
 
@@ -1681,6 +1705,7 @@ impl Daemon {
             idle_clock,
             tpm,
             authenticator,
+            enclave,
         } = replacements;
         let (config, config_text) = read_configuration(&options.config_file)?;
 
@@ -1746,6 +1771,7 @@ impl Daemon {
                 &options.home,
                 &|| authenticator_of(authenticator.as_ref()),
                 &|| tpm_of(tpm.as_ref()),
+                &|| enclave_of(enclave.as_ref()),
             )
             .entries
             .iter()
@@ -1871,6 +1897,7 @@ impl Daemon {
             policy_edit: Mutex::new(()),
             tpm_replacement: tpm,
             authenticator_replacement: authenticator,
+            enclave_replacement: enclave,
             vault_login: Mutex::new(()),
             source_approvals: Mutex::new(()),
             used_before_start,
@@ -2349,6 +2376,7 @@ pub(crate) mod tests {
             idle_clock: None,
             tpm: None,
             authenticator: None,
+            enclave: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2585,6 +2613,7 @@ pub(crate) mod tests {
             idle_clock: None,
             tpm: None,
             authenticator: None,
+            enclave: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2974,6 +3003,7 @@ pub(crate) mod tests {
             idle_clock: None,
             tpm: None,
             authenticator: None,
+            enclave: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let vault = daemon.state.default_vault().unwrap();
@@ -3060,6 +3090,7 @@ pub(crate) mod tests {
             idle_clock: None,
             tpm: None,
             authenticator: None,
+            enclave: None,
         };
         let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let mut control = sandbox.control();

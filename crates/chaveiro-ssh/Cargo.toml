@@ -16,6 +16,8 @@ test-support = []
 # The AES-256-CBC of the PIN/UV auth protocols of a security key's PIN.
 aes = { workspace = true, features = ["zeroize"] }
 cbc = { workspace = true, features = ["block-padding", "zeroize"] }
+# The blob of a Secure Enclave key, as the configuration holds it.
+base64 = { workspace = true, features = ["alloc"] }
 chaveiro-core = { workspace = true }
 chaveiro-platform = { workspace = true }
 chaveiro-prompt-proto = { workspace = true }
@@ -37,8 +39,6 @@ ssh-key = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-# Decodes a generated key in a test, and gives it the system's random source.
-base64 = { workspace = true, features = ["alloc"] }
 # The allocator of the test that looks for a PIN left in freed memory.
 chaveiro-test-alloc = { workspace = true }
 

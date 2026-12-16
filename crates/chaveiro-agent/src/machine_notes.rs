@@ -237,6 +237,7 @@ mod tests {
             // A device holds the key, so a suspend has nothing of it to lock.
             ("a security key", None, vec![(KeySource::SecurityKey, &suspend)], false),
             ("a TPM key", None, vec![(KeySource::Tpm, &suspend)], false),
+            ("a Secure Enclave key", None, vec![(KeySource::SecureEnclave, &suspend)], false),
         ];
         for (case, vault, keys, expected) in cases {
             assert_eq!(
@@ -267,6 +268,7 @@ mod tests {
             // A security key keeps no secret in memory, whatever its relock settings.
             ("a security key", None, vec![(KeySource::SecurityKey, &screen_lock)], true),
             ("a TPM key", None, vec![(KeySource::Tpm, &screen_lock)], true),
+            ("a Secure Enclave key", None, vec![(KeySource::SecureEnclave, &screen_lock)], true),
         ];
         for (case, vault, keys, expected) in cases {
             assert_eq!(

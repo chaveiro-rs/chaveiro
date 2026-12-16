@@ -300,15 +300,36 @@ pub enum KeySource {
         /// The key's policy. Nothing is unlocked or kept, so its retention is `never`.
         policy: KeyPolicy,
     },
+    /// An ECDSA P-256 key made in the Secure Enclave of this Mac (macOS only). The entry holds
+    /// the wrapped blob that gives the key back to this Mac's chip and its public half, nothing
+    /// secret: the blob opens nothing anywhere else. It takes the same settings as a security
+    /// key: the enclave signs, so nothing is unlocked or kept. Whether a signature asks for
+    /// Touch ID or the password is the key's access control, set when it was made and kept in
+    /// the blob.
+    SecureEnclave {
+        /// The wrapped key as base64, which the enclave takes back
+        /// (`kSecAttrTokenOID` of the key). The agent decodes it and bounds its size.
+        blob: String,
+        /// The public key as an `ecdsa-sha2-nistp256` OpenSSH line, the half the agent lists.
+        /// A blob that gives another public half is refused.
+        public_key: String,
+        /// The key's policy. Nothing is unlocked or kept, so its retention is `never`.
+        policy: KeyPolicy,
+    },
 }
 
 impl KeySource {
+    /// The most characters of base64 a Secure Enclave blob has in the file: 4096 bytes, the
+    /// most the agent takes, as base64 with padding. The enclave's blobs are a few hundred
+    /// bytes.
+    pub const ENCLAVE_BLOB_MAX_CHARACTERS: usize = 5464;
+
     /// The prefix every TPM key name of this program has. A configuration naming a key
     /// without it would point the agent, and the key's deletion, at a key some other program
     /// made in the provider.
     pub const TPM_KEY_NAME_PREFIX: &'static str = "chaveiro-ssh-";
 
-    /// The algorithm of a TPM key's public line.
+    /// The algorithm of a TPM or Secure Enclave key's public line.
     pub const TPM_PUBLIC_KEY_ALGORITHM: &'static str = "ecdsa-sha2-nistp256";
 
     /// Whether this is a vault key that the vault called `vault` holds: one naming it, or
@@ -317,19 +338,23 @@ impl KeySource {
     pub fn is_held_by_vault(&self, vault: &str) -> bool {
         match self {
             Self::Vault { vault: named, .. } => named.as_deref().is_none_or(|name| name == vault),
-            Self::File { .. } | Self::SecurityKey { .. } | Self::Tpm { .. } => false,
+            Self::File { .. }
+            | Self::SecurityKey { .. }
+            | Self::Tpm { .. }
+            | Self::SecureEnclave { .. } => false,
         }
     }
 
     /// The whole policy the entry sets, for a key whose entry is the only place its
-    /// policy lives: a key file, a security key or a TPM key. `None` for a vault key, whose
-    /// item carries the policy and whose entry can only tighten it.
+    /// policy lives: a key file, a security key, a TPM key or a Secure Enclave key. `None` for
+    /// a vault key, whose item carries the policy and whose entry can only tighten it.
     #[must_use]
     pub fn own_policy(&self) -> Option<&KeyPolicy> {
         match self {
             Self::File { policy, .. }
             | Self::SecurityKey { policy, .. }
-            | Self::Tpm { policy, .. } => Some(policy),
+            | Self::Tpm { policy, .. }
+            | Self::SecureEnclave { policy, .. } => Some(policy),
             Self::Vault { .. } => None,
         }
     }
@@ -501,6 +526,7 @@ struct RawKey {
     certificate: Option<String>,
     key_name: Option<String>,
     public_key: Option<String>,
+    blob: Option<String>,
 }
 
 #[derive(Default)]
@@ -1042,12 +1068,13 @@ fn validate_key(
 
     let source = raw.source.as_deref().unwrap_or("file");
     if matches!(source, "file" | "vault") {
-        for (field, present) in
-            [("key_name", raw.key_name.is_some()), ("public_key", raw.public_key.is_some())]
-        {
+        for (field, present) in [
+            ("key_name", raw.key_name.is_some()),
+            ("public_key", raw.public_key.is_some()),
+            ("blob", raw.blob.is_some()),
+        ] {
             if present {
-                problems
-                    .add(at(field), "expected this field only on a TPM key | received: a value");
+                problems.add(at(field), device_field_message(field));
             }
         }
     }
@@ -1159,10 +1186,13 @@ fn validate_key(
                 },
             })
         }
-        device @ ("security-key" | "tpm") => {
-            let tpm = device == "tpm";
+        device @ ("security-key" | "tpm" | "secure-enclave") => {
             // What the entry is, as the messages name it.
-            let what = if tpm { "a TPM key" } else { "a security key" };
+            let what = match device {
+                "tpm" => "a TPM key",
+                "secure-enclave" => "a Secure Enclave key",
+                _ => "a security key",
+            };
             for (field, present) in [
                 ("vault", raw.vault.is_some()),
                 ("item_id", raw.item_id.is_some()),
@@ -1224,7 +1254,17 @@ fn validate_key(
                 what,
                 problems,
             );
-            if tpm {
+            // The fields of the other devices' entries do not belong on this one.
+            for (field, present, belongs) in [
+                ("key_name", raw.key_name.is_some(), device == "tpm"),
+                ("public_key", raw.public_key.is_some(), device != "security-key"),
+                ("blob", raw.blob.is_some(), device == "secure-enclave"),
+            ] {
+                if present && !belongs {
+                    problems.add(at(field), device_field_message(field));
+                }
+            }
+            if device == "tpm" {
                 if raw.path.is_some() {
                     problems.add(
                         at("path"),
@@ -1236,15 +1276,17 @@ fn validate_key(
                     tpm_identity(location, raw.key_name, raw.public_key, problems)?;
                 return Some(KeySource::Tpm { key_name, public_key, policy });
             }
-            for (field, present) in
-                [("key_name", raw.key_name.is_some()), ("public_key", raw.public_key.is_some())]
-            {
-                if present {
+            if device == "secure-enclave" {
+                if raw.path.is_some() {
                     problems.add(
-                        at(field),
-                        "expected this field only on a TPM key | received: a value",
+                        at("path"),
+                        "expected no path on a Secure Enclave key | received: a value; the key \
+                         is the one blob gives back",
                     );
                 }
+                let (blob, public_key) =
+                    enclave_identity(location, raw.blob, raw.public_key, problems)?;
+                return Some(KeySource::SecureEnclave { blob, public_key, policy });
             }
             let Some(path) = raw.path.filter(|path| !path.is_empty()) else {
                 problems.add(
@@ -1259,10 +1301,90 @@ fn validate_key(
         other => {
             problems.add(
                 at("source"),
-                format!("expected file | vault | security-key | tpm | received: {other:?}"),
+                format!(
+                    "expected file | vault | security-key | tpm | secure-enclave | received: \
+                     {other:?}"
+                ),
             );
             None
         }
+    }
+}
+
+/// Why `field` is refused on an entry that is not of the source it belongs to.
+fn device_field_message(field: &str) -> &'static str {
+    match field {
+        "blob" => "expected this field only on a Secure Enclave key | received: a value",
+        "public_key" => {
+            "expected this field only on a TPM or Secure Enclave key | received: a value"
+        }
+        _ => "expected this field only on a TPM key | received: a value",
+    }
+}
+
+/// The `blob` and `public_key` of a `source = "secure-enclave"` entry, when both are right.
+///
+/// The blob is checked for its alphabet and size only: the agent decodes it, and the enclave
+/// is the one that says whether it is one of its own.
+fn enclave_identity(
+    location: &str,
+    blob: Option<String>,
+    public_key: Option<String>,
+    problems: &mut Problems,
+) -> Option<(String, String)> {
+    let at = |field: &str| format!("{location}.{field}");
+    let blob_problem = match blob.as_deref() {
+        None | Some("") => Some("nothing".to_owned()),
+        Some(text)
+            if text.len() > KeySource::ENCLAVE_BLOB_MAX_CHARACTERS
+                || !text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+                || text.len() % 4 != 0 =>
+        {
+            let shown: String = text.chars().take(24).collect();
+            Some(format!("{} characters starting {shown:?}", text.chars().count()))
+        }
+        Some(_) => None,
+    };
+    if let Some(received) = &blob_problem {
+        problems.add(
+            at("blob"),
+            format!(
+                "expected the base64 of the wrapped key chaveiro made in the Secure Enclave, up \
+                 to {} characters | received: {received}",
+                KeySource::ENCLAVE_BLOB_MAX_CHARACTERS
+            ),
+        );
+    }
+    let public_problem = public_key_line_problem(public_key.as_deref());
+    if let Some(received) = &public_problem {
+        problems.add(
+            at("public_key"),
+            format!(
+                "expected the public key of the Secure Enclave key, an {} line | received: \
+                 {received}",
+                KeySource::TPM_PUBLIC_KEY_ALGORITHM
+            ),
+        );
+    }
+    match (blob, public_key, blob_problem, public_problem) {
+        (Some(blob), Some(public), None, None) => Some((blob, public)),
+        _ => None,
+    }
+}
+
+/// What is wrong with a device key's `public_key` line, as the text after `received:`.
+fn public_key_line_problem(line: Option<&str>) -> Option<String> {
+    match line {
+        None | Some("") => Some("nothing".to_owned()),
+        Some(line)
+            if line.split_whitespace().next() != Some(KeySource::TPM_PUBLIC_KEY_ALGORITHM)
+                || line.split_whitespace().nth(1).is_none() =>
+        {
+            Some(format!("{line:?}"))
+        }
+        Some(_) => None,
     }
 }
 
@@ -1294,16 +1416,7 @@ fn tpm_identity(
             ),
         );
     }
-    let public_problem = match public_key.as_deref() {
-        None | Some("") => Some("nothing".to_owned()),
-        Some(line)
-            if line.split_whitespace().next() != Some(KeySource::TPM_PUBLIC_KEY_ALGORITHM)
-                || line.split_whitespace().nth(1).is_none() =>
-        {
-            Some(format!("{line:?}"))
-        }
-        Some(_) => None,
-    };
+    let public_problem = public_key_line_problem(public_key.as_deref());
     if let Some(received) = &public_problem {
         problems.add(
             at("public_key"),
@@ -2075,7 +2188,7 @@ prompt = "tty"
         assert_eq!(
             errors("[keys.a]\nsource = \"keychain\"\npath = \"a\"\n"),
             [
-                "(keys.a.source): expected file | vault | security-key | tpm | received: \"keychain\""
+                "(keys.a.source): expected file | vault | security-key | tpm | secure-enclave | received: \"keychain\""
             ]
         );
         assert_eq!(
@@ -2356,12 +2469,17 @@ prompt = "tty"
     }
 
     #[test]
-    fn the_key_name_and_public_key_belong_to_a_tpm_entry_only() {
+    fn the_device_fields_belong_to_the_entries_of_their_own_source_only() {
         for source in ["file\"\npath = \"/k", "security-key\"\npath = \"/k", "vault\"\nitem = \"x"]
         {
-            for (field, line) in [
-                ("key_name", "key_name = \"chaveiro-ssh-a-b\""),
-                ("public_key", "public_key = \"ecdsa-sha2-nistp256 AAAA\""),
+            for (field, line, belongs_to) in [
+                ("key_name", "key_name = \"chaveiro-ssh-a-b\"", "a TPM key"),
+                (
+                    "public_key",
+                    "public_key = \"ecdsa-sha2-nistp256 AAAA\"",
+                    "a TPM or Secure Enclave key",
+                ),
+                ("blob", "blob = \"AAAA\"", "a Secure Enclave key"),
             ] {
                 let problems = errors(&format!(
                     "[vault]\nserver = \"https://v\"\n[keys.k]\nsource = \"{source}\"\n{line}\n"
@@ -2369,12 +2487,132 @@ prompt = "tty"
                 assert_eq!(
                     problems,
                     [format!(
-                        "(keys.k.{field}): expected this field only on a TPM key | received: a value"
+                        "(keys.k.{field}): expected this field only on {belongs_to} | received: a value"
                     )],
                     "({field} on {source:?})"
                 );
             }
         }
+    }
+
+    const ENCLAVE_ENTRY: &str = "[keys.mac]\nsource = \"secure-enclave\"\nblob = \"AAECAwQF\"\n\
+         public_key = \"ecdsa-sha2-nistp256 AAAAE2VjZHNh\"\n";
+
+    #[test]
+    fn a_secure_enclave_entry_takes_a_blob_a_public_key_and_the_settings_of_a_request() {
+        let config: Config = ENCLAVE_ENTRY.parse().unwrap();
+        let KeySource::SecureEnclave { blob, public_key, policy } = &config.keys[0].source else {
+            panic!("expected a Secure Enclave entry | received: {:?}", config.keys[0].source);
+        };
+        assert_eq!(blob, "AAECAwQF");
+        assert_eq!(public_key, "ecdsa-sha2-nistp256 AAAAE2VjZHNh");
+        assert_eq!(policy.gate, Gate::Confirm, "(default gate): expected confirm");
+        assert_eq!(policy.origins, [OriginRule::Local]);
+        assert_eq!((policy.retain, policy.max_retain), (Retention::Never, Retention::Never));
+        let source = &config.keys[0].source;
+        assert!(!source.is_held_by_vault(VaultConfig::DEFAULT_NAME));
+        assert!(
+            source.own_policy().is_some(),
+            "(own_policy of a Secure Enclave key): expected Some"
+        );
+        let open: Config = format!(
+            "{ENCLAVE_ENTRY}gate = \"none\"\norigins = [\"local\", \"wsl\"]\nburst = false\n"
+        )
+        .parse()
+        .unwrap();
+        let policy = open.keys[0].source.own_policy().unwrap();
+        assert_eq!(policy.gate, Gate::None);
+        assert_eq!(policy.origins, [OriginRule::Local, OriginRule::Wsl]);
+        assert!(!policy.burst);
+    }
+
+    #[test]
+    fn a_secure_enclave_entry_needs_a_base64_blob_and_a_p256_public_line() {
+        assert_eq!(
+            errors("[keys.mac]\nsource = \"secure-enclave\"\n"),
+            [
+                "(keys.mac.blob): expected the base64 of the wrapped key chaveiro made in the \
+                 Secure Enclave, up to 5464 characters | received: nothing",
+                "(keys.mac.public_key): expected the public key of the Secure Enclave key, an \
+                 ecdsa-sha2-nistp256 line | received: nothing"
+            ]
+        );
+        let too_long = "A".repeat(KeySource::ENCLAVE_BLOB_MAX_CHARACTERS + 4);
+        for (label, blob, received) in [
+            ("not base64", "not base64!".to_owned(), "11 characters starting \"not base64!\""),
+            ("unpadded", "AAECA".to_owned(), "5 characters starting \"AAECA\""),
+            ("too long", too_long.clone(), "5468 characters starting \"AAAAAAAAAAAAAAAAAAAAAAAA\""),
+        ] {
+            assert_eq!(
+                errors(&format!(
+                    "[keys.mac]\nsource = \"secure-enclave\"\nblob = \"{blob}\"\n\
+                     public_key = \"ecdsa-sha2-nistp256 AAAA\"\n"
+                )),
+                [format!(
+                    "(keys.mac.blob): expected the base64 of the wrapped key chaveiro made in \
+                     the Secure Enclave, up to 5464 characters | received: {received}"
+                )],
+                "({label})"
+            );
+        }
+        let largest = "A".repeat(KeySource::ENCLAVE_BLOB_MAX_CHARACTERS);
+        assert!(
+            format!(
+                "[keys.mac]\nsource = \"secure-enclave\"\nblob = \"{largest}\"\n\
+                 public_key = \"ecdsa-sha2-nistp256 AAAA\"\n"
+            )
+            .parse::<Config>()
+            .is_ok(),
+            "(blob of the most characters): expected the configuration to load"
+        );
+        for line in ["ssh-ed25519 AAAA", "ecdsa-sha2-nistp256", ""] {
+            assert_eq!(
+                errors(&format!(
+                    "[keys.mac]\nsource = \"secure-enclave\"\nblob = \"AAAA\"\npublic_key = \"{line}\"\n"
+                )),
+                [format!(
+                    "(keys.mac.public_key): expected the public key of the Secure Enclave key, an \
+                     ecdsa-sha2-nistp256 line | received: {}",
+                    if line.is_empty() { "nothing".to_owned() } else { format!("{line:?}") }
+                )],
+                "(public key {line:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_secure_enclave_entry_refuses_a_path_a_key_name_and_what_it_cannot_keep() {
+        let with = |extra: &str| errors(&format!("{ENCLAVE_ENTRY}{extra}\n"));
+        assert_eq!(
+            with("path = \"/k\""),
+            ["(keys.mac.path): expected no path on a Secure Enclave key | received: a value; \
+              the key is the one blob gives back"]
+        );
+        assert_eq!(
+            with("key_name = \"chaveiro-ssh-a-b\""),
+            ["(keys.mac.key_name): expected this field only on a TPM key | received: a value"]
+        );
+        assert_eq!(
+            with("gate = \"passphrase\""),
+            ["(keys.mac.gate): expected none | confirm for a Secure Enclave key | received: \
+              \"passphrase\" (the key has no passphrase or master password; the device asks for \
+              its own touch or PIN)"]
+        );
+        assert_eq!(
+            with("retain = \"8h\""),
+            ["(keys.mac.retain): expected no retention or relock setting on a Secure Enclave key \
+              | received: a value (the device signs after each touch; nothing is kept unlocked)"]
+        );
+    }
+
+    #[test]
+    fn a_tpm_entry_refuses_a_blob() {
+        assert_eq!(
+            errors(&format!("{TPM_ENTRY}blob = \"AAAA\"\n")),
+            [
+                "(keys.tpm.blob): expected this field only on a Secure Enclave key | received: a value"
+            ]
+        );
     }
 
     #[test]
