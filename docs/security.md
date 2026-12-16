@@ -2374,7 +2374,7 @@ What it does not cover:
     dotfile syncs. It does not stop a program running as you while the collection is
     unlocked: that program can ask the service for the items as the agent does.
   - Test runs never reach the session bus. Linux has no quick unlock (it needs Windows
-    Hello), so nothing is stored for a KeePass database there.
+    Hello or a Mac's Touch ID), so nothing is stored for a KeePass database there.
 - A [personal API key](command-line.md#logging-in-with-a-personal-api-key) is kept in the
   same place as the tokens, so the agent can open a new session when the old one ends.
   It is typed into `chaveiro` or piped to it, never a command argument, and crosses the
@@ -2801,9 +2801,12 @@ random source.
 ## Quick unlock
 
 On Windows, quick unlock opens the vault with Windows Hello (face, fingerprint or the
-Windows PIN) instead of the master password, for a while. It is off until you turn it on
+Windows PIN) instead of the master password, for a while. On a Mac it does with Touch ID
+(see [Quick unlock with Touch ID](#quick-unlock-with-touch-id)). It is off until you turn it on
 with [`chaveiro vault quick-unlock enable`](command-line.md#quick-unlock) or the window's
-toggle. Elsewhere it reports "not supported on this system yet" and changes nothing.
+toggle. Elsewhere it reports "not supported on this system yet" and changes nothing. What
+follows describes Windows Hello; the limits (`quick_unlock_max_age`,
+`quick_unlock_after_restart`), the envelope and the refusals are the same on a Mac.
 
 How it works:
 
@@ -2921,6 +2924,72 @@ turn it on:
 
 Turning it on or off is in the audit log as `policy`, with the purpose `quick-unlock on` or
 `quick-unlock off`; turning it on records the approval `master-password`.
+
+### Quick unlock with Touch ID
+
+On a Mac the same quick unlock opens the vault with Touch ID, through a key of the Secure
+Enclave that exists once per vault. It needs no keychain item, no entitlement and no
+Developer ID: the key is a blob the chip wrapped, as for the [Secure Enclave SSH
+keys](#keys-the-secure-enclave-keeps).
+
+How it differs from the Windows steps above:
+
+- **The key.** Turning quick unlock on makes a P-256 key in the Secure Enclave with the
+  access control `biometryCurrentSet`: only Touch ID opens it, and only for the fingerprints
+  enrolled at that moment. The blob it returns is not secret.
+- **The seal.** The agent draws a random 32-byte secret in memory and encrypts it to the
+  public key of that enclave key with ECIES
+  (`kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM`: ephemeral ECDH on
+  P-256, the ANSI X9.63 KDF with SHA-256, AES-GCM), then keeps only the blob and that
+  ciphertext in the credential store, under the name the Windows key has
+  (`chaveiro-quick-unlock-<id>`). Opening it means the
+  chip decrypts the ciphertext, which is where Touch ID is asked. The secret that comes out
+  then plays the part of the Windows Hello signature: the same HKDF derives the key that
+  seals the vault's keys, so the envelope, its limits, the record of the last password and
+  the refusals are the ones of Windows. The secret, the key derived from it and the vault
+  key live in the [sealed session](#the-agent-process) while they are in use and are wiped
+  after, and a test checks that no unwiped copy of them is left in freed memory.
+- **Why ECIES, not a bare ECDH.** An ECDH agreement with a fixed point stored on disk would
+  give the same secret to anyone who knows the public key and the stored point, with no use
+  of the chip. ECIES makes the chip's private key the only way to the plaintext. A
+  signature as the secret, as on Windows, is not an option: ECDSA is not guaranteed
+  deterministic. A hash-to-curve or OPRF construction would do without the stored
+  ciphertext but adds a dependency and a construction Apple does not offer. Sources: Apple's
+  documentation of `SecKeyAlgorithm` and "Using keys for encryption"; SEC 1 v2 section 5.1
+  (ECIES) and the ANSI X9.63 KDF; ISO/IEC 18033-2; Abdalla, Bellare and Rogaway, "The Oracle
+  Diffie-Hellman Assumptions and an Analysis of DHIES".
+- **No dialog.** The system's Touch ID sheet is the prompt, asked by the agent itself, so
+  the check that Windows needs for its prompt does not apply: `chaveiro vault unlock` and
+  the window's **Unlock** ask for Touch ID first and fall back to the master password
+  dialog, with one line saying why, when it is cancelled or fails.
+- **One key per vault.** Each vault has its own enclave key and ciphertext. Another vault's
+  ciphertext does not open with this vault's key, and approving Touch ID for one vault
+  unlocks no other.
+- **A new fingerprint.** `biometryCurrentSet` ties the key to the fingerprints enrolled when
+  it was made. Enrolling another finger, or removing all of them, makes the chip refuse the
+  key. The next unlock then deletes the envelope and the key material, says "Quick unlock
+  turned off" above the password field and takes the master password. This was not
+  observed on a Mac when this was written: see the steps in
+  [macos-signing.md](macos-signing.md#what-ci-checks-and-what-only-a-mac-can).
+- **The passcode.** The platform code can also make the key with the device passcode
+  allowed (`biometryCurrentSet` or `devicePasscode`), but no setting turns that on yet.
+  With the passcode, a new fingerprint would not turn quick unlock off and anyone who knows
+  the passcode would unlock the vault: it is not offered until the surface can say so.
+- **Not offered for SSH key dialogs.** The dialog of a vault SSH key whose vault is locked
+  asks for the master password on a Mac. Touch ID opens the vault through
+  `chaveiro vault unlock` and the window.
+
+What you give up, which `chaveiro vault quick-unlock enable` says before you turn it on:
+
+- **Any fingerprint enrolled on this Mac unlocks the vault.** One enrolled later turns quick
+  unlock off at the next unlock, so it cannot open the vault without the master password.
+- **Any program you run can start the Touch ID prompt, which does not say who asks.** The
+  key is tied to your account, not to chaveiro: such a program can start the same prompt
+  and, if you touch the sensor, get the secret that opens the vault's copy on the device.
+  Touch the sensor only after you asked chaveiro to unlock.
+- **Quick unlock turns off after `quick_unlock_max_age`** and at logout, and you turn it on
+  again with the master password; a restart needs the password first when
+  `quick_unlock_after_restart = false`.
 
 ### The Windows Hello banner
 

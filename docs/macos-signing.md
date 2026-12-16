@@ -100,6 +100,26 @@ Mac with the first signed build, and the first two with an ad-hoc bundle too:
      off the server.
   Also record what `codesign --display --entitlements -` shows on the bundle, to confirm no
   keychain entitlement was needed.
+- **Quick unlock with Touch ID (#209, #51).** CI makes a key with the no-prompt access
+  control, turns quick unlock on for a KeePass database, locks, unlocks by quick unlock and
+  checks that a second database's envelope does not open with the first key. The prompts and
+  the fingerprint rule need a person. On a Mac with Touch ID, from an ad-hoc bundle and from
+  the signed one, with two vaults (a KeePass database and an account, or two databases):
+  1. `chaveiro vault quick-unlock enable` on vault A: it prints the Touch ID warning, asks
+     for the master password in the dialog, then the system asks for Touch ID once.
+     `chaveiro vault quick-unlock` says `on`, and `here  Touch ID is ready`.
+  2. `chaveiro vault lock`, then `chaveiro vault unlock`: the system's Touch ID sheet opens
+     with no chaveiro dialog, and the vault unlocks. Cancel the sheet once: the password
+     dialog follows with the line "Touch ID was cancelled.", and quick unlock stays on.
+  3. Do the same for vault B, then unlock A: the sheet asks again for each. Check that
+     Touch ID for A does not unlock B (`chaveiro vault quick-unlock` per vault).
+  4. Enrol another finger in System Settings, then unlock A: the key no longer opens, the
+     dialog says "Quick unlock turned off", and `chaveiro vault quick-unlock` says `off`.
+     Record the error code the agent's log shows for it: the code that decides this
+     (`errSecItemNotFound` or `LAErrorBiometryNotEnrolled`) is mapped from Apple's
+     documentation and has not been observed. If it differs, the unlock says "unavailable"
+     and keeps the envelope instead, and `enclave_key::decryption_failure` needs the code.
+  5. `chaveiro vault quick-unlock disable` removes the envelope and the key material.
 - **Start at login, ad hoc.** From an ad-hoc bundle `chaveiro autostart enable` writes a
   LaunchAgent; after a logout and login, the agent runs and `chaveiro status` answers.
 
