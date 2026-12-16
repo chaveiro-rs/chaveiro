@@ -2978,7 +2978,12 @@ How it differs from the Windows steps above:
 - **A load that fails for another reason.** Only the codes that mean the blob is no key (a
   bad parameter, a blob that does not decode, an item that is not found) delete the
   envelope. Any other failure of the framework to load the key is a failure of that unlock
-  only: quick unlock stays on, and the next unlock tries again.
+  only: quick unlock stays on, and the next unlock tries again. That includes the
+  CryptoTokenKit code `-3` ("corrupted data", which the token gives for a blob it does not
+  know): the code arrives without its domain, so it is not trusted to delete anything.
+  What the agent can tell for itself, it tells without the framework: the stored material
+  ends with its own SHA-256, so a file that was cut or changed reads as a key that is gone,
+  and an empty or oversized blob is refused before the framework is asked.
 - **A new fingerprint.** `biometryCurrentSet` ties the key to the fingerprints enrolled when
   it was made. Enrolling another finger, or removing all of them, makes the chip refuse the
   key. The next unlock then deletes the envelope and the key material, says "Quick unlock

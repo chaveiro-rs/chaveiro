@@ -59,6 +59,7 @@ use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::CredentialStore;
 use chaveiro_platform::enclave_key::{EnclaveAccess, EnclaveFailure, EnclaveKeys};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::{
@@ -72,6 +73,9 @@ const SECRET_LENGTH: usize = 32;
 
 /// The first byte of what is stored, so a later layout can tell itself apart.
 const MATERIAL_VERSION: u8 = 2;
+
+/// Bytes of the SHA-256 that ends what is stored.
+const DIGEST_LENGTH: usize = 32;
 
 /// How many enrolments' keys are kept at once: the one in use, and the ones made since whose
 /// envelope was never written. A run of failed writes drops the oldest.
@@ -169,7 +173,7 @@ struct Material {
 
 impl Material {
     /// `version || count || per slot: challenge || blob length (u16, big-endian) ||
-    /// ciphertext length (u16) || blob || ciphertext`.
+    /// ciphertext length (u16) || blob || ciphertext`, then the SHA-256 of all of that.
     fn encode(&self) -> Result<Vec<u8>, String> {
         let too_long = |what: &str, length: usize| {
             format!(
@@ -195,6 +199,8 @@ impl Material {
             stored.extend_from_slice(&slot.blob);
             stored.extend_from_slice(&slot.sealed);
         }
+        let digest = Sha256::digest(&stored);
+        stored.extend_from_slice(&digest);
         Ok(stored)
     }
 
@@ -204,10 +210,20 @@ impl Material {
                 "(Touch ID key material): expected version {MATERIAL_VERSION} | received: {received}"
             )
         };
-        let (&version, rest) = stored.split_first().ok_or_else(|| damaged("nothing"))?;
+        let (&version, _) = stored.split_first().ok_or_else(|| damaged("nothing"))?;
         if version != MATERIAL_VERSION {
             return Err(damaged(&format!("version {version}")));
         }
+        // The blob is Apple's format and the framework alone can judge it, but this file is
+        // ours: a cut or flipped byte is told here, and not by the framework's error for a
+        // blob it does not know, which is no ground to delete anything for.
+        let (body, digest) = stored
+            .split_last_chunk::<DIGEST_LENGTH>()
+            .ok_or_else(|| damaged("a cut-off header"))?;
+        if Sha256::digest(body).as_slice() != digest {
+            return Err(damaged("a checksum that does not match"));
+        }
+        let (_, rest) = body.split_first().ok_or_else(|| damaged("a cut-off header"))?;
         let (&count, mut rest) = rest.split_first().ok_or_else(|| damaged("a cut-off header"))?;
         if count == 0 || usize::from(count) > MAX_SLOTS {
             return Err(damaged(&format!("{count} keys")));

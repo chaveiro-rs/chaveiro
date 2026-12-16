@@ -475,6 +475,11 @@ fn material_comes_back_as_it_was_encoded() {
 #[test]
 fn material_that_is_cut_or_of_another_version_is_refused_with_what_was_wrong() {
     let good = Material { slots: vec![slot(1, vec![1, 2, 3], vec![4, 5])] }.encode().unwrap();
+    // A layout with the checksum a well-formed file ends with, so what is wrong is the layout.
+    let with_checksum = |body: Vec<u8>| {
+        let digest = Sha256::digest(&body);
+        [body, digest.to_vec()].concat()
+    };
     let header = |count: u8| vec![MATERIAL_VERSION, count];
     let mut cut_slot = header(1);
     cut_slot.extend_from_slice(&[0; CHALLENGE_LEN - 1]);
@@ -487,16 +492,32 @@ fn material_that_is_cut_or_of_another_version_is_refused_with_what_was_wrong() {
     let mut empty_blob = header(1);
     empty_blob.extend_from_slice(&[0; CHALLENGE_LEN]);
     empty_blob.extend_from_slice(&[0, 0, 0, 1, 9]);
-    let cases: [(&str, Vec<u8>, &str); 9] = [
+    let mut trailing = good[..good.len() - DIGEST_LENGTH].to_vec();
+    trailing.push(0);
+    let mut flipped = good.clone();
+    flipped[CHALLENGE_LEN + 6] ^= 1;
+    let cases: [(&str, Vec<u8>, &str); 13] = [
         ("nothing", vec![], "nothing"),
         ("another version", [vec![1], good[1..].to_vec()].concat(), "version 1"),
-        ("no count", vec![MATERIAL_VERSION], "a cut-off header"),
-        ("no keys", header(0), "0 keys"),
-        ("too many keys", header(MAX_SLOTS as u8 + 1), "4 keys"),
-        ("a cut slot", cut_slot, "a cut-off header"),
-        ("a blob past the end", blob_past_the_end, "a blob longer than what is stored"),
-        ("a ciphertext past the end", cipher_past_the_end, "a ciphertext longer than"),
-        ("an empty blob", empty_blob, "a blob or a ciphertext of no bytes"),
+        ("no checksum", vec![MATERIAL_VERSION, 1], "a cut-off header"),
+        ("no count", with_checksum(vec![MATERIAL_VERSION]), "a cut-off header"),
+        ("no keys", with_checksum(header(0)), "0 keys"),
+        ("too many keys", with_checksum(header(MAX_SLOTS as u8 + 1)), "4 keys"),
+        ("a cut slot", with_checksum(cut_slot), "a cut-off header"),
+        (
+            "a blob past the end",
+            with_checksum(blob_past_the_end),
+            "a blob longer than what is stored",
+        ),
+        (
+            "a ciphertext past the end",
+            with_checksum(cipher_past_the_end),
+            "a ciphertext longer than",
+        ),
+        ("an empty blob", with_checksum(empty_blob), "a blob or a ciphertext of no bytes"),
+        ("trailing bytes", with_checksum(trailing), "bytes after the last key"),
+        ("a flipped byte of the blob", flipped, "a checksum that does not match"),
+        ("a cut-off end", good[..good.len() - 1].to_vec(), "a checksum that does not match"),
     ];
     for (label, stored, expected) in cases {
         let error = Material::decode(&stored).unwrap_err();
@@ -506,12 +527,28 @@ fn material_that_is_cut_or_of_another_version_is_refused_with_what_was_wrong() {
             "({label}): expected a message naming {expected:?} | received: {error}"
         );
     }
-    let mut trailing = good;
-    trailing.push(0);
-    let error = Material::decode(&trailing).unwrap_err();
+}
+
+#[test]
+fn material_with_a_flipped_byte_says_the_key_is_gone_without_asking_the_enclave() {
+    let setup = setup();
+    enrol(&setup.system, VAULT_A);
+    let decrypted_before = setup.enclave.decrypted().len();
+    let mut stored = setup.store.stored(VAULT_A).unwrap();
+    stored[CHALLENGE_LEN + 6] ^= 1;
+    setup.store.put(VAULT_A, &stored);
+    let outcome = derive(&setup.system, VAULT_A);
+    let Err(ProviderError::CredentialGone { reason }) = outcome else {
+        panic!("(derive over a flipped byte): expected CredentialGone | received: {outcome:?}");
+    };
     assert!(
-        error.contains("bytes after the last key"),
-        "(trailing bytes): expected them named | received: {error}"
+        reason.contains("a checksum that does not match"),
+        "(reason): expected the checksum named | received: {reason}"
+    );
+    assert_eq!(
+        setup.enclave.decrypted().len(),
+        decrypted_before,
+        "(enclave decryptions): expected none for material that fails its checksum"
     );
 }
 
