@@ -1067,6 +1067,11 @@ password, and when you log out; then you turn it on again. The unlock dialog sta
 Hello as it opens; cancel the Windows Hello prompt to type the master password instead.
 Read [what quick unlock gives up](security.md#quick-unlock) before you turn it on.
 
+On a Mac it is Touch ID, asked by the agent in the system's own sheet, with a Secure Enclave
+key made per vault ([how](security.md#quick-unlock-with-touch-id)). `enable` there says the
+Touch ID words instead, asks for the master password in the dialog, and then asks for Touch
+ID once to check the key; the rest is as below with "Touch ID" for "Windows Hello".
+
 ```console
 $ chaveiro vault quick-unlock enable
 Quick unlock opens the vault with Windows Hello.
@@ -1094,7 +1099,8 @@ takes the master password and has Windows Hello make its key, which can take up 
 Windows Hello prompts. It never asks in a
 terminal, and needs chaveiro's own dialog in a graphical session. `status` (the default)
 says why quick unlock cannot run here: Windows Hello not set up, a remote desktop session,
-or "not supported on this system yet" off Windows. `disable` works locked or unlocked.
+or "not supported on this system yet" off Windows and macOS. `disable` works locked or
+unlocked.
 
 ### Logging in with a personal API key
 

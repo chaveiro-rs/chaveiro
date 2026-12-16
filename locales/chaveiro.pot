@@ -28,6 +28,18 @@ msgid "Commands:"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Whether the vault unlocks with {mechanism}, and why not"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Unlock the vault with {mechanism} from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password. Windows and macOS only"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Stop it and delete the {mechanism} key"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "How the agent is doing: endpoints, keys, problems"
 msgstr ""
 
@@ -173,18 +185,6 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "Remove the account, its session and API key from this device"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Whether the vault unlocks with Windows Hello, and why not"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Unlock the vault with Windows Hello from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password. Windows only"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Stop it and delete the Windows Hello key"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -568,7 +568,7 @@ msgid "Turn quick unlock on? [y/N] "
 msgstr ""
 
 #: crates/chaveiro/src/quick_unlock_input.rs
-msgid "Quick unlock opens the vault with Windows Hello.\n"
+msgid "Quick unlock opens the vault with {mechanism}.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -913,7 +913,7 @@ msgid "here"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Windows Hello is ready"
+msgid "{mechanism} is ready"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -921,11 +921,11 @@ msgid "quick unlock"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Quick unlock is on: the vault unlocks with Windows Hello. It turns off in {time}; turn it on again with the master password.\n"
+msgid "Quick unlock is on: the vault unlocks with {mechanism}. It turns off in {time}; turn it on again with the master password.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Quick unlock is off and its Windows Hello key is deleted.\n"
+msgid "Quick unlock is off and its {mechanism} key is deleted.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1869,6 +1869,10 @@ msgstr ""
 #: crates/chaveiro/src/run.rs
 msgctxt "kind of item"
 msgid "identity"
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
 msgstr ""
 
 #: crates/chaveiro/src/run.rs

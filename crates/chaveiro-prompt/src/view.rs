@@ -907,7 +907,7 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 _ => tr!("Load a configuration that loosens several keys or settings?").into(),
             }
         }
-        Action::EnableQuickUnlock { .. } => tr!("Turn on quick unlock with Windows Hello?").into(),
+        Action::EnableQuickUnlock { .. } => quick_unlock_headline(cfg!(target_os = "macos")),
         Action::ApproveVaultSources { sources } => match sources.as_slice() {
             [source] => tr!("Approve the source of the vault {vault}?", vault = source.vault),
             _ => tr!("Approve the sources of several vaults?").into(),
@@ -2363,17 +2363,50 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
     about_action.into_iter().chain(about_origin).collect::<Vec<_>>().join(" ")
 }
 
+/// The question of the dialog that turns quick unlock on, for Touch ID or Windows Hello.
+fn quick_unlock_headline(touch_id: bool) -> String {
+    if touch_id {
+        tr!("Turn on quick unlock with Touch ID?").into()
+    } else {
+        tr!("Turn on quick unlock with Windows Hello?").into()
+    }
+}
+
 /// The three sentences the dialog shows before quick unlock is turned on. `after_restart`
 /// is `quick_unlock_after_restart`: when it is off, the last sentence adds that a restart
 /// needs the password first.
 fn quick_unlock_warning(max_age_seconds: u64, password_after_restart: bool) -> [String; 3] {
+    quick_unlock_warning_for(cfg!(target_os = "macos"), max_age_seconds, password_after_restart)
+}
+
+/// [`quick_unlock_warning`] for Touch ID (`touch_id`) or for Windows Hello: the dialog runs
+/// on the machine whose daemon opens the vault, and that machine has one of them.
+fn quick_unlock_warning_for(
+    touch_id: bool,
+    max_age_seconds: u64,
+    password_after_restart: bool,
+) -> [String; 3] {
     let age = quick_unlock_age(max_age_seconds);
-    [
-        tr!("Your Windows PIN also unlocks the vault.").to_owned(),
-        tr!(
-            "Any program you run can ask Windows Hello for the key; a face needs no click. Approve only while chaveiro's banner shows."
+    let (about_who_unlocks, about_who_can_ask) = if touch_id {
+        (
+            tr!(
+                "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns quick unlock off."
+            ),
+            tr!(
+                "Any program you run can start the Touch ID prompt, which does not say who asks. Touch the sensor only after you asked chaveiro to unlock."
+            ),
         )
-        .to_owned(),
+    } else {
+        (
+            tr!("Your Windows PIN also unlocks the vault."),
+            tr!(
+                "Any program you run can ask Windows Hello for the key; a face needs no click. Approve only while chaveiro's banner shows."
+            ),
+        )
+    };
+    [
+        about_who_unlocks.to_owned(),
+        about_who_can_ask.to_owned(),
         // `password_after_restart` is the opposite of `quick_unlock_after_restart`.
         if password_after_restart {
             tr!(
@@ -3226,16 +3259,44 @@ mod tests {
             )
         };
         let view = describe(&request);
-        assert_eq!(view.headline, "Turn on quick unlock with Windows Hello?");
+        let touch_id = cfg!(target_os = "macos");
+        assert_eq!(view.headline, quick_unlock_headline(touch_id));
         assert_eq!(view.emblem, Emblem::Caution);
         assert_eq!((view.approve_label, view.decline_label), ("Turn on", "Cancel"));
         assert_eq!(view.secret_label.as_deref(), Some("Master password for ana@example.com"));
         assert!(!view.starts_on_deny(), "(password field): expected the keyboard to start there");
-        let expected = chaveiro_core::quick_unlock::warning(Duration::from_secs(14 * 86_400), true);
+        let mechanism = if touch_id {
+            chaveiro_core::quick_unlock::Mechanism::TouchId
+        } else {
+            chaveiro_core::quick_unlock::Mechanism::WindowsHello
+        };
+        let expected = mechanism.warning(Duration::from_secs(14 * 86_400), true);
         assert_eq!(view.warning, expected.join(" "));
         assert!(view.warning.contains("after 14 days"), "(warning): received {}", view.warning);
         assert!(!view.offers_hello, "(turning it on): expected the password field first");
         assert!(!view.opens_on_hello(true) && !view.offers_hello_button(false));
+    }
+
+    #[test]
+    fn the_quick_unlock_dialog_of_each_mechanism_says_the_words_the_command_line_says() {
+        use chaveiro_core::quick_unlock::Mechanism;
+
+        for (touch_id, mechanism, headline) in [
+            (true, Mechanism::TouchId, "Turn on quick unlock with Touch ID?"),
+            (false, Mechanism::WindowsHello, "Turn on quick unlock with Windows Hello?"),
+        ] {
+            assert_eq!(quick_unlock_headline(touch_id), headline);
+            for (restart_needs_password, after_restart) in [(true, false), (false, true)] {
+                let expected = mechanism.warning(Duration::from_secs(14 * 86_400), after_restart);
+                let shown = quick_unlock_warning_for(touch_id, 14 * 86_400, restart_needs_password);
+                assert_eq!(
+                    shown.as_slice(),
+                    expected.as_slice(),
+                    "({mechanism:?}, restart needs password {restart_needs_password}): expected \
+                     the words the command line shows"
+                );
+            }
+        }
     }
 
     #[test]
@@ -6361,10 +6422,8 @@ mod tests {
         for password_after_restart in [true, false] {
             let dialog =
                 speaking(English, || quick_unlock_warning(1_209_600, password_after_restart));
-            let shared = chaveiro_core::quick_unlock::warning(
-                Duration::from_secs(1_209_600),
-                !password_after_restart,
-            );
+            let shared = chaveiro_core::quick_unlock::Mechanism::of_this_system()
+                .warning(Duration::from_secs(1_209_600), !password_after_restart);
             assert_eq!(dialog, shared, "(en, password after restart {password_after_restart})");
         }
     }

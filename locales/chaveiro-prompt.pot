@@ -500,10 +500,6 @@ msgid "Load a configuration that loosens several keys or settings?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "Turn on quick unlock with Windows Hello?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "Approve the source of the vault {vault}?"
 msgstr ""
 
@@ -1713,6 +1709,22 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "no expiry"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Turn on quick unlock with Touch ID?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Turn on quick unlock with Windows Hello?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns quick unlock off."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Any program you run can start the Touch ID prompt, which does not say who asks. Touch the sensor only after you asked chaveiro to unlock."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

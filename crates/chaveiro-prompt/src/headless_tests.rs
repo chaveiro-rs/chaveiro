@@ -786,8 +786,14 @@ fn turning_quick_unlock_on_opens_on_the_password_field() {
         (false, true, false),
         "(request {name}): (waiting, field, button) as it opens"
     );
+    // The first point of the warning names what the system gives up.
+    let first_point = if cfg!(target_os = "macos") {
+        "Any fingerprint enrolled on this Mac unlocks the vault"
+    } else {
+        "Windows PIN also unlocks the vault"
+    };
     assert!(
-        window.get_warning().contains("Windows PIN also unlocks the vault"),
+        window.get_warning().contains(first_point),
         "(request {name}): expected the warning | received: {}",
         window.get_warning()
     );

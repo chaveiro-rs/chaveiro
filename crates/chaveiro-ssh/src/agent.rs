@@ -109,6 +109,15 @@ pub trait Approver: Send + Sync {
         false
     }
 
+    /// Whether this prompter shows [`proto::PromptRequest::quick_unlock_notice`], the line
+    /// above the password field that says why quick unlock is not there. A prompter that
+    /// runs the check shows it; the bundled one shows it where the daemon runs the check
+    /// itself, as Touch ID is. As for the check, a prompter that does not know the field
+    /// refuses the whole request.
+    fn shows_quick_unlock_notice(&self) -> bool {
+        self.runs_quick_unlock()
+    }
+
     /// Whether this prompter reads [`proto::PromptRequest::vault`], so a request to it may
     /// name its vault. As for the check, a prompter that does not know the field refuses
     /// the whole request, so the default is no.

@@ -23,6 +23,15 @@ msgstr "Uso: chaveiro <command> [options]"
 msgid "Commands:"
 msgstr "Comandos:"
 
+msgid "Whether the vault unlocks with {mechanism}, and why not"
+msgstr "Se o cofre desbloqueia com o {mechanism} e, se não, por quê"
+
+msgid "Unlock the vault with {mechanism} from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password. Windows and macOS only"
+msgstr "Desbloqueia o cofre com o {mechanism} daqui em diante; desativa\nem quick_unlock_max_age. Diz o que isso sacrifica e pergunta antes;\ndepois o agente pede a senha mestra. Só no Windows e no macOS"
+
+msgid "Stop it and delete the {mechanism} key"
+msgstr "Desativa e exclui a chave do {mechanism}"
+
 msgid "How the agent is doing: endpoints, keys, problems"
 msgstr "Como está o agente: endpoints, chaves, problemas"
 
@@ -133,15 +142,6 @@ msgstr "Entra com a chave de API pessoal da conta, digitada aqui ou dada\nem dua
 
 msgid "Remove the account, its session and API key from this device"
 msgstr "Remove deste dispositivo a conta, a sessão e a chave de API"
-
-msgid "Whether the vault unlocks with Windows Hello, and why not"
-msgstr "Se o cofre desbloqueia com o Windows Hello e, se não, por quê"
-
-msgid "Unlock the vault with Windows Hello from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password. Windows only"
-msgstr "Desbloqueia o cofre com o Windows Hello daqui em diante; desativa\nem quick_unlock_max_age. Diz o que isso sacrifica e pergunta antes;\ndepois o agente pede a senha mestra. Só no Windows"
-
-msgid "Stop it and delete the Windows Hello key"
-msgstr "Desativa e exclui a chave do Windows Hello"
 
 msgid "Make a new KeePass database (KDBX 4, Argon2id). The agent asks\nfor its master password, twice; --key-file adds a key file,\nmade now if it does not exist"
 msgstr "Cria um novo banco de dados KeePass (KDBX 4, Argon2id). O agente\npede a senha mestra dele duas vezes; --key-file acrescenta um\narquivo de chave, criado agora se não existir"
@@ -428,8 +428,8 @@ msgstr "A mesma senha de novo: "
 msgid "Turn quick unlock on? [y/N] "
 msgstr "Ativar o desbloqueio rápido? [s/N] "
 
-msgid "Quick unlock opens the vault with Windows Hello.\n"
-msgstr "O desbloqueio rápido abre o cofre com o Windows Hello.\n"
+msgid "Quick unlock opens the vault with {mechanism}.\n"
+msgstr "O desbloqueio rápido abre o cofre com o {mechanism}.\n"
 
 msgid "{seconds}s"
 msgstr "{seconds}s"
@@ -697,17 +697,17 @@ msgctxt "row label"
 msgid "here"
 msgstr "aqui"
 
-msgid "Windows Hello is ready"
-msgstr "Windows Hello pronto"
+msgid "{mechanism} is ready"
+msgstr "{mechanism} pronto"
 
 msgid "quick unlock"
 msgstr "desbloqueio rápido"
 
-msgid "Quick unlock is on: the vault unlocks with Windows Hello. It turns off in {time}; turn it on again with the master password.\n"
-msgstr "Desbloqueio rápido ativado: o cofre desbloqueia com o Windows Hello. Ele desativa em {time}; ative de novo com a senha mestra.\n"
+msgid "Quick unlock is on: the vault unlocks with {mechanism}. It turns off in {time}; turn it on again with the master password.\n"
+msgstr "Desbloqueio rápido ativado: o cofre desbloqueia com o {mechanism}. Ele desativa em {time}; ative de novo com a senha mestra.\n"
 
-msgid "Quick unlock is off and its Windows Hello key is deleted.\n"
-msgstr "Desbloqueio rápido desativado e a chave dele no Windows Hello foi excluída.\n"
+msgid "Quick unlock is off and its {mechanism} key is deleted.\n"
+msgstr "Desbloqueio rápido desativado e a chave dele no {mechanism} foi excluída.\n"
 
 msgid "Created the KeePass database {path} ({key_derivation}).\n"
 msgstr "Banco de dados KeePass {path} criado ({key_derivation}).\n"
@@ -1431,6 +1431,9 @@ msgstr "cartão"
 msgctxt "kind of item"
 msgid "identity"
 msgstr "identidade"
+
+msgid "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
+msgstr "Digite a senha mestra no diálogo do chaveiro e depois toque no sensor do Touch ID."
 
 msgid "Type the master password in the chaveiro dialog, then pass Windows Hello."
 msgstr "Digite a senha mestra no diálogo do chaveiro e depois passe pelo Windows Hello."

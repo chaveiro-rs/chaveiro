@@ -54,9 +54,11 @@ pub(crate) mod keepass_settings;
 pub(crate) mod login;
 pub(crate) mod move_item;
 pub mod quick_unlock;
+pub mod touch_id;
 pub(crate) mod write;
 
 pub use quick_unlock::{QuickUnlockSystem, VaultKeyQuickUnlock, WindowsHelloSystem};
+pub use touch_id::TouchIdSystem;
 
 /// Why the private key of an SSH key item is never read out of the vault.
 pub(crate) const PRIVATE_KEY_REFUSAL: &str = "(vault field): expected a field other than the \

@@ -297,6 +297,12 @@ impl Approver for ProcessApprover {
         self.bundled && cfg!(windows)
     }
 
+    /// Only the bundled prompter knows the line, and it shows it wherever the daemon runs
+    /// the check: on Windows the dialog's, on a Mac the daemon's own Touch ID.
+    fn shows_quick_unlock_notice(&self) -> bool {
+        self.bundled && cfg!(any(windows, target_os = "macos"))
+    }
+
     /// Only the bundled prompter shows the vault a request is about.
     fn names_vaults(&self) -> bool {
         self.bundled

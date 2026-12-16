@@ -4817,7 +4817,11 @@ impl AppModel {
             ),
             VaultScreen::Locked if self.unlocks_with_windows_hello() => (
                 tr!("The vault is locked").to_owned(),
-                tr!("The agent asks for Windows Hello in its own dialog, or for the master password; this window never sees it.").to_owned(),
+                if cfg!(target_os = "macos") {
+                    tr!("The agent asks for Touch ID, or for the master password in its own dialog; this window never sees it.").to_owned()
+                } else {
+                    tr!("The agent asks for Windows Hello in its own dialog, or for the master password; this window never sees it.").to_owned()
+                },
             ),
             VaultScreen::Locked => (
                 tr!("The vault is locked").to_owned(),
@@ -4826,6 +4830,12 @@ impl AppModel {
             _ => (String::new(), String::new()),
         };
         let busy_text = match self.vault_action {
+            // Touch ID asks in the system's own sheet, not in a chaveiro dialog.
+            Some(VaultAction::Unlock)
+                if self.unlocks_with_windows_hello() && cfg!(target_os = "macos") =>
+            {
+                tr!("Touch the Touch ID sensor when the system asks.").to_owned()
+            }
             Some(VaultAction::Unlock) if self.unlocks_with_windows_hello() => {
                 tr!("Confirm with Windows Hello in the chaveiro dialog.").to_owned()
             }
@@ -4834,6 +4844,10 @@ impl AppModel {
             }
             Some(VaultAction::Sync) => tr!("Syncing with the server…").to_owned(),
             Some(VaultAction::Lock) => tr!("Locking…").to_owned(),
+            Some(VaultAction::QuickUnlock(true)) if cfg!(target_os = "macos") => tr!(
+                "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
+            )
+            .to_owned(),
             Some(VaultAction::QuickUnlock(true)) => tr!(
                 "Type the master password in the chaveiro dialog, then confirm with Windows Hello."
             )

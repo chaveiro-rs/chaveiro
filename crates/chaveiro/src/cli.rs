@@ -5,6 +5,7 @@
 use std::ffi::OsString;
 
 use chaveiro_core::policy::Retention;
+use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
     KeepassSettingsChanges, PasswordRules, SecretText, SshEnclaveAccess, SshKeyMaterial, VaultCard,
@@ -54,6 +55,17 @@ pub fn usage() -> String {
     out.push_str("\n\n");
     out.push_str(tr!("Commands:"));
     out.push('\n');
+    // What this system opens the vault with, named in the three quick unlock commands.
+    let mechanism = Mechanism::of_this_system().name();
+    let quick_unlock_status =
+        tr!("Whether the vault unlocks with {mechanism}, and why not", mechanism = mechanism);
+    let quick_unlock_enable = tr!(
+        "Unlock the vault with {mechanism} from now on; it turns off at\n\
+         quick_unlock_max_age. Says what that gives up and asks first;\n\
+         the agent then asks for the master password. Windows and macOS only",
+        mechanism = mechanism
+    );
+    let quick_unlock_disable = tr!("Stop it and delete the {mechanism} key", mechanism = mechanism);
     let commands = [
         ("  status", tr!("How the agent is doing: endpoints, keys, problems")),
         ("  ssh keys", tr!("The SSH keys with their state and policy")),
@@ -192,14 +204,9 @@ pub fn usage() -> String {
                  master password still is"),
         ),
         ("  vault logout", tr!("Remove the account, its session and API key from this device")),
-        ("  vault quick-unlock", tr!("Whether the vault unlocks with Windows Hello, and why not")),
-        (
-            "  vault quick-unlock enable",
-            tr!("Unlock the vault with Windows Hello from now on; it turns off at\n\
-                 quick_unlock_max_age. Says what that gives up and asks first;\n\
-                 the agent then asks for the master password. Windows only"),
-        ),
-        ("  vault quick-unlock disable", tr!("Stop it and delete the Windows Hello key")),
+        ("  vault quick-unlock", quick_unlock_status.as_str()),
+        ("  vault quick-unlock enable", quick_unlock_enable.as_str()),
+        ("  vault quick-unlock disable", quick_unlock_disable.as_str()),
         (
             "  vault keepass create <file>",
             tr!("Make a new KeePass database (KDBX 4, Argon2id). The agent asks\n\

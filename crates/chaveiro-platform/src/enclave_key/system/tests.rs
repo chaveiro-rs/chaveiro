@@ -76,6 +76,72 @@ fn two_keys_have_two_blobs_and_each_blob_gives_back_its_own_key() {
     assert_eq!(SystemEnclaveKeys.public_point(&first.blob).unwrap(), first.public_point);
 }
 
+#[test]
+fn a_secret_encrypted_to_a_key_comes_back_only_through_that_key() {
+    let (Some(first), Some(second)) = (unprompted_key("first"), unprompted_key("second")) else {
+        return;
+    };
+    let secret = [0x5c_u8; 32];
+    let sealed = SystemEnclaveKeys.encrypt(&first.blob, &secret).unwrap();
+    assert!(
+        !sealed.windows(secret.len()).any(|window| window == secret),
+        "(ciphertext): expected the secret hidden | received: it in the clear"
+    );
+    let again = SystemEnclaveKeys.encrypt(&first.blob, &secret).unwrap();
+    assert_ne!(sealed, again, "(two encryptions): expected an ephemeral key each time");
+
+    let opened = SystemEnclaveKeys.decrypt(&first.blob, &sealed).unwrap();
+    assert_eq!(opened.expose(), secret, "(decryption with the key's own blob)");
+    assert_eq!(SystemEnclaveKeys.decrypt(&first.blob, &again).unwrap().expose(), secret);
+
+    // Another key cannot open it: the failure is the framework's, whatever its code.
+    assert!(
+        SystemEnclaveKeys.decrypt(&second.blob, &sealed).is_err(),
+        "(decryption with another key): expected a failure"
+    );
+    let mut damaged = sealed.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 0xff;
+    assert!(
+        SystemEnclaveKeys.decrypt(&first.blob, &damaged).is_err(),
+        "(decryption of a damaged ciphertext): expected a failure"
+    );
+}
+
+#[test]
+fn a_blob_that_is_not_a_key_neither_encrypts_nor_decrypts() {
+    let Some(created) = unprompted_key("encrypt refusal") else { return };
+    let sealed = SystemEnclaveKeys.encrypt(&created.blob, b"x").unwrap();
+
+    // No bytes at all is refused before the framework is asked.
+    let encrypted = SystemEnclaveKeys.encrypt(&[], b"x");
+    assert!(
+        matches!(encrypted, Err(EnclaveFailure::BlobRejected(_))),
+        "(encryption with an empty blob): expected BlobRejected | received: {encrypted:?}"
+    );
+    let decrypted = SystemEnclaveKeys.decrypt(&[], &sealed);
+    assert!(
+        matches!(decrypted, Err(EnclaveFailure::BlobRejected(_))),
+        "(decryption with an empty blob): expected BlobRejected | received: {decrypted:?}"
+    );
+
+    // Bytes of an unknown format are the framework's to judge. The runner answers `-3` for
+    // them, which is too general a code to delete an envelope for, so it is `Failed`; a
+    // framework that answers with a code that says the blob is no key gives BlobRejected.
+    // Either way it is a refusal, and never a key.
+    let garbage = vec![0x5a; 40];
+    let encrypted = SystemEnclaveKeys.encrypt(&garbage, b"x");
+    assert!(
+        matches!(encrypted, Err(EnclaveFailure::BlobRejected(_) | EnclaveFailure::Failed(_))),
+        "(encryption with a blob of 40 bytes that is no key): expected a refusal | received: {encrypted:?}"
+    );
+    let decrypted = SystemEnclaveKeys.decrypt(&garbage, &sealed);
+    assert!(
+        matches!(decrypted, Err(EnclaveFailure::BlobRejected(_) | EnclaveFailure::Failed(_))),
+        "(decryption with a blob of 40 bytes that is no key): expected a refusal | received: {decrypted:?}"
+    );
+}
+
 /// A blob the enclave does not take is refused, not turned into a new key: the call that
 /// loads a key makes one when it is not given the blob's attribute.
 #[test]

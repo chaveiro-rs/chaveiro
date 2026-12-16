@@ -379,9 +379,6 @@ msgstr "Carregar uma configuração que afrouxa as configurações do agente?"
 msgid "Load a configuration that loosens several keys or settings?"
 msgstr "Carregar uma configuração que afrouxa várias chaves ou configurações?"
 
-msgid "Turn on quick unlock with Windows Hello?"
-msgstr "Ativar desbloqueio por Windows Hello?"
-
 msgid "Approve the source of the vault {vault}?"
 msgstr "Aprovar a fonte do cofre {vault}?"
 
@@ -1292,6 +1289,18 @@ msgstr "até {moment}"
 
 msgid "no expiry"
 msgstr "sem validade"
+
+msgid "Turn on quick unlock with Touch ID?"
+msgstr "Ativar desbloqueio por Touch ID?"
+
+msgid "Turn on quick unlock with Windows Hello?"
+msgstr "Ativar desbloqueio por Windows Hello?"
+
+msgid "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns quick unlock off."
+msgstr "Qualquer digital cadastrada neste Mac desbloqueia o cofre; uma cadastrada depois desativa o desbloqueio rápido."
+
+msgid "Any program you run can start the Touch ID prompt, which does not say who asks. Touch the sensor only after you asked chaveiro to unlock."
+msgstr "Qualquer programa que você execute pode abrir o pedido do Touch ID, que não diz quem pede. Toque no sensor só depois de pedir ao chaveiro para desbloquear."
 
 msgid "Your Windows PIN also unlocks the vault."
 msgstr "Seu PIN do Windows também desbloqueia o cofre."

@@ -145,7 +145,11 @@ fn turning_quick_unlock_on_and_off_runs_one_job_each_and_shows_the_new_state() {
         (waiting.busy, waiting.busy_text.as_str(), waiting.quick_unlock.can_switch),
         (
             Some(VaultAction::QuickUnlock(true)),
-            "Type the master password in the chaveiro dialog, then confirm with Windows Hello.",
+            if cfg!(target_os = "macos") {
+                "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
+            } else {
+                "Type the master password in the chaveiro dialog, then confirm with Windows Hello."
+            },
             false
         ),
         "(turning on, dialog up): expected the wait named and the toggle off meanwhile"
@@ -284,8 +288,13 @@ fn a_vault_that_unlocks_with_windows_hello_says_so_while_locked() {
         (locked.screen, locked.explanation.as_str(), locked.quick_unlock.label.as_str()),
         (
             VaultScreen::Locked,
-            "The agent asks for Windows Hello in its own dialog, or for the master password; \
-             this window never sees it.",
+            if cfg!(target_os = "macos") {
+                "The agent asks for Touch ID, or for the master password in its own dialog; this \
+                 window never sees it."
+            } else {
+                "The agent asks for Windows Hello in its own dialog, or for the master password; \
+                 this window never sees it."
+            },
             "Quick unlock: on"
         ),
         "(locked, quick unlock on)"
@@ -293,7 +302,11 @@ fn a_vault_that_unlocks_with_windows_hello_says_so_while_locked() {
     assert_eq!(model.unlock(), [Effect::Run(Job::Unlock)]);
     assert_eq!(
         model.view(now).vault.busy_text,
-        "Confirm with Windows Hello in the chaveiro dialog.",
+        if cfg!(target_os = "macos") {
+            "Touch the Touch ID sensor when the system asks."
+        } else {
+            "Confirm with Windows Hello in the chaveiro dialog."
+        },
         "(unlock with quick unlock on)"
     );
 

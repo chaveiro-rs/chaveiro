@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use crate::offers::VaultOffers;
+use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::autostart::AutostartState;
 use chaveiro_platform::local_time::UtcOffsets;
@@ -471,7 +472,10 @@ pub fn quick_unlock_status(style: Style, held: &VaultQuickUnlock) -> String {
     rows.push((tr!("row label" => "max age"), human_duration(held.max_age_seconds)));
     match &held.unavailable {
         Some(reason) => rows.push((tr!("row label" => "here"), style.paint(Tone::Warning, reason))),
-        None => rows.push((tr!("row label" => "here"), tr!("Windows Hello is ready").to_owned())),
+        None => rows.push((
+            tr!("row label" => "here"),
+            tr!("{mechanism} is ready", mechanism = Mechanism::of_this_system().name()),
+        )),
     }
     let mut out = format!("{}\n", style.paint(Tone::Strong, tr!("quick unlock")));
     write_rows(&mut out, style, &rows);
@@ -482,8 +486,9 @@ pub fn quick_unlock_status(style: Style, held: &VaultQuickUnlock) -> String {
 #[must_use]
 pub fn quick_unlock_enabled(held: &VaultQuickUnlock) -> String {
     tr!(
-        "Quick unlock is on: the vault unlocks with Windows Hello. It turns off in {time}; turn it \
+        "Quick unlock is on: the vault unlocks with {mechanism}. It turns off in {time}; turn it \
          on again with the master password.\n",
+        mechanism = Mechanism::of_this_system().name(),
         time = human_duration(held.expires_in_seconds.unwrap_or(held.max_age_seconds))
     )
 }
@@ -491,7 +496,10 @@ pub fn quick_unlock_enabled(held: &VaultQuickUnlock) -> String {
 /// `chaveiro vault quick-unlock disable`.
 #[must_use]
 pub fn quick_unlock_disabled() -> String {
-    tr!("Quick unlock is off and its Windows Hello key is deleted.\n").to_owned()
+    tr!(
+        "Quick unlock is off and its {mechanism} key is deleted.\n",
+        mechanism = Mechanism::of_this_system().name()
+    )
 }
 
 /// `chaveiro vault keepass create`: the new file, what else it needs to open, and how to

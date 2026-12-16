@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::enclave_key::{
     CreatedEnclaveKey, EnclaveAccess, EnclaveFailure, EnclaveKeys,
 };
@@ -37,6 +38,15 @@ struct State {
     signature_override: Option<Vec<u8>>,
     accesses: Vec<EnclaveAccess>,
     signed: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Encryptions so far, which is also each one's nonce.
+    encrypted: u64,
+    /// The blobs of the keys that decrypted, in order.
+    decrypted: Vec<Vec<u8>>,
+    next_decryption_is: Option<EnclaveFailure>,
+    /// Keys whose fingerprints changed: they load and never decrypt.
+    invalidated: Vec<Vec<u8>>,
+    /// Every key, made now or later, is one whose fingerprints changed.
+    every_key_invalidated: bool,
 }
 
 /// An enclave that keeps its keys in memory.
@@ -97,6 +107,29 @@ impl FakeEnclaveKeys {
         self.lock().signature_override = Some(bytes.to_vec());
     }
 
+    /// The next decryption fails with `failure`, as a prompt the user cancelled or failed.
+    pub fn fail_the_next_decryption_with(&self, failure: EnclaveFailure) {
+        self.lock().next_decryption_is = Some(failure);
+    }
+
+    /// The key `blob` gives back opens nothing from now on, as a key whose fingerprints
+    /// changed since it was made: the enclave still loads it and refuses it.
+    pub fn invalidate_the_key_of(&self, blob: &[u8]) {
+        self.lock().invalidated.push(blob.to_vec());
+    }
+
+    /// Every key opens nothing from now on, as after a new fingerprint: the enclave loads
+    /// them and refuses them all.
+    pub fn invalidate_every_key(&self) {
+        self.lock().every_key_invalidated = true;
+    }
+
+    /// The blobs of the keys that decrypted something, in order.
+    #[must_use]
+    pub fn decrypted(&self) -> Vec<Vec<u8>> {
+        self.lock().decrypted.clone()
+    }
+
     /// The access controls the keys were made with, in order.
     #[must_use]
     pub fn accesses(&self) -> Vec<EnclaveAccess> {
@@ -152,6 +185,27 @@ fn key_for(seed: &str) -> SigningKey {
     )
 }
 
+/// What a ciphertext made for `key` starts with, so another key refuses it.
+fn key_tag(key: &SigningKey) -> [u8; 32] {
+    Sha256::digest([b"fake enclave key tag".as_slice(), point_of(key).as_slice()].concat()).into()
+}
+
+/// `data` XOR a stream of SHA-256 blocks of `key` and `nonce`: a stand-in for ECIES that is
+/// not secure, and need not be, with the property tests rely on: the same plaintext
+/// encrypts differently each time and opens only with the key it was made for.
+fn xor_with_stream(key: &SigningKey, nonce: u64, data: &[u8]) -> Vec<u8> {
+    // One output buffer, so a plaintext is never copied into a block that is freed unwiped:
+    // the tests that look for freed copies of a secret must not find the fake's.
+    let mut out = Vec::with_capacity(data.len());
+    for (chunk, block) in data.chunks(32).zip(0_u64..) {
+        let stream = Sha256::digest(
+            [key.to_bytes().as_slice(), &nonce.to_be_bytes(), &block.to_be_bytes()].concat(),
+        );
+        out.extend(chunk.iter().zip(stream).map(|(byte, mask)| byte ^ mask));
+    }
+    out
+}
+
 fn point_of(key: &SigningKey) -> Vec<u8> {
     key.verifying_key().to_sec1_point(false).as_bytes().to_vec()
 }
@@ -177,6 +231,49 @@ impl EnclaveKeys for FakeEnclaveKeys {
     fn public_point(&self, blob: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
         let state = self.lock();
         Ok(point_of(&Self::key_of(&state, blob)?.signing_key))
+    }
+
+    fn encrypt(&self, blob: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
+        let mut state = self.lock();
+        let key = Self::key_of(&state, blob)?;
+        let (tag, signing_key) = (key_tag(&key.signing_key), key.signing_key.clone());
+        state.encrypted += 1;
+        let nonce = state.encrypted;
+        let mut ciphertext = tag.to_vec();
+        ciphertext.extend_from_slice(&nonce.to_be_bytes());
+        ciphertext.extend(xor_with_stream(&signing_key, nonce, plaintext));
+        Ok(ciphertext)
+    }
+
+    fn decrypt(&self, blob: &[u8], ciphertext: &[u8]) -> Result<SecretBytes, EnclaveFailure> {
+        let mut state = self.lock();
+        Self::key_of(&state, blob)?;
+        if state.every_key_invalidated || state.invalidated.iter().any(|invalid| invalid == blob) {
+            return Err(EnclaveFailure::BlobRejected(
+                "(Secure Enclave decryption): expected a key the enclave still lets open | \
+                 received: the fake's fingerprints changed"
+                    .to_owned(),
+            ));
+        }
+        if let Some(failure) = state.next_decryption_is.take() {
+            return Err(failure);
+        }
+        let signing_key = Self::key_of(&state, blob)?.signing_key.clone();
+        let wrong_key = || {
+            EnclaveFailure::Failed(
+                "(Secure Enclave decryption): expected a ciphertext made for this key | \
+                 received: one the fake's key does not open"
+                    .to_owned(),
+            )
+        };
+        let (tag, rest) = ciphertext.split_at_checked(32).ok_or_else(wrong_key)?;
+        let (nonce, body) = rest.split_at_checked(8).ok_or_else(wrong_key)?;
+        if tag != key_tag(&signing_key) {
+            return Err(wrong_key());
+        }
+        let nonce = u64::from_be_bytes(nonce.try_into().map_err(|_| wrong_key())?);
+        state.decrypted.push(blob.to_vec());
+        Ok(SecretBytes::new(xor_with_stream(&signing_key, nonce, body)))
     }
 
     fn sign(&self, blob: &[u8], data: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {

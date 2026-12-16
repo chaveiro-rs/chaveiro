@@ -3,6 +3,7 @@
 //! The window's wording for what the daemon reports: times, key states, policies, and
 //! the refusals a person can act on.
 
+use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
     AuditAction, AuditEvent, AuditOutcome, CERTIFICATE_EXPIRY_WARNING_SECONDS, ControlError,
@@ -188,6 +189,8 @@ fn elide(text: &str, max: usize) -> String {
 #[must_use]
 pub fn quick_unlock_words(held: &VaultQuickUnlock, unlocked: bool) -> String {
     let unavailable = held.unavailable.as_deref().map(plain_reason);
+    // Windows Hello or Touch ID: what the agent of this system opens the vault with.
+    let mechanism = Mechanism::of_this_system().name();
     if !held.enabled {
         return match (unavailable, unlocked) {
             (Some(reason), _) => {
@@ -195,41 +198,45 @@ pub fn quick_unlock_words(held: &VaultQuickUnlock, unlocked: bool) -> String {
             }
             (None, false) => tr!("Unlock the vault to turn quick unlock on.").to_owned(),
             (None, true) => tr!(
-                "A click turns quick unlock on: the vault then unlocks with Windows Hello. The \
-                 agent's dialog asks for the master password first."
-            )
-            .to_owned(),
+                "A click turns quick unlock on: the vault then unlocks with {mechanism}. The \
+                 agent's dialog asks for the master password first.",
+                mechanism = mechanism
+            ),
         };
     }
     if let Some(reason) = unavailable {
         return tr!(
-            "Windows Hello cannot run here: {reason}. A click turns quick unlock off.",
+            "{mechanism} cannot run here: {reason}. A click turns quick unlock off.",
+            mechanism = mechanism,
             reason = reason
         );
     }
     if let Some(reason) = held.unusable.as_deref().map(plain_reason) {
         return tr!(
-            "Windows Hello will not unlock the vault: {reason}. The next unlock takes the master \
+            "{mechanism} will not unlock the vault: {reason}. The next unlock takes the master \
              password. A click turns quick unlock off.",
+            mechanism = mechanism,
             reason = reason
         );
     }
     if held.needs_password_first {
         return tr!(
-            "The agent restarted: the master password unlocks the vault once, then Windows Hello \
-             does. A click turns quick unlock off."
-        )
-        .to_owned();
+            "The agent restarted: the master password unlocks the vault once, then {mechanism} \
+             does. A click turns quick unlock off.",
+            mechanism = mechanism
+        );
     }
     match held.expires_in_seconds {
         Some(seconds) => tr!(
-            "The vault unlocks with Windows Hello until quick unlock turns off in {left}. A click \
+            "The vault unlocks with {mechanism} until quick unlock turns off in {left}. A click \
              turns quick unlock off.",
+            mechanism = mechanism,
             left = human_duration(seconds)
         ),
-        None => {
-            tr!("The vault unlocks with Windows Hello. A click turns quick unlock off.").to_owned()
-        }
+        None => tr!(
+            "The vault unlocks with {mechanism}. A click turns quick unlock off.",
+            mechanism = mechanism
+        ),
     }
 }
 
@@ -2125,10 +2132,12 @@ mod tests {
                 "The vault unlocks with Windows Hello. A click turns quick unlock off.",
             ),
         ];
+        // The sentences name what this system opens the vault with: Touch ID on a Mac.
+        let mechanism = Mechanism::of_this_system().name();
         for (what, held, unlocked, expected) in cases {
             assert_eq!(
                 quick_unlock_words(&held, unlocked),
-                expected,
+                expected.replace("Windows Hello", mechanism),
                 "(quick unlock hint, {what}): expected the sentence for that state"
             );
         }

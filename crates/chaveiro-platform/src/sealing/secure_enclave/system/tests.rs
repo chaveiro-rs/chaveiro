@@ -41,7 +41,7 @@ fn secret_data_wipes_an_immutable_cfdata_before_releasing_it() {
 
 #[test]
 fn secret_data_copy_of_holds_the_secret_and_wipes_it() {
-    let copy = SecretData::copy_of(&[0xa5; SESSION_KEY_LEN]).unwrap();
+    let copy = SecretData::copy_of(&[0xa5; SESSION_KEY_LEN], "copy a test secret").unwrap();
     assert_eq!(bytes(&copy.0), [0xa5; SESSION_KEY_LEN], "(the copy): expected the secret");
     // SAFETY: as above.
     let witness = Owned(unsafe { CFRetain(copy.0.0) });

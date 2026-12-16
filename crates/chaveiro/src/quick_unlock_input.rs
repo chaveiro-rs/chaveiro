@@ -7,6 +7,7 @@
 //! question only keeps a user who did not read the documentation from finding the
 //! dialog without having been told.
 
+use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::{Language, language, tr};
 use chaveiro_platform::terminal::{Echo, TerminalDevice, read_line};
 use chaveiro_proto::VaultQuickUnlock;
@@ -50,7 +51,10 @@ pub fn confirm_quick_unlock(
 /// agent's own sentences, in English.
 #[must_use]
 pub fn warning_text(held: &VaultQuickUnlock) -> String {
-    let mut text = String::from(tr!("Quick unlock opens the vault with Windows Hello.\n"));
+    let mut text = tr!(
+        "Quick unlock opens the vault with {mechanism}.\n",
+        mechanism = Mechanism::of_this_system().name()
+    );
     for line in &held.warning {
         text.push_str("  - ");
         text.push_str(line);
@@ -170,7 +174,10 @@ mod tests {
         assert!(english.ends_with("[y/N] "), "received: {english:?}");
         assert!(portuguese.ends_with("[s/N] "), "received: {portuguese:?}");
         assert!(
-            english.starts_with("Quick unlock opens the vault with Windows Hello.\n"),
+            english.starts_with(&format!(
+                "Quick unlock opens the vault with {}.\n",
+                Mechanism::of_this_system().name()
+            )),
             "received: {english:?}"
         );
         assert!(!portuguese.starts_with("Quick unlock opens"), "received: {portuguese:?}");
