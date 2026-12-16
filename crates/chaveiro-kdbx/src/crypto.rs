@@ -304,7 +304,8 @@ pub(crate) fn encrypt_outer(
                     format!("{} and {} bytes", key.len(), iv.len()),
                 )
             })?;
-            let mut buffer = plaintext.to_vec();
+            // Plaintext until the keystream is applied, so it is wiped if that fails.
+            let mut buffer = Zeroizing::new(plaintext.to_vec());
             stream.try_apply_keystream(&mut buffer).map_err(|_| {
                 KdbxError::limit(
                     "ChaCha20 keystream bytes",
@@ -312,7 +313,8 @@ pub(crate) fn encrypt_outer(
                     format!("{} bytes", plaintext.len()),
                 )
             })?;
-            Ok(buffer)
+            // Ciphertext now, which needs no wiping.
+            Ok(std::mem::take(&mut *buffer))
         }
     }
 }

@@ -109,6 +109,7 @@ mod save;
 mod time;
 mod tree;
 mod variant;
+mod wiped;
 mod xml;
 
 #[cfg(test)]

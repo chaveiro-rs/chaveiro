@@ -194,7 +194,11 @@ impl Editor {
         let mut stream = InnerStream::new(self.inner_stream, &seeds.inner_key)?;
         let xml = write_tree(&self.root, &mut stream, &references, None)?;
 
-        let mut payload = Zeroizing::new(Vec::with_capacity(xml.len() + 128));
+        // Sized for everything it will hold: a buffer that grew would free its old block as
+        // it was, attachments (an SSH key's text, say) and all. Each binary takes its record
+        // header (a byte and a length) and flag byte; 128 covers the inner header fields.
+        let binaries: usize = pool.iter().map(|binary| binary.data.len() + 6).sum();
+        let mut payload = Zeroizing::new(Vec::with_capacity(xml.len() + binaries + 128));
         write_inner_field(&mut payload, INNER_STREAM_ID, &self.inner_stream.id().to_le_bytes());
         write_inner_field(&mut payload, INNER_STREAM_KEY, &seeds.inner_key);
         for binary in pool {
@@ -263,7 +267,7 @@ impl Editor {
     fn compress(&self, payload: Zeroizing<Vec<u8>>) -> Zeroizing<Vec<u8>> {
         match self.compression {
             Compression::None => payload,
-            Compression::Gzip => Zeroizing::new(gzip_compress(&payload)),
+            Compression::Gzip => gzip_compress(&payload),
         }
     }
 

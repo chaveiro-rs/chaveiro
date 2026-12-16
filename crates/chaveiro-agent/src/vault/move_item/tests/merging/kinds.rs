@@ -1057,8 +1057,8 @@ fn an_ssh_key_item_cannot_merge_into_an_item_of_an_account_that_does_not_edit_ke
 #[test]
 fn the_same_key_check_of_a_merge_leaves_no_unwiped_copy_of_either_private_key() {
     // The check reads both keys. It runs for the preview, and for a merge it refuses; a merge
-    // it lets through goes on to write and to reload the daemon's keys, which hold copies of
-    // their own that are not the merge's.
+    // it lets through goes on to write and to reload the daemon's keys, which the test of a
+    // plain move below covers (#399).
     let (source_key, target_key) = (plain_key(), other_key());
     let databases = two_databases(
         "merge-keepass-ssh-freed",
@@ -1093,6 +1093,35 @@ fn the_same_key_check_of_a_merge_leaves_no_unwiped_copy_of_either_private_key() 
     }
 }
 
+/// A run of `key`'s own text, as the stored text holds it.
+fn key_body_of(key: &str) -> String {
+    key.lines().nth(2).expect("(fixture): a line of the key's body").trim().to_owned()
+}
+
+#[test]
+fn a_plain_move_of_an_ssh_key_item_leaves_no_unwiped_copy_of_the_private_key() {
+    // The move writes the target, trashes the source, and each write reloads the daemon's
+    // keys: the freed-memory watch covers all three (#399).
+    let key = plain_key();
+    let databases = two_databases(
+        "move-keepass-ssh-freed",
+        |writer| vec![ssh_entry(writer, 7, &key, vec![("owner", "ci")])],
+        |_| Vec::new(),
+        "",
+        &[DialogAnswer::Approve],
+    );
+    let body = key_body_of(&key);
+    let mut answer = None;
+    let freed = unwiped_copies_freed(body.as_bytes(), || {
+        answer = Some(databases.moving.move_item("personal", "deploy", "work"));
+    });
+    assert!(!moved(answer.unwrap()).merged);
+    assert_eq!(
+        freed, 0,
+        "(ssh key move): expected no unwiped copy of the private key freed | received: {freed}"
+    );
+}
+
 #[test]
 fn a_preview_of_two_ssh_key_items_that_hold_one_key_leaves_no_unwiped_copy_of_it() {
     let key = plain_key();
@@ -1103,7 +1132,7 @@ fn a_preview_of_two_ssh_key_items_that_hold_one_key_leaves_no_unwiped_copy_of_it
         "",
         &[DialogAnswer::Approve],
     );
-    let body = key.lines().nth(2).expect("(fixture): a line of the key's body").trim().to_owned();
+    let body = key_body_of(&key);
     let mut previewed = None;
     let freed = unwiped_copies_freed(body.as_bytes(), || {
         previewed = Some(databases.moving.preview("personal", "deploy", "work", "deploy"));
@@ -1112,5 +1141,30 @@ fn a_preview_of_two_ssh_key_items_that_hold_one_key_leaves_no_unwiped_copy_of_it
     assert_eq!(
         freed, 0,
         "(ssh key preview): expected no unwiped copy of the private key freed | received: {freed}"
+    );
+}
+
+#[test]
+fn a_merge_of_two_ssh_key_items_that_hold_one_key_leaves_no_unwiped_copy_of_it() {
+    // The merge checks both keys, writes the target, reloads the daemon's keys, trashes the
+    // source and reloads them again.
+    let key = plain_key();
+    let databases = two_databases(
+        "merge-keepass-ssh-merge-freed",
+        |writer| vec![ssh_entry(writer, 7, &key, vec![("owner", "ci")])],
+        |writer| vec![ssh_entry(writer, 9, &key, vec![("team", "ops")])],
+        "",
+        &[DialogAnswer::Approve],
+    );
+    let body = key_body_of(&key);
+    let mut answer = None;
+    let freed = unwiped_copies_freed(body.as_bytes(), || {
+        answer =
+            Some(databases.moving.merge_item("personal", "deploy", "work", "deploy", Vec::new()));
+    });
+    assert!(moved(answer.unwrap()).merged);
+    assert_eq!(
+        freed, 0,
+        "(ssh key merge): expected no unwiped copy of the private key freed | received: {freed}"
     );
 }
