@@ -19,7 +19,10 @@
 //! and hashes the content at each launch to catch a write in place. Elsewhere there is no
 //! descriptor to start from: the program is opened by its path at each launch, compared,
 //! and started by its path after the check, and the two steps can be told apart by a
-//! program quick enough.
+//! program quick enough. A script, and a prompter of the user's that is neither a script
+//! nor an ELF file for this machine (which `binfmt_misc` runs through an interpreter that
+//! opens it by its path: a Windows `.exe`, or an ELF file for another architecture that
+//! `qemu-user` runs), are started that way on Linux too.
 
 use std::fs::File;
 use std::io;
@@ -62,6 +65,12 @@ pub struct OpenedHelper {
     pub file: Option<File>,
     /// Whether the file starts with `#!`: the kernel cannot start it from a descriptor.
     pub is_script: bool,
+    /// Whether the kernel loads the file itself: an ELF executable for this machine. Another
+    /// file that is not a script (a Windows `.exe`, an ELF file for another architecture)
+    /// runs only if `binfmt_misc` hands it to an interpreter, which opens it by a path and
+    /// so cannot be given a descriptor either, unless the registration opens the file for
+    /// it (the `O` flag): that cannot be told from here.
+    pub is_native_elf: bool,
 }
 
 /// How the agent looks at a program's file. The system reads the real file; a test gives
@@ -90,8 +99,8 @@ impl HelperFiles for SystemHelperFiles {
     fn open(&self, path: &Path) -> io::Result<OpenedHelper> {
         let helper = helper_file::open_helper(path)?;
         let fingerprint = *helper.fingerprint();
-        let is_script = helper.is_script();
-        Ok(OpenedHelper { fingerprint, file: Some(helper.into_file()), is_script })
+        let (is_script, is_native_elf) = (helper.is_script(), helper.is_native_elf());
+        Ok(OpenedHelper { fingerprint, file: Some(helper.into_file()), is_script, is_native_elf })
     }
 
     fn look(&self, path: &Path) -> io::Result<FileStamp> {
@@ -129,10 +138,17 @@ pub struct HelperGuard {
     /// `None` when the program could not be read at the start: whatever is there later is
     /// not what the agent started with.
     baseline: Option<HelperFingerprint>,
-    /// The file opened at the start, which every launch starts the program from. Only
-    /// where the kernel can start a program from a descriptor ([`HOLDS_DESCRIPTOR`]), and
-    /// not for a script, which it cannot: those are opened by their path at each launch.
+    /// The file opened at the start, which every launch starts the program from, when
+    /// [`HelperGuard::descriptor_to_start_from`] says it can. Only where the kernel can
+    /// start a program from a descriptor ([`HOLDS_DESCRIPTOR`]), and not for a script,
+    /// which it cannot: those are opened by their path at each launch.
     held: Option<File>,
+    /// Whether the recorded file is one the kernel loads itself (an ELF executable for this
+    /// machine). A program of the user's own choosing that is not, and is not a script
+    /// either, is one that `binfmt_misc` runs through an interpreter, which cannot open the
+    /// file by the `/dev/fd/N` a descriptor start gives it: it is started by its path, like
+    /// a script.
+    loaded_by_the_kernel: bool,
     /// Why the program was not recorded, when it was there and could not be trusted by what
     /// can be seen of it: a file the user cannot read that someone besides root can write.
     /// It is not started, and `chaveiro status` says why, until the agent restarts.
@@ -194,10 +210,10 @@ impl HelperGuard {
         audit: Arc<dyn AuditSink>,
     ) -> Self {
         let name = file_name_of(&program);
-        let (baseline, held, unrecordable) = match files.open(&program) {
+        let (baseline, held, loaded_by_the_kernel, unrecordable) = match files.open(&program) {
             Ok(opened) => {
                 let held = opened.file.filter(|_| HOLDS_DESCRIPTOR && !opened.is_script);
-                (Some(opened.fingerprint), held, None)
+                (Some(opened.fingerprint), held, opened.is_native_elf, None)
             }
             Err(error) => {
                 // A program that is not there is reported where it is started and in
@@ -208,7 +224,7 @@ impl HelperGuard {
                 // a problem the user can fix: it is reported until the agent restarts.
                 let unrecordable = (error.kind() == io::ErrorKind::PermissionDenied)
                     .then(|| format!("{words}; fix that and restart chaveiro-agent"));
-                (None, None, unrecordable)
+                (None, None, false, unrecordable)
             }
         };
         Self {
@@ -216,6 +232,7 @@ impl HelperGuard {
             name,
             baseline,
             held,
+            loaded_by_the_kernel,
             unrecordable,
             files,
             audit,
@@ -288,7 +305,24 @@ impl HelperGuard {
     /// [`HelperGuard::open_for_launch`] to judge and not a reason to refuse before it.
     #[must_use]
     pub fn holds_descriptor(&self) -> bool {
-        self.held.is_some()
+        self.descriptor_to_start_from().is_some()
+    }
+
+    /// Whether a program that is not a script is started from a descriptor: the kernel
+    /// loads an ELF file for this machine itself, and a file of chaveiro's own
+    /// (`hardening_itself`) is started that way whatever it starts with. Any other file the
+    /// user named runs through a `binfmt_misc` interpreter if it runs at all (a Windows
+    /// `.exe`, an ELF file for another architecture under `qemu-user`), and the interpreter
+    /// opens it by the path it is given; for a descriptor that is `/dev/fd/N`, which is
+    /// gone, and the start fails with `ENOENT`. Such a program is started by its path, as a
+    /// script is.
+    fn starts_from_descriptor(&self, is_native_elf: bool) -> bool {
+        is_native_elf || self.hardens_itself
+    }
+
+    /// The file held from the start, when the program is started from it.
+    fn descriptor_to_start_from(&self) -> Option<&File> {
+        self.held.as_ref().filter(|_| self.starts_from_descriptor(self.loaded_by_the_kernel))
     }
 
     /// The file name of the program.
@@ -307,9 +341,13 @@ impl HelperGuard {
     ///
     /// Returns the open file to start the program from, when it can be started that way:
     /// on Linux the file opened at the start, which is the recorded program even when
-    /// another file has taken its path since. A script cannot be started that way, and on
-    /// the other systems there is no descriptor: the program is then opened by its path
-    /// here, and the caller starts it by its path.
+    /// another file has taken its path since. A script cannot be started that way, nor can a
+    /// program of the user's naming that is not an ELF file for this machine (`binfmt_misc`
+    /// hands it to an interpreter that opens it by a path), and on the other systems there is no
+    /// descriptor: the program is then opened by its path here and compared with the record,
+    /// and the caller starts it by its path. The file started is whatever the path names
+    /// when the kernel gets to it, which a directory only an administrator can write keeps
+    /// from being another one.
     ///
     /// A file held from the start is hashed again here, so a write in place is caught. One
     /// the user cannot read was held as a bare reference and has no content to hash: its
@@ -327,7 +365,7 @@ impl HelperGuard {
         if let Some(words) = &self.unrecordable {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, words.clone()));
         }
-        if let (Some(held), Some(baseline)) = (&self.held, &self.baseline) {
+        if let (Some(held), Some(baseline)) = (self.descriptor_to_start_from(), &self.baseline) {
             let now =
                 helper_file::inspect_open_helper(&self.program, held, baseline.content_was_read())?;
             let differences = baseline.differences(&now);
@@ -363,7 +401,9 @@ impl HelperGuard {
             return Err(self.refuse(&words, &what));
         }
         *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        Ok(opened.file.filter(|_| !opened.is_script))
+        Ok(opened
+            .file
+            .filter(|_| !opened.is_script && self.starts_from_descriptor(opened.is_native_elf)))
     }
 
     /// Refuses the launch: writes the audit record and the log line, remembers the reason
@@ -401,7 +441,7 @@ impl HelperGuard {
     fn changed_by_look(&self) -> Option<String> {
         // A file held from the start is looked at through its descriptor: a rename over
         // the path leaves it as it was, and the program that runs is still the recorded one.
-        let looked = match &self.held {
+        let looked = match self.descriptor_to_start_from() {
             Some(held) => helper_file::look_at_open_helper(&self.program, held),
             None => self.files.look(&self.program),
         };
@@ -548,7 +588,7 @@ pub(crate) mod tests {
     use crate::test_support::TestDirectory;
 
     /// What a fake path holds: its fingerprint, the stamp a look sees, and whether it is a
-    /// script; or the error that opening it gives.
+    /// script (any other fake file is an ELF program); or the error that opening it gives.
     type FakeProgram = Result<(HelperFingerprint, FileStamp, bool), io::ErrorKind>;
 
     /// A file system of named programs: each path has the fingerprint a test gave it, or
@@ -587,6 +627,7 @@ pub(crate) mod tests {
                     fingerprint: *fingerprint,
                     file: None,
                     is_script: *is_script,
+                    is_native_elf: !*is_script,
                 }),
                 Some(Err(kind)) => Err(io::Error::new(*kind, "(fake): chosen by the test")),
                 None => Err(io::Error::new(io::ErrorKind::NotFound, "(fake): no such program")),
@@ -1133,11 +1174,13 @@ pub(crate) mod tests {
         let program = directory.path().join("chaveiro-prompt");
         fs::write(&program, b"program A").unwrap();
         let audit = Arc::new(CollectedAudit::default());
+        // `chaveiro-prompt` is chaveiro's own: held whatever its first bytes are.
         let guard = HelperGuard::record(
             program.clone(),
             Arc::new(SystemHelperFiles),
             Arc::clone(&audit) as Arc<dyn AuditSink>,
-        );
+        )
+        .hardening_itself();
         assert!(guard.open_for_launch().unwrap().is_some(), "(real file): expected its handle");
 
         fs::write(&program, b"program B").unwrap();
@@ -1311,6 +1354,209 @@ pub(crate) mod tests {
         replace_by_rename(&program, b"#!/bin/sh\nexit 7\n");
         let refused = guard.open_for_launch().unwrap_err();
         assert_refused_as_another_file("my-prompter", &refused, &audit);
+    }
+
+    /// What `binfmt_misc` hands to an interpreter: not an ELF file and not a script, such as
+    /// the start of a Windows program under WSL.
+    #[cfg(target_os = "linux")]
+    const NEITHER_ELF_NOR_SCRIPT: &[u8] = b"MZ\x90\x00 a program for an interpreter";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_prompter_that_is_neither_elf_nor_script_is_checked_and_started_by_its_path() {
+        let directory = TestDirectory::new("guard-binfmt-by-path");
+        let program = directory.path().join("my-prompter.exe");
+        fs::write(&program, NEITHER_ELF_NOR_SCRIPT).unwrap();
+        let (guard, audit) = real_guard(&program);
+
+        assert!(
+            !guard.holds_descriptor(),
+            "(prompter {} that starts with `MZ`): expected no descriptor to start from",
+            program.display()
+        );
+        assert!(
+            guard.open_for_launch().unwrap().is_none(),
+            "(prompter {} that starts with `MZ`): expected a start by its path",
+            program.display()
+        );
+        assert_eq!(audit.events(), [], "(unchanged prompter): expected no audit entry");
+
+        // Started by its path, the check at each launch is the one a script has: another
+        // file renamed over it, or a write in place, is refused.
+        let mut written = fs::read(&program).unwrap();
+        written.push(b'!');
+        fs::write(&program, &written).unwrap();
+        let refused = guard.open_for_launch().unwrap_err();
+        assert!(
+            refused.to_string().starts_with("it changed since the agent started ("),
+            "(prompter written in place): expected helper-changed | received: {refused}"
+        );
+        assert_eq!(audit.events().len(), 1, "(prompter written in place): expected one entry");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rename_over_a_prompter_that_is_neither_elf_nor_script_is_refused() {
+        let directory = TestDirectory::new("guard-binfmt-rename");
+        let program = directory.path().join("my-prompter.exe");
+        fs::write(&program, NEITHER_ELF_NOR_SCRIPT).unwrap();
+        let (guard, audit) = real_guard(&program);
+
+        replace_by_rename(&program, NEITHER_ELF_NOR_SCRIPT);
+        let refused = guard.open_for_launch().unwrap_err();
+        assert_refused_as_another_file("my-prompter.exe", &refused, &audit);
+    }
+
+    /// The start of an ELF file for a machine (MIPS, `e_machine` 8, 64-bit little-endian)
+    /// that no kernel this is built for loads itself: what `qemu-user` runs through
+    /// `binfmt_misc` on an x86-64 or aarch64 machine.
+    #[cfg(target_os = "linux")]
+    fn elf_for_another_architecture() -> Vec<u8> {
+        let mut file = b"\x7fELF\x02\x01\x01\0".to_vec();
+        // The rest of `e_ident` and `e_type`, then `e_machine` and what follows it.
+        file.resize(18, 0);
+        file.extend([8, 0, 1, 0, 0, 0]);
+        file.extend(b" and the rest of a program for an emulator");
+        file
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_prompter_that_is_an_elf_file_for_another_architecture_is_started_by_its_path() {
+        let directory = TestDirectory::new("guard-foreign-elf");
+        let program = directory.path().join("my-prompter");
+        fs::write(&program, elf_for_another_architecture()).unwrap();
+        let (guard, audit) = real_guard(&program);
+
+        assert!(
+            !guard.holds_descriptor(),
+            "(prompter {} with a foreign e_machine): expected no descriptor to start from",
+            program.display()
+        );
+        assert!(
+            guard.open_for_launch().unwrap().is_none(),
+            "(prompter {} with a foreign e_machine): expected a start by its path",
+            program.display()
+        );
+        assert_eq!(audit.events(), [], "(unchanged prompter): expected no audit entry");
+
+        replace_by_rename(&program, &elf_for_another_architecture());
+        let refused = guard.open_for_launch().unwrap_err();
+        assert_refused_as_another_file("my-prompter", &refused, &audit);
+    }
+
+    /// The bundled helpers are started from the held descriptor whatever they start with, and
+    /// so is an ELF prompter the user named for this machine: only a program of the user's own
+    /// that the kernel does not load itself falls back to its path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_bundled_helpers_and_a_native_elf_prompter_are_still_started_from_the_held_descriptor() {
+        let directory = TestDirectory::new("guard-binfmt-held");
+        let other = directory.path().join("chaveiro-prompt");
+        fs::write(&other, NEITHER_ELF_NOR_SCRIPT).unwrap();
+        let foreign = directory.path().join("chaveiro-gui");
+        fs::write(&foreign, elf_for_another_architecture()).unwrap();
+        // The system shell is an ELF file for this machine.
+        let native = directory.path().join("my-prompter");
+        install_shell_at(&native);
+
+        let (bundled_guard, _) = real_guard(&other);
+        let bundled_guard = bundled_guard.hardening_itself();
+        let (bundled_foreign_guard, _) = real_guard(&foreign);
+        let bundled_foreign_guard = bundled_foreign_guard.hardening_itself();
+        let (configured_native_guard, _) = real_guard(&native);
+        for (who, guard) in [
+            ("bundled helper that starts with `MZ`", &bundled_guard),
+            ("bundled helper with a foreign e_machine", &bundled_foreign_guard),
+            ("configured prompter with this machine's e_machine", &configured_native_guard),
+        ] {
+            assert!(guard.holds_descriptor(), "({who}): expected the descriptor to be held");
+            assert!(
+                guard.open_for_launch().unwrap().is_some(),
+                "({who}): expected a start from the held descriptor"
+            );
+        }
+    }
+
+    /// A `binfmt_misc` registration of the test's own, removed when it goes out of scope.
+    #[cfg(target_os = "linux")]
+    struct BinfmtRegistration {
+        entry: PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl BinfmtRegistration {
+        const DIRECTORY: &'static str = "/proc/sys/fs/binfmt_misc";
+
+        /// Has the kernel run a file that starts with `magic` through `/bin/sh`, with no
+        /// flags (the interpreter is given the path, not an open file). `None` when the
+        /// kernel refuses: registering needs root and a mounted `binfmt_misc`.
+        fn through_the_shell(name: &str, magic: &str) -> Option<Self> {
+            let registration = format!(":{name}:M::{magic}::/bin/sh:");
+            fs::write(Path::new(Self::DIRECTORY).join("register"), registration).ok()?;
+            Some(Self { entry: Path::new(Self::DIRECTORY).join(name) })
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for BinfmtRegistration {
+        fn drop(&mut self) {
+            // `-1` removes the entry.
+            let _ = fs::write(&self.entry, "-1");
+        }
+    }
+
+    /// The kernel itself, under a registration of its own: a prompter that `binfmt_misc`
+    /// runs through an interpreter, as a Windows `.exe` runs under WSL, starts when the
+    /// guard has it started by its path, and does not from a descriptor. Needs root to
+    /// register, so it returns early without it: `wsl -u root` runs it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_prompter_that_binfmt_misc_runs_through_an_interpreter_starts() {
+        use chaveiro_platform::process::ChildRequest;
+        use std::os::unix::fs::PermissionsExt;
+
+        let id = std::process::id();
+        let magic = format!("#CHAVEIRO-BINFMT-TEST-{id}");
+        let Some(_registration) =
+            BinfmtRegistration::through_the_shell(&format!("chaveiro-test-{id}"), &magic)
+        else {
+            eprintln!("(binfmt_misc): skipped, a registration needs root and binfmt_misc mounted");
+            return;
+        };
+        let directory = TestDirectory::new("guard-binfmt-real");
+        let program = directory.path().join("my-prompter");
+        fs::write(&program, format!("{magic}\nexit 7\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // What the issue reports: from a descriptor, the interpreter would be given
+        // `/dev/fd/N`, and the kernel refuses with `ENOENT`.
+        let from_descriptor = ChildRequest::new(&program)
+            .executing_file(File::open(&program).unwrap())
+            .spawn()
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            from_descriptor.kind(),
+            io::ErrorKind::NotFound,
+            "(binfmt_misc program started from a descriptor): expected ENOENT | received: \
+             {from_descriptor}"
+        );
+
+        let (guard, audit) = real_guard(&program);
+        let launch = guard.open_for_launch().unwrap();
+        assert!(
+            launch.is_none(),
+            "(binfmt_misc prompter): expected no descriptor to start from | received: {launch:?}"
+        );
+        let status = ChildRequest::new(&program).spawn().unwrap().wait().unwrap();
+        assert_eq!(
+            status.code(),
+            Some(7),
+            "(binfmt_misc prompter started by its path): expected the interpreter to run it \
+             (exit 7) | received: {status}"
+        );
+        assert_eq!(audit.events(), [], "(binfmt_misc prompter): expected no audit entry");
     }
 
     /// `refused` is the refusal of a launch for the reason `helper-changed`, with `file`

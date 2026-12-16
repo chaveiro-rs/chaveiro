@@ -1548,6 +1548,28 @@ descriptor is closed on `exec`, and the kernel answers that the file is not foun
 compared and started by its path, with the gap that leaves, and a rename over it is refused
 as before.
 
+The same goes for a `prompter` that the kernel does not load itself. Only an ELF file built
+for this machine is loaded by the kernel: its own architecture, and the 32-bit one it runs
+beside it (i386 on x86-64, 32-bit ARM on aarch64). Any other file runs only through
+`binfmt_misc`: a Windows `.exe` under WSL, or an ELF file for another architecture that
+`qemu-user` runs (aarch64 on an x86-64 machine, say). That interpreter opens the file by
+the path it is given, which is again `/dev/fd/N`. The agent decides this when it records
+the program, from the first bytes of the file: the ELF magic, and the class, byte order and
+`e_machine` of the header against the pairs the kernel of this build loads. A header cut
+short, or a pair that is not listed, is not taken for loaded by the kernel. For a program of
+your choosing that is not, it is not held. At each launch
+it opens the program by its path and compares it with the record (file identity, size,
+modification time and the SHA-256 of the content, the check any program gets), refuses a
+change, and then starts it by its path. What that check does not cover is the time between
+the comparison and the start: another file that takes the path in that time is started. It
+is the gap a script has, and a directory that only an administrator can write closes it. The
+agent does not check the owner or the mode of such a program; `chaveiro-agent --check` and
+`chaveiro status` warn when you can write the file or its directory. `chaveiro-prompt` and
+`chaveiro-gui` are always started from the held descriptor, whatever they begin with, and
+so is a `prompter` that is an ELF file for this machine. A registration with the `O` flag,
+which opens the file for the interpreter, would work from a descriptor too, but the agent
+cannot tell it from here and starts such a program by its path.
+
 A program you cannot read, as in [the install
 below](#installing-the-programs-where-you-cannot-read-them) (`0711`, owned by root), cannot
 be opened for reading, so the agent holds a bare reference to the file (`O_PATH`). The

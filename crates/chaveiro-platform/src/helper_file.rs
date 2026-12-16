@@ -66,7 +66,18 @@ impl HelperFingerprint {
 pub struct OpenHelper {
     file: File,
     fingerprint: HelperFingerprint,
+    start: StartOfFile,
+}
+
+/// How a file begins, which says who loads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StartOfFile {
+    /// Starts with `#!`.
     is_script: bool,
+    /// An ELF executable of the machine this build runs on (see [`is_native_elf`]), or not
+    /// read at all (a bare reference to a file the user cannot read), which is taken for a
+    /// program of the system's own.
+    is_native_elf: bool,
 }
 
 impl OpenHelper {
@@ -75,7 +86,21 @@ impl OpenHelper {
     /// ([`ChildRequest::executing_file`](crate::process::ChildRequest::executing_file)).
     #[must_use]
     pub const fn is_script(&self) -> bool {
-        self.is_script
+        self.start.is_script
+    }
+
+    /// Whether the kernel loads the file itself: an ELF executable built for this machine
+    /// (or a 32-bit one it runs as well, such as i386 on x86-64), or a bare reference to a
+    /// file the user cannot read, which is taken for a program of the system's own. Any
+    /// other file that is not a script is started, if it runs at all, through a
+    /// `binfmt_misc` interpreter: a Windows `.exe`, or an ELF file for another
+    /// architecture that `qemu-user` runs. The interpreter opens the file by the path the
+    /// kernel gives it. From a descriptor that path is `/dev/fd/N`, which is gone once the
+    /// program has started, so such a file cannot be started from a descriptor either,
+    /// unless the registration has the `O` flag.
+    #[must_use]
+    pub const fn is_native_elf(&self) -> bool {
+        self.start.is_native_elf
     }
 
     /// What the file was when it was opened.
@@ -125,8 +150,8 @@ fn open_helper_owned_by(path: &Path, system_owner: u32) -> io::Result<OpenHelper
         }
         Err(error) => return Err(error),
     };
-    let (fingerprint, is_script) = read_fingerprint(path, &file)?;
-    Ok(OpenHelper { file, fingerprint, is_script })
+    let (fingerprint, start) = read_fingerprint(path, &file)?;
+    Ok(OpenHelper { file, fingerprint, start })
 }
 
 /// What the helper `file` is now, from the descriptor alone: the path is not looked at.
@@ -165,13 +190,13 @@ pub fn look_at_open_helper(path: &Path, file: &File) -> io::Result<FileStamp> {
     Ok(FileStamp::of(file, &metadata))
 }
 
-/// The fingerprint of `file`, read from its start, and whether it starts with `#!`. `path`
-/// is only for the messages.
-fn read_fingerprint(path: &Path, file: &File) -> io::Result<(HelperFingerprint, bool)> {
+/// The fingerprint of `file`, read from its start, and how it starts. `path` is only for
+/// the messages.
+fn read_fingerprint(path: &Path, file: &File) -> io::Result<(HelperFingerprint, StartOfFile)> {
     let metadata = file.metadata()?;
     require_regular_file(path, &metadata)?;
     let before = FileStamp::of(file, &metadata);
-    let (sha256, is_script) = hash_content(file)?;
+    let (sha256, start) = hash_content(file)?;
     let after_metadata = file.metadata()?;
     let after = FileStamp::of(file, &after_metadata);
     if before != after {
@@ -185,7 +210,7 @@ fn read_fingerprint(path: &Path, file: &File) -> io::Result<(HelperFingerprint, 
             ),
         ));
     }
-    Ok((HelperFingerprint { stamp: after, sha256: Some(sha256) }, is_script))
+    Ok((HelperFingerprint { stamp: after, sha256: Some(sha256) }, start))
 }
 
 /// The stamp of the program at `path`, from one open of it and no read of its content: what
@@ -222,11 +247,11 @@ fn open_unreadable(path: &Path, refused: io::Error, system_owner: u32) -> io::Re
     unreadable_helper_refusal(path, metadata.uid(), metadata.mode(), system_owner)?;
     let stamp = look_at_open_helper(path, &file)?;
     // Its first bytes were not read; a program the user cannot read is a program of the
-    // system's own, not a wrapper script someone put together.
+    // system's own, not a wrapper script someone put together, and one the kernel loads.
     Ok(OpenHelper {
         file,
         fingerprint: HelperFingerprint { stamp, sha256: None },
-        is_script: false,
+        start: StartOfFile { is_script: false, is_native_elf: true },
     })
 }
 
@@ -295,19 +320,114 @@ fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
     }
 }
 
-/// The SHA-256 of `file` from its first byte, and whether it starts with `#!`.
-fn hash_content(file: &File) -> io::Result<([u8; 32], bool)> {
+/// The first bytes of an ELF executable.
+const ELF_MAGIC: &[u8] = b"\x7fELF";
+
+/// Bytes of the ELF header that say what the file is for: `e_ident` through `e_machine`.
+const ELF_HEADER_LENGTH: usize = 20;
+/// Where `EI_CLASS` (32 or 64 bit) and `EI_DATA` (byte order) are in `e_ident`.
+const ELF_CLASS_OFFSET: usize = 4;
+const ELF_DATA_OFFSET: usize = 5;
+/// Where `e_machine` is in the header.
+const ELF_MACHINE_OFFSET: usize = 18;
+const ELF_DATA_LITTLE: u8 = 1;
+const ELF_DATA_BIG: u8 = 2;
+
+// The classes and machines below are each used by the architectures whose table lists them.
+#[allow(dead_code, reason = "used by the table of some architectures only")]
+const ELF_CLASS_32: u8 = 1;
+#[allow(dead_code, reason = "used by the table of some architectures only")]
+const ELF_CLASS_64: u8 = 2;
+/// `e_machine` values.
+#[allow(dead_code, reason = "used by the table of some architectures only")]
+const EM_386: u16 = 3;
+#[allow(dead_code, reason = "used by the table of some architectures only")]
+const EM_ARM: u16 = 40;
+#[allow(dead_code, reason = "used by the table of some architectures only")]
+const EM_X86_64: u16 = 62;
+#[allow(dead_code, reason = "used by the table of some architectures only")]
+const EM_AARCH64: u16 = 183;
+#[allow(dead_code, reason = "used by the table of some architectures only")]
+const EM_RISCV: u16 = 243;
+
+/// The `(class, e_machine)` pairs the kernel of a build for this architecture loads itself:
+/// its own, and the 32-bit ones it runs next to it where the kernel has the compat layer.
+/// An ELF file of another pair runs only through an emulator that `binfmt_misc` names, and
+/// a pair the kernel does not support fails the same whether it is started from a
+/// descriptor or by its path, so listing one it lacks costs nothing.
+#[cfg(target_arch = "x86_64")]
+const KERNEL_LOADED_ELF: &[(u8, u16)] = &[(ELF_CLASS_64, EM_X86_64), (ELF_CLASS_32, EM_386)];
+#[cfg(target_arch = "x86")]
+const KERNEL_LOADED_ELF: &[(u8, u16)] = &[(ELF_CLASS_32, EM_386)];
+#[cfg(target_arch = "aarch64")]
+const KERNEL_LOADED_ELF: &[(u8, u16)] = &[(ELF_CLASS_64, EM_AARCH64), (ELF_CLASS_32, EM_ARM)];
+#[cfg(target_arch = "arm")]
+const KERNEL_LOADED_ELF: &[(u8, u16)] = &[(ELF_CLASS_32, EM_ARM)];
+#[cfg(target_arch = "riscv64")]
+const KERNEL_LOADED_ELF: &[(u8, u16)] = &[(ELF_CLASS_64, EM_RISCV)];
+/// An architecture that is not listed: no file is taken for one the kernel loads, so it is
+/// started by its path.
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "x86",
+    target_arch = "aarch64",
+    target_arch = "arm",
+    target_arch = "riscv64"
+)))]
+const KERNEL_LOADED_ELF: &[(u8, u16)] = &[];
+
+/// The byte order of the machine this build runs on, as `EI_DATA` writes it.
+const NATIVE_ELF_DATA: u8 =
+    if cfg!(target_endian = "little") { ELF_DATA_LITTLE } else { ELF_DATA_BIG };
+
+/// Whether `start`, the first bytes of a file, is the header of an ELF executable that the
+/// kernel of this machine loads itself. A header cut short, an unlisted class and machine,
+/// or the other byte order is not.
+fn is_native_elf(start: &[u8]) -> bool {
+    is_elf_loaded_by_the_kernel(start, KERNEL_LOADED_ELF, NATIVE_ELF_DATA)
+}
+
+/// [`is_native_elf`] for a machine that loads `loaded` (`(class, e_machine)`) in the byte
+/// order `native_data`.
+fn is_elf_loaded_by_the_kernel(start: &[u8], loaded: &[(u8, u16)], native_data: u8) -> bool {
+    let Some(header) = start.get(..ELF_HEADER_LENGTH) else { return false };
+    let (Some(&class), Some(&data), Some(machine)) = (
+        header.get(ELF_CLASS_OFFSET),
+        header.get(ELF_DATA_OFFSET),
+        header
+            .get(ELF_MACHINE_OFFSET..ELF_MACHINE_OFFSET + 2)
+            .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok()),
+    ) else {
+        return false;
+    };
+    if !header.starts_with(ELF_MAGIC) || data != native_data {
+        return false;
+    }
+    // `e_machine` is in the byte order the header says, which is the native one here.
+    let machine = if native_data == ELF_DATA_LITTLE {
+        u16::from_le_bytes(machine)
+    } else {
+        u16::from_be_bytes(machine)
+    };
+    loaded.contains(&(class, machine))
+}
+
+/// The SHA-256 of `file` from its first byte, and how it starts.
+fn hash_content(file: &File) -> io::Result<([u8; 32], StartOfFile)> {
     let mut hash = Sha256::new();
     let mut chunk = vec![0_u8; 64 * 1024];
     let mut offset = 0_u64;
-    let mut script = false;
+    let mut start = StartOfFile { is_script: false, is_native_elf: false };
     loop {
         match read_at(file, &mut chunk, offset) {
             Ok(0) => break,
             Ok(read) => {
                 let read = chunk.get(..read).unwrap_or_default();
                 if offset == 0 {
-                    script = read.starts_with(b"#!");
+                    start = StartOfFile {
+                        is_script: read.starts_with(b"#!"),
+                        is_native_elf: is_native_elf(read),
+                    };
                 }
                 hash.update(read);
                 offset += read.len() as u64;
@@ -316,7 +436,7 @@ fn hash_content(file: &File) -> io::Result<([u8; 32], bool)> {
             Err(error) => return Err(error),
         }
     }
-    Ok((hash.finalize().into(), script))
+    Ok((hash.finalize().into(), start))
 }
 
 #[cfg(test)]
@@ -507,6 +627,122 @@ mod tests {
         assert!(!open_helper(&program).unwrap().is_script(), "(`ELF` first): expected a program");
     }
 
+    /// The start of an ELF file of `class`, byte order `data` and `e_machine`, then some
+    /// bytes of what follows.
+    fn elf_header(class: u8, data: u8, machine: u16) -> Vec<u8> {
+        let mut header = b"\x7fELF".to_vec();
+        header.extend([class, data, 1, 0]);
+        // The rest of `e_ident` and `e_type`, up to `e_machine`.
+        header.resize(ELF_MACHINE_OFFSET, 0);
+        header.extend(if data == ELF_DATA_BIG {
+            machine.to_be_bytes()
+        } else {
+            machine.to_le_bytes()
+        });
+        header.extend(b"\x01\0\0\0 and the rest");
+        header
+    }
+
+    /// An `e_machine` no kernel this crate builds for loads itself.
+    const EM_MIPS: u16 = 8;
+
+    #[test]
+    fn only_a_native_elf_file_is_one_the_kernel_loads_itself() {
+        let sandbox = Sandbox::new("elf");
+        let script = sandbox.file("script", b"#!/bin/sh\nexit 0\n");
+        // What binfmt_misc matches on a Windows program: the start of a PE file.
+        let windows_program = sandbox.file("program.exe", b"MZ\x90\x00 and the rest");
+        let empty = sandbox.file("empty", b"");
+        let magic_only = sandbox.file("magic-only", b"\x7fELF and the rest");
+        let foreign = sandbox.file("foreign", &elf_header(ELF_CLASS_64, NATIVE_ELF_DATA, EM_MIPS));
+        let mut cases = vec![
+            ("script".to_owned(), &script, false),
+            ("MZ".to_owned(), &windows_program, false),
+            ("empty".to_owned(), &empty, false),
+            ("ELF magic and a header cut short".to_owned(), &magic_only, false),
+            ("ELF of another architecture".to_owned(), &foreign, false),
+        ];
+        // Every pair the kernel of this build loads itself is native, the compat ones too.
+        let native: Vec<_> = KERNEL_LOADED_ELF
+            .iter()
+            .map(|&(class, machine)| {
+                let name = format!("native-{class}-{machine}");
+                (name.clone(), sandbox.file(&name, &elf_header(class, NATIVE_ELF_DATA, machine)))
+            })
+            .collect();
+        for (name, path) in &native {
+            cases.push((name.clone(), path, true));
+        }
+        for (name, path, expected) in cases {
+            let helper = open_helper(path).unwrap();
+            assert_eq!(
+                helper.is_native_elf(),
+                expected,
+                "({name} file {}): expected is_native_elf {expected}",
+                path.display()
+            );
+        }
+        assert!(
+            !open_helper(&windows_program).unwrap().is_script(),
+            "(`MZ` first): expected a program that is not a script"
+        );
+    }
+
+    #[test]
+    fn an_elf_header_is_loaded_by_the_kernel_only_for_a_pair_it_runs() {
+        // An x86-64 kernel: its own pair and i386 beside it.
+        let x86_64 = [(ELF_CLASS_64, EM_X86_64), (ELF_CLASS_32, EM_386)];
+        // An aarch64 kernel: its own pair and 32-bit ARM beside it.
+        let aarch64 = [(ELF_CLASS_64, EM_AARCH64), (ELF_CLASS_32, EM_ARM)];
+        for (kernel, loaded, class, data, machine, expected) in [
+            ("x86-64", &x86_64[..], ELF_CLASS_64, ELF_DATA_LITTLE, EM_X86_64, true),
+            ("x86-64", &x86_64[..], ELF_CLASS_32, ELF_DATA_LITTLE, EM_386, true),
+            // aarch64 on x86-64 (qemu-user through binfmt_misc).
+            ("x86-64", &x86_64[..], ELF_CLASS_64, ELF_DATA_LITTLE, EM_AARCH64, false),
+            // x32: the x86-64 machine in a 32-bit class is another ABI.
+            ("x86-64", &x86_64[..], ELF_CLASS_32, ELF_DATA_LITTLE, EM_X86_64, false),
+            ("x86-64", &x86_64[..], ELF_CLASS_64, ELF_DATA_BIG, EM_X86_64, false),
+            ("aarch64", &aarch64[..], ELF_CLASS_64, ELF_DATA_LITTLE, EM_AARCH64, true),
+            ("aarch64", &aarch64[..], ELF_CLASS_32, ELF_DATA_LITTLE, EM_ARM, true),
+            // x86-64 on aarch64 (qemu-user the other way round).
+            ("aarch64", &aarch64[..], ELF_CLASS_64, ELF_DATA_LITTLE, EM_X86_64, false),
+            ("aarch64", &aarch64[..], ELF_CLASS_64, ELF_DATA_LITTLE, EM_RISCV, false),
+        ] {
+            let header = elf_header(class, data, machine);
+            assert_eq!(
+                is_elf_loaded_by_the_kernel(&header, loaded, ELF_DATA_LITTLE),
+                expected,
+                "({kernel} kernel, ELF class {class}, data {data}, e_machine {machine}): \
+                 expected loaded by the kernel = {expected}"
+            );
+        }
+        let complete = elf_header(ELF_CLASS_64, ELF_DATA_LITTLE, EM_X86_64);
+        for length in [0, 4, ELF_HEADER_LENGTH - 1] {
+            assert!(
+                !is_elf_loaded_by_the_kernel(
+                    complete.get(..length).unwrap(),
+                    &x86_64,
+                    ELF_DATA_LITTLE
+                ),
+                "(header of {length} bytes): expected a header cut short not to be taken"
+            );
+        }
+        assert!(
+            is_elf_loaded_by_the_kernel(&complete, &x86_64, ELF_DATA_LITTLE),
+            "(complete x86-64 header): expected it to be taken"
+        );
+        // A big-endian kernel reads `e_machine` big-endian.
+        let big_endian = [(ELF_CLASS_32, 8)];
+        assert!(
+            is_elf_loaded_by_the_kernel(
+                &elf_header(ELF_CLASS_32, ELF_DATA_BIG, 8),
+                &big_endian,
+                ELF_DATA_BIG
+            ),
+            "(big-endian header on a big-endian kernel): expected it to be taken"
+        );
+    }
+
     #[test]
     fn a_look_gives_the_stamp_the_fingerprint_holds() {
         let sandbox = Sandbox::new("look");
@@ -562,6 +798,10 @@ mod tests {
         assert!(
             !helper.fingerprint().content_was_read(),
             "(mode 0111): expected no content to have been read"
+        );
+        assert!(
+            helper.is_native_elf() && !helper.is_script(),
+            "(mode 0111, not readable): expected it to be taken for a program the kernel loads"
         );
         let fingerprint_again =
             || *open_helper_owned_by(&path, owner_of(&path)).unwrap().fingerprint();
