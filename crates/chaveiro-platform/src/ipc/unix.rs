@@ -433,7 +433,7 @@ fn require_own_listener(path: &Path, stream: &UnixStream, user_id: u32) -> io::R
 /// turns clients away right after `accept` must reach them as an ended stream, not as a
 /// failed connect. Linux keeps `SO_PEERCRED` after the peer closes, so there the full
 /// identification is safe.
-#[cfg(target_os = "macos")]
+#[cfg(any())]
 fn kernel_listener_user_id(stream: &UnixStream) -> io::Result<Option<u32>> {
     let mut user_id: libc::uid_t = 0;
     let mut group_id: libc::gid_t = 0;
@@ -451,7 +451,7 @@ fn kernel_listener_user_id(stream: &UnixStream) -> io::Result<Option<u32>> {
     Ok(Some(user_id))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all())]
 fn kernel_listener_user_id(stream: &UnixStream) -> io::Result<Option<u32>> {
     Peer::of_unix_stream(stream).map(|peer| peer.user_id())
 }
