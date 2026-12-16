@@ -1947,6 +1947,10 @@ msgid "The TPM signs for each request, so nothing is kept unlocked and nothing l
 msgstr ""
 
 #: crates/chaveiro-gui/src/policy_editor.rs
+msgid "The Secure Enclave signs after each Touch ID or password check, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
+msgstr ""
+
+#: crates/chaveiro-gui/src/policy_editor.rs
 msgid "The device signs after each touch, so nothing is kept unlocked and nothing locks again. Only the settings below apply."
 msgstr ""
 
@@ -2391,6 +2395,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "{algorithm} · TPM"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "{algorithm} · Secure Enclave"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

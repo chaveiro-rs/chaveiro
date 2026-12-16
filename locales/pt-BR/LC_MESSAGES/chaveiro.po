@@ -47,8 +47,11 @@ msgstr "Salva no cofre um arquivo de chave privada OpenSSH e a serve agora.\nUm 
 msgid "Make an ECDSA P-256 key in the computer's TPM (Windows), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
 msgstr "Cria uma chave ECDSA P-256 no TPM do computador (Windows), aprovada\nno diálogo do agente, e a serve agora. A chave não sai do TPM; com\n--pin, cada assinatura pede um PIN digitado no diálogo"
 
-msgid "Delete a TPM key from the TPM and the configuration, approved in\nthe agent's dialog"
-msgstr "Exclui uma chave TPM do TPM e da configuração, aprovado no\ndiálogo do agente"
+msgid "Make an ECDSA P-256 key in this Mac's Secure Enclave, approved in\nthe agent's dialog, and serve it now. The key cannot leave the\nchip; each signature asks for Touch ID or the login password, or\nwith --access biometry for Touch ID alone"
+msgstr "Cria uma chave ECDSA P-256 no Secure Enclave deste Mac, aprovada\nno diálogo do agente, e a serve agora. A chave não pode sair do\nchip; cada assinatura pede Touch ID ou a senha de login, ou,\ncom --access biometry, só o Touch ID"
+
+msgid "Delete a TPM key from the TPM, or remove a Secure Enclave key's\nentry, and its configuration, approved in the agent's dialog"
+msgstr "Exclui uma chave TPM do TPM, ou remove a entrada de uma chave\nSecure Enclave, e a da configuração, aprovado no diálogo do agente"
 
 msgid "How to point ssh at the agent"
 msgstr "Como apontar o ssh para o agente"
@@ -212,8 +215,11 @@ msgstr "Imprime um campo secreto mesmo que a saída padrão seja um terminal,\no
 msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity; vault edit also ssh-key, for the name,\nnotes, folder and policy of a key in a KeePass database. For\nssh new, the type of the key"
 msgstr "O que vault add salva ou vault edit altera: login (o padrão),\nnote, card ou identity; vault edit também ssh-key, para o nome,\nas notas, a pasta e a política de uma chave num banco KeePass. Em\nssh new, o tipo da chave"
 
-msgid "Where ssh new makes the key: vault (the default) or tpm, an ECDSA\nP-256 key made in the TPM. --pin, with tpm, asks for a PIN typed\nin the agent's dialog, and again at each signature"
-msgstr "Onde ssh new cria a chave: vault (o padrão) ou tpm, uma chave ECDSA\nP-256 criada no TPM. --pin, com tpm, pede um PIN digitado no\ndiálogo do agente, e de novo a cada assinatura"
+msgid "Where ssh new makes the key: vault (the default), tpm, an ECDSA\nP-256 key made in the TPM, or secure-enclave, one made in this\nMac's Secure Enclave. --pin, with tpm, asks for a PIN typed\nin the agent's dialog, and again at each signature"
+msgstr "Onde ssh new cria a chave: vault (o padrão), tpm, uma chave ECDSA\nP-256 criada no TPM, ou secure-enclave, uma criada no Secure\nEnclave deste Mac. --pin, com tpm, pede um PIN digitado no\ndiálogo do agente, e de novo a cada assinatura"
+
+msgid "What each signature of a secure-enclave key asks: presence (the\ndefault), Touch ID or the login password; or biometry, Touch ID\nalone, with the fingers enrolled when the key was made"
+msgstr "O que cada assinatura de uma chave secure-enclave pede: presence (o\npadrão), Touch ID ou a senha de login; ou biometry, só o Touch ID,\ncom os dedos cadastrados quando a chave foi criada"
 
 msgid "Fields of the login (vault add, vault edit). --uri repeats; in\nan edit it replaces the list, and an empty value clears a field.\n--notes goes with every type, and with ssh new and ssh import;\nin vault add and vault edit, --notes alone, or followed by\nanother option, is typed here without echo"
 msgstr "Campos do login (vault add, vault edit). --uri pode repetir; numa\nedição ele substitui a lista, e um valor vazio limpa um campo.\n--notes vale para todos os tipos, e para ssh new e ssh import;\nem vault add e vault edit, --notes sozinho, ou seguido de outra\nopção, é digitado aqui sem eco"
@@ -963,6 +969,18 @@ msgstr "Criada a chave {algorithm} {name} no TPM, {fingerprint}. Ela não sai do
 msgid "Each signature asks for its PIN in the chaveiro dialog.\n"
 msgstr "Cada assinatura pede o PIN no diálogo do chaveiro.\n"
 
+msgid "Made the {algorithm} key {name} in the Secure Enclave, {fingerprint}. It cannot leave the chip.\n"
+msgstr "Criada a chave {algorithm} {name} no Secure Enclave, {fingerprint}. Ela não pode sair do chip.\n"
+
+msgid "Each signature asks for Touch ID or the login password.\n"
+msgstr "Cada assinatura pede Touch ID ou a senha de login.\n"
+
+msgid "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
+msgstr "Cada assinatura pede só o Touch ID, e cadastrar outro dedo torna a chave inutilizável.\n"
+
+msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, so it cannot be made again, and a server that lists its public key no longer lets it in.\n"
+msgstr "Removida a chave Secure Enclave {name}, {fingerprint}. A chave protegida estava na entrada, então não pode ser criada de novo, e um servidor que lista a chave pública deixa de aceitá-la.\n"
+
 msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
 msgstr "Excluída a chave TPM {name}, {fingerprint}. Um servidor que lista a chave pública dela deixa de aceitá-la.\n"
 
@@ -1356,8 +1374,11 @@ msgstr "Digite duas vezes o PIN da nova chave no diálogo do chaveiro."
 msgid "Confirm the new TPM key in the chaveiro dialog."
 msgstr "Confirme a nova chave TPM no diálogo do chaveiro."
 
-msgid "Confirm the deletion of the TPM key in the chaveiro dialog."
-msgstr "Confirme a exclusão da chave TPM no diálogo do chaveiro."
+msgid "Confirm the new Secure Enclave key in the chaveiro dialog."
+msgstr "Confirme a nova chave Secure Enclave no diálogo do chaveiro."
+
+msgid "Confirm the deletion of the key in the chaveiro dialog."
+msgstr "Confirme a exclusão da chave no diálogo do chaveiro."
 
 msgid "Type the current master password in the chaveiro dialog."
 msgstr "Digite a senha mestra atual no diálogo do chaveiro."

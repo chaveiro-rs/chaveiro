@@ -60,7 +60,11 @@ msgid "Make an ECDSA P-256 key in the computer's TPM (Windows), approved\nin the
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Delete a TPM key from the TPM and the configuration, approved in\nthe agent's dialog"
+msgid "Make an ECDSA P-256 key in this Mac's Secure Enclave, approved in\nthe agent's dialog, and serve it now. The key cannot leave the\nchip; each signature asks for Touch ID or the login password, or\nwith --access biometry for Touch ID alone"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Delete a TPM key from the TPM, or remove a Secure Enclave key's\nentry, and its configuration, approved in the agent's dialog"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -280,7 +284,11 @@ msgid "What vault add saves or vault edit changes: login (the default),\nnote, c
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Where ssh new makes the key: vault (the default) or tpm, an ECDSA\nP-256 key made in the TPM. --pin, with tpm, asks for a PIN typed\nin the agent's dialog, and again at each signature"
+msgid "Where ssh new makes the key: vault (the default), tpm, an ECDSA\nP-256 key made in the TPM, or secure-enclave, one made in this\nMac's Secure Enclave. --pin, with tpm, asks for a PIN typed\nin the agent's dialog, and again at each signature"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "What each signature of a secure-enclave key asks: presence (the\ndefault), Touch ID or the login password; or biometry, Touch ID\nalone, with the fingers enrolled when the key was made"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -1262,6 +1270,22 @@ msgid "Each signature asks for its PIN in the chaveiro dialog.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "Made the {algorithm} key {name} in the Secure Enclave, {fingerprint}. It cannot leave the chip.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Each signature asks for Touch ID or the login password.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, so it cannot be made again, and a server that lists its public key no longer lets it in.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
 msgstr ""
 
@@ -1772,7 +1796,11 @@ msgid "Confirm the new TPM key in the chaveiro dialog."
 msgstr ""
 
 #: crates/chaveiro/src/run.rs
-msgid "Confirm the deletion of the TPM key in the chaveiro dialog."
+msgid "Confirm the new Secure Enclave key in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Confirm the deletion of the key in the chaveiro dialog."
 msgstr ""
 
 #: crates/chaveiro/src/run.rs

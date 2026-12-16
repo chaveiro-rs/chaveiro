@@ -124,6 +124,15 @@ msgstr "A chave é criada no TPM e não pode ser copiada para fora dele. Ningué
 msgid "The key is made in the TPM and cannot be copied out of it."
 msgstr "A chave é criada no TPM e não pode ser copiada para fora dele."
 
+msgid "The entry holds the only wrapped copy of the key, and it is removed with it. The key cannot be made again, and a server that lets its public key in stops letting you in."
+msgstr "A entrada guarda a única cópia protegida da chave e é removida com ela. A chave não pode ser criada de novo, e um servidor que aceita a chave pública deixa de aceitar você."
+
+msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open, so the key does not work on another Mac."
+msgstr "A chave é criada no Secure Enclave e não pode ser copiada para fora dele. A configuração guarda uma cópia protegida que só o chip deste Mac abre, então a chave não funciona em outro Mac."
+
+msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open. Enrolling another finger in Touch ID makes the key unusable for good."
+msgstr "A chave é criada no Secure Enclave e não pode ser copiada para fora dele. A configuração guarda uma cópia protegida que só o chip deste Mac abre. Cadastrar outro dedo no Touch ID torna a chave inutilizável para sempre."
+
 msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
 msgstr "Tudo na lixeira é excluído de vez e não pode ser restaurado. O arquivo registra as exclusões, então um programa que o sincroniza também as exclui."
 
@@ -186,6 +195,18 @@ msgstr "pedido a cada assinatura"
 
 msgid "none"
 msgstr "nenhum"
+
+msgid "ECDSA P-256, made in the Secure Enclave"
+msgstr "ECDSA P-256, criada no Secure Enclave"
+
+msgid "Each signature asks for"
+msgstr "Cada assinatura pede"
+
+msgid "Touch ID or the login password"
+msgstr "Touch ID ou a senha de login"
+
+msgid "Touch ID only"
+msgstr "só o Touch ID"
 
 msgid "Fingerprint"
 msgstr "Impressão digital"
@@ -477,6 +498,18 @@ msgstr "Remover a entrada da chave TPM {name}?"
 
 msgid "Remove the entry of a TPM key?"
 msgstr "Remover a entrada de uma chave TPM?"
+
+msgid "Create the Secure Enclave key {name}?"
+msgstr "Criar a chave Secure Enclave {name}?"
+
+msgid "Create a Secure Enclave key?"
+msgstr "Criar uma chave Secure Enclave?"
+
+msgid "Delete the Secure Enclave key {name} for good?"
+msgstr "Excluir de vez a chave Secure Enclave {name}?"
+
+msgid "Delete a Secure Enclave key for good?"
+msgstr "Excluir de vez uma chave Secure Enclave?"
 
 msgid "{number}, saved {saved}"
 msgstr "{number}, salva em {saved}"
@@ -1053,6 +1086,12 @@ msgstr "{name} · chave TPM · nova, em relação aos padrões"
 msgid "{name} · TPM key"
 msgstr "{name} · chave TPM"
 
+msgid "{name} · Secure Enclave key · new, compared with the defaults"
+msgstr "{name} · chave Secure Enclave · nova, comparada com os padrões"
+
+msgid "{name} · Secure Enclave key"
+msgstr "{name} · chave Secure Enclave"
+
 msgid "Key"
 msgstr "Chave"
 
@@ -1193,6 +1232,9 @@ msgstr "{name} · {algorithm} · chave de segurança"
 
 msgid "{name} · {algorithm} · TPM key"
 msgstr "{name} · {algorithm} · chave TPM"
+
+msgid "{name} · {algorithm} · Secure Enclave key"
+msgstr "{name} · {algorithm} · chave Secure Enclave"
 
 msgid "{item} · vault"
 msgstr "{item} · cofre"
