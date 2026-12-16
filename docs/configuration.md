@@ -216,6 +216,40 @@ another algorithm, as missing, or with an export policy that is not none, and on
 public key differs from the entry's. See
 [Keys the TPM keeps](security.md#keys-the-tpm-keeps) for what that protects.
 
+### Secure Enclave keys
+
+An entry with `source = "secure-enclave"` serves an ECDSA P-256 key made in the Secure Enclave
+of a Mac, by [`chaveiro ssh new <name> --source secure-enclave`](command-line.md#secure-enclave-keys),
+which writes the entry. The chip signs; the private half never leaves it. The entry holds a
+wrapped copy of the key, a blob only this Mac's chip can open, and the public key.
+
+```toml
+[keys.mac]
+source = "secure-enclave"
+blob = "AAECAwQF..."
+public_key = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABB... mac"
+gate = "confirm"                  # none | confirm; the default is confirm
+origins = ["local"]
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `blob` | required | The key wrapped by the chip, in base64, at most 4096 bytes. The command writes it; do not edit it. What each signature asks of you (Touch ID or the login password, or Touch ID alone) is fixed inside it when the key is made. |
+| `public_key` | required | The public key as one `authorized_keys` line, which the agent lists and compares with the chip's. |
+| `gate`, `origins`, `burst`, `prompt` | as for a security key | `gate` is `none` or `confirm`. `passphrase` and `master` are refused: the key has neither. |
+
+`path`, `key_name`, `retain`, `max_retain`, `relock_on`, `allow_unencrypted`, `certificate`
+and the vault fields are refused on the entry, as for a [security key](#security-keys), and
+`ssh unlock` refuses the key. It appears in `chaveiro ssh keys` as `on device`. `blob` goes
+only with this source, and `key_name` only with `tpm`.
+
+Only a Mac with a Secure Enclave (Apple silicon, or an Intel Mac with a T2 chip) serves these
+keys. Elsewhere, and for a blob this Mac's chip does not accept, the entry is reported under
+`problems` with the reason, and the other keys are served. The agent also refuses a blob that
+loads as another key than the entry's `public_key`. See
+[Keys the Secure Enclave keeps](security.md#keys-the-secure-enclave-keeps) for what that
+protects, and what the blob is worth to someone who copies it.
+
 ### Certificates
 
 A key can carry an OpenSSH user certificate, the way `ssh-keygen -s` issues one. The agent
