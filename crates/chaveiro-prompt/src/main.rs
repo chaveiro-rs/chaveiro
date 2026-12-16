@@ -1074,7 +1074,7 @@ impl Dialog {
                 // attempt. Cleared rather than hidden while the message shows, so the notice
                 // does not come back while the next answer is checked.
                 window.set_quick_unlock_notice(SharedString::new());
-                window.set_error(message.into());
+                window.set_error(view::rejection_words(&message).into());
                 // A new attempt clears the field and gives it the keyboard again.
                 window.set_attempt(window.get_attempt() + 1);
             }

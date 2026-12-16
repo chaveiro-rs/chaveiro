@@ -12,9 +12,9 @@ use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
-    Action, Ask, CodeSource, ItemKind, KeyPolicyChanges, KeySource, LeftBehind, LoginCertificate,
-    LoginChange, Origin, PolicyChange, PolicySetting, Process, PromptRequest, Subject,
-    UnapprovedVaultSource,
+    Action, Ask, CodeSource, FieldBecomes, FieldKindChange, ItemKind, ItemPart, KeyPolicyChanges,
+    KeySource, LeftBehind, LoginCertificate, LoginChange, Origin, PolicyChange, PolicySetting,
+    Process, PromptRequest, Rejection, Subject, UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -1079,12 +1079,12 @@ fn move_facts(
     for part in left_behind {
         // A replaced secret is not left with the original: the vault loses it, so it is
         // said under a word of its own.
-        if let LeftBehind::Replaced { what } = part {
+        if let LeftBehind::Replaced { what, part } = part {
             facts.push(Fact {
                 label: tr!("Replaced"),
                 value: tr!(
                     "{field}; the old value is not kept anywhere",
-                    field = field_words(what).with_article
+                    field = merge_part_words(what, part.as_ref()).with_article
                 ),
                 caution: true,
             });
@@ -1130,9 +1130,9 @@ fn move_facts(
             ),
             // The built-in field names are put in the language of the dialog; a custom
             // name stays as the user wrote it.
-            LeftBehind::LeftOut { what } => tr!(
+            LeftBehind::LeftOut { what, part } => tr!(
                 "{field}; the item it merges into keeps its own",
-                field = field_words(what).with_article
+                field = merge_part_words(what, part.as_ref()).with_article
             ),
             // Said above, under its own label.
             LeftBehind::Replaced { .. } => continue,
@@ -1146,6 +1146,53 @@ fn move_facts(
 #[must_use]
 pub fn new_passwords_differ() -> &'static str {
     tr!("The two passwords differ. Type the same password in both fields.")
+}
+
+/// What the error line says after the daemon refused an answer: `message` in the language of
+/// the dialog when it is the English of a reason the daemon names, else as it came (a
+/// sentence with a number in it, the line of a check, a sentence of a newer daemon).
+///
+/// The reason is not on the wire of a prompter, so it is found by the English words: a
+/// prompter that read a field it did not know would fail the verdict, and a retry would end
+/// as a denial.
+#[must_use]
+pub fn rejection_words(message: &str) -> String {
+    let Some(reason) = Rejection::from_english(message) else {
+        return message.to_owned();
+    };
+    // One call of `tr!` per sentence: the catalogs are built from the literals.
+    match reason {
+        Rejection::WrongPassphrase => tr!("Wrong passphrase. Try again."),
+        Rejection::WrongMasterPassword => tr!("Wrong master password. Try again."),
+        Rejection::WrongLoginSecret => tr!("Wrong email or master password. Try again."),
+        Rejection::CodeNotAccepted => tr!("That code was not accepted. Try again."),
+        Rejection::TypeMasterPassword => tr!("Type the master password."),
+        Rejection::TypePassphrase => tr!("Type the passphrase."),
+        Rejection::TypeCode => tr!("Type the code."),
+        Rejection::TypeNewPassword => tr!("Type the new password, twice."),
+        Rejection::EmptyNewPassword => tr!("Type a password: the database needs one."),
+        Rejection::TypePin => tr!("Type the PIN."),
+        Rejection::WrongPin => tr!("Wrong PIN. Try again."),
+        Rejection::PinNotText => tr!("The PIN is not text. Try again."),
+        Rejection::PinsDiffer => tr!("The PINs differ. Type the same PIN again."),
+        Rejection::QuickUnlockSpent => {
+            tr!("Windows Hello answered once already. Type the master password.")
+        }
+        Rejection::SecretOwedAfterQuickUnlock => {
+            tr!("The vault is unlocked. This key also asks for the master password.")
+        }
+        Rejection::HelloCancelled => tr!("Windows Hello was cancelled."),
+        Rejection::HelloCancelledTryAgain => tr!("Windows Hello was cancelled. Try again."),
+        Rejection::QuickUnlockTurnedOff => {
+            tr!("Quick unlock turned off: it could not be used any more.")
+        }
+        Rejection::QuickUnlockOff => tr!("Quick unlock is off."),
+        Rejection::VaultChangedDuringHello => {
+            tr!("The vault changed while Windows Hello was open.")
+        }
+        Rejection::Other => return message.to_owned(),
+    }
+    .to_owned()
 }
 
 /// The last part of `path`, whichever separator it uses: what a headline names a file by.
@@ -1307,7 +1354,11 @@ fn field_words(field: &str) -> FieldWords {
     let (bare, with_article) = match field {
         "user name" => (tr!("user name"), tr!("the user name")),
         "URIs" => (tr!("URIs"), tr!("the URIs")),
+        "URI" => (tr!("URI"), tr!("the URI")),
         "password" => (tr!("password"), tr!("the password")),
+        "password history" => (tr!("password history"), tr!("the password history")),
+        "favorite" => (tr!("favorite"), tr!("the favorite")),
+        "private key" => (tr!("private key"), tr!("the private key")),
         "TOTP code" => (tr!("TOTP code"), tr!("the TOTP code")),
         "card number" => (tr!("card number"), tr!("the card number")),
         "card security code" => (tr!("card security code"), tr!("the card security code")),
@@ -1357,6 +1408,113 @@ fn field_words(field: &str) -> FieldWords {
     FieldWords { bare: bare.to_owned(), with_article: with_article.to_owned() }
 }
 
+/// The words of the English name `what` of a part a merge changes, leaves out or replaces,
+/// from the `part` beside it when the dialog knows it: a custom field's name is quoted
+/// as the user wrote it, and a part from a newer daemon is shown by `what`.
+fn merge_part_words(what: &str, part: Option<&ItemPart>) -> FieldWords {
+    part.and_then(part_words).unwrap_or_else(|| field_words(what))
+}
+
+/// How a part of an item reads in the language of the dialog; `None` for a part this version
+/// does not know. The built-in parts are worded by [`field_words`], so a field has one
+/// wording wherever it is named.
+fn part_words(part: &ItemPart) -> Option<FieldWords> {
+    let english = match part {
+        ItemPart::UserName => "user name",
+        ItemPart::Uri => "URI",
+        ItemPart::Password => "password",
+        ItemPart::PasswordHistory => "password history",
+        ItemPart::Totp => "TOTP code",
+        ItemPart::Notes => "notes",
+        ItemPart::Favorite => "favorite",
+        ItemPart::PrivateKey => "private key",
+        ItemPart::CardNumber => "card number",
+        ItemPart::CardSecurityCode => "card security code",
+        ItemPart::CardholderName => "cardholder name",
+        ItemPart::Brand => "brand",
+        ItemPart::ExpiryDate => "expiry date",
+        ItemPart::Title => "title",
+        ItemPart::FirstName => "first name",
+        ItemPart::MiddleName => "middle name",
+        ItemPart::LastName => "last name",
+        ItemPart::AddressLine1 => "address line 1",
+        ItemPart::AddressLine2 => "address line 2",
+        ItemPart::AddressLine3 => "address line 3",
+        ItemPart::City => "city",
+        ItemPart::State => "state",
+        ItemPart::PostalCode => "postal code",
+        ItemPart::Country => "country",
+        ItemPart::Company => "company",
+        ItemPart::Email => "email",
+        ItemPart::Phone => "phone",
+        ItemPart::SocialSecurityNumber => "social security number",
+        ItemPart::PassportNumber => "passport number",
+        ItemPart::LicenceNumber => "licence number",
+        // A custom name is the user's own text: it goes between quotes, as written.
+        ItemPart::Field { name } => {
+            return Some(FieldWords {
+                bare: tr!("field \u{201c}{name}\u{201d}", name = name),
+                with_article: tr!("the field \u{201c}{name}\u{201d}", name = name),
+            });
+        }
+        ItemPart::HiddenField { name } => {
+            return Some(FieldWords {
+                bare: tr!("hidden field \u{201c}{name}\u{201d}", name = name),
+                with_article: tr!("the hidden field \u{201c}{name}\u{201d}", name = name),
+            });
+        }
+        ItemPart::Checkbox { name } => {
+            return Some(FieldWords {
+                bare: tr!("checkbox \u{201c}{name}\u{201d}", name = name),
+                with_article: tr!("the checkbox \u{201c}{name}\u{201d}", name = name),
+            });
+        }
+        // What an edit writes is worded by `edit_part_words`, not by the name of a field.
+        ItemPart::UriOrder
+        | ItemPart::FieldOrder
+        | ItemPart::FieldRemoval { .. }
+        | ItemPart::NoLongerFavorite
+        | ItemPart::Policy
+        | ItemPart::Other => return None,
+    };
+    Some(field_words(english))
+}
+
+/// How a custom field that takes another kind reads in the language of the dialog (`hidden
+/// field "pin", now shown`); `None` when the field is not one the dialog knows by kind, or
+/// the new kind is from a newer daemon, so that the daemon's English is shown instead.
+fn field_kind_words(change: &FieldKindChange) -> Option<String> {
+    let field = match &change.was {
+        ItemPart::Field { .. } | ItemPart::HiddenField { .. } | ItemPart::Checkbox { .. } => {
+            part_words(&change.was)?.bare
+        }
+        _ => return None,
+    };
+    let now = match change.now {
+        FieldBecomes::Hidden => tr!("now hidden"),
+        FieldBecomes::Checkbox => tr!("now a checkbox"),
+        FieldBecomes::Shown => tr!("now shown"),
+        FieldBecomes::TextField => tr!("now a text field"),
+        FieldBecomes::Other => return None,
+    };
+    Some(tr!("{field}, {now}", field = field, now = now))
+}
+
+/// How a name in the `Also` line of a save reads in the language of the dialog: what an edit
+/// writes, or a part of an item; `None` for a part this version does not know.
+fn named_change_words(part: &ItemPart) -> Option<String> {
+    Some(match part {
+        ItemPart::UriOrder => tr!("URI order").to_owned(),
+        ItemPart::FieldOrder => tr!("custom field order").to_owned(),
+        ItemPart::FieldRemoval { name } => {
+            tr!("removal of field \u{201c}{name}\u{201d}", name = name)
+        }
+        ItemPart::NoLongerFavorite => tr!("no longer a favorite").to_owned(),
+        ItemPart::Policy => tr!("policy").to_owned(),
+        other => return part_words(other).map(|words| words.bare),
+    })
+}
+
 /// The word on the button that refuses. Unlocking, logging in, editing a policy and
 /// loading the configuration are things the user set out to do, so there is nobody to
 /// deny.
@@ -1389,15 +1547,18 @@ const MAX_URI_CHARS: usize = 60;
 fn login_change_facts(changes: &[LoginChange]) -> Vec<Fact> {
     let fact = |label, value| Fact { label, value, caution: false };
     let mut lines = Vec::new();
-    let mut named = Vec::new();
+    let mut named: Vec<String> = Vec::new();
     // A change of kind comes first, never counted away: it changes how a value is shown.
     let mut kinds = Vec::new();
     for change in changes {
         match change {
-            // What the daemon says about a field (`hidden field pin, now shown`) is its own
-            // wording and is shown as it came; see the notes on `LoginChange::Named`.
-            LoginChange::FieldKind { what, caution } => {
-                kinds.push(Fact { label: tr!("Field"), value: what.clone(), caution: *caution });
+            // A change the dialog can word from its values is worded in its language; one
+            // from an older daemon, or a kind it does not know, is the daemon's English
+            // (`hidden field pin, now shown`) as it came.
+            LoginChange::FieldKind { what, caution, field } => {
+                let value =
+                    field.as_ref().and_then(field_kind_words).unwrap_or_else(|| what.clone());
+                kinds.push(Fact { label: tr!("Field"), value, caution: *caution });
             }
             // A policy change is never counted away either: it changes what the key does.
             LoginChange::Policy { setting, from, to, loosens } => {
@@ -1421,7 +1582,13 @@ fn login_change_facts(changes: &[LoginChange]) -> Vec<Fact> {
             LoginChange::UriRemoved { uri } => {
                 lines.push(fact(tr!("Remove URI"), elide_middle(uri, MAX_URI_CHARS)));
             }
-            LoginChange::Named { what } => named.push(what.as_str()),
+            // A part the dialog knows is worded in its language; a name with no part, or a
+            // part from a newer daemon, is the daemon's English as it came.
+            LoginChange::Named { what, part } => {
+                named.push(
+                    part.as_ref().and_then(named_change_words).unwrap_or_else(|| what.clone()),
+                );
+            }
             LoginChange::Brand { brand } => {
                 lines.push(fact(tr!("Brand"), quoted_or_removed(brand)));
             }
@@ -3072,8 +3239,8 @@ mod tests {
             changes: vec![
                 LoginChange::Username { username: Some("ana".into()) },
                 LoginChange::UriAdded { uri: "https://github.com".into() },
-                LoginChange::Named { what: "password".into() },
-                LoginChange::Named { what: "hidden field pin".into() },
+                LoginChange::Named { what: "password".into(), part: None },
+                LoginChange::Named { what: "hidden field pin".into(), part: None },
             ],
         };
         let view = describe(&vault_write_request(Ask::Confirm, new));
@@ -3097,8 +3264,8 @@ mod tests {
                 LoginChange::Rename { name: "GitHub work".into() },
                 LoginChange::Username { username: None },
                 LoginChange::UriRemoved { uri: "https://gist.github.com".into() },
-                LoginChange::Named { what: "TOTP".into() },
-                LoginChange::Named { what: "notes".into() },
+                LoginChange::Named { what: "TOTP".into(), part: None },
+                LoginChange::Named { what: "notes".into(), part: None },
             ],
         };
         let view = describe(&vault_write_request(Ask::MasterPassword, edit));
@@ -3121,14 +3288,16 @@ mod tests {
         let edit = Action::SaveLogin {
             new: false,
             changes: vec![
-                LoginChange::Named { what: "field PIN".into() },
+                LoginChange::Named { what: "field PIN".into(), part: None },
                 LoginChange::FieldKind {
                     what: "hidden field PIN, now shown".into(),
                     caution: true,
+                    field: None,
                 },
                 LoginChange::FieldKind {
                     what: "field team, now a checkbox".into(),
                     caution: false,
+                    field: None,
                 },
             ],
         };
@@ -3149,6 +3318,79 @@ mod tests {
         );
     }
 
+    /// #397: a field that changes kind is worded from its values, with the name quoted as
+    /// written, and shown as the daemon said it when a value is not one the dialog knows.
+    #[test]
+    fn a_field_changing_kind_is_worded_in_the_language_of_the_dialog() {
+        let change = |was, now| LoginChange::FieldKind {
+            what: "the daemon's english".into(),
+            caution: false,
+            field: Some(FieldKindChange { was, now }),
+        };
+        let field = |name: &str| ItemPart::Field { name: name.into() };
+        let hidden = |name: &str| ItemPart::HiddenField { name: name.into() };
+        let checkbox = |name: &str| ItemPart::Checkbox { name: name.into() };
+        let table = [
+            (
+                hidden("PIN"),
+                FieldBecomes::Shown,
+                "hidden field \u{201c}PIN\u{201d}, now shown",
+                "campo oculto \u{201c}PIN\u{201d}, agora vis\u{ed}vel",
+            ),
+            (
+                field("team"),
+                FieldBecomes::Checkbox,
+                "field \u{201c}team\u{201d}, now a checkbox",
+                "campo \u{201c}team\u{201d}, agora uma caixa de sele\u{e7}\u{e3}o",
+            ),
+            (
+                field("team"),
+                FieldBecomes::Hidden,
+                "field \u{201c}team\u{201d}, now hidden",
+                "campo \u{201c}team\u{201d}, agora oculto",
+            ),
+            (
+                checkbox("{x}"),
+                FieldBecomes::TextField,
+                "checkbox \u{201c}{x}\u{201d}, now a text field",
+                "caixa de sele\u{e7}\u{e3}o \u{201c}{x}\u{201d}, agora um campo de texto",
+            ),
+        ];
+        for (was, now, english, portuguese) in table {
+            let request = |change| {
+                vault_write_request(
+                    Ask::Confirm,
+                    Action::SaveLogin { new: false, changes: vec![change] },
+                )
+            };
+            let view = describe(&request(change(was.clone(), now)));
+            assert_eq!(value_of(&view, "Field"), [english], "(English dialog, {was:?} {now:?})");
+            // The label is worded too, so the line is the first of the facts: changes of
+            // kind lead.
+            let worded =
+                chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                    describe(&request(change(was.clone(), now))).facts[0].value.clone()
+                });
+            assert_eq!(worded, portuguese, "(pt-BR dialog, {was:?} {now:?})");
+        }
+        // A part that is no field, and a kind from a newer daemon, show the daemon's words.
+        for (was, now) in [
+            (ItemPart::Password, FieldBecomes::Hidden),
+            (ItemPart::Other, FieldBecomes::Hidden),
+            (field("team"), FieldBecomes::Other),
+        ] {
+            let view = describe(&vault_write_request(
+                Ask::Confirm,
+                Action::SaveLogin { new: false, changes: vec![change(was.clone(), now)] },
+            ));
+            assert_eq!(
+                value_of(&view, "Field"),
+                ["the daemon's english"],
+                "(dialog, {was:?} {now:?}): expected the daemon's words"
+            );
+        }
+    }
+
     #[test]
     fn a_save_with_many_values_elides_long_uris_and_counts_the_rest() {
         let long = format!("https://login.example.com/{}/sign-in", "a".repeat(80));
@@ -3156,7 +3398,7 @@ mod tests {
         changes.extend(
             (1..=8).map(|n| LoginChange::UriAdded { uri: format!("https://site{n}.example") }),
         );
-        changes.push(LoginChange::Named { what: "password".into() });
+        changes.push(LoginChange::Named { what: "password".into(), part: None });
         let view =
             describe(&vault_write_request(Ask::Confirm, Action::SaveLogin { new: true, changes }));
         let lines = change_lines(&view);
@@ -3321,7 +3563,7 @@ mod tests {
             into: None,
             changes: vec![
                 LoginChange::Username { username: Some("octo".into()) },
-                LoginChange::Named { what: "password".into() },
+                LoginChange::Named { what: "password".into(), part: None },
             ],
             left_behind: vec![LeftBehind::History { count: 2 }],
             deletes_for_good,
@@ -3369,8 +3611,8 @@ mod tests {
             to: "work".into(),
             into: Some("GitHub (work)".into()),
             changes: vec![
-                LoginChange::Named { what: "password".into() },
-                LoginChange::Named { what: "password history".into() },
+                LoginChange::Named { what: "password".into(), part: None },
+                LoginChange::Named { what: "password history".into(), part: None },
             ],
             left_behind: vec![LeftBehind::History { count: 2 }],
             deletes_for_good: false,
@@ -3421,8 +3663,8 @@ mod tests {
             into: Some("GitHub (work)".into()),
             changes: Vec::new(),
             left_behind: vec![
-                LeftBehind::LeftOut { what: "user name".into() },
-                LeftBehind::LeftOut { what: "field \u{201c}team\u{201d}".into() },
+                LeftBehind::LeftOut { what: "user name".into(), part: None },
+                LeftBehind::LeftOut { what: "field \u{201c}team\u{201d}".into(), part: None },
             ],
             deletes_for_good: false,
             looser: false,
@@ -3459,9 +3701,12 @@ mod tests {
                         into: Some("GitHub (work)".into()),
                         changes: Vec::new(),
                         left_behind: vec![
-                            LeftBehind::LeftOut { what: "user name".into() },
-                            LeftBehind::LeftOut { what: "notes".into() },
-                            LeftBehind::LeftOut { what: "field \u{201c}team\u{201d}".into() },
+                            LeftBehind::LeftOut { what: "user name".into(), part: None },
+                            LeftBehind::LeftOut { what: "notes".into(), part: None },
+                            LeftBehind::LeftOut {
+                                what: "field \u{201c}team\u{201d}".into(),
+                                part: None,
+                            },
                         ],
                         deletes_for_good: false,
                         looser: false,
@@ -3494,9 +3739,9 @@ mod tests {
             into: Some("Visa (work)".into()),
             changes: Vec::new(),
             left_behind: vec![
-                LeftBehind::Replaced { what: "card number".into() },
-                LeftBehind::Replaced { what: "field \u{201c}pin\u{201d}".into() },
-                LeftBehind::LeftOut { what: "notes".into() },
+                LeftBehind::Replaced { what: "card number".into(), part: None },
+                LeftBehind::Replaced { what: "field \u{201c}pin\u{201d}".into(), part: None },
+                LeftBehind::LeftOut { what: "notes".into(), part: None },
             ],
             deletes_for_good: false,
             looser: false,
@@ -3549,6 +3794,415 @@ mod tests {
             ],
             "(pt-BR merge): expected the replaced secrets translated | received: {:?}",
             portuguese.facts
+        );
+    }
+
+    /// Every part of an item with the words of the dialog in English and in Brazilian
+    /// Portuguese: bare, then with its article.
+    fn every_part_in_both_languages()
+    -> Vec<(ItemPart, &'static str, &'static str, &'static str, &'static str)> {
+        let part = |part, english: &'static str, the_english, portuguese, the_portuguese| {
+            (part, english, the_english, portuguese, the_portuguese)
+        };
+        vec![
+            part(
+                ItemPart::UserName,
+                "user name",
+                "the user name",
+                "nome de usuário",
+                "o nome de usuário",
+            ),
+            part(ItemPart::Uri, "URI", "the URI", "URI", "o URI"),
+            part(ItemPart::Password, "password", "the password", "senha", "a senha"),
+            part(
+                ItemPart::PasswordHistory,
+                "password history",
+                "the password history",
+                "histórico de senhas",
+                "o histórico de senhas",
+            ),
+            part(ItemPart::Totp, "TOTP code", "the TOTP code", "código TOTP", "o código TOTP"),
+            part(ItemPart::Notes, "notes", "the notes", "notas", "as notas"),
+            part(ItemPart::Favorite, "favorite", "the favorite", "favorito", "o favorito"),
+            part(
+                ItemPart::PrivateKey,
+                "private key",
+                "the private key",
+                "chave privada",
+                "a chave privada",
+            ),
+            part(
+                ItemPart::CardNumber,
+                "card number",
+                "the card number",
+                "número do cartão",
+                "o número do cartão",
+            ),
+            part(
+                ItemPart::CardSecurityCode,
+                "card security code",
+                "the card security code",
+                "código de segurança do cartão",
+                "o código de segurança do cartão",
+            ),
+            part(
+                ItemPart::CardholderName,
+                "cardholder name",
+                "the cardholder name",
+                "nome do titular",
+                "o nome do titular",
+            ),
+            part(ItemPart::Brand, "brand", "the brand", "bandeira", "a bandeira"),
+            part(
+                ItemPart::ExpiryDate,
+                "expiry date",
+                "the expiry date",
+                "data de expiração",
+                "a data de expiração",
+            ),
+            part(ItemPart::Title, "title", "the title", "tratamento", "o tratamento"),
+            part(ItemPart::FirstName, "first name", "the first name", "nome", "o nome"),
+            part(
+                ItemPart::MiddleName,
+                "middle name",
+                "the middle name",
+                "nome do meio",
+                "o nome do meio",
+            ),
+            part(ItemPart::LastName, "last name", "the last name", "sobrenome", "o sobrenome"),
+            part(
+                ItemPart::AddressLine1,
+                "address line 1",
+                "the address line 1",
+                "endereço, linha 1",
+                "o endereço, linha 1",
+            ),
+            part(
+                ItemPart::AddressLine2,
+                "address line 2",
+                "the address line 2",
+                "endereço, linha 2",
+                "o endereço, linha 2",
+            ),
+            part(
+                ItemPart::AddressLine3,
+                "address line 3",
+                "the address line 3",
+                "endereço, linha 3",
+                "o endereço, linha 3",
+            ),
+            part(ItemPart::City, "city", "the city", "cidade", "a cidade"),
+            part(ItemPart::State, "state", "the state", "estado", "o estado"),
+            part(
+                ItemPart::PostalCode,
+                "postal code",
+                "the postal code",
+                "código postal",
+                "o código postal",
+            ),
+            part(ItemPart::Country, "country", "the country", "país", "o país"),
+            part(ItemPart::Company, "company", "the company", "empresa", "a empresa"),
+            part(ItemPart::Email, "email", "the email", "e-mail", "o e-mail"),
+            part(ItemPart::Phone, "phone", "the phone", "telefone", "o telefone"),
+            part(
+                ItemPart::SocialSecurityNumber,
+                "social security number",
+                "the social security number",
+                "número do seguro social",
+                "o número do seguro social",
+            ),
+            part(
+                ItemPart::PassportNumber,
+                "passport number",
+                "the passport number",
+                "número do passaporte",
+                "o número do passaporte",
+            ),
+            part(
+                ItemPart::LicenceNumber,
+                "licence number",
+                "the licence number",
+                "número da carteira de motorista",
+                "o número da carteira de motorista",
+            ),
+            part(
+                ItemPart::Field { name: "team".into() },
+                "field \u{201c}team\u{201d}",
+                "the field \u{201c}team\u{201d}",
+                "campo \u{201c}team\u{201d}",
+                "o campo \u{201c}team\u{201d}",
+            ),
+            part(
+                ItemPart::HiddenField { name: "pin".into() },
+                "hidden field \u{201c}pin\u{201d}",
+                "the hidden field \u{201c}pin\u{201d}",
+                "campo oculto \u{201c}pin\u{201d}",
+                "o campo oculto \u{201c}pin\u{201d}",
+            ),
+            part(
+                ItemPart::Checkbox { name: "ok".into() },
+                "checkbox \u{201c}ok\u{201d}",
+                "the checkbox \u{201c}ok\u{201d}",
+                "caixa de seleção \u{201c}ok\u{201d}",
+                "a caixa de seleção \u{201c}ok\u{201d}",
+            ),
+        ]
+    }
+
+    /// A merge of `home` into `GitHub (work)` with the given changes and left-behind lines.
+    fn merge_into_github(changes: Vec<LoginChange>, left_behind: Vec<LeftBehind>) -> PromptRequest {
+        vault_write_request(
+            Ask::Confirm,
+            Action::MoveItem {
+                from: "home".into(),
+                to: "work".into(),
+                into: Some("GitHub (work)".into()),
+                changes,
+                left_behind,
+                deletes_for_good: false,
+                looser: false,
+            },
+        )
+    }
+
+    /// The value of the fact the dialog labels `label` in its language.
+    fn value_of(view: &PromptView, label: &str) -> Vec<String> {
+        view.facts
+            .iter()
+            .filter(|fact| fact.label == label)
+            .map(|fact| fact.value.clone())
+            .collect()
+    }
+
+    /// #397: what a merge changes is worded from the part in the language of the dialog,
+    /// whatever English words come beside it.
+    #[test]
+    fn the_parts_a_merge_changes_are_worded_in_the_language_of_the_dialog() {
+        for (part, english, _, portuguese, _) in every_part_in_both_languages() {
+            let request = merge_into_github(
+                vec![LoginChange::Named {
+                    what: "the agent's english".into(),
+                    part: Some(part.clone()),
+                }],
+                Vec::new(),
+            );
+            assert_eq!(
+                value_of(&describe(&request), "Also"),
+                [english],
+                "(English Also of {part:?})"
+            );
+            let view =
+                chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                    describe(&request)
+                });
+            assert_eq!(value_of(&view, "Também"), [portuguese], "(pt-BR Also of {part:?})");
+        }
+    }
+
+    /// #397: what a merge leaves out and what it replaces are worded from the part too.
+    #[test]
+    fn the_parts_a_merge_leaves_out_or_replaces_are_worded_in_the_language_of_the_dialog() {
+        for (part, _, the_english, _, the_portuguese) in every_part_in_both_languages() {
+            let request = merge_into_github(
+                Vec::new(),
+                vec![
+                    LeftBehind::LeftOut { what: "english".into(), part: Some(part.clone()) },
+                    LeftBehind::Replaced { what: "english".into(), part: Some(part.clone()) },
+                ],
+            );
+            let view = describe(&request);
+            assert_eq!(
+                value_of(&view, "Not moved"),
+                [format!("{the_english}; the item it merges into keeps its own")],
+                "(English left out of {part:?})"
+            );
+            assert_eq!(
+                value_of(&view, "Replaced"),
+                [format!("{the_english}; the old value is not kept anywhere")],
+                "(English replaced of {part:?})"
+            );
+            let view =
+                chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                    describe(&request)
+                });
+            assert_eq!(
+                value_of(&view, "Não movido"),
+                [format!("{the_portuguese}; o item em que é mesclado mantém o seu")],
+                "(pt-BR left out of {part:?})"
+            );
+            assert_eq!(
+                value_of(&view, "Substituído"),
+                [format!("{the_portuguese}; o valor antigo não é guardado em lugar nenhum")],
+                "(pt-BR replaced of {part:?})"
+            );
+        }
+    }
+
+    /// #397: a name with no part (an older daemon) and a part this dialog does not know are
+    /// shown by the daemon's English words, in place.
+    #[test]
+    fn a_merge_name_without_a_known_part_is_shown_by_the_daemons_english_words() {
+        let request = merge_into_github(
+            vec![
+                LoginChange::Named { what: "password".into(), part: Some(ItemPart::Password) },
+                LoginChange::Named { what: "a new thing".into(), part: Some(ItemPart::Other) },
+                LoginChange::Named { what: "notes".into(), part: None },
+            ],
+            vec![LeftBehind::LeftOut { what: "a new thing".into(), part: Some(ItemPart::Other) }],
+        );
+        let view =
+            chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                describe(&request)
+            });
+        assert_eq!(
+            value_of(&view, "Também"),
+            ["senha, a new thing, notes"],
+            "(pt-BR Also): expected the unknown and the part-less names in English, in place"
+        );
+        assert_eq!(
+            value_of(&view, "Não movido"),
+            ["o a new thing; o item em que é mesclado mantém o seu"],
+            "(pt-BR left out): expected the unknown part by its English words"
+        );
+    }
+
+    /// #397: what a save names is worded in the language of the dialog from its part, a name
+    /// without a part or with one this dialog lacks is the daemon's English, and a custom
+    /// field's name stays as written.
+    #[test]
+    fn the_names_a_save_writes_are_worded_in_the_language_of_the_dialog() {
+        let named = |what: &str, part| LoginChange::Named { what: what.into(), part };
+        let save = Action::SaveLogin {
+            new: false,
+            changes: vec![
+                named("password", Some(ItemPart::Password)),
+                named("TOTP", Some(ItemPart::Totp)),
+                named("URI order", Some(ItemPart::UriOrder)),
+                named("custom field order", Some(ItemPart::FieldOrder)),
+                named("removal of field {x}", Some(ItemPart::FieldRemoval { name: "{x}".into() })),
+                named("no longer a favorite", Some(ItemPart::NoLongerFavorite)),
+                named("policy", Some(ItemPart::Policy)),
+                named("hidden field pin", Some(ItemPart::HiddenField { name: "pin".into() })),
+                named("notes", None),
+                named("a new thing", Some(ItemPart::Other)),
+            ],
+        };
+        let request = vault_write_request(Ask::MasterPassword, save);
+        let also = |view: &PromptView| {
+            change_lines(view)
+                .into_iter()
+                .find(|(label, _)| ["Also", "Também"].contains(label))
+                .map(|(_, value)| value.to_owned())
+        };
+        assert_eq!(
+            also(&describe(&request)).as_deref(),
+            Some(
+                "password, TOTP code, URI order, custom field order, removal of field \u{201c}{x}\u{201d}, no longer a favorite, policy, hidden field \u{201c}pin\u{201d}, notes, a new thing"
+            ),
+            "(English dialog): expected the parts worded as the daemon words them, in place"
+        );
+        let view =
+            chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                describe(&request)
+            });
+        assert_eq!(
+            also(&view).as_deref(),
+            Some(
+                "senha, c\u{f3}digo TOTP, ordem dos URIs, ordem dos campos personalizados, remo\u{e7}\u{e3}o do campo \u{201c}{x}\u{201d}, n\u{e3}o \u{e9} mais favorito, pol\u{ed}tica, campo oculto \u{201c}pin\u{201d}, notes, a new thing"
+            ),
+            "(pt-BR dialog): expected the parts worded, the part-less and unknown names as the daemon words them"
+        );
+    }
+
+    /// #397: the sentence of a refusal is worded in the language of the dialog when it is a
+    /// reason the daemon names, and shown as it came when it is not.
+    #[test]
+    fn a_refusal_the_daemon_names_is_worded_in_the_language_of_the_dialog() {
+        let portuguese = |message: &str| {
+            chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                rejection_words(message)
+            })
+        };
+        let mut worded = Vec::new();
+        for (reason, expected) in [
+            (Rejection::WrongPassphrase, "Frase secreta incorreta. Tente de novo."),
+            (Rejection::WrongMasterPassword, "Senha mestra incorreta. Tente de novo."),
+            (Rejection::WrongLoginSecret, "E-mail ou senha mestra incorretos. Tente de novo."),
+            (Rejection::CodeNotAccepted, "Esse c\u{f3}digo n\u{e3}o foi aceito. Tente de novo."),
+            (Rejection::TypeMasterPassword, "Digite a senha mestra."),
+            (Rejection::TypePassphrase, "Digite a frase secreta."),
+            (Rejection::TypeCode, "Digite o c\u{f3}digo."),
+            (Rejection::TypeNewPassword, "Digite a nova senha, duas vezes."),
+            (Rejection::EmptyNewPassword, "Digite uma senha: o banco de dados precisa de uma."),
+            (Rejection::TypePin, "Digite o PIN."),
+            (Rejection::WrongPin, "PIN incorreto. Tente de novo."),
+            (Rejection::PinNotText, "O PIN n\u{e3}o \u{e9} texto. Tente de novo."),
+            (Rejection::PinsDiffer, "Os PINs s\u{e3}o diferentes. Digite o mesmo PIN de novo."),
+            (
+                Rejection::QuickUnlockSpent,
+                "O Windows Hello j\u{e1} respondeu uma vez. Digite a senha mestra.",
+            ),
+            (
+                Rejection::SecretOwedAfterQuickUnlock,
+                "O cofre est\u{e1} desbloqueado. Esta chave tamb\u{e9}m pede a senha mestra.",
+            ),
+            (Rejection::HelloCancelled, "O Windows Hello foi cancelado."),
+            (Rejection::HelloCancelledTryAgain, "O Windows Hello foi cancelado. Tente de novo."),
+            (
+                Rejection::QuickUnlockTurnedOff,
+                "O desbloqueio r\u{e1}pido foi desativado: n\u{e3}o p\u{f4}de mais ser usado.",
+            ),
+            (Rejection::QuickUnlockOff, "O desbloqueio r\u{e1}pido est\u{e1} desativado."),
+            (
+                Rejection::VaultChangedDuringHello,
+                "O cofre mudou enquanto o Windows Hello estava aberto.",
+            ),
+        ] {
+            assert_eq!(
+                portuguese(reason.english()),
+                expected,
+                "(pt-BR dialog, refusal {reason:?})"
+            );
+            assert_eq!(
+                rejection_words(reason.english()),
+                reason.english(),
+                "(English dialog, refusal {reason:?}): expected the sentence of the daemon"
+            );
+            worded.push(reason);
+        }
+        // A reason the daemon can send and this test does not word would reach the user in
+        // English without anyone noticing.
+        for reason in Rejection::KNOWN {
+            assert!(
+                worded.contains(&reason),
+                "(refusals worded here): expected {reason:?} | received: {worded:?}"
+            );
+        }
+        for message in ["Wrong PIN. Tries left: 7.", "Windows Hello did not unlock: busy", ""] {
+            assert_eq!(
+                portuguese(message),
+                message,
+                "(pt-BR dialog): expected a sentence no reason names to be shown as it came"
+            );
+        }
+    }
+
+    /// #397: a custom field's name is shown as the user wrote it, between quotes, whatever it
+    /// holds.
+    #[test]
+    fn a_custom_field_name_in_a_part_is_shown_as_written() {
+        let name = "{team} \u{201d}\"x\"";
+        let request = merge_into_github(
+            vec![LoginChange::Named {
+                what: "field x".into(),
+                part: Some(ItemPart::Field { name: name.into() }),
+            }],
+            Vec::new(),
+        );
+        assert_eq!(
+            value_of(&describe(&request), "Also"),
+            [format!("field \u{201c}{name}\u{201d}")],
+            "(Also): expected the name unchanged between the quotes"
         );
     }
 
@@ -4099,7 +4753,7 @@ mod tests {
                     LoginChange::Brand { brand: Some("Visa".into()) },
                     LoginChange::CardNumber { last_four: Some("1111".into()) },
                     LoginChange::Expiry { expiry: Some("03/2031".into()) },
-                    LoginChange::Named { what: "security code".into() },
+                    LoginChange::Named { what: "security code".into(), part: None },
                 ],
             },
         );
@@ -4129,7 +4783,7 @@ mod tests {
                 LoginChange::CardNumber { last_four: None },
                 LoginChange::Brand { brand: None },
                 LoginChange::Expiry { expiry: None },
-                LoginChange::Named { what: "SSN".into() },
+                LoginChange::Named { what: "SSN".into(), part: None },
             ],
         };
         let view = describe(&vault_write_request(Ask::Confirm, identity));
@@ -4166,7 +4820,7 @@ mod tests {
         changes.push(LoginChange::Rename { name: "laptop".into() });
         changes.push(policy("gate", "confirm", "none", true));
         changes.push(policy("retain", "8h", "never", false));
-        changes.push(LoginChange::Named { what: "notes".into() });
+        changes.push(LoginChange::Named { what: "notes".into(), part: None });
         let edit = Action::SaveItem { kind: ItemKind::SshKey, new: false, changes };
         let mut request = vault_write_request(Ask::Confirm, edit);
         request.subject = Subject::VaultItem { item: "laptop".into() };

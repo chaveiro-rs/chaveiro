@@ -170,7 +170,7 @@ fn make(
                 if again == wanted.as_str() {
                     Judgement::Accept
                 } else {
-                    Judgement::Wrong("The PINs differ. Type the same PIN again.".to_owned())
+                    Judgement::Wrong(prompt::Rejection::PinsDiffer.into())
                 }
             },
         );

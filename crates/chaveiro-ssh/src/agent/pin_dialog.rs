@@ -19,7 +19,7 @@ use crate::security_key::pin::{PinAsked, PinAsker, PinCheck, PinQuestion};
 use chaveiro_core::engine::Prompter;
 
 /// What the dialog says when the field is sent empty.
-const PIN_REQUIRED: &str = "Type the PIN.";
+const PIN_REQUIRED: &str = proto::Rejection::TypePin.english();
 
 /// Asks the user for the PIN of one signature's key through `approver`.
 pub(super) struct PinDialog<'a> {
@@ -100,14 +100,14 @@ impl PinAsker for PinDialog<'_> {
             let Some(secret) =
                 response.secret.as_ref().filter(|secret| !secret.expose().is_empty())
             else {
-                return proto::Verdict::Rejected { message: PIN_REQUIRED.to_owned() };
+                return super::Said::words(PIN_REQUIRED).rejected();
             };
             match check(secret.expose().as_bytes()) {
                 PinCheck::Accepted => {
                     taken = true;
                     proto::Verdict::Accepted
                 }
-                PinCheck::Rejected(message) => proto::Verdict::Rejected { message },
+                PinCheck::Rejected(message) => super::Said::words(message).rejected(),
                 // The authenticator ends the question and says why itself.
                 PinCheck::Stop => {
                     declined = true;

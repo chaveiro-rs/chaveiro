@@ -1122,15 +1122,15 @@ msgstr[1] ""
 msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
 msgid "title"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
 msgid "user name"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
 msgid "password"
 msgstr ""
 
@@ -1138,11 +1138,11 @@ msgstr ""
 msgid "URL"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
 msgid "notes"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
 msgid "field {name}"
 msgstr ""
 
@@ -2017,6 +2017,198 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
 msgid "{setting} {value}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Wrong passphrase. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Wrong master password. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Wrong email or master password. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "That code was not accepted. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the master password."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the passphrase."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the code."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the new password, twice."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type a password: the database needs one."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the PIN."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Wrong PIN. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The PIN is not text. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The PINs differ. Type the same PIN again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Windows Hello answered once already. Type the master password."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Windows Hello was cancelled."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Windows Hello was cancelled. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Quick unlock is off."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The vault changed while Windows Hello was open."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "URI"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "password history"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "TOTP code"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "favorite"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "private key"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "card number"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "card security code"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "cardholder name"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "brand"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "expiry date"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "first name"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "middle name"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "last name"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "address line 1"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "address line 2"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "address line 3"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "city"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "state"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "postal code"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "country"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "company"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "email"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "phone"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "social security number"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "passport number"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "licence number"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "hidden field {name}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "checkbox {name}"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs

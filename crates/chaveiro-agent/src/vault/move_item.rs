@@ -59,7 +59,7 @@ use zeroize::Zeroizing;
 use super::commands::{audit_outcome_of, judge_master_password, not_answered, vault_event};
 use super::items::{Refusal, find_item, shown_name};
 use super::write::{
-    WRITTEN_TYPES, check_unlocked, expiry, folder_reason, named, number_change_of, person_name,
+    WRITTEN_TYPES, check_unlocked, expiry, folder_reason, number_change_of, person_name,
     refusal_of, write_failure, write_question,
 };
 use super::{
@@ -1080,16 +1080,22 @@ fn prepare_merge(
     }
     // What the target's pick leaves out is named in the dialog and the audit record, so the
     // user sees it before the original goes to the trash.
-    let mut parts = changed.clone();
-    parts.extend(discarded.iter().map(|what| format!("{what} left out")));
-    parts.extend(replaced.iter().map(|what| format!("{what} replaced, old value not kept")));
+    let mut parts: Vec<String> = changed.iter().map(|named| named.words.clone()).collect();
+    parts.extend(discarded.iter().map(|named| format!("{} left out", named.words)));
+    parts.extend(
+        replaced.iter().map(|named| format!("{} replaced, old value not kept", named.words)),
+    );
     if parts.is_empty() {
         parts.push("nothing new".to_owned());
     }
-    let changes = changed.iter().map(|part| named(part)).collect();
+    let changes = changed.iter().map(|part| named_part(&part.words, &part.part)).collect();
     let mut left_behind = merge_left_behind(read.left_behind);
-    left_behind.extend(discarded.into_iter().map(|what| prompt::LeftBehind::LeftOut { what }));
-    left_behind.extend(replaced.into_iter().map(|what| prompt::LeftBehind::Replaced { what }));
+    left_behind.extend(discarded.into_iter().map(|merge::Named { words, part }| {
+        prompt::LeftBehind::LeftOut { what: words, part: Some(part) }
+    }));
+    left_behind.extend(replaced.into_iter().map(|merge::Named { words, part }| {
+        prompt::LeftBehind::Replaced { what: words, part: Some(part) }
+    }));
     Ok(Prepared {
         content: MovedContent::Item(read.read),
         changes,
@@ -1379,13 +1385,20 @@ impl Described {
         self.parts.push(part.to_owned());
     }
 
-    /// A part the dialog names without its value, when `present`.
-    fn named(&mut self, part: &str, present: bool) {
+    /// A part the dialog names without its value, when `present`: in English as the audit
+    /// record spells it, and as the part a dialog words in its own language.
+    fn named(&mut self, part: &str, kind: &prompt::ItemPart, present: bool) {
         if present {
-            self.shown.push(named(part));
+            self.shown.push(named_part(part, kind));
             self.parts.push(part.to_owned());
         }
     }
+}
+
+/// A line of the dialog that names `part` by its English `words` and, beside them, as the
+/// [`prompt::ItemPart`] the dialog words in its own language. Never a value.
+fn named_part(words: &str, part: &prompt::ItemPart) -> prompt::LoginChange {
+    prompt::LoginChange::Named { what: words.to_owned(), part: Some(part.clone()) }
 }
 
 /// What the dialog shows of the new item, and the names of its parts for the audit log:
@@ -1395,6 +1408,7 @@ fn described(
     content: &MovedContent,
     folder: Option<String>,
 ) -> (Vec<prompt::LoginChange>, Vec<String>) {
+    use prompt::ItemPart;
     let mut out = Described { shown: Vec::new(), parts: vec!["name".to_owned()] };
     let set = |value: &Option<Zeroizing<String>>| value.as_ref().is_some_and(|v| !v.is_empty());
     let text = |value: &Option<String>| {
@@ -1410,8 +1424,8 @@ fn described(
                     out.shown("URI", prompt::LoginChange::UriAdded { uri: uri.to_owned() });
                 }
             }
-            out.named("password", set(&login.password));
-            out.named("TOTP", set(&login.totp));
+            out.named("password", &ItemPart::Password, set(&login.password));
+            out.named("TOTP", &ItemPart::Totp, set(&login.totp));
             (&login.notes, &login.fields, login.favorite)
         }
         MovedContent::Item(EditableItem::Note(note) | EditableItem::SshKey(note)) => {
@@ -1428,8 +1442,12 @@ fn described(
             if let Some(expiry) = expiry(card.exp_month.as_deref(), card.exp_year.as_deref()) {
                 out.shown("expiry", prompt::LoginChange::Expiry { expiry: Some(expiry) });
             }
-            out.named("cardholder name", text(&card.cardholder_name).is_some());
-            out.named("security code", set(&card.code));
+            out.named(
+                "cardholder name",
+                &ItemPart::CardholderName,
+                text(&card.cardholder_name).is_some(),
+            );
+            out.named("security code", &ItemPart::CardSecurityCode, set(&card.code));
             (&card.notes, &card.fields, card.favorite)
         }
         MovedContent::Item(EditableItem::Identity(identity)) => {
@@ -1440,27 +1458,23 @@ fn described(
                 out.shown("email", prompt::LoginChange::Email { email: Some(email) });
             }
             for (field, value) in identity.wire_fields() {
-                if let Some(words) = identity_field_words(field) {
-                    out.named(words, value.is_some_and(|value| !value.trim().is_empty()));
+                if let Some((words, part)) = identity_field_words(field) {
+                    out.named(words, &part, value.is_some_and(|value| !value.trim().is_empty()));
                 }
             }
             (&identity.notes, &identity.fields, identity.favorite)
         }
         MovedContent::SshKey(key) => {
-            out.named("private key", true);
+            out.named("private key", &ItemPart::PrivateKey, true);
             (&key.notes, &key.fields, key.favorite)
         }
     };
-    out.named("notes", set(notes));
+    out.named("notes", &ItemPart::Notes, set(notes));
     for field in fields {
-        let kind = match field.value {
-            CustomValue::Hidden(_) => "hidden field",
-            CustomValue::Boolean(_) => "checkbox",
-            CustomValue::Text(_) | CustomValue::Linked(_) => "field",
-        };
-        out.named(&format!("{kind} {}", field.name.as_deref().unwrap_or_default()), true);
+        let merge::Named { words, part } = merge::custom_named(field);
+        out.named(&words, &part, true);
     }
-    out.named("favorite", favorite);
+    out.named("favorite", &ItemPart::Favorite, favorite);
     if let Some(folder) = folder {
         out.shown("folder", prompt::LoginChange::Folder { folder: Some(folder) });
     }
@@ -1471,21 +1485,22 @@ fn described(
 
 /// How the dialog names an identity field it does not show, by its key on the wire;
 /// `None` for the ones on lines of their own (the person's name and the email).
-fn identity_field_words(field: &str) -> Option<&'static str> {
+fn identity_field_words(field: &str) -> Option<(&'static str, prompt::ItemPart)> {
+    use prompt::ItemPart;
     Some(match field {
-        "ssn" => "SSN",
-        "passportNumber" => "passport number",
-        "licenseNumber" => "licence number",
-        "username" => "user name",
-        "address1" => "address line 1",
-        "address2" => "address line 2",
-        "address3" => "address line 3",
-        "city" => "city",
-        "state" => "state",
-        "postalCode" => "postal code",
-        "country" => "country",
-        "company" => "company",
-        "phone" => "phone",
+        "ssn" => ("SSN", ItemPart::SocialSecurityNumber),
+        "passportNumber" => ("passport number", ItemPart::PassportNumber),
+        "licenseNumber" => ("licence number", ItemPart::LicenceNumber),
+        "username" => ("user name", ItemPart::UserName),
+        "address1" => ("address line 1", ItemPart::AddressLine1),
+        "address2" => ("address line 2", ItemPart::AddressLine2),
+        "address3" => ("address line 3", ItemPart::AddressLine3),
+        "city" => ("city", ItemPart::City),
+        "state" => ("state", ItemPart::State),
+        "postalCode" => ("postal code", ItemPart::PostalCode),
+        "country" => ("country", ItemPart::Country),
+        "company" => ("company", ItemPart::Company),
+        "phone" => ("phone", ItemPart::Phone),
         _ => return None,
     })
 }

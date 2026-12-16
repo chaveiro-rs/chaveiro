@@ -37,7 +37,7 @@ pub(crate) const APPROVE_SOURCES: &str = "approve vault sources";
 const REFUSED: &str = "refused";
 
 /// What the terminal says when the password makes another key than the baseline's.
-const WRONG_PASSWORD: &str = "Wrong master password. Try again.";
+const WRONG_PASSWORD: prompt::Rejection = prompt::Rejection::WrongMasterPassword;
 
 /// A vault that would be approved, with the words the user reads.
 struct Candidate<'state> {
@@ -60,10 +60,10 @@ pub(crate) fn judge_sealing_password(
             if baseline.is_the_verifying_key(&derived) {
                 Judgement::Accept
             } else {
-                Judgement::Wrong(WRONG_PASSWORD.to_owned())
+                Judgement::Wrong(WRONG_PASSWORD.into())
             }
         }
-        Err(VaultError::WrongPassword) => Judgement::Wrong(WRONG_PASSWORD.to_owned()),
+        Err(VaultError::WrongPassword) => Judgement::Wrong(WRONG_PASSWORD.into()),
         Err(VaultError::Unavailable(reason)) => Judgement::Stop(reason),
     }
 }

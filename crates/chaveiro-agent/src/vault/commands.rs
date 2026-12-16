@@ -12,7 +12,7 @@ use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditProcess, 
 use chaveiro_core::engine::Prompter;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultLoginMethod, VaultQuickUnlock, VaultStatus};
-use chaveiro_ssh::agent::{Judgement, QUICK_UNLOCK_SPENT, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QUICK_UNLOCK_SPENT, Question, QuestionOutcome, Said};
 
 use super::quick_unlock::{
     CheckAnswer, Forgetting, VaultQuickUnlockOffer, check, enrolment_line, fallback_line,
@@ -221,7 +221,7 @@ pub(crate) fn judge_master_password(
     match vault.service.prove_password(password) {
         Ok(()) => Judgement::Accept,
         Err(VaultError::WrongPassword) => {
-            Judgement::Wrong("Wrong master password. Try again.".to_owned())
+            Judgement::Wrong(prompt::Rejection::WrongMasterPassword.into())
         }
         Err(VaultError::Unavailable(reason)) => Judgement::Stop(reason),
     }
@@ -400,10 +400,10 @@ pub(crate) fn unlock(
                             quick_unlocked = true;
                             Judgement::Accept
                         }
-                        Err(failure) => Judgement::Retry(fallback_line(&failure)),
+                        Err(failure) => Judgement::Retry(Said::words(fallback_line(&failure))),
                     }
                 }
-                (Some(_), None) => Judgement::Retry(QUICK_UNLOCK_SPENT.to_owned()),
+                (Some(_), None) => Judgement::Retry(Said::words(QUICK_UNLOCK_SPENT)),
                 (None, _) => judge_master_password(vault, response),
             }
         });
@@ -697,7 +697,7 @@ fn judge_enrolment(
         );
     };
     if let Some(failure) = unsigned(answer) {
-        return Judgement::Retry(enrolment_line(&failure));
+        return Judgement::Retry(Said::words(enrolment_line(&failure)));
     }
     let Some(started) = pending.as_mut() else {
         return Judgement::Stop(
@@ -712,7 +712,7 @@ fn judge_enrolment(
             Judgement::Accept
         }
         Err(QuickUnlockFailure::WrongPassword) => {
-            Judgement::Wrong("Wrong master password. Try again.".to_owned())
+            Judgement::Wrong(prompt::Rejection::WrongMasterPassword.into())
         }
         // A lock between the check above and the finish.
         Err(QuickUnlockFailure::Superseded(_)) if !vault.service.state().is_unlocked() => {

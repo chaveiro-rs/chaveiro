@@ -174,7 +174,7 @@ impl<W: Write> Session<W> {
     /// The daemon replied to an answer.
     pub fn verdict(&mut self, verdict: Verdict) -> Step {
         match verdict {
-            Verdict::Rejected { message } if self.phase == Phase::AwaitingVerdict => {
+            Verdict::Rejected { message, .. } if self.phase == Phase::AwaitingVerdict => {
                 self.phase = Phase::Asking;
                 Step::AskAgain { message }
             }
@@ -296,7 +296,8 @@ mod tests {
         let mut session = Session::new(&request(Ask::Passphrase), Vec::new(), true);
         assert_eq!(session.approve("wrong".into(), 0, false).ok(), Some(Step::AwaitVerdict));
 
-        let refused = session.verdict(Verdict::Rejected { message: "Wrong passphrase.".into() });
+        let refused = session
+            .verdict(Verdict::Rejected { message: "Wrong passphrase.".into(), reason: None });
         assert_eq!(refused, Step::AskAgain { message: "Wrong passphrase.".into() });
 
         assert_eq!(session.approve("right".into(), 0, false).ok(), Some(Step::AwaitVerdict));
@@ -374,7 +375,8 @@ mod tests {
     fn refusal_of_an_answer_that_was_never_sent_changes_nothing() {
         let mut session = Session::new(&request(Ask::Passphrase), Vec::new(), true);
 
-        let step = session.verdict(Verdict::Rejected { message: "Wrong passphrase.".into() });
+        let step = session
+            .verdict(Verdict::Rejected { message: "Wrong passphrase.".into(), reason: None });
 
         assert_eq!(step, Step::Stay);
         assert_eq!(session.approve("first".into(), 0, false).ok(), Some(Step::AwaitVerdict));
@@ -405,7 +407,8 @@ mod tests {
 
         let step = session.checked(QuickUnlockAnswer::Cancelled, false);
         assert_eq!(step.ok(), Some(Step::AwaitVerdict));
-        let refused = Verdict::Rejected { message: "Windows Hello was cancelled.".into() };
+        let refused =
+            Verdict::Rejected { message: "Windows Hello was cancelled.".into(), reason: None };
         assert_eq!(
             session.verdict(refused),
             Step::AskAgain { message: "Windows Hello was cancelled.".into() }
@@ -432,7 +435,7 @@ mod tests {
 
         assert_eq!(session.checked(signed(), false).ok(), Some(Step::AwaitVerdict));
         assert_eq!(
-            session.verdict(Verdict::Rejected { message: owed.into() }),
+            session.verdict(Verdict::Rejected { message: owed.into(), reason: None }),
             Step::AskAgain { message: owed.into() },
             "(refused check): expected the line over the password field"
         );

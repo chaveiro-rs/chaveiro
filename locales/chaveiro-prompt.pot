@@ -764,6 +764,86 @@ msgid "The two passwords differ. Type the same password in both fields."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Wrong passphrase. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Wrong master password. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Wrong email or master password. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "That code was not accepted. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the master password."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the passphrase."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the code."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the new password, twice."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type a password: the database needs one."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the PIN."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Wrong PIN. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The PIN is not text. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The PINs differ. Type the same PIN again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Windows Hello answered once already. Type the master password."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Windows Hello was cancelled."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Windows Hello was cancelled. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Quick unlock is off."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The vault changed while Windows Hello was open."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "{path} (made now)"
 msgstr ""
 
@@ -892,11 +972,43 @@ msgid "the URIs"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "URI"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the URI"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "password"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "the password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "password history"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the password history"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "private key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the private key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1125,6 +1237,62 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "the {field}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "hidden field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the hidden field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "checkbox “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the checkbox “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "now hidden"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "now a checkbox"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "now shown"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "now a text field"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{field}, {now}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "URI order"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "custom field order"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "removal of field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "no longer a favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "policy"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

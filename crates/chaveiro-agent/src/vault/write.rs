@@ -49,6 +49,7 @@ use chaveiro_vault::model::{
     CardItem, CustomField, CustomValue, FieldKind, FieldSummary, IdentityItem, ItemType, LoginItem,
     LoginUri, NoteItem, SshKeyItem, ssh_key_policy,
 };
+use prompt::ItemPart;
 use zeroize::Zeroizing;
 
 use super::commands::{
@@ -162,8 +163,18 @@ impl NewItem<'_> {
                 if let Some(expiry) = expiry(card.exp_month.as_deref(), card.exp_year.as_deref()) {
                     shown.push(prompt::LoginChange::Expiry { expiry: Some(expiry) });
                 }
-                name_set(&mut shown, "cardholder name", card.cardholder_name.as_deref());
-                name_set(&mut shown, "security code", card.code.as_ref().map(SecretText::expose));
+                name_set(
+                    &mut shown,
+                    "cardholder name",
+                    ItemPart::CardholderName,
+                    card.cardholder_name.as_deref(),
+                );
+                name_set(
+                    &mut shown,
+                    "security code",
+                    ItemPart::CardSecurityCode,
+                    card.code.as_ref().map(SecretText::expose),
+                );
                 common_new_changes(&mut shown, card.notes.as_ref(), &card.fields, card.favorite);
                 save_item(prompt::ItemKind::Card, true, shown)
             }
@@ -178,9 +189,9 @@ impl NewItem<'_> {
                 }
                 for (field, value) in fields.named() {
                     if value.is_some_and(|value| !value.is_empty())
-                        && let Some(words) = identity_words(field)
+                        && let Some((words, part)) = identity_words(field)
                     {
-                        shown.push(named(words));
+                        shown.push(named(words, part));
                     }
                 }
                 common_new_changes(
@@ -333,7 +344,7 @@ impl Changes<'_> {
                 };
             }
             Self::Note(changes) => {
-                name_changed(&mut shown, "notes", changes.notes.is_some());
+                name_changed(&mut shown, "notes", ItemPart::Notes, changes.notes.is_some());
                 prompt::ItemKind::SecureNote
             }
             Self::Card(changes) => {
@@ -458,16 +469,29 @@ const fn save_item(
     prompt::Action::SaveItem { kind, new, changes }
 }
 
-/// Names `what` when `value` holds something.
-fn name_set(shown: &mut Vec<prompt::LoginChange>, what: &str, value: Option<&str>) {
-    name_changed(shown, what, value.is_some_and(|value| !value.is_empty()));
+/// Names `what`, the `part` of the item, when `value` holds something.
+fn name_set(shown: &mut Vec<prompt::LoginChange>, what: &str, part: ItemPart, value: Option<&str>) {
+    name_changed(shown, what, part, value.is_some_and(|value| !value.is_empty()));
 }
 
-/// Names `what` when `changed`.
-fn name_changed(shown: &mut Vec<prompt::LoginChange>, what: &str, changed: bool) {
+/// Names `what`, the `part` of the item, when `changed`.
+fn name_changed(shown: &mut Vec<prompt::LoginChange>, what: &str, part: ItemPart, changed: bool) {
     if changed {
-        shown.push(named(what));
+        shown.push(named(what, part));
     }
+}
+
+/// How the dialog names `field` of an item whose field of that name was of kind `old`, with
+/// the part that stands for it: a hidden field, a checkbox or a field, and its name.
+fn custom_field_named(field: &VaultCustomField, old: Option<FieldKind>) -> prompt::LoginChange {
+    let words = kind_words(field, old);
+    let name = field.name.clone();
+    let part = match words {
+        "hidden field" => ItemPart::HiddenField { name },
+        "checkbox" => ItemPart::Checkbox { name },
+        _ => ItemPart::Field { name },
+    };
+    named(&format!("{words} {}", field.name), part)
 }
 
 /// The notes, custom fields and favorite of a new item, by name, as for a new login.
@@ -477,11 +501,11 @@ fn common_new_changes(
     fields: &[VaultCustomField],
     favorite: bool,
 ) {
-    name_set(shown, "notes", notes.map(SecretText::expose));
+    name_set(shown, "notes", ItemPart::Notes, notes.map(SecretText::expose));
     for field in fields {
-        shown.push(named(&format!("{} {}", kind_words(field, None), field.name)));
+        shown.push(custom_field_named(field, None));
     }
-    name_changed(shown, "favorite", favorite);
+    name_changed(shown, "favorite", ItemPart::Favorite, favorite);
 }
 
 /// What the dialog shows of a card number: its last four ASCII digits, or its name alone
@@ -498,7 +522,7 @@ pub(super) fn number_change_of(text: &str) -> Option<prompt::LoginChange> {
         return Some(prompt::LoginChange::CardNumber { last_four: None });
     }
     if text.bytes().filter(u8::is_ascii_digit).count() < 8 {
-        return Some(named("card number"));
+        return Some(named("card number", ItemPart::CardNumber));
     }
     // ASCII digits are single bytes in UTF-8 and never part of a longer character.
     let reversed: String =
@@ -552,21 +576,21 @@ pub(super) fn person_name(
 
 /// How the dialog names an identity field it does not show; `None` for the ones it shows
 /// on lines of their own.
-fn identity_words(field: &str) -> Option<&'static str> {
+fn identity_words(field: &str) -> Option<(&'static str, ItemPart)> {
     Some(match field {
-        "ssn" => "SSN",
-        "passport_number" => "passport number",
-        "license_number" => "licence number",
-        "username" => "user name",
-        "address1" => "address line 1",
-        "address2" => "address line 2",
-        "address3" => "address line 3",
-        "city" => "city",
-        "state" => "state",
-        "postal_code" => "postal code",
-        "country" => "country",
-        "company" => "company",
-        "phone" => "phone",
+        "ssn" => ("SSN", ItemPart::SocialSecurityNumber),
+        "passport_number" => ("passport number", ItemPart::PassportNumber),
+        "license_number" => ("licence number", ItemPart::LicenceNumber),
+        "username" => ("user name", ItemPart::UserName),
+        "address1" => ("address line 1", ItemPart::AddressLine1),
+        "address2" => ("address line 2", ItemPart::AddressLine2),
+        "address3" => ("address line 3", ItemPart::AddressLine3),
+        "city" => ("city", ItemPart::City),
+        "state" => ("state", ItemPart::State),
+        "postal_code" => ("postal code", ItemPart::PostalCode),
+        "country" => ("country", ItemPart::Country),
+        "company" => ("company", ItemPart::Company),
+        "phone" => ("phone", ItemPart::Phone),
         _ => return None,
     })
 }
@@ -599,9 +623,14 @@ fn card_edit_changes(
             expiry: expiry(month.as_deref(), year.as_deref()),
         });
     }
-    name_changed(shown, "cardholder name", changes.cardholder_name.is_some());
-    name_changed(shown, "security code", changes.code.is_some());
-    name_changed(shown, "notes", changes.notes.is_some());
+    name_changed(
+        shown,
+        "cardholder name",
+        ItemPart::CardholderName,
+        changes.cardholder_name.is_some(),
+    );
+    name_changed(shown, "security code", ItemPart::CardSecurityCode, changes.code.is_some());
+    name_changed(shown, "notes", ItemPart::Notes, changes.notes.is_some());
 }
 
 /// The dialog's lines for an edit of an identity that holds `current`: the name and email
@@ -625,12 +654,12 @@ fn identity_edit_changes(
     }
     for (field, value) in named_now {
         if value.is_some()
-            && let Some(words) = identity_words(field)
+            && let Some((words, part)) = identity_words(field)
         {
-            shown.push(named(words));
+            shown.push(named(words, part));
         }
     }
-    name_changed(shown, "notes", changes.notes.is_some());
+    name_changed(shown, "notes", ItemPart::Notes, changes.notes.is_some());
 }
 
 /// The dialog's lines for an edit of an SSH key item that holds `current`: each setting of
@@ -663,10 +692,10 @@ fn ssh_key_edit_changes(
             .collect();
     }
     if touches_policy && lines.is_empty() {
-        lines.push(named("policy"));
+        lines.push(named("policy", ItemPart::Policy));
     }
     shown.extend(lines);
-    name_changed(shown, "notes", changes.notes.is_some());
+    name_changed(shown, "notes", ItemPart::Notes, changes.notes.is_some());
 }
 
 /// The custom fields of an SSH key item as the policy reader takes them: (name, value) of
@@ -804,17 +833,20 @@ fn field_changes(
         if let Some(change) = kind_change(field, old) {
             shown.push(change);
         }
-        shown.push(named(&format!("{} {}", kind_words(field, old), field.name)));
+        shown.push(custom_field_named(field, old));
     }
     for name in remove_fields {
-        shown.push(named(&format!("removal of field {name}")));
+        shown.push(named(
+            &format!("removal of field {name}"),
+            ItemPart::FieldRemoval { name: name.clone() },
+        ));
     }
     // An order that leaves every field where the rest of the edit puts it changes nothing,
     // and one that does not fit the fields is refused before the dialog.
     if let (Some(order), Some(item)) = (order, found) {
         let after = names_after_edit(&item.custom_fields, fields, remove_fields);
         if in_named_order(after.clone(), order, String::as_str).is_some_and(|new| new != after) {
-            shown.push(named("custom field order"));
+            shown.push(named("custom field order", ItemPart::FieldOrder));
         }
     }
 }
@@ -882,8 +914,8 @@ fn field_order_problem(subject: &str, expected: &[String], order: &[String]) -> 
 /// The dialog's line for a change of favorite.
 fn favorite_change(shown: &mut Vec<prompt::LoginChange>, favorite: Option<bool>) {
     match favorite {
-        Some(true) => shown.push(named("favorite")),
-        Some(false) => shown.push(named("no longer a favorite")),
+        Some(true) => shown.push(named("favorite", ItemPart::Favorite)),
+        Some(false) => shown.push(named("no longer a favorite", ItemPart::NoLongerFavorite)),
         None => {}
     }
 }
@@ -900,20 +932,20 @@ fn new_login_changes(login: &VaultLogin) -> Vec<prompt::LoginChange> {
     }
     let set =
         |value: &Option<SecretText>| value.as_ref().is_some_and(|value| !value.expose().is_empty());
-    for (what, present) in [
-        ("password", set(&login.password)),
-        ("TOTP", set(&login.totp)),
-        ("notes", set(&login.notes)),
+    for (what, part, present) in [
+        ("password", ItemPart::Password, set(&login.password)),
+        ("TOTP", ItemPart::Totp, set(&login.totp)),
+        ("notes", ItemPart::Notes, set(&login.notes)),
     ] {
         if present {
-            shown.push(named(what));
+            shown.push(named(what, part));
         }
     }
     for field in &login.fields {
-        shown.push(named(&format!("{} {}", kind_words(field, None), field.name)));
+        shown.push(custom_field_named(field, None));
     }
     if login.favorite {
-        shown.push(named("favorite"));
+        shown.push(named("favorite", ItemPart::Favorite));
     }
     shown
 }
@@ -944,16 +976,16 @@ fn edit_changes(
         }
         // The same URIs in another order still change the item.
         if removed.is_empty() && added.is_empty() && !new.iter().copied().eq(old.iter()) {
-            shown.push(named("URI order"));
+            shown.push(named("URI order", ItemPart::UriOrder));
         }
     }
-    for (what, set) in [
-        ("password", changes.password.is_some()),
-        ("TOTP", changes.totp.is_some()),
-        ("notes", changes.notes.is_some()),
+    for (what, part, set) in [
+        ("password", ItemPart::Password, changes.password.is_some()),
+        ("TOTP", ItemPart::Totp, changes.totp.is_some()),
+        ("notes", ItemPart::Notes, changes.notes.is_some()),
     ] {
         if set {
-            shown.push(named(what));
+            shown.push(named(what, part));
         }
     }
     field_changes(
@@ -987,20 +1019,24 @@ fn kind_change(field: &VaultCustomField, old: Option<FieldKind>) -> Option<promp
     if new == old {
         return None;
     }
-    let was = match old {
-        FieldKind::Hidden => "hidden field",
-        FieldKind::Boolean => "checkbox",
-        _ => "field",
+    // The English words and the values beside them say the same, kind by kind: the words
+    // are what an older dialog shows, the values what a newer one words itself.
+    let name = field.name.clone();
+    let (was_words, was) = match old {
+        FieldKind::Hidden => ("hidden field", ItemPart::HiddenField { name }),
+        FieldKind::Boolean => ("checkbox", ItemPart::Checkbox { name }),
+        _ => ("field", ItemPart::Field { name }),
     };
-    let now = match new {
-        FieldKind::Hidden => "now hidden",
-        FieldKind::Boolean => "now a checkbox",
-        _ if old == FieldKind::Hidden => "now shown",
-        _ => "now a text field",
+    let (now_words, now) = match new {
+        FieldKind::Hidden => ("now hidden", prompt::FieldBecomes::Hidden),
+        FieldKind::Boolean => ("now a checkbox", prompt::FieldBecomes::Checkbox),
+        _ if old == FieldKind::Hidden => ("now shown", prompt::FieldBecomes::Shown),
+        _ => ("now a text field", prompt::FieldBecomes::TextField),
     };
     Some(prompt::LoginChange::FieldKind {
-        what: format!("{was} {}, {now}", field.name),
+        what: format!("{was_words} {}, {now_words}", field.name),
         caution: old == FieldKind::Hidden && new != FieldKind::Hidden,
+        field: Some(prompt::FieldKindChange { was, now }),
     })
 }
 
@@ -1077,8 +1113,8 @@ fn check_field_kinds(fields: &[VaultCustomField], operation: &str) -> Result<(),
 }
 
 /// A change the dialog names without a value.
-pub(super) fn named(what: &str) -> prompt::LoginChange {
-    prompt::LoginChange::Named { what: what.to_owned() }
+pub(super) fn named(what: &str, part: ItemPart) -> prompt::LoginChange {
+    prompt::LoginChange::Named { what: what.to_owned(), part: Some(part) }
 }
 
 /// The item a write is about.
@@ -2724,6 +2760,79 @@ mod tests {
 
     use super::*;
 
+    /// A name the dialog shows, with the part it must carry. The table is written apart from
+    /// the code under test: a part that is wrong there fails the comparison it is used in.
+    fn named(what: &str) -> prompt::LoginChange {
+        let part = match what {
+            "password" => ItemPart::Password,
+            "TOTP" => ItemPart::Totp,
+            "notes" => ItemPart::Notes,
+            "favorite" => ItemPart::Favorite,
+            "no longer a favorite" => ItemPart::NoLongerFavorite,
+            "URI order" => ItemPart::UriOrder,
+            "custom field order" => ItemPart::FieldOrder,
+            "policy" => ItemPart::Policy,
+            "card number" => ItemPart::CardNumber,
+            "cardholder name" => ItemPart::CardholderName,
+            "security code" => ItemPart::CardSecurityCode,
+            "SSN" => ItemPart::SocialSecurityNumber,
+            "city" => ItemPart::City,
+            other => {
+                let field = |prefix: &str| other.strip_prefix(prefix).map(str::to_owned);
+                if let Some(name) = field("hidden field ") {
+                    ItemPart::HiddenField { name }
+                } else if let Some(name) = field("checkbox ") {
+                    ItemPart::Checkbox { name }
+                } else if let Some(name) = field("removal of field ") {
+                    ItemPart::FieldRemoval { name }
+                } else if let Some(name) = field("field ") {
+                    ItemPart::Field { name }
+                } else {
+                    panic!("(test table): expected a part for {other:?} | received: none")
+                }
+            }
+        };
+        super::named(what, part)
+    }
+
+    /// The part each name of a save carries in the wire form the dialog reads, and no value.
+    #[test]
+    fn every_name_of_a_save_carries_the_part_it_stands_for() {
+        let changes = VaultLoginChanges {
+            password: Some(SecretText::new("PWSECRET".into())),
+            totp: Some(SecretText::new("TOTPSECRET".into())),
+            notes: Some(SecretText::new("NOTESSECRET".into())),
+            fields: vec![hidden("pin", "PINSECRET")],
+            remove_fields: vec!["old".into()],
+            favorite: Some(false),
+            ..VaultLoginChanges::default()
+        };
+        let shown = edit_changes(&changes, None);
+        let parts: Vec<_> = shown
+            .iter()
+            .map(|change| match change {
+                prompt::LoginChange::Named { what, part } => (what.as_str(), part.clone()),
+                other => panic!("(edit): expected only names | received: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("password", Some(ItemPart::Password)),
+                ("TOTP", Some(ItemPart::Totp)),
+                ("notes", Some(ItemPart::Notes)),
+                ("hidden field pin", Some(ItemPart::HiddenField { name: "pin".into() })),
+                ("removal of field old", Some(ItemPart::FieldRemoval { name: "old".into() })),
+                ("no longer a favorite", Some(ItemPart::NoLongerFavorite)),
+            ],
+            "(parts of an edit)"
+        );
+        let wire = serde_json::to_string(&shown).unwrap();
+        for secret in ["PWSECRET", "TOTPSECRET", "NOTESSECRET", "PINSECRET"] {
+            assert!(!wire.contains(secret), "(wire form of an edit): expected no value | {wire}");
+        }
+    }
+
     fn hidden(name: &str, value: &str) -> VaultCustomField {
         VaultCustomField {
             name: name.into(),
@@ -2993,11 +3102,19 @@ mod tests {
             [
                 prompt::LoginChange::FieldKind {
                     what: "hidden field PIN, now shown".into(),
-                    caution: true
+                    caution: true,
+                    field: Some(prompt::FieldKindChange {
+                        was: ItemPart::HiddenField { name: "PIN".into() },
+                        now: prompt::FieldBecomes::Shown,
+                    }),
                 },
                 prompt::LoginChange::FieldKind {
                     what: "field team, now a checkbox".into(),
-                    caution: false
+                    caution: false,
+                    field: Some(prompt::FieldKindChange {
+                        was: ItemPart::Field { name: "team".into() },
+                        now: prompt::FieldBecomes::Checkbox,
+                    }),
                 },
             ],
             "(kind changes): expected one line per field of the item whose kind changes"
@@ -3634,7 +3751,11 @@ mod tests {
                 changes: vec![
                     prompt::LoginChange::FieldKind {
                         what: "hidden field PIN, now shown".into(),
-                        caution: true
+                        caution: true,
+                        field: Some(prompt::FieldKindChange {
+                            was: ItemPart::HiddenField { name: "PIN".into() },
+                            now: prompt::FieldBecomes::Shown,
+                        }),
                     },
                     named("field PIN"),
                     named("hidden field branch"),

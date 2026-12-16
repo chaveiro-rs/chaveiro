@@ -104,6 +104,80 @@ fn text_of(field: &CustomField) -> Option<String> {
     }
 }
 
+/// What the merge calls the password history a changed password joins.
+fn password_history_named() -> Named {
+    Named::new("password history", ItemPart::PasswordHistory)
+}
+
+#[test]
+fn every_name_a_merge_gives_a_change_carries_the_part_it_stands_for() {
+    let (_, merged) = merged_login(&all_picks(VaultMergeKeep::Source));
+    assert_eq!(
+        merged.changed,
+        [
+            Named::new("password", ItemPart::Password),
+            Named::new("TOTP", ItemPart::Totp),
+            Named::new("notes", ItemPart::Notes),
+            Named::new("URI", ItemPart::Uri),
+            Named::new("hidden field pin", ItemPart::HiddenField { name: "pin".into() }),
+            Named::new("field team", ItemPart::Field { name: "team".into() }),
+            password_history_named(),
+        ],
+        "(merge changes): expected each English name beside its part"
+    );
+    assert_eq!(
+        merged.replaced,
+        [Named::new("field \u{201c}pin\u{201d}", ItemPart::Field { name: "pin".into() })],
+        "(merge replaced): expected the hidden field the pick overwrites, named as the dialog does"
+    );
+}
+
+#[test]
+fn a_custom_field_name_reaches_its_part_as_the_user_wrote_it() {
+    let hostile = "team\n\"quoted\" \u{1b}[31m";
+    let named = custom_named(&CustomField::text(hostile, "x"));
+    assert_eq!(
+        named.part,
+        ItemPart::Field { name: hostile.to_owned() },
+        "(custom field part): expected the name unchanged, for the client to quote"
+    );
+    let quoted = quoted_field_named(hostile);
+    assert_eq!(quoted.part, ItemPart::Field { name: hostile.to_owned() });
+}
+
+#[test]
+fn what_a_pick_of_target_leaves_out_carries_its_part() {
+    let (_, merged) = merged_login(&all_picks(VaultMergeKeep::Target));
+    assert_eq!(
+        merged.discarded,
+        [Named::new("notes", ItemPart::Notes)],
+        "(merge discarded): expected the notes, beside their part"
+    );
+}
+
+#[test]
+fn no_part_of_a_merge_holds_a_value() {
+    let (_, merged) = merged_login(&all_picks(VaultMergeKeep::Source));
+    let (_, kept) = merged_login(&all_picks(VaultMergeKeep::Target));
+    let words = format!("{:?} {:?}", merged, kept);
+    let parts = format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?}",
+        merged.changed,
+        merged.discarded,
+        merged.replaced,
+        kept.changed,
+        kept.discarded,
+        kept.replaced
+    );
+    for value in [SOURCE_PASSWORD, TARGET_PASSWORD, "JBSWY3DPEHPK3PXP", "pin-source", "pin-target"]
+    {
+        assert!(
+            !words.contains(value) && !parts.contains(value),
+            "(merge parts): expected no value | received: {parts}"
+        );
+    }
+}
+
 #[test]
 fn the_rows_say_where_each_field_is_and_whether_the_values_are_equal_and_never_a_value() {
     let rows = preview(
@@ -151,7 +225,7 @@ fn a_pick_of_source_replaces_the_targets_value_and_names_the_password_history() 
     assert_eq!(text_of(field_named(&login, "pin")).as_deref(), Some("pin-source"));
     // The target's password is replaced: the write puts it in the history by itself.
     assert!(merged.earlier_password.is_none());
-    assert!(merged.changed.contains(&"password history".to_owned()), "{:?}", merged.changed);
+    assert!(merged.changed.contains(&password_history_named()), "{:?}", merged.changed);
 }
 
 #[test]
@@ -161,7 +235,7 @@ fn a_pick_of_target_keeps_the_targets_values_and_hands_the_sources_password_to_t
     assert_eq!(login.notes.as_deref().map(String::as_str), Some("target notes"));
     assert_eq!(text_of(field_named(&login, "pin")).as_deref(), Some("pin-target"));
     assert_eq!(merged.earlier_password.as_deref().map(String::as_str), Some(SOURCE_PASSWORD));
-    assert!(merged.changed.contains(&"password history".to_owned()), "{:?}", merged.changed);
+    assert!(merged.changed.contains(&password_history_named()), "{:?}", merged.changed);
 }
 
 #[test]
@@ -180,7 +254,7 @@ fn a_pick_of_both_keeps_the_targets_value_and_adds_the_sources_in_a_field_of_its
     );
     // The password stays where it is, and nothing is put in the history.
     assert!(merged.earlier_password.is_none());
-    assert!(!merged.changed.contains(&"password history".to_owned()), "{:?}", merged.changed);
+    assert!(!merged.changed.contains(&password_history_named()), "{:?}", merged.changed);
 }
 
 #[test]
@@ -226,11 +300,18 @@ fn a_pick_of_target_keeps_the_sources_totp_in_a_hidden_field() {
         kept.value
     );
     assert!(
-        merged.changed.contains(&"hidden field totp (from home)".to_owned()),
+        merged.changed.contains(&Named::new(
+            "hidden field totp (from home)",
+            ItemPart::HiddenField { name: "totp (from home)".to_owned() }
+        )),
         "(changed): expected the set-aside TOTP named | received: {:?}",
         merged.changed
     );
-    assert!(!merged.discarded.iter().any(|name| name.contains("totp")), "{:?}", merged.discarded);
+    assert!(
+        !merged.discarded.iter().any(|named| named.words.contains("totp")),
+        "{:?}",
+        merged.discarded
+    );
 }
 
 #[test]
@@ -376,7 +457,7 @@ fn a_field_the_target_holds_empty_takes_the_sources_without_a_pick() {
     assert_eq!(login.password.as_deref().map(String::as_str), Some(SOURCE_PASSWORD));
     assert_eq!(text_of(field_named(&login, "pin")).as_deref(), Some("pin-source"));
     // The target had no password to give up: no history.
-    assert!(!merged.changed.contains(&"password history".to_owned()), "{:?}", merged.changed);
+    assert!(!merged.changed.contains(&password_history_named()), "{:?}", merged.changed);
 }
 
 #[test]

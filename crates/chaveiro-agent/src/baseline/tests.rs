@@ -2390,7 +2390,7 @@ fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
     assert!(approved().is_empty(), "(denied)");
     ask(DialogAnswer::Secret("x"), false, proto::Verdict::Accepted);
     assert!(approved().is_empty(), "(no warning in the request)");
-    let wrong = proto::Verdict::Rejected { message: "Wrong".into() };
+    let wrong = proto::Verdict::Rejected { message: "Wrong".into(), reason: None };
     ask(DialogAnswer::Secret("x"), true, wrong);
     assert!(approved().is_empty(), "(wrong password)");
     ask(DialogAnswer::Secret("x"), true, proto::Verdict::Accepted);

@@ -1479,7 +1479,7 @@ fn a_key_dialog_whose_windows_hello_the_agent_refuses_asks_for_the_password() {
     opened.events.run_when_queued();
 
     let needs_password = "The vault is unlocked. This key also asks for the master password.";
-    opened.dialog.verdict(Verdict::Rejected { message: needs_password.into() });
+    opened.dialog.verdict(Verdict::Rejected { message: needs_password.into(), reason: None });
     redraw(&display, &opened.window).unwrap_or_else(|error| panic!("{error}"));
     let refused = (
         opened.window.get_hello_waiting(),
@@ -1568,7 +1568,10 @@ fn the_quick_unlock_notice_shows_until_the_agent_says_something_newer() {
 
     dialog.approve(&SharedString::from("wrong"), false);
     assert!(window.get_notice_shown(), "{place} while checked: expected the notice still up");
-    dialog.verdict(Verdict::Rejected { message: "Wrong master password. Try again.".into() });
+    dialog.verdict(Verdict::Rejected {
+        message: "Wrong master password. Try again.".into(),
+        reason: None,
+    });
     let refused = (window.get_notice_shown(), window.get_error().to_string());
     let expected = (false, "Wrong master password. Try again.".to_owned());
     assert_eq!(refused, expected, "{place} after a refusal: (notice, error line)");
@@ -1997,7 +2000,10 @@ fn cancelling_windows_hello_brings_the_password_field_back() {
         ));
     }
     // The daemon asks for the password, as it does after a cancelled check; deny ends it.
-    opened.dialog.verdict(Verdict::Rejected { message: "Windows Hello was cancelled.".into() });
+    opened.dialog.verdict(Verdict::Rejected {
+        message: "Windows Hello was cancelled.".into(),
+        reason: None,
+    });
     opened.window.invoke_deny();
     let decisions: Vec<_> = opened.answers.responses().iter().map(|r| r.decision).collect();
     let ended = (decisions.clone(), opened.window.window().is_visible());

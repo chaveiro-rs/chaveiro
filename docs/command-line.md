@@ -1834,7 +1834,7 @@ when it starts.
 
 ### Language
 
-The help, the messages and the prompts of `chaveiro` come in English or Brazilian Portuguese, as [Language](configuration.md#language) says. `--json` output, the audit log and the diagnostics of the form `(context): expected … | received: …` stay in English, and so do the sentences the agent sends, such as the reason of a refusal. The lines the agent asks you to read before it asks in the terminal (what a move leaves behind, the policy of a new key, the warning about a vault source you did not approve) are the exception: `chaveiro` words them in its own language. The examples in this document are in English.
+The help, the messages and the prompts of `chaveiro` come in English or Brazilian Portuguese, as [Language](configuration.md#language) says. `--json` output, the audit log and the diagnostics of the form `(context): expected … | received: …` stay in English, and so do the sentences the agent sends, such as the reason of a refusal. The lines the agent asks you to read before it asks in the terminal (what a move or a merge changes, leaves behind or replaces, the policy of a new key, the warning about a vault source you did not approve) and the reason the last answer failed (a wrong passphrase, a missing code) are the exception: `chaveiro` words them in its own language. Custom field names stay as you wrote them. The examples in this document are in English.
 
 ### Exit status
 

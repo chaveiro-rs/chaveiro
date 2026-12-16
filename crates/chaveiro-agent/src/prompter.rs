@@ -939,7 +939,7 @@ mod tests {
         let (outcome, seen) = ask_with("secret:first,secret:second", 10_000, &|| false, |_| {
             attempts.set(attempts.get() + 1);
             if attempts.get() == 1 {
-                Verdict::Rejected { message: "Wrong passphrase.".into() }
+                Verdict::Rejected { message: "Wrong passphrase.".into(), reason: None }
             } else {
                 Verdict::Accepted
             }

@@ -444,6 +444,22 @@ fn a_wrong_pin_is_rejected_with_a_message_and_asked_again() {
     assert_eq!(store.pins_given(), 3);
 }
 
+/// #397: what the TPM check says to a PIN is a `Rejection`, so the dialog and the client
+/// word it in their language. Rewording the sentence here fails this test.
+#[test]
+fn what_the_pin_check_rejects_with_is_a_rejection() {
+    let (source, _store, _created) = fake_source(Some(PIN));
+    let pins = TypedPins::typing(&["0000", PIN]);
+    source.sign_asking(b"data", SignFlags(0), &|| false, &pins).unwrap();
+    let reasons: Vec<_> =
+        pins.rejections().iter().map(|line| Rejection::from_english(line)).collect();
+    assert_eq!(
+        reasons,
+        [Some(Rejection::WrongPin)],
+        "(reasons of the sentences the check rejected with): expected WrongPin"
+    );
+}
+
 #[test]
 fn a_pin_key_without_a_dialog_is_refused_with_the_reason() {
     let (source, store, _created) = fake_source(Some(PIN));

@@ -1543,6 +1543,150 @@ msgstr "{setting} {value} (mais permissivo que o padrão)"
 msgid "{setting} {value}"
 msgstr "{setting} {value}"
 
+msgid "Wrong passphrase. Try again."
+msgstr "Frase secreta incorreta. Tente de novo."
+
+msgid "Wrong master password. Try again."
+msgstr "Senha mestra incorreta. Tente de novo."
+
+msgid "Wrong email or master password. Try again."
+msgstr "E-mail ou senha mestra incorretos. Tente de novo."
+
+msgid "That code was not accepted. Try again."
+msgstr "Esse código não foi aceito. Tente de novo."
+
+msgid "Type the master password."
+msgstr "Digite a senha mestra."
+
+msgid "Type the passphrase."
+msgstr "Digite a frase secreta."
+
+msgid "Type the code."
+msgstr "Digite o código."
+
+msgid "Type the new password, twice."
+msgstr "Digite a nova senha, duas vezes."
+
+msgid "Type a password: the database needs one."
+msgstr "Digite uma senha: o banco de dados precisa de uma."
+
+msgid "Type the PIN."
+msgstr "Digite o PIN."
+
+msgid "Wrong PIN. Try again."
+msgstr "PIN incorreto. Tente de novo."
+
+msgid "The PIN is not text. Try again."
+msgstr "O PIN não é texto. Tente de novo."
+
+msgid "The PINs differ. Type the same PIN again."
+msgstr "Os PINs são diferentes. Digite o mesmo PIN de novo."
+
+msgid "Windows Hello answered once already. Type the master password."
+msgstr "O Windows Hello já respondeu uma vez. Digite a senha mestra."
+
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr "O cofre está desbloqueado. Esta chave também pede a senha mestra."
+
+msgid "Windows Hello was cancelled."
+msgstr "O Windows Hello foi cancelado."
+
+msgid "Windows Hello was cancelled. Try again."
+msgstr "O Windows Hello foi cancelado. Tente de novo."
+
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr "O desbloqueio rápido foi desativado: não pôde mais ser usado."
+
+msgid "Quick unlock is off."
+msgstr "O desbloqueio rápido está desativado."
+
+msgid "The vault changed while Windows Hello was open."
+msgstr "O cofre mudou enquanto o Windows Hello estava aberto."
+
+msgid "URI"
+msgstr "URI"
+
+msgid "password history"
+msgstr "histórico de senhas"
+
+msgid "TOTP code"
+msgstr "código TOTP"
+
+msgid "favorite"
+msgstr "favorito"
+
+msgid "private key"
+msgstr "chave privada"
+
+msgid "card number"
+msgstr "número do cartão"
+
+msgid "card security code"
+msgstr "código de segurança do cartão"
+
+msgid "cardholder name"
+msgstr "nome do titular"
+
+msgid "brand"
+msgstr "bandeira"
+
+msgid "expiry date"
+msgstr "data de expiração"
+
+msgid "first name"
+msgstr "nome"
+
+msgid "middle name"
+msgstr "nome do meio"
+
+msgid "last name"
+msgstr "sobrenome"
+
+msgid "address line 1"
+msgstr "endereço, linha 1"
+
+msgid "address line 2"
+msgstr "endereço, linha 2"
+
+msgid "address line 3"
+msgstr "endereço, linha 3"
+
+msgid "city"
+msgstr "cidade"
+
+msgid "state"
+msgstr "estado"
+
+msgid "postal code"
+msgstr "código postal"
+
+msgid "country"
+msgstr "país"
+
+msgid "company"
+msgstr "empresa"
+
+msgid "email"
+msgstr "e-mail"
+
+msgid "phone"
+msgstr "telefone"
+
+msgid "social security number"
+msgstr "número do seguro social"
+
+msgid "passport number"
+msgstr "número do passaporte"
+
+msgid "licence number"
+msgstr "número da carteira de motorista"
+
+msgid "hidden field {name}"
+msgstr "campo oculto {name}"
+
+msgid "checkbox {name}"
+msgstr "caixa de seleção {name}"
+
 msgid "Not moved: {count} earlier version(s), kept with the original."
 msgstr "Não movido: {count} versão(ões) anterior(es), mantida(s) com o original."
 

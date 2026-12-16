@@ -22,6 +22,7 @@ use std::sync::Arc;
 use chaveiro_platform::tpm::{
     ECDSA_P256, P256_SIGNATURE_LENGTH, TpmFailure, TpmKeyDescription, TpmKeyStore,
 };
+use chaveiro_prompt_proto::Rejection;
 use chaveiro_ssh_parse::SignFlags;
 use chaveiro_ssh_parse::wire::Writer;
 use sha2::{Digest, Sha256};
@@ -286,7 +287,7 @@ impl TpmKeySource {
         let mut stopped: Option<DeviceError> = None;
         let asked = pins.ask(&PinQuestion { retries: None }, cancelled, &mut |typed| {
             let Ok(pin) = std::str::from_utf8(typed) else {
-                return PinCheck::Rejected("The PIN is not text. Try again.".to_owned());
+                return PinCheck::Rejected(Rejection::PinNotText.english().to_owned());
             };
             match self.store.sign_digest(name, digest, Some(pin)) {
                 Ok(raw) => {
@@ -295,7 +296,9 @@ impl TpmKeySource {
                 }
                 // Each wrong PIN counts against the TPM's lockout, shared with everything
                 // else the TPM guards: the dialog says so once it is close, not here.
-                Err(TpmFailure::WrongPin) => PinCheck::Rejected("Wrong PIN. Try again.".to_owned()),
+                Err(TpmFailure::WrongPin) => {
+                    PinCheck::Rejected(Rejection::WrongPin.english().to_owned())
+                }
                 Err(failure) => {
                     stopped = Some(self.device_error(&failure));
                     PinCheck::Stop

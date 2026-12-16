@@ -257,10 +257,15 @@ fn a_pick_of_target_sets_the_sources_secrets_aside_and_names_what_it_leaves_out(
     let prompt::Action::MoveItem { left_behind, .. } = &shown[0].action else {
         panic!("(dialog): expected a move | received: {:?}", shown[0].action);
     };
-    for expected in ["user name", "notes"] {
+    for (expected, part) in
+        [("user name", prompt::ItemPart::UserName), ("notes", prompt::ItemPart::Notes)]
+    {
         assert!(
-            left_behind.contains(&prompt::LeftBehind::LeftOut { what: expected.to_owned() }),
-            "(dialog): expected {expected:?} left out | received: {left_behind:?}"
+            left_behind.contains(&prompt::LeftBehind::LeftOut {
+                what: expected.to_owned(),
+                part: Some(part)
+            }),
+            "(dialog): expected {expected:?} left out, with its part | received: {left_behind:?}"
         );
     }
     let audit = moving.audit();

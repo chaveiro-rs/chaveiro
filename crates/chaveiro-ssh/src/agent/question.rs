@@ -49,17 +49,52 @@ pub struct Question {
     pub unapproved_source: Option<proto::UnapprovedVaultSource>,
 }
 
+/// What the user reads when an answer is not taken: the agent's English sentence and, for
+/// the sentences a terminal client words in its own language, the reason as a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    /// The sentence, in English: what a dialog and an older client show.
+    pub message: String,
+    /// The same as a value, when it is one of the sentences with a reason.
+    pub reason: Option<proto::Rejection>,
+}
+
+impl Said {
+    /// A sentence from a source that has only words, such as a line a device or a system
+    /// check made up. It carries the reason when the words are exactly those of one, and
+    /// is shown as it is wherever it goes otherwise (a line with a count in it, say).
+    #[must_use]
+    pub fn words(message: impl Into<String>) -> Self {
+        let message = message.into();
+        let reason = proto::Rejection::from_english(&message);
+        Self { message, reason }
+    }
+
+    /// The verdict that shows it and asks again.
+    #[must_use]
+    pub fn rejected(self) -> proto::Verdict {
+        proto::Verdict::Rejected { message: self.message, reason: self.reason }
+    }
+}
+
+impl From<proto::Rejection> for Said {
+    /// The reason, with its English sentence beside it.
+    fn from(reason: proto::Rejection) -> Self {
+        Self { message: reason.english().to_owned(), reason: Some(reason) }
+    }
+}
+
 /// What the caller makes of one approving answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Judgement {
     /// The answer did what was asked. The dialog closes.
     Accept,
     /// The secret was wrong. The user reads the text and may try again.
-    Wrong(String),
+    Wrong(Said),
     /// The answer did not do it, through no fault of what the user typed: a quick unlock
     /// that failed. The user reads the text and goes on with the password; the attempt is
     /// not counted as a wrong one.
-    Retry(String),
+    Retry(Said),
     /// Nothing the user types can help: the dialog closes with this reason.
     Stop(String),
 }
@@ -114,14 +149,16 @@ impl QuestionOutcome {
     }
 }
 
-const fn answer_required_message(ask: proto::Ask) -> &'static str {
+/// What the user reads when an answer to `ask` holds no secret. A yes or no has no reason:
+/// it needs no secret.
+fn answer_required(ask: proto::Ask) -> Said {
     match ask {
-        proto::Ask::MasterPassword => "Type the master password.",
-        proto::Ask::Passphrase => "Type the passphrase.",
-        proto::Ask::Code => "Type the code.",
-        proto::Ask::NewPassword => "Type the new password, twice.",
-        proto::Ask::Pin => "Type the PIN.",
-        proto::Ask::Confirm => "",
+        proto::Ask::MasterPassword => proto::Rejection::TypeMasterPassword.into(),
+        proto::Ask::Passphrase => proto::Rejection::TypePassphrase.into(),
+        proto::Ask::Code => proto::Rejection::TypeCode.into(),
+        proto::Ask::NewPassword => proto::Rejection::TypeNewPassword.into(),
+        proto::Ask::Pin => proto::Rejection::TypePin.into(),
+        proto::Ask::Confirm => Said { message: String::new(), reason: None },
     }
 }
 
@@ -204,25 +241,23 @@ impl Agent {
                 response.secret.as_ref().is_some_and(|secret| !secret.expose().is_empty());
             let checked = check_may_answer && response.quick_unlock.is_some();
             if ask.needs_secret() && !has_answer && !checked {
-                return proto::Verdict::Rejected {
-                    message: answer_required_message(ask).to_owned(),
-                };
+                return answer_required(ask).rejected();
             }
             match judge(&response) {
                 Judgement::Accept => {
                     ended = Some(QuestionOutcome::Accepted);
                     proto::Verdict::Accepted
                 }
-                Judgement::Wrong(message) => {
+                Judgement::Wrong(said) => {
                     wrong_attempts += 1;
                     if wrong_attempts >= MAX_SECRET_ATTEMPTS {
                         ended = Some(QuestionOutcome::TooManyAttempts);
                         proto::Verdict::Cancelled
                     } else {
-                        proto::Verdict::Rejected { message }
+                        said.rejected()
                     }
                 }
-                Judgement::Retry(message) => proto::Verdict::Rejected { message },
+                Judgement::Retry(said) => said.rejected(),
                 Judgement::Stop(reason) => {
                     ended = Some(QuestionOutcome::Stopped(reason));
                     proto::Verdict::Cancelled
