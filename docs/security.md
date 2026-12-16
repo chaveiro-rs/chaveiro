@@ -2948,7 +2948,10 @@ How it differs from the Windows steps above:
   seals the vault's keys, so the envelope, its limits, the record of the last password and
   the refusals are the ones of Windows. The secret, the key derived from it and the vault
   key live in the [sealed session](#the-agent-process) while they are in use and are wiped
-  after, and a test checks that no unwiped copy of them is left in freed memory.
+  after. A test checks, with the real Secure Enclave on the macOS CI runner, that the copies
+  of them in the agent's own memory are wiped when freed. It cannot see the memory Apple's
+  frameworks allocate for the decryption: the agent wipes the copy of the result that Core
+  Foundation hands it, but what the framework freed before that is not watched.
 - **Why ECIES, not a bare ECDH.** An ECDH agreement with a fixed point stored on disk would
   give the same secret to anyone who knows the public key and the stored point, with no use
   of the chip. ECIES makes the chip's private key the only way to the plaintext. A
@@ -2962,9 +2965,20 @@ How it differs from the Windows steps above:
   the check that Windows needs for its prompt does not apply: `chaveiro vault unlock` and
   the window's **Unlock** ask for Touch ID first and fall back to the master password
   dialog, with one line saying why, when it is cancelled or fails.
-- **One key per vault.** Each vault has its own enclave key and ciphertext. Another vault's
-  ciphertext does not open with this vault's key, and approving Touch ID for one vault
-  unlocks no other.
+- **One key per vault.** Each vault has its own enclave key and ciphertext. What the chip
+  decrypts is the secret followed by the vault's credential name, and the agent checks the
+  name after decrypting. A ciphertext copied under another vault's name, or an envelope with
+  no key made for it, then fails with the reason and keeps the envelope and the key
+  material, where a key the chip no longer opens deletes them. Approving Touch ID for one
+  vault unlocks no other.
+- **Turning it on again.** A new key is made before the new envelope is written, and that
+  write can fail. The keys of earlier enrolments stay, each tied to the envelope it was made
+  for, until an unlock with the newest one shows it is the envelope in use; at most three
+  are kept. A failed write leaves the old envelope with its own key.
+- **A load that fails for another reason.** Only the codes that mean the blob is no key (a
+  bad parameter, a blob that does not decode, an item that is not found) delete the
+  envelope. Any other failure of the framework to load the key is a failure of that unlock
+  only: quick unlock stays on, and the next unlock tries again.
 - **A new fingerprint.** `biometryCurrentSet` ties the key to the fingerprints enrolled when
   it was made. Enrolling another finger, or removing all of them, makes the chip refuse the
   key. The next unlock then deletes the envelope and the key material, says "Quick unlock
@@ -2987,6 +3001,10 @@ What you give up, which `chaveiro vault quick-unlock enable` says before you tur
   key is tied to your account, not to chaveiro: such a program can start the same prompt
   and, if you touch the sensor, get the secret that opens the vault's copy on the device.
   Touch the sensor only after you asked chaveiro to unlock.
+- **Root can do what you can.** A process running as root can read and replace the key
+  material in the credential store, run code as your user to raise the Touch ID prompt, and
+  read the agent's memory while the vault is unlocked. Touch ID does not protect an unlocked
+  vault, or a Mac whose root is not yours, from them.
 - **Quick unlock turns off after `quick_unlock_max_age`** and at logout, and you turn it on
   again with the master password; a restart needs the password first when
   `quick_unlock_after_restart = false`.
