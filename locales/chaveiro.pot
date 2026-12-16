@@ -56,7 +56,7 @@ msgid "Save an OpenSSH private key file in the vault and serve it now.\nAn encry
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Make an ECDSA P-256 key in the computer's TPM (Windows), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
+msgid "Make an ECDSA P-256 key in the computer's TPM (Windows, Linux), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs

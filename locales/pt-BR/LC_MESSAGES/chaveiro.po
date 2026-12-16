@@ -44,8 +44,8 @@ msgstr "Cria uma chave Ed25519 nova no cofre, aprovada no diálogo do\nagente, e
 msgid "Save an OpenSSH private key file in the vault and serve it now.\nAn encrypted file is decrypted here, its passphrase typed without\necho; the vault keeps the key under its own encryption"
 msgstr "Salva no cofre um arquivo de chave privada OpenSSH e a serve agora.\nUm arquivo criptografado é descriptografado aqui, com a frase secreta\ndigitada sem eco; o cofre guarda a chave sob a criptografia dele"
 
-msgid "Make an ECDSA P-256 key in the computer's TPM (Windows), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
-msgstr "Cria uma chave ECDSA P-256 no TPM do computador (Windows), aprovada\nno diálogo do agente, e a serve agora. A chave não sai do TPM; com\n--pin, cada assinatura pede um PIN digitado no diálogo"
+msgid "Make an ECDSA P-256 key in the computer's TPM (Windows, Linux), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
+msgstr "Cria uma chave ECDSA P-256 no TPM do computador (Windows, Linux), aprovada\nno diálogo do agente, e a serve agora. A chave não sai do TPM; com\n--pin, cada assinatura pede um PIN digitado no diálogo"
 
 msgid "Make an ECDSA P-256 key in this Mac's Secure Enclave, approved in\nthe agent's dialog, and serve it now. The key cannot leave the\nchip; each signature asks for Touch ID or the login password, or\nwith --access biometry for Touch ID alone"
 msgstr "Cria uma chave ECDSA P-256 no Secure Enclave deste Mac, aprovada\nno diálogo do agente, e a serve agora. A chave não pode sair do\nchip; cada assinatura pede Touch ID ou a senha de login, ou,\ncom --access biometry, só o Touch ID"

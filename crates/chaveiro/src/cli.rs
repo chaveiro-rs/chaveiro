@@ -77,7 +77,7 @@ pub fn usage() -> String {
         ),
         (
             "  ssh new <name> --source tpm",
-            tr!("Make an ECDSA P-256 key in the computer's TPM (Windows), approved\n\
+            tr!("Make an ECDSA P-256 key in the computer's TPM (Windows, Linux), approved\n\
                  in the agent's dialog, and serve it now. The key cannot leave the\n\
                  TPM; with --pin, each signature asks for a PIN typed in the dialog"),
         ),
