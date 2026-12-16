@@ -196,7 +196,7 @@ impl Agent {
         // A prompter that does not know the field would refuse the whole request.
         let quick_unlock = question.quick_unlock.filter(|_| approver.runs_quick_unlock());
         let quick_unlock_notice =
-            question.quick_unlock_notice.filter(|_| approver.runs_quick_unlock());
+            question.quick_unlock_notice.filter(|_| approver.shows_quick_unlock_notice());
         // An unlock the system check answers carries no password.
         let check_may_answer =
             quick_unlock.as_ref().is_some_and(|check| check.mode == proto::QuickUnlockMode::Unlock);
