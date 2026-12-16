@@ -923,6 +923,10 @@ impl Dialog {
     /// the dialog refuses as soon as the check returns; the line under the waiting one
     /// says so and stands out.
     fn waits_for_hello(&self) -> bool {
+        if self.asking_daemon.load(std::sync::atomic::Ordering::Relaxed) {
+            self.refuse_while_daemon_asks();
+            return true;
+        }
         if !self.hello_pending() {
             return false;
         }
@@ -935,6 +939,25 @@ impl Dialog {
             self.banner.say(&window, quick_unlock::refused_waiting());
         }
         true
+    }
+
+    /// The user refused while the daemon's Touch ID sheet is up. The sheet is the system's
+    /// and the dialog cannot close it, so the refusal waits, as for Windows Hello, but it
+    /// goes to the daemon now: the sheet may still succeed, and the daemon then signs
+    /// nothing. The dialog ends with the daemon's verdict, whatever it is.
+    fn refuse_while_daemon_asks(&self) {
+        let sent = self.session().refuse_while_daemon_checks();
+        if let Err(error) = sent {
+            self.fail(format!(
+                "(refusal to the daemon): expected it to be written | received: {error}"
+            ));
+            return;
+        }
+        self.refusal().get_or_insert_with(Instant::now);
+        if let Some(window) = self.window.upgrade() {
+            window.set_hello_cancel_hint(quick_unlock::refused_waiting_for_touch_id().into());
+            window.set_hello_cancel_stressed(true);
+        }
     }
 
     fn refusal(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {

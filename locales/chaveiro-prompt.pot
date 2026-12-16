@@ -83,6 +83,10 @@ msgstr ""
 msgid "Cancel the Touch ID prompt to type the master password"
 msgstr ""
 
+#: crates/chaveiro-prompt/src/quick_unlock.rs
+msgid "Refused. Close the Touch ID prompt to finish."
+msgstr ""
+
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Scroll to the end of the list to enable {button}."
 msgstr ""

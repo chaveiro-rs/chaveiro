@@ -107,8 +107,10 @@ In `unlock-in-daemon` mode (Touch ID on a Mac) the daemon asks the system itself
 prompter signs nothing. It shows a button, held until pressed, and answers
 `{"outcome":"pressed"}` with the decision. The daemon then runs the check and answers with
 the verdict: accepted, or a rejection whose message says why Touch ID did not unlock, after
-which the prompter shows the password field. The stock daemon sends this mode only to the
-stock prompter.
+which the prompter shows the password field. A user who refuses while the check runs gets a
+second response, `deny`, written at once, behind the `pressed` one: the daemon reads it
+after the check ends and, even if the check unlocked, signs nothing. The prompter then
+ends with the daemon's verdict. The stock daemon sends this mode only to the stock prompter.
 
 A request that takes a vault's master password or new password may carry
 `unapproved-source`: the vault reads a server, account or database that no configuration

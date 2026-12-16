@@ -248,7 +248,11 @@ until you press it. The press, or the burst button, which reads "Touch ID · all
 for Touch ID…", holds its time as it does for Windows Hello, and waits for the agent's
 verdict. The agent raises the sheet, and on a cancel or a failure it refuses the answer
 with one line ("Touch ID was cancelled.") and the dialog shows the password field again.
-The example `git-signature-vault-touch-id.json` shows it.
+A refusal (Deny, Escape, closing the window) made while the sheet is up is kept, as for
+Windows Hello: the dialog says "Refused. Close the Touch ID prompt to finish.", sends the
+refusal to the agent at once, and closes with the agent's verdict. The agent reads the
+refusal once the sheet ends, so a sheet that succeeds still signs nothing. The unlock it
+did stays, and is recorded as it happened. The example `git-signature-vault-touch-id.json` shows it.
 
 ## Language
 

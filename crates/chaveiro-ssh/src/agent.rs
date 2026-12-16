@@ -1382,6 +1382,11 @@ impl Agent {
         event.approval = Some(approval.to_owned());
         let started = Instant::now();
         let signed = match key {
+            // A dialog can take long, and a quick unlock's system prompt runs inside the
+            // daemon without watching the client: the client may have gone before the
+            // answer. Nobody is there to receive a signature, and the record must not say
+            // a key signed for a request that was withdrawn.
+            KeyAtHand::Material(_) if cancelled() => Err((AuditOutcome::Denied, "cancelled", None)),
             KeyAtHand::Material(material) => {
                 sign(material, data, flags).map_err(|error| match error {
                     SignError::Sha1Refused => (AuditOutcome::Failed, "sha1-refused", None),
@@ -1697,6 +1702,10 @@ impl Agent {
                 return proto::Verdict::Cancelled;
             }
             if response.decision == proto::Decision::Deny {
+                // A refusal can arrive after an approval of the same dialog: one made while
+                // a check of the daemon's was up (Touch ID's sheet) is read once it ends.
+                // The approval is withdrawn; an unlock the check did stays.
+                approved = None;
                 stopped = Some((AuditOutcome::Denied, USER_DENIED));
                 return proto::Verdict::Accepted;
             }

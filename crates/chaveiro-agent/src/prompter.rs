@@ -464,7 +464,17 @@ fn converse(
                 // reader, and that is allowed.
                 let _ = proto::write_message(stdin, &verdict);
                 match verdict {
-                    Verdict::Accepted => return AskOutcome::Answered,
+                    Verdict::Accepted => {
+                        // `respond` may have run for long, with the user in front of the
+                        // dialog: Touch ID's sheet runs inside it. A refusal made meanwhile
+                        // waits in the pipe, and counts: the approval above is withdrawn.
+                        if let Ok(Ok(refusal)) = responses.try_recv()
+                            && refusal.decision == proto::Decision::Deny
+                        {
+                            let _ = respond(refusal);
+                        }
+                        return AskOutcome::Answered;
+                    }
                     Verdict::Cancelled => return AskOutcome::Cancelled,
                     Verdict::Rejected { .. } => {}
                 }
@@ -595,6 +605,27 @@ mod tests {
         let (outcome, seen) = ask_with("secret:hunter2", 10_000, &|| false, |_| Verdict::Accepted);
         assert_eq!(outcome, AskOutcome::Answered);
         assert_eq!(seen, [(Decision::Approve, Some("hunter2".to_owned()))]);
+    }
+
+    /// The agent's judgement of an answer can take long, with the user in front of the
+    /// dialog (Touch ID's sheet): a refusal made meanwhile waits in the pipe, and the agent
+    /// reads it once the answer was accepted, so it can withdraw the approval.
+    #[test]
+    fn a_refusal_that_waited_in_the_pipe_behind_an_accepted_answer_reaches_the_agent() {
+        let (outcome, seen) = ask_with("approve+then-deny", 10_000, &|| false, |response| {
+            if response.decision == Decision::Approve {
+                // The sheet: long enough for the prompter's refusal to be read.
+                thread::sleep(Duration::from_millis(500));
+            }
+            Verdict::Accepted
+        });
+
+        assert_eq!(outcome, AskOutcome::Answered);
+        assert_eq!(
+            seen,
+            [(Decision::Approve, None), (Decision::Deny, None)],
+            "(answers after a refusal behind an approval): expected the approval, then the refusal"
+        );
     }
 
     #[test]

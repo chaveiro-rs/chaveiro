@@ -3006,7 +3006,11 @@ How it differs from the Windows steps above:
   field is empty, tells the agent, which raises the sheet itself and answers when it ends.
   The dialog keeps its time while the sheet is up, as it does for Windows Hello. If the
   sheet is cancelled or fails, the dialog goes back to the password field with one line
-  saying why. A prompter other than chaveiro's own gets the password field alone.
+  saying why. A refusal made while the sheet is up is kept: the agent reads it once the
+  sheet ends and signs nothing, even if the sheet succeeded, and records the `sign` as
+  denied by the user. The unlock stays, since the sheet did it. A client that goes away
+  while the sheet is up gets no signature either: the `sign` is recorded as cancelled, not
+  allowed. A prompter other than chaveiro's own gets the password field alone.
 
 What you give up, which `chaveiro vault quick-unlock enable` says before you turn it on:
 

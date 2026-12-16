@@ -68,6 +68,13 @@ pub fn cancel_touch_id_for_password() -> &'static str {
     tr!("Cancel the Touch ID prompt to type the master password")
 }
 
+/// The line under [`waiting_for_touch_id`] once the user refused: the daemon has the
+/// refusal, and the dialog ends when the sheet does, whatever the sheet answers.
+#[must_use]
+pub fn refused_waiting_for_touch_id() -> &'static str {
+    tr!("Refused. Close the Touch ID prompt to finish.")
+}
+
 /// A key the system keeps, ready to sign.
 pub trait HelloKey {
     /// Signs `challenge`; the system shows its prompt over `window` (an `HWND`).

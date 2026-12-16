@@ -1518,6 +1518,62 @@ fn a_touch_id_press_tells_the_daemon_and_waits_for_its_verdict() {
     );
 }
 
+/// A refusal (deny, Escape, closing the window) made while the daemon's Touch ID sheet is up
+/// is kept, as for Windows Hello: it goes to the daemon at once, so a sheet that then
+/// succeeds approves nothing, and the dialog ends with the daemon's verdict, whatever it is.
+#[test]
+fn a_refusal_while_the_touch_id_sheet_is_up_reaches_the_daemon_and_ends_the_dialog() {
+    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let name = "git-signature-vault-touch-id.json";
+    let verdicts = [
+        ("the sheet succeeds", Verdict::Accepted),
+        (
+            "the sheet is cancelled",
+            Verdict::Rejected { message: "Touch ID was cancelled.".into(), reason: None },
+        ),
+        ("the daemon gives up", Verdict::Cancelled),
+    ];
+    let mut failures = Vec::new();
+    for (attempt, refuse) in refusals() {
+        for (outcome, verdict) in verdicts.clone() {
+            let place =
+                format!("(request {name}, {attempt} while the sheet is up, then {outcome})");
+            let hello = FakeHello::with_key(&credential_of(name));
+            let opened = open_dialog(&display, name, true, &hello, hold_over());
+            opened.window.invoke_use_hello();
+
+            refuse(&opened);
+            refuse(&opened);
+
+            let state = (hello_state(&opened), opened.window.get_hello_cancel_hint().to_string());
+            let expected =
+                ((true, true, true, 2), quick_unlock::refused_waiting_for_touch_id().to_owned());
+            if state != expected {
+                failures.push(format!(
+                    "{place}: expected ((waiting, line stands out, visible, answers), line) = \
+                     {expected:?} | received: {state:?}"
+                ));
+            }
+            opened.dialog.verdict(verdict);
+            let ended = (decisions_sent(&opened), opened.window.window().is_visible());
+            // The press carried the check's answer; the refusal went once, after it.
+            let expected = ((vec![Decision::Approve, Decision::Deny], true), false);
+            if ended != expected {
+                failures.push(format!(
+                    "{place}: expected ((decisions, a check answer sent), visible) = \
+                     {expected:?} | received: {ended:?}"
+                ));
+            }
+        }
+    }
+    let logged = display.take_log();
+    assert!(
+        logged.is_empty(),
+        "(request {name}): expected Slint to log nothing | received: {logged:?}"
+    );
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// While the daemon's Touch ID sheet is up the dialog's time waits, as it does for Windows
 /// Hello, and runs again once the daemon answers.
 #[test]

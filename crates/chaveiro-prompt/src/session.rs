@@ -50,6 +50,9 @@ pub struct Session<W> {
     verdict_expected: bool,
     answers: W,
     phase: Phase,
+    /// The user refused while the daemon was checking an answer (Touch ID's sheet): the
+    /// refusal is with the daemon, and whatever it answers ends the session.
+    refused_while_checking: bool,
 }
 
 impl<W: Write> Session<W> {
@@ -67,6 +70,7 @@ impl<W: Write> Session<W> {
             verdict_expected,
             answers,
             phase: Phase::Asking,
+            refused_while_checking: false,
         }
     }
 
@@ -175,8 +179,37 @@ impl<W: Write> Session<W> {
         Ok(Step::Finish)
     }
 
+    /// The user refused while the daemon checks the press of a check it runs itself
+    /// (Touch ID's sheet, which the dialog cannot close). The refusal goes to the daemon
+    /// now, ahead of the sheet's outcome, so a check that then succeeds signs nothing, and
+    /// the session ends with the daemon's verdict whatever it is. Sent once; does nothing
+    /// outside such a wait.
+    pub fn refuse_while_daemon_checks(&mut self) -> io::Result<()> {
+        if self.phase != Phase::AwaitingVerdict
+            || self.check != Some(QuickUnlockMode::UnlockInDaemon)
+            || self.refused_while_checking
+        {
+            return Ok(());
+        }
+        let response = PromptResponse {
+            id: self.id.clone(),
+            decision: Decision::Deny,
+            secret: None,
+            retention: None,
+            burst: false,
+            quick_unlock: None,
+        };
+        write_message(&mut self.answers, &response)?;
+        self.refused_while_checking = true;
+        Ok(())
+    }
+
     /// The daemon replied to an answer.
     pub fn verdict(&mut self, verdict: Verdict) -> Step {
+        // The refusal is already with the daemon: no password field to retry in.
+        if self.refused_while_checking {
+            return self.finish();
+        }
         match verdict {
             Verdict::Rejected { message, .. } if self.phase == Phase::AwaitingVerdict => {
                 self.phase = Phase::Asking;
@@ -519,6 +552,57 @@ mod tests {
         assert!(responses[0].burst, "(press): expected the burst chosen with it");
         assert_eq!(responses[1].quick_unlock, None, "(password answer): expected no check");
         assert_eq!(responses[1].secret.as_ref().map(Secret::expose), Some("open sesame"));
+    }
+
+    /// A refusal made while Touch ID's sheet is up goes to the daemon at once, once, and
+    /// the session ends with whatever the daemon answers: a sheet that succeeds later
+    /// approves nothing.
+    #[test]
+    fn a_refusal_while_the_daemon_checks_goes_ahead_of_its_verdict_and_ends_the_session() {
+        let accepted = Verdict::Accepted;
+        let cancelled_sheet =
+            Verdict::Rejected { message: "Touch ID was cancelled.".into(), reason: None };
+        for verdict in [accepted, cancelled_sheet, Verdict::Cancelled] {
+            let mut session =
+                Session::new(&with_check(QuickUnlockMode::UnlockInDaemon), Vec::new(), true);
+            assert_eq!(
+                session.checked(QuickUnlockAnswer::Pressed, false).ok(),
+                Some(Step::AwaitVerdict)
+            );
+
+            session.refuse_while_daemon_checks().expect("the refusal is written");
+            session.refuse_while_daemon_checks().expect("the second refusal is not written");
+
+            assert_eq!(
+                session.verdict(verdict.clone()),
+                Step::Finish,
+                "(verdict {verdict:?} after a refusal): expected the session to end"
+            );
+            let decisions: Vec<_> =
+                written(&session).iter().map(|response| response.decision).collect();
+            assert_eq!(
+                decisions,
+                [Decision::Approve, Decision::Deny],
+                "(answers after a refusal, verdict {verdict:?}): expected the press, then one refusal"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_outside_a_daemon_check_is_not_sent_ahead() {
+        let mut asking =
+            Session::new(&with_check(QuickUnlockMode::UnlockInDaemon), Vec::new(), true);
+        asking.refuse_while_daemon_checks().expect("nothing to write");
+        assert_eq!(written(&asking), [], "(refusal before any press): expected no answer");
+
+        let mut password = Session::new(&request(Ask::MasterPassword), Vec::new(), true);
+        assert_eq!(password.approve("wrong".into(), 0, false).ok(), Some(Step::AwaitVerdict));
+        password.refuse_while_daemon_checks().expect("nothing to write");
+        assert_eq!(
+            written(&password).len(),
+            1,
+            "(refusal while the daemon checks a password): expected no extra answer"
+        );
     }
 
     #[test]

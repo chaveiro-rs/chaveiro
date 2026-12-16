@@ -77,6 +77,9 @@ struct ScriptedApproverState {
     verdicts: Vec<proto::Verdict>,
     while_next_is_open: Option<WhileOpen>,
     after_next_is_accepted: Option<WhileOpen>,
+    /// The user refuses while the next answer is judged, as in the daemon's Touch ID sheet:
+    /// the refusal reaches the agent after its approval, as the pipe delivers it.
+    refuses_after_next_acceptance: bool,
     runs_quick_unlock: bool,
     offers_daemon_quick_unlock: bool,
     names_vaults: bool,
@@ -95,6 +98,7 @@ impl ScriptedApprover {
             verdicts: Vec::new(),
             while_next_is_open: None,
             after_next_is_accepted: None,
+            refuses_after_next_acceptance: false,
             runs_quick_unlock: false,
             offers_daemon_quick_unlock: false,
             names_vaults: false,
@@ -110,6 +114,12 @@ impl ScriptedApprover {
     /// the agent's judgement of the answer and the signature.
     fn after_next_answer_is_accepted(&self, event: impl FnOnce() + Send + 'static) {
         self.0.lock().unwrap().after_next_is_accepted = Some(WhileOpen(Box::new(event)));
+    }
+
+    /// The user refuses while the agent judges the next answer, and the refusal is read
+    /// after the agent accepted that answer.
+    fn refuse_while_the_next_answer_is_judged(&self) {
+        self.0.lock().unwrap().refuses_after_next_acceptance = true;
     }
 
     fn script(&self, dialog: Dialog) {
@@ -220,6 +230,18 @@ impl Approver for ScriptedApprover {
             };
             if let Some(WhileOpen(event)) = after_accepted {
                 event();
+            }
+            let refuses_late = verdict == proto::Verdict::Accepted
+                && std::mem::take(&mut self.0.lock().unwrap().refuses_after_next_acceptance);
+            if refuses_late {
+                respond(proto::PromptResponse {
+                    id: request.id.clone(),
+                    decision: proto::Decision::Deny,
+                    secret: None,
+                    retention: None,
+                    burst: false,
+                    quick_unlock: None,
+                });
             }
             match verdict {
                 proto::Verdict::Accepted => return AskOutcome::Answered,
@@ -3491,6 +3513,73 @@ fn a_locked_vault_key_offers_touch_id_as_a_button_and_a_press_signs() {
     assert_eq!(
         (signed.action, signed.outcome, signed.approval.as_deref()),
         (AuditAction::Sign, AuditOutcome::Allowed, Some("quick-unlock"))
+    );
+}
+
+/// The user refuses while Touch ID's sheet is up. The sheet runs inside the daemon, which
+/// reads the refusal once it ends: a sheet that succeeded signs nothing, and the sign is
+/// recorded as the user's refusal. The unlock the sheet did stays, and is recorded.
+#[test]
+fn a_refusal_made_while_the_touch_id_sheet_was_up_signs_nothing() {
+    let touch_id = FakeVaultQuickUnlock::in_the_daemon();
+    let (harness, unlocked) = sealed_vault_key_with_touch_id(Harness::new(), Vec::new(), &touch_id);
+    harness.approver.answer(checked(proto::QuickUnlockAnswer::Pressed));
+    harness.approver.refuse_while_the_next_answer_is_judged();
+    let blob = fixture_public_blob("id_ed25519_plain");
+
+    let reply = call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0));
+
+    assert_failure(&reply);
+    let signed: Vec<_> = harness
+        .audit
+        .events()
+        .into_iter()
+        .filter(|event| event.action == AuditAction::Sign)
+        .map(|event| (event.outcome, event.reason))
+        .collect();
+    assert_eq!(
+        signed,
+        [(AuditOutcome::Denied, Some(USER_DENIED.to_owned()))],
+        "(sign records after a refusal during the sheet): expected one, denied by the user"
+    );
+    assert!(unlocked.load(Ordering::SeqCst), "(vault): expected the sheet's unlock to stay");
+    assert_eq!(
+        touch_id.records().iter().map(|record| record.outcome).collect::<Vec<_>>(),
+        [AuditOutcome::Allowed],
+        "(unlock records): expected the sheet's unlock recorded as it happened"
+    );
+}
+
+/// The client of a request goes away while the dialog is open, and the daemon's own system
+/// prompt runs without watching it. The key is not used, whatever the dialog answered.
+#[test]
+fn a_request_withdrawn_while_its_dialog_was_open_is_not_signed() {
+    let touch_id = FakeVaultQuickUnlock::in_the_daemon();
+    let (harness, _unlocked) =
+        sealed_vault_key_with_touch_id(Harness::new(), Vec::new(), &touch_id);
+    harness.approver.answer(checked(proto::QuickUnlockAnswer::Pressed));
+    let client_left = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    harness.approver.after_next_answer_is_accepted({
+        let client_left = Arc::clone(&client_left);
+        move || client_left.store(true, Ordering::SeqCst)
+    });
+    let blob = fixture_public_blob("id_ed25519_plain");
+    let mut body = sign_request(&blob, &sshsig_data("git"), 0);
+
+    let reply = call_with(&mut harness.local(), &mut body, &|| client_left.load(Ordering::SeqCst));
+
+    assert_failure(&reply);
+    let signed: Vec<_> = harness
+        .audit
+        .events()
+        .into_iter()
+        .filter(|event| event.action == AuditAction::Sign)
+        .map(|event| (event.outcome, event.reason))
+        .collect();
+    assert_eq!(
+        signed,
+        [(AuditOutcome::Denied, Some("cancelled".to_owned()))],
+        "(sign records after the client left): expected one, cancelled, none allowed"
     );
 }
 
