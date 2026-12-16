@@ -132,6 +132,21 @@ Mac with the first signed build, and the first two with an ad-hoc bundle too:
      "Touch ID · allow …" and starts the sheet. Last, a key whose entry sets
      `gate = "master"` shows the password field alone, and one forwarded from a host its
      entry does not name gets no dialog.
+  7. The login password (#418). With quick unlock on for vault A, set
+     `quick_unlock_login_password` on in the window's Settings page (Vault, "Quick unlock
+     with the login password"). Save: the reload dialog lists the loosening, and after the
+     master password the enrolment dialog opens with the sentence "Any fingerprint enrolled
+     on this Mac, and anyone who knows its login password, unlocks the vault without the
+     master password. A new fingerprint no longer turns quick unlock off." After it,
+     `chaveiro vault quick-unlock` shows `login password  on: the Mac's login password also
+     unlocks the vault`. Lock and unlock: the sheet offers the login password, and typing it
+     opens the vault. Then enrol another finger in System Settings and unlock A: the key
+     still opens (step 4 showed that the fingerprint-only key does not), with the new finger
+     too. Record the sheet's wording and what it offers. Set the setting off again and save: the enrolment dialog opens without
+     that sentence, the sheet no longer offers the login password, and enrolling another
+     finger turns quick unlock off again. Cancel that enrolment dialog once: quick unlock
+     goes off, as the old key still took the login password. Last, with the setting on and
+     the vault locked, turn it off in the page: quick unlock goes off too.
 - **Start at login, ad hoc.** From an ad-hoc bundle `chaveiro autostart enable` writes a
   LaunchAgent; after a logout and login, the agent runs and `chaveiro status` answers.
 

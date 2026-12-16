@@ -608,7 +608,10 @@ a log that cannot be read says why and offers **Try again**.
 - One section per vault, named after it when the agent serves several: when it locks (after
   a time, with the screen, on suspend, on logout), what `chaveiro vault get` needs for a
   secret field, how long a copied secret stays on the clipboard, how often it syncs, and
-  how long quick unlock lasts. Its server or database path is shown, not changed: the agent
+  how long quick unlock lasts, whether it works right after the agent starts and, on a Mac,
+  whether Touch ID quick unlock also opens with the Mac's login password (the row says
+  what that gives up, and changing it with quick unlock on opens the dialog that makes a new
+  key). Its server or database path is shown, not changed: the agent
   opens the vault when it starts, so that one is changed in the file, followed by a restart.
 - **Security**, read only: whether the process protections are in effect, whether unlocked
   secrets are sealed, whether the configuration in force is checked against the one you
@@ -616,8 +619,8 @@ a log that cannot be read says why and offers **Try again**.
 
 A changed row is marked, and the bar under the list says what **Save** would change. A
 change that loosens (a longer lock time, a lock event turned off, a weaker gate for the
-command line, screen capture turned on) is marked **asks first**. **Revert** puts every row
-back.
+command line, screen capture or the login password for Touch ID turned on) is marked
+**asks first**. **Revert** puts every row back.
 
 The window does not write the configuration file. **Save** sends the changes to the agent,
 which writes the file and loads it, keeping its comments; see
