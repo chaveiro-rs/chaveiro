@@ -155,21 +155,55 @@ fn two_databases_get_two_keys_and_the_key_of_one_does_not_open_the_other() {
     assert_ne!(first.credential(), second.credential(), "(credentials): expected two names");
     assert_eq!(material.names().len(), 2, "(stored material): expected two entries");
 
-    // The second database's prompt answered by the first one's key: its secret is not the
-    // one the second envelope was sealed under, so the envelope does not open.
+    // The second database's prompt answered by the first one's key: that key was made for
+    // another envelope, so nothing opens, and nothing is deleted either: a key that is not
+    // this envelope's is not a key that is gone.
     let intruder = first.credential();
     let refused = second.quick_unlock_with(&intruder);
     assert!(
-        matches!(refused, Err(QuickUnlockFailure::Invalidated(_))),
-        "(second database, first database's key): expected Invalidated | received: {refused:?}"
+        matches!(&refused, Err(QuickUnlockFailure::Unavailable(reason)) if reason.contains("this envelope's challenge")),
+        "(second database, first database's key): expected Unavailable naming the challenge | received: {refused:?}"
     );
     assert!(matches!(second.account.state(), VaultState::Locked { .. }));
-    assert!(!second.enrolled(), "(second database): expected its envelope deleted");
+    assert!(second.enrolled(), "(second database): expected its envelope kept");
 
-    // The first is untouched, and the second's material is gone with its envelope.
+    // Both open with their own keys, and both materials are kept.
     first.quick_unlock().unwrap();
-    assert!(first.enrolled());
-    assert_eq!(material.names(), [first.credential()], "(stored material after the refusal)");
+    second.quick_unlock().unwrap();
+    assert_eq!(material.names().len(), 2, "(stored material after the refusal): expected both");
+}
+
+#[test]
+fn an_enable_that_cannot_write_its_envelope_leaves_the_old_one_its_key() {
+    let (_enclave, material, system) = a_mac();
+    let mut vault = TouchIdVault::new("touch-id-failed-commit", &system);
+    vault.enable(FIXTURE_PASSWORD).unwrap();
+    let credential = vault.credential();
+    let old_challenge = material.newest_challenge(&credential).unwrap();
+
+    // Enabling again: the new key is made, then the database is unlocked with the password
+    // while the prompt was open, so the new envelope is refused (superseded).
+    let provider = system.local_provider(&credential).unwrap();
+    let enrolment = vault.account.start_enable_quick_unlock().unwrap();
+    let enrolled =
+        (enrolment.enrol)(FIXTURE_PASSWORD, &*provider, &ProviderContext::default()).unwrap();
+    vault.account.unlock(FIXTURE_PASSWORD).unwrap();
+    let refused = vault.account.finish_enable_quick_unlock(enrolled);
+    assert!(
+        matches!(refused, Err(QuickUnlockFailure::Superseded(_))),
+        "(finish of an enable after an unlock): expected Superseded | received: {refused:?}"
+    );
+    assert_ne!(
+        material.newest_challenge(&credential).unwrap(),
+        old_challenge,
+        "(setup): expected the new key stored before the envelope was refused"
+    );
+
+    // The envelope of the first enable is still there and still opens with its own key.
+    vault.account.lock();
+    assert!(vault.enrolled(), "(old envelope): expected it kept");
+    vault.quick_unlock().expect("(quick unlock with the old envelope): expected it to open");
+    assert_eq!(*vault.forgotten.lock().unwrap(), [] as [String; 0], "(forgotten): expected none");
 }
 
 #[test]
@@ -248,19 +282,33 @@ fn turning_it_off_deletes_the_envelope_and_the_key_material() {
 
 #[test]
 fn a_touch_id_unlock_leaves_no_unwiped_copy_of_the_secret_or_the_database_key() {
+    let (_enclave, material, system) = a_mac();
+    assert_unlock_leaves_no_unwiped_copy("touch-id-freed", &system, &material);
+}
+
+/// Turns Touch ID on for a database over `system`, then unlocks and locks it under the
+/// freed-memory watch, looking for the secret the enclave gives back and for the database
+/// key the envelope seals. The watch is on the allocator of this program: what the
+/// platform's own allocator (Core Foundation's, for the copy of a decryption it makes
+/// before it is wiped) frees is not seen by it.
+fn assert_unlock_leaves_no_unwiped_copy(
+    label: &str,
+    system: &Arc<TouchIdSystem>,
+    material: &SharedMaterialStore,
+) {
     use crate::test_support::freed_memory::unwiped_copies_freed;
 
-    let (_enclave, _material, system) = a_mac();
-    let mut vault = TouchIdVault::new("touch-id-freed", &system);
+    let mut vault = TouchIdVault::new(label, system);
     vault.enable(FIXTURE_PASSWORD).unwrap();
 
     // What the enclave gives back for this database, and the composite key of its password
     // (the SHA-256 of the SHA-256 of it, as KeePass makes it), which the envelope seals.
     let credential = vault.credential();
+    let challenge = material.newest_challenge(&credential).unwrap();
     let secret = system
         .local_provider(&credential)
         .unwrap()
-        .derive(&[7; 32], &ProviderContext::default())
+        .derive(&challenge, &ProviderContext::default())
         .unwrap();
     let composite_key = Sha256::digest(Sha256::digest(FIXTURE_PASSWORD.as_bytes()));
 
@@ -311,6 +359,20 @@ fn the_real_enclave() -> Option<Arc<dyn EnclaveKeys>> {
     }
 }
 
+/// The same watch over the decryption of the real enclave: the copy `decrypt` makes into
+/// Rust's memory, and what the unlock does with it, leave nothing unwiped.
+#[test]
+fn the_real_enclave_decryption_leaves_no_unwiped_copy_of_the_secret_or_the_database_key() {
+    let Some(keys) = the_real_enclave() else { return };
+    let material = SharedMaterialStore::default();
+    let system = Arc::new(TouchIdSystem::with_access(
+        keys,
+        Box::new(material.clone()),
+        EnclaveAccess::Unprompted,
+    ));
+    assert_unlock_leaves_no_unwiped_copy("touch-id-real-freed", &system, &material);
+}
+
 #[test]
 fn the_secure_enclave_of_this_mac_unlocks_a_database_and_keeps_two_databases_apart() {
     let Some(keys) = the_real_enclave() else { return };
@@ -335,14 +397,15 @@ fn the_secure_enclave_of_this_mac_unlocks_a_database_and_keeps_two_databases_apa
     first.quick_unlock().unwrap();
     assert_eq!(first.account.items().unwrap().len(), 5);
 
-    // The key of the first does not open the second's envelope.
+    // The key of the first does not open the second's envelope, and costs it nothing.
     let intruder = first.credential();
     let refused = second.quick_unlock_with(&intruder);
     assert!(
-        matches!(refused, Err(QuickUnlockFailure::Invalidated(_))),
-        "(second database, first database's key): expected Invalidated | received: {refused:?}"
+        matches!(refused, Err(QuickUnlockFailure::Unavailable(_))),
+        "(second database, first database's key): expected Unavailable | received: {refused:?}"
     );
-    assert!(!second.enrolled(), "(second database): expected its envelope deleted");
+    assert!(second.enrolled(), "(second database): expected its envelope kept");
+    second.quick_unlock().unwrap();
     first.account.lock();
     first.quick_unlock().unwrap();
 }

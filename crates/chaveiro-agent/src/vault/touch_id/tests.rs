@@ -43,8 +43,42 @@ fn enrol(system: &TouchIdSystem, credential: &str) -> SecretBytes {
         .expect("(enrol): expected the secret | received: an error")
 }
 
+fn enrol_with(
+    system: &TouchIdSystem,
+    credential: &str,
+    challenge: &[u8; CHALLENGE_LEN],
+) -> SecretBytes {
+    provider(system, credential)
+        .enrol(challenge, &ProviderContext::default())
+        .expect("(enrol): expected the secret | received: an error")
+}
+
 fn derive(system: &TouchIdSystem, credential: &str) -> Result<SecretBytes, ProviderError> {
-    provider(system, credential).derive(&CHALLENGE, &ProviderContext::default())
+    derive_with(system, credential, &CHALLENGE)
+}
+
+fn derive_with(
+    system: &TouchIdSystem,
+    credential: &str,
+    challenge: &[u8; CHALLENGE_LEN],
+) -> Result<SecretBytes, ProviderError> {
+    provider(system, credential).derive(challenge, &ProviderContext::default())
+}
+
+fn only_slots(store: &SharedMaterialStore, credential: &str) -> Vec<Slot> {
+    let stored = store.stored(credential).expect("(stored material): expected an entry");
+    Material::decode(&stored).expect("(stored material): expected it to decode").slots
+}
+
+/// The one key stored for `credential`.
+fn only_slot(store: &SharedMaterialStore, credential: &str) -> Slot {
+    let mut slots = only_slots(store, credential);
+    assert_eq!(slots.len(), 1, "(slots of {credential}): expected one | received: {slots:?}");
+    slots.remove(0)
+}
+
+fn store_slots(store: &SharedMaterialStore, credential: &str, slots: Vec<Slot>) {
+    store.put(credential, &Material { slots }.encode().unwrap());
 }
 
 #[test]
@@ -127,15 +161,137 @@ fn the_ciphertext_of_one_vault_does_not_open_with_the_key_of_another() {
     let setup = setup();
     enrol(&setup.system, VAULT_A);
     enrol(&setup.system, VAULT_B);
-    let a = Material::decode(&setup.store.stored(VAULT_A).unwrap()).unwrap();
-    let b = Material::decode(&setup.store.stored(VAULT_B).unwrap()).unwrap();
+    let a = only_slot(&setup.store, VAULT_A);
+    let b = only_slot(&setup.store, VAULT_B);
     // Vault A's key with what was sealed for vault B.
-    setup.store.put(VAULT_A, &Material { blob: a.blob, sealed: b.sealed }.encode().unwrap());
+    store_slots(&setup.store, VAULT_A, vec![Slot { sealed: b.sealed, ..a }]);
     let outcome = derive(&setup.system, VAULT_A);
     assert!(
         matches!(outcome, Err(ProviderError::Failed { .. })),
         "(derive with another vault's ciphertext): expected Failed | received: {outcome:?}"
     );
+}
+
+#[test]
+fn an_entry_copied_under_another_vaults_name_fails_and_keeps_its_material() {
+    let setup = setup();
+    enrol(&setup.system, VAULT_A);
+    // The same key and ciphertext, as stored under the name of vault B.
+    let stored = setup.store.stored(VAULT_A).unwrap();
+    setup.store.put(VAULT_B, &stored);
+    let outcome = derive(&setup.system, VAULT_B);
+    let Err(ProviderError::Failed { reason }) = outcome else {
+        panic!(
+            "(derive of an entry sealed for another vault): expected Failed | received: {outcome:?}"
+        );
+    };
+    assert!(
+        reason.contains(VAULT_B) && reason.contains("another entry"),
+        "(failure reason): expected the entry named and the mismatch | received: {reason}"
+    );
+    assert_eq!(
+        setup.store.stored(VAULT_B),
+        Some(stored),
+        "(material of the mismatched entry): expected it kept"
+    );
+}
+
+#[test]
+fn a_secret_sealed_without_a_vault_name_fails() {
+    let setup = setup();
+    enrol(&setup.system, VAULT_A);
+    let slot = only_slot(&setup.store, VAULT_A);
+    let sealed = setup.enclave.encrypt(&slot.blob, &[1; SECRET_LENGTH]).unwrap();
+    store_slots(&setup.store, VAULT_A, vec![Slot { sealed, ..slot }]);
+    let outcome = derive(&setup.system, VAULT_A);
+    assert!(
+        matches!(outcome, Err(ProviderError::Failed { .. })),
+        "(derive of a secret with no vault name): expected Failed | received: {outcome:?}"
+    );
+}
+
+#[test]
+fn enrolling_again_keeps_the_key_of_the_envelope_still_in_use() {
+    let setup = setup();
+    let old_challenge = [1; CHALLENGE_LEN];
+    let new_challenge = [2; CHALLENGE_LEN];
+    let old_secret = enrol_with(&setup.system, VAULT_A, &old_challenge);
+    // Enabling again makes a key before the new envelope is written; until an unlock shows
+    // the new envelope is the one in use, the old one (the old challenge) keeps its key.
+    let new_secret = enrol_with(&setup.system, VAULT_A, &new_challenge);
+    assert_ne!(old_secret.expose(), new_secret.expose(), "(second secret): expected a new one");
+    let after_failure = derive_with(&setup.system, VAULT_A, &old_challenge)
+        .expect("(derive of the old envelope after a failed re-enable): expected its secret");
+    assert_eq!(after_failure.expose(), old_secret.expose(), "(old envelope's secret)");
+    assert_eq!(
+        only_slots(&setup.store, VAULT_A).len(),
+        2,
+        "(slots): expected both while the new envelope is not in use"
+    );
+}
+
+#[test]
+fn the_first_unlock_with_the_new_envelope_drops_the_older_keys() {
+    let setup = setup();
+    let old_challenge = [1; CHALLENGE_LEN];
+    let new_challenge = [2; CHALLENGE_LEN];
+    enrol_with(&setup.system, VAULT_A, &old_challenge);
+    let new_secret = enrol_with(&setup.system, VAULT_A, &new_challenge);
+    let derived = derive_with(&setup.system, VAULT_A, &new_challenge).unwrap();
+    assert_eq!(derived.expose(), new_secret.expose());
+    let slots = only_slots(&setup.store, VAULT_A);
+    assert_eq!(
+        slots.iter().map(|slot| slot.challenge).collect::<Vec<_>>(),
+        vec![new_challenge],
+        "(slots after unlocking with the new envelope): expected only its key"
+    );
+    let outcome = derive_with(&setup.system, VAULT_A, &old_challenge);
+    assert!(
+        matches!(outcome, Err(ProviderError::Failed { .. })),
+        "(derive of the replaced envelope): expected Failed | received: {outcome:?}"
+    );
+}
+
+#[test]
+fn an_envelope_with_no_key_of_its_challenge_fails_and_keeps_the_material() {
+    let setup = setup();
+    enrol(&setup.system, VAULT_A);
+    let before = setup.store.stored(VAULT_A).unwrap();
+    let outcome = derive_with(&setup.system, VAULT_A, &[9; CHALLENGE_LEN]);
+    let Err(ProviderError::Failed { reason }) = outcome else {
+        panic!("(derive of an unknown challenge): expected Failed | received: {outcome:?}");
+    };
+    assert!(
+        reason.contains(VAULT_A) && reason.contains("this envelope's challenge"),
+        "(failure reason): expected the entry and the challenge named | received: {reason}"
+    );
+    assert_eq!(setup.store.stored(VAULT_A), Some(before), "(material): expected it kept");
+}
+
+#[test]
+fn only_the_newest_keys_are_kept_when_enabling_keeps_failing() {
+    let setup = setup();
+    for number in 1..=(MAX_SLOTS as u8 + 2) {
+        enrol_with(&setup.system, VAULT_A, &[number; CHALLENGE_LEN]);
+    }
+    let kept: Vec<u8> =
+        only_slots(&setup.store, VAULT_A).iter().map(|slot| slot.challenge[0]).collect();
+    assert_eq!(kept, vec![3, 4, 5], "(kept slots): expected the newest {MAX_SLOTS}");
+}
+
+#[test]
+fn a_store_that_cannot_read_stops_an_enrolment_and_drops_nothing() {
+    let setup = setup();
+    enrol(&setup.system, VAULT_A);
+    let before = setup.store.stored(VAULT_A).unwrap();
+    setup.store.fail_reads();
+    let outcome =
+        provider(&setup.system, VAULT_A).enrol(&[2; CHALLENGE_LEN], &ProviderContext::default());
+    assert!(
+        matches!(outcome, Err(ProviderError::Unavailable { .. })),
+        "(enrol over a store that cannot read): expected Unavailable | received: {outcome:?}"
+    );
+    assert_eq!(setup.store.stored(VAULT_A), Some(before), "(material): expected it kept");
 }
 
 #[test]
@@ -219,8 +375,7 @@ fn a_store_that_cannot_read_is_a_try_later_and_not_a_lost_key() {
 fn a_new_fingerprint_makes_the_key_gone() {
     let setup = setup();
     enrol(&setup.system, VAULT_A);
-    let blob = Material::decode(&setup.store.stored(VAULT_A).unwrap()).unwrap().blob;
-    setup.enclave.invalidate_the_key_of(&blob);
+    setup.enclave.invalidate_the_key_of(&only_slot(&setup.store, VAULT_A).blob);
     let outcome = derive(&setup.system, VAULT_A);
     assert!(
         matches!(outcome, Err(ProviderError::CredentialGone { .. })),
@@ -306,38 +461,77 @@ fn a_store_that_cannot_delete_does_not_stop_forgetting() {
     assert_eq!(setup.store.names(), vec![VAULT_A.to_owned()]);
 }
 
+fn slot(number: u8, blob: Vec<u8>, sealed: Vec<u8>) -> Slot {
+    Slot { challenge: [number; CHALLENGE_LEN], blob, sealed }
+}
+
 #[test]
 fn material_comes_back_as_it_was_encoded() {
-    let material = Material { blob: vec![1, 2, 3], sealed: vec![4, 5] };
+    let material =
+        Material { slots: vec![slot(1, vec![1, 2, 3], vec![4, 5]), slot(2, vec![6], vec![7, 8])] };
     assert_eq!(Material::decode(&material.encode().unwrap()).unwrap(), material);
 }
 
 #[test]
 fn material_that_is_cut_or_of_another_version_is_refused_with_what_was_wrong() {
-    let good = Material { blob: vec![1, 2, 3], sealed: vec![4, 5] }.encode().unwrap();
-    let cases: [(&str, Vec<u8>, &str); 5] = [
+    let good = Material { slots: vec![slot(1, vec![1, 2, 3], vec![4, 5])] }.encode().unwrap();
+    let header = |count: u8| vec![MATERIAL_VERSION, count];
+    let mut cut_slot = header(1);
+    cut_slot.extend_from_slice(&[0; CHALLENGE_LEN - 1]);
+    let mut blob_past_the_end = header(1);
+    blob_past_the_end.extend_from_slice(&[0; CHALLENGE_LEN]);
+    blob_past_the_end.extend_from_slice(&[0, 9, 0, 1, 1, 2]);
+    let mut cipher_past_the_end = header(1);
+    cipher_past_the_end.extend_from_slice(&[0; CHALLENGE_LEN]);
+    cipher_past_the_end.extend_from_slice(&[0, 1, 0, 9, 1, 2]);
+    let mut empty_blob = header(1);
+    empty_blob.extend_from_slice(&[0; CHALLENGE_LEN]);
+    empty_blob.extend_from_slice(&[0, 0, 0, 1, 9]);
+    let cases: [(&str, Vec<u8>, &str); 9] = [
         ("nothing", vec![], "nothing"),
-        ("another version", [vec![2], good[1..].to_vec()].concat(), "version 2"),
-        ("a cut header", vec![1, 0], "a cut-off header"),
-        ("a blob past the end", vec![1, 0, 9, 1, 2], "a blob longer than what is stored"),
-        ("no ciphertext", vec![1, 0, 1, 9], "a blob or a ciphertext of no bytes"),
+        ("another version", [vec![1], good[1..].to_vec()].concat(), "version 1"),
+        ("no count", vec![MATERIAL_VERSION], "a cut-off header"),
+        ("no keys", header(0), "0 keys"),
+        ("too many keys", header(MAX_SLOTS as u8 + 1), "4 keys"),
+        ("a cut slot", cut_slot, "a cut-off header"),
+        ("a blob past the end", blob_past_the_end, "a blob longer than what is stored"),
+        ("a ciphertext past the end", cipher_past_the_end, "a ciphertext longer than"),
+        ("an empty blob", empty_blob, "a blob or a ciphertext of no bytes"),
     ];
     for (label, stored, expected) in cases {
         let error = Material::decode(&stored).unwrap_err();
         assert!(
-            error.starts_with("(Touch ID key material): expected version 1 | received: ")
+            error.starts_with("(Touch ID key material): expected version 2 | received: ")
                 && error.contains(expected),
             "({label}): expected a message naming {expected:?} | received: {error}"
         );
     }
+    let mut trailing = good;
+    trailing.push(0);
+    let error = Material::decode(&trailing).unwrap_err();
+    assert!(
+        error.contains("bytes after the last key"),
+        "(trailing bytes): expected them named | received: {error}"
+    );
 }
 
 #[test]
 fn a_blob_too_long_for_its_header_is_refused() {
-    let material = Material { blob: vec![0; usize::from(u16::MAX) + 1], sealed: vec![1] };
+    let material = Material { slots: vec![slot(1, vec![0; usize::from(u16::MAX) + 1], vec![1])] };
     let error = material.encode().unwrap_err();
     assert!(
-        error.contains("at most 65535 bytes") && error.contains("65536"),
+        error.contains("a key blob of at most 65535 bytes") && error.contains("65536"),
         "(encode): expected the limit and the length | received: {error}"
     );
+}
+
+#[test]
+fn more_keys_than_the_limit_are_refused() {
+    let slots = (0..=u8::try_from(MAX_SLOTS).unwrap())
+        .map(|number| slot(number, vec![1], vec![1]))
+        .collect();
+    // Eight bits of count fit them; the decoder is what holds the limit.
+    let stored = Material { slots }.encode().unwrap();
+    let error = Material::decode(&stored).unwrap_err();
+    assert!(error.contains("4 keys"), "(decode): expected the count named | received: {error}");
 }

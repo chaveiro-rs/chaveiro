@@ -34,6 +34,14 @@ impl SharedMaterialStore {
         self.lock().entries.get(name).cloned()
     }
 
+    /// The challenge of the newest enrolment stored under `name`, the one of the envelope
+    /// that was written last.
+    pub(crate) fn newest_challenge(&self, name: &str) -> Option<[u8; super::CHALLENGE_LEN]> {
+        let stored = self.stored(name)?;
+        let material = super::Material::decode(&stored).ok()?;
+        material.slots.last().map(|slot| slot.challenge)
+    }
+
     /// Stores `bytes` under `name`, as a store that holds something else would.
     pub(crate) fn put(&self, name: &str, bytes: &[u8]) {
         self.lock().entries.insert(name.to_owned(), bytes.to_vec());

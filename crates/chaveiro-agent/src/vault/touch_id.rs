@@ -40,6 +40,15 @@
 //! ([`QuickUnlockSystem::forget`]); the enclave key itself is not permanent, so nothing
 //! else is left to delete.
 //!
+//! What is sealed is `S` followed by the vault's credential name, and unlocking checks the
+//! name after decrypting. An entry copied under another vault's name then reports a failure
+//! and keeps its files, where a key that is gone deletes the envelope.
+//!
+//! Turning quick unlock on again makes a new key before the new envelope is written, and
+//! that write can fail. So each enrolment's key is kept under the challenge its envelope
+//! carries, and the keys of the earlier enrolments stay until an unlock with the newest one
+//! shows it is the envelope in use. A failed write leaves the old envelope with its own key.
+//!
 //! A fingerprint enrolled later changes the set `biometryCurrentSet` names, the enclave
 //! refuses the key, and the account reads that as a credential that is gone: the envelope
 //! is deleted and the next unlock says why.
@@ -62,7 +71,11 @@ use crate::diagnostics;
 const SECRET_LENGTH: usize = 32;
 
 /// The first byte of what is stored, so a later layout can tell itself apart.
-const MATERIAL_VERSION: u8 = 1;
+const MATERIAL_VERSION: u8 = 2;
+
+/// How many enrolments' keys are kept at once: the one in use, and the ones made since whose
+/// envelope was never written. A run of failed writes drops the oldest.
+const MAX_SLOTS: usize = 3;
 
 /// What the line the dialog shows says when a key no longer opens, as after a new
 /// fingerprint.
@@ -133,27 +146,55 @@ impl QuickUnlockSystem for TouchIdSystem {
     }
 }
 
-/// What is stored for a vault: the enclave key's blob and what its public half encrypted.
-#[derive(Debug, PartialEq, Eq)]
-struct Material {
+/// One enrolment's key: the enclave key's blob, what its public half encrypted, and the
+/// challenge the envelope made by that enrolment carries, which tells at unlock which
+/// enrolment the envelope belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Slot {
+    challenge: [u8; CHALLENGE_LEN],
     blob: Vec<u8>,
     sealed: Vec<u8>,
 }
 
+/// What is stored for a vault: the keys of its last enrolments, the newest last.
+///
+/// Turning quick unlock on again makes a new key before the new envelope is written, and
+/// that write can fail. The earlier slot stays until an unlock shows which envelope is the
+/// one in use, so a failed write leaves the old envelope with its own key, not with a new
+/// key it cannot open.
+#[derive(Debug, PartialEq, Eq)]
+struct Material {
+    slots: Vec<Slot>,
+}
+
 impl Material {
-    /// `version || blob length (u16, big-endian) || blob || ciphertext`.
+    /// `version || count || per slot: challenge || blob length (u16, big-endian) ||
+    /// ciphertext length (u16) || blob || ciphertext`.
     fn encode(&self) -> Result<Vec<u8>, String> {
-        let length = u16::try_from(self.blob.len()).map_err(|_| {
+        let too_long = |what: &str, length: usize| {
             format!(
-                "(Touch ID key material): expected a key blob of at most {} bytes | received: {}",
-                u16::MAX,
-                self.blob.len()
+                "(Touch ID key material): expected {what} of at most {} bytes | received: {length}",
+                u16::MAX
+            )
+        };
+        let count = u8::try_from(self.slots.len()).map_err(|_| {
+            format!(
+                "(Touch ID key material): expected at most {MAX_SLOTS} keys | received: {}",
+                self.slots.len()
             )
         })?;
-        let mut stored = vec![MATERIAL_VERSION];
-        stored.extend_from_slice(&length.to_be_bytes());
-        stored.extend_from_slice(&self.blob);
-        stored.extend_from_slice(&self.sealed);
+        let mut stored = vec![MATERIAL_VERSION, count];
+        for slot in &self.slots {
+            let blob_length = u16::try_from(slot.blob.len())
+                .map_err(|_| too_long("a key blob", slot.blob.len()))?;
+            let sealed_length = u16::try_from(slot.sealed.len())
+                .map_err(|_| too_long("a ciphertext", slot.sealed.len()))?;
+            stored.extend_from_slice(&slot.challenge);
+            stored.extend_from_slice(&blob_length.to_be_bytes());
+            stored.extend_from_slice(&sealed_length.to_be_bytes());
+            stored.extend_from_slice(&slot.blob);
+            stored.extend_from_slice(&slot.sealed);
+        }
         Ok(stored)
     }
 
@@ -167,16 +208,44 @@ impl Material {
         if version != MATERIAL_VERSION {
             return Err(damaged(&format!("version {version}")));
         }
-        let (&length, rest) =
-            rest.split_first_chunk::<2>().ok_or_else(|| damaged("a cut-off header"))?;
-        let length = usize::from(u16::from_be_bytes(length));
-        let (blob, sealed) = rest
-            .split_at_checked(length)
-            .ok_or_else(|| damaged("a blob longer than what is stored"))?;
-        if blob.is_empty() || sealed.is_empty() {
-            return Err(damaged("a blob or a ciphertext of no bytes"));
+        let (&count, mut rest) = rest.split_first().ok_or_else(|| damaged("a cut-off header"))?;
+        if count == 0 || usize::from(count) > MAX_SLOTS {
+            return Err(damaged(&format!("{count} keys")));
         }
-        Ok(Self { blob: blob.to_vec(), sealed: sealed.to_vec() })
+        let mut slots = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            let (challenge, after) = rest
+                .split_first_chunk::<CHALLENGE_LEN>()
+                .ok_or_else(|| damaged("a cut-off header"))?;
+            let (blob_length, after) =
+                after.split_first_chunk::<2>().ok_or_else(|| damaged("a cut-off header"))?;
+            let (sealed_length, after) =
+                after.split_first_chunk::<2>().ok_or_else(|| damaged("a cut-off header"))?;
+            let (blob, after) = after
+                .split_at_checked(usize::from(u16::from_be_bytes(*blob_length)))
+                .ok_or_else(|| damaged("a blob longer than what is stored"))?;
+            let (sealed, after) = after
+                .split_at_checked(usize::from(u16::from_be_bytes(*sealed_length)))
+                .ok_or_else(|| damaged("a ciphertext longer than what is stored"))?;
+            if blob.is_empty() || sealed.is_empty() {
+                return Err(damaged("a blob or a ciphertext of no bytes"));
+            }
+            slots.push(Slot {
+                challenge: *challenge,
+                blob: blob.to_vec(),
+                sealed: sealed.to_vec(),
+            });
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(damaged("bytes after the last key"));
+        }
+        Ok(Self { slots })
+    }
+
+    /// The key of the enrolment whose envelope carries `challenge`.
+    fn slot_for(&self, challenge: &[u8; CHALLENGE_LEN]) -> Option<&Slot> {
+        self.slots.iter().find(|slot| &slot.challenge == challenge)
     }
 }
 
@@ -211,6 +280,28 @@ impl EnclaveSecret<'_> {
         };
         Material::decode(stored.expose()).map_err(|reason| ProviderError::CredentialGone { reason })
     }
+
+    /// The slots kept for this vault: none when nothing, or nothing readable, is stored. A
+    /// store that cannot be read is an error, so an enrolment does not drop what it cannot
+    /// see.
+    fn stored_slots(&self) -> Result<Vec<Slot>, ProviderError> {
+        match self.material() {
+            Ok(material) => Ok(material.slots),
+            Err(ProviderError::CredentialGone { .. }) => Ok(Vec::new()),
+            Err(other) => Err(other),
+        }
+    }
+
+    fn store(&self, material: &Material) -> Result<(), ProviderError> {
+        let stored = material.encode().map_err(|reason| ProviderError::Failed { reason })?;
+        self.system.material.set(&self.credential, &stored).map_err(|error| ProviderError::Failed {
+            reason: format!(
+                "(Touch ID key material {}): expected it kept in the credential store | \
+                     received: {error}",
+                self.credential
+            ),
+        })
+    }
 }
 
 /// What the provider says of an enclave failure: a cancelled prompt and a fingerprint that
@@ -241,7 +332,7 @@ impl QuickUnlockKeyProvider for EnclaveSecret<'_> {
     /// while turning quick unlock on.
     fn enrol(
         &self,
-        _challenge: &[u8; CHALLENGE_LEN],
+        challenge: &[u8; CHALLENGE_LEN],
         _context: &ProviderContext,
     ) -> Result<SecretBytes, ProviderError> {
         let keys = &*self.system.keys;
@@ -250,39 +341,87 @@ impl QuickUnlockKeyProvider for EnclaveSecret<'_> {
         getrandom::fill(&mut *secret).map_err(|error| ProviderError::Failed {
             reason: format!("(Touch ID secret): expected random bytes | received: {error}"),
         })?;
-        let sealed = keys.encrypt(&created.blob, &*secret).map_err(provider_error)?;
+        // What is sealed names the vault after the secret, so an entry copied under another
+        // vault's name is told apart from a key that is gone.
+        let mut plaintext =
+            Zeroizing::new(Vec::with_capacity(SECRET_LENGTH + self.credential.len()));
+        plaintext.extend_from_slice(&*secret);
+        plaintext.extend_from_slice(self.credential.as_bytes());
+        let sealed = keys.encrypt(&created.blob, &plaintext).map_err(provider_error)?;
         let opened = keys.decrypt(&created.blob, &sealed).map_err(provider_error)?;
-        if opened.expose() != secret.as_slice() {
+        if opened.expose() != plaintext.as_slice() {
             return Err(ProviderError::Failed {
                 reason: "(Touch ID key): expected the key to open what was sealed to it | \
                          received: another value"
                     .to_owned(),
             });
         }
-        let stored = Material { blob: created.blob, sealed }
-            .encode()
-            .map_err(|reason| ProviderError::Failed { reason })?;
-        self.system.material.set(&self.credential, &stored).map_err(|error| {
-            ProviderError::Failed {
-                reason: format!(
-                    "(Touch ID key material {}): expected it kept in the credential store | \
-                     received: {error}",
-                    self.credential
-                ),
-            }
-        })?;
+        // The slots of the earlier enrolments stay: the envelope of the one in use is only
+        // replaced when the caller writes the new one, which can fail.
+        let mut slots = self.stored_slots()?;
+        slots.retain(|slot| &slot.challenge != challenge);
+        slots.push(Slot { challenge: *challenge, blob: created.blob, sealed });
+        if slots.len() > MAX_SLOTS {
+            slots.drain(..slots.len() - MAX_SLOTS);
+        }
+        self.store(&Material { slots })?;
         Ok(SecretBytes::new(secret.to_vec()))
     }
 
-    /// The secret the enclave gives back, after Touch ID. The challenge is not used: the
-    /// envelope's own key derivation mixes it in, and the secret is the vault's.
+    /// The secret the enclave gives back, after Touch ID, for the enrolment whose envelope
+    /// carries `challenge`.
     fn derive(
         &self,
-        _challenge: &[u8; CHALLENGE_LEN],
+        challenge: &[u8; CHALLENGE_LEN],
         _context: &ProviderContext,
     ) -> Result<SecretBytes, ProviderError> {
-        let Material { blob, sealed } = self.material()?;
-        self.system.keys.decrypt(&blob, &sealed).map_err(provider_error)
+        let material = self.material()?;
+        let Some(slot) = material.slot_for(challenge) else {
+            // Keys exist but none belongs to this envelope: it cannot open, and deleting
+            // either side is for the person to decide.
+            return Err(ProviderError::Failed {
+                reason: format!(
+                    "(Touch ID key material {}): expected a key made with this envelope's \
+                     challenge | received: {} keys of other enrolments; turn quick unlock off \
+                     and on again",
+                    self.credential,
+                    material.slots.len()
+                ),
+            });
+        };
+        let opened = self.system.keys.decrypt(&slot.blob, &slot.sealed).map_err(provider_error)?;
+        let Some((secret, vault)) = opened.expose().split_at_checked(SECRET_LENGTH) else {
+            return Err(ProviderError::Failed {
+                reason: format!(
+                    "(Touch ID key material {}): expected a sealed secret of at least \
+                     {SECRET_LENGTH} bytes | received: {} bytes",
+                    self.credential,
+                    opened.len()
+                ),
+            });
+        };
+        if vault != self.credential.as_bytes() {
+            return Err(ProviderError::Failed {
+                reason: format!(
+                    "(Touch ID key material {}): expected a secret sealed for this vault | \
+                     received: one sealed for another entry",
+                    self.credential
+                ),
+            });
+        }
+        let secret = SecretBytes::new(secret.to_vec());
+        // This envelope is the one in use: the keys of the other enrolments are the ones
+        // whose envelope was never written, or the one it replaced. Best effort.
+        let newest = material.slots.last().is_some_and(|last| last.challenge == slot.challenge);
+        if newest && material.slots.len() > 1 {
+            let kept = Material { slots: vec![slot.clone()] };
+            if let Err(error) = self.store(&kept) {
+                diagnostics::warning(format_args!(
+                    "quick unlock: the keys of earlier Touch ID enrolments were kept: {error:?}"
+                ));
+            }
+        }
+        Ok(secret)
     }
 
     fn forget(&self) {

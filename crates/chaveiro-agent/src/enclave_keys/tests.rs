@@ -251,7 +251,11 @@ fn deleting_a_key_asks_and_removes_its_entry_with_the_tpm_request() {
         Response::SshEnclaveDeleted { name: "mac".into(), fingerprint: fingerprint.clone() }
     );
     let text = config_text(&sandbox);
-    assert!(!text.contains("mac"), "(file): expected the entry gone | received: {text}");
+    // The entry's own table and fields, not the word: the file may name a path with "mac".
+    assert!(
+        !text.contains("[keys.mac]") && !text.contains("secure-enclave"),
+        "(file): expected the entry gone | received: {text}"
+    );
     assert!(text.starts_with("# my agent\n"), "(file): expected comments kept | received: {text}");
     assert!(daemon.state().agent.statuses().is_empty(), "(served keys): expected none");
     assert_eq!(enclave.key_count(), 1, "(enclave): expected it untouched, it keeps no key");
@@ -298,7 +302,11 @@ fn an_entry_this_mac_cannot_load_can_still_be_removed() {
     let response = ask(&daemon, &Request::SshTpmDelete { name: "mac".into() });
 
     assert!(matches!(response, Response::SshEnclaveDeleted { .. }), "received: {response:?}");
-    assert!(!config_text(&sandbox).contains("mac"));
+    let text = config_text(&sandbox);
+    assert!(
+        !text.contains("[keys.mac]") && !text.contains("secure-enclave"),
+        "(file): expected the entry gone | received: {text}"
+    );
 }
 
 #[test]
