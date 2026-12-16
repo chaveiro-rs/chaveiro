@@ -233,12 +233,28 @@ msiexec /i chaveiro-<version>-x86_64-pc-windows-msvc.msi /qn /l*v $env:TEMP\chav
   at login.
 - **The WSL relay is running.** Windows' Restart Manager finds it. The wizard lists it and
   offers to close it, and a quiet install closes it. The install schedules no reboot.
-- **The agent is running.** Stop it first with `chaveiro stop`. The agent restricts access
-  to its own process, so Restart Manager cannot see it and the installer does not close it.
-  The install still replaces the programs and schedules no reboot, but the agent keeps
-  running the old one: `chaveiro status` says an update is installed and the agent needs a
-  restart, and a dialog or window the upgrade changed is refused as `helper-changed` until
-  you stop it and start the new one. Its unlocked keys are lost when it stops.
+- **The agent is running.** The installer stops it, with the installed `chaveiro stop
+  --force`, before it replaces the programs of an upgrade, a repair or an uninstall. The
+  agent restricts access to its own process, so Restart Manager cannot see it; the installer
+  asks it through the [control channel](security.md#the-control-channel) instead, as you
+  would, and leaves its access list alone. The agent locks its keys and exits, so keys
+  you had unlocked are locked again; the command ends the process only when it does not
+  answer. Start the new agent afterwards: it is not started for you, since an installer
+  running with administrator rights would start it with them. Run `chaveiro-agent` from a
+  new terminal, or log out and in if you enabled `chaveiro autostart`. Until then,
+  `chaveiro status` says the agent is not running.
+  - The installer runs the command as the account that runs it, and the agent's pipe admits
+    that account only. Run the installer from your own account and accept the elevation
+    prompt. If you give another administrator's credentials instead, that account is
+    the one that asks, finds no agent and leaves yours running the old programs:
+    `chaveiro status` then says an update is installed and the agent needs a restart, and
+    a dialog or window the upgrade changed is refused as `helper-changed`. Run
+    `chaveiro stop` as yourself, then start the agent.
+  - A failed stop does not fail the install. The installer's log (`/l*v`) has the lines
+    `WixQuietExec:` with the command, what it printed and its exit status. The command
+    comes from the installed `chaveiro.exe`: an install in another directory than the new
+    one (`INSTALLFOLDER`), or a damaged one, has none to run, and the log says so.
+    In both cases stop the agent yourself first.
 - **Upgrade.** Run the newer `.msi`. It replaces the older one, whatever its location was.
   An older version cannot be installed over a newer one; uninstall first.
 - **Pre-releases have no MSI.** An MSI version has three numeric fields, so a release such
@@ -338,8 +354,9 @@ For WSL, put the Linux `chaveiro-wsl` on the `PATH` inside the distribution and 
 
 ## Upgrade
 
-With the [MSI](#windows-installer-msi), run the newer one. Otherwise stop the agent,
-replace the programs in the same directory, and start it again:
+With the [MSI](#windows-installer-msi), run the newer one: it stops a running agent, and you
+start the new one afterwards (`chaveiro-agent`, or log out and in with autostart enabled).
+Otherwise stop the agent, replace the programs in the same directory, and start it again:
 
 ```sh
 chaveiro stop
@@ -363,7 +380,7 @@ chaveiro stop
 Inside WSL, `chaveiro-wsl uninstall`. Then delete the programs, or remove a Linux package
 (`sudo apt remove chaveiro`, `sudo dnf remove chaveiro`), or uninstall the MSI from
 Settings > Apps or with `msiexec /x <the .msi> /qn`; that removes the programs and the
-`PATH` entry, so stop the agent first. It cannot reach the `Run` value of each user, which
+`PATH` entry, and stops a running agent first. It cannot reach the `Run` value of each user, which
 is why `chaveiro autostart disable` comes first: a value left behind starts nothing, and
 a later install's `chaveiro autostart` and agent log name the program that is missing. The configuration, the audit
 log and the vault cache stay until you delete them; their

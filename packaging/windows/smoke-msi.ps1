@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Installs an MSI quietly, checks what it left, and uninstalls it. Run it elevated, on a
-# machine where chaveiro is not installed: it uses the real %ProgramFiles%\chaveiro and
-# the machine PATH, and leaves both as it found them.
+# Installs an MSI quietly, checks what it left, reinstalls it over a running agent to see the
+# installer stop it, and uninstalls it. Run it elevated, on a machine where chaveiro is not
+# installed and no agent of your account runs: it uses the real %ProgramFiles%\chaveiro, the
+# machine PATH and your account's control pipe, and leaves them as it found them.
 #
 #   smoke-msi.ps1 -Msi chaveiro.msi -Version 0.1.0
 [CmdletBinding()]
@@ -127,6 +128,45 @@ try {
     $runValueAfter = (Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue).'chaveiro-agent'
     if ($runValueAfter -ne $runValueBefore) {
         Fail 'Run value of the installing user' "unchanged ($runValueBefore)" "$runValueAfter"
+    }
+
+    # A running agent is stopped before the programs are replaced: Restart Manager cannot
+    # see it, so the installer asks it through its control channel. The agent runs from the
+    # install with its files in a directory of its own, and a reinstall of the same MSI must
+    # end it. The installer's StopAgent action does not see this script's environment, so the
+    # agent keeps the default pipe, the one `chaveiro stop` finds. The agent restricts access
+    # to its own process: it is found through Win32_Process, which does not need that access.
+    $controlPipe = "\\.\pipe\chaveiro-$($env:USERNAME)-control"
+    if (Test-Path -LiteralPath $controlPipe) {
+        Fail 'control pipe before the agent starts' "none, no other agent of $($env:USERNAME)" "$controlPipe exists"
+    }
+    $agentPath = Join-Path $installDirectory 'chaveiro-agent.exe'
+    function Get-InstalledAgentIds {
+        @(Get-CimInstance Win32_Process -Filter "Name = 'chaveiro-agent.exe'" | Where-Object { $_.ExecutablePath -eq $agentPath } | ForEach-Object { $_.ProcessId })
+    }
+    $agentSandbox = Join-Path $logDirectory "chaveiro-msi-agent-$([guid]::NewGuid().ToString('N'))"
+    try {
+        $variables = [ordered]@{ CHAVEIRO_CONFIG_DIR = 'config'; CHAVEIRO_CACHE_DIR = 'cache'; CHAVEIRO_STATE_DIR = 'state' }
+        foreach ($directory in $variables.Values) { New-Item -ItemType Directory -Path (Join-Path $agentSandbox $directory) | Out-Null }
+        foreach ($variable in $variables.Keys) { Set-Item -Path "Env:$variable" -Value (Join-Path $agentSandbox $variables[$variable]) }
+        try { Start-Process -FilePath $agentPath -WindowStyle Hidden } finally { foreach ($variable in $variables.Keys) { Remove-Item -Path "Env:$variable" } }
+        $deadline = (Get-Date).AddSeconds(20)
+        while (-not (Test-Path -LiteralPath $controlPipe) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        if (-not (Test-Path -LiteralPath $controlPipe)) {
+            Fail 'agent start' "the control pipe $controlPipe within 20s" "none (agent.log: $(Get-Content -ErrorAction SilentlyContinue (Join-Path $agentSandbox 'state\agent.log')))"
+        }
+        if (-not (Get-InstalledAgentIds)) { Fail 'agent process' "a chaveiro-agent running $agentPath" 'none' }
+        Invoke-Msiexec 'reinstall' @('/i', "`"$Msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus')
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-InstalledAgentIds) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        if (Get-InstalledAgentIds) {
+            Fail 'agent after the reinstall' 'stopped by the installer' "still running, pid $((Get-InstalledAgentIds) -join ', ') (log: $(Join-Path $logDirectory 'chaveiro-msi-reinstall.log'))"
+        }
+    }
+    finally {
+        # Only an agent this script started, if the installer did not stop it.
+        Get-InstalledAgentIds | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $agentSandbox -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     # The install is closed: ordinary users can read and run it and cannot write it.
