@@ -303,6 +303,13 @@ impl Approver for ProcessApprover {
         self.bundled && cfg!(any(windows, target_os = "macos"))
     }
 
+    /// Only the bundled prompter knows the button of a check the daemon runs, and the daemon
+    /// runs one only where Touch ID is: on a Mac. Another program would refuse the request
+    /// that carries it.
+    fn offers_daemon_quick_unlock(&self) -> bool {
+        self.bundled && cfg!(target_os = "macos")
+    }
+
     /// Only the bundled prompter shows the vault a request is about.
     fn names_vaults(&self) -> bool {
         self.bundled

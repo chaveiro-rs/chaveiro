@@ -120,6 +120,18 @@ Mac with the first signed build, and the first two with an ad-hoc bundle too:
      documentation and has not been observed. If it differs, the unlock says "unavailable"
      and keeps the envelope instead, and `enclave_key::decryption_failure` needs the code.
   5. `chaveiro vault quick-unlock disable` removes the envelope and the key material.
+  6. Touch ID in an SSH key's dialog (#419). Keep a vault SSH key in vault A, turn quick
+     unlock on again and lock the vault. Run `ssh-keygen -Y sign -n git -f <the key's public
+     key> <file>` (or a `git commit -S`) against the agent. The dialog opens on the password
+     field with a **Use Touch ID** button and the sheet does not start by itself, even with
+     the dialog in front. Press the button: the dialog shows "Waiting for Touch ID…", the
+     sheet opens, and the signature is made. `chaveiro log` shows an `unlock` with the
+     approval `quick-unlock` and the program that asked, then the `sign`. Repeat and cancel
+     the sheet: the dialog goes back to the password field with "Touch ID was cancelled.",
+     and the password signs. Repeat with the burst button while the field is empty: it reads
+     "Touch ID · allow …" and starts the sheet. Last, a key whose entry sets
+     `gate = "master"` shows the password field alone, and one forwarded from a host its
+     entry does not name gets no dialog.
 - **Start at login, ad hoc.** From an ad-hoc bundle `chaveiro autostart enable` writes a
   LaunchAgent; after a logout and login, the agent runs and `chaveiro status` answers.
 

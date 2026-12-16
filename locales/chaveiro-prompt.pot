@@ -71,6 +71,18 @@ msgstr ""
 msgid "Use Windows Hello"
 msgstr ""
 
+#: crates/chaveiro-prompt/src/quick_unlock.rs
+msgid "Use Touch ID"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/quick_unlock.rs
+msgid "Waiting for Touch ID…"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/quick_unlock.rs
+msgid "Cancel the Touch ID prompt to type the master password"
+msgstr ""
+
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Scroll to the end of the list to enable {button}."
 msgstr ""
@@ -377,6 +389,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Windows Hello · allow for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Touch ID · allow {program} for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Touch ID · allow for {span}"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -881,6 +901,18 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "The vault changed while Windows Hello was open."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Touch ID was cancelled."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The vault changed while Touch ID was open."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

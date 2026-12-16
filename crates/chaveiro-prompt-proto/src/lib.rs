@@ -226,6 +226,15 @@ pub enum QuickUnlockMode {
     /// credential, replacing an earlier one of the same name, and sign with it. The
     /// response carries both the password and the outcome.
     Enrol,
+    /// Unlock, with a check the daemon runs itself (Touch ID, whose sheet needs no window
+    /// of the prompter): the prompter shows a button, never starts anything on its own, and
+    /// answers [`QuickUnlockAnswer::Pressed`] when it is pressed, then waits for the
+    /// daemon's verdict. `credential` and `challenge` are the daemon's; the prompter runs
+    /// nothing with them.
+    ///
+    /// Added in version 1 of the contract without a change of number, and sent only to a
+    /// prompter that says it knows it.
+    UnlockInDaemon,
 }
 
 /// How the system check of a [`QuickUnlock`] ended.
@@ -261,6 +270,10 @@ pub enum QuickUnlockAnswer {
         /// What went wrong.
         reason: String,
     },
+    /// The user pressed the button of a [`QuickUnlockMode::UnlockInDaemon`] check. The
+    /// prompter ran nothing: the daemon asks the system now, and its verdict is the
+    /// outcome.
+    Pressed,
 }
 
 /// What the user has to provide to approve.
@@ -1110,6 +1123,12 @@ pub enum Rejection {
     QuickUnlockOff,
     /// The vault changed while Windows Hello was open.
     VaultChangedDuringHello,
+    /// The user cancelled the Touch ID sheet.
+    TouchIdCancelled,
+    /// Quick unlock turned itself off because Touch ID no longer opens its key.
+    TouchIdTurnedOff,
+    /// The vault changed while the Touch ID sheet was open.
+    VaultChangedDuringTouchId,
     /// A reason from a newer daemon. Its words are in the `message` beside it.
     #[serde(other)]
     Other,
@@ -1145,6 +1164,12 @@ impl Rejection {
             Self::QuickUnlockTurnedOff => "Quick unlock turned off: it could not be used any more.",
             Self::QuickUnlockOff => "Quick unlock is off.",
             Self::VaultChangedDuringHello => "The vault changed while Windows Hello was open.",
+            Self::TouchIdCancelled => "Touch ID was cancelled.",
+            Self::TouchIdTurnedOff => {
+                "Quick unlock turned off: Touch ID no longer opens its key, as after a new \
+                 fingerprint. Turn it on again once unlocked."
+            }
+            Self::VaultChangedDuringTouchId => "The vault changed while Touch ID was open.",
             Self::Other => "",
         }
     }
@@ -1162,7 +1187,7 @@ impl Rejection {
     }
 
     /// Every reason a daemon sends, which is every one but [`Rejection::Other`].
-    pub const KNOWN: [Self; 20] = [
+    pub const KNOWN: [Self; 23] = [
         Self::WrongPassphrase,
         Self::WrongMasterPassword,
         Self::WrongLoginSecret,
@@ -1183,6 +1208,9 @@ impl Rejection {
         Self::QuickUnlockTurnedOff,
         Self::QuickUnlockOff,
         Self::VaultChangedDuringHello,
+        Self::TouchIdCancelled,
+        Self::TouchIdTurnedOff,
+        Self::VaultChangedDuringTouchId,
     ];
 }
 
@@ -2048,6 +2076,21 @@ mod tests {
     }
 
     #[test]
+    fn a_check_the_daemon_runs_has_a_stable_wire_form() {
+        let touch_id = PromptRequest {
+            quick_unlock: Some(QuickUnlock {
+                mode: QuickUnlockMode::UnlockInDaemon,
+                ..vault_unlock_with_hello().quick_unlock.unwrap()
+            }),
+            ..vault_unlock_with_hello()
+        };
+        let json = serde_json::to_value(&touch_id).unwrap();
+        assert_eq!(json["quick-unlock"]["mode"], "unlock-in-daemon");
+        let line = serde_json::to_string(&touch_id).unwrap();
+        assert_eq!(serde_json::from_str::<PromptRequest>(&line).unwrap(), touch_id);
+    }
+
+    #[test]
     fn a_new_database_and_a_key_change_have_a_stable_wire_form() {
         let create = PromptRequest {
             ask: Ask::NewPassword,
@@ -2197,6 +2240,7 @@ mod tests {
                 QuickUnlockAnswer::Failed { reason: "no camera".into() },
                 serde_json::json!({ "outcome": "failed", "reason": "no camera" }),
             ),
+            (QuickUnlockAnswer::Pressed, serde_json::json!({ "outcome": "pressed" })),
         ];
         for (answer, expected) in answers {
             let response = PromptResponse {
@@ -3160,6 +3204,18 @@ mod tests {
                 Rejection::VaultChangedDuringHello,
                 "vault-changed-during-hello",
                 "The vault changed while Windows Hello was open.",
+            ),
+            (Rejection::TouchIdCancelled, "touch-id-cancelled", "Touch ID was cancelled."),
+            (
+                Rejection::TouchIdTurnedOff,
+                "touch-id-turned-off",
+                "Quick unlock turned off: Touch ID no longer opens its key, as after a new \
+                 fingerprint. Turn it on again once unlocked.",
+            ),
+            (
+                Rejection::VaultChangedDuringTouchId,
+                "vault-changed-during-touch-id",
+                "The vault changed while Touch ID was open.",
             ),
         ] {
             let json = serde_json::json!({ "reason": name });

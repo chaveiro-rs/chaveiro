@@ -81,11 +81,6 @@ const DIGEST_LENGTH: usize = 32;
 /// envelope was never written. A run of failed writes drops the oldest.
 const MAX_SLOTS: usize = 3;
 
-/// What the line the dialog shows says when a key no longer opens, as after a new
-/// fingerprint.
-pub(crate) const TURNED_OFF_NOTICE: &str = "Quick unlock turned off: Touch ID no longer opens its \
-    key, as after a new fingerprint. Turn it on again once unlocked.";
-
 /// Touch ID on this Mac: where the key of each vault is kept, and the enclave that holds it.
 pub struct TouchIdSystem {
     keys: Arc<dyn EnclaveKeys>,

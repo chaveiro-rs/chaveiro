@@ -48,6 +48,26 @@ pub fn use_hello() -> &'static str {
     tr!("Use Windows Hello")
 }
 
+/// The button that asks the daemon for Touch ID, in the dialog of a key whose vault is
+/// locked.
+#[must_use]
+pub fn use_touch_id() -> &'static str {
+    tr!("Use Touch ID")
+}
+
+/// What the dialog shows while the daemon's Touch ID sheet is up.
+#[must_use]
+pub fn waiting_for_touch_id() -> &'static str {
+    tr!("Waiting for Touch ID\u{2026}")
+}
+
+/// The line under [`waiting_for_touch_id`]: the sheet's own Cancel button is the way back to
+/// the password, and the dialog follows it.
+#[must_use]
+pub fn cancel_touch_id_for_password() -> &'static str {
+    tr!("Cancel the Touch ID prompt to type the master password")
+}
+
 /// A key the system keeps, ready to sign.
 pub trait HelloKey {
     /// Signs `challenge`; the system shows its prompt over `window` (an `HWND`).
@@ -143,6 +163,12 @@ fn signature(
             }
             Ok(first)
         }
+        // The daemon asks the system for this one, over a button: the dialog has no key of
+        // its own to sign with.
+        QuickUnlockMode::UnlockInDaemon => Err(HelloError::Failed {
+            reason: "(check): expected one the dialog runs | received: one the daemon runs"
+                .to_owned(),
+        }),
     }
 }
 
@@ -433,6 +459,22 @@ mod tests {
         let answer = run(&hello, &check(QuickUnlockMode::Enrol), None, &cancel);
         assert_eq!(answer, QuickUnlockAnswer::Cancelled, "(cancelled check): answer");
         assert_eq!(hello.counts(), (0, 0), "(cancelled check): expected nothing asked");
+    }
+
+    #[test]
+    fn a_check_the_daemon_runs_is_never_signed_by_the_dialog() {
+        let hello = FakeHello::with_key(CREDENTIAL);
+        let answer =
+            run(&hello, &check(QuickUnlockMode::UnlockInDaemon), None, &HelloCancel::new());
+        assert_eq!(
+            answer,
+            QuickUnlockAnswer::Failed {
+                reason: "(check): expected one the dialog runs | received: one the daemon runs"
+                    .into()
+            },
+            "(check of the daemon): answer"
+        );
+        assert_eq!(hello.counts(), (0, 0), "(check of the daemon): expected nothing asked");
     }
 
     #[test]

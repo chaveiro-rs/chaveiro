@@ -78,6 +78,7 @@ struct ScriptedApproverState {
     while_next_is_open: Option<WhileOpen>,
     after_next_is_accepted: Option<WhileOpen>,
     runs_quick_unlock: bool,
+    offers_daemon_quick_unlock: bool,
     names_vaults: bool,
 }
 
@@ -95,6 +96,7 @@ impl ScriptedApprover {
             while_next_is_open: None,
             after_next_is_accepted: None,
             runs_quick_unlock: false,
+            offers_daemon_quick_unlock: false,
             names_vaults: false,
         })))
     }
@@ -126,6 +128,10 @@ impl ScriptedApprover {
         self.0.lock().unwrap().runs_quick_unlock = runs;
     }
 
+    fn set_offers_daemon_quick_unlock(&self, offers: bool) {
+        self.0.lock().unwrap().offers_daemon_quick_unlock = offers;
+    }
+
     fn set_names_vaults(&self, names: bool) {
         self.0.lock().unwrap().names_vaults = names;
     }
@@ -153,6 +159,10 @@ impl Approver for ScriptedApprover {
 
     fn runs_quick_unlock(&self) -> bool {
         self.0.lock().unwrap().runs_quick_unlock
+    }
+
+    fn offers_daemon_quick_unlock(&self) -> bool {
+        self.0.lock().unwrap().offers_daemon_quick_unlock
     }
 
     fn names_vaults(&self) -> bool {
@@ -1958,11 +1968,20 @@ struct FakeVaultQuickUnlockState {
     records: Vec<AuditEvent>,
     /// What the vault's source says while the user has not approved it.
     unapproved_source: Option<proto::UnapprovedVaultSource>,
+    /// The check is one the daemon runs behind a button, as Touch ID is.
+    daemon_runs_the_check: bool,
 }
 
 impl FakeVaultQuickUnlock {
     /// The line of an unlock the fake threw away.
     const SUPERSEDED: &str = "The vault changed while Windows Hello was open.";
+
+    /// A vault whose check is run by the daemon behind a button, answered with a press.
+    fn in_the_daemon() -> Self {
+        let fake = Self::default();
+        fake.0.lock().unwrap().daemon_runs_the_check = true;
+        fake
+    }
 
     fn offers(&self) -> u32 {
         self.0.lock().unwrap().offers
@@ -2002,7 +2021,15 @@ impl StartedQuickUnlock for FakeStartedVaultUnlock<'_> {
         record: AuditEvent,
     ) -> Result<SecretBytes, QuickUnlockRefusal> {
         let mut state = self.key.quick_unlock.0.lock().unwrap();
-        let (result, outcome) = match answer {
+        let answered = match answer {
+            // A press is to a check the daemon runs what a signature is to one the dialog
+            // runs: the proof the user was there.
+            proto::QuickUnlockAnswer::Pressed if state.daemon_runs_the_check => {
+                proto::QuickUnlockAnswer::Signed { signature: proto::Secret::new(String::new()) }
+            }
+            other => other.clone(),
+        };
+        let (result, outcome) = match &answered {
             proto::QuickUnlockAnswer::Signed { .. } if state.locked_while_open => (
                 Err(QuickUnlockRefusal::Fallback(FakeVaultQuickUnlock::SUPERSEDED.to_owned())),
                 AuditOutcome::Failed,
@@ -2077,7 +2104,11 @@ impl KeySource for SealedVaultKey {
             return QuickUnlockOffer::default();
         }
         let check = proto::QuickUnlock {
-            mode: proto::QuickUnlockMode::Unlock,
+            mode: if state.daemon_runs_the_check {
+                proto::QuickUnlockMode::UnlockInDaemon
+            } else {
+                proto::QuickUnlockMode::Unlock
+            },
             credential: "chaveiro-quick-unlock-test".to_owned(),
             challenge: "AAEC".to_owned(),
         };
@@ -3412,6 +3443,136 @@ fn a_prompter_that_does_not_run_windows_hello_gets_the_password_dialog_alone() {
     assert_eq!((asked.quick_unlock.as_ref(), asked.quick_unlock_notice.as_ref()), (None, None));
     assert_eq!(hello.offers(), 0, "(prompter without the check): expected none started");
     assert_eq!(harness.audit.last().approval.as_deref(), Some("master-password"));
+}
+
+/// A vault whose check the daemon runs (Touch ID), served behind a prompter that shows
+/// the button of such a check and runs no Windows Hello.
+fn sealed_vault_key_with_touch_id(
+    harness: Harness,
+    named_locally: Vec<OriginRule>,
+    touch_id: &FakeVaultQuickUnlock,
+) -> (Harness, Arc<std::sync::atomic::AtomicBool>) {
+    let served = serve_sealed_vault_key(
+        harness,
+        KeyPolicy::vault_default(),
+        KeyPolicy::vault_default(),
+        named_locally,
+        touch_id,
+    );
+    served.0.approver.set_offers_daemon_quick_unlock(true);
+    served
+}
+
+#[test]
+fn a_locked_vault_key_offers_touch_id_as_a_button_and_a_press_signs() {
+    let touch_id = FakeVaultQuickUnlock::in_the_daemon();
+    let (harness, unlocked) = sealed_vault_key_with_touch_id(Harness::new(), Vec::new(), &touch_id);
+    harness.approver.answer(checked(proto::QuickUnlockAnswer::Pressed));
+
+    sign_locally_with_sealed_key(&harness);
+
+    let asked = &harness.approver.requests()[0];
+    assert_eq!(asked.ask, proto::Ask::MasterPassword);
+    assert_eq!(
+        asked.quick_unlock.as_ref().map(|check| check.mode),
+        Some(proto::QuickUnlockMode::UnlockInDaemon),
+        "(dialog): expected the Touch ID button beside the password"
+    );
+    assert!(unlocked.load(Ordering::SeqCst), "(vault): expected it unlocked by the press");
+    let unlocks = touch_id.records();
+    assert_eq!(unlocks.len(), 1, "(unlock records): expected one | received: {unlocks:?}");
+    assert_eq!(
+        (unlocks[0].action, unlocks[0].outcome, unlocks[0].approval.as_deref()),
+        (AuditAction::Unlock, AuditOutcome::Allowed, Some("quick-unlock"))
+    );
+    assert_eq!(unlocks[0].origin.as_deref(), Some("local"));
+    assert_eq!(unlocks[0].process.as_ref().map(|process| process.pid), Some(100));
+    let signed = harness.audit.last();
+    assert_eq!(
+        (signed.action, signed.outcome, signed.approval.as_deref()),
+        (AuditAction::Sign, AuditOutcome::Allowed, Some("quick-unlock"))
+    );
+}
+
+/// A prompter that knows only the check it runs itself would refuse a request that carries
+/// the other kind, so it gets the password dialog, and the check's turn goes back.
+#[test]
+fn each_kind_of_check_reaches_only_a_prompter_that_shows_it() {
+    let cases = [
+        ("Touch ID to a Windows prompter", true, FakeVaultQuickUnlock::in_the_daemon(), false),
+        ("Windows Hello to a Mac prompter", false, FakeVaultQuickUnlock::default(), true),
+    ];
+    for (case, runs_hello, vault, offers_button) in cases {
+        let (harness, _unlocked) = serve_sealed_vault_key(
+            Harness::new(),
+            KeyPolicy::vault_default(),
+            KeyPolicy::vault_default(),
+            Vec::new(),
+            &vault,
+        );
+        harness.approver.set_runs_quick_unlock(runs_hello);
+        harness.approver.set_offers_daemon_quick_unlock(offers_button);
+        harness.approver.answer(Answer::secret(MASTER_PASSWORD));
+
+        sign_locally_with_sealed_key(&harness);
+
+        let asked = &harness.approver.requests()[0];
+        assert!(
+            asked.quick_unlock.is_none() && asked.quick_unlock_notice.is_none(),
+            "({case}): expected the password dialog alone | received: {asked:?}"
+        );
+        assert_eq!(harness.audit.last().approval.as_deref(), Some("master-password"), "({case})");
+    }
+}
+
+/// The forwarded host and the unknown path rules hold for the button as for Windows Hello.
+#[test]
+fn touch_id_is_not_offered_to_a_forwarded_host_the_entry_does_not_name() {
+    let carried =
+        KeyPolicy { origins: vec![OriginRule::Local, hop_rule()], ..KeyPolicy::vault_default() };
+    let touch_id = FakeVaultQuickUnlock::in_the_daemon();
+    let (harness, unlocked) = serve_sealed_vault_key(
+        Harness::with_hosts(StaticHosts::default().with("host_ed25519", &["hop.example.com"])),
+        KeyPolicy::vault_default(),
+        carried,
+        Vec::new(),
+        &touch_id,
+    );
+    harness.approver.set_offers_daemon_quick_unlock(true);
+
+    assert_failure(&sign_through_hop(&harness));
+
+    assert!(harness.approver.requests().is_empty(), "(host not named): expected no dialog");
+    assert_eq!(touch_id.offers(), 0, "(host not named): expected no check started");
+    assert!(!unlocked.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_request_from_an_unknown_path_gets_no_touch_id_button() {
+    let touch_id = FakeVaultQuickUnlock::in_the_daemon();
+    let carried = KeyPolicy {
+        origins: vec![OriginRule::Local, OriginRule::Unknown],
+        ..KeyPolicy::vault_default()
+    };
+    let (harness, unlocked) = serve_sealed_vault_key(
+        Harness::new(),
+        KeyPolicy::vault_default(),
+        carried,
+        vec![OriginRule::Unknown],
+        &touch_id,
+    );
+    harness.approver.set_offers_daemon_quick_unlock(true);
+    harness.approver.answer(Answer::secret(MASTER_PASSWORD));
+    let blob = fixture_public_blob("id_ed25519_plain");
+    let data = login_data(b"session-1", "deploy", &blob, None);
+    let mut connection = harness.agent.connect(Transport::Local, requester(7, "ssh", true));
+
+    assert_signed(&call(&mut connection, sign_request(&blob, &data, 0)), &blob, &data);
+
+    let asked = &harness.approver.requests()[0];
+    assert_eq!(asked.quick_unlock, None, "(unknown path): expected the password alone");
+    assert_eq!(touch_id.offers(), 0, "(unknown path): expected no check started");
+    assert!(unlocked.load(Ordering::SeqCst), "(password): expected it to unlock");
 }
 
 /// Unlocking is not approving: a key whose own policy wants the master password typed

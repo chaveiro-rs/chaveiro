@@ -41,6 +41,12 @@ struct ScriptedDialogState {
     /// Says it shows the line about quick unlock without running the check, as the bundled
     /// dialog does on a Mac.
     shows_quick_unlock_notice: bool,
+    /// Says it shows the button of a check the daemon runs itself, as the bundled dialog
+    /// does on a Mac.
+    offers_daemon_quick_unlock: bool,
+    /// What the daemon said when it refused an answer, in order: the line a prompter shows
+    /// above the password field.
+    refusals: Vec<String>,
 }
 
 /// The daemon's dialog, answering from a script and keeping what it was shown.
@@ -66,12 +72,28 @@ impl ScriptedDialog {
         self
     }
 
+    /// From now on, says it shows the button of a check the daemon runs (Touch ID), and the
+    /// line about quick unlock beside it.
+    pub(crate) fn offering_the_daemon_quick_unlock(self) -> Self {
+        {
+            let mut state = self.0.lock().unwrap();
+            state.offers_daemon_quick_unlock = true;
+            state.shows_quick_unlock_notice = true;
+        }
+        self
+    }
+
     pub(crate) fn while_open(&self, event: impl FnOnce() + Send + 'static) {
         self.0.lock().unwrap().while_open = Some(Box::new(event));
     }
 
     pub(crate) fn shown(&self) -> Vec<prompt::PromptRequest> {
         self.0.lock().unwrap().shown.clone()
+    }
+
+    /// The lines the daemon gave when it refused an answer, oldest first.
+    pub(crate) fn refusals(&self) -> Vec<String> {
+        self.0.lock().unwrap().refusals.clone()
     }
 }
 
@@ -87,6 +109,10 @@ impl Approver for ScriptedDialog {
     fn shows_quick_unlock_notice(&self) -> bool {
         let state = self.0.lock().unwrap();
         state.runs_quick_unlock || state.shows_quick_unlock_notice
+    }
+
+    fn offers_daemon_quick_unlock(&self) -> bool {
+        self.0.lock().unwrap().offers_daemon_quick_unlock
     }
 
     // As the bundled prompter, which shows the vault of a request.
@@ -134,7 +160,9 @@ impl Approver for ScriptedDialog {
             match verdict {
                 prompt::Verdict::Accepted => return AskOutcome::Answered,
                 prompt::Verdict::Cancelled => return AskOutcome::Cancelled,
-                prompt::Verdict::Rejected { .. } => {}
+                prompt::Verdict::Rejected { message, .. } => {
+                    self.0.lock().unwrap().refusals.push(message);
+                }
             }
         }
     }

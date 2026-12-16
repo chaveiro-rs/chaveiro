@@ -1263,8 +1263,9 @@ mod tests {
         }
 
         /// As the bundled dialog of a Mac: it runs no check, shows the line about quick
-        /// unlock, and the daemon asks `provider` itself, as it asks Touch ID. With `turned_on`
-        /// the provider holds a credential, as one that quick unlock was turned on with.
+        /// unlock and the button of a key's dialog, and the daemon asks `provider` itself, as
+        /// it asks Touch ID. With `turned_on` the provider holds a credential, as one that
+        /// quick unlock was turned on with.
         fn start_in_the_daemon(
             name: &str,
             extra: &str,
@@ -1278,7 +1279,18 @@ mod tests {
                     .enrol(&crate::vault::tests::FAKE_CHALLENGE, &ProviderContext::default())
                     .unwrap();
             }
-            let dialog = ScriptedDialog::answering(answers).showing_the_quick_unlock_notice();
+            let dialog = ScriptedDialog::answering(answers).offering_the_daemon_quick_unlock();
+            Self::start_in_the_daemon_with_dialog(name, extra, account, dialog, provider)
+        }
+
+        /// As [`QuickDaemon::start_in_the_daemon`], with `dialog` as the daemon's dialog.
+        fn start_in_the_daemon_with_dialog(
+            name: &str,
+            extra: &str,
+            account: FakeVaultAccount,
+            dialog: ScriptedDialog,
+            provider: &Arc<FakeQuickUnlockProvider>,
+        ) -> Self {
             let system = FakeQuickUnlockSystem::in_the_daemon(Arc::clone(provider));
             Self::start_over(name, extra, account, dialog, system)
         }
@@ -1572,6 +1584,285 @@ mod tests {
         );
     }
 
+    /// What the dialog answers when its Touch ID button is pressed.
+    fn pressed() -> DialogAnswer {
+        DialogAnswer::Check(prompt::QuickUnlockAnswer::Pressed)
+    }
+
+    /// A daemon on a Mac whose vault is locked and holds the SSH key `deploy`, with Touch ID
+    /// turned on; `answers` are the dialog's.
+    fn touch_id_key_daemon(
+        name: &str,
+        extra: &str,
+        policy: KeyPolicy,
+        answers: &[DialogAnswer],
+    ) -> (QuickDaemon, Arc<FakeQuickUnlockProvider>) {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let account = account_with_key(policy).with_quick_unlock();
+        let running =
+            QuickDaemon::start_in_the_daemon(name, extra, account, answers, &provider, true);
+        (running, provider)
+    }
+
+    #[test]
+    fn a_signature_with_a_locked_vault_key_offers_touch_id_as_a_button_and_signs() {
+        let (running, provider) =
+            touch_id_key_daemon("touch-id-sign", "", KeyPolicy::vault_default(), &[pressed()]);
+
+        assert_signature(&running.sign_with_the_vault_key(), "signature after Touch ID");
+
+        // The dialog only carries the button: the daemon asks Touch ID once it is pressed.
+        let shown = running.dialog.shown();
+        assert_eq!(shown.len(), 1, "(dialogs): expected one | received: {shown:?}");
+        assert_eq!(shown[0].ask, prompt::Ask::MasterPassword);
+        let check = shown[0].quick_unlock.as_ref().expect("(dialog): expected a check");
+        assert_eq!(check.mode, prompt::QuickUnlockMode::UnlockInDaemon);
+        assert_eq!(check.credential, running.credential());
+        assert_eq!(provider.derives(), 1, "(Touch ID prompts): expected one, after the press");
+        assert_eq!(running.vault_state(), chaveiro_proto::VaultState::Unlocked);
+
+        let audit = running.audit();
+        let unlocks = lines_of(&audit, "unlock");
+        assert_eq!(unlocks.len(), 1, "(unlock records): expected one | received: {audit:?}");
+        for expected in [
+            r#""outcome":"allowed""#,
+            r#""approval":"quick-unlock""#,
+            r#""subject":"ana@example.com""#,
+            r#""origin":"local""#,
+        ] {
+            assert!(
+                unlocks[0].contains(expected),
+                "(unlock record): expected {expected} | received: {}",
+                unlocks[0]
+            );
+        }
+        let signs = lines_of(&audit, "sign");
+        assert!(
+            signs.len() == 1
+                && signs[0].contains(r#""approval":"quick-unlock""#)
+                && signs[0].contains(r#""subject":"deploy""#),
+            "(sign record): expected deploy approved by quick unlock | received: {signs:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_touch_id_in_a_key_dialog_falls_back_to_the_password_with_one_line() {
+        let (running, provider) = touch_id_key_daemon(
+            "touch-id-sign-cancelled",
+            "",
+            KeyPolicy::vault_default(),
+            &[pressed(), DialogAnswer::Secret(MASTER_PASSWORD)],
+        );
+        provider.fail_next_derive(ProviderError::Cancelled);
+
+        assert_signature(&running.sign_with_the_vault_key(), "password after Touch ID");
+
+        let shown = running.dialog.shown();
+        assert_eq!(shown.len(), 1, "(dialogs): expected one, answered twice | received: {shown:?}");
+        assert_eq!(
+            running.dialog.refusals(),
+            [prompt::Rejection::TouchIdCancelled.english()],
+            "(line over the password field): expected the cancelled Touch ID"
+        );
+        // Cancelled, not turned off: the next unlock asks Touch ID again.
+        assert!(running.quick_unlock(&Request::VaultQuickUnlockStatus).enabled);
+        let audit = running.audit();
+        let unlocks = lines_of(&audit, "unlock");
+        assert!(
+            unlocks.len() == 1
+                && unlocks[0].contains(r#""outcome":"denied""#)
+                && unlocks[0].contains(r#""reason":"cancelled""#),
+            "(unlock record): expected the cancelled Touch ID | received: {audit:?}"
+        );
+        let signs = lines_of(&audit, "sign");
+        assert!(
+            signs.len() == 1 && signs[0].contains(r#""approval":"master-password""#),
+            "(sign record): expected the typed password | received: {audit:?}"
+        );
+    }
+
+    #[test]
+    fn a_touch_id_key_that_stopped_opening_turns_quick_unlock_off_in_a_key_dialog() {
+        let (running, provider) = touch_id_key_daemon(
+            "touch-id-sign-invalidated",
+            "",
+            KeyPolicy::vault_default(),
+            &[pressed(), DialogAnswer::Secret(MASTER_PASSWORD)],
+        );
+        provider.lose_credential();
+
+        assert_signature(&running.sign_with_the_vault_key(), "password after a lost key");
+
+        assert_eq!(
+            running.dialog.refusals(),
+            [prompt::Rejection::TouchIdTurnedOff.english()],
+            "(line over the password field): expected the new-fingerprint line"
+        );
+        assert!(!running.quick_unlock(&Request::VaultQuickUnlockStatus).enabled);
+    }
+
+    #[test]
+    fn a_key_whose_gate_wants_the_master_password_asks_for_it_after_touch_id() {
+        let carried = KeyPolicy { gate: Gate::Master, burst: false, ..KeyPolicy::vault_default() };
+        let (running, _provider) = touch_id_key_daemon(
+            "touch-id-sign-master",
+            "",
+            carried,
+            &[pressed(), DialogAnswer::Secret(MASTER_PASSWORD)],
+        );
+
+        assert_signature(&running.sign_with_the_vault_key(), "signature after both");
+
+        let audit = running.audit();
+        let unlocks = lines_of(&audit, "unlock");
+        assert!(
+            unlocks.len() == 1 && unlocks[0].contains(r#""approval":"quick-unlock""#),
+            "(unlock record): expected the quick unlock | received: {audit:?}"
+        );
+        let signs = lines_of(&audit, "sign");
+        assert!(
+            signs.len() == 1 && signs[0].contains(r#""approval":"master-password""#),
+            "(sign record): expected the typed master password | received: {audit:?}"
+        );
+    }
+
+    #[test]
+    fn a_key_dialog_after_touch_id_expired_says_why_it_is_gone() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let account =
+            account_with_key(KeyPolicy::vault_default()).with_expired_quick_unlock(14 * 24 * 3600);
+        let running = QuickDaemon::start_in_the_daemon(
+            "touch-id-sign-expired",
+            "",
+            account,
+            &[DialogAnswer::Secret(MASTER_PASSWORD)],
+            &provider,
+            true,
+        );
+
+        assert_signature(&running.sign_with_the_vault_key(), "after expiry");
+
+        let shown = running.dialog.shown();
+        assert_eq!(shown[0].quick_unlock, None, "(expired): expected no button");
+        assert_eq!(
+            shown[0].quick_unlock_notice.as_deref(),
+            Some("Quick unlock turned off after 14 days. Turn it on again once unlocked.")
+        );
+        assert_eq!(provider.derives(), 0, "(Touch ID prompts): expected none, it was expired");
+        assert!(!running.quick_unlock(&Request::VaultQuickUnlockStatus).enabled);
+    }
+
+    #[test]
+    fn a_key_dialog_offers_touch_id_only_once_the_password_was_typed_after_a_restart() {
+        let (running, provider) = touch_id_key_daemon(
+            "touch-id-sign-restart",
+            "quick_unlock_after_restart = false\n",
+            KeyPolicy::vault_default(),
+            &[DialogAnswer::Secret(MASTER_PASSWORD), pressed()],
+        );
+
+        assert_signature(&running.sign_with_the_vault_key(), "password after a start");
+        assert_eq!(
+            running.dialog.shown()[0].quick_unlock,
+            None,
+            "(first dialog): expected no button"
+        );
+        assert_eq!(provider.derives(), 0, "(Touch ID prompts before the password): expected none");
+
+        running.call(&Request::VaultLock);
+        assert_signature(&running.sign_with_the_vault_key(), "Touch ID after the password");
+        let shown = running.dialog.shown();
+        assert_eq!(
+            shown.get(1).and_then(|request| request.quick_unlock.as_ref()).map(|check| check.mode),
+            Some(prompt::QuickUnlockMode::UnlockInDaemon),
+            "(second dialog): expected the button | received: {shown:?}"
+        );
+        assert_eq!(provider.derives(), 1, "(Touch ID prompts after the password): expected one");
+    }
+
+    #[test]
+    fn a_touch_id_answered_after_a_lock_in_a_key_dialog_is_thrown_away() {
+        let (running, provider) = touch_id_key_daemon(
+            "touch-id-sign-lock",
+            "",
+            KeyPolicy::vault_default(),
+            &[pressed(), DialogAnswer::Secret(MASTER_PASSWORD)],
+        );
+        let service = Arc::clone(&running.daemon.state().default_vault().unwrap().service);
+        running.dialog.while_open(move || {
+            // Locked already: the lock request counts all the same.
+            service.lock("user");
+        });
+
+        // The password typed after it still unlocks, as in `chaveiro vault unlock`.
+        assert_signature(&running.sign_with_the_vault_key(), "password after the lock");
+
+        assert_eq!(provider.derives(), 1, "(Touch ID prompts): expected the one the press asked");
+        assert_eq!(
+            running.dialog.refusals(),
+            [prompt::Rejection::VaultChangedDuringTouchId.english()],
+            "(line over the password field): expected the vault changed"
+        );
+        let audit = running.audit();
+        let unlocks = lines_of(&audit, "unlock");
+        assert!(
+            unlocks.len() == 1
+                && unlocks[0].contains(r#""outcome":"failed""#)
+                && unlocks[0].contains(r#""reason":"superseded""#),
+            "(unlock record): expected the thrown-away quick unlock | received: {audit:?}"
+        );
+    }
+
+    #[test]
+    fn a_dialog_that_cannot_show_the_touch_id_button_gets_the_password_field_alone() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        provider.enrol(&crate::vault::tests::FAKE_CHALLENGE, &ProviderContext::default()).unwrap();
+        // It shows the line about quick unlock, as a Windows prompter would, but knows no
+        // button of a check the daemon runs: sending it one would refuse the request.
+        let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)])
+            .showing_the_quick_unlock_notice();
+        let account = account_with_key(KeyPolicy::vault_default()).with_quick_unlock();
+        let running = QuickDaemon::start_in_the_daemon_with_dialog(
+            "touch-id-sign-other-prompter",
+            "",
+            account,
+            dialog,
+            &provider,
+        );
+
+        assert_signature(&running.sign_with_the_vault_key(), "password");
+
+        let shown = running.dialog.shown();
+        assert_eq!(
+            (shown[0].quick_unlock.as_ref(), shown[0].quick_unlock_notice.as_ref()),
+            (None, None),
+            "(prompter without the button): expected the password dialog alone"
+        );
+        assert_eq!(provider.derives(), 0, "(Touch ID prompts): expected none");
+        assert!(
+            lines_of(&running.audit(), "sign")[0].contains(r#""approval":"master-password""#),
+            "(sign record): expected the password to approve"
+        );
+    }
+
+    #[test]
+    fn a_button_pressed_for_a_check_the_dialog_runs_unlocks_nothing() {
+        // Windows Hello's dialog answers with a signature. A press is no signature.
+        let account = account_with_key(KeyPolicy::vault_default()).with_quick_unlock();
+        let answers = [DialogAnswer::Check(prompt::QuickUnlockAnswer::Pressed)];
+        let running = QuickDaemon::start("quick-unlock-sign-pressed", "", account, &answers);
+
+        let reply = running.sign_with_the_vault_key();
+
+        assert_eq!(reply, [5], "(a press for Windows Hello): expected SSH_AGENT_FAILURE 5");
+        assert_eq!(running.vault_state(), chaveiro_proto::VaultState::Locked);
+        assert_eq!(
+            running.dialog.refusals().len(),
+            1,
+            "(line over the password field): expected the press refused once"
+        );
+    }
+
     fn signed() -> prompt::QuickUnlockAnswer {
         prompt::QuickUnlockAnswer::Signed {
             signature: prompt::Secret::new(STANDARD.encode([5_u8; 256])),
@@ -1711,7 +2002,7 @@ mod tests {
         let shown = running.dialog.shown();
         assert_eq!(
             shown[0].quick_unlock_notice.as_deref(),
-            Some(crate::vault::touch_id::TURNED_OFF_NOTICE),
+            Some(prompt::Rejection::TouchIdTurnedOff.english()),
             "(dialog): expected the line that a new fingerprint turned it off"
         );
         assert!(!running.quick_unlock(&Request::VaultQuickUnlockStatus).enabled);

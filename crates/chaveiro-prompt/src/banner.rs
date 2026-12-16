@@ -102,7 +102,8 @@ pub fn text(request: &PromptRequest, mode: QuickUnlockMode) -> String {
 pub fn text_within(request: &PromptRequest, mode: QuickUnlockMode, columns: usize) -> String {
     let columns = columns.clamp(MIN_COLUMNS, MAX_COLUMNS);
     let cancel = match mode {
-        QuickUnlockMode::Unlock => cancel_for_password(),
+        // The banner is Windows Hello's: a check the daemon runs is never shown through it.
+        QuickUnlockMode::Unlock | QuickUnlockMode::UnlockInDaemon => cancel_for_password(),
         QuickUnlockMode::Enrol => cancel_to_go_back(),
     };
     let mut pieces = about(request, mode);
@@ -123,7 +124,9 @@ fn about(request: &PromptRequest, mode: QuickUnlockMode) -> Vec<Piece> {
     let mut pieces = vec![Piece::words(LEAD)];
     match mode {
         QuickUnlockMode::Enrol => pieces.push(Piece::words(tr!("turns on quick unlock"))),
-        QuickUnlockMode::Unlock => pieces.extend(unlock_purpose(&request.action)),
+        QuickUnlockMode::Unlock | QuickUnlockMode::UnlockInDaemon => {
+            pieces.extend(unlock_purpose(&request.action));
+        }
     }
     let requester = requester(request);
     if !requester.is_empty() {

@@ -326,6 +326,13 @@ fn provider_result(answer: &prompt::QuickUnlockAnswer) -> Result<SecretBytes, Pr
         prompt::QuickUnlockAnswer::Failed { reason } => {
             Err(ProviderError::Failed { reason: reason.clone() })
         }
+        // The press of a button for a check the daemon runs carries no key material: the
+        // daemon asks the system itself, so reaching here means the check was not one.
+        prompt::QuickUnlockAnswer::Pressed => Err(ProviderError::Failed {
+            reason: "(dialog answer): expected a signature | received: a press of a button \
+                     for a check the daemon runs"
+                .to_owned(),
+        }),
     }
 }
 
@@ -374,10 +381,10 @@ pub(crate) fn fallback_line_for(mechanism: Mechanism, failure: &QuickUnlockFailu
         return fallback_line(failure);
     }
     match failure {
-        QuickUnlockFailure::Cancelled => "Touch ID was cancelled.".to_owned(),
-        QuickUnlockFailure::Invalidated(_) => super::touch_id::TURNED_OFF_NOTICE.to_owned(),
+        QuickUnlockFailure::Cancelled => Rejection::TouchIdCancelled.english().to_owned(),
+        QuickUnlockFailure::Invalidated(_) => Rejection::TouchIdTurnedOff.english().to_owned(),
         QuickUnlockFailure::Superseded(_) => {
-            "The vault changed while Touch ID was open.".to_owned()
+            Rejection::VaultChangedDuringTouchId.english().to_owned()
         }
         QuickUnlockFailure::Unavailable(reason) => {
             format!("Touch ID did not unlock: {}", short_reason(reason))

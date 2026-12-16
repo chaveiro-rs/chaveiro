@@ -2961,10 +2961,11 @@ How it differs from the Windows steps above:
   documentation of `SecKeyAlgorithm` and "Using keys for encryption"; SEC 1 v2 section 5.1
   (ECIES) and the ANSI X9.63 KDF; ISO/IEC 18033-2; Abdalla, Bellare and Rogaway, "The Oracle
   Diffie-Hellman Assumptions and an Analysis of DHIES".
-- **No dialog.** The system's Touch ID sheet is the prompt, asked by the agent itself, so
-  the check that Windows needs for its prompt does not apply: `chaveiro vault unlock` and
-  the window's **Unlock** ask for Touch ID first and fall back to the master password
-  dialog, with one line saying why, when it is cancelled or fails.
+- **No dialog to run it.** The system's Touch ID sheet is the prompt, asked by the agent
+  itself, so the check that Windows needs for its prompt does not apply: `chaveiro vault
+  unlock` and the window's **Unlock** ask for Touch ID first and fall back to the master
+  password dialog, with one line saying why, when it is cancelled or fails. An SSH key's
+  dialog is the exception, as "In the SSH key dialog" below says.
 - **One key per vault.** Each vault has its own enclave key and ciphertext. What the chip
   decrypts is the secret followed by the vault's credential name, and the agent checks the
   name after decrypting. A ciphertext copied under another vault's name, or an envelope with
@@ -2994,9 +2995,18 @@ How it differs from the Windows steps above:
   allowed (`biometryCurrentSet` or `devicePasscode`), but no setting turns that on yet.
   With the passcode, a new fingerprint would not turn quick unlock off and anyone who knows
   the passcode would unlock the vault: it is not offered until the surface can say so.
-- **Not offered for SSH key dialogs.** The dialog of a vault SSH key whose vault is locked
-  asks for the master password on a Mac. Touch ID opens the vault through
-  `chaveiro vault unlock` and the window.
+- **In the SSH key dialog.** The dialog of a vault SSH key whose vault is locked, opened by
+  `ssh` or `git`, offers Touch ID by the rules the Windows Hello steps above give: the
+  same limits, the same refusals, the same fallback to the master password, and the same
+  audit records (`unlock` with the approval `quick-unlock` and the program that asked, then
+  the `sign`). It differs in who asks. The dialog does not run Touch ID: it opens on the
+  password field with a **Use Touch ID** button, held like **Sign**, and nothing starts
+  until you press it, because the system's sheet does not say who asked and this dialog
+  does. The press, or the burst button, which reads "Touch ID · allow …" while the password
+  field is empty, tells the agent, which raises the sheet itself and answers when it ends.
+  The dialog keeps its time while the sheet is up, as it does for Windows Hello. If the
+  sheet is cancelled or fails, the dialog goes back to the password field with one line
+  saying why. A prompter other than chaveiro's own gets the password field alone.
 
 What you give up, which `chaveiro vault quick-unlock enable` says before you turn it on:
 

@@ -91,7 +91,7 @@ impl<W: Write> Session<W> {
     /// `burst` is the burst allowance chosen with the press that started the check: in the
     /// dialog of a key, that press approves its use.
     pub fn checked(&mut self, answer: QuickUnlockAnswer, burst: bool) -> io::Result<Step> {
-        if self.check != Some(QuickUnlockMode::Unlock) {
+        if !self.check_answers_unlock() {
             return Ok(Step::Stay);
         }
         self.approve_with(String::new(), 0, burst, Some(answer))
@@ -111,6 +111,11 @@ impl<W: Write> Session<W> {
         self.approve_with(secret, 0, false, Some(answer))
     }
 
+    /// Whether the request's check, run in the dialog or by the daemon, answers an unlock.
+    fn check_answers_unlock(&self) -> bool {
+        matches!(self.check, Some(QuickUnlockMode::Unlock | QuickUnlockMode::UnlockInDaemon))
+    }
+
     fn approve_with(
         &mut self,
         secret: String,
@@ -123,8 +128,7 @@ impl<W: Write> Session<W> {
             return Ok(Step::Stay);
         }
         // An unlock the check answered carries no password.
-        let answered_by_check =
-            quick_unlock.is_some() && self.check == Some(QuickUnlockMode::Unlock);
+        let answered_by_check = quick_unlock.is_some() && self.check_answers_unlock();
         let secret = if self.ask.needs_secret() && !answered_by_check {
             if secret.expose().is_empty() {
                 return Ok(Step::Stay);
@@ -484,6 +488,37 @@ mod tests {
         assert_eq!(unlock.checked(signed(), false).ok(), Some(Step::Stay), "(while checked)");
         assert_eq!(unlock.verdict(Verdict::Accepted), Step::Finish);
         assert_eq!(written(&unlock).len(), 1);
+    }
+
+    /// Touch ID, which the daemon asks: the press goes as an answer with no password, the
+    /// daemon's refusal brings the password field with its line, and the password then goes
+    /// alone.
+    #[test]
+    fn a_press_for_a_check_the_daemon_runs_answers_without_the_password() {
+        let signature = PromptRequest {
+            action: Action::SshSignature { namespace: "git".into() },
+            ..with_check(QuickUnlockMode::UnlockInDaemon)
+        };
+        let mut session = Session::new(&signature, Vec::new(), true);
+        let cancelled = "Touch ID was cancelled.";
+
+        assert_eq!(
+            session.checked(QuickUnlockAnswer::Pressed, true).ok(),
+            Some(Step::AwaitVerdict)
+        );
+        assert_eq!(
+            session.verdict(Verdict::Rejected { message: cancelled.into(), reason: None }),
+            Step::AskAgain { message: cancelled.into() },
+            "(cancelled sheet): expected the line over the password field"
+        );
+        assert_eq!(session.approve("open sesame".into(), 0, false).ok(), Some(Step::AwaitVerdict));
+
+        let responses = written(&session);
+        assert_eq!(responses[0].quick_unlock, Some(QuickUnlockAnswer::Pressed));
+        assert_eq!(responses[0].secret, None, "(press): expected no password");
+        assert!(responses[0].burst, "(press): expected the burst chosen with it");
+        assert_eq!(responses[1].quick_unlock, None, "(password answer): expected no check");
+        assert_eq!(responses[1].secret.as_ref().map(Secret::expose), Some("open sesame"));
     }
 
     #[test]

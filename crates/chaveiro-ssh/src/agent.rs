@@ -118,6 +118,14 @@ pub trait Approver: Send + Sync {
         self.runs_quick_unlock()
     }
 
+    /// Whether this prompter shows the button of a check the daemon runs itself
+    /// ([`proto::QuickUnlockMode::UnlockInDaemon`], Touch ID), and answers
+    /// [`proto::QuickUnlockAnswer::Pressed`] when it is pressed. A prompter that does not
+    /// know the mode refuses the whole request, so the default is no.
+    fn offers_daemon_quick_unlock(&self) -> bool {
+        false
+    }
+
     /// Whether this prompter reads [`proto::PromptRequest::vault`], so a request to it may
     /// name its vault. As for the check, a prompter that does not know the field refuses
     /// the whole request, so the default is no.
@@ -1622,7 +1630,7 @@ impl Agent {
         let dialog_unlocks = plan.ask != Ask::Confirm && ready.is_none();
         let QuickUnlockOffer { check, notice } = if dialog_unlocks
             && approver.available() == Prompter::Graphical
-            && approver.runs_quick_unlock()
+            && (approver.runs_quick_unlock() || approver.offers_daemon_quick_unlock())
             && !matches!(described.origin, Origin::Unknown)
             && !policy_in_effect(entry).gate.retypes_secret()
         {
@@ -1630,6 +1638,16 @@ impl Agent {
         } else {
             QuickUnlockOffer::default()
         };
+        // The source picks the kind of check its system runs. A prompter that cannot show
+        // that kind gets none, and no notice: it would refuse the whole request. Dropping
+        // the offer gives the quick unlock turn back.
+        let (check, notice) =
+            if check.as_ref().is_some_and(|(check, _)| !approver_takes_check(approver, check.mode))
+            {
+                (None, None)
+            } else {
+                (check, notice)
+            };
         let (quick_unlock, mut started) = match check {
             Some((check, started)) => (Some(check), Some(started)),
             None => (None, None),
@@ -1852,6 +1870,17 @@ impl Agent {
         if retained {
             self.keys_changed();
         }
+    }
+}
+
+/// Whether `approver` can show a check of `mode` in the dialog of a key: Windows Hello
+/// runs in the prompter, Touch ID in the daemon behind a button the prompter shows.
+fn approver_takes_check(approver: &dyn Approver, mode: proto::QuickUnlockMode) -> bool {
+    match mode {
+        proto::QuickUnlockMode::Unlock => approver.runs_quick_unlock(),
+        proto::QuickUnlockMode::UnlockInDaemon => approver.offers_daemon_quick_unlock(),
+        // Turning quick unlock on is a question of the control channel, never of a key.
+        proto::QuickUnlockMode::Enrol => false,
     }
 }
 
