@@ -177,14 +177,16 @@ pub enum Request {
         policy: SshKeyPolicy,
     },
     /// Makes an ECDSA P-256 key in the computer's TPM and serves it under `name`: the daemon
-    /// asks the user in its own dialog, makes the key in the TPM's Platform Crypto Provider
-    /// with export policy none, reads the policy back, and writes a `[keys.<name>]` entry
+    /// asks the user in its own dialog, makes the key in the TPM (Windows' Platform Crypto
+    /// Provider, or on Linux a key wrapped by the TPM's storage key) with export policy
+    /// none, reads the policy back, and writes a `[keys.<name>]` entry
     /// with `source = "tpm"`, the provider's name for the key and the public key into its
     /// configuration file. The private half never leaves the TPM and the entry holds no
     /// secret.
     ///
     /// The PIN is typed in the dialog, never sent here: `pin` only says the key wants one.
-    /// Refused where the computer has no TPM 2.0, and on a system that is not Windows.
+    /// Refused where the computer has no TPM 2.0 the agent may use, and on a system that is
+    /// neither Windows nor Linux.
     /// Answered with [`Response::SshTpmCreated`]. Only a daemon that reports
     /// [`SshKeySource::Tpm`] knows this request; an older one answers
     /// [`ErrorCode::UnknownRequest`].
@@ -3365,7 +3367,7 @@ pub enum SshKeySource {
     Vault,
     /// A FIDO security key: a file that holds the handle of a key its device keeps.
     SecurityKey,
-    /// A key made in the machine's TPM (Windows), whose private half never leaves it.
+    /// A key made in the machine's TPM (Windows, Linux), whose private half never leaves it.
     Tpm,
     /// A key made in this Mac's Secure Enclave, whose private half never leaves the chip.
     SecureEnclave,

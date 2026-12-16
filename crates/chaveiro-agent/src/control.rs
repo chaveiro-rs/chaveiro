@@ -1283,7 +1283,12 @@ mod tests {
     fn certify_sandbox_key(sandbox: &Sandbox, spec: &CertificateSpec) {
         let config: chaveiro_core::config::Config =
             "[keys.k]\npath = \"~/id_ed25519\"\n".parse().unwrap();
-        let blob = crate::keys::load_file_keys(&config, &sandbox.options.home).entries[0]
+        let blob = crate::keys::load_file_keys(
+            &config,
+            &sandbox.options.home,
+            &sandbox.options.paths.state_dir,
+        )
+        .entries[0]
             .public
             .blob
             .clone();

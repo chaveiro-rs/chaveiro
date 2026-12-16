@@ -51,7 +51,7 @@
 //! - `hidraw` (Linux only): a FIDO security key's `/dev/hidraw*` node, read and written one
 //!   report at a time with every wait bounded.
 //! - [`tpm`]: keys kept in the machine's TPM, made and signed with through Windows' Platform
-//!   Crypto Provider.
+//!   Crypto Provider, or on Linux through the kernel's TPM device (`/dev/tpmrm0`).
 //! - [`enclave_key`]: SSH keys made in a Mac's Secure Enclave, kept as the blob that gives
 //!   them back and signed with through the Security framework.
 //! - [`iohid`]: a FIDO security key on macOS through IOKit's `IOHIDManager`, read and written

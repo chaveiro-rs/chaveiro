@@ -1251,12 +1251,13 @@ with security key support (`brew install openssh`).
 
 ## Keys the TPM keeps
 
-A `source = "tpm"` key is an ECDSA P-256 key made in the computer's TPM 2.0, through the
-Microsoft Platform Crypto Provider, on Windows. The private half is made with export policy
-none and is used only inside the TPM: the agent hands the SHA-256 of the data to
-`NCryptSignHash` and gets `r || s` back, which it writes as the two `mpint`s of an
-`ecdsa-sha2-nistp256` signature. The configuration holds the key's name in the provider and
-its public key, nothing secret. The gate, the origins, the burst and the audit record are
+A `source = "tpm"` key is an ECDSA P-256 key made in the computer's TPM 2.0: through the
+Microsoft Platform Crypto Provider on Windows, and through the kernel's TPM device on Linux
+([below](#on-linux)). The private half is made with export policy none and is used only
+inside the TPM: the agent hands the SHA-256 of the data to the TPM (on Windows,
+`NCryptSignHash`) and gets `r || s` back, which it writes as the two `mpint`s of an
+`ecdsa-sha2-nistp256` signature. The configuration holds the key's name and its public key,
+nothing secret. The gate, the origins, the burst and the audit record are
 those of any other key, applied before the TPM is asked.
 
 **What it protects against.** Copying the key. A program running as you, root, an
@@ -1290,7 +1291,7 @@ failed attempt against that count.
 before each signature, and the agent refuses it, as a key it does not serve, unless it is:
 
 - there, as `key-unavailable`, with the reason that it was deleted or made by another Windows
-  account (the provider keeps each account's keys apart);
+  account (the provider keeps each account's keys apart), or on Linux that its file is gone;
 - an ECDSA P-256 key, with export policy none: a key the provider could export is not the
   protection this source promises, and a new key that reads back as exportable is deleted
   again and refused (`key-changed`);
@@ -1326,12 +1327,12 @@ the dialog opens and again after you approve, and a key that is another one (mad
 under the name, or named by a copied entry) stays, with only the entry removed. Two entries
 naming one key are refused when the file loads.
 
-**Not verified on a TPM.** The machine this was written on has none, and CI has none.
-What the tests cover is the whole of the agent against a named fake of the provider, the
-signature encoding against `ssh-keygen -Y verify` (an `r` with the top bit set, a short
-`s` and a leading-zero `s`), and the refusal of a machine without a TPM, for real. What
-they cannot cover is the provider's own behaviour with a TPM present, and that remains to
-be shown on one:
+**Not verified on a hardware TPM.** The machine this was written on has none. What the
+tests cover is the whole of the agent against a named fake of the provider, the signature
+encoding against `ssh-keygen -Y verify` (an `r` with the top bit set, a short `s` and a
+leading-zero `s`), and the refusal of a machine without a TPM, for real; and on Linux the
+whole of it against a software TPM (see [On Linux](#on-linux)). What they cannot cover is
+Windows' provider with a TPM present, and that remains to be shown on one:
 
 - that a key with a PIN has to get the PIN before the key is finalized, as the code orders
   it, and how the provider reports a wrong PIN and a lockout;
@@ -1339,6 +1340,98 @@ be shown on one:
   generic one is missing;
 - a signature from a real TPM, and an OpenSSH login with it;
 - that all of this holds from a shell that is not elevated.
+
+### On Linux
+
+The agent speaks TPM 2.0 to `/dev/tpmrm0`, the kernel's resource-managed device, which a user
+in the `tss` group opens: no root, no daemon, and no `tpm2-tss` library.
+
+**The key and where it lives.** A key is made by `TPM2_Create` under a storage key, an ECC
+P-256 primary key the TPM derives from its owner seed (the TCG's SRK template, so the same
+key each time, on that TPM only). The TPM returns the new key as a public area and a private
+part encrypted under the storage key. The agent keeps both in a file, one per key, named
+after the key: `<state dir>/tpm-keys/<key_name>.tpmkey`, in a directory only you can enter
+(mode 0700) and a file only you can read (0600). Both are checked each time: the agent opens
+a file without following a symlink, and refuses a directory or file that another account owns
+or that group or others can write, naming the path, the owner and the mode. Whoever can
+replace the file chooses the storage key Name that the TPM's answer is held to (see
+the PIN paragraph below), so a file like that is not trusted. The key is made with `fixedTPM`,
+`fixedParent` and `sensitiveDataOrigin`, so its private half was made inside the TPM and
+cannot be duplicated to another; the agent refuses a key that lacks any of them. Each
+signature creates the storage key, loads the key, signs and flushes both, so nothing stays
+loaded in the TPM between requests.
+
+**What the file is.** Not a secret, and not a key: the private part in it is encrypted under
+a key that exists only in this TPM. Copying the file to another computer, or to a backup,
+gives an object that no other TPM can load: the file records the Name of the storage key it was
+made under, and another TPM's storage key has another Name, so the agent refuses it before it
+sends anything (a file changed after it was written, under the same storage key, is refused by
+the TPM with `TPM_RC_INTEGRITY`). It is also not
+the key's deletion: `chaveiro ssh rm` removes the file, and a copy of the file made before
+still signs on this TPM, until the TPM is cleared or its owner seed changed. Take the
+public key off the servers when the key must stop working, as on Windows. Back the file up
+only if you want the key to survive its removal, and know that it is useless after a
+motherboard replacement, which changes the TPM.
+
+**The PIN.** A key made with `--pin` has the SHA-256 of the PIN as its authorization value.
+The agent never sends it to the TPM in the clear: the TPM is reached over a bus (LPC, SPI)
+that a hardware probe or a faulty driver can read, and over a process boundary that the
+kernel's interface does not hide. A command that needs the PIN runs in an HMAC session the
+TPM and the agent salted with an ECDH exchange against the storage key's public point; the
+authorization is `HMAC-SHA-256(sessionKey || authValue, commandHash || nonces)`, which proves
+the PIN without revealing it, and the key's PIN is also hidden at creation with the session's
+parameter encryption (XOR). The tests record every command the agent sends to the software
+TPM and check that neither the PIN, nor its hash, appears in any. What a passive reader of the
+bus sees is the public part and the signatures, which are public.
+
+What the session does not cover alone is a reader that also writes: something on the bus
+that answers `TPM2_CreatePrimary` with a public key of its own would learn the session key,
+and with it the hash of the PIN (from `TPM2_Create`, which carries it under the session's
+mask) or enough to try PINs offline against the signature HMACs. The salt of the session
+comes from the storage key's public point, so that point has to be the TPM's. It is held to
+the Name of the storage key (the digest of its public area) that the key file records when the
+key is made. Every later use makes the storage key again and refuses an answer whose Name is
+not the recorded one (`(TPM storage key): expected the key this TPM made when the key file was
+written | received: another public key`), before the session is started or any secret is sent.
+Because the storage key comes from the TPM's owner seed, the same TPM gives the same Name
+every time.
+
+That check starts from the moment the key is made, and no earlier: **the first creation
+trusts the TPM it reaches** (trust on first use). Something that answers in the TPM's place
+while `chaveiro ssh create` runs, and keeps answering, can get the PIN of that key and any key
+made while it is there. Make PIN-protected keys on a machine whose bus you trust, as you set
+a disk passphrase, and know that a TPM that is cleared or replaced makes the Name differ: the
+keys of its old owner seed are refused, as they would not load there anyway. A key file made
+by an earlier version of the agent holds no Name, is refused with a message that says so, and
+has to be made again.
+
+A key with a PIN is not tried without one: the file says it has one, and the agent asks for it
+before it sends a command, so no failed authorization is spent. A wrong PIN counts toward
+the TPM's dictionary-attack lockout, which the TPM shares with everything else that uses it,
+such as `systemd-cryptenroll` with a TPM and full-disk encryption. Enough wrong PINs and
+the TPM answers `TPM_RC_LOCKOUT` to every authorization, until its lockout time runs out
+or `tpm2_dictionarylockout --clear-lockout` is given the lockout password. The agent names
+`TPM_RC_LOCKOUT` and that command in the message, and does not retry.
+
+**Refusals.** No `/dev/tpmrm0` (no TPM 2.0, or no driver) is `(/dev/tpmrm0): expected a TPM
+2.0 resource manager device | received: none`, and a device the user may not open is
+`expected read and write access to the TPM | received: permission denied`, with the `tss`
+group named. A TPM that is not started, in failure mode or disabled is reported with its
+response code. Each leaves the other keys served, and `problems` holds the reason.
+
+**Why not `tpm2-tss`.** The agent holds your keys, and links no C library to reach the TPM:
+`libtss2` is a native dependency with a build-time `bindgen` and `libclang`, a package per
+distribution, and a larger surface than the seven commands this needs (`TPM2_CreatePrimary`,
+`TPM2_StartAuthSession`, `TPM2_Create`, `TPM2_Load`, `TPM2_Sign`, `TPM2_ReadPublic` and
+`TPM2_FlushContext`). They are written against the TCG specification (TPM 2.0 Library, parts 1
+to 4: the command and response encodings, the SRK template, the session HMAC and the KDFa and
+KDFe derivations) and the Linux documentation of the resource manager (`tpm_tis.rst`,
+`tpmrm-dev.c`), with `p256`, `hmac` and `sha2` as the only crates, which the agent uses
+already. The code is checked against `swtpm`, IBM's `libtpms`, which implements the same
+specification: the command layer, the sessions, the lockout, and the refusal of a blob wrapped
+by another TPM all run against it, in CI and locally (`CHAVEIRO_TEST_SWTPM=1`, with the
+`swtpm` package installed). A session that failed to match the TPM's own HMAC would not sign,
+so the hardware's mismatch would show there as a failing test, not a silently weaker key.
 
 ## Keys the Secure Enclave keeps
 

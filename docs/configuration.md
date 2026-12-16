@@ -185,7 +185,8 @@ the recipes for [Windows](security.md#trying-a-security-key-on-windows),
 An entry with `source = "tpm"` serves an ECDSA P-256 key that lives in the computer's TPM
 2.0, made by [`chaveiro ssh new <name> --source tpm`](command-line.md#tpm-keys), which
 writes the entry. The TPM signs; the private half is not exportable, and the entry holds
-nothing secret: the key's name in the Microsoft Platform Crypto Provider and its public key.
+nothing secret: the key's name (in the Microsoft Platform Crypto Provider on Windows; on
+Linux, the name of its wrapped-key file) and its public key.
 
 ```toml
 [keys.laptop]
@@ -198,7 +199,7 @@ origins = ["local"]
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `key_name` | required | The key's name in the provider: `chaveiro-ssh-<account>-<entry>`, in letters, digits, `-` and `_`. Two entries may not name one key (the comparison ignores case): the file is refused, since removing either would delete the other's key. |
+| `key_name` | required | The key's name in the provider, or on Linux its file's name under `tpm-keys` in the agent's state directory: `chaveiro-ssh-<account>-<entry>`, in letters, digits, `-` and `_`. Two entries may not name one key (the comparison ignores case): the file is refused, since removing either would delete the other's key. |
 | `public_key` | required | The public key as one `authorized_keys` line, which the agent lists and compares with the TPM's. |
 | `gate`, `origins`, `burst`, `prompt` | as for a security key | `gate` is `none` or `confirm`. `passphrase` and `master` are refused: the key has neither. |
 
@@ -209,9 +210,12 @@ vault fields are refused on the entry, as for a [security key](#security-keys), 
 A key made with `--pin` asks for its PIN in the agent's dialog. The agent hands it to the
 provider, which keeps it for the life of the agent's process; a restart asks again.
 
-Windows serves TPM keys. Elsewhere, and on a computer where the provider does not open (no
-TPM 2.0, or one that is off or disabled), the entry is reported under `problems` with the
-reason, and the other keys are served. The agent also refuses a key the provider reports as
+Windows and Linux serve TPM keys. On Linux the agent reaches the TPM through `/dev/tpmrm0`,
+which a user in the `tss` group opens, and keeps each key as a file the TPM wrapped under
+`tpm-keys` in the state directory: it loads into the TPM that made it and no other, and is no
+secret. On macOS, and on a computer where the TPM does not open (no TPM 2.0, no access to the
+device, or one that is off or disabled), the entry is reported under `problems` with the
+reason, and the other keys are served. The agent also refuses a key the TPM reports as
 another algorithm, as missing, or with an export policy that is not none, and one whose
 public key differs from the entry's. See
 [Keys the TPM keeps](security.md#keys-the-tpm-keeps) for what that protects.

@@ -27,6 +27,18 @@ key's. The tests check that the fake was asked once for the application `ssh:` w
 touch, that no dialog opened, and the audit record. A login with a real key is still by
 hand: see the ignored tests of each system in `crates/chaveiro-ssh`.
 
+On Linux, two more logins use an `ecdsa-sha2-nistp256` key made in a software TPM, one
+with a PIN typed in the dialog and one without. They start `swtpm` on a socket in a
+temporary directory (no root, no device), make the key in it through the agent's own TPM
+code, and give the daemon that TPM in place of `/dev/tpmrm0`; `sshd` then checks the
+signature the TPM made. They run when `CHAVEIRO_TEST_SWTPM` is set as well, and with it set a
+missing `swtpm` fails them:
+
+```sh
+sudo apt-get install swtpm                            # Debian and Ubuntu
+CHAVEIRO_TEST_SSHD=1 CHAVEIRO_TEST_SWTPM=1 cargo nextest run -p chaveiro-agent --test sshd
+```
+
 Certificates have their own tests. The `sshd` there trusts a throwaway authority
 (`TrustedUserCAKeys`) and has no `authorized_keys` line for the user key, so only a
 certificate that `ssh-keygen -s` issued, and that the agent offers, gets in. They log in

@@ -388,7 +388,7 @@ pub enum KeySource {
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this source fails to read the request, which counts as a denial.
     SecurityKey,
-    /// A key made in the machine's TPM (Windows), whose private half never leaves it.
+    /// A key made in the machine's TPM (Windows, Linux), whose private half never leaves it.
     ///
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this source fails to read the request, which counts as a denial.

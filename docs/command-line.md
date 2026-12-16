@@ -140,7 +140,7 @@ chaveiro ssh unlock <key> [--for <time>]
 chaveiro ssh new <name>      Make a new Ed25519 key in the vault and serve it
 chaveiro ssh import <file>   Save a private key file in the vault and serve it
 chaveiro ssh new <name> --source tpm [--pin]
-                             Make an ECDSA P-256 key in the TPM (Windows) and serve it
+                             Make an ECDSA P-256 key in the TPM (Windows, Linux) and serve it
 chaveiro ssh new <name> --source secure-enclave [--access presence|biometry]
                              Make an ECDSA P-256 key in the Secure Enclave (macOS) and
                              serve it
@@ -1744,8 +1744,9 @@ the rules of `--generate`: `--generate=32,no-symbols`.
 
 `chaveiro ssh new <name> --source tpm` makes an ECDSA P-256 SSH key inside the computer's
 TPM 2.0 and serves it. The private half never leaves the TPM: the key is made non-exportable
-and the agent reads that policy back before it serves the key. Windows only; elsewhere, and
-on a computer without a TPM 2.0, the command is refused with the reason. How the key is
+and the agent reads that policy back before it serves the key. It works on Windows and Linux
+(on Linux the user needs access to `/dev/tpmrm0`: the `tss` group); on macOS, and on a
+computer without a TPM 2.0 the agent may use, the command is refused with the reason. How the key is
 configured and what it protects is in [Configuration](configuration.md#tpm-keys) and
 [Security](security.md#keys-the-tpm-keeps).
 
@@ -1764,7 +1765,8 @@ there, never on the command line or in the configuration file, and nothing can r
 program on the computer for a while: the dialog warns of it when the key is made.
 
 The command writes a `[keys.<name>]` entry with `source = "tpm"`, the key's name in the
-provider and its public key, and nothing secret, then reads the file again, so the key is
+provider (on Linux, the name of the key's file under the agent's `tpm-keys` state
+directory) and its public key, and nothing secret, then reads the file again, so the key is
 served as soon as the answer comes. A name an entry already has, a name with characters
 outside letters, digits, `-` and `_`, a provider key already there under the name, and a
 file edited since the agent read it are refused before the dialog. The last line is the

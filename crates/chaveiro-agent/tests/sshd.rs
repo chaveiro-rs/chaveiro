@@ -42,6 +42,10 @@ use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditRecord};
 use chaveiro_core::engine::Prompter;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::{Endpoint, Paths};
+#[cfg(target_os = "linux")]
+use chaveiro_platform::tpm::swtpm::Swtpm;
+#[cfg(target_os = "linux")]
+use chaveiro_platform::tpm::{SystemTpm, TpmKeyStore};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{Client, Request, Response};
 use chaveiro_ssh::agent::{Approver, AskOutcome};
@@ -49,6 +53,8 @@ use chaveiro_ssh::certificate::RECHECK_INTERVAL;
 use chaveiro_ssh::key::PublicKeyInfo;
 use chaveiro_ssh::security_key::testing::ScriptedAuthenticator;
 use chaveiro_ssh::security_key::{Authenticator, FLAG_USER_PRESENCE_REQUIRED, SecurityKeyFile};
+#[cfg(target_os = "linux")]
+use chaveiro_ssh::tpm::{create_tpm_key, tpm_key_name};
 
 /// The variable that turns the logins on.
 const GATE_VARIABLE: &str = "CHAVEIRO_TEST_SSHD";
@@ -437,7 +443,8 @@ struct AgentSandbox {
 
 /// A key installed in a sandbox's home: what [`AgentSandbox::assemble`] needs of it.
 struct InstalledKey {
-    /// The private key file's name in the home directory.
+    /// The private key file's name in the home directory; empty for an entry that has no
+    /// file (a TPM key).
     file_name: String,
     /// The public key as an `authorized_keys` line.
     public_key: String,
@@ -495,6 +502,32 @@ impl AgentSandbox {
         })
     }
 
+    /// Serves the TPM key `key_name`, whose public half is `public_key` (an `authorized_keys`
+    /// line), as the key `name` with `policy`. The key itself lives in the TPM the test gives
+    /// the daemon.
+    #[cfg(target_os = "linux")]
+    fn with_tpm_key(
+        label: &str,
+        name: &str,
+        key_name: &str,
+        public_key: &str,
+        policy: &str,
+    ) -> Self {
+        let source_line =
+            format!("source = \"tpm\"\nkey_name = \"{key_name}\"\npublic_key = \"{public_key}\"\n");
+        Self::assemble(label, name, &source_line, policy, |home| {
+            let public_key_file = home.join("id_tpm.pub");
+            fs::write(&public_key_file, format!("{public_key}\n")).unwrap();
+            fs::set_permissions(&public_key_file, fs::Permissions::from_mode(0o644)).unwrap();
+            InstalledKey {
+                file_name: String::new(),
+                public_key: public_key.to_owned(),
+                public_key_file,
+                fingerprint: PublicKeyInfo::from_openssh_line(public_key).unwrap().fingerprint,
+            }
+        })
+    }
+
     /// The sandbox's directories and configuration around the key `install` puts in the
     /// home directory. `source_line` and `policy` are lines of the `[keys.<name>]` table.
     fn assemble(
@@ -518,8 +551,12 @@ impl AgentSandbox {
         fs::write(
             &config_file,
             format!(
-                "[keys.\"{name}\"]\n{source_line}path = \"~/{file_name}\"\n{policy}",
-                file_name = key.file_name
+                "[keys.\"{name}\"]\n{source_line}{path_line}{policy}",
+                path_line = if key.file_name.is_empty() {
+                    String::new()
+                } else {
+                    format!("path = \"~/{}\"\n", key.file_name)
+                }
             ),
         )
         .unwrap();
@@ -548,6 +585,23 @@ impl AgentSandbox {
         let replacements = Replacements {
             approver: Some(Box::new(approver)),
             authenticator: Some(authenticator),
+            ..Replacements::default()
+        };
+        Daemon::start_replacing(&self.options, replacements)
+            .unwrap_or_else(|error| panic!("(daemon): expected it to start | received: {error}"))
+    }
+
+    /// Starts the daemon with `tpm` as the TPM its TPM keys are made in and sign with,
+    /// instead of this machine's.
+    #[cfg(target_os = "linux")]
+    fn start_with_tpm(
+        &self,
+        approver: impl Approver + 'static,
+        tpm: Arc<dyn TpmKeyStore>,
+    ) -> Daemon {
+        let replacements = Replacements {
+            approver: Some(Box::new(approver)),
+            tpm: Some(tpm),
             ..Replacements::default()
         };
         Daemon::start_replacing(&self.options, replacements)
@@ -877,6 +931,73 @@ fn ssh_logs_in_with_an_ecdsa_p256_security_key_through_a_fake_authenticator() {
         "sk-ecdsa-sha2-nistp256@openssh.com",
         ScriptedAuthenticator::ecdsa_p256(),
     );
+}
+
+/// Logs in with an ECDSA P-256 key that lives in a software TPM (`swtpm`): made in it, listed
+/// by the agent from its configuration, and signed with by the TPM at the login, which `sshd`
+/// checks as it does any `ecdsa-sha2-nistp256` signature. A key with a PIN asks for it in the
+/// agent's dialog, where the user types [`PASSPHRASE`].
+///
+/// Returns the daemon's audit record of the signature and how many dialogs opened, or `None`
+/// when the logins or the software TPM are not requested.
+#[cfg(target_os = "linux")]
+fn logs_in_with_a_tpm_key(label: &str, pin: Option<&str>) -> Option<(AuditEvent, usize)> {
+    let algorithm = "ecdsa-sha2-nistp256";
+    let openssh = OpenSsh::requested()?;
+    let swtpm = Swtpm::requested()?;
+
+    // One connection at a time reaches the software TPM: the key is made through the store
+    // the daemon then signs with, and its key files stay beside the TPM's own state.
+    let store = Arc::new(SystemTpm::with_transport(
+        Box::new(swtpm.transport()),
+        swtpm.directory().join("tpm-keys"),
+    ));
+    let key_name = tpm_key_name("tester", label);
+    let created = create_tpm_key(store.as_ref(), &key_name, pin).unwrap();
+    let public_key = created.public.authorized_keys_line("chaveiro-test-tpm").unwrap();
+
+    let sandbox =
+        AgentSandbox::with_tpm_key(label, "tpm", &key_name, &public_key, "gate = \"none\"\n");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let _daemon = if pin.is_some() {
+        sandbox.start_with_tpm(ApprovesWithThePassphrase, store as Arc<dyn TpmKeyStore>)
+    } else {
+        sandbox.start_with_tpm(
+            DeniesEveryDialog { asked: Arc::clone(&asked) },
+            store as Arc<dyn TpmKeyStore>,
+        )
+    };
+    let user = current_user(&sandbox.directory);
+    let sshd = Sshd::start(&openssh, &sandbox.directory, &user, algorithm, &sandbox.public_key);
+
+    // Whatever the agent lists: the key is only in the agent, as it is for a user with a
+    // TPM key.
+    let login = log_in_offering(
+        &openssh,
+        &sandbox,
+        &user,
+        sshd.port,
+        algorithm,
+        &Offer::EverythingTheAgentLists,
+    );
+    assert_logged_in_with_the_key(&sandbox, &sshd, &user, algorithm, &login, "none");
+    Some((sandbox.signature_record(), asked.load(Ordering::SeqCst)))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ssh_logs_in_with_a_tpm_key_made_in_a_software_tpm() {
+    let Some((signed, dialogs)) = logs_in_with_a_tpm_key("tpm-plain", None) else { return };
+    assert_eq!(
+        dialogs, 0,
+        "(dialogs for a TPM key without a PIN): expected none, since the gate is none | received: {dialogs} for {signed:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ssh_logs_in_with_a_tpm_key_that_asks_for_its_pin() {
+    logs_in_with_a_tpm_key("tpm-pin", Some(PASSPHRASE));
 }
 
 /// Tries to log in with a key the agent will not sign with, and checks that the login

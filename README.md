@@ -198,6 +198,8 @@ git cliff --unreleased            # preview the next changelog section
 Two suites need a server and skip without one: logins through the agent to a local
 `sshd` ([how to run them](crates/chaveiro-agent/tests/sshd/README.md)) and the vault
 against Vaultwarden ([how to run them](crates/chaveiro-vault/tests/vaultwarden/README.md)).
+The Linux TPM key tests run against a software TPM and skip without one: install `swtpm`
+and set `CHAVEIRO_TEST_SWTPM=1` (the sshd logins also need `CHAVEIRO_TEST_SSHD=1`).
 
 Tests never touch the credentials of a real install. A test that starts a daemon builds
 its paths with `Paths::sandboxed`, which names the credentials `chaveiro-test-<label>`

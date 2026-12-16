@@ -287,11 +287,12 @@ pub enum KeySource {
         /// The key's policy. Nothing is unlocked or kept, so its retention is `never`.
         policy: KeyPolicy,
     },
-    /// An ECDSA P-256 key made in the machine's TPM (Windows only). The entry holds the
-    /// key's name in the provider and its public half, nothing secret, and takes the same
+    /// An ECDSA P-256 key made in the machine's TPM (Windows and Linux). The entry holds the
+    /// key's name and its public half, nothing secret, and takes the same
     /// settings as a security key: the TPM signs, so nothing is unlocked or kept.
     Tpm {
-        /// The key's name in the Platform Crypto Provider, `chaveiro-ssh-<user>-<entry>`.
+        /// The key's name in the Platform Crypto Provider on Windows, and the name of its
+        /// wrapped-key file on Linux: `chaveiro-ssh-<user>-<entry>`.
         key_name: String,
         /// The public key as an `ecdsa-sha2-nistp256` OpenSSH line, the half the agent
         /// lists. A key the provider holds under that name with another public half is
