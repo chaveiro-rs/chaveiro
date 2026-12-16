@@ -4,8 +4,8 @@
 //! the window, so each says the same thing.
 //!
 //! Quick unlock opens the vault with Windows Hello (a face, a fingerprint or the Windows
-//! PIN) instead of the master password, for a limited time after the password was last
-//! typed. The vault side is in `chaveiro-vault`'s `account` module.
+//! PIN) or Touch ID ([`Mechanism`]) instead of the master password, for a limited time after
+//! the password was last typed. The vault side is in `chaveiro-vault`'s `account` module.
 
 use std::time::Duration;
 
@@ -102,6 +102,62 @@ pub fn warning(max_age: Duration, after_restart: bool) -> [String; 3] {
         "Your Windows PIN also unlocks the vault.".to_owned(),
         "Any program you run can ask Windows Hello for the key; a face needs no click. \
          Approve only while chaveiro's banner shows."
+            .to_owned(),
+        format!(
+            "It turns off after {} and at logout until turned on again{restart}.",
+            age_in_words(max_age)
+        ),
+    ]
+}
+
+/// What opens the vault in place of the master password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mechanism {
+    /// Windows Hello: a face, a fingerprint or the Windows PIN, in the dialog.
+    WindowsHello,
+    /// Touch ID of a Mac, through a key of the Secure Enclave, asked by the agent.
+    TouchId,
+}
+
+impl Mechanism {
+    /// What this system opens the vault with: the program that words quick unlock runs on
+    /// the machine whose agent it talks to.
+    #[must_use]
+    pub const fn of_this_system() -> Self {
+        if cfg!(target_os = "macos") { Self::TouchId } else { Self::WindowsHello }
+    }
+
+    /// How the system names it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::WindowsHello => "Windows Hello",
+            Self::TouchId => "Touch ID",
+        }
+    }
+
+    /// What the user trades for it: [`warning`] or [`touch_id_warning`].
+    #[must_use]
+    pub fn warning(self, max_age: Duration, after_restart: bool) -> [String; 3] {
+        match self {
+            Self::WindowsHello => warning(max_age, after_restart),
+            Self::TouchId => touch_id_warning(max_age, after_restart),
+        }
+    }
+}
+
+/// [`warning`] for a Mac. The key is one of the Secure Enclave with the access control of
+/// the fingerprints enrolled when quick unlock is turned on: no password opens it, and a
+/// fingerprint enrolled later makes it useless, so quick unlock turns itself off.
+#[must_use]
+pub fn touch_id_warning(max_age: Duration, after_restart: bool) -> [String; 3] {
+    let restart = if after_restart { "" } else { ", and a restart needs the password first" };
+    [
+        "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns \
+         quick unlock off."
+            .to_owned(),
+        "Any program you run can start the Touch ID prompt, which does not say who asks. \
+         Touch the sensor only after you asked chaveiro to unlock."
             .to_owned(),
         format!(
             "It turns off after {} and at logout until turned on again{restart}.",
@@ -247,6 +303,51 @@ mod tests {
         assert!(
             password.ends_with("turned on again, and a restart needs the password first."),
             "(quick_unlock_after_restart off): expected the restart sentence | received: {password}"
+        );
+    }
+
+    #[test]
+    fn the_touch_id_warning_says_what_a_mac_gives_up_and_never_a_windows_word() {
+        let [fingers, programs, password] =
+            touch_id_warning(Duration::from_secs(14 * 86_400), true);
+        assert!(
+            fingers.contains("Any fingerprint enrolled on this Mac")
+                && fingers.contains("one enrolled later turns quick unlock off"),
+            "(first sentence): expected every enrolled finger and the effect of a new one | \
+             received: {fingers}"
+        );
+        assert!(
+            programs.contains("Any program you run") && programs.contains("does not say who asks"),
+            "(second sentence): expected that any program can start the prompt | received: \
+             {programs}"
+        );
+        assert!(
+            password.contains("turns off after 14 days") && !password.contains("restart"),
+            "(third sentence): expected the age and no restart rule | received: {password}"
+        );
+        let [_, _, password] = touch_id_warning(Duration::from_secs(14 * 86_400), false);
+        assert!(
+            password.ends_with("turned on again, and a restart needs the password first."),
+            "(quick_unlock_after_restart off): expected the restart sentence | received: {password}"
+        );
+        for sentence in [&fingers, &programs, &password] {
+            assert!(
+                !sentence.contains("Windows") && !sentence.contains("PIN"),
+                "(Touch ID warning): expected no word of Windows | received: {sentence}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_mechanism_has_its_name_and_its_own_warning() {
+        let age = Duration::from_secs(3600);
+        assert_eq!(Mechanism::WindowsHello.name(), "Windows Hello");
+        assert_eq!(Mechanism::TouchId.name(), "Touch ID");
+        assert_eq!(Mechanism::WindowsHello.warning(age, true), warning(age, true));
+        assert_eq!(Mechanism::TouchId.warning(age, false), touch_id_warning(age, false));
+        assert_ne!(
+            Mechanism::WindowsHello.warning(age, true),
+            Mechanism::TouchId.warning(age, true)
         );
     }
 
