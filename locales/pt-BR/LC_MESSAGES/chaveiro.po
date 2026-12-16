@@ -335,6 +335,9 @@ msgstr "Entra com uma chave de API pessoal em vez do e-mail (vault login)"
 msgid "End the agent's process if it does not stop when asked (stop)"
 msgstr "Encerra o processo do agente se ele não parar ao ser solicitado (stop)"
 
+msgid "Print in the Windows ANSI code page, which the installer's log\nreads, instead of UTF-8 (stop --force)"
+msgstr "Imprime na página de código ANSI do Windows, a que o log do\ninstalador lê, em vez de UTF-8 (stop --force)"
+
 msgid "Print the version"
 msgstr "Imprime a versão"
 

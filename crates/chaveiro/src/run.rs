@@ -1675,7 +1675,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::Version
         | Command::SshSetup
         | Command::Autostart(_)
-        | Command::ForceStop
+        | Command::ForceStop { .. }
         | Command::VaultLoginApiKey { .. }
         | Command::VaultQuickUnlock(QuickUnlockAction::Enable { .. })
         | Command::Log { .. }
@@ -4191,7 +4191,7 @@ mod tests {
             Command::Version,
             Command::SshSetup,
             Command::Autostart(AutostartAction::Enable),
-            Command::ForceStop,
+            Command::ForceStop { ansi_code_page: false },
             Command::VaultGenerate { rules: PasswordRules::default() },
         ] {
             let mut client = ScriptedDaemon::answering(&Response::Stopping);

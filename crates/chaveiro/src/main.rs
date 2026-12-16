@@ -30,6 +30,7 @@ use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::{Paths, System};
 use chaveiro_platform::terminal::{self, ControllingTerminal};
 use chaveiro_platform::termination::on_termination;
+use chaveiro_platform::text_encoding;
 use chaveiro_proto::{
     AnswerDeadline, Client, DaemonGaveUp, SecretText, TerminalAnswer, TerminalAsk, VaultQuickUnlock,
 };
@@ -156,7 +157,12 @@ fn style_for_stdout() -> Style {
 
 /// Prints `text`. A reader that went away (`chaveiro log | head`) is not an error.
 fn print(text: &str) -> ExitCode {
-    match io::stdout().write_all(text.as_bytes()).and_then(|()| io::stdout().flush()) {
+    print_bytes(text.as_bytes())
+}
+
+/// Prints `bytes` as they are, for text already in the encoding its reader wants.
+fn print_bytes(bytes: &[u8]) -> ExitCode {
+    match io::stdout().write_all(bytes).and_then(|()| io::stdout().flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
@@ -235,24 +241,35 @@ fn main() -> ExitCode {
     if command == Command::SshSetup {
         return print(&render::ssh_setup(style, &paths.agent));
     }
-    if command == Command::ForceStop {
+    if let Command::ForceStop { ansi_code_page } = command {
+        // The result and the failure both go where the installer's log reads them, and so
+        // are encoded alike: it merges the two streams.
+        let encode = |text: &str| {
+            if ansi_code_page {
+                text_encoding::to_ansi_code_page(text)
+            } else {
+                text.as_bytes().to_vec()
+            }
+        };
+        let fail = |message: &str| {
+            let _ = io::stderr().write_all(&encode(&format!("chaveiro: {message}\n")));
+            ExitCode::FAILURE
+        };
         let access = match autostart::running_executable() {
             Ok(executable) => force_stop::ControlChannelAccess {
                 control: paths.control.clone(),
                 agent_program: autostart::agent_path_beside(&executable),
             },
             Err(error) => {
-                eprintln!("chaveiro: (current executable): expected its path | received: {error}");
-                return ExitCode::FAILURE;
+                return fail(&format!(
+                    "(current executable): expected its path | received: {error}"
+                ));
             }
         };
         let waits = force_stop::FORCE_STOP_WAITS;
         return match force_stop::force_stop(&access, &waits) {
-            Ok(outcome) => print(&force_stop::render_force_stop(&outcome, &waits)),
-            Err(message) => {
-                eprintln!("chaveiro: {message}");
-                ExitCode::FAILURE
-            }
+            Ok(outcome) => print_bytes(&encode(&force_stop::render_force_stop(&outcome, &waits))),
+            Err(message) => fail(&message),
         };
     }
     if let Command::Autostart(action) = command {

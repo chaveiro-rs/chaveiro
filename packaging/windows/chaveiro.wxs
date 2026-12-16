@@ -64,12 +64,15 @@
 
          Not on a first install (nothing of ours is there yet). WixQuietExec reads its command
          line from WixQuietExecCmdLine, runs it with no console window, and logs its output.
+         It reads the output as the system's ANSI code page, and `chaveiro` writes UTF-8 to a
+         pipe, so the command is asked for that code page too (its ANSI code page option):
+         without it an accented letter of the translated text shows up as two wrong ones.
          A missing program or a failed stop is logged and ignored: it must not fail the
          install. Not deferred: a deferred action runs inside the install script, after
          RemoveExistingProducts has already removed the old files unless that action is
          moved after InstallInitialize, which changes how components shared with the old
          product are costed. -->
-    <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[INSTALLFOLDER]chaveiro.exe&quot; stop --force" Before="StopAgent" Sequence="execute" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+    <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[INSTALLFOLDER]chaveiro.exe&quot; stop --force --ansi-code-page" Before="StopAgent" Sequence="execute" Condition="Installed OR WIX_UPGRADE_DETECTED" />
     <CustomAction Id="StopAgent" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="StopAgent" Before="RemoveExistingProducts" Condition="Installed OR WIX_UPGRADE_DETECTED" />

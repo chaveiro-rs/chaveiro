@@ -140,6 +140,31 @@ try {
     if (Test-Path -LiteralPath $controlPipe) {
         Fail 'control pipe before the agent starts' "none, no other agent of $($env:USERNAME)" "$controlPipe exists"
     }
+    # The installer's log shows what the stop prints as the program wrote it. WixQuietExec
+    # reads the output as the ANSI code page, so the action passes --ansi-code-page; a log
+    # with `nÃ£o` for `não` fails here. With no agent running, a reinstall logs the same
+    # sentence as the installed `chaveiro` prints for itself, in whatever language this
+    # machine gives it (English on a runner, so the check is the strongest on a localized
+    # system, and the sentence is not written down here).
+    $ansiCodePage = [int] (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').ACP
+    try { [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance) } catch { }
+    $ansi = [Text.Encoding]::GetEncoding($ansiCodePage)
+    $stopStart = New-Object Diagnostics.ProcessStartInfo (Join-Path $installDirectory 'chaveiro.exe'), 'stop --force --ansi-code-page'
+    $stopStart.RedirectStandardOutput = $true
+    $stopStart.StandardOutputEncoding = $ansi
+    $stopStart.UseShellExecute = $false
+    $stopStart.CreateNoWindow = $true
+    $stopProcess = [Diagnostics.Process]::Start($stopStart)
+    $stopPrinted = $stopProcess.StandardOutput.ReadToEnd().Trim()
+    $stopProcess.WaitForExit()
+    if ($stopProcess.ExitCode -ne 0 -or -not $stopPrinted) {
+        Fail 'chaveiro stop --force --ansi-code-page with no agent' 'exit status 0 and a sentence' "exit status $($stopProcess.ExitCode), printed: '$stopPrinted'"
+    }
+    Invoke-Msiexec 'reinstall-no-agent' @('/i', "`"$Msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus')
+    $noAgentLog = Join-Path $logDirectory 'chaveiro-msi-reinstall-no-agent.log'
+    if ([IO.File]::ReadAllText($noAgentLog, $ansi) -notmatch ('WixQuietExec:\s*' + [regex]::Escape($stopPrinted))) {
+        Fail 'install log of the stop with no agent' "a WixQuietExec line with '$stopPrinted' as the program printed it" "no such line (log: $noAgentLog)"
+    }
     $agentPath = Join-Path $installDirectory 'chaveiro-agent.exe'
     function Get-InstalledAgentIds {
         @(Get-CimInstance Win32_Process -Filter "Name = 'chaveiro-agent.exe'" | Where-Object { $_.ExecutablePath -eq $agentPath } | ForEach-Object { $_.ProcessId })
