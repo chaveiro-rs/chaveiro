@@ -39,6 +39,7 @@ fn start_with_account(
         executable: None,
         idle_clock: None,
         tpm: None,
+        authenticator: None,
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }

@@ -36,6 +36,7 @@ use chaveiro_ssh::agent::{
 use chaveiro_ssh::hosts::KnownHostsFiles;
 use chaveiro_ssh::key::KeyBacking;
 use chaveiro_ssh::origin::Transport;
+use chaveiro_ssh::security_key::{Authenticator, platform_authenticator};
 
 use crate::audit_log::{AuditLimits, AuditLog};
 use crate::baseline::{
@@ -48,7 +49,7 @@ use crate::events::{EventHub, STOPPING_FLUSH};
 use crate::helpers::{HelperFiles, HelperGuard, SystemHelperFiles};
 use crate::keys::{
     KeyProblem, LoadedKeys, forwarded_host_candidates, in_configured_order, known_hosts_paths,
-    load_file_keys_from,
+    load_keys_with_devices,
 };
 use crate::prompter::{DisplayFinder, ProcessApprover};
 use crate::server::serve;
@@ -287,6 +288,8 @@ pub(crate) struct DaemonState {
     pub(crate) policy_edit: Mutex<()>,
     /// The TPM a test gave instead of the machine's Platform Crypto Provider.
     tpm_replacement: Option<Arc<dyn TpmKeyStore>>,
+    /// The authenticator a test gave instead of the machine's security key devices.
+    authenticator_replacement: Option<Arc<dyn Authenticator>>,
     /// Held for the whole of a vault login, its dialogs included: the check that no other
     /// vault holds the account and the login that takes it are one step, so two logins to
     /// one account in two vaults cannot both pass the check.
@@ -916,7 +919,12 @@ impl DaemonState {
     /// The keys `config` names and the ones the vault holds, as they stand now, without
     /// serving them.
     pub(crate) fn keys_of(&self, config: &Config) -> LoadedKeys {
-        let mut loaded = load_file_keys_from(config, &self.options.home, &|| self.tpm());
+        let mut loaded = load_keys_with_devices(
+            config,
+            &self.options.home,
+            &|| authenticator_of(self.authenticator_replacement.as_ref()),
+            &|| self.tpm(),
+        );
         // A key file's passphrase unlock yields a key for the baseline.
         let offers = self.baseline_keys.lock().unwrap_or_else(PoisonError::into_inner).clone();
         loaded.entries = loaded
@@ -1099,12 +1107,16 @@ pub struct Replacements {
     /// The TPM the TPM keys are served from and made in, instead of the machine's
     /// Platform Crypto Provider.
     pub tpm: Option<Arc<dyn TpmKeyStore>>,
+    /// The device security keys are served through, instead of the FIDO devices of this
+    /// system.
+    pub authenticator: Option<Arc<dyn Authenticator>>,
 }
 
 impl fmt::Debug for Replacements {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Replacements")
             .field("tpm", &self.tpm.is_some())
+            .field("authenticator", &self.authenticator.is_some())
             .field("executable", &self.executable.is_some())
             .field("idle_clock", &self.idle_clock.is_some())
             .field("display_finder", &self.display_finder.is_some())
@@ -1125,6 +1137,17 @@ fn tpm_of(replacement: Option<&Arc<dyn TpmKeyStore>>) -> Result<Arc<dyn TpmKeySt
     match replacement {
         Some(store) => Ok(Arc::clone(store)),
         None => chaveiro_ssh::tpm::platform_tpm(),
+    }
+}
+
+/// The device security keys are served through: `replacement` when a test gave one, else the
+/// FIDO devices of this system, or the reason there are none.
+fn authenticator_of(
+    replacement: Option<&Arc<dyn Authenticator>>,
+) -> Result<Arc<dyn Authenticator>, String> {
+    match replacement {
+        Some(authenticator) => Ok(Arc::clone(authenticator)),
+        None => platform_authenticator(),
     }
 }
 
@@ -1657,6 +1680,7 @@ impl Daemon {
             executable,
             idle_clock,
             tpm,
+            authenticator,
         } = replacements;
         let (config, config_text) = read_configuration(&options.config_file)?;
 
@@ -1717,10 +1741,15 @@ impl Daemon {
             }
         }
         let can_authenticate = !vaults.is_empty()
-            || load_file_keys_from(&config, &options.home, &|| tpm_of(tpm.as_ref()))
-                .entries
-                .iter()
-                .any(|entry| entry.source.protection() == Protection::Passphrase);
+            || load_keys_with_devices(
+                &config,
+                &options.home,
+                &|| authenticator_of(authenticator.as_ref()),
+                &|| tpm_of(tpm.as_ref()),
+            )
+            .entries
+            .iter()
+            .any(|entry| entry.source.protection() == Protection::Passphrase);
         let baseline = Arc::new(ConfigBaseline::start(
             Box::new(SystemBaselineFile::at(&options.paths.config_baseline())),
             Arc::clone(&helper_audit),
@@ -1841,6 +1870,7 @@ impl Daemon {
             config_text: Mutex::new(None),
             policy_edit: Mutex::new(()),
             tpm_replacement: tpm,
+            authenticator_replacement: authenticator,
             vault_login: Mutex::new(()),
             source_approvals: Mutex::new(()),
             used_before_start,
@@ -2318,6 +2348,7 @@ pub(crate) mod tests {
             executable: None,
             idle_clock: None,
             tpm: None,
+            authenticator: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2553,6 +2584,7 @@ pub(crate) mod tests {
             executable: None,
             idle_clock: None,
             tpm: None,
+            authenticator: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2941,6 +2973,7 @@ pub(crate) mod tests {
             executable: None,
             idle_clock: None,
             tpm: None,
+            authenticator: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let vault = daemon.state.default_vault().unwrap();
@@ -3026,6 +3059,7 @@ pub(crate) mod tests {
             executable: None,
             idle_clock: None,
             tpm: None,
+            authenticator: None,
         };
         let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let mut control = sandbox.control();
@@ -3189,6 +3223,41 @@ pub(crate) mod tests {
             audit.contains(r#""outcome":"denied","reason":"user-denied""#),
             "received: {audit}"
         );
+    }
+
+    #[test]
+    fn a_security_key_signs_through_the_authenticator_the_daemon_was_given() {
+        use chaveiro_ssh::security_key::FLAG_USER_PRESENCE_REQUIRED;
+        use chaveiro_ssh::security_key::testing::ScriptedAuthenticator;
+
+        let sandbox = Sandbox::new(
+            "security-key",
+            "[keys.fido]\nsource = \"security-key\"\npath = \"~/id_fido_sk\"\ngate = \"none\"\n",
+        );
+        let device = Arc::new(ScriptedAuthenticator::ed25519());
+        let key_file = sandbox.options.home.join("id_fido_sk");
+        fs::write(&key_file, device.key_file_text(FLAG_USER_PRESENCE_REQUIRED)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let replacements = Replacements {
+            approver: headless(),
+            authenticator: Some(Arc::clone(&device) as Arc<dyn Authenticator>),
+            ..Replacements::default()
+        };
+        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+
+        assert_eq!(sandbox.sign_a_file()[0], 14, "(security key): expected a signature");
+
+        assert_eq!(
+            device.seen().len(),
+            1,
+            "(authenticator the daemon was given): expected the one signature asked of it"
+        );
+        let problems = daemon.state.problems();
+        assert!(problems.is_empty(), "(problems): expected none | received: {problems:?}");
     }
 
     #[test]

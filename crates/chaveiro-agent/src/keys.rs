@@ -55,16 +55,6 @@ pub fn load_file_keys(config: &Config, home: &Path) -> LoadedKeys {
     load_keys_with(config, home, &platform_authenticator)
 }
 
-/// [`load_file_keys`] with the TPM the TPM keys are served from given: the daemon's, which a
-/// test replaces with a fake.
-pub(crate) fn load_file_keys_from(
-    config: &Config,
-    home: &Path,
-    tpm: &dyn Fn() -> Result<Arc<dyn TpmKeyStore>, TpmFailure>,
-) -> LoadedKeys {
-    load_keys_with_devices(config, home, &platform_authenticator, tpm)
-}
-
 /// The authenticator the security keys of a configuration are served through, or why this
 /// system has none. Asked at the first security key entry only, so that a configuration
 /// without one never loads what an authenticator needs.

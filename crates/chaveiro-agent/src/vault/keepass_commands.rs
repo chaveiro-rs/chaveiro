@@ -425,6 +425,7 @@ mod tests {
                 executable: None,
                 idle_clock: None,
                 tpm: None,
+                authenticator: None,
             };
             let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
             Self { daemon, dialog, database, sandbox }
@@ -457,6 +458,7 @@ mod tests {
                 executable: None,
                 idle_clock: None,
                 tpm: None,
+                authenticator: None,
             };
             let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
             Self { daemon, dialog, database, sandbox }
