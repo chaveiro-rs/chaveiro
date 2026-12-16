@@ -1720,7 +1720,15 @@ msgid "The vault is locked"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "The agent asks for Touch ID, or for the master password in its own dialog; this window never sees it."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "The agent asks for Windows Hello in its own dialog, or for the master password; this window never sees it."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Touch the Touch ID sensor when the system asks."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -1737,6 +1745,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Locking…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -2454,27 +2466,27 @@ msgid "Unlock the vault to turn quick unlock on."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "A click turns quick unlock on: the vault then unlocks with Windows Hello. The agent's dialog asks for the master password first."
+msgid "A click turns quick unlock on: the vault then unlocks with {mechanism}. The agent's dialog asks for the master password first."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "Windows Hello cannot run here: {reason}. A click turns quick unlock off."
+msgid "{mechanism} cannot run here: {reason}. A click turns quick unlock off."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "Windows Hello will not unlock the vault: {reason}. The next unlock takes the master password. A click turns quick unlock off."
+msgid "{mechanism} will not unlock the vault: {reason}. The next unlock takes the master password. A click turns quick unlock off."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "The agent restarted: the master password unlocks the vault once, then Windows Hello does. A click turns quick unlock off."
+msgid "The agent restarted: the master password unlocks the vault once, then {mechanism} does. A click turns quick unlock off."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "The vault unlocks with Windows Hello until quick unlock turns off in {left}. A click turns quick unlock off."
+msgid "The vault unlocks with {mechanism} until quick unlock turns off in {left}. A click turns quick unlock off."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "The vault unlocks with Windows Hello. A click turns quick unlock off."
+msgid "The vault unlocks with {mechanism}. A click turns quick unlock off."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

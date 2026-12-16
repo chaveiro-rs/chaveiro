@@ -1488,7 +1488,11 @@ fn move_in_vault<S: Read + Write + Sync>(
 /// What `chaveiro vault quick-unlock enable` says while the agent's dialog is open.
 #[must_use]
 pub fn quick_unlock_notice() -> &'static str {
-    tr!("Type the master password in the chaveiro dialog, then pass Windows Hello.")
+    if cfg!(target_os = "macos") {
+        tr!("Type the master password in the chaveiro dialog, then touch the Touch ID sensor.")
+    } else {
+        tr!("Type the master password in the chaveiro dialog, then pass Windows Hello.")
+    }
 }
 
 /// Turns quick unlock on: fails early for a vault that does not offer it, reads what the
@@ -1518,7 +1522,8 @@ pub fn enable_quick_unlock<S: Read + Write + Sync>(
     };
     if let Some(reason) = &held.unavailable {
         return Err(Failure::QuickUnlockNotAsked(format!(
-            "(quick unlock): expected Windows Hello ready to use | received: {reason}"
+            "(quick unlock): expected {} ready to use | received: {reason}",
+            chaveiro_core::quick_unlock::Mechanism::of_this_system().name()
         )));
     }
     if !confirm(&held).map_err(Failure::QuickUnlockNotAsked)? {
@@ -2932,8 +2937,11 @@ mod tests {
         );
         assert_eq!(
             result.unwrap(),
-            "Quick unlock is on: the vault unlocks with Windows Hello. It turns off in 13d; turn \
-             it on again with the master password.\n"
+            format!(
+                "Quick unlock is on: the vault unlocks with {}. It turns off in 13d; turn it on \
+                 again with the master password.\n",
+                chaveiro_core::quick_unlock::Mechanism::of_this_system().name()
+            )
         );
     }
 
@@ -2956,8 +2964,11 @@ mod tests {
         let message = result.unwrap_err().to_string();
         assert_eq!(
             message,
-            "(quick unlock): expected Windows Hello ready to use | received: not supported on this \
-             system yet"
+            format!(
+                "(quick unlock): expected {} ready to use | received: not supported on this system \
+                 yet",
+                chaveiro_core::quick_unlock::Mechanism::of_this_system().name()
+            )
         );
         assert_eq!(asked, 0, "(unavailable): expected no question");
         assert!(!sent.contains("vault-quick-unlock-enable"));
@@ -2979,7 +2990,13 @@ mod tests {
             &[Response::VaultQuickUnlock(quick_unlock_held(false, None))],
         );
         assert!(sent.contains("vault-quick-unlock-disable"));
-        assert_eq!(result.unwrap(), "Quick unlock is off and its Windows Hello key is deleted.\n");
+        assert_eq!(
+            result.unwrap(),
+            format!(
+                "Quick unlock is off and its {} key is deleted.\n",
+                chaveiro_core::quick_unlock::Mechanism::of_this_system().name()
+            )
+        );
     }
 
     #[test]
