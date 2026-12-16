@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! OpenSSH's own `ssh` logs in to a real `sshd` through the daemon, once for every key
-//! algorithm the agent serves, and is turned away when the policy or the user says no.
+//! algorithm the agent serves (a FIDO security key through a fake authenticator, since no
+//! machine here has a device), and is turned away when the policy or the user says no.
 //!
 //! Each login test starts the daemon with one key fixture and an `sshd` of its own,
 //! unprivileged, on a free loopback port, that accepts that one signature algorithm.
@@ -36,7 +37,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chaveiro_agent::daemon::{Daemon, Options};
+use chaveiro_agent::daemon::{Daemon, Options, Replacements};
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditRecord};
 use chaveiro_core::engine::Prompter;
 use chaveiro_platform::ipc::Stream;
@@ -46,6 +47,8 @@ use chaveiro_proto::{Client, Request, Response};
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 use chaveiro_ssh::certificate::RECHECK_INTERVAL;
 use chaveiro_ssh::key::PublicKeyInfo;
+use chaveiro_ssh::security_key::testing::ScriptedAuthenticator;
+use chaveiro_ssh::security_key::{Authenticator, FLAG_USER_PRESENCE_REQUIRED, SecurityKeyFile};
 
 /// The variable that turns the logins on.
 const GATE_VARIABLE: &str = "CHAVEIRO_TEST_SSHD";
@@ -421,54 +424,133 @@ impl Approver for DeniesEveryDialog {
     }
 }
 
-/// A daemon's directories under the system temp dir, with one copy of a key fixture as
-/// the key `name`, removed on drop.
+/// A daemon's directories under the system temp dir, with one key as the key `name`,
+/// removed on drop.
 struct AgentSandbox {
     directory: PathBuf,
     options: Options,
     name: String,
     public_key: String,
     public_key_file: PathBuf,
+    fingerprint: String,
+}
+
+/// A key installed in a sandbox's home: what [`AgentSandbox::assemble`] needs of it.
+struct InstalledKey {
+    /// The private key file's name in the home directory.
+    file_name: String,
+    /// The public key as an `authorized_keys` line.
+    public_key: String,
+    public_key_file: PathBuf,
+    fingerprint: String,
 }
 
 impl AgentSandbox {
     /// Serves the fixture `fixture` (encrypted with [`PASSPHRASE`]) as the key `name` with
     /// `policy`, lines of a `[keys.<name>]` table.
     fn new(label: &str, name: &str, fixture: &str, policy: &str) -> Self {
+        Self::assemble(label, name, "", policy, |home| {
+            // Copies, readable by their owner only: the agent refuses a key file others can
+            // read, and a checkout under WSL's /mnt/c shows every file as 0777.
+            let fixtures =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures");
+            let private_key = home.join(fixture);
+            fs::copy(fixtures.join(fixture), &private_key).unwrap();
+            fs::set_permissions(&private_key, fs::Permissions::from_mode(0o600)).unwrap();
+            let public_key_file = home.join(format!("{fixture}.pub"));
+            fs::copy(fixtures.join(format!("{fixture}.pub")), &public_key_file).unwrap();
+            fs::set_permissions(&public_key_file, fs::Permissions::from_mode(0o644)).unwrap();
+            let public_key = fs::read_to_string(&public_key_file).unwrap().trim().to_owned();
+            let fingerprint = PublicKeyInfo::from_openssh_line(&public_key).unwrap().fingerprint;
+            InstalledKey { file_name: fixture.to_owned(), public_key, public_key_file, fingerprint }
+        })
+    }
+
+    /// Serves the key `device` holds as the security key `name` with `policy`, lines of a
+    /// `[keys.<name>]` table. The `id_*_sk` file is the one `ssh-keygen -t <type>-sk` writes
+    /// (a handle and a public key, nothing secret), made for `ssh:` and a touch.
+    fn with_security_key(
+        label: &str,
+        name: &str,
+        device: &ScriptedAuthenticator,
+        policy: &str,
+    ) -> Self {
+        Self::assemble(label, name, "source = \"security-key\"\n", policy, |home| {
+            let file_name = "id_fido_sk";
+            let text = device.key_file_text(FLAG_USER_PRESENCE_REQUIRED);
+            let private_key = home.join(file_name);
+            fs::write(&private_key, &text).unwrap();
+            fs::set_permissions(&private_key, fs::Permissions::from_mode(0o600)).unwrap();
+            let listed = SecurityKeyFile::parse(text.as_bytes()).unwrap();
+            let public_key = listed.public.authorized_keys_line("chaveiro-test-sk").unwrap();
+            let public_key_file = home.join(format!("{file_name}.pub"));
+            fs::write(&public_key_file, format!("{public_key}\n")).unwrap();
+            fs::set_permissions(&public_key_file, fs::Permissions::from_mode(0o644)).unwrap();
+            InstalledKey {
+                file_name: file_name.to_owned(),
+                public_key,
+                public_key_file,
+                fingerprint: listed.public.fingerprint,
+            }
+        })
+    }
+
+    /// The sandbox's directories and configuration around the key `install` puts in the
+    /// home directory. `source_line` and `policy` are lines of the `[keys.<name>]` table.
+    fn assemble(
+        label: &str,
+        name: &str,
+        source_line: &str,
+        policy: &str,
+        install: impl FnOnce(&Path) -> InstalledKey,
+    ) -> Self {
         let unique = format!("chaveiro-sshd-{label}-{}", std::process::id());
         let directory = Paths::sandbox_base_directory().join(&unique);
         let _ = fs::remove_dir_all(&directory);
         let home = directory.join("home");
         fs::create_dir_all(&home).unwrap();
-
-        // Copies, readable by their owner only: the agent refuses a key file others can
-        // read, and a checkout under WSL's /mnt/c shows every file as 0777.
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures");
-        let private_key = home.join(fixture);
-        fs::copy(fixtures.join(fixture), &private_key).unwrap();
-        fs::set_permissions(&private_key, fs::Permissions::from_mode(0o600)).unwrap();
-        let public_key_file = home.join(format!("{fixture}.pub"));
-        fs::copy(fixtures.join(format!("{fixture}.pub")), &public_key_file).unwrap();
-        fs::set_permissions(&public_key_file, fs::Permissions::from_mode(0o644)).unwrap();
-        let public_key = fs::read_to_string(&public_key_file).unwrap().trim().to_owned();
+        let key = install(&home);
 
         // A test namespace of its own, so the daemon never meets a real install's entries.
         let paths = Paths::sandboxed(&directory, &unique).unwrap();
         let config_file = paths.config_file();
         fs::create_dir_all(config_file.parent().unwrap()).unwrap();
-        fs::write(&config_file, format!("[keys.\"{name}\"]\npath = \"~/{fixture}\"\n{policy}"))
-            .unwrap();
+        fs::write(
+            &config_file,
+            format!(
+                "[keys.\"{name}\"]\n{source_line}path = \"~/{file_name}\"\n{policy}",
+                file_name = key.file_name
+            ),
+        )
+        .unwrap();
         Self {
             directory,
             options: Options { paths, config_file, home },
             name: name.to_owned(),
-            public_key,
-            public_key_file,
+            public_key: key.public_key,
+            public_key_file: key.public_key_file,
+            fingerprint: key.fingerprint,
         }
     }
 
     fn start(&self, approver: impl Approver + 'static) -> Daemon {
         Daemon::start_with(&self.options, Some(Box::new(approver)))
+            .unwrap_or_else(|error| panic!("(daemon): expected it to start | received: {error}"))
+    }
+
+    /// Starts the daemon with `authenticator` as the device its security keys sign with,
+    /// instead of the FIDO devices of this machine.
+    fn start_with_authenticator(
+        &self,
+        approver: impl Approver + 'static,
+        authenticator: Arc<dyn Authenticator>,
+    ) -> Daemon {
+        let replacements = Replacements {
+            approver: Some(Box::new(approver)),
+            authenticator: Some(authenticator),
+            ..Replacements::default()
+        };
+        Daemon::start_replacing(&self.options, replacements)
             .unwrap_or_else(|error| panic!("(daemon): expected it to start | received: {error}"))
     }
 
@@ -485,7 +567,7 @@ impl AgentSandbox {
     }
 
     fn fingerprint(&self) -> String {
-        PublicKeyInfo::from_openssh_line(&self.public_key).unwrap().fingerprint
+        self.fingerprint.clone()
     }
 
     /// The newest audit records, read over the control channel as `chaveiro log` does.
@@ -646,14 +728,29 @@ fn logs_in_through_the_agent(algorithm: &str, fixture: &str) {
     let sshd = Sshd::start(&openssh, &sandbox.directory, &user, algorithm, &sandbox.public_key);
 
     let login = log_in(&openssh, &sandbox, &user, sshd.port, algorithm);
+
+    assert_logged_in_with_the_key(&sandbox, &sshd, &user, algorithm, &login, "passphrase");
+}
+
+/// Checks a login of `algorithm` that `login` made with the key of `sandbox`: the output,
+/// the agent's audit record, which says the key was approved by `approval`, and sshd's
+/// record of the accepted key.
+fn assert_logged_in_with_the_key(
+    sandbox: &AgentSandbox,
+    sshd: &Sshd,
+    user: &str,
+    algorithm: &str,
+    login: &Finished,
+    approval: &str,
+) {
     let expected = format!("ok-{algorithm}");
     assert!(
         login.succeeded() && login.stdout.trim() == expected,
         "{}",
         login_report(
             &format!("login with {algorithm}: expected exit 0 and {expected:?}"),
-            &login,
-            &sshd
+            login,
+            sshd
         )
     );
 
@@ -673,7 +770,7 @@ fn logs_in_through_the_agent(algorithm: &str, fixture: &str) {
             Some(fingerprint.as_str()),
             Some(purpose.as_str()),
             Some("local"),
-            Some("passphrase"),
+            Some(approval),
         ),
         "(audit for {algorithm}): expected an allowed login signature | received: {signed:?}"
     );
@@ -714,6 +811,61 @@ fn ssh_logs_in_with_an_ecdsa_p384_key_from_the_agent() {
 #[test]
 fn ssh_logs_in_with_an_ecdsa_p521_key_from_the_agent() {
     logs_in_through_the_agent("ecdsa-sha2-nistp521", "id_ecdsa_p521");
+}
+
+/// Logs in with the FIDO security key `device` holds, offered as `algorithm`, through a
+/// daemon whose authenticator is `device` and not a USB key. `sshd` checks the signature as
+/// it does for a real key: the device's signature over the application hash, the flags, the
+/// counter and the hash of the session data, and a touch (the flags' user-present bit).
+fn logs_in_with_a_security_key(label: &str, algorithm: &str, device: ScriptedAuthenticator) {
+    let Some(openssh) = OpenSsh::requested() else { return };
+    let device = Arc::new(device);
+    let sandbox = AgentSandbox::with_security_key(label, "fido", &device, "gate = \"none\"\n");
+    let dialogs = Arc::new(AtomicUsize::new(0));
+    let _daemon = sandbox.start_with_authenticator(
+        DeniesEveryDialog { asked: Arc::clone(&dialogs) },
+        Arc::clone(&device) as Arc<dyn Authenticator>,
+    );
+    let user = current_user(&sandbox.directory);
+    let sshd = Sshd::start(&openssh, &sandbox.directory, &user, algorithm, &sandbox.public_key);
+
+    let login = log_in(&openssh, &sandbox, &user, sshd.port, algorithm);
+
+    assert_logged_in_with_the_key(&sandbox, &sshd, &user, algorithm, &login, "none");
+    let asked_of_the_device = device.seen();
+    assert_eq!(
+        asked_of_the_device.len(),
+        1,
+        "(device requests for {algorithm}): expected the one signature of the login | received: {asked_of_the_device:?}"
+    );
+    assert_eq!(
+        (asked_of_the_device[0].application.as_str(), asked_of_the_device[0].user_presence),
+        ("ssh:", true),
+        "(device request for {algorithm}): expected the application ssh: and a touch asked for"
+    );
+    assert_eq!(
+        dialogs.load(Ordering::SeqCst),
+        0,
+        "(dialogs for {algorithm}): expected none, since the key's gate is none and the touch is the device's"
+    );
+}
+
+#[test]
+fn ssh_logs_in_with_an_ed25519_security_key_through_a_fake_authenticator() {
+    logs_in_with_a_security_key(
+        "sk-ed25519",
+        "sk-ssh-ed25519@openssh.com",
+        ScriptedAuthenticator::ed25519(),
+    );
+}
+
+#[test]
+fn ssh_logs_in_with_an_ecdsa_p256_security_key_through_a_fake_authenticator() {
+    logs_in_with_a_security_key(
+        "sk-ecdsa",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+        ScriptedAuthenticator::ecdsa_p256(),
+    );
 }
 
 /// Tries to log in with a key the agent will not sign with, and checks that the login

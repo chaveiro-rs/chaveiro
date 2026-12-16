@@ -109,11 +109,14 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The step above skips these logins: they need the variable. Here `ssh` logs in to
-      # an unprivileged sshd through the agent, once per key algorithm.
+      # an unprivileged sshd through the agent, once per key algorithm, and with an
+      # sk-ssh-ed25519 and an sk-ecdsa-sha2-nistp256 key whose device is a fake. Linux
+      # installs sshd above and macOS ships /usr/sbin/sshd; the Windows runner has none, and
+      # the suite is Unix-only (crates/chaveiro-agent/tests/sshd/README.md).
       # `--workspace` with a filter, not `-p`: features resolve as for the step above, so
       # nothing it built is compiled again. The macOS steps below do the same.
       - name: ssh logins through the agent against a local sshd
-        if: runner.os == 'Linux'
+        if: runner.os != 'Windows'
         run: cargo nextest run --workspace --locked --profile ci -E 'binary_id(chaveiro-agent::sshd)'
         env:
           CHAVEIRO_TEST_SSHD: "1"
