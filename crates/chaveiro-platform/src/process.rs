@@ -311,7 +311,7 @@ impl ChildRequest {
         }
         command.args(&self.arguments).envs(self.environment.iter().map(|(n, v)| (n, v)));
         #[cfg(target_os = "linux")]
-        let started_by_descriptor = if let Some(file) = &self.executable {
+        if let Some(file) = &self.executable {
             descriptor::execute_from(
                 &mut command,
                 file,
@@ -320,10 +320,7 @@ impl ChildRequest {
                 &self.inherited_environment(),
                 &self.environment,
             )?;
-            true
-        } else {
-            false
-        };
+        }
         command.stdin(self.stdin.into_stdio());
         command.stdout(self.stdout.into_stdio());
         command.stderr(self.stderr.into_stdio());
@@ -334,18 +331,9 @@ impl ChildRequest {
         }
         let spawned = command.spawn();
         #[cfg(target_os = "linux")]
-        let spawned = spawned.map_err(|error| {
-            if !started_by_descriptor {
-                return error;
-            }
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "(execveat {}): expected the kernel to start the open file | received: \
-                     {error} (a script cannot be started from a descriptor)",
-                    self.program.display()
-                ),
-            )
+        let spawned = spawned.map_err(|error| match &self.executable {
+            Some(file) => descriptor::explain_refusal(error, file, &self.program),
+            None => error,
         });
         spawned.map(ChildProcess::from)
     }
@@ -524,6 +512,8 @@ mod tests {
         use super::*;
 
         const SHELL: &str = "/bin/sh";
+        /// The words only a refused script gets.
+        const SCRIPT_HINT: &str = "a script cannot be started from a descriptor";
 
         /// Runs `script` in the shell that `file` is open on, with a request whose program
         /// path names nothing, and returns what it printed.
@@ -621,6 +611,59 @@ mod tests {
             assert!(
                 message.starts_with("(execveat ") && message.contains("a script cannot be started"),
                 "(script from a descriptor): expected the refusal to name execveat and scripts | received: {message}"
+            );
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+
+        #[test]
+        fn a_file_that_is_not_executable_is_refused_without_the_script_hint() {
+            let directory = std::env::temp_dir()
+                .join(format!("chaveiro-test-descriptor-eacces-{}", std::process::id()));
+            std::fs::create_dir_all(&directory).unwrap();
+            // A script that is also not executable: the kernel answers EACCES before it
+            // looks at the first line, so the script hint would name the wrong cause.
+            let program = directory.join("not-executable");
+            std::fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+            let error = ChildRequest::new(&program)
+                .executing_file(File::open(&program).unwrap())
+                .spawn()
+                .unwrap_err();
+            let message = error.to_string();
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied,
+                "(file without execute permission): expected PermissionDenied | received: {message}"
+            );
+            assert!(
+                message.starts_with("(execveat ") && !message.contains(SCRIPT_HINT),
+                "(file without execute permission): expected the errno and no script hint | received: {message}"
+            );
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+
+        #[test]
+        fn a_program_that_a_writer_holds_open_is_refused_without_the_script_hint() {
+            let directory = std::env::temp_dir()
+                .join(format!("chaveiro-test-descriptor-etxtbsy-{}", std::process::id()));
+            std::fs::create_dir_all(&directory).unwrap();
+            let program = directory.join("busy");
+            std::fs::copy(SHELL, &program).unwrap();
+            // The kernel refuses to run a file that is open for writing (ETXTBSY).
+            let writer = File::options().write(true).open(&program).unwrap();
+
+            let error = ChildRequest::new(&program)
+                .executing_file(File::open(&program).unwrap())
+                .spawn()
+                .unwrap_err();
+            drop(writer);
+            let message = error.to_string();
+            assert!(
+                message.starts_with("(execveat ")
+                    && message.contains("Text file busy")
+                    && !message.contains(SCRIPT_HINT),
+                "(program open for writing): expected ETXTBSY and no script hint | received: {message}"
             );
             std::fs::remove_dir_all(&directory).unwrap();
         }

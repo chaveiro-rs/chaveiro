@@ -13,7 +13,9 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 /// What the child runs `execveat` with. Built before the fork, so the closure that runs in
@@ -115,6 +117,37 @@ fn c_string(text: &OsStr) -> io::Result<CString> {
     })
 }
 
+/// Whether `file` starts with `#!`, read at offset 0 so the file position stays where it is.
+/// A file open without read access (`O_PATH`) cannot be read and counts as not a script.
+fn starts_with_shebang(file: &File) -> bool {
+    let mut start = [0_u8; 2];
+    matches!(file.read_exact_at(&mut start, 0), Ok(())) && &start == b"#!"
+}
+
+/// The error for a start from `file` that the kernel refused with `error`, naming what was
+/// being started. Only `ENOENT` on a file that starts with `#!` gets the script hint: the
+/// kernel then looks for the interpreter's path `/dev/fd/N`, which the child does not have.
+/// Any other failure (`ETXTBSY` while a writer holds the file, `EACCES`, `ENOMEM`) is
+/// reported as it is, since the hint would send the reader after the wrong cause.
+pub(super) fn explain_refusal(error: io::Error, file: &File, program: &Path) -> io::Error {
+    let is_script_not_found =
+        error.raw_os_error() == Some(libc::ENOENT) && starts_with_shebang(file);
+    refusal_message(error, program, is_script_not_found)
+}
+
+/// [`explain_refusal`] once it is known whether the failure is that of a script.
+fn refusal_message(error: io::Error, program: &Path, is_script_not_found: bool) -> io::Error {
+    let hint =
+        if is_script_not_found { " (a script cannot be started from a descriptor)" } else { "" };
+    io::Error::new(
+        error.kind(),
+        format!(
+            "(execveat {}): expected the kernel to start the open file | received: {error}{hint}",
+            program.display()
+        ),
+    )
+}
+
 /// Makes `command` start `file` instead of the program it names, with `argument_zero` as
 /// the program's own name, `arguments` after it, and `inherited` with `environment` applied
 /// as its whole environment.
@@ -134,4 +167,68 @@ pub(super) fn execute_from(
         command.pre_exec(move || Err(call.run()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    const SCRIPT_HINT: &str = "a script cannot be started from a descriptor";
+
+    fn message_of(errno: i32, is_script_not_found: bool) -> String {
+        refusal_message(
+            io::Error::from_raw_os_error(errno),
+            Path::new("/x/helper"),
+            is_script_not_found,
+        )
+        .to_string()
+    }
+
+    #[test]
+    fn the_script_hint_goes_with_a_script_that_was_not_found() {
+        let message = message_of(libc::ENOENT, true);
+        assert!(
+            message.starts_with("(execveat /x/helper)") && message.contains(SCRIPT_HINT),
+            "(ENOENT on a script): expected the hint | received: {message}"
+        );
+    }
+
+    #[test]
+    fn another_errno_is_reported_as_it_is() {
+        for errno in [libc::ETXTBSY, libc::EACCES, libc::ENOMEM, libc::ENOENT] {
+            let message = message_of(errno, false);
+            let os_message = io::Error::from_raw_os_error(errno).to_string();
+            assert!(
+                message.ends_with(&os_message) && !message.contains(SCRIPT_HINT),
+                "(errno {errno} without a script): expected `{os_message}` and no hint | received: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_enoent_on_a_shebang_file_counts_as_a_script_not_found() {
+        let directory = std::env::temp_dir()
+            .join(format!("chaveiro-test-descriptor-shebang-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let write = |name: &str, content: &[u8]| {
+            let path = directory.join(name);
+            File::create(&path).unwrap().write_all(content).unwrap();
+            File::open(path).unwrap()
+        };
+        let script = write("script", b"#!/bin/sh\n");
+        let elf = write("elf", b"\x7fELF");
+        let short = write("short", b"#");
+        let program = Path::new("/x/helper");
+        let hinted = |error: io::Error, file: &File| {
+            explain_refusal(error, file, program).to_string().contains(SCRIPT_HINT)
+        };
+
+        assert!(hinted(io::Error::from_raw_os_error(libc::ENOENT), &script), "(script, ENOENT)");
+        assert!(!hinted(io::Error::from_raw_os_error(libc::ETXTBSY), &script), "(script, ETXTBSY)");
+        assert!(!hinted(io::Error::from_raw_os_error(libc::ENOENT), &elf), "(ELF, ENOENT)");
+        assert!(!hinted(io::Error::from_raw_os_error(libc::ENOENT), &short), "(one byte, ENOENT)");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 }
