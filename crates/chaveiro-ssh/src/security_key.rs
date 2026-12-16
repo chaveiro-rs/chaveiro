@@ -715,5 +715,9 @@ pub mod ctap;
 pub mod pin;
 pub mod webauthn;
 
+/// A fake security key for the tests of this crate and of the crates that serve keys.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+
 #[cfg(test)]
 pub(crate) mod tests;

@@ -177,6 +177,7 @@ impl FolderDaemon {
             executable: None,
             idle_clock: None,
             tpm: None,
+            authenticator: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         Self { daemon, dialog, sandbox, database }
