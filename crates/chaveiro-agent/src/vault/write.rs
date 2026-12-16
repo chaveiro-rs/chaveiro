@@ -1019,20 +1019,24 @@ fn kind_change(field: &VaultCustomField, old: Option<FieldKind>) -> Option<promp
     if new == old {
         return None;
     }
-    let was = match old {
-        FieldKind::Hidden => "hidden field",
-        FieldKind::Boolean => "checkbox",
-        _ => "field",
+    // The English words and the values beside them say the same, kind by kind: the words
+    // are what an older dialog shows, the values what a newer one words itself.
+    let name = field.name.clone();
+    let (was_words, was) = match old {
+        FieldKind::Hidden => ("hidden field", ItemPart::HiddenField { name }),
+        FieldKind::Boolean => ("checkbox", ItemPart::Checkbox { name }),
+        _ => ("field", ItemPart::Field { name }),
     };
-    let now = match new {
-        FieldKind::Hidden => "now hidden",
-        FieldKind::Boolean => "now a checkbox",
-        _ if old == FieldKind::Hidden => "now shown",
-        _ => "now a text field",
+    let (now_words, now) = match new {
+        FieldKind::Hidden => ("now hidden", prompt::FieldBecomes::Hidden),
+        FieldKind::Boolean => ("now a checkbox", prompt::FieldBecomes::Checkbox),
+        _ if old == FieldKind::Hidden => ("now shown", prompt::FieldBecomes::Shown),
+        _ => ("now a text field", prompt::FieldBecomes::TextField),
     };
     Some(prompt::LoginChange::FieldKind {
-        what: format!("{was} {}, {now}", field.name),
+        what: format!("{was_words} {}, {now_words}", field.name),
         caution: old == FieldKind::Hidden && new != FieldKind::Hidden,
+        field: Some(prompt::FieldKindChange { was, now }),
     })
 }
 
@@ -3098,11 +3102,19 @@ mod tests {
             [
                 prompt::LoginChange::FieldKind {
                     what: "hidden field PIN, now shown".into(),
-                    caution: true
+                    caution: true,
+                    field: Some(prompt::FieldKindChange {
+                        was: ItemPart::HiddenField { name: "PIN".into() },
+                        now: prompt::FieldBecomes::Shown,
+                    }),
                 },
                 prompt::LoginChange::FieldKind {
                     what: "field team, now a checkbox".into(),
-                    caution: false
+                    caution: false,
+                    field: Some(prompt::FieldKindChange {
+                        was: ItemPart::Field { name: "team".into() },
+                        now: prompt::FieldBecomes::Checkbox,
+                    }),
                 },
             ],
             "(kind changes): expected one line per field of the item whose kind changes"
@@ -3739,7 +3751,11 @@ mod tests {
                 changes: vec![
                     prompt::LoginChange::FieldKind {
                         what: "hidden field PIN, now shown".into(),
-                        caution: true
+                        caution: true,
+                        field: Some(prompt::FieldKindChange {
+                            was: ItemPart::HiddenField { name: "PIN".into() },
+                            now: prompt::FieldBecomes::Shown,
+                        }),
                     },
                     named("field PIN"),
                     named("hidden field branch"),

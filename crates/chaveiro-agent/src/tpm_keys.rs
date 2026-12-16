@@ -20,7 +20,7 @@ use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Response, SshKey};
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome, Said};
+use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_ssh::key::PublicKeyInfo;
 use chaveiro_ssh::tpm::{create_tpm_key, public_key_of_point, tpm_key_name};
 use zeroize::Zeroizing;
@@ -170,7 +170,7 @@ fn make(
                 if again == wanted.as_str() {
                     Judgement::Accept
                 } else {
-                    Judgement::Wrong(Said::words("The PINs differ. Type the same PIN again."))
+                    Judgement::Wrong(prompt::Rejection::PinsDiffer.into())
                 }
             },
         );

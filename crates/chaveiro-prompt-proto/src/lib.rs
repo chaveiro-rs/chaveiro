@@ -886,6 +886,38 @@ pub enum LeftBehind {
     },
 }
 
+/// A custom field that takes another kind, as values: the field as it is now, by its kind
+/// and name, and the kind it becomes. For [`LoginChange::FieldKind`], beside the English
+/// `what`.
+///
+/// Never holds the value of the field, only its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldKindChange {
+    /// The field the item has: [`ItemPart::Field`], [`ItemPart::HiddenField`] or
+    /// [`ItemPart::Checkbox`], with the name as the user wrote it. Another part, or one
+    /// from a newer daemon, is not worded: `what` is shown.
+    pub was: ItemPart,
+    /// What it becomes.
+    pub now: FieldBecomes,
+}
+
+/// What kind of custom field a field becomes in an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FieldBecomes {
+    /// It hides its value.
+    Hidden,
+    /// It is a checkbox.
+    Checkbox,
+    /// It shows a value it hid: anyone who opens the item then sees it.
+    Shown,
+    /// It is a text field that shows its value.
+    TextField,
+    /// A kind from a newer daemon. The `what` beside it has the words.
+    #[serde(other)]
+    Other,
+}
+
 /// A part of an item, named without its value: what a merge changes in the item it goes
 /// into, what it leaves out or replaces, and what an edit of an item writes. The prompter
 /// words it in its own language;
@@ -1020,6 +1052,29 @@ pub enum Rejection {
     TypeNewPassword,
     /// The new password of a database is empty, and the database needs one.
     EmptyNewPassword,
+    /// The answer holds no PIN.
+    TypePin,
+    /// The PIN of a security key or a TPM key did not open it, and the daemon has no count of
+    /// the tries left to say (a count makes a sentence of its own, shown in English).
+    WrongPin,
+    /// The PIN typed is not text.
+    PinNotText,
+    /// The two PINs of a new TPM key differ.
+    PinsDiffer,
+    /// The quick unlock check answered a second time: only the master password is left.
+    QuickUnlockSpent,
+    /// A quick unlock opened the vault and the key's gate wants the master password too.
+    SecretOwedAfterQuickUnlock,
+    /// The user closed Windows Hello.
+    HelloCancelled,
+    /// The user closed Windows Hello while turning quick unlock on.
+    HelloCancelledTryAgain,
+    /// Quick unlock turned itself off because it could not be used any more.
+    QuickUnlockTurnedOff,
+    /// A quick unlock was asked for while it is off.
+    QuickUnlockOff,
+    /// The vault changed while Windows Hello was open.
+    VaultChangedDuringHello,
     /// A reason from a newer daemon. Its words are in the `message` beside it.
     #[serde(other)]
     Other,
@@ -1040,6 +1095,21 @@ impl Rejection {
             Self::TypeCode => "Type the code.",
             Self::TypeNewPassword => "Type the new password, twice.",
             Self::EmptyNewPassword => "Type a password: the database needs one.",
+            Self::TypePin => "Type the PIN.",
+            Self::WrongPin => "Wrong PIN. Try again.",
+            Self::PinNotText => "The PIN is not text. Try again.",
+            Self::PinsDiffer => "The PINs differ. Type the same PIN again.",
+            Self::QuickUnlockSpent => {
+                "Windows Hello answered once already. Type the master password."
+            }
+            Self::SecretOwedAfterQuickUnlock => {
+                "The vault is unlocked. This key also asks for the master password."
+            }
+            Self::HelloCancelled => "Windows Hello was cancelled.",
+            Self::HelloCancelledTryAgain => "Windows Hello was cancelled. Try again.",
+            Self::QuickUnlockTurnedOff => "Quick unlock turned off: it could not be used any more.",
+            Self::QuickUnlockOff => "Quick unlock is off.",
+            Self::VaultChangedDuringHello => "The vault changed while Windows Hello was open.",
             Self::Other => "",
         }
     }
@@ -1057,7 +1127,7 @@ impl Rejection {
     }
 
     /// Every reason a daemon sends, which is every one but [`Rejection::Other`].
-    pub const KNOWN: [Self; 9] = [
+    pub const KNOWN: [Self; 20] = [
         Self::WrongPassphrase,
         Self::WrongMasterPassword,
         Self::WrongLoginSecret,
@@ -1067,6 +1137,17 @@ impl Rejection {
         Self::TypeCode,
         Self::TypeNewPassword,
         Self::EmptyNewPassword,
+        Self::TypePin,
+        Self::WrongPin,
+        Self::PinNotText,
+        Self::PinsDiffer,
+        Self::QuickUnlockSpent,
+        Self::SecretOwedAfterQuickUnlock,
+        Self::HelloCancelled,
+        Self::HelloCancelledTryAgain,
+        Self::QuickUnlockTurnedOff,
+        Self::QuickUnlockOff,
+        Self::VaultChangedDuringHello,
     ];
 }
 
@@ -1187,6 +1268,14 @@ pub enum LoginChange {
         /// The value turns from hidden to shown, on screen to anyone who opens the item.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         caution: bool,
+        /// The same as values, for a prompter that words it in its own language. Absent from
+        /// a daemon older than the field: `what` is then shown as it is. A prompter that does
+        /// not know a part of it shows `what` too.
+        ///
+        /// Added in version 1 of the contract without a change of number, as `part` of
+        /// [`LoginChange::Named`] was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<FieldKindChange>,
     },
     /// A card's brand becomes this; `None` removes it.
     Brand {
@@ -2757,6 +2846,60 @@ mod tests {
         assert_eq!(older, LoginChange::Named { what: "notes".into(), part: None });
     }
 
+    #[test]
+    fn a_field_changing_kind_has_a_wire_form_and_reads_as_before_without_it() {
+        let with = LoginChange::FieldKind {
+            what: "hidden field pin, now shown".into(),
+            caution: true,
+            field: Some(FieldKindChange {
+                was: ItemPart::HiddenField { name: "pin".into() },
+                now: FieldBecomes::Shown,
+            }),
+        };
+        let json = serde_json::to_value(&with).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "change": "field-kind", "what": "hidden field pin, now shown", "caution": true,
+                "field": { "was": { "part": "hidden-field", "name": "pin" }, "now": "shown" }
+            }),
+            "(field-kind change): expected the values beside the English words"
+        );
+        assert_eq!(serde_json::from_value::<LoginChange>(json).unwrap(), with);
+
+        // What a daemon older than the values sends.
+        let older: LoginChange = serde_json::from_value(serde_json::json!({
+            "change": "field-kind", "what": "field team, now a checkbox"
+        }))
+        .unwrap();
+        assert_eq!(
+            older,
+            LoginChange::FieldKind {
+                what: "field team, now a checkbox".into(),
+                caution: false,
+                field: None
+            }
+        );
+
+        // A kind from a newer daemon reads as `Other`, with the English words beside it.
+        let newer: LoginChange = serde_json::from_value(serde_json::json!({
+            "change": "field-kind", "what": "field team, now linked",
+            "field": { "was": { "part": "field", "name": "team" }, "now": "linked" }
+        }))
+        .unwrap();
+        assert_eq!(
+            newer,
+            LoginChange::FieldKind {
+                what: "field team, now linked".into(),
+                caution: false,
+                field: Some(FieldKindChange {
+                    was: ItemPart::Field { name: "team".into() },
+                    now: FieldBecomes::Other
+                }),
+            }
+        );
+    }
+
     /// #397, a mixed install: what a prompter written before the parts and the reasons does
     /// with the lines of a daemon that sends them. The shapes below are the contract as it
     /// stood, with the same `deny_unknown_fields` the real types have.
@@ -2778,7 +2921,14 @@ mod tests {
         #[derive(Debug, PartialEq, Deserialize)]
         #[serde(tag = "change", rename_all = "kebab-case", deny_unknown_fields)]
         enum ChangeBefore {
-            Named { what: String },
+            Named {
+                what: String,
+            },
+            FieldKind {
+                what: String,
+                #[serde(default)]
+                caution: bool,
+            },
         }
 
         let rejected = Verdict::Rejected {
@@ -2810,6 +2960,35 @@ mod tests {
         assert!(
             refused.contains("unknown field `part`"),
             "(change with a part read by an older prompter): expected it refused for the part | received: {refused}"
+        );
+
+        // A field-kind line without its values is the line it always was; with them, it is
+        // refused for the new field, as a part is.
+        let field_kind = |field| LoginChange::FieldKind {
+            what: "field team, now a checkbox".into(),
+            caution: false,
+            field,
+        };
+        assert_eq!(
+            serde_json::from_str::<ChangeBefore>(
+                &serde_json::to_string(&field_kind(None)).unwrap()
+            )
+            .unwrap(),
+            ChangeBefore::FieldKind { what: "field team, now a checkbox".into(), caution: false },
+            "(field-kind change without values read by an older prompter)"
+        );
+        let refused = serde_json::from_str::<ChangeBefore>(
+            &serde_json::to_string(&field_kind(Some(FieldKindChange {
+                was: ItemPart::Field { name: "team".into() },
+                now: FieldBecomes::Checkbox,
+            })))
+            .unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            refused.contains("unknown field `field`"),
+            "(field-kind change with values read by an older prompter): expected it refused for the values | received: {refused}"
         );
     }
 
@@ -2875,6 +3054,37 @@ mod tests {
                 Rejection::EmptyNewPassword,
                 "empty-new-password",
                 "Type a password: the database needs one.",
+            ),
+            (Rejection::TypePin, "type-pin", "Type the PIN."),
+            (Rejection::WrongPin, "wrong-pin", "Wrong PIN. Try again."),
+            (Rejection::PinNotText, "pin-not-text", "The PIN is not text. Try again."),
+            (Rejection::PinsDiffer, "pins-differ", "The PINs differ. Type the same PIN again."),
+            (
+                Rejection::QuickUnlockSpent,
+                "quick-unlock-spent",
+                "Windows Hello answered once already. Type the master password.",
+            ),
+            (
+                Rejection::SecretOwedAfterQuickUnlock,
+                "secret-owed-after-quick-unlock",
+                "The vault is unlocked. This key also asks for the master password.",
+            ),
+            (Rejection::HelloCancelled, "hello-cancelled", "Windows Hello was cancelled."),
+            (
+                Rejection::HelloCancelledTryAgain,
+                "hello-cancelled-try-again",
+                "Windows Hello was cancelled. Try again.",
+            ),
+            (
+                Rejection::QuickUnlockTurnedOff,
+                "quick-unlock-turned-off",
+                "Quick unlock turned off: it could not be used any more.",
+            ),
+            (Rejection::QuickUnlockOff, "quick-unlock-off", "Quick unlock is off."),
+            (
+                Rejection::VaultChangedDuringHello,
+                "vault-changed-during-hello",
+                "The vault changed while Windows Hello was open.",
             ),
         ] {
             let json = serde_json::json!({ "reason": name });

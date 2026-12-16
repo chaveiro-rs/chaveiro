@@ -62,9 +62,11 @@ A change that names an item's part without its value (`{"change":"named","what":
 and the lists of what a merge leaves out or replaces may carry a `part`, such as
 `{"part":"notes"}` or `{"part":"field","name":"team"}`: the part itself, for a prompter that
 words it in its own language. `what` stays beside it in English, and a prompter shows it
-for a part it does not know (`other`). A prompter built before `part` rejects the field and
-denies the request, so it is only for the prompter the daemon ships with, as for
-`working-directory`. The verdict has no such field: the reason of a refusal to try again
+for a part it does not know (`other`). A custom field that changes kind
+(`{"change":"field-kind","what":"hidden field pin, now shown"}`) may likewise carry `field`:
+`{"was":{"part":"hidden-field","name":"pin"},"now":"shown"}`. A prompter built before `part`
+or `field` rejects it and denies the request, so they are only for the prompter the daemon
+ships with, as for `working-directory`. The verdict has no such field: the reason of a refusal to try again
 (`Wrong passphrase. Try again.`) is found by its English words, because a prompter that
 failed a verdict would end a retry as a denial.
 

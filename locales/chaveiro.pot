@@ -2056,6 +2056,50 @@ msgid "Type a password: the database needs one."
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
+msgid "Type the PIN."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Wrong PIN. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The PIN is not text. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The PINs differ. Type the same PIN again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Windows Hello answered once already. Type the master password."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Windows Hello was cancelled."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Windows Hello was cancelled. Try again."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Quick unlock is off."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The vault changed while Windows Hello was open."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
 msgid "URI"
 msgstr ""
 

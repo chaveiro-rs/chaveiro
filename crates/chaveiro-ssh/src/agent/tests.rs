@@ -3438,8 +3438,9 @@ fn windows_hello_cannot_stand_in_for_a_gate_that_wants_the_master_password() {
         harness.approver.verdicts(),
         [
             proto::Verdict::Rejected {
-                message: SECRET_OWED_AFTER_QUICK_UNLOCK.to_owned(),
-                reason: None
+                message: "The vault is unlocked. This key also asks for the master password."
+                    .to_owned(),
+                reason: Some(proto::Rejection::SecretOwedAfterQuickUnlock)
             },
             proto::Verdict::Rejected {
                 message: "Wrong master password. Try again.".to_owned(),
@@ -3476,9 +3477,12 @@ fn a_check_that_does_not_unlock_leaves_the_password_without_a_wrong_try() {
         [
             proto::Verdict::Rejected {
                 message: "Windows Hello was cancelled.".to_owned(),
-                reason: None
+                reason: Some(proto::Rejection::HelloCancelled)
             },
-            proto::Verdict::Rejected { message: QUICK_UNLOCK_SPENT.to_owned(), reason: None },
+            proto::Verdict::Rejected {
+                message: QUICK_UNLOCK_SPENT.to_owned(),
+                reason: Some(proto::Rejection::QuickUnlockSpent)
+            },
         ],
         "(after the check): expected the check's line, then the spent line | received: {verdicts:?}"
     );
@@ -3506,7 +3510,8 @@ fn a_check_answered_after_a_lock_is_thrown_away_and_the_password_still_unlocks()
         harness.approver.verdicts()[0],
         proto::Verdict::Rejected {
             message: FakeVaultQuickUnlock::SUPERSEDED.to_owned(),
-            reason: None
+            // The fake says the sentence of the real one, which is a reason.
+            reason: Some(proto::Rejection::VaultChangedDuringHello)
         }
     );
     assert_eq!(
@@ -4877,7 +4882,10 @@ fn a_device_key_that_wants_a_pin_asks_in_the_dialog_again_after_a_wrong_one_and_
         harness.approver.verdicts(),
         [
             proto::Verdict::Rejected { message: "Wrong PIN. Tries left: 7.".into(), reason: None },
-            proto::Verdict::Rejected { message: "Type the PIN.".into(), reason: None },
+            proto::Verdict::Rejected {
+                message: "Type the PIN.".into(),
+                reason: Some(proto::Rejection::TypePin)
+            },
             proto::Verdict::Accepted,
         ],
         "(verdicts): expected a wrong PIN and an empty one sent back to the field"

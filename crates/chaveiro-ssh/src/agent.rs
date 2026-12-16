@@ -1676,14 +1676,14 @@ impl Agent {
             if check_offered && let Some(answer) = &response.quick_unlock {
                 // The check is answered once; after it only the secret is left.
                 let Some(pending) = started.take() else {
-                    return Said::words(QUICK_UNLOCK_SPENT).rejected();
+                    return Said::from(proto::Rejection::QuickUnlockSpent).rejected();
                 };
                 return match pending.finish(answer, unlock_record.clone()) {
                     // Unlocking is not approving: a gate that wants the secret typed for
                     // each use still wants it, and the dialog stays open for it. A click
                     // the gate wants is the press that started the check.
                     Ok(_) if self.secret_owed_after_quick_unlock(entry, described, requester) => {
-                        Said::words(SECRET_OWED_AFTER_QUICK_UNLOCK).rejected()
+                        Said::from(proto::Rejection::SecretOwedAfterQuickUnlock).rejected()
                     }
                     Ok(material) => {
                         approved = Some(Approved {
@@ -1884,13 +1884,7 @@ const fn wrong_secret(ask: Ask) -> proto::Rejection {
 
 /// What a dialog says when its quick unlock check answers a second time: the unlock it
 /// started is spent, and only the master password is left.
-pub const QUICK_UNLOCK_SPENT: &str =
-    "Windows Hello answered once already. Type the master password.";
-
-/// What a dialog says when a quick unlock opened the vault and the key's gate wants the
-/// master password typed as well. Only a vault offers the check.
-const SECRET_OWED_AFTER_QUICK_UNLOCK: &str =
-    "The vault is unlocked. This key also asks for the master password.";
+pub const QUICK_UNLOCK_SPENT: &str = proto::Rejection::QuickUnlockSpent.english();
 
 /// The audit reason of a signature refused because the gate in force, changed by a sync
 /// after a quick unlock answered the dialog, wants the secret typed.

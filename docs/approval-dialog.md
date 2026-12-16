@@ -247,13 +247,14 @@ hand, the dialog follows `CHAVEIRO_LANGUAGE` when it is set and the system other
 Everything the dialog words itself is translated: the question, the buttons, the lines of
 the list, the warnings and the Windows Hello banner. The names a save, a move or a merge
 gives to what it writes, changes, leaves out or replaces (the password history, the TOTP
-code, a custom field) come from the agent as values, so the dialog words them itself; one it
-does not know is shown in the agent's English. So are the sentences that say why an answer
-was refused ("Wrong passphrase. Try again."): the dialog knows them by their English words,
+code, a custom field) come from the agent as values, so the dialog words them itself; so
+does the change of a custom field's kind (`hidden field pin, now shown`). One it does not
+know is shown in the agent's English. So are the sentences that say why an answer was
+refused ("Wrong passphrase. Try again."): the dialog knows them by their English words,
 since a field it did not know would make an older dialog fail the answer and end a retry as a
-denial. The rest of what the agent writes stays in English: the description of what a vault
-edit changes in a custom field's kind (`hidden field pin, now shown`), the notice that quick
-unlock turned itself off, and a refusal with a count or a reason of its own. The warnings
+denial. The rest of what the agent writes stays in English: the notice that quick unlock
+turned itself off after its age limit, and a refusal with a count or a reason of its own
+("Wrong PIN. Tries left: 7."). The warnings
 that say what a request or a change gives up are translated carefully, but the Portuguese
 ones have not been reviewed by a native speaker yet.
 

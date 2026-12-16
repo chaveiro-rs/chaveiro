@@ -60,10 +60,14 @@ pub struct Said {
 }
 
 impl Said {
-    /// A sentence with no reason of its own, shown as it is wherever it goes.
+    /// A sentence from a source that has only words, such as a line a device or a system
+    /// check made up. It carries the reason when the words are exactly those of one, and
+    /// is shown as it is wherever it goes otherwise (a line with a count in it, say).
     #[must_use]
     pub fn words(message: impl Into<String>) -> Self {
-        Self { message: message.into(), reason: None }
+        let message = message.into();
+        let reason = proto::Rejection::from_english(&message);
+        Self { message, reason }
     }
 
     /// The verdict that shows it and asks again.
@@ -145,17 +149,16 @@ impl QuestionOutcome {
     }
 }
 
-/// What the user reads when an answer to `ask` holds no secret. The PIN of a security key
-/// is asked in the dialog only, so its sentence has no reason; neither has a yes or no,
-/// which needs no secret.
+/// What the user reads when an answer to `ask` holds no secret. A yes or no has no reason:
+/// it needs no secret.
 fn answer_required(ask: proto::Ask) -> Said {
     match ask {
         proto::Ask::MasterPassword => proto::Rejection::TypeMasterPassword.into(),
         proto::Ask::Passphrase => proto::Rejection::TypePassphrase.into(),
         proto::Ask::Code => proto::Rejection::TypeCode.into(),
         proto::Ask::NewPassword => proto::Rejection::TypeNewPassword.into(),
-        proto::Ask::Pin => Said::words("Type the PIN."),
-        proto::Ask::Confirm => Said::words(""),
+        proto::Ask::Pin => proto::Rejection::TypePin.into(),
+        proto::Ask::Confirm => Said { message: String::new(), reason: None },
     }
 }
 

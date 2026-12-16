@@ -800,6 +800,50 @@ msgid "Type a password: the database needs one."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Type the PIN."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Wrong PIN. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The PIN is not text. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The PINs differ. Type the same PIN again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Windows Hello answered once already. Type the master password."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Windows Hello was cancelled."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Windows Hello was cancelled. Try again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Quick unlock is off."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "The vault changed while Windows Hello was open."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "{path} (made now)"
 msgstr ""
 
@@ -1209,6 +1253,26 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "the checkbox “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "now hidden"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "now a checkbox"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "now shown"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "now a text field"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{field}, {now}"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

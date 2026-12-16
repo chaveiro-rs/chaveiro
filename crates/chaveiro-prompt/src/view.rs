@@ -12,9 +12,9 @@ use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
-    Action, Ask, CodeSource, ItemKind, ItemPart, KeyPolicyChanges, KeySource, LeftBehind,
-    LoginCertificate, LoginChange, Origin, PolicyChange, PolicySetting, Process, PromptRequest,
-    Rejection, Subject, UnapprovedVaultSource,
+    Action, Ask, CodeSource, FieldBecomes, FieldKindChange, ItemKind, ItemPart, KeyPolicyChanges,
+    KeySource, LeftBehind, LoginCertificate, LoginChange, Origin, PolicyChange, PolicySetting,
+    Process, PromptRequest, Rejection, Subject, UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -1171,6 +1171,25 @@ pub fn rejection_words(message: &str) -> String {
         Rejection::TypeCode => tr!("Type the code."),
         Rejection::TypeNewPassword => tr!("Type the new password, twice."),
         Rejection::EmptyNewPassword => tr!("Type a password: the database needs one."),
+        Rejection::TypePin => tr!("Type the PIN."),
+        Rejection::WrongPin => tr!("Wrong PIN. Try again."),
+        Rejection::PinNotText => tr!("The PIN is not text. Try again."),
+        Rejection::PinsDiffer => tr!("The PINs differ. Type the same PIN again."),
+        Rejection::QuickUnlockSpent => {
+            tr!("Windows Hello answered once already. Type the master password.")
+        }
+        Rejection::SecretOwedAfterQuickUnlock => {
+            tr!("The vault is unlocked. This key also asks for the master password.")
+        }
+        Rejection::HelloCancelled => tr!("Windows Hello was cancelled."),
+        Rejection::HelloCancelledTryAgain => tr!("Windows Hello was cancelled. Try again."),
+        Rejection::QuickUnlockTurnedOff => {
+            tr!("Quick unlock turned off: it could not be used any more.")
+        }
+        Rejection::QuickUnlockOff => tr!("Quick unlock is off."),
+        Rejection::VaultChangedDuringHello => {
+            tr!("The vault changed while Windows Hello was open.")
+        }
         Rejection::Other => return message.to_owned(),
     }
     .to_owned()
@@ -1461,6 +1480,26 @@ fn part_words(part: &ItemPart) -> Option<FieldWords> {
     Some(field_words(english))
 }
 
+/// How a custom field that takes another kind reads in the language of the dialog (`hidden
+/// field "pin", now shown`); `None` when the field is not one the dialog knows by kind, or
+/// the new kind is from a newer daemon, so that the daemon's English is shown instead.
+fn field_kind_words(change: &FieldKindChange) -> Option<String> {
+    let field = match &change.was {
+        ItemPart::Field { .. } | ItemPart::HiddenField { .. } | ItemPart::Checkbox { .. } => {
+            part_words(&change.was)?.bare
+        }
+        _ => return None,
+    };
+    let now = match change.now {
+        FieldBecomes::Hidden => tr!("now hidden"),
+        FieldBecomes::Checkbox => tr!("now a checkbox"),
+        FieldBecomes::Shown => tr!("now shown"),
+        FieldBecomes::TextField => tr!("now a text field"),
+        FieldBecomes::Other => return None,
+    };
+    Some(tr!("{field}, {now}", field = field, now = now))
+}
+
 /// How a name in the `Also` line of a save reads in the language of the dialog: what an edit
 /// writes, or a part of an item; `None` for a part this version does not know.
 fn named_change_words(part: &ItemPart) -> Option<String> {
@@ -1513,10 +1552,13 @@ fn login_change_facts(changes: &[LoginChange]) -> Vec<Fact> {
     let mut kinds = Vec::new();
     for change in changes {
         match change {
-            // What the daemon says about a field (`hidden field pin, now shown`) is its own
-            // wording and is shown as it came; see the notes on `LoginChange::Named`.
-            LoginChange::FieldKind { what, caution } => {
-                kinds.push(Fact { label: tr!("Field"), value: what.clone(), caution: *caution });
+            // A change the dialog can word from its values is worded in its language; one
+            // from an older daemon, or a kind it does not know, is the daemon's English
+            // (`hidden field pin, now shown`) as it came.
+            LoginChange::FieldKind { what, caution, field } => {
+                let value =
+                    field.as_ref().and_then(field_kind_words).unwrap_or_else(|| what.clone());
+                kinds.push(Fact { label: tr!("Field"), value, caution: *caution });
             }
             // A policy change is never counted away either: it changes what the key does.
             LoginChange::Policy { setting, from, to, loosens } => {
@@ -3250,10 +3292,12 @@ mod tests {
                 LoginChange::FieldKind {
                     what: "hidden field PIN, now shown".into(),
                     caution: true,
+                    field: None,
                 },
                 LoginChange::FieldKind {
                     what: "field team, now a checkbox".into(),
                     caution: false,
+                    field: None,
                 },
             ],
         };
@@ -3272,6 +3316,79 @@ mod tests {
                 ("Also", "field PIN", false),
             ]
         );
+    }
+
+    /// #397: a field that changes kind is worded from its values, with the name quoted as
+    /// written, and shown as the daemon said it when a value is not one the dialog knows.
+    #[test]
+    fn a_field_changing_kind_is_worded_in_the_language_of_the_dialog() {
+        let change = |was, now| LoginChange::FieldKind {
+            what: "the daemon's english".into(),
+            caution: false,
+            field: Some(FieldKindChange { was, now }),
+        };
+        let field = |name: &str| ItemPart::Field { name: name.into() };
+        let hidden = |name: &str| ItemPart::HiddenField { name: name.into() };
+        let checkbox = |name: &str| ItemPart::Checkbox { name: name.into() };
+        let table = [
+            (
+                hidden("PIN"),
+                FieldBecomes::Shown,
+                "hidden field \u{201c}PIN\u{201d}, now shown",
+                "campo oculto \u{201c}PIN\u{201d}, agora vis\u{ed}vel",
+            ),
+            (
+                field("team"),
+                FieldBecomes::Checkbox,
+                "field \u{201c}team\u{201d}, now a checkbox",
+                "campo \u{201c}team\u{201d}, agora uma caixa de sele\u{e7}\u{e3}o",
+            ),
+            (
+                field("team"),
+                FieldBecomes::Hidden,
+                "field \u{201c}team\u{201d}, now hidden",
+                "campo \u{201c}team\u{201d}, agora oculto",
+            ),
+            (
+                checkbox("{x}"),
+                FieldBecomes::TextField,
+                "checkbox \u{201c}{x}\u{201d}, now a text field",
+                "caixa de sele\u{e7}\u{e3}o \u{201c}{x}\u{201d}, agora um campo de texto",
+            ),
+        ];
+        for (was, now, english, portuguese) in table {
+            let request = |change| {
+                vault_write_request(
+                    Ask::Confirm,
+                    Action::SaveLogin { new: false, changes: vec![change] },
+                )
+            };
+            let view = describe(&request(change(was.clone(), now)));
+            assert_eq!(value_of(&view, "Field"), [english], "(English dialog, {was:?} {now:?})");
+            // The label is worded too, so the line is the first of the facts: changes of
+            // kind lead.
+            let worded =
+                chaveiro_i18n::with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                    describe(&request(change(was.clone(), now))).facts[0].value.clone()
+                });
+            assert_eq!(worded, portuguese, "(pt-BR dialog, {was:?} {now:?})");
+        }
+        // A part that is no field, and a kind from a newer daemon, show the daemon's words.
+        for (was, now) in [
+            (ItemPart::Password, FieldBecomes::Hidden),
+            (ItemPart::Other, FieldBecomes::Hidden),
+            (field("team"), FieldBecomes::Other),
+        ] {
+            let view = describe(&vault_write_request(
+                Ask::Confirm,
+                Action::SaveLogin { new: false, changes: vec![change(was.clone(), now)] },
+            ));
+            assert_eq!(
+                value_of(&view, "Field"),
+                ["the daemon's english"],
+                "(dialog, {was:?} {now:?}): expected the daemon's words"
+            );
+        }
     }
 
     #[test]
@@ -4006,6 +4123,7 @@ mod tests {
                 rejection_words(message)
             })
         };
+        let mut worded = Vec::new();
         for (reason, expected) in [
             (Rejection::WrongPassphrase, "Frase secreta incorreta. Tente de novo."),
             (Rejection::WrongMasterPassword, "Senha mestra incorreta. Tente de novo."),
@@ -4016,6 +4134,29 @@ mod tests {
             (Rejection::TypeCode, "Digite o c\u{f3}digo."),
             (Rejection::TypeNewPassword, "Digite a nova senha, duas vezes."),
             (Rejection::EmptyNewPassword, "Digite uma senha: o banco de dados precisa de uma."),
+            (Rejection::TypePin, "Digite o PIN."),
+            (Rejection::WrongPin, "PIN incorreto. Tente de novo."),
+            (Rejection::PinNotText, "O PIN n\u{e3}o \u{e9} texto. Tente de novo."),
+            (Rejection::PinsDiffer, "Os PINs s\u{e3}o diferentes. Digite o mesmo PIN de novo."),
+            (
+                Rejection::QuickUnlockSpent,
+                "O Windows Hello j\u{e1} respondeu uma vez. Digite a senha mestra.",
+            ),
+            (
+                Rejection::SecretOwedAfterQuickUnlock,
+                "O cofre est\u{e1} desbloqueado. Esta chave tamb\u{e9}m pede a senha mestra.",
+            ),
+            (Rejection::HelloCancelled, "O Windows Hello foi cancelado."),
+            (Rejection::HelloCancelledTryAgain, "O Windows Hello foi cancelado. Tente de novo."),
+            (
+                Rejection::QuickUnlockTurnedOff,
+                "O desbloqueio r\u{e1}pido foi desativado: n\u{e3}o p\u{f4}de mais ser usado.",
+            ),
+            (Rejection::QuickUnlockOff, "O desbloqueio r\u{e1}pido est\u{e1} desativado."),
+            (
+                Rejection::VaultChangedDuringHello,
+                "O cofre mudou enquanto o Windows Hello estava aberto.",
+            ),
         ] {
             assert_eq!(
                 portuguese(reason.english()),
@@ -4027,8 +4168,17 @@ mod tests {
                 reason.english(),
                 "(English dialog, refusal {reason:?}): expected the sentence of the daemon"
             );
+            worded.push(reason);
         }
-        for message in ["Wrong PIN. Tries left: 7.", "Windows Hello was cancelled.", ""] {
+        // A reason the daemon can send and this test does not word would reach the user in
+        // English without anyone noticing.
+        for reason in Rejection::KNOWN {
+            assert!(
+                worded.contains(&reason),
+                "(refusals worded here): expected {reason:?} | received: {worded:?}"
+            );
+        }
+        for message in ["Wrong PIN. Tries left: 7.", "Windows Hello did not unlock: busy", ""] {
             assert_eq!(
                 portuguese(message),
                 message,

@@ -606,6 +606,39 @@ msgstr "Digite a nova senha, duas vezes."
 msgid "Type a password: the database needs one."
 msgstr "Digite uma senha: o banco de dados precisa de uma."
 
+msgid "Type the PIN."
+msgstr "Digite o PIN."
+
+msgid "Wrong PIN. Try again."
+msgstr "PIN incorreto. Tente de novo."
+
+msgid "The PIN is not text. Try again."
+msgstr "O PIN não é texto. Tente de novo."
+
+msgid "The PINs differ. Type the same PIN again."
+msgstr "Os PINs são diferentes. Digite o mesmo PIN de novo."
+
+msgid "Windows Hello answered once already. Type the master password."
+msgstr "O Windows Hello já respondeu uma vez. Digite a senha mestra."
+
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr "O cofre está desbloqueado. Esta chave também pede a senha mestra."
+
+msgid "Windows Hello was cancelled."
+msgstr "O Windows Hello foi cancelado."
+
+msgid "Windows Hello was cancelled. Try again."
+msgstr "O Windows Hello foi cancelado. Tente de novo."
+
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr "O desbloqueio rápido foi desativado: não pôde mais ser usado."
+
+msgid "Quick unlock is off."
+msgstr "O desbloqueio rápido está desativado."
+
+msgid "The vault changed while Windows Hello was open."
+msgstr "O cofre mudou enquanto o Windows Hello estava aberto."
+
 msgid "{path} (made now)"
 msgstr "{path} (criado agora)"
 
@@ -914,6 +947,21 @@ msgstr "caixa de seleção “{name}”"
 
 msgid "the checkbox “{name}”"
 msgstr "a caixa de seleção “{name}”"
+
+msgid "now hidden"
+msgstr "agora oculto"
+
+msgid "now a checkbox"
+msgstr "agora uma caixa de seleção"
+
+msgid "now shown"
+msgstr "agora visível"
+
+msgid "now a text field"
+msgstr "agora um campo de texto"
+
+msgid "{field}, {now}"
+msgstr "{field}, {now}"
 
 msgid "URI order"
 msgstr "ordem dos URIs"

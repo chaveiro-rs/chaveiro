@@ -19,6 +19,7 @@ use chaveiro_core::quick_unlock::NOT_SUPPORTED;
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::hello;
 use chaveiro_prompt_proto as prompt;
+use prompt::Rejection;
 
 use super::{
     Availability, CHALLENGE_LEN, PendingQuickUnlock, ProviderContext, ProviderError,
@@ -322,21 +323,19 @@ pub(crate) fn unsigned(answer: &prompt::QuickUnlockAnswer) -> Option<QuickUnlock
 /// The line the dialog shows above the password field when a check did not unlock.
 pub(crate) fn fallback_line(failure: &QuickUnlockFailure) -> String {
     match failure {
-        QuickUnlockFailure::Cancelled => "Windows Hello was cancelled.".to_owned(),
-        QuickUnlockFailure::Invalidated(_) => {
-            "Quick unlock turned off: it could not be used any more.".to_owned()
-        }
+        QuickUnlockFailure::Cancelled => Rejection::HelloCancelled.english().to_owned(),
+        QuickUnlockFailure::Invalidated(_) => Rejection::QuickUnlockTurnedOff.english().to_owned(),
         QuickUnlockFailure::Expired { max_age_seconds } => {
             chaveiro_core::quick_unlock::expired_notice(Duration::from_secs(*max_age_seconds))
         }
-        QuickUnlockFailure::NotEnrolled => "Quick unlock is off.".to_owned(),
+        QuickUnlockFailure::NotEnrolled => Rejection::QuickUnlockOff.english().to_owned(),
         QuickUnlockFailure::Superseded(_) => {
-            "The vault changed while Windows Hello was open.".to_owned()
+            Rejection::VaultChangedDuringHello.english().to_owned()
         }
         QuickUnlockFailure::Unavailable(reason) => {
             format!("Windows Hello did not unlock: {}", short_reason(reason))
         }
-        QuickUnlockFailure::WrongPassword => "Wrong master password. Try again.".to_owned(),
+        QuickUnlockFailure::WrongPassword => Rejection::WrongMasterPassword.english().to_owned(),
     }
 }
 
@@ -344,7 +343,7 @@ pub(crate) fn fallback_line(failure: &QuickUnlockFailure) -> String {
 /// signature: nothing was being unlocked, so it does not say so.
 pub(crate) fn enrolment_line(failure: &QuickUnlockFailure) -> String {
     match failure {
-        QuickUnlockFailure::Cancelled => "Windows Hello was cancelled. Try again.".to_owned(),
+        QuickUnlockFailure::Cancelled => Rejection::HelloCancelledTryAgain.english().to_owned(),
         other => format!("Windows Hello did not finish: {}", short_reason(&other.to_string())),
     }
 }
@@ -544,6 +543,62 @@ mod tests {
                 "(fallback line): expected one short sentence | received: {line}"
             );
         }
+    }
+
+    /// #397: every line the system check can show is either one of the daemon's fixed
+    /// sentences, which is a `Rejection` the client and the dialog word in their language,
+    /// or a line built from a count or a device's words, which stays English. Rewording a
+    /// fixed sentence in `fallback_line` or `enrolment_line` fails here instead of silently
+    /// dropping the translation.
+    #[test]
+    fn a_failure_line_is_a_rejection_or_says_a_counted_or_device_sentence() {
+        use chaveiro_ssh::agent::{QUICK_UNLOCK_SPENT, Said};
+
+        let device = "(Windows Hello): expected a signature | received: the device is busy";
+        // Matching without a wildcard makes a new failure fail to compile here until it
+        // is listed with its line.
+        let fixed = |failure: &QuickUnlockFailure| -> (Option<Rejection>, Option<Rejection>) {
+            match failure {
+                QuickUnlockFailure::Cancelled => {
+                    (Some(Rejection::HelloCancelled), Some(Rejection::HelloCancelledTryAgain))
+                }
+                QuickUnlockFailure::Invalidated(_) => (Some(Rejection::QuickUnlockTurnedOff), None),
+                QuickUnlockFailure::NotEnrolled => (Some(Rejection::QuickUnlockOff), None),
+                QuickUnlockFailure::Superseded(_) => {
+                    (Some(Rejection::VaultChangedDuringHello), None)
+                }
+                QuickUnlockFailure::WrongPassword => (Some(Rejection::WrongMasterPassword), None),
+                QuickUnlockFailure::Unavailable(_) | QuickUnlockFailure::Expired { .. } => {
+                    (None, None)
+                }
+            }
+        };
+        for failure in [
+            QuickUnlockFailure::Cancelled,
+            QuickUnlockFailure::Invalidated("x".into()),
+            QuickUnlockFailure::NotEnrolled,
+            QuickUnlockFailure::Superseded("x".into()),
+            QuickUnlockFailure::WrongPassword,
+            QuickUnlockFailure::Unavailable(device.into()),
+            QuickUnlockFailure::Expired { max_age_seconds: 14 * 86_400 },
+        ] {
+            let (unlock, enrol) = fixed(&failure);
+            let said = Said::words(fallback_line(&failure));
+            assert_eq!(
+                said.reason, unlock,
+                "(unlock line of {failure:?}): expected the reason of its sentence | received: {said:?}"
+            );
+            let said = Said::words(enrolment_line(&failure));
+            assert_eq!(
+                said.reason, enrol,
+                "(enrolment line of {failure:?}): expected the reason of its sentence | received: {said:?}"
+            );
+        }
+        assert_eq!(
+            Said::words(QUICK_UNLOCK_SPENT).reason,
+            Some(Rejection::QuickUnlockSpent),
+            "(spent line): expected a reason"
+        );
     }
 
     #[test]

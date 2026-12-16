@@ -237,6 +237,27 @@ fn rejection_words(rejection: &Rejection) -> Option<String> {
         Rejection::TypeCode => tr!("Type the code.").to_owned(),
         Rejection::TypeNewPassword => tr!("Type the new password, twice.").to_owned(),
         Rejection::EmptyNewPassword => tr!("Type a password: the database needs one.").to_owned(),
+        Rejection::TypePin => tr!("Type the PIN.").to_owned(),
+        Rejection::WrongPin => tr!("Wrong PIN. Try again.").to_owned(),
+        Rejection::PinNotText => tr!("The PIN is not text. Try again.").to_owned(),
+        Rejection::PinsDiffer => tr!("The PINs differ. Type the same PIN again.").to_owned(),
+        Rejection::QuickUnlockSpent => {
+            tr!("Windows Hello answered once already. Type the master password.").to_owned()
+        }
+        Rejection::SecretOwedAfterQuickUnlock => {
+            tr!("The vault is unlocked. This key also asks for the master password.").to_owned()
+        }
+        Rejection::HelloCancelled => tr!("Windows Hello was cancelled.").to_owned(),
+        Rejection::HelloCancelledTryAgain => {
+            tr!("Windows Hello was cancelled. Try again.").to_owned()
+        }
+        Rejection::QuickUnlockTurnedOff => {
+            tr!("Quick unlock turned off: it could not be used any more.").to_owned()
+        }
+        Rejection::QuickUnlockOff => tr!("Quick unlock is off.").to_owned(),
+        Rejection::VaultChangedDuringHello => {
+            tr!("The vault changed while Windows Hello was open.").to_owned()
+        }
         Rejection::Other => return None,
     })
 }
@@ -853,7 +874,69 @@ mod tests {
                 "Type a password: the database needs one.",
                 "Digite uma senha: o banco de dados precisa de uma.",
             ),
+            (Rejection::TypePin, "Type the PIN.", "Digite o PIN."),
+            (Rejection::WrongPin, "Wrong PIN. Try again.", "PIN incorreto. Tente de novo."),
+            (
+                Rejection::PinNotText,
+                "The PIN is not text. Try again.",
+                "O PIN não é texto. Tente de novo.",
+            ),
+            (
+                Rejection::PinsDiffer,
+                "The PINs differ. Type the same PIN again.",
+                "Os PINs são diferentes. Digite o mesmo PIN de novo.",
+            ),
+            (
+                Rejection::QuickUnlockSpent,
+                "Windows Hello answered once already. Type the master password.",
+                "O Windows Hello já respondeu uma vez. Digite a senha mestra.",
+            ),
+            (
+                Rejection::SecretOwedAfterQuickUnlock,
+                "The vault is unlocked. This key also asks for the master password.",
+                "O cofre está desbloqueado. Esta chave também pede a senha mestra.",
+            ),
+            (
+                Rejection::HelloCancelled,
+                "Windows Hello was cancelled.",
+                "O Windows Hello foi cancelado.",
+            ),
+            (
+                Rejection::HelloCancelledTryAgain,
+                "Windows Hello was cancelled. Try again.",
+                "O Windows Hello foi cancelado. Tente de novo.",
+            ),
+            (
+                Rejection::QuickUnlockTurnedOff,
+                "Quick unlock turned off: it could not be used any more.",
+                "O desbloqueio rápido foi desativado: não pôde mais ser usado.",
+            ),
+            (
+                Rejection::QuickUnlockOff,
+                "Quick unlock is off.",
+                "O desbloqueio rápido está desativado.",
+            ),
+            (
+                Rejection::VaultChangedDuringHello,
+                "The vault changed while Windows Hello was open.",
+                "O cofre mudou enquanto o Windows Hello estava aberto.",
+            ),
         ]
+    }
+
+    /// #397: the table above lists every reason the daemon sends, so a reason added to the
+    /// contract is worded here before it ships.
+    #[test]
+    fn every_rejection_the_daemon_sends_is_in_the_table() {
+        let listed: Vec<Rejection> =
+            every_rejection_worded().into_iter().map(|(reason, ..)| reason).collect();
+        for reason in Rejection::KNOWN {
+            assert!(
+                listed.contains(&reason),
+                "(reasons worded here): expected {reason:?} listed | received: {listed:?}"
+            );
+        }
+        assert_eq!(listed.len(), Rejection::KNOWN.len(), "(reasons worded here): {listed:?}");
     }
 
     fn rejected_ask(rejected: Option<&str>, rejection: Option<Rejection>) -> TerminalAsk {

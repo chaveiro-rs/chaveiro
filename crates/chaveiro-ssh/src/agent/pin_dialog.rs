@@ -19,7 +19,7 @@ use crate::security_key::pin::{PinAsked, PinAsker, PinCheck, PinQuestion};
 use chaveiro_core::engine::Prompter;
 
 /// What the dialog says when the field is sent empty.
-const PIN_REQUIRED: &str = "Type the PIN.";
+const PIN_REQUIRED: &str = proto::Rejection::TypePin.english();
 
 /// Asks the user for the PIN of one signature's key through `approver`.
 pub(super) struct PinDialog<'a> {
