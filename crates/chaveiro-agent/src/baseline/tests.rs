@@ -83,7 +83,7 @@ fn work_key(gate: &str) -> String {
 }
 
 fn entries_of(directory: &TestDirectory, config: &Config) -> Vec<KeyEntry> {
-    let loaded = load_file_keys(config, directory.path());
+    let loaded = load_file_keys(config, directory.path(), directory.path());
     assert!(loaded.problems.is_empty(), "(test keys): expected none | received: {loaded:?}");
     loaded.entries
 }
@@ -1852,7 +1852,8 @@ fn keys_with_no_secret_and_no_vault_are_served_as_today_and_the_status_warns() {
 /// and was signed with a key nobody here holds, as what a previous run left.
 fn leave_a_baseline(sandbox: &Sandbox, approved_config: &str) {
     let config = config_of(&approved_config.replace("{prompter}", "approved-prompter"));
-    let entries = load_file_keys(&config, &sandbox.options.home).entries;
+    let entries =
+        load_file_keys(&config, &sandbox.options.home, &sandbox.options.paths.state_dir).entries;
     let text = seal(&mac_key("key-file:SHA256:work", 7), &Approved::of(&config, &entries)).unwrap();
     let path = sandbox.options.paths.config_baseline();
     fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -5,8 +5,8 @@
 //!
 //! The configuration holds the key's provider name and its public key, nothing secret.
 //! [`TpmKeySource`] signs through a [`TpmKeyStore`] (the Platform Crypto Provider on Windows,
-//! a named fake in tests): it hashes the data with SHA-256, has the TPM sign the hash, turns
-//! the provider's raw `r || s` into the two `mpint`s of an `ecdsa-sha2-nistp256` signature,
+//! the TPM behind `/dev/tpmrm0` on Linux, a named fake in tests): it hashes the data with
+//! SHA-256, has the TPM sign the hash, turns the provider's raw `r || s` into the two `mpint`s of an `ecdsa-sha2-nistp256` signature,
 //! and checks the result against the listed public key before returning it.
 //!
 //! Each request reads the key back from the provider and refuses it unless it is still the
@@ -17,6 +17,7 @@
 //! the process); until then the signature asks for it in the agent's dialog.
 
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 
 use chaveiro_platform::tpm::{
@@ -242,9 +243,15 @@ impl TpmKeySource {
         let name = &self.key_name;
         match failure {
             TpmFailure::NoTpm(reason) => DeviceError::Missing(reason.clone()),
-            TpmFailure::KeyMissing => DeviceError::KeyUnavailable(format!(
-                "(TPM key {name}): expected the key in the Platform Crypto Provider | received: none (it was deleted, or made by another Windows account)"
-            )),
+            TpmFailure::KeyMissing => DeviceError::KeyUnavailable(if cfg!(windows) {
+                format!(
+                    "(TPM key {name}): expected the key in the Platform Crypto Provider | received: none (it was deleted, or made by another Windows account)"
+                )
+            } else {
+                format!(
+                    "(TPM key {name}): expected the key's file in the agent's TPM key directory | received: none (it was deleted, or the agent runs with another state directory)"
+                )
+            }),
             TpmFailure::Cancelled => DeviceError::Refused(format!(
                 "(TPM key {name}): expected the request to finish | received: it was cancelled"
             )),
@@ -355,40 +362,55 @@ impl SigningSource for TpmKeySource {
 
 /// The TPM of this system, or the reason it offers none, worded for the user.
 ///
+/// `state_dir` is the agent's state directory: on Linux the TPM keeps no key by name, so the
+/// key files live in a directory of it. Windows' provider keeps its own and ignores it.
+///
 /// # Errors
 ///
 /// The reason, in the form `(what): expected X | received: Y`.
-pub fn platform_tpm() -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
-    platform::store()
+pub fn platform_tpm(state_dir: &Path) -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
+    platform::store(state_dir)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod platform {
+    use std::path::Path;
     use std::sync::{Arc, OnceLock};
 
     use chaveiro_platform::tpm::{SystemTpm, TpmFailure, TpmKeyStore};
 
-    /// The Platform Crypto Provider, opened at the first TPM key and kept. A failure is not
-    /// kept: a reload after the user turned the TPM on tries again.
-    pub(super) fn store() -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
+    /// The TPM, opened at the first TPM key and kept. A failure is not kept: a reload after
+    /// the user turned the TPM on, or joined the `tss` group, tries again.
+    pub(super) fn store(state_dir: &Path) -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
         static PROVIDER: OnceLock<Arc<SystemTpm>> = OnceLock::new();
         if let Some(provider) = PROVIDER.get() {
             return Ok(Arc::clone(provider) as Arc<dyn TpmKeyStore>);
         }
-        let opened = Arc::new(SystemTpm::open()?);
+        let opened = Arc::new(open(state_dir)?);
         Ok(Arc::clone(PROVIDER.get_or_init(|| opened)) as Arc<dyn TpmKeyStore>)
+    }
+
+    #[cfg(windows)]
+    fn open(_state_dir: &Path) -> Result<SystemTpm, TpmFailure> {
+        SystemTpm::open()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open(state_dir: &Path) -> Result<SystemTpm, TpmFailure> {
+        SystemTpm::open(state_dir)
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
+    use std::path::Path;
     use std::sync::Arc;
 
     use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 
-    pub(super) fn store() -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
+    pub(super) fn store(_state_dir: &Path) -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
         Err(TpmFailure::NoTpm(format!(
-            "(TPM key): expected Windows' Platform Crypto Provider | received: none on {}; TPM keys are served on Windows only for now",
+            "(TPM key): expected Windows' Platform Crypto Provider or Linux's /dev/tpmrm0 | received: none on {}; TPM keys are served on Windows and Linux only",
             std::env::consts::OS
         )))
     }

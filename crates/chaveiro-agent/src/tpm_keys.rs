@@ -116,7 +116,7 @@ pub(crate) fn record(
     });
 }
 
-/// The name this Windows account's keys carry in the provider, for an entry of the file.
+/// The name this account's keys carry in the provider (on Linux, in the key directory).
 fn account_name() -> String {
     std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "user".into())
 }

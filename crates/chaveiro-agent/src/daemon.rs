@@ -916,7 +916,7 @@ impl DaemonState {
 
     /// The TPM this machine signs TPM keys with, or why it has none.
     pub(crate) fn tpm(&self) -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
-        tpm_of(self.tpm_replacement.as_ref())
+        tpm_of(self.tpm_replacement.as_ref(), &self.options.paths.state_dir)
     }
 
     /// The Secure Enclave this Mac signs Secure Enclave keys with, or why it has none.
@@ -1145,11 +1145,14 @@ impl fmt::Debug for Replacements {
 }
 
 /// The TPM TPM keys are served from: `replacement` when a test gave one, else the machine's
-/// Platform Crypto Provider, or the reason there is none.
-fn tpm_of(replacement: Option<&Arc<dyn TpmKeyStore>>) -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
+/// TPM (with its key files under `state_dir`), or the reason there is none.
+fn tpm_of(
+    replacement: Option<&Arc<dyn TpmKeyStore>>,
+    state_dir: &Path,
+) -> Result<Arc<dyn TpmKeyStore>, TpmFailure> {
     match replacement {
         Some(store) => Ok(Arc::clone(store)),
-        None => chaveiro_ssh::tpm::platform_tpm(),
+        None => chaveiro_ssh::tpm::platform_tpm(state_dir),
     }
 }
 
@@ -1770,7 +1773,7 @@ impl Daemon {
                 &config,
                 &options.home,
                 &|| authenticator_of(authenticator.as_ref()),
-                &|| tpm_of(tpm.as_ref()),
+                &|| tpm_of(tpm.as_ref(), &options.paths.state_dir),
                 &|| enclave_of(enclave.as_ref()),
             )
             .entries

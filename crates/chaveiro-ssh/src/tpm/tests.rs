@@ -632,7 +632,9 @@ fn the_debug_of_a_source_names_the_key_and_no_secret() {
 
 #[test]
 fn the_platform_provider_is_a_tpm_or_refuses_with_a_reason_in_the_expected_form() {
-    match platform_tpm() {
+    let state_dir =
+        std::env::temp_dir().join(format!("chaveiro-ssh-platform-tpm-{}", std::process::id()));
+    match platform_tpm(&state_dir) {
         Ok(store) => {
             // A TPM: asking for a key that cannot exist must say it is missing.
             let error = store.open_key("chaveiro-ssh-test-no-such-key").unwrap_err();
@@ -645,10 +647,15 @@ fn the_platform_provider_is_a_tpm_or_refuses_with_a_reason_in_the_expected_form(
                     && reason.contains(" | received: "),
                 "(no TPM): expected a reason as (what): expected X | received: Y | received: {reason}"
             );
-            if cfg!(not(windows)) {
+            if cfg!(target_os = "linux") {
                 assert!(
-                    reason.contains("Windows only"),
-                    "(TPM off Windows): expected it to say so | received: {reason}"
+                    reason.contains("/dev/tpmrm0"),
+                    "(no TPM on Linux): expected the device named | received: {reason}"
+                );
+            } else if cfg!(not(windows)) {
+                assert!(
+                    reason.contains("Windows and Linux only"),
+                    "(TPM off Windows and Linux): expected it to say so | received: {reason}"
                 );
             }
         }
@@ -675,7 +682,9 @@ fn ssh_keygen_verifies_a_signature_made_through_the_source() {
 #[test]
 #[ignore = "needs a TPM 2.0; makes and deletes a key in it"]
 fn tpm_hardware_key_signs_and_verifies_and_is_not_exportable() {
-    let store = platform_tpm().expect("(TPM): expected a provider on this machine");
+    let state_dir =
+        std::env::temp_dir().join(format!("chaveiro-hardware-tpm-{}", std::process::id()));
+    let store = platform_tpm(&state_dir).expect("(TPM): expected a provider on this machine");
     let name = tpm_key_name("hardware-test", &std::process::id().to_string());
     let created = create_tpm_key(store.as_ref(), &name, None).expect("(create): expected a key");
     let source = TpmKeySource::listing(Arc::clone(&store), &name, created.public.clone());

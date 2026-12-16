@@ -49,12 +49,12 @@ pub struct LoadedKeys {
 }
 
 /// Opens every key file the configuration names, security key files included. `home`
-/// replaces a leading `~`.
+/// replaces a leading `~`; `state_dir` is where the TPM's key files are kept.
 ///
 /// Vault keys are not loaded here: they appear when the vault is synced.
 #[must_use]
-pub fn load_file_keys(config: &Config, home: &Path) -> LoadedKeys {
-    load_keys_with(config, home, &platform_authenticator)
+pub fn load_file_keys(config: &Config, home: &Path, state_dir: &Path) -> LoadedKeys {
+    load_keys_with(config, home, &platform_authenticator, state_dir)
 }
 
 /// The authenticator the security keys of a configuration are served through, or why this
@@ -75,8 +75,15 @@ pub(crate) fn load_keys_with(
     config: &Config,
     home: &Path,
     authenticator: AuthenticatorFor<'_>,
+    state_dir: &Path,
 ) -> LoadedKeys {
-    load_keys_with_devices(config, home, authenticator, &platform_tpm, &platform_enclave)
+    load_keys_with_devices(
+        config,
+        home,
+        authenticator,
+        &|| platform_tpm(state_dir),
+        &platform_enclave,
+    )
 }
 
 /// [`load_keys_with`] with the TPM and the Secure Enclave given too.
@@ -371,7 +378,7 @@ mod tests {
         let config = config(
             "[keys.legacy]\npath = \"~/id_rsa\"\n\n[keys.work]\npath = \"~/id_ed25519\"\ngate = \"none\"\n",
         );
-        let loaded = load_file_keys(&config, &keys.0);
+        let loaded = load_file_keys(&config, &keys.0, &keys.0);
         assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["legacy", "work"]);
@@ -387,7 +394,7 @@ mod tests {
             "[keys.missing]\npath = \"~/no-such-key\"\n\n[keys.plain]\npath = \"~/id_ed25519_plain\"\n\n\
              [keys.work]\npath = \"~/id_ed25519\"\n",
         );
-        let loaded = load_file_keys(&config, &keys.0);
+        let loaded = load_file_keys(&config, &keys.0, &keys.0);
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].name, "work");
         let problems: Vec<&str> =
@@ -415,7 +422,7 @@ mod tests {
         let keys = KeyDirectory::new("offer-order", &["id_rsa", "id_ed25519"]);
         let files = config("[keys.b]\npath = \"~/id_rsa\"\n\n[keys.a]\npath = \"~/id_ed25519\"\n");
         let renamed = |name: &str, entry: KeyEntry| KeyEntry { name: name.to_owned(), ..entry };
-        let mut loaded = load_file_keys(&files, &keys.0).entries;
+        let mut loaded = load_file_keys(&files, &keys.0, &keys.0).entries;
         let (second, first) = (loaded.pop().unwrap(), loaded.pop().unwrap());
         // As they came: one the configuration does not name, then its last, then its first.
         let came = vec![renamed("unnamed", first), renamed("z", second)];
@@ -433,7 +440,7 @@ mod tests {
         let config = config(
             "[keys.first]\npath = \"~/id_ed25519\"\n\n[keys.second]\npath = \"~/id_ed25519\"\n",
         );
-        let loaded = load_file_keys(&config, &keys.0);
+        let loaded = load_file_keys(&config, &keys.0, &keys.0);
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].name, "first");
         assert_eq!(loaded.problems.len(), 1);
@@ -480,7 +487,7 @@ mod tests {
              path = \"~/id_ed25519_sk\"\ngate = \"none\"\n",
         );
 
-        let loaded = load_keys_with(&config, &keys.0, &absent_device);
+        let loaded = load_keys_with(&config, &keys.0, &absent_device, &keys.0);
 
         assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
@@ -508,7 +515,7 @@ mod tests {
              [keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n",
         );
 
-        let loaded = load_keys_with(&config, &keys.0, &no_authenticator);
+        let loaded = load_keys_with(&config, &keys.0, &no_authenticator, &keys.0);
 
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["plain"], "(served keys): expected the key file only");
@@ -533,7 +540,7 @@ mod tests {
             no_authenticator()
         };
 
-        let loaded = load_keys_with(&config, &keys.0, &asking);
+        let loaded = load_keys_with(&config, &keys.0, &asking, &keys.0);
 
         assert_eq!(loaded.entries.len(), 1);
         assert!(!asked.get(), "(authenticator): expected it not asked for | received: asked");
@@ -548,7 +555,7 @@ mod tests {
         // The file is read before the authenticator is asked for, so the user hears about
         // the file whatever the system.
         for authenticator in [absent_device as fn() -> _, no_authenticator] {
-            let loaded = load_keys_with(&config, &keys.0, &authenticator);
+            let loaded = load_keys_with(&config, &keys.0, &authenticator, &keys.0);
             assert!(loaded.entries.is_empty());
             assert_eq!(loaded.problems.len(), 1);
             assert!(
@@ -567,7 +574,7 @@ mod tests {
              [keys.second]\nsource = \"security-key\"\npath = \"~/id_ed25519_sk\"\n",
         );
 
-        let loaded = load_keys_with(&config, &keys.0, &absent_device);
+        let loaded = load_keys_with(&config, &keys.0, &absent_device, &keys.0);
 
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.problems.len(), 1);
@@ -966,12 +973,12 @@ mod tests {
         let config = config(
             "[keys.work]\npath = \"~/id_ed25519\"\n\n[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n",
         );
-        let work_blob = load_file_keys(&config, &keys.0).entries[0].public.blob.clone();
+        let work_blob = load_file_keys(&config, &keys.0, &keys.0).entries[0].public.blob.clone();
         let spec = CertificateSpec { key_id: "work cert".into(), ..CertificateSpec::default() };
         fs::write(keys.0.join("id_ed25519-cert.pub"), certificate_line_for_blob(&work_blob, &spec))
             .unwrap();
 
-        let loaded = load_file_keys(&config, &keys.0);
+        let loaded = load_file_keys(&config, &keys.0, &keys.0);
 
         assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
         assert_eq!(found(&certificate_of(&loaded.entries[0])).key_id, "work cert");
@@ -987,7 +994,7 @@ mod tests {
         let keys = KeyDirectory::new("named", &["id_ed25519"]);
         let config =
             config("[keys.work]\npath = \"~/id_ed25519\"\ncertificate = \"~/issued/work.pub\"\n");
-        let blob = load_file_keys(&config, &keys.0).entries[0].public.blob.clone();
+        let blob = load_file_keys(&config, &keys.0, &keys.0).entries[0].public.blob.clone();
         fs::create_dir_all(keys.0.join("issued")).unwrap();
         let named = CertificateSpec { key_id: "named".into(), ..CertificateSpec::default() };
         let beside = CertificateSpec { key_id: "beside".into(), ..CertificateSpec::default() };
@@ -996,7 +1003,7 @@ mod tests {
         fs::write(keys.0.join("id_ed25519-cert.pub"), certificate_line_for_blob(&blob, &beside))
             .unwrap();
 
-        let loaded = load_file_keys(&config, &keys.0);
+        let loaded = load_file_keys(&config, &keys.0, &keys.0);
 
         assert_eq!(
             found(&certificate_of(&loaded.entries[0])).key_id,
@@ -1011,7 +1018,7 @@ mod tests {
         let config =
             config("[keys.work]\npath = \"~/id_ed25519\"\ncertificate = \"~/gone-cert.pub\"\n");
 
-        let loaded = load_file_keys(&config, &keys.0);
+        let loaded = load_file_keys(&config, &keys.0, &keys.0);
 
         assert!(loaded.problems.is_empty(), "(problems): a bad certificate is not a key problem");
         assert_eq!(loaded.entries.len(), 1, "(entries): expected the plain key served");
@@ -1030,7 +1037,7 @@ mod tests {
             let other = self::config(
                 "[keys.other]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n",
             );
-            load_file_keys(&other, &keys.0).entries[0].public.blob.clone()
+            load_file_keys(&other, &keys.0, &keys.0).entries[0].public.blob.clone()
         };
         fs::write(
             keys.0.join("id_ed25519-cert.pub"),
@@ -1038,7 +1045,7 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = load_file_keys(&config, &keys.0);
+        let loaded = load_file_keys(&config, &keys.0, &keys.0);
 
         let reading = certificate_of(&loaded.entries[0]);
         assert!(

@@ -59,7 +59,12 @@ fn keys_in_words(count: usize) -> String {
 /// Checks `config_file`. `home` replaces a leading `~` in the key paths. `explicit` is
 /// true when the file came from `--config`, which must name a file that exists.
 #[must_use]
-pub fn check_configuration(config_file: &Path, home: &Path, explicit: bool) -> Report {
+pub fn check_configuration(
+    config_file: &Path,
+    home: &Path,
+    state_dir: &Path,
+    explicit: bool,
+) -> Report {
     let path = config_file.display();
     if explicit && let Err(error) = require_config_file(config_file) {
         return Report::failed(format!("{error}\n"));
@@ -76,7 +81,7 @@ pub fn check_configuration(config_file: &Path, home: &Path, explicit: bool) -> R
         ));
     }
 
-    let loaded = load_file_keys(&config, home);
+    let loaded = load_file_keys(&config, home, state_dir);
     let mut report = if loaded.problems.is_empty() {
         format!(
             "The configuration {path} is valid: {} would be served.\n",
@@ -171,10 +176,15 @@ fn sealing_line(detected: Result<&str, String>) -> String {
 /// `chaveiro status` reports. The disk is read under `stored_dirs`, the state and cache
 /// directories.
 #[must_use]
-pub fn machine_report(config_file: &Path, home: &Path, stored_dirs: &[&Path]) -> String {
+pub fn machine_report(
+    config_file: &Path,
+    home: &Path,
+    state_dir: &Path,
+    stored_dirs: &[&Path],
+) -> String {
     let config =
         read_configuration_silently(config_file).map(|(config, _)| config).unwrap_or_default();
-    let loaded = load_file_keys(&config, home);
+    let loaded = load_file_keys(&config, home, state_dir);
     // Every vault has to lock on a suspend for everything to.
     let vault_locks_on_suspend = (!config.vaults.is_empty())
         .then(|| config.vaults.iter().all(|vault| vault.relock_on.contains(&RelockEvent::Suspend)));
@@ -286,7 +296,7 @@ mod tests {
         }
 
         fn check(&self, file: &Path, explicit: bool) -> Report {
-            check_configuration(file, &self.0, explicit)
+            check_configuration(file, &self.0, &self.0, explicit)
         }
     }
 
@@ -456,7 +466,7 @@ mod tests {
     /// The wire encoding of the public half of the key file `name` in the scratch folder.
     fn key_blob(scratch: &Scratch, name: &str) -> Vec<u8> {
         let config = format!("[keys.k]\npath = \"~/{name}\"\n").parse().unwrap();
-        load_file_keys(&config, &scratch.0).entries[0].public.blob.clone()
+        load_file_keys(&config, &scratch.0, &scratch.0).entries[0].public.blob.clone()
     }
 
     #[test]
@@ -603,7 +613,7 @@ mod tests {
         let state_dir = scratch.0.join("state");
         let stays_open =
             scratch.config("[vault]\nserver = \"https://vault.example.com\"\nrelock_on = []\n");
-        let report = machine_report(&stays_open, &scratch.0, &[&state_dir]);
+        let report = machine_report(&stays_open, &scratch.0, &state_dir, &[&state_dir]);
         if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
             assert!(
                 report.starts_with("Machine (notes, not part of the check):\n  disk-encryption  "),
@@ -618,7 +628,7 @@ mod tests {
             let locks = scratch.config(
                 "[vault]\nserver = \"https://vault.example.com\"\nrelock_on = [\"suspend\"]\n",
             );
-            let report = machine_report(&locks, &scratch.0, &[&state_dir]);
+            let report = machine_report(&locks, &scratch.0, &state_dir, &[&state_dir]);
             assert!(
                 !report.contains("hibernation"),
                 "(vault that locks on suspend): expected no hibernation note | {report}"
