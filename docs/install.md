@@ -251,7 +251,8 @@ msiexec /i chaveiro-<version>-x86_64-pc-windows-msvc.msi /qn /l*v $env:TEMP\chav
     a dialog or window the upgrade changed is refused as `helper-changed`. Run
     `chaveiro stop` as yourself, then start the agent.
   - A failed stop does not fail the install. The installer's log (`/l*v`) has the lines
-    `WixQuietExec:` with the command, what it printed and its exit status. The command
+    `WixQuietExec:` with the command, what it printed (in your language, accents as
+    written: the command is run with `--ansi-code-page`) and its exit status. The command
     comes from the installed `chaveiro.exe`: an install in another directory than the new
     one (`INSTALLFOLDER`), or a damaged one, has none to run, and the log says so.
     In both cases stop the agent yourself first.

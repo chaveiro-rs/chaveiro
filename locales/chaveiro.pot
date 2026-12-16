@@ -444,6 +444,10 @@ msgid "End the agent's process if it does not stop when asked (stop)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Print in the Windows ANSI code page, which the installer's log\nreads, instead of UTF-8 (stop --force)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Print the version"
 msgstr ""
 

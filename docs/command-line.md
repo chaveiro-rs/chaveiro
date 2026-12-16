@@ -465,6 +465,15 @@ socket's queue (Linux).
 `stop --force` prints no JSON, as `stop` does not. It exits with 0 when the agent is
 gone or was not running, and with 1 when nothing could be ended.
 
+`stop --force --ansi-code-page` prints what `stop --force` prints, result and failure, in
+the Windows ANSI code page (the one `GetACP` gives, 1252 on a Western European system)
+instead of UTF-8, and a letter that code page lacks becomes the nearest one it has or `?`.
+It is for the one reader that decodes a pipe that way: the installer, whose log would show
+`nÃ£o` for `não`. A terminal needs no option, and nothing else does either: a pipe carries
+UTF-8, which `--json`, `vault get` and the tools that read them expect, and PowerShell and
+`cmd` decode it with the console's OEM code page, not the ANSI one, so one setting could
+not serve both readers. Off Windows the option changes nothing.
+
 A forced end skips the agent's own shutdown. Its keys were in its memory and go with the
 process. What it leaves:
 

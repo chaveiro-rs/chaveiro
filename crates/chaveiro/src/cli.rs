@@ -495,6 +495,11 @@ pub fn usage() -> String {
             tr!("Log in with a personal API key instead of the email (vault login)"),
         ),
         ("      --force", tr!("End the agent's process if it does not stop when asked (stop)")),
+        (
+            "      --ansi-code-page",
+            tr!("Print in the Windows ANSI code page, which the installer's log\n\
+                 reads, instead of UTF-8 (stop --force)"),
+        ),
         ("  -V, --version", tr!("Print the version")),
         ("  -h, --help", tr!("Print this help")),
     ];
@@ -845,7 +850,11 @@ pub enum Command {
     /// `chaveiro stop`.
     Stop,
     /// `chaveiro stop --force`.
-    ForceStop,
+    ForceStop {
+        /// Write the text in the system's ANSI code page instead of UTF-8, for the reader of
+        /// a pipe that decodes it so: the MSI's install log (`--ansi-code-page`).
+        ansi_code_page: bool,
+    },
     /// `chaveiro autostart [enable | disable]`.
     Autostart(AutostartAction),
 }
@@ -2458,7 +2467,7 @@ pub fn parse_invocation(
     let mut parser = lexopt::Parser::from_args(arguments);
     let mut words: Vec<String> = Vec::new();
     let (mut json, mut public, mut accept_kdf_change, mut api_key) = (false, false, false, false);
-    let mut force = false;
+    let (mut force, mut ansi_code_page) = (false, false);
     let mut lines: Option<u32> = None;
     let mut keep_for: Option<String> = None;
     let mut write = WriteOptions::default();
@@ -2524,6 +2533,7 @@ pub fn parse_invocation(
             Long("accept-kdf-change") => accept_kdf_change = true,
             Long("api-key") => api_key = true,
             Long("force") => force = true,
+            Long("ansi-code-page") => ansi_code_page = true,
             Long("trash") => trash = true,
             Long("yes") => yes = true,
             Long("copy") => copy = true,
@@ -2590,7 +2600,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --source <vault | tpm> | --pin | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --source <vault | tpm> | --pin | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -2817,7 +2827,7 @@ pub fn parse_invocation(
         ["gui"] => Command::Gui,
         ["log"] => Command::Log { lines: lines.unwrap_or(DEFAULT_LOG_LINES), json },
         ["reload"] => Command::Reload,
-        ["stop"] if force => Command::ForceStop,
+        ["stop"] if force => Command::ForceStop { ansi_code_page },
         ["stop"] => Command::Stop,
         ["autostart"] => Command::Autostart(AutostartAction::Status),
         ["autostart", "enable"] => Command::Autostart(AutostartAction::Enable),
@@ -2939,8 +2949,11 @@ pub fn parse_invocation(
     if keep_for.is_some() && !matches!(command, Command::SshUnlock { .. }) {
         return Err(option_misplaced("--for", "ssh unlock", &words));
     }
-    if force && command != Command::ForceStop {
+    if force && !matches!(command, Command::ForceStop { .. }) {
         return Err(option_misplaced("--force", "stop", &words));
+    }
+    if ansi_code_page && !matches!(command, Command::ForceStop { .. }) {
+        return Err(option_misplaced("--ansi-code-page", "stop --force", &words));
     }
     if yes && !matches!(command, Command::VaultQuickUnlock(QuickUnlockAction::Enable { .. })) {
         return Err(option_misplaced("--yes", "vault quick-unlock enable", &words));
@@ -3133,9 +3146,10 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&[&str], Command); 47] = [
-            (&["stop", "--force"], Command::ForceStop),
-            (&["--force", "stop"], Command::ForceStop),
+        let cases: [(&[&str], Command); 48] = [
+            (&["stop", "--force"], Command::ForceStop { ansi_code_page: false }),
+            (&["--force", "stop"], Command::ForceStop { ansi_code_page: false }),
+            (&["stop", "--force", "--ansi-code-page"], Command::ForceStop { ansi_code_page: true }),
             (&["ssh", "unlock", "work"], unlock(None)),
             (&["ssh", "unlock", "work", "--for", "1h"], unlock(Some("1h"))),
             (&["--for=90m", "ssh", "unlock", "work"], unlock(Some("1h30m"))),
@@ -3504,6 +3518,14 @@ mod tests {
             parse_all(&["ssh", "lock", "--force"]).unwrap_err(),
             "(--force): expected it with stop | received: it with ssh lock"
         );
+        // The code page is a way of printing the forced stop, not of any other command.
+        for arguments in [&["stop", "--ansi-code-page"][..], &["ssh", "keys", "--ansi-code-page"]] {
+            let error = parse_all(arguments).unwrap_err();
+            assert!(
+                error.starts_with("(--ansi-code-page): expected it with stop --force"),
+                "({arguments:?}): expected the option refused outside stop --force | received: {error}"
+            );
+        }
         // `stop` has no JSON output, forced or not.
         assert!(parse_all(&["stop", "--force", "--json"]).unwrap_err().starts_with("(--json)"));
         assert_eq!(
@@ -3575,6 +3597,7 @@ mod tests {
             "stop",
             "stop --force",
             "--force",
+            "--ansi-code-page",
             "autostart",
             "autostart enable",
             "autostart disable",

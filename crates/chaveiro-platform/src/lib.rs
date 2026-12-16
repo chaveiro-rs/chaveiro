@@ -61,6 +61,8 @@
 //!   and a Windows console read as text rather than in its code page.
 //! - [`agent_process`]: finding the agent's process by what the kernel says and ending it,
 //!   for an agent that no longer answers.
+//! - [`text_encoding`]: text in the Windows ANSI code page, for the one reader of a pipe
+//!   that decodes it so (Windows Installer's `WixQuietExec`).
 //! - [`panic_report`]: what a panic writes to standard error, which leaves the message out of
 //!   a release build.
 
@@ -100,6 +102,7 @@ pub mod standard_input;
 pub mod system_log;
 pub mod terminal;
 pub mod termination;
+pub mod text_encoding;
 pub mod tpm;
 pub mod webauthn;
 #[cfg(windows)]
