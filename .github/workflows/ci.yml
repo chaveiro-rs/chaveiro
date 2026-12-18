@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    # `edited` reruns the workflow when the title changes, so a title fixed after the check
+    # failed is checked again.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -48,6 +51,21 @@ jobs:
       # CHAVEIRO_UPDATE_CATALOGS=1 rewrites the templates.
       - run: cargo test -p chaveiro-i18n --test catalogs --locked
 
+  # A squash merge takes its commit subject from the pull request title, and the changelog
+  # is built from those subjects (cliff.toml), so the title must be a Conventional Commits
+  # subject. The title reaches the script through the environment, never the shell text.
+  pull-request-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/check-pr-title.sh "$PULL_REQUEST_TITLE"
+        env:
+          PULL_REQUEST_TITLE: ${{ github.event.pull_request.title }}
+
   # The scripts that sign and publish a release (docs/release-signing.md), run against a
   # fake gh and a private ssh-agent that holds throwaway keys. The real signing keys and
   # the real agent are never involved.
@@ -58,7 +76,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck .github/scripts/sign-release.sh .github/scripts/publish-feed.sh .github/scripts/apt-install.sh
+      - run: shellcheck .github/scripts/sign-release.sh .github/scripts/publish-feed.sh .github/scripts/apt-install.sh .github/scripts/check-pr-title.sh .github/scripts/test-check-pr-title.sh
+      - run: .github/scripts/test-check-pr-title.sh
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
         env:
           PYTHONDONTWRITEBYTECODE: 1

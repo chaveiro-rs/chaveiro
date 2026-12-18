@@ -1,5 +1,6 @@
-# git-cliff configuration. `git cliff -o CHANGELOG.md` regenerates the changelog from
-# Conventional Commits; `git cliff --unreleased` previews the next release.
+# git-cliff configuration. The version bump regenerates the whole changelog with
+# `git cliff --tag v<version> --output CHANGELOG.md` from Conventional Commits;
+# `git cliff --unreleased` previews the next release.
 
 [changelog]
 header = """
@@ -41,6 +42,10 @@ trim = true
 [git]
 conventional_commits = true
 filter_unconventional = true
+# A commit outside the convention fails the run instead of dropping out of the changelog
+# without a word; the commits in .cliffignore are skipped before they are parsed. The
+# pull request title check in ci.yml keeps the squash commits within it.
+require_conventional = true
 protect_breaking_commits = true
 tag_pattern = "v[0-9].*"
 sort_commits = "oldest"
