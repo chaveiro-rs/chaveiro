@@ -680,11 +680,14 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      # git-cliff reads the whole history and the tags.
+      # git-cliff reads the whole history and the tags. A pull request is checked out at its
+      # own head: the merge commit GitHub makes for the run has no Conventional Commits
+      # subject, which `require_conventional` in cliff.toml would refuse.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: git-cliff
