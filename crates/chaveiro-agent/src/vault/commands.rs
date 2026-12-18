@@ -746,7 +746,6 @@ pub(crate) fn enable_quick_unlock(
         .service
         .start_enable_quick_unlock()
         .map_err(|failure| refused(&failure.to_string()))?;
-    let challenge = *pending.challenge();
     let question = Question {
         ask: prompt::Ask::MasterPassword,
         subject: vault.dialog_subject(&account),
@@ -778,7 +777,9 @@ pub(crate) fn enable_quick_unlock(
     // No terminal: the dialog takes the password, and runs Windows Hello when it is the
     // one that does.
     let outcome = state.agent.ask_question(question, None, caller.hung_up, &mut |response| {
-        judge_enrolment(vault, &mut pending, response, local.as_deref(), &context, &mut enabled)
+        let enrolment =
+            Enrolment { credential: &credential, local: local.as_deref(), context: &context };
+        judge_enrolment(vault, &mut pending, response, &enrolment, &mut enabled)
     });
     // Hand the turn back before deleting anything, as a finished one would.
     drop(pending);
@@ -789,9 +790,6 @@ pub(crate) fn enable_quick_unlock(
     }
 
     if enabled {
-        // The envelope carrying `challenge` is written: the keys of earlier enrolments open
-        // nothing now, and one may take the login password the setting no longer allows.
-        vault.quick_unlock.drop_other_enrolments(&credential, &challenge);
         state.audit.record(AuditEvent {
             purpose: Some(QUICK_UNLOCK_ON.to_owned()),
             approval: Some("master-password".to_owned()),
@@ -817,6 +815,15 @@ pub(crate) const QUICK_UNLOCK_ON: &str = "quick-unlock on";
 /// The purpose of the record of turning quick unlock off.
 pub(crate) const QUICK_UNLOCK_OFF: &str = "quick-unlock off";
 
+/// What an enrolment dialog's answers are judged with: the vault's credential name, the
+/// provider the daemon asks itself (Touch ID), and the context the new key is made with.
+#[derive(Clone, Copy)]
+struct Enrolment<'a> {
+    credential: &'a str,
+    local: Option<&'a dyn QuickUnlockKeyProvider>,
+    context: &'a ProviderContext,
+}
+
 /// The line of an enrolment dialog whose vault was locked while it was open.
 const ENROLMENT_ON_A_LOCKED_VAULT: &str =
     "The vault was locked while this dialog was open. Unlock it and turn quick unlock on again.";
@@ -834,10 +841,10 @@ fn judge_enrolment(
     vault: &OpenVault,
     pending: &mut Option<PendingQuickUnlockEnrolment<'_>>,
     response: &prompt::PromptResponse,
-    local: Option<&dyn QuickUnlockKeyProvider>,
-    context: &ProviderContext,
+    enrolment: &Enrolment<'_>,
     enabled: &mut bool,
 ) -> Judgement {
+    let Enrolment { credential, local, context } = *enrolment;
     if !vault.service.state().is_unlocked() {
         return Judgement::Stop(ENROLMENT_ON_A_LOCKED_VAULT.to_owned());
     }
@@ -864,8 +871,13 @@ fn judge_enrolment(
         );
     };
     let password = response.secret.as_ref().map_or("", prompt::Secret::expose);
+    let challenge = *started.challenge();
     match started.finish(password, provider, context) {
         Ok(()) => {
+            // The envelope carrying `challenge` is written: the keys of earlier enrolments
+            // open nothing now, and one may take the login password the setting no longer
+            // allows. Done while the turn is held, so an enrolment that follows keeps its key.
+            vault.quick_unlock.drop_other_enrolments(credential, &challenge);
             *pending = None;
             *enabled = true;
             Judgement::Accept
