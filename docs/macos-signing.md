@@ -21,7 +21,9 @@ without it touching the clipboard.
 | `APPLE_NOTARY_KEY_P8_BASE64` | The `.p8` private key of that key, in base64. Apple lets you download it once. |
 
 Signing runs on a `v*` tag, and on a manual run of the workflow from `main`; any other
-branch builds ad hoc and never reads the secrets, and neither does a pull request.
+branch builds ad hoc and never reads the secrets, and neither does a pull request or the
+weekly run (Mondays, from `main`), which builds every target, Intel macOS included, that a
+pull request leaves out, signed ad hoc and not notarized.
 
 - A tag with `APPLE_DEVELOPER_ID_P12_BASE64` set must have the other signing secrets too
   (everything in the table but the provisioning profile): a missing one fails the run
