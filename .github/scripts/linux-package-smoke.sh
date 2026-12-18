@@ -56,7 +56,9 @@ install_package() {
   else
     local flag=--setopt=install_weak_deps=True
     [[ "$recommended" == yes ]] || flag=--setopt=install_weak_deps=False
-    dnf install --assumeyes "$flag" "$package"
+    # Fedora's container image sets tsflags=nodocs, which leaves out the changelog; a
+    # desktop or a server installs it, as for the .deb below.
+    dnf install --assumeyes "$flag" --setopt=tsflags= "$package"
   fi
 }
 

@@ -27,7 +27,7 @@ if ($Version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or [int]$Matches[1] 
 }
 
 $programs = @('chaveiro', 'chaveiro-agent', 'chaveiro-prompt', 'chaveiro-gui', 'chaveiro-wsl') | ForEach-Object { "$_.exe" }
-$files = $programs + @('LICENSE', 'README.md', 'THIRD-PARTY-LICENSES.txt')
+$files = $programs + @('LICENSE', 'README.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt')
 foreach ($name in $files) {
     $path = Join-Path $ProgramsDir $name
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {

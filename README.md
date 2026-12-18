@@ -183,8 +183,12 @@ prints the setting that makes git use the system one.
 The toolchain is pinned in `rust-toolchain.toml`, rust-analyzer included. Tests run with
 [cargo-nextest](https://nexte.st), licences and advisories with
 [cargo-deny](https://embarkstudios.github.io/cargo-deny/), and the changelog comes from
-[git-cliff](https://git-cliff.org). On Linux the dialog needs the fontconfig headers
-(`libfontconfig1-dev` on Debian and Ubuntu).
+[git-cliff](https://git-cliff.org). [`CHANGELOG.md`](CHANGELOG.md) is generated and not
+edited by hand: the version bump regenerates it whole
+([release steps](docs/release-signing.md)), and the pull request title must be a
+Conventional Commits subject (`feat(scope): ...`), since the squash commit takes its
+subject from it. On Linux the dialog needs the fontconfig headers (`libfontconfig1-dev` on
+Debian and Ubuntu).
 
 ```sh
 cargo build --release             # the programs, in target/release

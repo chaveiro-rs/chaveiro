@@ -25,7 +25,7 @@ make_tree() {
     printf '#!/bin/sh\n' > "$root/usr/lib/chaveiro/$program"
     chmod 0711 "$root/usr/lib/chaveiro/$program"
   done
-  for document in LICENSE THIRD-PARTY-LICENSES.txt; do
+  for document in LICENSE CHANGELOG.md THIRD-PARTY-LICENSES.txt; do
     echo "text of $document" > "$root/usr/share/doc/chaveiro/$document"
     chmod 0644 "$root/usr/share/doc/chaveiro/$document"
   done
@@ -86,7 +86,13 @@ mutate() { ln -s ../lib/chaveiro/chaveiro-prompt "$1/usr/bin/chaveiro-prompt"; }
 expect_failure linked-dialog "(/usr/bin/chaveiro-prompt): expected no file"
 
 mutate() { : > "$1/usr/share/doc/chaveiro/LICENSE"; }
-expect_failure empty-licence "(/usr/share/doc/chaveiro/LICENSE): expected licence text | received: an empty file"
+expect_failure empty-licence "(/usr/share/doc/chaveiro/LICENSE): expected text | received: an empty file"
+
+mutate() { rm "$1/usr/share/doc/chaveiro/CHANGELOG.md"; }
+expect_failure missing-changelog "(/usr/share/doc/chaveiro/CHANGELOG.md): expected a regular file"
+
+mutate() { : > "$1/usr/share/doc/chaveiro/CHANGELOG.md"; }
+expect_failure empty-changelog "(/usr/share/doc/chaveiro/CHANGELOG.md): expected text | received: an empty file"
 
 mutate() { rm "$1/usr/share/doc/chaveiro/THIRD-PARTY-LICENSES.txt"; }
 expect_failure missing-notices "(/usr/share/doc/chaveiro/THIRD-PARTY-LICENSES.txt): expected a regular file"

@@ -107,6 +107,9 @@
       <Component Id="Readme" Guid="*">
         <File Id="README.md" Source="$(BinDir)\README.md" KeyPath="yes" />
       </Component>
+      <Component Id="Changelog" Guid="*">
+        <File Id="CHANGELOG.md" Source="$(BinDir)\CHANGELOG.md" KeyPath="yes" />
+      </Component>
       <Component Id="ThirdPartyLicenses" Guid="*">
         <File Id="THIRD_PARTY_LICENSES.txt" Source="$(BinDir)\THIRD-PARTY-LICENSES.txt" KeyPath="yes" />
       </Component>

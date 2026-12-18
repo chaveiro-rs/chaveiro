@@ -8,7 +8,13 @@ protects against.
 
 ## The steps
 
-1. Merge the version bump to `main` and push the tag (`git tag v0.1.0 && git push origin
+1. Bump the workspace version and regenerate the changelog in the same commit:
+   `git cliff --tag v0.1.0 --output CHANGELOG.md`. The whole file is rewritten each time, so
+   a change to `cliff.toml` or `.cliffignore` reaches the earlier sections too; between
+   releases it does not change (`git cliff --unreleased` previews the next section). The
+   `release` workflow fails a version whose `CHANGELOG.md` has no `## [<version>]` section,
+   before it builds anything. The file goes into the archives, the MSI and the `.deb` and
+   `.rpm`. Merge the bump to `main` and push the tag (`git tag v0.1.0 && git push origin
    v0.1.0`). A tag with a pre-release suffix (`v0.2.0-beta.1`) drafts a pre-release on the
    `beta` channel; any other tag is `stable`. The tag must equal `v` plus the workspace
    version in `Cargo.toml`. A pre-release has no Windows MSI, because an MSI version cannot

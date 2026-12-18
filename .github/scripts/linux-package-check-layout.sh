@@ -9,7 +9,7 @@
 #   /usr/lib/chaveiro/       the five programs; the dialog and the window at 0711, the
 #                            rest at 0755, so a user can run the helpers and not read them
 #   /usr/bin/                links to the three programs a user starts
-#   /usr/share/doc/chaveiro/ the licence and the third-party notices
+#   /usr/share/doc/chaveiro/ the licence, the changelog and the third-party notices
 #
 # Every mismatch is reported, not only the first; the exit status is 1 if there was any.
 set -uo pipefail
@@ -95,10 +95,10 @@ for program in chaveiro-prompt chaveiro-gui; do
 done
 
 documents="$root/usr/share/doc/chaveiro"
-for document in LICENSE THIRD-PARTY-LICENSES.txt; do
+for document in LICENSE CHANGELOG.md THIRD-PARTY-LICENSES.txt; do
   expect_file "$documents/$document" 0644
   if [[ -f "$documents/$document" && ! -s "$documents/$document" ]]; then
-    fail "(/usr/share/doc/chaveiro/$document): expected licence text | received: an empty file"
+    fail "(/usr/share/doc/chaveiro/$document): expected text | received: an empty file"
   fi
 done
 

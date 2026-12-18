@@ -6,8 +6,8 @@
 # `unknown-linux-gnu` triple), such as the unpacked release archive. The packages come out as
 # `chaveiro-<version>-<target>.deb` and `.rpm`. The .deb is made by `cargo-deb` from the
 # metadata in `crates/chaveiro/Cargo.toml`, the .rpm by `rpmbuild` from `chaveiro.spec` in
-# this directory. Both tools must be on the `PATH`, and `THIRD-PARTY-LICENSES.txt` must be in
-# the repository root beside `LICENSE`.
+# this directory. Both tools must be on the `PATH`, and `CHANGELOG.md` and
+# `THIRD-PARTY-LICENSES.txt` must be in the repository root beside `LICENSE`.
 #
 # The packages depend only on their files: the modification times are
 # `SOURCE_DATE_EPOCH` (the time of the last commit when it is not set), so building twice
@@ -42,9 +42,9 @@ for program in "${programs[@]}"; do
     exit 1
   fi
 done
-for notice in LICENSE THIRD-PARTY-LICENSES.txt; do
+for notice in LICENSE CHANGELOG.md THIRD-PARTY-LICENSES.txt; do
   if [[ ! -s "$repository/$notice" ]]; then
-    echo "($notice in $repository): expected the licence text | received: no file or an empty one" >&2
+    echo "($notice in $repository): expected a document with text | received: no file or an empty one" >&2
     exit 1
   fi
 done
