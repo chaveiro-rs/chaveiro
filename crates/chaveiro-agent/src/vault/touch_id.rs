@@ -47,8 +47,9 @@
 //!
 //! Turning quick unlock on again makes a new key before the new envelope is written, and
 //! that write can fail. So each enrolment's key is kept under the challenge its envelope
-//! carries, and the keys of the earlier enrolments stay until an unlock with the newest one
-//! shows it is the envelope in use. A failed write leaves the old envelope with its own key.
+//! carries, and the keys of the earlier enrolments stay until the new envelope is written
+//! ([`QuickUnlockSystem::drop_other_enrolments`]) or an unlock with the newest one shows it
+//! is the envelope in use. A failed write leaves the old envelope with its own key.
 //!
 //! A fingerprint enrolled later changes the set `biometryCurrentSet` names, the enclave
 //! refuses the key, and the account reads that as a credential that is gone: the envelope
@@ -57,7 +58,9 @@
 //! The access control is fixed inside the key, so `quick_unlock_login_password` takes effect
 //! only for a key made after it changed. Turning quick unlock on again is that: the staged
 //! slots above keep the old key until the new envelope is written, and each slot records
-//! which access control its key was made with ([`QuickUnlockSystem::key_accepts_login_password`]).
+//! which access control its key was made with. While several are kept,
+//! [`QuickUnlockSystem::key_accepts_login_password`] answers for the loosest, as the old key
+//! still opens the old envelope when the new one was not written.
 //! A key that also opens with the Mac's login password survives a new fingerprint, so the
 //! paragraph above holds only for the fingerprint-only variant.
 
@@ -175,13 +178,30 @@ impl QuickUnlockSystem for TouchIdSystem {
         Some(Box::new(EnclaveSecret { system: self, credential: credential.to_owned() }))
     }
 
-    /// The newest key made for `credential`: until an unlock shows which envelope is in
-    /// use, that is the key of the last enrolment, which is the one in use unless writing
-    /// its envelope failed.
+    /// Whether any key kept for `credential` takes the login password. Which envelope is in
+    /// use is not known here: when writing the new one failed, the old key still opens it,
+    /// so the loosest kept key is what someone with the login password might open.
     fn key_accepts_login_password(&self, credential: &str) -> Option<bool> {
         let material =
             EnclaveSecret { system: self, credential: credential.to_owned() }.material().ok()?;
-        material.slots.last().map(|slot| slot.accepts_login_password)
+        (!material.slots.is_empty())
+            .then(|| material.slots.iter().any(|slot| slot.accepts_login_password))
+    }
+
+    /// Keeps only the key of the enrolment whose envelope was just written: the others
+    /// open no envelope, and one of them may take the login password the user turned off.
+    fn drop_other_enrolments(&self, credential: &str, challenge: &[u8; CHALLENGE_LEN]) {
+        let secret = EnclaveSecret { system: self, credential: credential.to_owned() };
+        let Ok(material) = secret.material() else { return };
+        let Some(slot) = material.slot_for(challenge) else { return };
+        if material.slots.len() == 1 {
+            return;
+        }
+        if let Err(error) = secret.store(&Material { slots: vec![slot.clone()] }) {
+            diagnostics::warning(format_args!(
+                "quick unlock: the keys of earlier Touch ID enrolments were kept: {error:?}"
+            ));
+        }
     }
 }
 
@@ -451,12 +471,30 @@ impl QuickUnlockKeyProvider for EnclaveSecret<'_> {
 
     /// The secret the enclave gives back, after Touch ID, for the enrolment whose envelope
     /// carries `challenge`.
+    ///
+    /// A key that also opens with the Mac's login password is used only while `context`
+    /// allows it (`quick_unlock_login_password` in effect): one left behind after the setting
+    /// was turned off, by a hand edit while the agent was stopped or a turn-off that could
+    /// not change the key, is refused before the sheet shows, and the password is asked.
     fn derive(
         &self,
         challenge: &[u8; CHALLENGE_LEN],
-        _context: &ProviderContext,
+        context: &ProviderContext,
     ) -> Result<SecretBytes, ProviderError> {
         let material = self.material()?;
+        if let Some(slot) = material.slot_for(challenge)
+            && slot.accepts_login_password
+            && !context.accepts_device_password
+        {
+            return Err(ProviderError::Failed {
+                reason: format!(
+                    "(Touch ID key {}): expected a key that opens with the fingerprints only, \
+                     as quick_unlock_login_password is off | received: one that also opens \
+                     with the Mac's login password; turn quick unlock off and on again",
+                    self.credential
+                ),
+            });
+        }
         let Some(slot) = material.slot_for(challenge) else {
             // Keys exist but none belongs to this envelope: it cannot open, and deleting
             // either side is for the person to decide.

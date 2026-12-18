@@ -776,6 +776,119 @@ fn a_locked_vault_cannot_make_the_new_key_and_loses_a_key_that_took_the_login_pa
 }
 
 #[test]
+fn a_new_key_whose_envelope_was_not_written_turns_quick_unlock_off_when_the_setting_was_turned_off()
+{
+    // The new key is made, so the newest key refuses the login password, but the old
+    // envelope and its key that takes it are what is in use.
+    let mac = TouchIdMac::start(
+        "settings-login-password-off-envelope-unwritten",
+        &config_with(LOGIN_PASSWORD_ON),
+        FakeVaultAccount::locked()
+            .already_unlocked()
+            .with_quick_unlock()
+            .with_envelope_writes_failing(),
+        Some(true),
+        &[DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+
+    applied(mac.flag(false));
+
+    assert_eq!(
+        mac.provider.enrolled_with_device_password().get(1),
+        Some(&false),
+        "(keys made): expected a new key without the login password"
+    );
+    assert!(!mac.quick_unlock().enabled, "(status): expected quick unlock off");
+    assert_eq!(mac.system.forgotten(), [mac.credential()], "(old key): expected it deleted");
+}
+
+#[test]
+fn turning_the_login_password_off_by_hand_and_reloading_turns_quick_unlock_off() {
+    let mac = TouchIdMac::start(
+        "settings-login-password-off-reload",
+        &config_with(LOGIN_PASSWORD_ON),
+        FakeVaultAccount::locked().already_unlocked().with_quick_unlock(),
+        Some(true),
+        &[],
+    );
+    let edited = file_of(&mac.sandbox).replace(LOGIN_PASSWORD_ON, "");
+    fs::write(&mac.sandbox.options.config_file, edited).unwrap();
+
+    let reloaded = call(&mac.daemon, &Request::Reload);
+
+    assert!(
+        matches!(reloaded, Response::Reloaded { .. }),
+        "(reload): expected reloaded | received: {reloaded:?}"
+    );
+    assert!(mac.dialog.shown().is_empty(), "(dialogs): expected none to take a way in away");
+    assert!(!mac.quick_unlock().enabled, "(status): expected quick unlock off");
+    assert_eq!(mac.system.forgotten(), [mac.credential()], "(key): expected it deleted");
+}
+
+#[test]
+fn a_reload_keeps_a_key_that_refuses_the_login_password() {
+    let mac = TouchIdMac::start(
+        "settings-login-password-reload-strict",
+        &config_with(""),
+        FakeVaultAccount::locked().already_unlocked().with_quick_unlock(),
+        Some(false),
+        &[],
+    );
+
+    let reloaded = call(&mac.daemon, &Request::Reload);
+
+    assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received {reloaded:?}");
+    assert!(mac.quick_unlock().enabled, "(status): expected quick unlock still on");
+    assert!(mac.system.forgotten().is_empty(), "(key): expected it kept");
+}
+
+#[test]
+fn a_reload_turns_off_a_key_that_takes_the_login_password_the_file_does_not_allow() {
+    // The file never asked for it here, as after a hand edit while the agent was stopped.
+    let mac = TouchIdMac::start(
+        "settings-login-password-reload-loose",
+        &config_with(""),
+        FakeVaultAccount::locked().already_unlocked().with_quick_unlock(),
+        Some(true),
+        &[],
+    );
+
+    let reloaded = call(&mac.daemon, &Request::Reload);
+
+    assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received {reloaded:?}");
+    assert!(!mac.quick_unlock().enabled, "(status): expected quick unlock off");
+}
+
+#[test]
+fn a_touch_id_unlock_tells_the_key_whether_the_login_password_is_allowed() {
+    for (label, setting, allowed) in [
+        ("settings-login-password-unlock-on", LOGIN_PASSWORD_ON, true),
+        ("settings-login-password-unlock-off", "", false),
+    ] {
+        let mac = TouchIdMac::start(
+            label,
+            &config_with(&format!("quick_unlock_after_restart = true\n{setting}")),
+            FakeVaultAccount::locked().with_quick_unlock(),
+            Some(true),
+            &[],
+        );
+
+        let unlocked = call(&mac.daemon, &Request::VaultUnlock);
+
+        assert!(
+            matches!(unlocked, Response::Vault(_)),
+            "(unlock with {setting:?}): expected the vault status | received: {unlocked:?}"
+        );
+        assert_eq!(
+            mac.provider.derived_with_device_password(),
+            [allowed],
+            "(unlock with {setting:?}): expected the key told whether the login password may \
+             open it"
+        );
+    }
+}
+
+#[test]
 fn a_vault_with_quick_unlock_off_makes_no_key_when_the_setting_changes() {
     let mac = TouchIdMac::start(
         "settings-login-password-no-quick-unlock",

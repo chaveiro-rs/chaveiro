@@ -28,7 +28,7 @@ use chaveiro_proto::{
 };
 
 use crate::control::Caller;
-use crate::daemon::DaemonState;
+use crate::daemon::{DaemonState, OpenVault};
 use crate::reload_approval::{
     LooseningVerdict, PrompterCounts, approve_loosening, approves_with_a_click,
 };
@@ -116,7 +116,9 @@ fn login_password_refusal(
 /// the old key is the stricter one, and the status says the key differs from the setting.
 /// When the setting was turned off, the old key is the looser one, and the user just refused
 /// what it allows: quick unlock is turned off instead, and the next time it is turned on it
-/// is made without the login password.
+/// is made without the login password. So is it when the keys cannot be shown to refuse the
+/// login password (their status or material cannot be read): turning off only takes a way
+/// in away.
 fn match_keys_to_settings(
     state: &DaemonState,
     caller: &Caller<'_>,
@@ -131,23 +133,61 @@ fn match_keys_to_settings(
         if !changed {
             continue;
         }
+        // Without an open vault there is no key of the daemon's to change.
         let Ok(open) = state.vault_for(Some(&vault.name)) else { continue };
-        let on_a_key_that_differs = |held: &chaveiro_proto::VaultQuickUnlock| {
-            held.enabled && held.key_login_password.is_some_and(|key| key != wanted)
-        };
-        let Ok(held) = quick_unlock_status_of(state, open) else { continue };
-        if !on_a_key_that_differs(&held) {
+        if open.quick_unlock.mechanism() != Mechanism::TouchId {
+            continue;
+        }
+        if keys_match(state, open, wanted) {
             continue;
         }
         let for_this_vault = Caller { vault: Some(&vault.name), ..*caller };
-        if open.service.state().is_unlocked() {
-            // A failure leaves the old key in place; the status after it says so.
-            let _ = enable_quick_unlock(state, &for_this_vault);
-        }
-        let still_differs =
-            quick_unlock_status_of(state, open).is_ok_and(|held| on_a_key_that_differs(&held));
-        if still_differs && !wanted {
+        let re_enrolled = open.service.state().is_unlocked()
+            && enable_quick_unlock(state, &for_this_vault).is_ok();
+        if !wanted && !(re_enrolled && keys_match(state, open, false)) {
             let _ = disable_quick_unlock(state, &for_this_vault);
+        }
+    }
+}
+
+/// Whether the Touch ID keys of `open` are shown to agree with `wanted`: quick unlock is off,
+/// or every key kept was made taking the login password exactly when `wanted` says. A status
+/// or key material that cannot be read shows nothing.
+fn keys_match(state: &DaemonState, open: &OpenVault, wanted: bool) -> bool {
+    quick_unlock_status_of(state, open)
+        .is_ok_and(|held| !held.enabled || held.key_login_password == Some(wanted))
+}
+
+/// After a reload, turns quick unlock off for each Touch ID vault whose configuration in
+/// effect does not ask for the login password while a key it keeps takes it, or, when the
+/// reload is what turned the setting off (`before` asked for it), while its keys cannot be
+/// shown to refuse it. A hand edit that turned the setting off is a refusal of what that key
+/// allows, as it is from the settings page. No dialog: nothing is made, a way in is only
+/// taken away. The setting turned on by hand changes nothing until quick unlock is turned on
+/// again, which the status says.
+pub(crate) fn withdraw_login_password_keys(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    before: &Config,
+) {
+    for vault in &state.config_in_effect().vaults {
+        if vault.quick_unlock_login_password {
+            continue;
+        }
+        let Ok(open) = state.vault_for(Some(&vault.name)) else { continue };
+        if open.quick_unlock.mechanism() != Mechanism::TouchId {
+            continue;
+        }
+        let turned_off =
+            before.vault(&vault.name).is_some_and(|was| was.quick_unlock_login_password);
+        let withdraw = if turned_off {
+            !keys_match(state, open, false)
+        } else {
+            quick_unlock_status_of(state, open)
+                .is_ok_and(|held| held.enabled && held.key_login_password == Some(true))
+        };
+        if withdraw {
+            let _ = disable_quick_unlock(state, &Caller { vault: Some(&vault.name), ..*caller });
         }
     }
 }

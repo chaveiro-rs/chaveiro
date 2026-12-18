@@ -2975,8 +2975,11 @@ How it differs from the Windows steps above:
   vault unlocks no other.
 - **Turning it on again.** A new key is made before the new envelope is written, and that
   write can fail. The keys of earlier enrolments stay, each tied to the envelope it was made
-  for, until an unlock with the newest one shows it is the envelope in use; at most three
-  are kept. A failed write leaves the old envelope with its own key.
+  for, until the new envelope is written or an unlock with the newest one shows it is the
+  envelope in use; at most three are kept. A failed write leaves the old envelope with its
+  own key. While several keys are kept, the status counts the loosest: if any of them takes
+  the Mac's login password, the status says so, and turning that setting off turns quick
+  unlock off unless the new key is the only one left.
 - **A load that fails for another reason.** Only the codes that mean the blob is no key (a
   bad parameter, a blob that does not decode, an item that is not found) delete the
   envelope. Any other failure of the framework to load the key is a failure of that unlock

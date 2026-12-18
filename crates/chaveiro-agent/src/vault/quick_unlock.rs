@@ -66,12 +66,23 @@ pub trait QuickUnlockSystem: Send + Sync {
         None
     }
 
-    /// Whether the key held for the credential `name` also opens with the Mac's login
-    /// password, as it was made. `None` when there is no key, it cannot be read, or the
-    /// system has no such choice, which is every system but Touch ID.
+    /// Whether a key held for the credential `name` also opens with the Mac's login
+    /// password, as it was made. Where several keys are kept (an enrolment whose envelope
+    /// may not have been written), `true` if any of them does: the answer is what someone
+    /// with the login password might open, not what the newest key allows. `None` when
+    /// there is no key, it cannot be read, or the system has no such choice, which is every
+    /// system but Touch ID.
     fn key_accepts_login_password(&self, name: &str) -> Option<bool> {
         let _ = name;
         None
+    }
+
+    /// Drops the keys of `name` other than the one made for `challenge`, now that the
+    /// envelope carrying `challenge` is written and the others open nothing. A failure is
+    /// logged: the keys stay, and [`QuickUnlockSystem::key_accepts_login_password`] still
+    /// counts them.
+    fn drop_other_enrolments(&self, name: &str, challenge: &[u8; CHALLENGE_LEN]) {
+        let _ = (name, challenge);
     }
 }
 
@@ -452,6 +463,9 @@ pub(crate) mod fake {
         not_ready: Mutex<Option<String>>,
         forgotten: Mutex<Vec<String>>,
         in_the_daemon: Option<Arc<FakeQuickUnlockProvider>>,
+        /// The first of the provider's keys still kept: the ones before it were forgotten
+        /// or dropped.
+        kept_from: Mutex<usize>,
     }
 
     /// The provider of a system that runs in the daemon: the test's fake, shared, so the
@@ -519,6 +533,10 @@ pub(crate) mod fake {
 
         fn forget(&self, name: &str) {
             self.forgotten.lock().unwrap_or_else(PoisonError::into_inner).push(name.to_owned());
+            if let Some(provider) = &self.in_the_daemon {
+                *self.kept_from.lock().unwrap_or_else(PoisonError::into_inner) =
+                    provider.enrolled_with_device_password().len();
+            }
         }
 
         fn mechanism(&self) -> Mechanism {
@@ -534,10 +552,19 @@ pub(crate) mod fake {
             Some(Box::new(SharedProvider(Arc::clone(provider))))
         }
 
-        /// What the latest enrolment of the shared provider was told, as Touch ID records it
-        /// for the key it makes.
+        /// Whether any key the shared provider made since the keys were last dropped was
+        /// told to take the login password, as Touch ID counts the keys it keeps.
         fn key_accepts_login_password(&self, _name: &str) -> Option<bool> {
-            self.in_the_daemon.as_ref()?.enrolled_with_device_password().last().copied()
+            let made = self.in_the_daemon.as_ref()?.enrolled_with_device_password();
+            let kept =
+                made.get(*self.kept_from.lock().unwrap_or_else(PoisonError::into_inner)..)?;
+            (!kept.is_empty()).then(|| kept.contains(&true))
+        }
+
+        fn drop_other_enrolments(&self, _name: &str, _challenge: &[u8; CHALLENGE_LEN]) {
+            let Some(provider) = &self.in_the_daemon else { return };
+            let made = provider.enrolled_with_device_password().len();
+            *self.kept_from.lock().unwrap_or_else(PoisonError::into_inner) = made.saturating_sub(1);
         }
     }
 }

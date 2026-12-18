@@ -407,7 +407,8 @@ pub(crate) fn unlock(
                     let provider = CheckAnswer::new(answer);
                     let record =
                         vault_event(AuditAction::Unlock, AuditOutcome::Allowed, &account, caller);
-                    match finish_quick_unlock(&*state.audit, record, pending, &provider) {
+                    // Windows Hello, run by the dialog: it has no login password variant.
+                    match finish_quick_unlock(&*state.audit, record, pending, &provider, false) {
                         Ok(_) => {
                             quick_unlocked = true;
                             Judgement::Accept
@@ -515,7 +516,13 @@ pub(crate) fn unlock_with_local_quick_unlock(
     match vault.service.start_quick_unlock_unless(&settings.limits, give_up) {
         Ok(Some(pending)) => {
             let record = vault_event(AuditAction::Unlock, AuditOutcome::Allowed, account, caller);
-            match finish_quick_unlock(&*state.audit, record, pending, &*provider) {
+            match finish_quick_unlock(
+                &*state.audit,
+                record,
+                pending,
+                &*provider,
+                settings.login_password,
+            ) {
                 Ok(_) => LocalQuickUnlock::Unlocked,
                 Err(failure) => LocalQuickUnlock::Notice(fallback_line_for(mechanism, &failure)),
             }
@@ -543,13 +550,23 @@ pub(crate) fn unlock_with_local_quick_unlock(
 /// A cancelled prompt is recorded as denied, a failure as failed, with the reason. An
 /// unlock that another one beat records nothing, as that one recorded itself. The caller
 /// rebuilds the key list after a success, since the policies are known only now.
+///
+/// `login_password` is the vault's `quick_unlock_login_password` in effect: without it, a
+/// Touch ID key that also opens with the Mac's login password is refused, whatever path
+/// left it in place.
 pub(crate) fn finish_quick_unlock(
     audit: &dyn AuditSink,
     record: AuditEvent,
     pending: PendingQuickUnlock<'_>,
     provider: &dyn QuickUnlockKeyProvider,
+    login_password: bool,
 ) -> Result<QuickUnlockOutcome, QuickUnlockFailure> {
-    let result = pending.finish(provider, &ProviderContext::default());
+    let context = if login_password {
+        ProviderContext::default().accepting_device_password()
+    } else {
+        ProviderContext::default()
+    };
+    let result = pending.finish(provider, &context);
     let (outcome, reason, approval) = match &result {
         Ok(QuickUnlockOutcome::Unlocked) => (AuditOutcome::Allowed, None, Some("quick-unlock")),
         // Another unlock got there first: it recorded itself, and this one did nothing.
@@ -729,6 +746,7 @@ pub(crate) fn enable_quick_unlock(
         .service
         .start_enable_quick_unlock()
         .map_err(|failure| refused(&failure.to_string()))?;
+    let challenge = *pending.challenge();
     let question = Question {
         ask: prompt::Ask::MasterPassword,
         subject: vault.dialog_subject(&account),
@@ -771,6 +789,9 @@ pub(crate) fn enable_quick_unlock(
     }
 
     if enabled {
+        // The envelope carrying `challenge` is written: the keys of earlier enrolments open
+        // nothing now, and one may take the login password the setting no longer allows.
+        vault.quick_unlock.drop_other_enrolments(&credential, &challenge);
         state.audit.record(AuditEvent {
             purpose: Some(QUICK_UNLOCK_ON.to_owned()),
             approval: Some("master-password".to_owned()),
@@ -1151,7 +1172,7 @@ mod tests {
                     "ana@example.com",
                     &caller,
                 );
-                finish_quick_unlock(audit, record, pending, provider).map(drop)
+                finish_quick_unlock(audit, record, pending, provider, false).map(drop)
             }
             None => Ok(()),
         }

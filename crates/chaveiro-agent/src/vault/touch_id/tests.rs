@@ -639,17 +639,79 @@ fn changing_the_setting_stages_the_new_key_and_drops_the_old_one_at_the_first_un
         vec![false, true],
         "(variants of the staged keys): expected the old one, then the new one"
     );
-    // The first unlock with the new envelope drops the key that did not take the password.
-    assert_eq!(
-        derive_with(&setup.system, VAULT_A, &new_challenge).unwrap().expose(),
-        new_secret.expose()
-    );
+    // The first unlock with the new envelope, the setting on, drops the key that did not
+    // take the password.
+    let derived = provider(&setup.system, VAULT_A)
+        .derive(&new_challenge, &ProviderContext::default().accepting_device_password())
+        .unwrap();
+    assert_eq!(derived.expose(), new_secret.expose());
     let kept = only_slots(&setup.store, VAULT_A);
     assert_eq!(
         kept.iter().map(|slot| (slot.challenge, slot.accepts_login_password)).collect::<Vec<_>>(),
         vec![(new_challenge, true)],
         "(keys after the first unlock with the new envelope): expected only the new one"
     );
+}
+
+#[test]
+fn a_key_that_takes_the_login_password_is_refused_while_the_setting_is_off() {
+    let setup = setup();
+    enrol_accepting_the_login_password(&setup.system, VAULT_A, &CHALLENGE);
+
+    let refused = derive_with(&setup.system, VAULT_A, &CHALLENGE);
+
+    match refused {
+        Err(ProviderError::Failed { reason }) => assert!(
+            reason.contains("quick_unlock_login_password is off")
+                && reason.contains("also opens with the Mac's login password"),
+            "(reason): expected the setting and the key named | received: {reason}"
+        ),
+        other => panic!(
+            "(derive with the setting off): expected ProviderError::Failed | received: {:?}",
+            other.map(|secret| secret.len())
+        ),
+    }
+    assert_eq!(
+        setup.enclave.decrypted().len(),
+        1,
+        "(decryptions): expected only the enrolment's own, no sheet for the refused key"
+    );
+    assert_eq!(only_slots(&setup.store, VAULT_A).len(), 1, "(key): expected it kept, not deleted");
+}
+
+#[test]
+fn the_key_variant_counts_every_kept_key_until_the_others_are_dropped() {
+    let setup = setup();
+    let loose = [1; CHALLENGE_LEN];
+    let strict = [2; CHALLENGE_LEN];
+    enrol_accepting_the_login_password(&setup.system, VAULT_A, &loose);
+    enrol_with(&setup.system, VAULT_A, &strict);
+    // The new envelope may not have been written: the old key may still open it.
+    assert_eq!(
+        setup.system.key_accepts_login_password(VAULT_A),
+        Some(true),
+        "(variant while the old key is kept): expected the loosest"
+    );
+
+    setup.system.drop_other_enrolments(VAULT_A, &strict);
+
+    assert_eq!(setup.system.key_accepts_login_password(VAULT_A), Some(false));
+    assert_eq!(
+        only_slot(&setup.store, VAULT_A).challenge,
+        strict,
+        "(kept key): expected the one whose envelope was written"
+    );
+}
+
+#[test]
+fn dropping_the_other_enrolments_keeps_everything_when_no_key_has_that_challenge() {
+    let setup = setup();
+    enrol_accepting_the_login_password(&setup.system, VAULT_A, &[1; CHALLENGE_LEN]);
+    enrol_with(&setup.system, VAULT_A, &[2; CHALLENGE_LEN]);
+
+    setup.system.drop_other_enrolments(VAULT_A, &[3; CHALLENGE_LEN]);
+
+    assert_eq!(only_slots(&setup.store, VAULT_A).len(), 2, "(keys): expected both kept");
 }
 
 #[test]

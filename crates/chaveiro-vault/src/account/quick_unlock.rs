@@ -138,8 +138,10 @@ pub struct ProviderContext {
     pub window: Option<u64>,
     /// The key an [`enrol`](QuickUnlockKeyProvider::enrol) makes also opens with the
     /// device's own password (the Mac's login password), not only with the fingerprints
-    /// enrolled now. A provider that has no such choice ignores it, and so does every call
-    /// but an enrolment: the key's access control is fixed when it is made.
+    /// enrolled now. The key's access control is fixed when it is made; on a
+    /// [`derive`](QuickUnlockKeyProvider::derive), `false` means a key made that way is
+    /// refused, so one left from before the setting was turned off opens nothing. A provider
+    /// that has no such choice ignores it.
     pub accepts_device_password: bool,
 }
 
@@ -659,6 +661,8 @@ struct FakeState {
     window: Option<u64>,
     /// [`ProviderContext::accepts_device_password`] of each `enrol`, in order.
     enrol_device_passwords: Vec<bool>,
+    /// [`ProviderContext::accepts_device_password`] of each `derive`, in order.
+    derive_device_passwords: Vec<bool>,
     /// Makes every call fail with this, while set.
     unavailable: Option<String>,
     /// Makes the next `derive` fail with this.
@@ -735,6 +739,13 @@ impl FakeQuickUnlockProvider {
         self.state().enrol_device_passwords.clone()
     }
 
+    /// What each `derive` was told about the device's password
+    /// ([`ProviderContext::accepts_device_password`]), oldest first.
+    #[must_use]
+    pub fn derived_with_device_password(&self) -> Vec<bool> {
+        self.state().derive_device_passwords.clone()
+    }
+
     fn secret_for(state: &FakeState, seed: &[u8; 32], challenge: &[u8]) -> SecretBytes {
         let length = state.secret_len.unwrap_or(64);
         let mut bytes = Vec::with_capacity(length);
@@ -789,6 +800,7 @@ impl QuickUnlockKeyProvider for FakeQuickUnlockProvider {
         let mut state = self.state();
         state.window = context.window;
         state.derives += 1;
+        state.derive_device_passwords.push(context.accepts_device_password);
         if let Some(error) = state.next_derive_error.take() {
             return Err(error);
         }
