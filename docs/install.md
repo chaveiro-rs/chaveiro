@@ -31,8 +31,9 @@ in daily use, and neither has the Developer ID path. The Intel build is cross-co
 its programs are not run in CI. If anything misbehaves, build from source with `cargo
 build --release`.
 
-Each archive holds one directory with the five programs, `LICENSE`, `README.md` and
-`THIRD-PARTY-LICENSES.txt`, the licences of the libraries built into them. The macOS
+Each archive holds one directory with the five programs, `LICENSE`, `README.md`,
+`CHANGELOG.md`, the changes of every release, and `THIRD-PARTY-LICENSES.txt`, the licences
+of the libraries built into them. The macOS
 archives hold `Chaveiro.app` in place of the programs, with all but `chaveiro-wsl` in
 `Chaveiro.app/Contents/MacOS`: the relay serves Windows and Linux only. The bundle has
 `LSUIElement` set, so its programs show no Dock icon.
@@ -144,7 +145,7 @@ Then go on to [First run](#first-run). The two packages install the same files:
 | `/usr/lib/chaveiro/chaveiro`, `chaveiro-agent`, `chaveiro-wsl` | `0755 root:root` | The command, the agent and the WSL relay. |
 | `/usr/lib/chaveiro/chaveiro-prompt`, `chaveiro-gui` | `0711 root:root` | The dialog and the window: you can run them and not read them. |
 | `/usr/bin/chaveiro`, `chaveiro-agent`, `chaveiro-wsl` | links | To the programs in `/usr/lib/chaveiro`. The agent and `chaveiro autostart` follow them there, so the dialog and the window are found beside the real file. |
-| `/usr/share/doc/chaveiro/` | `0644 root:root` | `LICENSE` and `THIRD-PARTY-LICENSES.txt`, and in the `.deb` a `copyright` file that cargo-deb adds. |
+| `/usr/share/doc/chaveiro/` | `0644 root:root` | `LICENSE`, `CHANGELOG.md` and `THIRD-PARTY-LICENSES.txt`, and in the `.deb` a `copyright` file that cargo-deb adds. |
 
 The package needs glibc 2.35 or later and nothing else. The libraries the dialog and the
 window load are the *recommended* packages of the `.deb` and the weak dependencies of the
@@ -214,7 +215,7 @@ Copy-Item $env:TEMP\chaveiro\chaveiro-<version>-x86_64-pc-windows-msvc\*.exe $di
 
 ### Windows installer (MSI)
 
-The `.msi` installs the five programs, `LICENSE`, `README.md` and
+The `.msi` installs the five programs, `LICENSE`, `README.md`, `CHANGELOG.md` and
 `THIRD-PARTY-LICENSES.txt` into `C:\Program Files\chaveiro` for every user of the machine,
 and adds that directory to the machine `PATH`. It asks for administrator rights. Double-click
 it, or from an elevated PowerShell:

@@ -94,5 +94,6 @@ assets = [
     { dest = "usr/bin/chaveiro-agent", link_name = "../lib/chaveiro/chaveiro-agent" },
     { dest = "usr/bin/chaveiro-wsl", link_name = "../lib/chaveiro/chaveiro-wsl" },
     ["../../LICENSE", "usr/share/doc/chaveiro/LICENSE", "644"],
+    ["../../CHANGELOG.md", "usr/share/doc/chaveiro/CHANGELOG.md", "644"],
     ["../../THIRD-PARTY-LICENSES.txt", "usr/share/doc/chaveiro/THIRD-PARTY-LICENSES.txt", "644"],
 ]

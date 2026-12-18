@@ -61,7 +61,8 @@ done
 for program in chaveiro-prompt chaveiro-gui; do
     install -m 0711 "%{program_directory}/$program" %{buildroot}/usr/lib/chaveiro/
 done
-install -m 0644 %{notice_directory}/LICENSE %{notice_directory}/THIRD-PARTY-LICENSES.txt \
+install -m 0644 %{notice_directory}/LICENSE %{notice_directory}/CHANGELOG.md \
+    %{notice_directory}/THIRD-PARTY-LICENSES.txt \
     %{buildroot}/usr/share/doc/chaveiro/
 
 # The modes are set here, not left to the umask of the host that builds the package.
@@ -77,7 +78,8 @@ install -m 0644 %{notice_directory}/LICENSE %{notice_directory}/THIRD-PARTY-LICE
 /usr/bin/chaveiro-agent
 /usr/bin/chaveiro-wsl
 %dir %attr(0755,root,root) /usr/share/doc/chaveiro
-# Both are licence texts, which dnf installs even where documentation is excluded
-# (tsflags=nodocs, as Fedora's container images set).
+# The two licence texts are installed by dnf even where documentation is excluded
+# (tsflags=nodocs, as Fedora's container images set); the changelog is documentation.
+%doc %attr(0644,root,root) /usr/share/doc/chaveiro/CHANGELOG.md
 %license %attr(0644,root,root) /usr/share/doc/chaveiro/LICENSE
 %license %attr(0644,root,root) /usr/share/doc/chaveiro/THIRD-PARTY-LICENSES.txt

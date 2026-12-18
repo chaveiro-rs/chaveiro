@@ -1,0 +1,590 @@
+# Changelog
+
+All notable changes to chaveiro are listed here. The file is generated from the commit
+history by [git-cliff](https://git-cliff.org); do not edit it by hand.
+
+## [0.1.0] - 2026-12-18
+
+### Added
+
+- **ssh-parse:** Add the ssh-agent codec and sign-request analysis
+- **prompt-proto:** Define the prompter contract
+- **core:** Add configuration, the key policy and the decision engine
+- **peercred:** Identify the process behind a socket or pipe
+- **ssh:** Load key files, sign, and classify where requests come from
+- **prompt-proto:** List the hosts a forwarded request passed through
+- **core:** Define the audit record
+- **ssh:** Serve sign requests under the per-key policy
+- **platform:** Add native paths and the local IPC transport
+- **session:** Report lock, sleep and logout events
+- **ssh:** Let one sleeping thread wipe keys the moment they expire
+- **vault:** Derive keys, unlock accounts and read EncStrings
+- **vault:** Read item keys, fields and sealed item blobs
+- **vault:** Generate TOTP codes
+- **core:** Add the stored form of an audit event
+- **agent:** Add the daemon
+- **core:** Let a shared sink be an audit sink
+- **ssh:** Change settings and host candidates without a restart
+- **proto:** Add the control channel protocol
+- **ssh:** Expose what a status view needs
+- **agent:** Serve the control channel
+- **proto:** Re-export the audit types and return the client's stream
+- **cli:** Add the chaveiro command
+- **platform:** Pin secrets in RAM and harden the process
+- **platform:** Store named credentials across restarts
+- **platform:** Find where a dialog belongs on the screen
+- **prompt:** Add the approval dialog
+- **vault:** Add the HTTP layer of the read-only client
+- **vault:** Read synced items into summaries and reveal secrets on demand
+- **vault:** Add account state, offline cache and token store
+- **platform:** Tell which process is in front and take the keyboard
+- **prompt:** Take the keyboard only for a request the user is waiting for
+- **agent:** Harden the daemon before it loads a key
+- **cli:** Show in the status whether the agent is hardened
+- **platform:** Hear a request to terminate in time to clean up
+- **agent:** Stop cleanly when the system asks
+- **prompt:** Ask for a vault login and its one-time code
+- **ssh:** Read a key the way a vault item stores it
+- **agent:** Turn the SSH key items of a vault into agent keys
+- **agent:** Find the display when the agent is older than the session
+- **platform:** Register the agent to start at login
+- **cli:** Add the autostart command
+- **ssh:** Decide with the policy a key source reveals when unlocked
+- **vault:** Check the master password without changing the account
+- **agent:** Put the vault client behind the daemon's account boundary
+- **agent:** Serve the SSH keys of the vault
+- **ssh:** Let the agent ask questions that are not about a signature
+- Unlock and lock the vault from the command line
+- Log in to and out of the vault from the command line
+- **vault:** Say when the offline copy last came from the server
+- Sync the vault after an unlock, at an interval and on request
+- **agent:** Lock the vault when it goes unused and on session events
+- **agent:** List vault items and reveal one field at a time
+- **prompt:** Word the reveal of a vault field
+- **cli:** Add vault list and vault get
+- **platform:** Interrupt a blocked IPC stream from another thread
+- **agent:** Describe WSL clients from a hello frame
+- **wsl:** Relay ssh-agent connections from WSL to the Windows agent
+- **wsl:** Install the listener as a systemd user service
+- **proto:** Let the daemon ask through a client's terminal
+- **platform:** Tell whether a stream has input waiting
+- **platform:** Read a secret from the controlling terminal
+- **ssh:** Unlock a key ahead of use, in a terminal if need be
+- **agent:** Ask in the client's terminal and unlock keys on request
+- **cli:** Answer the agent in the terminal, and add ssh unlock
+- **agent:** Say how to sign when no dialog can open
+- **gui:** Add the password manager window
+- **agent:** Let vault-items and vault-get answer without asking
+- **proto:** Give a refusal the audit log's reason
+- **vault:** List favorites, folders and the fields that hold a value
+- **agent:** Report the vault settings a client follows
+- **ssh:** Tell a watcher when the keys change
+- **agent:** Send events to a watching connection
+- **agent:** Open the agent's own window with chaveiro gui
+- **gui:** Follow the agent's events instead of polling
+- **gui:** List favorites first and filter by folder
+- **gui:** Follow the agent's field list, settings and refusal reasons
+- **gui:** Fetch in the background without opening the agent's dialog
+- **gui:** Unlock an SSH key from its card
+- **agent:** Say whether a key file has a passphrase
+- **proto:** Announce audit log growth with an audit event
+- **gui:** Serve a made-up audit log from the fixture daemon
+- **gui:** Add an Activity section that lists the audit log
+- **gui:** Add a tray icon that closing the window hides into
+- **agent:** Give its window a tray and an optional start in it
+- **vault:** Complete the personal API key login
+- **agent:** Log in to the vault with a personal API key
+- **cli:** Add vault login --api-key
+- **activity:** Show record times in local time with their UTC offset
+- **core:** Classify policy changes and rewrite them into the config
+- **prompt:** Add the change-policy action to the dialog contract
+- **agent:** Change a key's policy through the control channel
+- **gui:** Edit a key's policy from the SSH keys view
+- **agent:** Pause a request for a moment after the user denies it
+- **agent:** Offer the vault unlock to a forwarded request a local entry allows
+- **core:** Classify what a reload loosens outside served keys
+- **prompt:** Show a reload that loosens keys or settings
+- **agent:** Confirm a reload that loosens a key or a setting
+- **cli:** Say where a loosening reload is approved
+- **gui:** Name a loosening reload in the activity view
+- **platform:** Name and end the process behind a control connection
+- **cli:** End an agent that does not stop with `stop --force`
+- **proto:** Let a client give up on a late answer
+- **vault:** Verify the signatures of V2 accounts
+- **agent:** Keep the vault's KDF warnings and report them
+- Show the vault's KDF warnings in the CLI and the window
+- **vault:** Add a password generator
+- **vault:** Create, update and trash personal login items
+- **vault:** Read a login item back as the content an edit starts from
+- **proto:** Add requests to write login items and generate passwords
+- **prompt:** Ask before saving or trashing a vault login
+- **core:** Add a write action to the audit log
+- **agent:** Create, edit and trash vault logins over the control channel
+- **cli:** Add vault add, edit, rm and generate
+- **gui:** Model login writes and the password generator
+- **gui:** Create, edit and trash logins from the vault screen
+- **ssh:** Generate and import keys for vault SSH key items
+- **vault:** Create SSH key items and trash them
+- **proto:** Add the vault-create-ssh-key request
+- **prompt:** Ask before saving a new SSH key
+- **agent:** Save new SSH keys to the vault and serve them
+- **cli:** Add ssh new and ssh import
+- **agent:** List why an edit or a trash would be refused
+- **agent:** List each custom field's kind
+- **agent:** Take an explicit kind for written custom fields
+- **agent:** Say what the daemon supports in its status
+- **agent:** Decrypt a key file a client sends to import
+- **gui:** Create SSH keys and use what the agent lists
+- **vault:** Write secure notes
+- **vault:** Write cards
+- **vault:** Write identities
+- **vault:** Restore items from the trash
+- **proto:** Add note, card, identity and restore requests
+- **prompt:** Ask about saving notes, cards, identities and restores
+- **agent:** Write notes, cards and identities and restore items
+- **cli:** Add notes, cards and identities, list the trash and restore
+- **gui:** Create and edit notes, cards and identities, and restore from the trash
+- **agent:** List the plain fields of cards and identities
+- **gui:** Fill card and identity forms from the listed fields
+- Put custom fields in a new order on vault edit
+- **gui:** Edit custom fields on notes, cards and identities
+- **gui:** Move custom fields up and down
+- **peercred:** Identify the peer of a Unix socket on macOS
+- **platform:** End the agent's process on macOS
+- **platform:** Deny debugger attach on macOS
+- Say that start at login and session events are not supported on macOS yet
+- **peercred:** Pin a macOS peer by its audit token
+- **peercred:** Report how firmly a peer is pinned
+- **platform:** Keep macOS credentials in the login Keychain
+- **session:** Report screen lock, sleep and user switching on macOS
+- **session:** Report a plain screen lock on macOS
+- **platform:** Start the agent at login on macOS with a LaunchAgent
+- **platform:** Keep the LaunchAgent for the next login when there is no session
+- **prompt:** Time the startup phases behind CHAVEIRO_PROMPT_TIMINGS
+- **prompt:** Say what Enter and Esc do, and why approving waits
+- **gui:** Name an icon-only button in a hint on hover
+- **platform:** Reach the parent console from a GUI-subsystem program
+- **agent:** Add --check to validate the configuration without serving
+- **proto:** Give status problems a kind and count failed keys by it
+- **peercred:** Read the current directory of a process
+- Name the signing process's folder in a signature dialog
+- **vault:** Unlock an account with a sealed user key and a system secret
+- **agent:** Unlock the vault with quick unlock and audit it
+- **core:** Add the quick unlock settings and their warning
+- **vault:** Name the quick unlock credential and forget it with the envelope
+- **platform:** Add Windows Hello bindings for quick unlock
+- **prompt-proto:** Carry a Windows Hello check in master password requests
+- **prompt:** Unlock with Windows Hello and turn it on from the dialog
+- **agent:** Unlock the vault with Windows Hello and turn quick unlock on and off
+- **cli:** Add chaveiro vault quick-unlock status, enable and disable
+- **gui:** Add a quick unlock toggle to the vault screen
+- **prompt:** Show the quick unlock notice above the password field
+- **platform:** Tell whether a Windows Hello prompt is on screen
+- **prompt:** Start Windows Hello for a key's use only from its button
+- **ssh:** Let a key's unlock dialog offer a quick unlock check
+- **vault:** Offer quick unlock when a vault SSH key unlocks the vault
+- **prompt:** Let the burst button use Windows Hello in a key's dialog
+- **prompt:** Say when the burst button uses Windows Hello
+- **agent:** Say when a sandbox finds no session, and document the cleanup
+- **platform:** List monitors and mark a window as not activating
+- **prompt:** Word the banner for Windows Hello
+- **prompt:** Turn the dialog into a banner while Windows Hello is up
+- **core:** Point the quick unlock warning at the banner
+- **platform:** Place a banner clear of the prompt it labels
+- **prompt:** Cut the banner line for a strip of fewer columns
+- **platform:** Refuse real credential namespaces in a test run
+- **core:** Add a certificate setting to file keys
+- **core:** Record the certificate a signature was made with
+- **ssh:** Read SSH user certificates
+- **prompt:** Show the certificate of an SSH login in the dialog
+- **ssh:** Offer and sign with the certificate of a key
+- **agent:** Serve the certificate of a file key
+- **status:** Report the certificate of each key
+- **vault:** Serve the certificate of a vault key
+- **gui:** Show the certificate of a key in the key list
+- **platform:** Tell a replaced file from the one it replaced
+- **vault:** Read a KeePass database as a second vault source (#115)
+- **platform:** Store credentials in the Secret Service on Linux (#127)
+- **agent:** A container origin for requests from another namespace (#129)
+- **cli:** Harden chaveiro, and vault get --copy / --show (#130)
+- **agent:** Chain the audit log and copy it to the system log (#128)
+- **agent:** Refuse a swapped or attached dialog or window program (#131)
+- **i18n:** Translate the dialog, window and command line, with pt-BR (#132)
+- **agent:** Hold a restart to an authenticated baseline of the configuration (#133)
+- **release:** A macOS app bundle, and macOS checks the runners can make (#134)
+- **vault:** Write to a KeePass database (#135)
+- **macos:** Sign, notarize and ship a disk image with a Developer ID (#153)
+- **gui:** Resize the sidebar, vault list and activity detail (#157)
+- **gui:** Restore manual pane and window sizes on startup (#158)
+- **vault:** Keep toolbar controls steady and mark the active row (#159)
+- **release:** A signed update manifest and feed, signed off CI (#194)
+- **release:** An MSI installer for Windows (#197)
+- **release:** .deb and .rpm packages for Linux (#200)
+- **platform:** Keep the panic message out of release builds (#236)
+- **kdbx:** Save KDBX 3.1 files as KDBX 3.1 (#232)
+- **policy:** Lock vaults and keys with the system by default (#235)
+- Keep secrets sealed in memory while a vault is unlocked (#239)
+- **status:** Report the machine settings the protections depend on (#238)
+- **cli:** Take secrets from stdin, never as option values (#237)
+- **agent:** Keep loader and graphics variables out of the agent and its helpers (#246)
+- Keep the dialog and the window out of screen captures (#247)
+- **platform:** Keep sealing session keys in an AF_ALG transform on Linux (#255)
+- **kdbx:** Change groups, moves, the recycle bin and history (#250)
+- Turn on macOS secure event input while a secret is typed (#242)
+- **agent:** Restart out of the launcher's reach on Windows (#252)
+- **kdbx:** Create databases and change their key and settings (#260)
+- **clipboard:** Conceal a copied secret on macOS and keep it on this Mac (#243)
+- **gui:** Replace the window's process after it held a secret (#257)
+- **windows:** Mitigation policies for the agent and its helpers (#259)
+- **vault:** Put written items in folders, groups in a KeePass database (#262)
+- **agent:** Wipe the stack of the thread that reads dialog answers (#264)
+- **vault,kdbx:** Wipe the stacks of the threads Argon2's lanes run on (#266)
+- **agent:** Keep cards and identities in a KeePass database (#268)
+- Create a KeePass database and change its master key (#265)
+- Edit a KeePass SSH key entry's name, notes, folder and policy (#269)
+- **session:** Hold a logind delay inhibitor so a suspend waits for the lock (#282)
+- **agent:** Seal the keys of an unlocked KeePass database (#280)
+- **agent:** Seal the values of a KeePass database's entries (#284)
+- **platform:** Wrap sealing session keys with a Secure Enclave key on macOS (#254)
+- **agent:** Keep one state per configured vault (#292)
+- **cli:** Pick a vault with --vault and show every vault in status (#308)
+- **gui:** Show every vault in the sidebar and search them all (#321)
+- **agent:** Name the vault in the terminal approver (#324)
+- **agent:** Warn before a password goes to an unapproved vault source (#310)
+- **agent:** Move an item between vaults (#325)
+- Add a Settings page to the window (#327)
+- **gui:** Move the selected item to another vault (#329)
+- **ssh:** Serve keys a device signs for, and parse security key files (#347)
+- **ssh:** Serve security keys from config, signed through Windows WebAuthn (#356)
+- Manage the folders of a KeePass vault from the CLI and the window (#359)
+- **ssh:** Serve security keys on Linux over hidraw (#364)
+- **terminal:** Make the user type a word before a secret goes to an unapproved source (#369)
+- **agent:** Approve a changed vault source at a terminal with the master password (#373)
+- **vault:** Empty the recycle bin and manage entry history of a KeePass vault (#371)
+- **ssh:** Ask a security key's PIN on Linux (CTAP2 clientPIN) (#376)
+- **status:** Report the kernel lockdown mode on Linux (#380)
+- **vault:** Put a new SSH key in a folder (#383)
+- **vault:** Show and change a KeePass database's settings (#381)
+- **vault:** Choose a KeePass database's recycle bin group (#389)
+- **ssh:** Serve TPM-bound ECDSA P-256 SSH keys on Windows (#390)
+- **ssh:** Serve security keys on macOS through IOHIDManager (#386)
+- **vault:** Merge a moved item into an item of the other vault (#393)
+- **terminal:** Word the details of a terminal ask in the client's language (#396)
+- **vault:** Merge cards, identities and SSH key items with vault move --into (#398)
+- **i18n:** Send the agent's refusals and change names as values (#401)
+- **ssh:** Secure Enclave SSH keys on macOS (#413)
+- **ssh:** TPM-bound P-256 SSH keys on Linux (#416)
+- **vault:** Quick unlock with Touch ID on macOS (#417)
+- **agent:** Offer Touch ID in the SSH key dialog of a locked vault (#420)
+- **quick-unlock:** Let Touch ID also take the Mac's login password (#421)
+
+### Fixed
+
+- **ssh:** Keep the port of a host known on another port
+- **vault:** Do not size CBOR containers from the wire
+- **vault:** Wipe the password hashes
+- **cli:** Cover commit signing in the Windows setup instructions
+- **vault:** Refuse a KDF downgrade at login
+- **vault:** Fall back to the strict policy on an invalid synced value
+- **vault:** Cap a synced retention
+- **ssh:** Do not overflow the retention deadline
+- **core:** Do not overflow a burst grant expiry
+- **vault:** Take key policy from the decrypted vault once unlocked
+- **vault:** Keep organization items from loosening key policy
+- **vault:** Do not copy the card number to find its last digits
+- **vault:** Bypass the proxy for loopback servers
+- **vault:** Size the stored session from its contents
+- **vault:** Lower the sync body limit to 32 MiB
+- **vault:** Refuse a sync that renames the account's email
+- **vault:** Never send plain http through a proxy
+- **vault:** Treat a change of KDF algorithm as not comparable
+- **vault:** Ask for a login when a sync refuses a weaker KDF
+- **vault:** Read misspelled chaveiro.* field names strictly
+- **ssh:** Bound an unlocked key by its new policy when the keys are replaced
+- **ssh:** Report the policy in effect in a key's status
+- **core:** Keep no copy of a vault key beside the vault
+- **vault:** Sync without holding the account over the network
+- **vault:** Keep the tokens a stale sync renewed
+- **agent:** List vault keys by name, not in the server's order
+- **agent:** Keep vault tokens apart per offline copy
+- **wsl:** Leave the processes of WSL itself out of a client's ancestors
+- **agent:** Refuse an empty vault field before the gate asks
+- **gui:** Clear secrets from the Windows clipboard under WSLg
+- **gui:** Say what a slow secret field waits for
+- **gui:** Offer no unlock for a key file without a passphrase
+- **agent:** Keep a watch place for the agent's own window
+- **cli,gui:** Do not call a key file without a passphrase locked
+- **core:** Require a start time to call two processes the same
+- **window:** Start the window and the dialog hardened on Windows
+- **gui:** Clear a clipboard that cannot be read instead of leaving it
+- **agent:** Bound a stuck watcher's write and flush stopping before exit
+- **platform:** Keep the current user's SID where its pointer says it is
+- **proto:** Wipe every buffer a control line passes through
+- **cli:** End a terminal prompt the agent stopped waiting for
+- **wsl:** Pace listener restarts and report health in status
+- **audit:** Record every key lock with why, by whom and which key
+- **core:** Read audit records with actions and outcomes a newer agent writes
+- **gui:** Give the key list the keyboard back when the policy editor closes
+- **agent:** Check a policy edit's passphrase against the key that was shown
+- **platform:** Keep the configuration's own access list across a rewrite
+- **gui:** Name the approval levels the same way in the editor, the dialog and the card
+- **prompt:** Set a reload's settings apart from the last key's changes
+- **agent:** Take a reload's passphrase proof only from a key served before it
+- **session:** Report Windows session disconnects as a lock
+- **prompt:** Bound the dialog's height and scroll a long list of facts
+- **platform:** Create the dialog and window with the restricted lists set explicitly
+- **prompt:** Take the keyboard for a console that Windows Terminal hosts
+- **platform:** Stop tapping Alt to take the keyboard for the dialog
+- **prompt:** Ignore approving input for a moment after the dialog appears
+- **core:** Judge a burst by the gate it runs under
+- **gui:** Keep the policy editor's Save in reach
+- **prompt:** Keep the dialog's keys held while someone is typing into it
+- **prompt:** Open the dialog inactive unless its requester is in front
+- **gui:** Name the key in the policy editor's footer
+- **gui:** Put the vault's freshness on its own line in the sidebar
+- **gui:** Let Tab reach the toolbar buttons and the Activity filter
+- **cli:** End a held listener only when it runs chaveiro-agent
+- **agent:** Do not record a sync of a vault locked meanwhile as failed
+- **platform:** Bound the connect to a listener that takes no connection
+- **cli,gui:** Give up on an agent that does not answer
+- **wsl:** Bound the connect of the socket probe
+- **gui:** Wait on one connection for an agent that does not answer
+- **gui:** Say which key a button acts on, and read shown fields
+- **vault:** Refuse a security state older than the last verified one
+- **agent:** Keep the vault account free while a login is on the network
+- **agent:** Record the lock a login applies when it comes back
+- **agent:** Free the endpoints when a stopped daemon returns
+- **cli:** Line up the log and --version help lines
+- **ssh:** Read only regular files as key files
+- **gui:** Show the search shortcut only where it fits
+- **agent:** List the edit refusal of each item's own type
+- **vault:** Report a token store that fails at open instead of guessing
+- **platform:** Serialize and read back Credential Manager changes
+- **agent:** Read back a vault token whole after writing it
+- **agent:** Remove a custom field stored without a name
+- Refuse edits of a custom field name two fields share
+- **gui:** Name a custom field order the agent would refuse
+- **gui:** Write a custom field of the item by its exact name
+- **gui:** Keep typed custom field text with its field on a move
+- **gui:** Set custom fields further apart than their own lines
+- **agent:** Check a set against the field it writes, not a linked one
+- **gui:** Keep a custom field's inputs at fixed shares of its row
+- **platform:** Build the connect timeout for a 32-bit suseconds_t
+- **platform:** See a peer's hang-up on macOS
+- **peercred:** Do not pin a reused macOS pid by start time
+- **peercred:** Name the macOS task name port that is success without a port
+- **platform:** Delete the old credential file before the Keychain item
+- **platform:** Retry removing a plaintext file a failed migration left
+- **platform:** Serialize migrations and never overwrite a newer token
+- **peercred:** Pin macOS peers by p_uniqueid when the name port is refused
+- **session:** Drop the macOS screen lock observer that never fires
+- **session:** Never drop a repeated Suspending on macOS
+- **session:** Never drop a repeated lock on macOS
+- **platform:** Boot out a LaunchAgent only when launchctl shows it stopped
+- **platform:** State what Crashed restarts and refuse an unusable program
+- **gui:** Name keys as the configuration does in the empty SSH keys view
+- **prompt:** Label the approving button with the verb of the question
+- **platform:** Fall back to the snapshot sweep when the thread walk fails
+- **prompt:** Word the hold line for keys-only holds; never fail on timings
+- **prompt:** Keep the buttons in the window at the smallest height limit
+- **prompt:** Restore the arrow and dots an encoding round trip mangled
+- **prompt:** Let the list shrink to 80 px before the region above scrolls
+- **prompt:** Count the list as read only when the region above shows its end
+- **prompt:** Open caution dialogs on their question at the height floor
+- **prompt:** Ignore list reports while the opening focus is undone
+- **prompt:** Start on deny when the region above the buttons scrolls
+- **prompt:** Count any overflow of the region above the buttons
+- **gui:** Bind the search box to the model's query
+- **gui:** Keep the detail pane's field cursor on the item shown
+- **theme:** Darken Theme.faint to 4.5:1 and test the text colors
+- **gui:** Elide the footer's counts and wrap a long toast
+- **gui:** Reset the field cursor when the item shown changes, not its row
+- **gui:** Clear the search when the vault is locked or out of reach
+- **platform:** Refuse a CHAVEIRO_* override that is not an absolute path
+- **platform:** Refuse an empty CHAVEIRO_* override and print values as typed
+- **agent:** Refuse a --config file that does not exist
+- **agent:** Name the missing key instead of "one of: no key is served"
+- **agent:** Tell how to add the missing [vault] section
+- **cli:** Plural in the unknown-command error, and list the status aliases
+- **cli:** Say where the agent logs when it is not running
+- **cli:** Exit 1 when a reload leaves problems, and print its notice only for a file that reads
+- **cli:** Say when ssh keys is empty because configured keys failed to load
+- **cli:** Ssh setup prints the git signing settings and says ssh-add ignores IdentityAgent
+- **agent:** Say how many keys --check would serve when some did not load
+- **platform:** Open CONOUT$ for reading too so std writes UTF-16 to the console
+- **agent:** Harden the process before --check reads key files
+- **cli:** Judge the reload notice on the file the agent reads
+- **agent:** Name the agent's own config file in the missing-[vault] advice
+- **cli:** Count only failed keys in ssh keys, and say when the vault is the reason
+- **peercred:** Refuse working_directory from a 32-bit program
+- **prompt:** Keep a folder name from adding lines to the dialog
+- **vault:** Count the quick unlock age from the last password unlock
+- **agent:** Keep the vault responsive during a quick unlock prompt
+- **core:** Say what quick unlock gives up accurately, and carry a notice
+- **platform:** Pass a WindowId to Hello signing and pin the prompt path
+- **vault:** Name an expired quick unlock and start it without the cache
+- **agent:** Keep enrolment from unlocking, and say when quick unlock expired
+- Say that quick unlock turns off at its age limit
+- **prompt:** Start Windows Hello on its own only in an active dialog
+- **prompt:** Close Windows Hello's prompt whenever the dialog ends
+- **agent:** Wait longer for a dialog that runs a quick unlock check
+- **prompt:** Wait for Windows Hello instead of leaving its prompt behind
+- **prompt:** Keep a refusal made while Windows Hello is up
+- **ssh:** Narrow the key dialog's Windows Hello to what it proves
+- **prompt:** Keep Escape refusing once Windows Hello starts from a button
+- **prompt:** Keep a login's Windows Hello wait within sshd's limit
+- **platform:** Name credentials by instance so a sandbox keeps its own
+- **platform:** Keep the legacy namespace for an override that changes nothing
+- **core:** Accept only the account ids the daemon makes in the dialog
+- **prompt:** Become a strip only once the Windows Hello prompt shows
+- **prompt:** Drop the warning when the Hello prompt fills the screen
+- **platform:** Refuse real Windows Hello keys in a test run
+- **deps:** Move off the yanked owned_ttf_parser 0.25.1
+- **ssh:** Sign for a certificate that only the signed data names
+- **ssh:** Accept a certificate five minutes before it opens
+- **ssh:** Notice a replaced certificate file and stat it less often
+- **agent:** Keep the certificates of a vault locked by a login
+- **ssh:** Do not present a certificate the client brought as chaveiro's
+- **agent:** Tell how a vault key signs when no dialog can open (#121)
+- **vault:** Refuse a first login below the recommended KDF unless accepted (#122)
+- **platform:** Tell a live Unix listener from a stale socket by a lock (#137)
+- **cli:** Tell how a vault key signs in the status and log hints too (#142)
+- **clipboard:** Keep a written X11 clipboard long enough to drop it quietly (#143)
+- **vault:** Do not blame the server for a keyring that was not in use (#149)
+- **agent:** Return from Daemon::wait only after the listeners are closed (#146)
+- **vault:** Say a KeePass database without a bin deletes for good (#151)
+- **agent:** Keep the approved burst when a restart's file turns the gate off (#141)
+- **gui:** Word the trash as a delete for good before the dialog opens (#152)
+- **agent:** Keep the dialog working after a package manager replaces its programs (#196)
+- **kdbx:** Bound the KDBX 3 attachment pool by a running total (#241)
+- **cli:** Pin the field vault get receives (#251)
+- **agent:** Read the prompter's answers through a wiping buffer (#270)
+- **proto:** Decode secrets without serde_json's unwiped scratch buffer (#281)
+- **kdbx:** Keep a key's bytes in one place when it moves (#278)
+- **vault:** Check the account RSA key at unlock without building it (#287)
+- **kdbx:** Read a recycle bin naming the root or no group as no bin (#294)
+- **vault:** Open organization keys on wiped fixed-size integers (#291)
+- **platform:** Wipe the stack after each Windows seal and reprotect on unwind (#320)
+- **docs:** Repair private intra-doc links and check them in CI (#333)
+- **agent:** Show vault sources as parsed hosts and approve them by identity (#339)
+- **keepass:** Write Bitwarden TOTP values in KeePassXC's otpauth form (#352)
+- Refuse IPv4 shorthands and stray characters in server hosts (#351)
+- Parse server URLs once for the configuration and the client (#355)
+- **keepass:** Read a TOTP in KeePassXC's order and keep one definition on edit (#357)
+- **gui:** Offer only the settings a security key takes in the policy editor (#363)
+- **keepass:** Read every TimeOtp seed form and refuse steps past a day (#366)
+- **ssh:** Share the WebAuthn open-request guard between security key entries (#370)
+- **keepass:** Read TimeOtp length, period and base32 as KeePass 2 does (#372)
+- **agent:** Record a vault source approved in its warning dialog (#377)
+- **agent:** Do not reseal the baseline with another account's key (#378)
+- **vault:** Refuse a Bitwarden folder name that two folders share (#387)
+- **gui:** Read the items again when a change lands during a read, and steady five load-sensitive tests (#388)
+- **gui:** Word a withdrawn move or merge to another vault as such (#395)
+- **kdbx:** Leave no plaintext or compressed copy in freed memory on save (#400)
+- **kdbx:** Wipe the document and base64 of a KDBX 3.1 save (#403)
+- **ipc:** Connect to a listener that closes at once on macOS (#404)
+- **platform:** Add the script hint to an execveat error only for a script (#407)
+- **agent:** Start a configured prompter this machine does not load by its path (#409)
+- **installer:** Stop a running agent before the MSI replaces the programs (#410)
+- **installer:** Log the stop command's output as written, with its accents (#412)
+
+### Performance
+
+- **agent:** Read only the end of the audit log for its newest records
+- **session:** Stop the macOS run loop with a source, not a 4 Hz poll
+- **platform:** Sweep only this process's threads when hardening
+- **prompt:** Decide focus with the cheapest check first
+- **gui:** Compute the folder list and item positions once per catalog
+- **gui:** Poll once for the subscription and read the items with the first poll
+- **gui:** Shorten the easing of the bar under a one-time code
+- **gui:** Run no countdown timers while the window is minimized
+- **prompt:** Wake the dialog clock only for its countdown
+- **agent:** Look at a waiting dialog's client four times a second
+- **vault:** Parallel Argon2, shared refusal wording and fuzz targets (#120)
+- **core:** Seal a read in batches with one session-key use each (#315)
+
+### Changed
+
+- **platform:** Share the Win32 helpers in a win32 module
+- **core:** Parse and print PromptMode like the other policy fields
+- **platform:** Describe systemd user services as data
+- **prompt:** Move the theme and icons to a shared ui directory
+- **core:** Move audit timestamps to chaveiro-core and add a parser
+- **vault:** Split logins around their network calls
+- **vault:** Move the password generator into chaveiro-passgen
+- **theme:** Take the shadow colors from the theme
+- **vault:** Share the quick unlock offer and its audit record
+- **breaking:** Move identifiers and links to chaveiro-rs (#185)
+
+### Documentation
+
+- **platform:** Stop linking to a type that exists only on Windows
+- Describe the agent, its configuration and its dialog
+- Say how the agent ends
+- **vault:** Describe the strict policy fallback in the model overview
+- **vault:** Say which copies of secrets are wiped and which are not
+- **vault:** Say that one process owns an account's cache directory
+- **configuration:** Describe the vault section as the agent uses it
+- Describe the vault as the agent serves it
+- Describe vault list, vault get and cli_gate
+- Document the WSL relay and what the wsl origin trusts
+- Set up the WSL relay with chaveiro-wsl install
+- Document the terminal prompt and ssh unlock
+- Document the password manager window
+- Count the reusable crates as the four they are
+- Describe the personal API key login
+- Describe policy edits in the configuration and security pages
+- Describe the confirmation of a loosening reload
+- **configuration:** Say what screen-lock covers on Windows
+- **security:** Say what the window and dialog get at birth and what from main
+- **prompt:** Say why a forwarded request does not take the keyboard
+- **prompt:** Describe the hold on approving input
+- Describe installing from the release archives
+- **security:** Say how a stuck agent is ended on Windows
+- **cli:** List chaveiro-wsl among the programs
+- Say what becomes of the window after a forced end
+- **readme:** Show the approval dialog and the window
+- **vault:** Say why the unsigned account key fields are not read
+- **gui:** Describe changing logins in the window
+- **gui:** Name the remove button as it shows
+- Describe new SSH keys in the window and the capabilities list
+- Describe note, card and identity writes and restore
+- **window:** Describe the note, card and identity forms and the trash
+- **gui:** Say how to build the window's fixture mode
+- Say what runs on macOS
+- State what PT_DENY_ATTACH and the audit token do and do not cover
+- **peercred:** Say what the macOS audit token closes and leaves open
+- **peercred:** Match the macOS docs to the pin after the fallback fix
+- **platform:** Say the login keychain ignores the accessibility class
+- Describe macOS session events and their limits
+- Say macOS does not relock on a plain screen lock yet
+- **readme:** Bring the macOS status up to date
+- Describe screen-lock relocking on macOS
+- State only what CI shows about the macOS screen lock
+- Describe start at login on macOS
+- Retake the approval dialog screenshot
+- **window:** Say that the search persists and icon buttons show a hint
+- Document agent.log, --check, exit statuses and the config folder
+- Fix the ssh-add check, add git signing, and stop promising a release
+- Give the macOS config path and narrow what --check covers
+- Say what the problem kind does when a build does not know it
+- Describe the folder in the signature dialog
+- State the folder filter, the column budget and the update order
+- Describe quick unlock with Windows Hello
+- Describe how quick unlock turns off, and what face recognition gives up
+- Say how many Windows Hello prompts turning quick unlock on takes
+- Say that the Windows Hello prompt holds the dialog, and when it stays behind
+- Say how a refusal waits for Windows Hello, and how the agent ends the dialog
+- Describe Windows Hello in the dialog of a vault SSH key
+- Describe the Windows Hello banner
+- Say when the strip appears and what Esc does while it is up
+- Describe the nextest-keyed guard and the leftover entries
+- Describe SSH certificates
+- Describe the certificate checks added in review
+- **security:** The threat model in two levels (#223)
+- Bring the KeePass pages up to date with write support (#273)
+- Point the retain link at the keys table's anchor (#300)
+- **security:** The threat model in two levels, per system (#298)
+
+[0.1.0]: https://github.com/chaveiro-rs/chaveiro/tree/v0.1.0
+
