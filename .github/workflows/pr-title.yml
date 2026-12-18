@@ -1,0 +1,29 @@
+name: pr-title
+
+# A squash merge takes its commit subject from the pull request title, and the changelog is
+# built from those subjects (cliff.toml), so the title must be a Conventional Commits
+# subject. This is a workflow of its own because an edit of the title reruns it: in ci.yml
+# the edit would rerun the whole test matrix.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pull-request-title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The title reaches the script through the environment, never the shell text.
+      - run: .github/scripts/check-pr-title.sh "$PULL_REQUEST_TITLE"
+        env:
+          PULL_REQUEST_TITLE: ${{ github.event.pull_request.title }}

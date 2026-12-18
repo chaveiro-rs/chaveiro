@@ -44,7 +44,7 @@ conventional_commits = true
 filter_unconventional = true
 # A commit outside the convention fails the run instead of dropping out of the changelog
 # without a word; the commits in .cliffignore are skipped before they are parsed. The
-# pull request title check in ci.yml keeps the squash commits within it.
+# pull request title check in pr-title.yml keeps the squash commits within it.
 require_conventional = true
 protect_breaking_commits = true
 tag_pattern = "v[0-9].*"
