@@ -423,6 +423,11 @@ struct ApprovedVault {
     clipboard_clear: String,
     quick_unlock_max_age: String,
     quick_unlock_after_restart: bool,
+    /// `quick_unlock_login_password`. A record written before the setting existed has none,
+    /// and approved the default: fingerprints only. Left out while `false`, so such a record
+    /// serializes as it did and its MAC, computed over the serialization, holds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    quick_unlock_login_password: bool,
     /// What the vault reads, as [`chaveiro_core::config::VaultSource::identity`] writes it,
     /// so a name the user approved pointed at another database or account is a vault the
     /// baseline does not know. Left out of a record written before it was recorded, which
@@ -447,6 +452,7 @@ impl ApprovedVault {
             clipboard_clear: format_duration(settings.clipboard_clear),
             quick_unlock_max_age: format_duration(settings.quick_unlock_max_age),
             quick_unlock_after_restart: settings.quick_unlock_after_restart,
+            quick_unlock_login_password: settings.quick_unlock_login_password,
         }
     }
 
@@ -476,6 +482,7 @@ impl ApprovedVault {
             clipboard_clear: duration("clipboard_clear", &self.clipboard_clear)?,
             quick_unlock_max_age: duration("quick_unlock_max_age", &self.quick_unlock_max_age)?,
             quick_unlock_after_restart: self.quick_unlock_after_restart,
+            quick_unlock_login_password: self.quick_unlock_login_password,
         })
     }
 }

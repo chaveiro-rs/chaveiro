@@ -1072,6 +1072,23 @@ key made per vault ([how](security.md#quick-unlock-with-touch-id)). `enable` the
 Touch ID words instead, asks for the master password in the dialog, and then asks for Touch
 ID once to check the key; the rest is as below with "Touch ID" for "Windows Hello".
 
+With `quick_unlock_login_password = true` ([`[vault]`](configuration.md#vault), Touch ID
+only) the key also opens with the Mac's login password. The words `enable` and the dialog
+say then are "Any fingerprint enrolled on this Mac, and anyone who knows its login
+password, unlocks the vault without the master password. A new fingerprint no longer turns
+quick unlock off." The status gets a `login password` row, which also says when the key held
+was made with the other setting; turn quick unlock on again to make a new key:
+
+```console
+$ chaveiro vault quick-unlock
+quick unlock
+  state           on
+  expires         in 13d 23h; then it is off until turned on
+  max age         14d
+  login password  set to on, but the key held is off; turn quick unlock on again to apply it
+  here            Touch ID is ready
+```
+
 ```console
 $ chaveiro vault quick-unlock enable
 Quick unlock opens the vault with Windows Hello.

@@ -3291,7 +3291,13 @@ impl StartedQuickUnlock for VaultKeyStartedUnlock<'_> {
             ))),
             (None, answer) => Box::new(quick_unlock::CheckAnswer::new(answer)),
         };
-        match commands::finish_quick_unlock(&*support.audit, record, pending, &*provider) {
+        match commands::finish_quick_unlock(
+            &*support.audit,
+            record,
+            pending,
+            &*provider,
+            support.settings.login_password,
+        ) {
             Ok(_) => source
                 .service
                 .private_key(&source.item_id, &source.public_blob)
@@ -3717,6 +3723,8 @@ pub(crate) mod tests {
         /// The age limit the enrolled quick unlock ran past: the next start finds it
         /// expired and turns it off.
         quick_unlock_expired: Option<u64>,
+        /// Writing the envelope of an enrolment fails after the provider made its key.
+        envelope_writes_fail: bool,
         /// The `chaveiro.certificate` field of items, by id.
         certificates: BTreeMap<String, String>,
         /// The folders a write may name. The fake gives each the id of its name, so the
@@ -4293,6 +4301,7 @@ pub(crate) mod tests {
                 logouts: 0,
                 quick_unlock_enrolled: false,
                 quick_unlock_expired: None,
+                envelope_writes_fail: false,
                 certificates: BTreeMap::new(),
                 folders: Vec::new(),
                 identified_folders: Vec::new(),
@@ -4406,6 +4415,13 @@ pub(crate) mod tests {
         /// The same account, with quick unlock turned on.
         pub(crate) fn with_quick_unlock(mut self) -> Self {
             self.quick_unlock_enrolled = true;
+            self
+        }
+
+        /// The same account, whose disk refuses the envelope of a new enrolment once the
+        /// provider has made its key.
+        pub(crate) fn with_envelope_writes_failing(mut self) -> Self {
+            self.envelope_writes_fail = true;
             self
         }
 
@@ -5299,6 +5315,13 @@ pub(crate) mod tests {
                 return Err(QuickUnlockFailure::Superseded(
                     "(enable quick unlock result): expected the account unchanged since the \
                      prompt | received: changed; nothing stored"
+                        .into(),
+                ));
+            }
+            if self.envelope_writes_fail {
+                return Err(QuickUnlockFailure::Unavailable(
+                    "(quick unlock envelope): expected it written | received: no space left on \
+                     the disk"
                         .into(),
                 ));
             }

@@ -470,6 +470,11 @@ pub fn quick_unlock_status(style: Style, held: &VaultQuickUnlock) -> String {
         ));
     }
     rows.push((tr!("row label" => "max age"), human_duration(held.max_age_seconds)));
+    // Only where the choice exists: the agent reports a key variant on Touch ID, and the
+    // setting is on only where someone asked for it.
+    if held.login_password || held.key_login_password.is_some() {
+        rows.push((tr!("row label" => "login password"), login_password_line(held)));
+    }
     match &held.unavailable {
         Some(reason) => rows.push((tr!("row label" => "here"), style.paint(Tone::Warning, reason))),
         None => rows.push((
@@ -480,6 +485,34 @@ pub fn quick_unlock_status(style: Style, held: &VaultQuickUnlock) -> String {
     let mut out = format!("{}\n", style.paint(Tone::Strong, tr!("quick unlock")));
     write_rows(&mut out, style, &rows);
     out
+}
+
+/// What the status row of the Mac's login password says: the setting, and when the key held
+/// was made otherwise, that and how to bring the key to the setting.
+fn login_password_line(held: &VaultQuickUnlock) -> String {
+    let short = |on: bool| -> String {
+        if on {
+            tr!("setting value" => "on").to_owned()
+        } else {
+            tr!("setting value" => "off").to_owned()
+        }
+    };
+    let meaning = |on: bool| -> String {
+        if on {
+            tr!("on: the Mac's login password also unlocks the vault").to_owned()
+        } else {
+            tr!("off: fingerprints only").to_owned()
+        }
+    };
+    match held.key_login_password {
+        Some(key) if key != held.login_password => tr!(
+            "set to {setting}, but the key held is {key}; turn quick unlock on again to apply it",
+            setting = short(held.login_password),
+            key = short(key)
+        ),
+        Some(key) => meaning(key),
+        None => meaning(held.login_password),
+    }
 }
 
 /// `chaveiro vault quick-unlock enable`, once the agent turned it on.

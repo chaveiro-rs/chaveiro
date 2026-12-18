@@ -371,11 +371,24 @@ puts an account on the device; a database needs no login.
 | `cli_gate` | `confirm` | What a secret field read by [`chaveiro vault get`](command-line.md#items) requires: `none`, `confirm` (one click in the dialog for each), or `master` (the master password each time). A locked vault asks for the master password whatever the gate. |
 | `quick_unlock_max_age` | `14d` | How long [quick unlock](security.md#quick-unlock) works after the master password was last typed, from `1h` to `90d`. Then quick unlock turns off until you turn it on again. |
 | `quick_unlock_after_restart` | `true` | Whether quick unlock works right after the agent starts. `false` needs the master password once after each start first. |
+| `quick_unlock_login_password` | `false` | macOS only: whether Touch ID quick unlock also opens with the Mac's login password. Anyone who knows that password can then unlock the vault without the master password, and a new fingerprint no longer turns quick unlock off. The key's access control is fixed when it is made, so changing this makes a new key (see below). Elsewhere `true` is refused. |
 
 Quick unlock itself is turned on with [`chaveiro vault quick-unlock enable`](command-line.md#quick-unlock)
-or the window's toggle, not in this file: it needs the master password and Windows Hello.
-A longer `quick_unlock_max_age`, and `quick_unlock_after_restart` turned on, loosen the
-vault, so a reload that brings either is asked first, like any other loosening.
+or the window's toggle, not in this file: it needs the master password and Windows Hello
+or Touch ID.
+A longer `quick_unlock_max_age`, and `quick_unlock_after_restart` or
+`quick_unlock_login_password` turned on, loosen the vault, so a reload that brings any of
+them is asked first, like any other loosening.
+
+Changing `quick_unlock_login_password` from the window's Settings page, with quick unlock on
+and the vault unlocked, opens the dialog that turns quick unlock on: it takes the master
+password and makes a new Touch ID key with the new access control. The new envelope is written
+before the old key is dropped, so a dialog you cancel leaves the old key working. When the
+setting was turned off and no new key is made (the dialog was cancelled, or the vault is
+locked), quick unlock is turned off instead of leaving a key that still opens with the
+password you just refused. After a change in the file, `chaveiro vault quick-unlock` shows
+the setting and the key's own, and says when they differ; turn quick unlock on again to
+apply it.
 
 The vault also locks with `chaveiro vault lock` and when the agent stops. Every lock is
 in the audit log with its reason: `user`, `idle`, or the event.
@@ -654,8 +667,8 @@ its default leaves the file. The page can change:
 - `[window]`: `tray` and `start_in_tray`, adding the table at the end of the file when it
   has none;
 - each vault, in its `[vault]` or `[vaults.<name>]` table: `lock_after`, `relock_on`,
-  `cli_gate`, `clipboard_clear`, `sync_interval`, `quick_unlock_max_age` and
-  `quick_unlock_after_restart`.
+  `cli_gate`, `clipboard_clear`, `sync_interval`, `quick_unlock_max_age`,
+  `quick_unlock_after_restart` and, on a Mac, `quick_unlock_login_password`.
 
 The rest is changed here only. `prompter` names a program that answers the agent's
 questions, and a vault's `kind`, `server`, `path`, `email`, `key_file` and

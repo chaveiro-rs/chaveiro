@@ -2892,6 +2892,8 @@ mod tests {
             expires_in_seconds: enabled.then_some(13 * 86_400),
             needs_password_first: false,
             max_age_seconds: 14 * 86_400,
+            login_password: false,
+            key_login_password: None,
             warning: vec!["Your Windows PIN also unlocks the vault.".into()],
         }
     }
@@ -2996,6 +2998,44 @@ mod tests {
                 "Quick unlock is off and its {} key is deleted.\n",
                 chaveiro_core::quick_unlock::Mechanism::of_this_system().name()
             )
+        );
+    }
+
+    #[test]
+    fn quick_unlock_status_shows_the_login_password_only_where_it_is_a_choice() {
+        let status = Command::VaultQuickUnlock(QuickUnlockAction::Status { json: false });
+        let shown = |login_password: bool, key_login_password: Option<bool>| {
+            let held = VaultQuickUnlock {
+                login_password,
+                key_login_password,
+                ..quick_unlock_held(true, None)
+            };
+            converse(&status, &[Response::VaultQuickUnlock(held)]).0.unwrap()
+        };
+        let plain = shown(false, None);
+        assert!(
+            !plain.contains("login password"),
+            "(a system with no such choice): expected no row | received: {plain}"
+        );
+        let fingerprints = shown(false, Some(false));
+        assert!(
+            fingerprints.contains("login password  off: fingerprints only"),
+            "(touch id, default): expected the row saying off | received: {fingerprints}"
+        );
+        let both = shown(true, Some(true));
+        assert!(
+            both.contains("login password  on: the Mac's login password also unlocks the vault"),
+            "(touch id, on): expected the row saying on | received: {both}"
+        );
+        let stale = shown(true, Some(false));
+        assert!(
+            stale.contains("set to on, but the key held is off; turn quick unlock on again"),
+            "(setting changed, key not): expected the hint | received: {stale}"
+        );
+        let looser = shown(false, Some(true));
+        assert!(
+            looser.contains("set to off, but the key held is on; turn quick unlock on again"),
+            "(setting turned off, key still takes it): expected the hint | received: {looser}"
         );
     }
 

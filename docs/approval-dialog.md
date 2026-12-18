@@ -303,7 +303,9 @@ Windows 11, `vault-unlock.json` took 29 to 56 ms (median 40) to its first frame 
 quick unlock example names a key that does not exist, so it shows no Windows Hello prompt:
 once Windows Hello starts, the dialog answers `credential-gone` and closes. Its requester is
 made up, so the dialog usually opens inactive and waits for **Use Windows Hello**.
-`vault-enable-quick-unlock.json` shows the dialog that turns quick unlock on,
+`vault-enable-quick-unlock.json` shows the dialog that turns quick unlock on (on a Mac,
+`vault-enable-quick-unlock-login-password.json` shows it with the Mac's login password
+accepted, whose first point says who else unlocks the vault),
 `vault-unlock-quick-unlock-expired.json` an unlock with the line saying quick unlock turned
 off, and `git-signature-vault-quick-unlock.json` a Git signature with a locked vault, its
 **Use Windows Hello** button and its burst button on a row of its own.

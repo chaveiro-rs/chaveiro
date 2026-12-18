@@ -1887,10 +1887,11 @@ anything:
   with the defaults or stricter loosens nothing. A removed key loosens nothing.
 - Outside the keys, a longer `[agent].burst`, a weaker `[vault].cli_gate`, a longer
   `lock_after` (or `never`), an event taken out of `[vault].relock_on`, a longer
-  `clipboard_clear`, a longer `quick_unlock_max_age`, and `quick_unlock_after_restart` or
-  `[agent].allow_screen_capture` turned on loosen. A setting the file leaves out counts at
-  its default: `relock_on` left out names every event, so writing `relock_on = []` is asked
-  first. With [several vaults](configuration.md#several-vaults) each vault's settings are
+  `clipboard_clear`, a longer `quick_unlock_max_age`, and `quick_unlock_after_restart`,
+  `quick_unlock_login_password` or `[agent].allow_screen_capture` turned on loosen. A
+  setting the file leaves out counts at its default: `relock_on` left out names every event,
+  so writing `relock_on = []` is asked first. With
+  [several vaults](configuration.md#several-vaults) each vault's settings are
   compared with those of the vault of the same name, and a vault the file adds loosens by
   itself: it serves its SSH keys and takes a master password in the agent's dialogs. So
   does a name pointed at another database, or at another server or account.
@@ -2974,8 +2975,11 @@ How it differs from the Windows steps above:
   vault unlocks no other.
 - **Turning it on again.** A new key is made before the new envelope is written, and that
   write can fail. The keys of earlier enrolments stay, each tied to the envelope it was made
-  for, until an unlock with the newest one shows it is the envelope in use; at most three
-  are kept. A failed write leaves the old envelope with its own key.
+  for, until the new envelope is written or an unlock with the newest one shows it is the
+  envelope in use; at most three are kept. A failed write leaves the old envelope with its
+  own key. While several keys are kept, the status counts the loosest: if any of them takes
+  the Mac's login password, the status says so, and turning that setting off turns quick
+  unlock off unless the new key is the only one left.
 - **A load that fails for another reason.** Only the codes that mean the blob is no key (a
   bad parameter, a blob that does not decode, an item that is not found) delete the
   envelope. Any other failure of the framework to load the key is a failure of that unlock
@@ -2991,10 +2995,21 @@ How it differs from the Windows steps above:
   turned off" above the password field and takes the master password. This was not
   observed on a Mac when this was written: see the steps in
   [macos-signing.md](macos-signing.md#what-ci-checks-and-what-only-a-mac-can).
-- **The passcode.** The platform code can also make the key with the device passcode
-  allowed (`biometryCurrentSet` or `devicePasscode`), but no setting turns that on yet.
-  With the passcode, a new fingerprint would not turn quick unlock off and anyone who knows
-  the passcode would unlock the vault: it is not offered until the surface can say so.
+- **The login password.** `quick_unlock_login_password = true` makes the key with the
+  access control `biometryCurrentSet` or `devicePasscode`: the sheet then also takes the
+  Mac's login password, and a new fingerprint no longer invalidates the key. The setting is
+  explicit and off by default, and the dialog that turns quick unlock on, the status and
+  the window's Settings row each say what it gives up (below). The access control lives
+  inside the key, so a change makes a new key: turning quick unlock on again stages it
+  beside the old one by the rules above, and the old key is dropped at the first unlock
+  with the new envelope. Each stored key records which access control it was made with, and
+  `chaveiro vault quick-unlock` shows that next to the setting. When the setting is turned
+  off and the new key cannot be made (the dialog was cancelled, or the vault is locked),
+  quick unlock is turned off, since the old key still opens with the password the user
+  refused. Turning it on needs the same approval as any loosening, and elsewhere than
+  macOS the setting is refused. That the sheet takes the login password, and that a new
+  fingerprint leaves the key working, was not observed on a Mac when this was written: see
+  the steps in [macos-signing.md](macos-signing.md#what-ci-checks-and-what-only-a-mac-can).
 - **In the SSH key dialog.** The dialog of a vault SSH key whose vault is locked, opened by
   `ssh` or `git`, offers Touch ID by the rules the Windows Hello steps above give: the
   same limits, the same refusals, the same fallback to the master password, and the same
@@ -3016,6 +3031,11 @@ What you give up, which `chaveiro vault quick-unlock enable` says before you tur
 
 - **Any fingerprint enrolled on this Mac unlocks the vault.** One enrolled later turns quick
   unlock off at the next unlock, so it cannot open the vault without the master password.
+- **With `quick_unlock_login_password = true`, anyone who knows the Mac's login password
+  unlocks the vault without the master password, and a new fingerprint no longer turns quick
+  unlock off.** The dialog then opens with "Any fingerprint enrolled on this Mac, and anyone
+  who knows its login password, unlocks the vault without the master password. A new
+  fingerprint no longer turns quick unlock off." in place of the first point above.
 - **Any program you run can start the Touch ID prompt, which does not say who asks.** The
   key is tied to your account, not to chaveiro: such a program can start the same prompt
   and, if you touch the sensor, get the secret that opens the vault's copy on the device.

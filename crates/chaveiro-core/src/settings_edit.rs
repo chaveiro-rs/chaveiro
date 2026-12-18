@@ -26,7 +26,7 @@ use crate::config_edit::with_line_endings_of;
 
 /// Each setting this module writes, by the key its table gives it, with the kind of value it
 /// takes. A vault's settings are the same in `[vault]` and in each `[vaults.<name>]`.
-pub const EDITABLE_SETTINGS: [(&str, SettingKind); 13] = [
+pub const EDITABLE_SETTINGS: [(&str, SettingKind); 14] = [
     ("agent.prompt_timeout", SettingKind::Text),
     ("agent.burst", SettingKind::Text),
     ("agent.language", SettingKind::Text),
@@ -40,6 +40,7 @@ pub const EDITABLE_SETTINGS: [(&str, SettingKind); 13] = [
     ("vault.sync_interval", SettingKind::Text),
     ("vault.quick_unlock_max_age", SettingKind::Text),
     ("vault.quick_unlock_after_restart", SettingKind::Flag),
+    ("vault.quick_unlock_login_password", SettingKind::Flag),
 ];
 
 /// The kind of value a setting takes.

@@ -1406,6 +1406,10 @@ pub struct SettingsVault {
     pub quick_unlock_max_age: String,
     /// `quick_unlock_after_restart`.
     pub quick_unlock_after_restart: bool,
+    /// `quick_unlock_login_password`. A daemon older than the setting says nothing, which
+    /// reads as off.
+    #[serde(default)]
+    pub quick_unlock_login_password: bool,
 }
 
 /// One setting [`Request::SettingsSet`] changes.
@@ -1688,6 +1692,16 @@ pub struct VaultQuickUnlock {
     pub needs_password_first: bool,
     /// `quick_unlock_max_age` of `[vault]`, in seconds.
     pub max_age_seconds: u64,
+    /// `quick_unlock_login_password` in effect: turning quick unlock on makes a key that
+    /// also opens with the Mac's login password. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login_password: bool,
+    /// Whether the key quick unlock holds now opens with the Mac's login password; absent
+    /// while turned off and where the key has no such choice (Windows Hello). When it
+    /// differs from [`VaultQuickUnlock::login_password`], the key was made under the other
+    /// setting and turning quick unlock on again replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_login_password: Option<bool>,
     /// What turning it on gives up, one sentence per line, for a client to show before it
     /// asks.
     pub warning: Vec<String>,
@@ -6884,8 +6898,38 @@ mod tests {
             expires_in_seconds: Some(3600),
             needs_password_first: false,
             max_age_seconds: 1_209_600,
+            login_password: false,
+            key_login_password: None,
             warning: vec!["Your Windows PIN also unlocks the vault.".into()],
         }
+    }
+
+    #[test]
+    fn the_login_password_of_quick_unlock_is_left_out_while_off_and_read_back() {
+        let mut line = Vec::new();
+        let on = VaultQuickUnlock {
+            login_password: true,
+            key_login_password: Some(false),
+            ..sample_quick_unlock()
+        };
+        write_response(&mut line, &Response::VaultQuickUnlock(on.clone())).unwrap();
+        let written = String::from_utf8(line).unwrap();
+        assert!(
+            written.contains("\"login_password\":true,\"key_login_password\":false,"),
+            "(wire form): expected both fields | received: {written}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Response>(&written).unwrap(),
+            Response::VaultQuickUnlock(on)
+        );
+        // A daemon older than the setting sends neither field: off, no key variant.
+        let older = "{\"response\":\"vault-quick-unlock\",\"enabled\":true,\
+                     \"max_age_seconds\":60,\"warning\":[]}";
+        let Response::VaultQuickUnlock(held) = serde_json::from_str::<Response>(older).unwrap()
+        else {
+            panic!("(older daemon's answer): expected a quick unlock answer");
+        };
+        assert!(!held.login_password && held.key_login_password.is_none(), "received: {held:?}");
     }
 
     #[test]
@@ -7054,6 +7098,11 @@ mod tests {
                 enabled: false,
                 unavailable: Some("not supported on this system yet".into()),
                 expires_in_seconds: None,
+                ..sample_quick_unlock()
+            }),
+            Response::VaultQuickUnlock(VaultQuickUnlock {
+                login_password: true,
+                key_login_password: Some(true),
                 ..sample_quick_unlock()
             }),
             Response::Stopping,

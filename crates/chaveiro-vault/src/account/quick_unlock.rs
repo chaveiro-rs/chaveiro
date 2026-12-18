@@ -136,6 +136,21 @@ pub struct ProviderContext {
     /// The native handle of the window to parent the user-presence dialog to, as an
     /// integer (an `HWND` on Windows).
     pub window: Option<u64>,
+    /// The key an [`enrol`](QuickUnlockKeyProvider::enrol) makes also opens with the
+    /// device's own password (the Mac's login password), not only with the fingerprints
+    /// enrolled now. The key's access control is fixed when it is made; on a
+    /// [`derive`](QuickUnlockKeyProvider::derive), `false` means a key made that way is
+    /// refused, so one left from before the setting was turned off opens nothing. A provider
+    /// that has no such choice ignores it.
+    pub accepts_device_password: bool,
+}
+
+impl ProviderContext {
+    /// This context for an enrolment whose key also opens with the device's password.
+    #[must_use]
+    pub const fn accepting_device_password(self) -> Self {
+        Self { accepts_device_password: true, ..self }
+    }
 }
 
 /// Whether a provider can be used on this device now.
@@ -644,6 +659,10 @@ struct FakeState {
     forgets: u32,
     /// The window of the latest call.
     window: Option<u64>,
+    /// [`ProviderContext::accepts_device_password`] of each `enrol`, in order.
+    enrol_device_passwords: Vec<bool>,
+    /// [`ProviderContext::accepts_device_password`] of each `derive`, in order.
+    derive_device_passwords: Vec<bool>,
     /// Makes every call fail with this, while set.
     unavailable: Option<String>,
     /// Makes the next `derive` fail with this.
@@ -713,6 +732,20 @@ impl FakeQuickUnlockProvider {
         self.state().window
     }
 
+    /// What each successful `enrol` was told about the device's password
+    /// ([`ProviderContext::accepts_device_password`]), oldest first.
+    #[must_use]
+    pub fn enrolled_with_device_password(&self) -> Vec<bool> {
+        self.state().enrol_device_passwords.clone()
+    }
+
+    /// What each `derive` was told about the device's password
+    /// ([`ProviderContext::accepts_device_password`]), oldest first.
+    #[must_use]
+    pub fn derived_with_device_password(&self) -> Vec<bool> {
+        self.state().derive_device_passwords.clone()
+    }
+
     fn secret_for(state: &FakeState, seed: &[u8; 32], challenge: &[u8]) -> SecretBytes {
         let length = state.secret_len.unwrap_or(64);
         let mut bytes = Vec::with_capacity(length);
@@ -750,6 +783,7 @@ impl QuickUnlockKeyProvider for FakeQuickUnlockProvider {
             return Err(ProviderError::Unavailable { reason: reason.clone() });
         }
         state.enrols += 1;
+        state.enrol_device_passwords.push(context.accepts_device_password);
         let mut hash = Sha256::new();
         hash.update(b"fake credential");
         hash.update(state.enrols.to_be_bytes());
@@ -766,6 +800,7 @@ impl QuickUnlockKeyProvider for FakeQuickUnlockProvider {
         let mut state = self.state();
         state.window = context.window;
         state.derives += 1;
+        state.derive_device_passwords.push(context.accepts_device_password);
         if let Some(error) = state.next_derive_error.take() {
             return Err(error);
         }
@@ -1130,6 +1165,19 @@ mod tests {
         let replaced = provider.enrol(&CHALLENGE, &context).unwrap();
         assert_ne!(enrolled.expose(), replaced.expose());
         assert_eq!((provider.enrols(), provider.derives()), (2, 3));
+    }
+
+    #[test]
+    fn the_fake_records_whether_each_enrolment_accepted_the_device_password() {
+        let provider = FakeQuickUnlockProvider::new();
+        let plain = ProviderContext::default();
+        assert!(
+            !plain.accepts_device_password,
+            "(default context): expected the device password refused | received: accepted"
+        );
+        provider.enrol(&CHALLENGE, &plain).unwrap();
+        provider.enrol(&CHALLENGE, &plain.accepting_device_password()).unwrap();
+        assert_eq!(provider.enrolled_with_device_password(), [false, true]);
     }
 
     #[test]

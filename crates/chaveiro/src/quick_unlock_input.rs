@@ -114,6 +114,8 @@ mod tests {
             expires_in_seconds: None,
             needs_password_first: false,
             max_age_seconds: 14 * 24 * 3600,
+            login_password: false,
+            key_login_password: None,
             warning: vec!["Your Windows PIN also unlocks the vault.".into(), "Second.".into()],
         }
     }

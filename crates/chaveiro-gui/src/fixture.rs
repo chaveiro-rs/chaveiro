@@ -757,6 +757,8 @@ impl FixtureDaemon {
             expires_in_seconds: enabled.then(|| max_age.saturating_sub(typed_ago)),
             needs_password_first: false,
             max_age_seconds: max_age,
+            login_password: false,
+            key_login_password: None,
             warning: chaveiro_core::quick_unlock::warning(QUICK_UNLOCK_MAX_AGE, true).into(),
         }))
     }
@@ -1128,6 +1130,7 @@ impl FixtureDaemon {
             sync_interval: "5m".to_owned(),
             quick_unlock_max_age: "7d".to_owned(),
             quick_unlock_after_restart: false,
+            quick_unlock_login_password: false,
         };
         let vaults = if status.vaults.len() > 1 {
             status
@@ -3208,6 +3211,9 @@ fn apply_setting(settings: &mut ConfigSettings, edit: &SettingEdit) -> Option<(S
                 "quick_unlock_after_restart" => {
                     swap_flag(&mut vault.quick_unlock_after_restart, false)
                 }
+                "quick_unlock_login_password" => {
+                    swap_flag(&mut vault.quick_unlock_login_password, false)
+                }
                 "relock_on" => {
                     let new = match &edit.value {
                         Some(SettingValue::List(events)) => events.clone(),
@@ -3240,7 +3246,9 @@ fn setting_loosens(setting: &str, was: &str, is: &str) -> bool {
     match key {
         "lock_after" | "burst" | "clipboard_clear" | "quick_unlock_max_age" => time(is) > time(was),
         "cli_gate" => gate(is) < gate(was),
-        "allow_screen_capture" | "quick_unlock_after_restart" => is == "true",
+        "allow_screen_capture" | "quick_unlock_after_restart" | "quick_unlock_login_password" => {
+            is == "true"
+        }
         "relock_on" => {
             let events = |text: &str| -> Vec<String> {
                 text.trim_matches(['[', ']']).split(", ").map(str::to_owned).collect()

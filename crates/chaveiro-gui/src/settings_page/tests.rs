@@ -18,7 +18,16 @@ fn work_vault() -> SettingsVault {
         sync_interval: "30m".to_owned(),
         quick_unlock_max_age: "14d".to_owned(),
         quick_unlock_after_restart: true,
+        quick_unlock_login_password: false,
     }
+}
+
+/// The page of a Mac, whose vaults may take the login password for quick unlock, over
+/// the settings of [`settings`].
+fn loaded_page_on(mechanism: Mechanism) -> SettingsPage {
+    let mut page = loaded_page();
+    page.mechanism = mechanism;
+    page
 }
 
 fn settings() -> ConfigSettings {
@@ -157,6 +166,71 @@ fn a_tightening_change_is_not_marked() {
             ("Fields read from the command line: A click → The master password".to_owned(), false)
         ]
     );
+}
+
+#[test]
+fn only_touch_id_offers_the_login_password_row() {
+    for (mechanism, offered) in [(Mechanism::TouchId, true), (Mechanism::WindowsHello, false)] {
+        let page = loaded_page_on(mechanism);
+        let labels: Vec<String> =
+            page.view(None).rows.iter().map(|row| row.label.clone()).collect();
+        let shown = labels.iter().filter(|label| *label == "Quick unlock with the login password");
+        assert_eq!(
+            shown.count(),
+            if offered { 2 } else { 0 },
+            "({mechanism:?}): expected one row per vault when offered, none otherwise | \
+             received: {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn the_login_password_row_says_what_it_gives_up() {
+    let page = loaded_page_on(Mechanism::TouchId);
+    let view = page.view(None);
+    let shown = &view.rows[row(&page, "Vault work", "Quick unlock with the login password")];
+    assert_eq!((shown.kind, shown.on), (SettingRowKind::Toggle, false), "(default): off");
+    for consequence in [
+        "anyone who knows this Mac's login password can unlock the vault without the master \
+         password",
+        "a new fingerprint no longer turns quick unlock off",
+    ] {
+        assert!(
+            shown.note.contains(consequence),
+            "(note of the row): expected {consequence:?} | received: {:?}",
+            shown.note
+        );
+    }
+}
+
+#[test]
+fn turning_the_login_password_on_is_marked_as_asked_first_and_off_is_not() {
+    let mut page = loaded_page_on(Mechanism::TouchId);
+    let toggle = row(&page, "Vault work", "Quick unlock with the login password");
+    page.edit(toggle, SettingsInput::Flag(true));
+    let view = page.view(None);
+    assert!(view.rows[toggle].changed && view.rows[toggle].loosens);
+    assert_eq!(view.changes, [("Quick unlock with the login password: off → on".to_owned(), true)]);
+    assert_eq!(
+        page.save(),
+        Some(vec![SettingEdit {
+            setting: "vaults.work.quick_unlock_login_password".to_owned(),
+            value: Some(SettingValue::Flag(true)),
+        }])
+    );
+
+    // The agent read it back on; turning it off again loosens nothing.
+    let mut written = settings();
+    written.vaults[0].quick_unlock_login_password = true;
+    page.saved(Ok(Response::SettingsSet {
+        settings: Box::new(written),
+        changes: vec!["vaults.work.quick_unlock_login_password false → true".to_owned()],
+    }));
+    let toggle = row(&page, "Vault work", "Quick unlock with the login password");
+    assert!(page.view(None).rows[toggle].on, "(after the read back): expected on");
+    page.edit(toggle, SettingsInput::Flag(false));
+    let view = page.view(None);
+    assert!(view.rows[toggle].changed && !view.rows[toggle].loosens);
 }
 
 #[test]

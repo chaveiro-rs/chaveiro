@@ -2338,11 +2338,16 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         Some(unrecognized_warning())
     } else if matches!(action, Action::ReloadConfiguration { .. }) {
         Some(reload_warning())
-    } else if let Action::EnableQuickUnlock { max_age_seconds, password_after_restart } = action {
+    } else if let Action::EnableQuickUnlock {
+        max_age_seconds,
+        password_after_restart,
+        login_password,
+    } = action
+    {
         // What the user gives up. The English is the text the command line and the window
         // show too (`chaveiro_core::quick_unlock::warning`); here it is worded from the
         // same facts, so the dialog can say it in its own language.
-        return quick_unlock_warning(*max_age_seconds, *password_after_restart)
+        return quick_unlock_warning(*max_age_seconds, *password_after_restart, *login_password)
             .into_iter()
             .chain(about_origin.map(str::to_owned))
             .collect::<Vec<_>>()
@@ -2401,24 +2406,42 @@ fn quick_unlock_headline(touch_id: bool) -> String {
 
 /// The three sentences the dialog shows before quick unlock is turned on. `after_restart`
 /// is `quick_unlock_after_restart`: when it is off, the last sentence adds that a restart
-/// needs the password first.
-fn quick_unlock_warning(max_age_seconds: u64, password_after_restart: bool) -> [String; 3] {
-    quick_unlock_warning_for(cfg!(target_os = "macos"), max_age_seconds, password_after_restart)
+/// needs the password first. `login_password` is `quick_unlock_login_password`: the Touch ID
+/// key then also opens with the Mac's login password.
+fn quick_unlock_warning(
+    max_age_seconds: u64,
+    password_after_restart: bool,
+    login_password: bool,
+) -> [String; 3] {
+    quick_unlock_warning_for(
+        cfg!(target_os = "macos"),
+        max_age_seconds,
+        password_after_restart,
+        login_password,
+    )
 }
 
 /// [`quick_unlock_warning`] for Touch ID (`touch_id`) or for Windows Hello: the dialog runs
-/// on the machine whose daemon opens the vault, and that machine has one of them.
+/// on the machine whose daemon opens the vault, and that machine has one of them. Windows
+/// Hello has no login password choice and ignores `login_password`.
 fn quick_unlock_warning_for(
     touch_id: bool,
     max_age_seconds: u64,
     password_after_restart: bool,
+    login_password: bool,
 ) -> [String; 3] {
     let age = quick_unlock_age(max_age_seconds);
     let (about_who_unlocks, about_who_can_ask) = if touch_id {
         (
-            tr!(
-                "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns quick unlock off."
-            ),
+            if login_password {
+                tr!(
+                    "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks the vault without the master password. A new fingerprint no longer turns quick unlock off."
+                )
+            } else {
+                tr!(
+                    "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns quick unlock off."
+                )
+            },
             tr!(
                 "Any program you run can start the Touch ID prompt, which does not say who asks. Touch the sensor only after you asked chaveiro to unlock."
             ),
@@ -3282,6 +3305,7 @@ mod tests {
                 Action::EnableQuickUnlock {
                     max_age_seconds: 14 * 86_400,
                     password_after_restart: false,
+                    login_password: false,
                 },
             )
         };
@@ -3297,7 +3321,7 @@ mod tests {
         } else {
             chaveiro_core::quick_unlock::Mechanism::WindowsHello
         };
-        let expected = mechanism.warning(Duration::from_secs(14 * 86_400), true);
+        let expected = mechanism.warning(Duration::from_secs(14 * 86_400), true, false);
         assert_eq!(view.warning, expected.join(" "));
         assert!(view.warning.contains("after 14 days"), "(warning): received {}", view.warning);
         assert!(!view.offers_hello, "(turning it on): expected the password field first");
@@ -3314,16 +3338,57 @@ mod tests {
         ] {
             assert_eq!(quick_unlock_headline(touch_id), headline);
             for (restart_needs_password, after_restart) in [(true, false), (false, true)] {
-                let expected = mechanism.warning(Duration::from_secs(14 * 86_400), after_restart);
-                let shown = quick_unlock_warning_for(touch_id, 14 * 86_400, restart_needs_password);
-                assert_eq!(
-                    shown.as_slice(),
-                    expected.as_slice(),
-                    "({mechanism:?}, restart needs password {restart_needs_password}): expected \
-                     the words the command line shows"
-                );
+                for login_password in [false, true] {
+                    let expected = mechanism.warning(
+                        Duration::from_secs(14 * 86_400),
+                        after_restart,
+                        login_password,
+                    );
+                    let shown = quick_unlock_warning_for(
+                        touch_id,
+                        14 * 86_400,
+                        restart_needs_password,
+                        login_password,
+                    );
+                    assert_eq!(
+                        shown.as_slice(),
+                        expected.as_slice(),
+                        "({mechanism:?}, restart needs password {restart_needs_password}, login \
+                         password {login_password}): expected the words the command line shows"
+                    );
+                }
             }
         }
+    }
+
+    #[test]
+    fn the_login_password_warning_of_the_dialog_is_in_both_languages() {
+        use chaveiro_i18n::Language::{BrazilianPortuguese, English};
+        let english = speaking(English, || quick_unlock_warning_for(true, 1_209_600, false, true));
+        assert!(
+            english[0].contains("anyone who knows its login password")
+                && english[0].contains("without the master password")
+                && english[0].contains("A new fingerprint no longer turns quick unlock off"),
+            "(en): expected both consequences | received: {:?}",
+            english[0]
+        );
+        let portuguese = speaking(BrazilianPortuguese, || {
+            quick_unlock_warning_for(true, 1_209_600, false, true)
+        });
+        assert!(
+            portuguese[0].contains("senha de login")
+                && portuguese[0].contains("sem a senha mestra")
+                && portuguese[0].contains("digital nova"),
+            "(pt-BR): expected both consequences in Portuguese | received: {:?}",
+            portuguese[0]
+        );
+        assert_ne!(portuguese[0], english[0], "(pt-BR): expected a translation");
+        // Only the first sentence changes with the setting.
+        let plain = speaking(BrazilianPortuguese, || {
+            quick_unlock_warning_for(true, 1_209_600, false, false)
+        });
+        assert_eq!(portuguese[1..], plain[1..]);
+        assert_ne!(portuguese[0], plain[0]);
     }
 
     #[test]
@@ -6502,9 +6567,10 @@ mod tests {
     #[test]
     fn the_quick_unlock_warning_keeps_every_consequence_in_both_languages() {
         use chaveiro_i18n::Language::{BrazilianPortuguese, English};
-        let with_restart = speaking(BrazilianPortuguese, || quick_unlock_warning(1_209_600, true));
+        let with_restart =
+            speaking(BrazilianPortuguese, || quick_unlock_warning(1_209_600, true, false));
         let without_restart =
-            speaking(BrazilianPortuguese, || quick_unlock_warning(1_209_600, false));
+            speaking(BrazilianPortuguese, || quick_unlock_warning(1_209_600, false, false));
         // The first two sentences do not depend on the restart; the third says it only when
         // the password comes first after one.
         assert_eq!(with_restart[..2], without_restart[..2], "(pt-BR, first sentences)");
@@ -6520,10 +6586,14 @@ mod tests {
         );
         // The English is the text the command line and the window show too.
         for password_after_restart in [true, false] {
-            let dialog =
-                speaking(English, || quick_unlock_warning(1_209_600, password_after_restart));
-            let shared = chaveiro_core::quick_unlock::Mechanism::of_this_system()
-                .warning(Duration::from_secs(1_209_600), !password_after_restart);
+            let dialog = speaking(English, || {
+                quick_unlock_warning(1_209_600, password_after_restart, false)
+            });
+            let shared = chaveiro_core::quick_unlock::Mechanism::of_this_system().warning(
+                Duration::from_secs(1_209_600),
+                !password_after_restart,
+                false,
+            );
             assert_eq!(dialog, shared, "(en, password after restart {password_after_restart})");
         }
     }

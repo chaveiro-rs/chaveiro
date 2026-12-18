@@ -22,6 +22,7 @@
 //! | `….clipboard_clear`    | a copied secret stays longer                               |
 //! | `….quick_unlock_max_age` | quick unlock goes on longer without the password         |
 //! | `….quick_unlock_after_restart` | it goes from `false` to `true`                     |
+//! | `….quick_unlock_login_password` | it goes from `false` to `true`: the Mac's login password then opens the vault |
 //!
 //! A setting the file leaves out counts at its default, so removing a vault's table from
 //! the file is read as each of its settings going back to its default, and a vault added
@@ -176,6 +177,8 @@ pub struct VaultSettings {
     pub quick_unlock_max_age: Duration,
     /// `quick_unlock_after_restart`.
     pub quick_unlock_after_restart: bool,
+    /// `quick_unlock_login_password`.
+    pub quick_unlock_login_password: bool,
 }
 
 impl VaultSettings {
@@ -200,6 +203,8 @@ impl VaultSettings {
             quick_unlock_max_age: approved.quick_unlock_max_age.min(wanted.quick_unlock_max_age),
             quick_unlock_after_restart: approved.quick_unlock_after_restart
                 && wanted.quick_unlock_after_restart,
+            quick_unlock_login_password: approved.quick_unlock_login_password
+                && wanted.quick_unlock_login_password,
         }
     }
 
@@ -213,6 +218,7 @@ impl VaultSettings {
             clipboard_clear: VaultConfig::DEFAULT_CLIPBOARD_CLEAR,
             quick_unlock_max_age: VaultConfig::DEFAULT_QUICK_UNLOCK_MAX_AGE,
             quick_unlock_after_restart: VaultConfig::DEFAULT_QUICK_UNLOCK_AFTER_RESTART,
+            quick_unlock_login_password: VaultConfig::DEFAULT_QUICK_UNLOCK_LOGIN_PASSWORD,
         }
     }
 
@@ -226,6 +232,7 @@ impl VaultSettings {
             clipboard_clear: vault.clipboard_clear,
             quick_unlock_max_age: vault.quick_unlock_max_age,
             quick_unlock_after_restart: vault.quick_unlock_after_restart,
+            quick_unlock_login_password: vault.quick_unlock_login_password,
         }
     }
 
@@ -237,6 +244,7 @@ impl VaultSettings {
         vault.clipboard_clear = self.clipboard_clear;
         vault.quick_unlock_max_age = self.quick_unlock_max_age;
         vault.quick_unlock_after_restart = self.quick_unlock_after_restart;
+        vault.quick_unlock_login_password = self.quick_unlock_login_password;
     }
 
     /// Adds to `changes` the settings that differ from these to `new`, named under `table`.
@@ -280,6 +288,14 @@ impl VaultSettings {
             self.quick_unlock_after_restart.to_string(),
             new.quick_unlock_after_restart.to_string(),
             new.quick_unlock_after_restart && !self.quick_unlock_after_restart,
+        );
+        // Anyone who knows the Mac's login password opens the vault, and a new fingerprint
+        // stops turning quick unlock off: only the `false` to `true` move gives that up.
+        compare(
+            "quick_unlock_login_password",
+            self.quick_unlock_login_password.to_string(),
+            new.quick_unlock_login_password.to_string(),
+            new.quick_unlock_login_password && !self.quick_unlock_login_password,
         );
     }
 }
@@ -486,6 +502,18 @@ mod tests {
                 "quick_unlock_after_restart = false\n",
                 false,
             ),
+            (
+                "vault.quick_unlock_login_password",
+                "quick_unlock_login_password = false\n",
+                "quick_unlock_login_password = true\n",
+                true,
+            ),
+            (
+                "vault.quick_unlock_login_password",
+                "quick_unlock_login_password = true\n",
+                "quick_unlock_login_password = false\n",
+                false,
+            ),
         ];
         for (setting, old, new, loosens) in rows {
             // Agent settings are whole files; vault ones go under one [vault] table.
@@ -517,6 +545,13 @@ mod tests {
         assert_eq!(
             changes(&off, VAULT),
             [row("vault.quick_unlock_after_restart", "false", "true", true)]
+        );
+        // The login password is on only when the file says so: taking the line out turns it
+        // off, which tightens.
+        let on = format!("{VAULT}quick_unlock_login_password = true\n");
+        assert_eq!(
+            changes(&on, VAULT),
+            [row("vault.quick_unlock_login_password", "true", "false", false)]
         );
     }
 
@@ -560,12 +595,14 @@ mod tests {
         let strict = format!(
             "[agent]\nburst = \"30s\"\nallow_screen_capture = false\n{VAULT}cli_gate = \"master\"\nlock_after = \"5m\"\n\
              relock_on = [\"screen-lock\"]\nclipboard_clear = \"10s\"\n\
-             quick_unlock_max_age = \"1d\"\nquick_unlock_after_restart = false\n"
+             quick_unlock_max_age = \"1d\"\nquick_unlock_after_restart = false\n\
+             quick_unlock_login_password = false\n"
         );
         let loose = format!(
             "[agent]\nburst = \"5m\"\nallow_screen_capture = true\n{VAULT}cli_gate = \"none\"\nlock_after = \"never\"\n\
              relock_on = [\"suspend\"]\nclipboard_clear = \"5m\"\n\
-             quick_unlock_max_age = \"30d\"\nquick_unlock_after_restart = true\n"
+             quick_unlock_max_age = \"30d\"\nquick_unlock_after_restart = true\n\
+             quick_unlock_login_password = true\n"
         );
         for (approved, wanted) in [(&strict, &loose), (&loose, &strict), (&strict, &strict)] {
             let (approved, wanted) = (config(approved), config(wanted));

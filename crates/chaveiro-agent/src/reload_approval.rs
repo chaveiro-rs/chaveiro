@@ -256,13 +256,13 @@ pub(crate) fn reload(state: &DaemonState, caller: &Caller<'_>) -> Response {
         }
     };
     let outcome = match approve_loosening(state, caller, &config, PrompterCounts::Yes) {
-        LooseningVerdict::Nothing => return reloaded(state, config, text),
+        LooseningVerdict::Nothing => return reloaded(state, caller, config, text),
         LooseningVerdict::Asked(asked) => {
             asked.record(state, caller, RELOAD_PURPOSE_PREFIX);
             // The text read and shown, not the file read again: it may have changed while
             // the dialog was open.
             if asked.accepted() {
-                return reloaded(state, config, text);
+                return reloaded(state, caller, config, text);
             }
             asked.outcome
         }
@@ -375,8 +375,16 @@ pub(crate) fn approve_loosening(
     })
 }
 
-fn reloaded(state: &DaemonState, config: Config, text: Option<String>) -> Response {
+fn reloaded(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    config: Config,
+    text: Option<String>,
+) -> Response {
+    let before = state.config_in_effect();
     let keys = state.load(config, text);
+    // A Touch ID key that takes the login password the file no longer allows is not kept.
+    crate::settings_edit::withdraw_login_password_keys(state, caller, &before);
     Response::Reloaded { keys: count(keys), problems: problems(&state.problems(), Vec::new()) }
 }
 

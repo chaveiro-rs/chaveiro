@@ -278,7 +278,10 @@ fn edit(
             format!("({path}): the edit was written, and the agent could not load it: {errors}"),
         )
     })?;
+    let before = state.config_in_effect();
     state.load_edited(config, Some(rewrite.text));
+    // The file may carry a hand edit besides this one, as a reload would.
+    crate::settings_edit::withdraw_login_password_keys(state, caller, &before);
     let fingerprint = &status.public.fingerprint;
     state
         .agent

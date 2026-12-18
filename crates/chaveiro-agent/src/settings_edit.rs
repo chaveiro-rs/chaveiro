@@ -17,6 +17,7 @@ use chaveiro_core::config::{Config, VaultSource};
 use chaveiro_core::config_loosening::{SETTINGS_PURPOSE_PREFIX, setting_changes};
 use chaveiro_core::duration::format_duration;
 use chaveiro_core::engine::Prompter;
+use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_core::settings_edit::{
     SettingEdit, SettingValue, SettingsEditError, rewrite_settings,
 };
@@ -27,11 +28,14 @@ use chaveiro_proto::{
 };
 
 use crate::control::Caller;
-use crate::daemon::DaemonState;
+use crate::daemon::{DaemonState, OpenVault};
 use crate::reload_approval::{
     LooseningVerdict, PrompterCounts, approve_loosening, approves_with_a_click,
 };
-use crate::vault::commands::{audit_outcome_of, not_answered, vault_event};
+use crate::vault::commands::{
+    audit_outcome_of, disable_quick_unlock, enable_quick_unlock, not_answered,
+    quick_unlock_status_of, vault_event,
+};
 
 /// Answers `settings`: the configuration in force.
 pub(crate) fn settings(state: &DaemonState) -> Response {
@@ -73,8 +77,118 @@ pub(crate) fn settings_of(state: &DaemonState) -> ConfigSettings {
                 sync_interval: format_duration(vault.sync_interval),
                 quick_unlock_max_age: format_duration(vault.quick_unlock_max_age),
                 quick_unlock_after_restart: vault.quick_unlock_after_restart,
+                quick_unlock_login_password: vault.quick_unlock_login_password,
             })
             .collect(),
+    }
+}
+
+/// The reason a vault of `config` that `in_effect` did not ask for the Mac's login password
+/// now does, when its quick unlock system has no such choice. The page shows the row on a Mac
+/// only; this is the agent's own check, for a client that sends the setting anyway.
+fn login_password_refusal(
+    state: &DaemonState,
+    in_effect: &Config,
+    config: &Config,
+) -> Option<String> {
+    config.vaults.iter().find_map(|vault| {
+        let was =
+            in_effect.vault(&vault.name).is_some_and(|before| before.quick_unlock_login_password);
+        if !vault.quick_unlock_login_password || was {
+            return None;
+        }
+        let mechanism = state
+            .vault_for(Some(&vault.name))
+            .map_or_else(|_| Mechanism::of_this_system(), |open| open.quick_unlock.mechanism());
+        chaveiro_core::quick_unlock::login_password_refusal(mechanism)
+            .map(|reason| format!("(vault {}): {reason}", vault.table))
+    })
+}
+
+/// Makes the Touch ID key of each vault whose `quick_unlock_login_password` changed match
+/// the setting, now that the new one is in force: turning quick unlock on again makes a new
+/// key with the new access control, writes its envelope, and only then drops the old one
+/// (the staged keys of [`crate::vault::touch_id`]), so a cancelled dialog or a failed
+/// write leaves the old key working.
+///
+/// A vault that is locked cannot take the password the new envelope needs, and one whose
+/// dialog was cancelled keeps its old key. That is harmless when the setting was turned on:
+/// the old key is the stricter one, and the status says the key differs from the setting.
+/// When the setting was turned off, the old key is the looser one, and the user just refused
+/// what it allows: quick unlock is turned off instead, and the next time it is turned on it
+/// is made without the login password. So is it when the keys cannot be shown to refuse the
+/// login password (their status or material cannot be read): turning off only takes a way
+/// in away.
+fn match_keys_to_settings(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    in_effect: &Config,
+    config: &Config,
+) {
+    for vault in &config.vaults {
+        let wanted = vault.quick_unlock_login_password;
+        let changed = in_effect
+            .vault(&vault.name)
+            .is_some_and(|before| before.quick_unlock_login_password != wanted);
+        if !changed {
+            continue;
+        }
+        // Without an open vault there is no key of the daemon's to change.
+        let Ok(open) = state.vault_for(Some(&vault.name)) else { continue };
+        if open.quick_unlock.mechanism() != Mechanism::TouchId {
+            continue;
+        }
+        if keys_match(state, open, wanted) {
+            continue;
+        }
+        let for_this_vault = Caller { vault: Some(&vault.name), ..*caller };
+        let re_enrolled = open.service.state().is_unlocked()
+            && enable_quick_unlock(state, &for_this_vault).is_ok();
+        if !wanted && !(re_enrolled && keys_match(state, open, false)) {
+            let _ = disable_quick_unlock(state, &for_this_vault);
+        }
+    }
+}
+
+/// Whether the Touch ID keys of `open` are shown to agree with `wanted`: quick unlock is off,
+/// or every key kept was made taking the login password exactly when `wanted` says. A status
+/// or key material that cannot be read shows nothing.
+fn keys_match(state: &DaemonState, open: &OpenVault, wanted: bool) -> bool {
+    quick_unlock_status_of(state, open)
+        .is_ok_and(|held| !held.enabled || held.key_login_password == Some(wanted))
+}
+
+/// After a reload, turns quick unlock off for each Touch ID vault whose configuration in
+/// effect does not ask for the login password while a key it keeps takes it, or, when the
+/// reload is what turned the setting off (`before` asked for it), while its keys cannot be
+/// shown to refuse it. A hand edit that turned the setting off is a refusal of what that key
+/// allows, as it is from the settings page. No dialog: nothing is made, a way in is only
+/// taken away. The setting turned on by hand changes nothing until quick unlock is turned on
+/// again, which the status says.
+pub(crate) fn withdraw_login_password_keys(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    before: &Config,
+) {
+    for vault in &state.config_in_effect().vaults {
+        if vault.quick_unlock_login_password {
+            continue;
+        }
+        let Ok(open) = state.vault_for(Some(&vault.name)) else { continue };
+        if open.quick_unlock.mechanism() != Mechanism::TouchId {
+            continue;
+        }
+        let turned_off =
+            before.vault(&vault.name).is_some_and(|was| was.quick_unlock_login_password);
+        let withdraw = if turned_off {
+            !keys_match(state, open, false)
+        } else {
+            quick_unlock_status_of(state, open)
+                .is_ok_and(|held| held.enabled && held.key_login_password == Some(true))
+        };
+        if withdraw {
+            let _ = disable_quick_unlock(state, &Caller { vault: Some(&vault.name), ..*caller });
+        }
     }
 }
 
@@ -147,6 +261,9 @@ pub(crate) fn set_settings(
     let changes = changes_between(&in_effect, &rewrite.config);
     if changes.is_empty() {
         return Response::SettingsSet { settings: Box::new(settings_of(state)), changes };
+    }
+    if let Some(reason) = login_password_refusal(state, &in_effect, &rewrite.config) {
+        return refused(ErrorCode::NotAllowed, "login-password-unsupported", reason);
     }
 
     // A settings change never names a prompter: one the file already names, unapproved
@@ -264,7 +381,10 @@ pub(crate) fn set_settings(
         }
     }
     // The text approved and written is what is loaded, not the file read again.
-    state.load_edited(rewrite.config, Some(rewrite.text));
+    state.load_edited(rewrite.config.clone(), Some(rewrite.text));
+    // Last, once the file and the settings in force say the new value: the dialog this opens
+    // reads them.
+    match_keys_to_settings(state, caller, &in_effect, &rewrite.config);
     Response::SettingsSet { settings: Box::new(settings_of(state)), changes }
 }
 

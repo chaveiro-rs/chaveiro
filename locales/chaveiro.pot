@@ -909,6 +909,11 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgctxt "row label"
+msgid "login password"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "row label"
 msgid "here"
 msgstr ""
 
@@ -918,6 +923,28 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid "quick unlock"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "setting value"
+msgid "on"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "setting value"
+msgid "off"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "on: the Mac's login password also unlocks the vault"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "off: fingerprints only"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "set to {setting}, but the key held is {key}; turn quick unlock on again to apply it"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs

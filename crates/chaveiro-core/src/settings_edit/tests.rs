@@ -76,6 +76,37 @@ fn a_setting_the_table_did_not_write_is_added_at_its_end() {
 }
 
 #[test]
+fn the_login_password_of_touch_id_is_written_and_read_back_and_default_leaves_the_file() {
+    let on = rewrite(
+        COMMENTED,
+        &[SettingEdit {
+            setting: "vaults.home.quick_unlock_login_password".to_owned(),
+            value: SettingValue::Flag(true),
+        }],
+    );
+    let expected = COMMENTED.replace(
+        "path = \"~/home.kdbx\"\n",
+        "path = \"~/home.kdbx\"\nquick_unlock_login_password = true\n",
+    );
+    assert_text("login password on", &on.text, &expected);
+    assert!(on.config.vault("home").unwrap().quick_unlock_login_password);
+    assert!(
+        !on.config.vault("work").unwrap().quick_unlock_login_password,
+        "(vaults.work.quick_unlock_login_password): expected off | received: on"
+    );
+
+    let back = rewrite(
+        &on.text,
+        &[SettingEdit {
+            setting: "vaults.home.quick_unlock_login_password".to_owned(),
+            value: SettingValue::Default,
+        }],
+    );
+    assert_text("login password back to its default", &back.text, COMMENTED);
+    assert!(!back.config.vault("home").unwrap().quick_unlock_login_password);
+}
+
+#[test]
 fn a_setting_set_back_to_its_default_leaves_the_file() {
     let received = rewrite(
         COMMENTED,
