@@ -56,6 +56,9 @@ protects against.
 5. The `publish-update-feed` workflow runs. Check it with `gh run list
    --workflow publish-update-feed.yml`, then `curl -fsS
    https://chaveiro-rs.github.io/chaveiro/updates/stable.json` (or `beta.json`).
+6. For a stable release, publish the package-manager files to Homebrew, the AUR and winget:
+   [Publishing to Homebrew, the AUR and winget](packaging.md). It is by hand and never from
+   CI, and it has nothing to do with the manifest signature.
 
 If the workflow fails, the release is public but it is not in the feed, which keeps what it
 had. The error names the cause: no signature, a key that is not in

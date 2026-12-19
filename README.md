@@ -139,6 +139,8 @@ The pictures show the sample data in `crates/chaveiro-gui/fixtures` and
   system, and what is out of scope.
 - [Signing a release](docs/release-signing.md): for the maintainer; the signed update
   manifest, the update feed and the keys.
+- [Publishing to Homebrew, the AUR and winget](docs/packaging.md): for the maintainer; the
+  rendered cask, PKGBUILD and manifests, and how each is published.
 
 ## What works
 
