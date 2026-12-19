@@ -68,7 +68,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::config::{Config, VaultConfig, VaultSource, default_file_key_policy};
+use chaveiro_core::config::{
+    Config, UpdateConfig, VaultConfig, VaultSource, default_file_key_policy,
+};
 use chaveiro_core::config_loosening::{SecuritySettings, VaultSettings};
 use chaveiro_core::duration::{format_duration, parse_duration};
 use chaveiro_core::engine::{Prompter, Protection};
@@ -413,6 +415,52 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// `[update]`, each value in the configuration's own syntax.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovedUpdate {
+    check: bool,
+    channel: String,
+    install: String,
+}
+
+impl Default for ApprovedUpdate {
+    /// What a record written before `[update]` existed approved: the defaults.
+    fn default() -> Self {
+        Self::of(&UpdateConfig::default())
+    }
+}
+
+impl ApprovedUpdate {
+    fn of(update: &UpdateConfig) -> Self {
+        Self {
+            check: update.check,
+            channel: update.channel.as_str().to_owned(),
+            install: update.install.as_str().to_owned(),
+        }
+    }
+
+    /// For `skip_serializing_if`: a record at the defaults serializes as it did before the
+    /// table existed, so its MAC, computed over the serialization, holds.
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn to_config(&self) -> Result<UpdateConfig, String> {
+        Ok(UpdateConfig {
+            check: self.check,
+            channel: self
+                .channel
+                .parse()
+                .map_err(|message| format!("(update.channel): {message}"))?,
+            install: self
+                .install
+                .parse()
+                .map_err(|message| format!("(update.install): {message}"))?,
+        })
+    }
+}
+
 /// The settings of one vault, each at its default when the file had no table for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -493,6 +541,10 @@ impl ApprovedVault {
 pub(crate) struct Approved {
     keys: Vec<ApprovedKey>,
     agent: ApprovedAgent,
+    /// `[update]`. A record written before the table existed has none, and approved the
+    /// defaults; one at the defaults is left out, so it serializes as it did.
+    #[serde(default, skip_serializing_if = "ApprovedUpdate::is_default")]
+    update: ApprovedUpdate,
     /// The vault called `default`: the one of a `[vault]` table, or `[vaults.default]`.
     /// Left out for a file without it, so a vault added later counts as added. A record
     /// written before a file could name several vaults always has it, at the defaults for
@@ -525,6 +577,7 @@ impl Approved {
                 prompter: config.agent.prompter.clone(),
                 allow_screen_capture: settings.allow_screen_capture,
             },
+            update: ApprovedUpdate::of(&settings.update),
             vault: settings.vaults.get(VaultConfig::DEFAULT_NAME).map(|vault| {
                 ApprovedVault::of(vault, settings.sources.get(VaultConfig::DEFAULT_NAME).cloned())
             }),
@@ -590,6 +643,7 @@ impl Approved {
         Ok(SecuritySettings {
             burst,
             allow_screen_capture: self.agent.allow_screen_capture,
+            update: self.update.to_config()?,
             vaults,
             sources,
             labels,
