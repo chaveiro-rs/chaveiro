@@ -666,6 +666,8 @@ fn status(state: &DaemonState) -> DaemonStatus {
             &chaveiro_update::signers::TrustedSigners::embedded(),
             env!("CARGO_PKG_VERSION"),
         ),
+        // What `chaveiro update apply` must obey: the setting held to the approved one.
+        update_install: Some(state.config_in_effect().update.install.as_str().to_owned()),
         // The default vault, or the first, for the clients that read one; then all of them.
         vault: state.default_or_first_vault().map(|vault| commands::status_of(state, vault)),
         vaults: state.vaults.iter().map(|vault| commands::row_of(state, vault)).collect(),

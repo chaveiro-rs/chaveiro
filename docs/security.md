@@ -3116,9 +3116,16 @@ replaces a program (a running agent is never replaced), unpacks the archive with
 path checks (no links, nothing outside the archive's top directory, bounded size) and
 swaps each program with its new file in one step where the system can (a rename of the old
 one aside and of the new one in otherwise), undoing the steps if one fails, and keeps the old
-files and names where when even the undo fails. The agent that starts
+files and names where when even the undo fails. It holds the update lock for the whole run,
+so two applies never replace the programs at once, refuses to run elevated while an agent
+is up (a child of an elevated process would start the agent elevated), and on Linux stops the
+agent's systemd user service first and looks again after the install, so the service
+manager does not start a killed agent in the middle of the swap. The agent that starts
 afterwards starts locked, and `apply` reports success only after asking it. The agent never
-runs `apply`: installing is always your command.
+runs `apply`: installing is always your command. `[update].install` is read from the
+running agent, which reports the value you approved (`update_install` in its status), and not
+from `config.toml`, so a program that can write the file cannot make `apply` skip its
+question; with no agent to ask, `apply` asks.
 
 The agent holds unlocked keys, so it has no network code for this. Once a day it starts
 `chaveiro update check`, which has the HTTPS client, and reads what that left in the state
