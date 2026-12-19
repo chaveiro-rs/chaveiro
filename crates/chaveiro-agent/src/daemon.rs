@@ -1125,9 +1125,9 @@ pub struct Replacements {
     /// The Secure Enclave the Secure Enclave keys are served from and made in, instead of
     /// the Mac's.
     pub enclave: Option<Arc<dyn EnclaveKeys>>,
-    /// When the daemon looks at the update feed and what runs the check, instead of
-    /// `chaveiro update check` beside this executable, first looked at ten minutes after the
-    /// start.
+    /// When the daemon looks at the update feed and what runs the check. `None`, the default,
+    /// starts no daily check: a test that does not care must not be able to start the real
+    /// `chaveiro` ten minutes in. The agent program asks for [`UpdateCheckPlan::system`].
     pub update_check: Option<UpdateCheckPlan>,
 }
 
@@ -2035,11 +2035,10 @@ impl Daemon {
 
         // The daily look at the update feed, which `chaveiro update check` makes: the agent
         // starts that program and reads what it kept, and has no network code of its own.
-        update_check::start(
-            DaemonSchedule(Arc::downgrade(&state)),
-            update_check.unwrap_or_else(UpdateCheckPlan::system),
-        )
-        .map_err(StartError::Thread)?;
+        if let Some(plan) = update_check {
+            update_check::start(DaemonSchedule(Arc::downgrade(&state)), plan)
+                .map_err(StartError::Thread)?;
+        }
 
         let session_monitor = start_session_monitor(&state);
         Ok(Self { state, stopped, listeners, _session_monitor: session_monitor })
@@ -2460,6 +2459,47 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Counts the checks it is asked to run, and runs none.
+    struct CountedChecks(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl update_check::UpdateCheckRunner for CountedChecks {
+        fn run_check(&self, _channel: chaveiro_core::config::UpdateChannel) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn no_replacements_means_no_daily_check_and_a_plan_given_is_the_one_that_runs() {
+        // The default must not start the real `chaveiro` from a test, ten minutes in.
+        assert!(
+            Replacements::default().update_check.is_none(),
+            "(Replacements::default().update_check): expected no plan, so no daily check"
+        );
+
+        let sandbox = Sandbox::new("update-check-plan", &config_with_key("work"));
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replacements = Replacements {
+            approver: headless(),
+            update_check: Some(UpdateCheckPlan {
+                runner: Box::new(CountedChecks(Arc::clone(&runs))),
+                first_look_after: Duration::ZERO,
+                look_every: Duration::from_millis(20),
+            }),
+            ..Replacements::default()
+        };
+        let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while runs.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "(checks run by the plan given): expected exactly one in the day"
+        );
     }
 
     #[test]
