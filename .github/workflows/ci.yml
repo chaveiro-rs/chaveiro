@@ -191,6 +191,12 @@ jobs:
   # a pointer left behind by a value the unoptimized build happens not to move, shows here.
   # Compiling took nine of its ten minutes, so the build is split in two jobs per system:
   # the window and the dialog, and the rest. Our crates get the same features either way.
+  #
+  # On macOS only the rest runs here. The window and the dialog draw on a headless platform
+  # with fakes for the system, and own no code built only for macOS: what they say about
+  # Touch ID is a `cfg!` choice of text, run in debug by the test job. What a macOS build
+  # of them adds is optimized arm64 code, which an arm64 Linux runner gives without one of
+  # the five concurrent macOS jobs. The release workflow builds both crates for macOS.
   test-release:
     name: test-release (${{ matrix.os }}, ${{ matrix.group.name }})
     strategy:
@@ -204,6 +210,16 @@ jobs:
           - name: the rest
             id: rest
             packages: --workspace --exclude chaveiro-gui --exclude chaveiro-prompt
+        exclude:
+          - os: macos-latest
+            group:
+              id: window
+        include:
+          - os: ubuntu-24.04-arm
+            group:
+              name: window and dialog
+              id: window
+              packages: -p chaveiro-gui -p chaveiro-prompt
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
