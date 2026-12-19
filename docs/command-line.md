@@ -1976,6 +1976,10 @@ not touch the network. In this order:
    no `--yes` the command stops. `"when-locked"` does not ask, and refuses unless no agent is
    running or it holds nothing unlocked (an agent that does not answer counts as holding
    something).
+   Run it as yourself, not from an elevated shell: a process that is elevated would start
+   the agent elevated too, so when an agent is running and `apply` is elevated it stops
+   before it asks or stops anything, and says to run it from a normal terminal. The MSI
+   asks for its own elevation (step 4).
 3. It stops the agent as `chaveiro stop --force` does and checks that nothing answers on the
    control endpoint any more. A running agent is never replaced: if it is still there, the
    command stops and nothing is changed.

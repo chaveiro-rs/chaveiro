@@ -22,6 +22,7 @@ use chaveiro_platform::autostart::{self, AutostartState};
 use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_platform::process::ChildRequest;
+use chaveiro_platform::self_update::is_elevated;
 use chaveiro_platform::terminal::{ControllingTerminal, Echo, TerminalDevice, read_line};
 use chaveiro_proto::{Client, Request, Response, VaultState};
 use chaveiro_update::apply::{
@@ -258,6 +259,18 @@ fn state_of(control: &Endpoint) -> AgentState {
     }
 }
 
+/// Why the agent may not be started from this process, when it is elevated: a child of an
+/// elevated process runs elevated, and an agent that holds keys must not.
+fn start_refusal(elevated: bool) -> Result<(), String> {
+    if elevated {
+        return Err("this command runs as an administrator (or root), and the agent it starts \
+                    would too. Run `chaveiro update apply` from a normal terminal, as the user the \
+                    agent belongs to; the MSI asks for the elevation it needs by itself"
+            .to_owned());
+    }
+    Ok(())
+}
+
 impl AgentControl for RealAgent {
     fn state(&self) -> AgentState {
         // Asked away from this thread: an agent that hangs holds a call for good.
@@ -277,7 +290,12 @@ impl AgentControl for RealAgent {
         force_stop(&access, &FORCE_STOP_WAITS).map(|_| ())
     }
 
+    fn can_start(&self) -> Result<(), String> {
+        start_refusal(is_elevated())
+    }
+
     fn start(&self) -> Result<(), String> {
+        start_refusal(is_elevated())?;
         // The login registration, when there is one, starts it the way the system does;
         // otherwise it is started detached, as `autostart enable` does on Windows.
         let registered = matches!(autostart::status(), Ok(AutostartState::Registered { .. }));
@@ -680,6 +698,16 @@ mod tests {
             error.contains("expected to make the installer's log"),
             "(second log of the same name): expected a refusal | received: {error}"
         );
+    }
+
+    #[test]
+    fn an_elevated_process_does_not_start_the_agent_and_a_normal_one_may() {
+        let refusal = start_refusal(true).unwrap_err();
+        assert!(
+            refusal.contains("runs as an administrator") && refusal.contains("normal terminal"),
+            "(elevated): expected the reason and what to do | received: {refusal}"
+        );
+        assert_eq!(start_refusal(false), Ok(()), "(not elevated): expected no refusal");
     }
 
     #[test]
