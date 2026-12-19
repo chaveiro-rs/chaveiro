@@ -226,9 +226,21 @@ jobs:
           - name: window and dialog
             id: window
             packages: -p chaveiro-gui -p chaveiro-prompt
+          # The agent's tests are the last unit of the build and run for minutes, so they are
+          # their own job. Cargo resolves features per invocation, and the split keeps them as
+          # the single invocation had them: `chaveiro-clipboard` shares dependency features with
+          # the agent and goes along, with the `fake` feature the CLI's dev-dependencies turned
+          # on; the remainder takes the two `test-support` features that the agent's
+          # dev-dependencies turned on for the platform and SSH crates. The agent group builds
+          # `chaveiro-update` without `network`, as the shipped agent does.
+          # .github/scripts/test_ci_partitions.py checks that every package runs once.
+          - name: agent
+            id: agent
+            packages: -p chaveiro-agent -p chaveiro-clipboard --features chaveiro-clipboard/fake
+          # Every package no other group names, so a new crate is tested without an edit here.
           - name: the rest
             id: rest
-            packages: --workspace --exclude chaveiro-gui --exclude chaveiro-prompt
+            packages: --workspace --exclude chaveiro-gui --exclude chaveiro-prompt --exclude chaveiro-agent --exclude chaveiro-clipboard --features chaveiro-platform/test-support,chaveiro-ssh/test-support
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
