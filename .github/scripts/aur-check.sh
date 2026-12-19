@@ -28,13 +28,15 @@ fail() {
 if [[ ${1:-} == --as-builder ]]; then
   repository=$2
   work=$3
-  python3 "$repository/.github/scripts/package_testing/fake_release.py" "$work/release" "$version" > /dev/null
-  codes=()
-  while IFS= read -r line; do codes+=(--product-code "$line"); done < "$work/release/PRODUCT-CODES"
+  # The download base ends in /v<version>/ as GitHub's does, so the files go in that directory;
   # file:// makes makepkg fetch the stand-in archives where a real run fetches GitHub's.
+  release="$work/downloads/v$version"
+  python3 "$repository/.github/scripts/package_testing/fake_release.py" "$release" "$version" > /dev/null
+  codes=()
+  while IFS= read -r line; do codes+=(--product-code "$line"); done < "$release/PRODUCT-CODES"
   python3 "$repository/.github/scripts/render_package_manifests.py" \
-    --version "$version" --repository "$repository_name" --sums "$work/release/SHA256SUMS" \
-    --output-dir "$work/out" --download-base "file://$work/release" "${codes[@]}" > /dev/null
+    --version "$version" --repository "$repository_name" --sums "$release/SHA256SUMS" \
+    --output-dir "$work/out" --download-base "file://$work/downloads" "${codes[@]}" > /dev/null
 
   cd "$work/out/aur"
   echo "== makepkg --printsrcinfo against the rendered .SRCINFO"

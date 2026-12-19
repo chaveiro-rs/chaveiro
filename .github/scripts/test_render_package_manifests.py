@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import render_package_manifests as rpm
 import update_manifest as um
@@ -374,10 +375,11 @@ class WingetTests(RenderTestCase):
 
 
 class CommandLineTests(RenderTestCase):
-    def run_main(self, *arguments: str) -> tuple[int, str]:
+    def run_main(self, *arguments: str, github_actions: str = "false") -> tuple[int, str]:
         errors = io.StringIO()
-        with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
-            status = rpm.main(list(arguments))
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": github_actions}):
+            with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+                status = rpm.main(list(arguments))
         return status, errors.getvalue()
 
     def base_arguments(self, output: Path) -> list[str]:
@@ -397,6 +399,14 @@ class CommandLineTests(RenderTestCase):
         self.assertEqual(status, 1)
         self.assertRegex(errors, r"^error: \(version\): expected a stable release .* \| received: '0.2.0-beta.1'\n$")
         self.assertFalse((self.scratch / "out").exists(), "a refused version must write nothing")
+
+    def test_a_workflow_log_gets_the_failure_as_an_annotation(self):
+        status, errors = self.run_main(
+            *self.base_arguments(self.scratch / "out"), "--version", "v1", "--product-code", f"x64={PRODUCT_X64}",
+            "--product-code", f"arm64={PRODUCT_ARM64}", github_actions="true",
+        )
+        self.assertEqual(status, 1)
+        self.assertTrue(errors.startswith("::error::(version): "), f"(stderr): expected a ::error:: annotation | received: {errors!r}")
 
     def test_the_product_code_comes_from_exactly_one_source(self):
         status, errors = self.run_main(*self.base_arguments(self.scratch / "out"))

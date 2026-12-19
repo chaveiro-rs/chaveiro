@@ -74,7 +74,7 @@ jobs:
           mkdir -p "$tap/Casks"
           cp "$RUNNER_TEMP/out/homebrew/Casks/chaveiro.rb" "$tap/Casks/"
           brew trust chaveiro-rs/scratch
-          brew style --cask "$tap/Casks/chaveiro.rb"
+          brew style chaveiro-rs/scratch
           brew audit --cask --strict chaveiro-rs/scratch/chaveiro
 
   aur:
@@ -109,24 +109,12 @@ jobs:
             --sums (Join-Path $release SHA256SUMS) --output-dir $out @codes
           if ($LASTEXITCODE -ne 0) { throw "(render_package_manifests.py): expected exit status 0 | received: $LASTEXITCODE" }
           "MANIFESTS=$out\winget\manifests\c\chaveiro-rs\chaveiro\0.1.0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      # The image has no winget. Microsoft's module installs it, from Windows PowerShell.
-      - name: Install winget
-        shell: powershell
-        run: |
-          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null
-            Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery | Out-Null
-            Repair-WinGetPackageManager -AllUsers
-          }
-          $winget = (Get-Command winget -ErrorAction SilentlyContinue).Source
-          if (-not $winget) {
-            $winget = Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*\winget.exe" | Select-Object -First 1 -ExpandProperty FullName
-          }
-          if (-not $winget) { throw "(winget): expected it installed by Repair-WinGetPackageManager | received: not found" }
-          Split-Path $winget | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding ascii
+      # The image ships winget (1.11 at the time of writing, which is why the manifests use
+      # schema 1.10.0, the newest it knows).
       - name: winget validate
         shell: pwsh
         run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "(winget): expected it on the windows-latest image | received: not found" }
           winget --version
           winget validate --manifest $env:MANIFESTS
           if ($LASTEXITCODE -ne 0) { throw "(winget validate): expected exit status 0 | received: $LASTEXITCODE" }

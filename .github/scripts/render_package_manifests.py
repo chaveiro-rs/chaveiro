@@ -41,7 +41,10 @@ TEMPLATES = REPOSITORY_ROOT / "packaging"
 SHORT_DESCRIPTION = "SSH agent that asks before it signs, with a command line and a vault window"
 # The winget-pkgs schema the manifests are written for, and the identifier they live under.
 # The identifier's first segment names the directory: manifests/c/chaveiro-rs/chaveiro.
-WINGET_MANIFEST_VERSION = "1.12.0"
+# 1.10.0 is the newest schema winget 1.11, the client on GitHub's windows-latest, knows: it
+# warns that a 1.12.0 schema header "does not match the expected pattern" and exits non-zero.
+# winget-pkgs accepts it, and nothing the manifests say needs a later one.
+WINGET_MANIFEST_VERSION = "1.10.0"
 WINGET_IDENTIFIER = "chaveiro-rs.chaveiro"
 # packaging/windows/chaveiro.wxs says this never changes: it is how winget finds an older
 # install of the same product, whatever its ProductCode was.
