@@ -67,7 +67,23 @@ def main(arguments: list[str]) -> int:
             for path in chosen:
                 shutil.copyfile(path, target / path.name)
         else:
-            shutil.copyfile(arguments[3], assets / Path(arguments[3]).name)
+            # `gh release upload <tag> <file>... [--repo R] [--clobber]`: the files are the
+            # positional arguments, which are the ones that are not an option or its value.
+            options_with_value = {"--repo"}
+            files, skip = [], False
+            for argument in arguments[3:]:
+                if skip:
+                    skip = False
+                elif argument in options_with_value:
+                    skip = True
+                elif not argument.startswith("--"):
+                    files.append(argument)
+            for file in files:
+                shutil.copyfile(file, assets / Path(file).name)
+        return 0
+
+    if (group, command) == ("workflow", "run"):
+        # Only the call is recorded (calls.log): a test asserts what was started.
         return 0
 
     print(f"FakeGithubCli: unsupported command: gh {' '.join(arguments)}", file=sys.stderr)

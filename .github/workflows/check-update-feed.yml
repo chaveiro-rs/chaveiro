@@ -1,0 +1,43 @@
+name: check-update-feed
+
+# A signed update manifest stops being accepted when its `expires` passes (docs/security.md,
+# "How updates are verified"), so a feed that nobody signs again goes quiet. Only the
+# maintainer can sign it again, off CI, with .github/scripts/resign-feed.sh: this workflow
+# signs nothing and has no key. It reads the published feed once a week, verifies each
+# manifest against packaging/update-signers, and fails when one has expired or has less than
+# 21 days left, so that the failure email reaches the maintainer while there is still time.
+#
+#   https://chaveiro-rs.github.io/chaveiro/updates/stable.json  (and .sig)
+#   https://chaveiro-rs.github.io/chaveiro/updates/beta.json    (and .sig)
+#
+# A feed with no manifest yet (before the first release) passes. GitHub stops running
+# scheduled workflows in a repository with no activity for 60 days; a manual run
+# (`gh workflow run check-update-feed.yml`) checks the feed at any time.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+# Actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
+# Dependabot proposes the updates.
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # The script and the signers come from the default branch: the keys that decide what
+      # an install trusts are the reviewed ones.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Check how long the published manifests are valid
+        run: >-
+          python3 .github/scripts/update_manifest.py feed-freshness
+          --base "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/updates"
+          --signers packaging/update-signers
+          --warn-days 21
