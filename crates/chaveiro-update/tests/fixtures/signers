@@ -1,2 +1,2 @@
-chaveiro-sign namespaces="chaveiro-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIr/VpbgLzYJkItU9U7+G0fptvPXIfW5SpG5tz1kK0Kw
-chaveiro-backup namespaces="chaveiro-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICM0UaDrZrgkmrRg/B/aNJNz3Uj9hRvKy5Uzmye8Bf3o
+chaveiro-sign namespaces="chaveiro-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII8DXtkq2AMtUPaceTZwHQHe3BR6I6ATPxXU6OCeRnBp
+chaveiro-backup namespaces="chaveiro-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN+cIIay7caS7nXR3k/K66x/aYNq1a1/3D3t1yTAk6wm

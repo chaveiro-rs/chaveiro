@@ -1961,6 +1961,9 @@ msgstr "Nenhuma versão foi publicada no canal {channel} ainda; o chaveiro {inst
 msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n"
 msgstr "O chaveiro {latest} está disponível; a {installed} está instalada.\nPublicado em {published}, assinado por {signer}.\nRode `chaveiro update stage` para baixá-lo e conferi-lo com o manifesto assinado.\n"
 
+msgid "Warning: the signed update feed is valid until {expires}. After that, no update is offered until the maintainer signs it again.\n"
+msgstr "Aviso: o feed de atualizações assinado vale até {expires}. Depois disso, nenhuma atualização é oferecida até que quem mantém o chaveiro o assine de novo.\n"
+
 msgid "Update checks are off ([update] check = false in {file}). Nothing was requested.\n"
 msgstr "As verificações de atualização estão desligadas ([update] check = false em {file}). Nada foi pedido.\n"
 

@@ -2576,6 +2576,10 @@ msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {pub
 msgstr ""
 
 #: crates/chaveiro/src/update.rs
+msgid "Warning: the signed update feed is valid until {expires}. After that, no update is offered until the maintainer signs it again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
 msgid "Update checks are off ([update] check = false in {file}). Nothing was requested.\n"
 msgstr ""
 

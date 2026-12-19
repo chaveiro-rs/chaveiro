@@ -144,12 +144,30 @@ impl AssetSpec {
     }
 }
 
-/// The text of a schema 1 manifest, as the generator writes it.
+/// The `expires` of the manifests the tests make unless one says otherwise: long after any
+/// time a test uses, so only a test about expiry meets it.
+pub const FAR_FUTURE_EXPIRES: &str = "2099-12-31T00:00:00Z";
+
+/// The text of a schema 1 manifest, as the generator writes it, valid until
+/// [`FAR_FUTURE_EXPIRES`].
 #[must_use]
 pub fn manifest_json(
     version: &str,
     channel: &str,
     published_at: &str,
+    assets: &[AssetSpec],
+) -> String {
+    manifest_json_expiring(version, channel, published_at, Some(FAR_FUTURE_EXPIRES), assets)
+}
+
+/// The same with the `expires` a test chooses; `None` leaves the field out, as a manifest
+/// that predates it would.
+#[must_use]
+pub fn manifest_json_expiring(
+    version: &str,
+    channel: &str,
+    published_at: &str,
+    expires: Option<&str>,
     assets: &[AssetSpec],
 ) -> String {
     let mut targets: BTreeMap<&str, Vec<serde_json::Value>> = BTreeMap::new();
@@ -165,13 +183,16 @@ pub fn manifest_json(
             "size": asset.size,
         }));
     }
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "schema": 1,
         "version": version,
         "channel": channel,
         "published_at": published_at,
         "targets": targets,
     });
+    if let (Some(expires), Some(object)) = (expires, manifest.as_object_mut()) {
+        object.insert("expires".to_owned(), serde_json::json!(expires));
+    }
     serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n"
 }
 

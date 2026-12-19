@@ -3077,14 +3077,32 @@ before signing.
   read that file, and the updater embeds it, so a program trusts the keys it was built
   with and nothing a server tells it.
 - **What is signed.** The manifest lists, for each target, the asset's URL, SHA-256, size
-  and kind, with the version and the channel (`stable` or `beta`). The signature is
-  `ssh-keygen -Y sign -n chaveiro-update` over its bytes. An asset is accepted by the hash
-  in a verified manifest, so TLS and GitHub are not what makes a download trusted. The
-  namespace keeps a signature the same key made for a Git commit from passing as an update.
+  and kind, with the version, the channel (`stable` or `beta`) and the time the signature
+  expires (`expires`). The signature is `ssh-keygen -Y sign -n chaveiro-update` over its
+  bytes. An asset is accepted by the hash in a verified manifest, so TLS and GitHub are not
+  what makes a download trusted. The namespace keeps a signature the same key made for a Git
+  commit from passing as an update.
 - **Before signing.** `sign-release.sh` checks `SHA256SUMS`, the build attestation of
   every archive (`gh attestation verify`: built by `release.yml` at that tag, in this
-  repository) and that the manifest describes exactly the draft's assets, then shows the
-  manifest.
+  repository) and that the manifest describes exactly the draft's assets, sets `expires`,
+  then shows the manifest.
+- **Expiry.** A signed manifest is good for 90 days from the moment it is signed. After that
+  an install refuses it, so a feed that is frozen or no longer refreshed stops offering
+  updates and says so, instead of looking like "nothing new" for ever. Only the maintainer
+  can sign it again (`resign-feed.sh`, off CI, through the SSH agent), and a weekly
+  workflow fails when a published manifest has less than 21 days left, so there is time to
+  do it. Why 90 days: it is the longest an attacker who serves the feed can hide a newer
+  release, a security fix say, from an install that has only seen the old manifest, and a
+  window of a year or more would make that protection pointless. A window of days would
+  turn an absence of the maintainer (a holiday, an illness, the primary key lost and the
+  offline backup to be fetched) into every install refusing the feed, because the
+  signature cannot be made by anyone or anything else: that is the price of keeping every
+  signing key out of CI. Ninety days, refreshed about every two months, leaves the
+  maintainer three weeks of slack after the warning. An install says so in its last seven
+  days (`chaveiro update check` prints a warning and `--json` an `expires_soon` flag).
+  It compares `expires` with its own clock, never with an earlier time than the newest
+  publication time it has seen signed, so a clock that was set back does not bring an
+  expired manifest back.
 - **Before the feed.** `publish-update-feed.yml` runs on a published release and fails,
   deploying nothing, unless the signature verifies with `ssh-keygen -Y verify` against the
   signers file and the manifest's version and channel are the release's. The feed on GitHub
@@ -3095,17 +3113,23 @@ before signing.
 
 What this does not give you. Whoever controls the Pages site or the network cannot make an
 install accept a manifest the maintainer did not sign, but can serve an old signed one or
-none at all: the signature carries no expiry, so a consumer must refuse a version lower than
-the one it runs, and cannot tell a withheld update from no update. Code signing (the Windows
+none at all. An old one is refused when it is for a lower version than the install has seen
+or when its `expires` has passed, so a withheld update is hidden for the time left on the
+last manifest and no longer, and then the install says the manifest expired. Serving
+nothing is a failed request, which an install reports as an error but cannot tell from the
+feed being down. Code signing (the Windows
 and macOS certificates) stays in CI, is revocable and is checked by the operating system; it
 adds to the manifest signature and does not replace it. Packages installed by apt or dnf are
 not in the manifest: the package manager updates them. Losing the primary key is answered by
 the backup key, and [Signing and publishing a release](release-signing.md#keys) says how.
 `chaveiro update check` and `chaveiro update stage` apply that rule ([Updates](command-line.md#updates)):
-they verify the manifest with the embedded keys before reading it, refuse a version that is
-not newer than the installed one and a manifest older than the last one seen, and accept an
+they verify the manifest with the embedded keys before reading it, refuse a manifest that
+has expired, a version that is not newer than the installed one and a manifest older than
+the last one seen, and accept an
 asset only by the SHA-256 and size it states. `chaveiro update apply` verifies the staged
-manifest and file again from disk before it uses them, and installs the bytes it hashed: an
+manifest and file again from disk before it uses them (the signature, not the expiry: a
+download is what a manifest vouched for when it was fresh, and refusing it for the days
+that passed since would not make it any different), and installs the bytes it hashed: an
 archive is read into memory while it is hashed and unpacked from there, so a program of yours
 that swaps the staged file afterwards changes nothing that is installed. An MSI has to be
 opened by `msiexec` from its path, so on Windows it is kept open while it is hashed and

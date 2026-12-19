@@ -8,9 +8,16 @@
 //! * a manifest of another channel than the file it came from,
 //! * a manifest older than, or for a lower version than, the newest one this machine has
 //!   seen on that channel (the feed serving an old, validly signed manifest again is how an
-//!   update is rolled back to a release with a known flaw), and
+//!   update is rolled back to a release with a known flaw),
+//! * a manifest whose `expires` has passed (the feed serving the same signed manifest for
+//!   ever is how a newer release, a security fix say, is hidden: the maintainer signs the
+//!   feed again before it expires, and a feed that is not signed again offers nothing), and
 //! * a release that is not newer than the installed one, which is "up to date" and never
 //!   offered.
+//!
+//! The time an expiry is compared with is never earlier than the newest `published_at` this
+//! machine has seen signed, so a clock that runs behind does not bring an expired manifest
+//! back to life, whichever channel showed the later time.
 //!
 //! The `beta` channel also looks at `stable`, because a stable release that follows the last
 //! beta of its series is the update a beta user wants, and `beta.json` never serves it.
@@ -21,6 +28,7 @@ use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::config::UpdateConfig;
+use chaveiro_core::timestamp::rfc3339_utc;
 
 use crate::Channel;
 use crate::manifest::{LONGEST_MANIFEST, Manifest, ManifestProblem, SignedManifest};
@@ -31,6 +39,17 @@ use crate::version::Version;
 
 /// The feed, which GitHub Pages serves from the repository.
 pub const FEED_BASE: &str = "https://chaveiro-rs.github.io/chaveiro/updates";
+
+/// How close to its expiry a manifest is mentioned to the user. The maintainer is told three
+/// weeks ahead (`check-update-feed.yml`), so a week is when the signing has been late.
+pub const EXPIRY_WARNING: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Whether a manifest that expires at `expires` is close enough to it, at `now`, to be
+/// mentioned. One that has expired is not "close": it is refused before this is asked.
+#[must_use]
+pub fn expires_soon(expires: SystemTime, now: SystemTime) -> bool {
+    expires.duration_since(now).is_ok_and(|left| !left.is_zero() && left <= EXPIRY_WARNING)
+}
 
 /// A release that is newer than the installed one and verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +71,10 @@ pub enum CheckOutcome {
     UpToDate {
         /// The newest release the feed has.
         latest: Version,
+        /// When the signature of that release's manifest runs out.
+        expires: SystemTime,
+        /// The same, as signed.
+        expires_text: String,
     },
     /// A newer release.
     Available(Box<Available>),
@@ -86,6 +109,18 @@ pub enum CheckError {
         /// The channel the manifest says.
         manifest: Channel,
     },
+    /// The manifest's `expires` has passed.
+    Expired {
+        /// The channel it was served for.
+        channel: Channel,
+        /// The `expires` text, as signed.
+        expires: String,
+        /// The time it was compared with.
+        now: String,
+        /// What this machine's own clock reads, when it is earlier than `now` because a
+        /// later time has been seen signed.
+        clock: Option<String>,
+    },
     /// The manifest is older than the newest one seen on the channel.
     Rollback {
         /// The channel.
@@ -112,6 +147,23 @@ impl fmt::Display for CheckError {
                 feed.as_str(),
                 manifest.as_str()
             ),
+            Self::Expired { channel, expires, now, clock } => {
+                write!(
+                    f,
+                    "(update manifest): expected one valid until after {now} | received: expired \
+                     at {expires}; the {} feed has not been signed again, so nothing is offered \
+                     from it until the maintainer does",
+                    channel.as_str()
+                )?;
+                match clock {
+                    Some(clock) => write!(
+                        f,
+                        " (this machine's clock reads {clock}, earlier than a time it has already \
+                         seen signed, which is used instead)"
+                    ),
+                    None => Ok(()),
+                }
+            }
             Self::Rollback { channel, offered, seen } => write!(
                 f,
                 "(update feed {}): expected a manifest at least as new as the last one seen, \
@@ -193,10 +245,18 @@ impl<'a> Updater<'a> {
             Channel::Stable => &[Channel::Stable],
             Channel::Beta => &[Channel::Beta, Channel::Stable],
         };
+        // A time that was signed cannot be in the future of the real one, so what this machine
+        // has seen published is a floor under its clock: with the clock set back, a manifest
+        // that has expired does not become valid again.
+        let clock = state
+            .seen
+            .values()
+            .filter_map(|seen| seen.parsed().ok().map(|(_, published_at)| published_at))
+            .fold(now, SystemTime::max);
         let mut found: Vec<Verified> = Vec::new();
         for &channel in channels {
             let seen = state.seen_on(channel).cloned();
-            if let Some(verified) = self.fetch_channel(channel, seen.as_ref())? {
+            if let Some(verified) = self.fetch_channel(channel, seen.as_ref(), now, clock)? {
                 found.push(verified);
             }
         }
@@ -234,7 +294,11 @@ impl<'a> Updater<'a> {
                 signer: best.signer,
             })))
         } else {
-            Ok(CheckOutcome::UpToDate { latest: best.manifest.version })
+            Ok(CheckOutcome::UpToDate {
+                latest: best.manifest.version,
+                expires: best.manifest.expires,
+                expires_text: best.manifest.expires_text,
+            })
         }
     }
 
@@ -243,6 +307,8 @@ impl<'a> Updater<'a> {
         &self,
         channel: Channel,
         seen: Option<&Seen>,
+        now: SystemTime,
+        clock: SystemTime,
     ) -> Result<Option<Verified>, CheckError> {
         let manifest_url = format!("{}/{}.json", self.feed_base, channel.as_str());
         let bytes = match self.source.fetch(&manifest_url, LONGEST_MANIFEST) {
@@ -268,6 +334,16 @@ impl<'a> Updater<'a> {
         let signer = signer.to_owned();
         if manifest.channel != channel {
             return Err(CheckError::WrongChannel { feed: channel, manifest: manifest.channel });
+        }
+        // The manifest's own publication time is signed too, so it floors the clock as well.
+        let clock = clock.max(manifest.published_at);
+        if manifest.expired_at(clock) {
+            return Err(CheckError::Expired {
+                channel,
+                expires: manifest.expires_text.clone(),
+                now: format_seconds(clock),
+                clock: (clock > now).then(|| format_seconds(now)),
+            });
         }
         if let Some(seen) = seen {
             self.refuse_rollback(channel, &manifest, seen)?;
@@ -299,6 +375,12 @@ impl<'a> Updater<'a> {
         }
         Ok(())
     }
+}
+
+/// `2026-01-31T12:00:00Z`: a time to the second, as the manifest writes its own.
+fn format_seconds(time: SystemTime) -> String {
+    let text = rfc3339_utc(time);
+    format!("{}Z", text.split('.').next().unwrap_or(&text))
 }
 
 /// How long after one check begins the agent starts the next.
@@ -339,13 +421,33 @@ pub fn stored_update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{AssetSpec, ScriptedFeed, TempState, TestKey, manifest_json};
+    use crate::fake::{
+        AssetSpec, FAR_FUTURE_EXPIRES, ScriptedFeed, TempState, TestKey, manifest_json,
+        manifest_json_expiring,
+    };
 
     const BASE: &str = "https://feed.example/updates";
     const NOW: u64 = 1_780_000_000;
+    const DAY: u64 = 24 * 60 * 60;
 
     fn now() -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(NOW)
+    }
+
+    /// The signed time `seconds` after the test's `now` (before it, when negative).
+    fn from_now(seconds: i64) -> String {
+        format_seconds(UNIX_EPOCH + Duration::from_secs(NOW.saturating_add_signed(seconds)))
+    }
+
+    /// 0.2.0 on stable, published 2026-02-01, that expires at `expires` (`None`: no field).
+    fn stable_expiring(key: &TestKey, expires: Option<&str>) -> SignedManifest {
+        key.sign_manifest(&manifest_json_expiring(
+            "0.2.0",
+            "stable",
+            "2026-02-01T12:00:00Z",
+            expires,
+            &[AssetSpec::of("x86_64-unknown-linux-gnu", "tar.gz", b"archive")],
+        ))
     }
 
     fn settings(channel: Channel) -> UpdateConfig {
@@ -421,8 +523,178 @@ mod tests {
             let outcome = run(settings(Channel::Stable), installed, &key, &feed, &state).unwrap();
             assert_eq!(
                 outcome,
-                CheckOutcome::UpToDate { latest: "0.2.0".parse().unwrap() },
+                CheckOutcome::UpToDate {
+                    latest: "0.2.0".parse().unwrap(),
+                    expires: crate::manifest::read_timestamp(FAR_FUTURE_EXPIRES).unwrap(),
+                    expires_text: FAR_FUTURE_EXPIRES.to_owned(),
+                },
                 "(installed {installed}): expected 0.2.0 refused as not newer"
+            );
+        }
+    }
+
+    #[test]
+    fn an_expired_manifest_is_refused_with_the_time_it_expired_and_is_not_remembered() {
+        let key = TestKey::from_seed(1);
+        // A second ago, and this very second: a manifest is expired from the instant it names.
+        for (seconds, reason) in
+            [(-1, "a second ago"), (0, "this second"), (-90 * DAY as i64, "long ago")]
+        {
+            let expires = from_now(seconds);
+            let feed = ScriptedFeed::empty().serving_channel(
+                BASE,
+                "stable",
+                &stable_expiring(&key, Some(&expires)),
+            );
+            let state = TempState::new("check-expired");
+            let error = run(settings(Channel::Stable), "0.1.0", &key, &feed, &state).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "(update manifest): expected one valid until after {} | received: expired at \
+                     {expires}; the stable feed has not been signed again, so nothing is offered \
+                     from it until the maintainer does",
+                    from_now(0)
+                ),
+                "({reason}): expected the expiry refused"
+            );
+            assert!(matches!(error, CheckError::Expired { channel: Channel::Stable, .. }));
+            assert_eq!(
+                state.store().load_state().unwrap().seen.len(),
+                0,
+                "({reason}): nothing seen"
+            );
+            assert_eq!(state.store().load_latest().unwrap(), None, "({reason}): nothing kept");
+        }
+    }
+
+    #[test]
+    fn a_manifest_just_inside_its_window_is_offered_and_the_answer_says_when_it_ends() {
+        let key = TestKey::from_seed(1);
+        let expires = from_now(1);
+        let feed = ScriptedFeed::empty().serving_channel(
+            BASE,
+            "stable",
+            &stable_expiring(&key, Some(&expires)),
+        );
+        let state = TempState::new("check-last-second");
+        let found = available(run(settings(Channel::Stable), "0.1.0", &key, &feed, &state));
+        assert_eq!(found.manifest.expires_text, expires);
+
+        let up_to_date = run(settings(Channel::Stable), "0.2.0", &key, &feed, &state).unwrap();
+        assert!(
+            matches!(&up_to_date, CheckOutcome::UpToDate { expires_text, .. } if *expires_text == expires),
+            "(up to date): expected the expiry in the answer | received: {up_to_date:?}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_without_an_expiry_is_refused_because_nothing_would_end_it() {
+        let key = TestKey::from_seed(1);
+        let feed =
+            ScriptedFeed::empty().serving_channel(BASE, "stable", &stable_expiring(&key, None));
+        let state = TempState::new("check-no-expiry");
+        let error = run(settings(Channel::Stable), "0.1.0", &key, &feed, &state).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                CheckError::Manifest { problem: ManifestProblem::Malformed(message), .. }
+                    if message.starts_with("(manifest expires): expected a UTC time")
+                        && message.ends_with("received: none")
+            ),
+            "(manifest without expires): expected a refusal naming the field | received: {error}"
+        );
+        assert_eq!(state.store().load_latest().unwrap(), None);
+    }
+
+    #[test]
+    fn a_manifest_that_expires_before_it_was_published_is_refused() {
+        let key = TestKey::from_seed(1);
+        let feed = ScriptedFeed::empty().serving_channel(
+            BASE,
+            "stable",
+            &stable_expiring(&key, Some("2026-01-31T12:00:00Z")),
+        );
+        let state = TempState::new("check-expires-before-published");
+        let error = run(settings(Channel::Stable), "0.1.0", &key, &feed, &state).unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "(manifest expires): expected a time after published_at, 2026-02-01T12:00:00Z | received: 2026-01-31T12:00:00Z"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_revive_a_manifest_the_machine_has_seen_pass() {
+        let key = TestKey::from_seed(1);
+        let state = TempState::new("check-clock-behind");
+        // The beta feed was read when it was later than this machine's clock now says.
+        let store = state.store();
+        let mut remembered = store.load_state().unwrap();
+        remembered.remember(
+            Channel::Beta,
+            Seen { version: "0.3.0-beta.1".into(), published_at: from_now(10 * DAY as i64) },
+        );
+        store.save_state(&remembered).unwrap();
+
+        // The stable manifest expires after the clock's `now` but before that signed time.
+        let expires = from_now(5 * DAY as i64);
+        let feed = ScriptedFeed::empty().serving_channel(
+            BASE,
+            "stable",
+            &stable_expiring(&key, Some(&expires)),
+        );
+        let error = run(settings(Channel::Beta), "0.1.0", &key, &feed, &state).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "expected one valid until after {} |",
+                from_now(10 * DAY as i64)
+            )) && message.contains(&format!("expired at {expires}"))
+                && message.contains(&format!("this machine's clock reads {}", from_now(0))),
+            "(clock behind a signed time): expected the later time compared and the clock named | received: {message}"
+        );
+
+        // Without that sighting the same manifest is fine at this clock.
+        let fresh = TempState::new("check-clock-fine");
+        available(run(settings(Channel::Beta), "0.1.0", &key, &feed, &fresh));
+    }
+
+    #[test]
+    fn a_beta_user_is_refused_when_the_stable_feed_has_expired_even_though_beta_is_fresh() {
+        let key = TestKey::from_seed(1);
+        let fresh_beta = release(&key, "0.3.0-beta.1", "beta", "2026-03-01T12:00:00Z");
+        let feed =
+            ScriptedFeed::empty().serving_channel(BASE, "beta", &fresh_beta).serving_channel(
+                BASE,
+                "stable",
+                &stable_expiring(&key, Some(&from_now(-(DAY as i64)))),
+            );
+        let state = TempState::new("check-beta-stable-expired");
+        let error = run(settings(Channel::Beta), "0.1.0", &key, &feed, &state).unwrap_err();
+        assert!(
+            matches!(error, CheckError::Expired { channel: Channel::Stable, .. }),
+            "(expired stable feed for a beta install): expected the refusal naming stable | received: {error}"
+        );
+        assert_eq!(state.store().load_state().unwrap().seen.len(), 0, "nothing is remembered");
+    }
+
+    #[test]
+    fn a_manifest_is_close_to_its_expiry_one_week_before_it() {
+        let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
+        let week = EXPIRY_WARNING.as_secs();
+        for (expires, close, reason) in [
+            (NOW + week, true, "exactly a week left"),
+            (NOW + week + 1, false, "a second more than a week left"),
+            (NOW + 1, true, "a second left"),
+            (NOW, false, "expired this second, which is refused before it is warned about"),
+            (NOW - 1, false, "expired"),
+        ] {
+            assert_eq!(
+                expires_soon(at(expires), at(NOW)),
+                close,
+                "({reason}): expected close = {close}"
             );
         }
     }
