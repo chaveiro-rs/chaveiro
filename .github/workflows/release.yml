@@ -6,6 +6,11 @@ name: release
 # A manual run, or a pull request that touches the pipeline, builds and checks the same
 # archives and keeps them as workflow artifacts, with no release.
 #
+# A pull request builds every target but Intel macOS, which is cross-compiled on the same
+# runner class as the Apple silicon build and holds one of the five concurrent macOS slots
+# for as long. A tag, a manual run and the weekly run build it, so a break that only Intel
+# macOS shows surfaces within a week (.github/scripts/release_matrix.py decides).
+#
 # The Windows archives also come as an MSI, built and smoke tested in the `msi` job.
 #
 # The Linux archives also come as a .deb and an .rpm, made from the archive's programs and
@@ -21,9 +26,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  # Mondays, from main: the build of every target, Intel macOS included, that an ordinary
+  # pull request leaves out.
+  schedule:
+    - cron: "17 4 * * 1"
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/scripts/release_matrix.py
       - .github/scripts/macos-*.sh
       - .github/scripts/update_manifest.py
       - .github/scripts/linux-package-*.sh
@@ -59,10 +69,21 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # Whether every target is built, and the matrix of the `build` job.
+      full: ${{ steps.scope.outputs.full }}
+      matrix: ${{ steps.scope.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A job-level `if` cannot read `matrix`, so the matrix is decided here and `build`
+      # reads it with fromJSON. It comes before the checks below, so a run that fails them
+      # still shows what it would have built.
+      - id: scope
+        run: |
+          outputs=$(python3 .github/scripts/release_matrix.py --event "$GITHUB_EVENT_NAME")
+          echo "$outputs" | tee -a "$GITHUB_OUTPUT"
+          printf 'Event `%s`:\n```\n%s\n```\n' "$GITHUB_EVENT_NAME" "$outputs" >> "$GITHUB_STEP_SUMMARY"
       # A release is named after its tag and its binaries print the workspace version; the
       # two must agree before anything is built.
       - id: version
@@ -136,25 +157,8 @@ jobs:
     needs: [version, notices]
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-          # The oldest supported Ubuntu sets the oldest glibc the binaries run on (2.35).
-          # GitHub retires ubuntu-22.04 on 2027-04-17; move to ubuntu-24.04 (glibc 2.39)
-          # before then, and update docs/install.md.
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-22.04
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-22.04-arm
-          # macos-13, the last Intel runner image, is retired. Both macOS targets build on
-          # the arm64 runner; the x86-64 one is cross-compiled with the SDK's own linker.
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
+      # The targets are listed in .github/scripts/release_matrix.py.
+      matrix: ${{ fromJSON(needs.version.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -220,14 +224,15 @@ jobs:
       # The Developer ID certificate goes into a keychain of its own, which the last step
       # deletes. The secrets reach only the steps that use them, and only on a tag or on
       # main: a manual run of another branch, whose workflow file may differ, never reads
-      # them. A pull request never signs either.
+      # them. A pull request never signs either, nor does the weekly run, which would
+      # notarize an image nobody installs.
       #
       # A tag is a release: with the certificate set, the other signing secrets must be too,
       # or the run fails instead of publishing something Gatekeeper warns about. A tag with
       # no certificate keeps the ad-hoc build, with a warning.
       - name: Check for the Developer ID secrets
         id: signing
-        if: runner.os == 'macOS' && github.event_name != 'pull_request' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
+        if: runner.os == 'macOS' && github.event_name != 'pull_request' && github.event_name != 'schedule' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
         env:
           APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
           APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
@@ -679,6 +684,7 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      FULL: ${{ needs.version.outputs.full }}
     steps:
       # git-cliff reads the whole history and the tags. A pull request is checked out at its
       # own head: the merge commit GitHub makes for the run has no Conventional Commits
@@ -705,6 +711,16 @@ jobs:
           if [[ "$VERSION" != *-* && -z "$(compgen -G 'chaveiro-*.msi')" ]]; then
             echo "::error::(MSI): expected one for each Windows target of the release $VERSION | received: none"
             exit 1
+          fi
+          # A run the `version` job marked full holds both disk images, whatever matrix it
+          # published: a tag must not draft a release without the Intel one.
+          if [[ "$FULL" == true ]]; then
+            for target in aarch64-apple-darwin x86_64-apple-darwin; do
+              if [[ ! -f "chaveiro-$VERSION-$target.dmg" ]]; then
+                echo "::error::(macOS disk image): expected chaveiro-$VERSION-$target.dmg on a full run | received: $(compgen -G 'chaveiro-*.dmg' | paste -s -d ' ' - || true)"
+                exit 1
+              fi
+            done
           fi
           sha256sum chaveiro-*.zip chaveiro-*.tar.gz chaveiro-*.dmg chaveiro-*.msi chaveiro-*.deb chaveiro-*.rpm > SHA256SUMS
           cat SHA256SUMS
