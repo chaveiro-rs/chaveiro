@@ -114,6 +114,22 @@ echo "== manifest"
 # array from failing under `set -u` in the bash 3.2 of macOS).
 "${tool[@]}" stamp --manifest "$work/update-manifest.json" "${expiry[@]}" ${minimum[@]+"${minimum[@]}"} ${now_option[@]+"${now_option[@]}"}
 
+# The step is what a person is sent to, so it has to be a release they can open: published
+# (a draft is not public) and, for a stable release, stable (a stable install would be sent
+# to a pre-release). The stamp above has already refused a value that is not a version
+# below this release's.
+if [[ ${#minimum[@]} -gt 0 ]]; then
+  step=v${minimum[1]}
+  step_state=$(gh release view "$step" --repo "$repository" --json isDraft,isPrerelease \
+    --jq '"\(.isDraft) \(.isPrerelease)"' 2> /dev/null) \
+    || die "(--minimum-installed ${minimum[1]}): expected a published release $step | received: no such release in $repository"
+  [[ "${step_state% *}" == false ]] \
+    || die "(--minimum-installed ${minimum[1]}): expected a published release $step | received: $step is a draft, which no install can be sent to"
+  if [[ "$prerelease" == false && "${step_state#* }" != false ]]; then
+    die "(--minimum-installed ${minimum[1]}): expected a stable release, since $tag is stable | received: $step is a pre-release, which a stable install would not follow"
+  fi
+fi
+
 key=$("${tool[@]}" public-key --signers "$signers" --principal "$signer")
 printf '%s %s\n' "$key" "$signer" > "$work/signer.pub"
 fingerprint=$(ssh-keygen -l -f "$work/signer.pub" | cut -d' ' -f2)

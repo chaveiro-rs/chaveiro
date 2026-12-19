@@ -11,8 +11,9 @@
 # manifest with 60 days left is extended to N days from now, 90 by default.
 #
 # With no <tag>, it refreshes the head of each channel: the highest published release that
-# verifies, which is what publish-feed.sh serves. The tags come from the releases and never
-# from the published feed, which whoever serves it could point at an older release. A <tag>
+# verifies, which is what publish-feed.sh serves. A beta head that the stable head has
+# caught up with is left out, as the feed leaves it out. The tags come from the releases and
+# never from the published feed, which whoever serves it could point at an older release. A <tag>
 # that is not the head of its channel is refused, since renewing it would leave the real
 # head to expire; `--allow-older` signs it anyway.
 #
@@ -165,10 +166,17 @@ gh release list --repo "$repository" --exclude-drafts --limit 1000 \
   --json tagName,isPrerelease,isDraft > "$work/releases.json"
 stable_head=$(head_of stable)
 beta_head=$(head_of beta)
+# publish-feed.sh leaves out a beta head that the stable head has caught up with, since a beta
+# install takes the newer of the two; renewing it would be work for a file nobody reads.
+beta_served=$beta_head
+if [[ -n "$stable_head" && -n "$beta_head" ]] \
+  && [[ $("${tool[@]}" beta-superseded --beta "$beta_head" --stable "$stable_head") == true ]]; then
+  beta_served=
+fi
 
 if [[ ${#tags[@]} -eq 0 ]]; then
   [[ -z "$stable_head" ]] || tags+=("$stable_head")
-  [[ -z "$beta_head" ]] || tags+=("$beta_head")
+  [[ -z "$beta_served" ]] || tags+=("$beta_served")
   [[ ${#tags[@]} -gt 0 ]] \
     || die "(releases of $repository): expected a published release whose manifest verifies | received: none; name the release tags to refresh"
 fi
@@ -180,6 +188,9 @@ for tag in "${tags[@]}"; do
   prerelease=$(gh release view "$tag" --repo "$repository" --json isPrerelease --jq .isPrerelease)
   head=$stable_head
   [[ "$prerelease" == true ]] && head=$beta_head
+  if [[ "$tag" == "$beta_head" && -z "$beta_served" && -z "$allow_older" ]]; then
+    die "(release $tag): expected a release the feed serves | received: the beta head, which $stable_head has caught up with, so the feed leaves it out; pass --allow-older to sign it anyway"
+  fi
   if [[ "$tag" != "$head" && -z "$allow_older" ]]; then
     die "(release $tag): expected the head of its channel, ${head:-none that verifies} | received: $tag; renewing it would leave the head to expire, so pass --allow-older to sign it anyway"
   fi

@@ -55,8 +55,13 @@ def main(arguments: list[str]) -> int:
         assets = store / tag
         assets.mkdir(exist_ok=True)
         if command == "view":
-            field = option_values(arguments, "--jq")[0].lstrip(".")
-            print(json.dumps(release[field]))
+            query = option_values(arguments, "--jq")[0]
+            if query.startswith("."):
+                print(json.dumps(release[query.lstrip(".")]))
+            else:
+                # The one expression the scripts use for two fields at once.
+                assert query == '"\\(.isDraft) \\(.isPrerelease)"', f"FakeGithubCli: unsupported --jq {query}"
+                print(f"{json.dumps(release['isDraft'])} {json.dumps(release['isPrerelease'])}")
         elif command == "download":
             patterns = option_values(arguments, "--pattern")
             target = Path(option_values(arguments, "--dir")[0])

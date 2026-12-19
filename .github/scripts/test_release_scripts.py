@@ -289,6 +289,7 @@ class SignReleaseTests(ReleaseScriptTestCase):
         self.assertNotIn("expires", json.loads((self.draft / "update-manifest.json").read_text()))
 
     def test_a_minimum_installed_is_signed_into_the_manifest_after_the_expiry(self):
+        self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
         draft = self.add_release("v0.3.0", draft=True)
         outcome = self.sign("--minimum-installed", "0.2.0", tag="v0.3.0")
         self.assertAccepted(outcome)
@@ -297,6 +298,31 @@ class SignReleaseTests(ReleaseScriptTestCase):
         self.assertEqual(list(manifest)[3:6], ["published_at", "expires", "minimum_installed"])
         self.assertEqual(um.verify(draft / "update-manifest.json", draft / "update-manifest.json.sig", SIGNERS, "v0.3.0", False), "chaveiro-sign")
         self.assertIn('"minimum_installed": "0.2.0"', outcome.output, "(shown manifest): expected the step among what is asked about | received: none")
+        self.assertIn("release view v0.2.0", self.calls())
+
+    def test_a_minimum_installed_that_is_no_release_is_refused_and_nothing_is_signed(self):
+        draft = self.add_release("v0.3.0", draft=True)
+        outcome = self.sign("--minimum-installed", "0.2.0", tag="v0.3.0")
+        self.assertRefused(outcome, "(--minimum-installed 0.2.0): expected a published release v0.2.0", "received: no such release")
+        self.assertFalse((draft / "update-manifest.json.sig").exists())
+        self.assertNotIn("release upload", self.calls())
+
+    def test_a_minimum_installed_that_is_a_draft_is_refused(self):
+        self.add_release("v0.2.0", draft=True)
+        draft = self.add_release("v0.3.0", draft=True)
+        outcome = self.sign("--minimum-installed", "0.2.0", tag="v0.3.0")
+        self.assertRefused(outcome, "(--minimum-installed 0.2.0): expected a published release v0.2.0", "v0.2.0 is a draft")
+        self.assertFalse((draft / "update-manifest.json.sig").exists())
+
+    def test_a_pre_release_minimum_is_refused_on_a_stable_release_and_allowed_on_a_pre_release(self):
+        self.add_release("v0.2.0-beta.1", draft=False, signed_by=PRIMARY)
+        stable = self.add_release("v0.3.0", draft=True)
+        outcome = self.sign("--minimum-installed", "0.2.0-beta.1", tag="v0.3.0")
+        self.assertRefused(outcome, "(--minimum-installed 0.2.0-beta.1): expected a stable release, since v0.3.0 is stable", "v0.2.0-beta.1 is a pre-release")
+        self.assertFalse((stable / "update-manifest.json.sig").exists())
+        beta = self.add_release("v0.3.0-beta.1", draft=True)
+        self.assertAccepted(self.sign("--minimum-installed", "0.2.0-beta.1", tag="v0.3.0-beta.1"))
+        self.assertEqual(json.loads((beta / "update-manifest.json").read_text())["minimum_installed"], "0.2.0-beta.1")
 
     def test_a_release_signed_without_a_minimum_installed_has_none(self):
         self.assertAccepted(self.sign())
@@ -599,6 +625,16 @@ class ResignFeedTests(ReleaseScriptTestCase):
         self.add_release("v0.2.0-beta.2", draft=False, signed_by=PRIMARY)
         self.assertRefused(self.resign("v0.2.0-beta.1"), "expected the head of its channel, v0.2.0-beta.2 | received: v0.2.0-beta.1")
         self.assertEqual(self.expiry_of(older_beta), EXPIRES)
+
+    def test_a_beta_head_that_stable_has_caught_up_with_is_not_renewed_since_the_feed_leaves_it_out(self):
+        stable = self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        beta = self.add_release("v0.2.0-beta.1", draft=False, signed_by=PRIMARY)
+        self.assertAccepted(self.resign())
+        self.assertEqual(self.expiry_of(stable), "2026-05-21T00:00:00Z")
+        self.assertEqual(self.expiry_of(beta), EXPIRES)
+        self.assertRefused(self.resign("v0.2.0-beta.1"), "expected a release the feed serves", "v0.2.0 has caught up with", "--allow-older")
+        self.assertAccepted(self.resign("--allow-older", "v0.2.0-beta.1"))
+        self.assertEqual(self.expiry_of(beta), "2026-05-21T00:00:00Z")
 
     def test_a_manifest_that_has_already_expired_can_be_signed_again(self):
         release = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY, expires="2026-02-01T00:00:00Z")

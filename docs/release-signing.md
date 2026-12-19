@@ -118,9 +118,10 @@ fixed address anyway. So the release says it instead: sign it with
 and its manifest carries `"minimum_installed": "0.3.0"`, the oldest version that may update
 straight to it. An install older than that is told, by `chaveiro update check`, to install
 0.3.0 first and where its page is, and `chaveiro update stage` refuses; once it runs 0.3.0
-or newer it stages 0.4.0 as usual. The value must be lower than the release's own version
-and name a release that exists, since that is what a person is sent to. `resign-feed.sh`
-keeps it. Older clients that do not know the field ignore it, so leave it unset for a
+or newer it stages 0.4.0 as usual. The value must be lower than the release's own version,
+and `sign-release.sh` checks with `gh release view` that it names a published release
+(not a draft) and, for a stable release, a stable one, since that is where a person is
+sent. `resign-feed.sh` keeps it. Older clients that do not know the field ignore it, so leave it unset for a
 release every install can take.
 
 ## Keeping the feed fresh
@@ -135,7 +136,8 @@ every two months:
 ```
 
 With no tag it takes the head of each channel, `stable` and `beta`: the highest published
-release whose manifest verifies, which is what `publish-update-feed` serves. The tags come
+release whose manifest verifies, which is what `publish-update-feed` serves (a beta head
+that stable has caught up with is left out, as the feed leaves it out). The tags come
 from `gh release list` and never from the live feed, which could point at an older release
 and get it renewed while the real head expired. A tag you name that is not the head of its
 channel is refused; `--allow-older` signs it anyway. For each one it downloads the manifest
