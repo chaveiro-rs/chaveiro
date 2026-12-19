@@ -182,6 +182,9 @@ msgstr "Procura uma versão mais nova no feed assinado"
 msgid "Check, then download the newer release of this install, verified\nagainst the signed manifest, without installing it"
 msgstr "Procura e baixa a versão mais nova desta instalação, conferida\ncom o manifesto assinado, sem instalá-la"
 
+msgid "Install the downloaded release: check it again, stop the agent,\nreplace the programs, start the agent again, which comes up locked"
+msgstr "Instala a versão baixada: confere de novo, para o agente, troca\nos programas e inicia o agente outra vez, já bloqueado"
+
 msgid "The agent asks in its dialog. With no graphical session it asks in this terminal\ninstead, for a passphrase, the master password or a login code."
 msgstr "O agente pergunta no próprio diálogo. Sem sessão gráfica, ele pergunta neste\nterminal, para uma frase secreta, a senha mestra ou um código de login."
 
@@ -197,8 +200,8 @@ msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome n
 msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 
-msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks"
-msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta"
+msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks. Install the update without\nasking first (update apply)"
+msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta. Instala a atualização\nsem perguntar antes (update apply)"
 
 msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
 msgstr "Lista os itens da lixeira (vault list), ou as pastas da\nlixeira (vault folder list)"
@@ -1939,5 +1942,35 @@ msgstr "O chaveiro {latest} está disponível; a {installed} está instalada.\nP
 msgid "Update checks are off ([update] check = false in {file}). Nothing was requested.\n"
 msgstr "As verificações de atualização estão desligadas ([update] check = false em {file}). Nada foi pedido.\n"
 
-msgid "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\n"
-msgstr "O chaveiro {version} foi baixado e conferido: {size} bytes, SHA-256 {sha256}.\nEstá em {path} e não foi instalado.\n"
+msgid "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\nRun `chaveiro update apply` to install it.\n"
+msgstr "O chaveiro {version} foi baixado e conferido: {size} bytes, SHA-256 {sha256}.\nEstá em {path} e não foi instalado.\nRode `chaveiro update apply` para instalá-lo.\n"
+
+msgid "chaveiro {version} is installed; {previous} was replaced.\n"
+msgstr "O chaveiro {version} foi instalado; a {previous} foi substituída.\n"
+
+msgid "The agent was started again with every key locked.\n"
+msgstr "O agente foi iniciado de novo, com todas as chaves bloqueadas.\n"
+
+msgid "No agent was running, and none was started.\n"
+msgstr "Nenhum agente estava rodando, e nenhum foi iniciado.\n"
+
+msgid "Windows asks for a restart to finish the install; the new version is installed and the agent runs from it.\n"
+msgstr "O Windows pede uma reinicialização para concluir a instalação; a nova versão está instalada e o agente roda a partir dela.\n"
+
+msgid "The publisher of the package was not compared with yours: releases are not signed yet, and the signed manifest vouched for the file.\n"
+msgstr "O publicador do pacote não foi comparado com o da sua instalação: as versões ainda não são assinadas, e o manifesto assinado garantiu o arquivo.\n"
+
+msgid "chaveiro {version} is downloaded and checked; {installed} is installed.\n"
+msgstr "O chaveiro {version} foi baixado e conferido; a {installed} está instalada.\n"
+
+msgid "The agent is stopped and started again for the update.\n"
+msgstr "O agente é parado e iniciado de novo para a atualização.\n"
+
+msgid "The agent is stopped and started again for the update, and that locks {keys} unlocked key(s) and {vaults} unlocked vault(s).\n"
+msgstr "O agente é parado e iniciado de novo para a atualização, e isso bloqueia {keys} chave(s) e {vaults} cofre(s) desbloqueado(s).\n"
+
+msgid "The agent does not answer; it is ended and started again for the update.\n"
+msgstr "O agente não responde; ele é encerrado e iniciado de novo para a atualização.\n"
+
+msgid "Install it? [y/N] "
+msgstr "Instalar? [s/N] "

@@ -232,8 +232,9 @@ class CaskTests(RenderTestCase):
         self.assertIn('url "https://github.com/chaveiro-rs/chaveiro/releases/download/v#{version}/chaveiro-#{version}-#{arch}-apple-darwin.dmg"', text)
 
     def test_the_cask_does_not_claim_the_app_updates_itself(self):
-        # A Homebrew install has no install-receipt.json, so chaveiro never replaces itself;
-        # `auto_updates true` would make `brew upgrade` skip the cask and leave it behind.
+        # chaveiro refuses to replace a cask's app (it finds brew's Caskroom entry), so brew
+        # updates it; `auto_updates true` would make `brew upgrade` skip the cask and leave it
+        # behind.
         self.assertNotRegex(self.cask(), r"(?m)^\s*auto_updates\b")
 
     def test_the_command_is_linked_and_the_other_programs_stay_in_the_bundle(self):

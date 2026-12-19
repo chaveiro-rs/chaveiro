@@ -174,9 +174,14 @@ pre-release is never in them), a package manager installs the release's own file
 | Arch Linux | `yay -S chaveiro-bin`, or any AUR helper, or `makepkg -si` in a clone of the AUR repository | the same helper, or `makepkg -si` again |
 | Windows | `winget install chaveiro-rs.chaveiro` | `winget upgrade chaveiro-rs.chaveiro` |
 
-The package manager owns what it installed. It leaves no `install-receipt.json`, so
-chaveiro does not replace its own files and only says that an update exists; update with the
-command above, then run `chaveiro stop` and start the agent again, as in [Upgrade](#upgrade).
+The package manager owns what it installed. The AUR package leaves no `install-receipt.json`,
+and the cask's app, which has one, is recognised by the cask's entry in the Caskroom, so in
+both cases chaveiro does not replace its own files and only says that an update exists
+(`chaveiro update apply` says to run `brew upgrade`); update with the command above, then run
+`chaveiro stop` and start the agent again, as in [Upgrade](#upgrade). The winget package is
+the same MSI the updater installs: `chaveiro update apply` upgrades it in place through
+Windows Installer, and winget then lists the new version, as the MSI registers it in Apps
+& features.
 Uninstalling is the manager's too: `brew uninstall --cask chaveiro`, `sudo pacman -R
 chaveiro-bin`, `winget uninstall chaveiro-rs.chaveiro`. Run `chaveiro autostart disable`
 first, as in [Uninstall](#uninstall).
@@ -207,7 +212,12 @@ On Linux, `~/.local/bin` is on the `PATH` of most distributions:
 ```sh
 tar -xzf chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz
 install -m 0755 chaveiro-<version>-x86_64-unknown-linux-gnu/chaveiro* ~/.local/bin/
+install -m 0644 chaveiro-<version>-x86_64-unknown-linux-gnu/install-receipt.json ~/.local/bin/
 ```
+
+The last line is optional. `install-receipt.json` says the install came from this archive,
+which is what lets `chaveiro update apply` replace the programs
+([Upgrade](#upgrade)); without it, the update commands leave the install alone.
 
 A directory that your own programs can write lets one of them replace the dialog or the
 window, which the agent trusts. `chaveiro-agent --check` and `chaveiro status` warn when
@@ -407,9 +417,17 @@ manager, and then the same restart.
 To find out whether a newer release exists, run `chaveiro update check`; the agent does it
 once a day and `chaveiro status` says when one is waiting. `chaveiro update stage`
 downloads the release for this install and checks it against the signed manifest, without
-installing it. Both can be turned off with `[update] check = false`
-([configuration](configuration.md#update)). `stage` needs the install receipt that
-[Updates](command-line.md#updates) describes, which the release packages do not carry yet.
+installing it, and `chaveiro update apply` installs what `stage` downloaded: it checks the
+file again, asks (unless you pass `--yes`), stops the agent, replaces the programs and starts
+the agent again, locked. Checking can be turned off with `[update] check = false`
+([configuration](configuration.md#update)).
+
+`stage` and `apply` work on an install that came from one of the release packages and says
+so in an `install-receipt.json` next to the programs ([Updates](command-line.md#updates)):
+the Linux archive in a directory you can write, the macOS app, and the MSI on Windows. A
+Linux package from `apt` or `dnf`, a build from source and a copy without the receipt are
+updated the way they were installed. The Windows `.zip` is not replaced in place, because
+Windows keeps a running program locked: use the MSI, or unpack the new archive yourself.
 
 ## Uninstall
 

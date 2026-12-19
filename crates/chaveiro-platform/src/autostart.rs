@@ -189,6 +189,25 @@ pub fn enable(program: &Path) -> io::Result<Enabled> {
     }
 }
 
+/// Stops what would start the agent again behind an update's back: on Linux the systemd
+/// user service, whose `Restart=on-failure` brings back an agent that was killed. The
+/// registration stays, so the agent starts at the next login. Returns false when there was
+/// nothing to stop: another system, or no unit.
+///
+/// # Errors
+///
+/// The message of the `systemctl` command that failed.
+pub fn stop_registered_agent() -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        systemd::stop(AGENT_SERVICE_NAME)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(false)
+    }
+}
+
 /// Stops starting the agent at login. A running agent keeps running. Returns false when
 /// nothing was registered.
 ///
@@ -274,6 +293,15 @@ fn unsupported() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where nothing of a service manager restarts the agent there is nothing to stop. (On
+    /// Linux the call would reach this machine's real user manager, so it is not made here;
+    /// `systemd::tests` runs the stop against a recording `systemctl`.)
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn nothing_is_stopped_where_no_service_manager_restarts_the_agent() {
+        assert!(!stop_registered_agent().unwrap(), "(stop_registered_agent): expected false");
+    }
 
     #[test]
     fn state_says_what_is_registered() {

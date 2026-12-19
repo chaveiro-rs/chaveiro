@@ -240,6 +240,10 @@ msgid "Check, then download the newer release of this install, verified\nagainst
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Install the downloaded release: check it again, stop the agent,\nreplace the programs, start the agent again, which comes up locked"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "The agent asks in its dialog. With no graphical session it asks in this terminal\ninstead, for a passphrase, the master password or a login code."
 msgstr ""
 
@@ -260,7 +264,7 @@ msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh 
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks"
+msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks. Install the update without\nasking first (update apply)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -2547,5 +2551,45 @@ msgid "Update checks are off ([update] check = false in {file}). Nothing was req
 msgstr ""
 
 #: crates/chaveiro/src/update.rs
-msgid "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\n"
+msgid "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\nRun `chaveiro update apply` to install it.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "chaveiro {version} is installed; {previous} was replaced.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "The agent was started again with every key locked.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "No agent was running, and none was started.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "Windows asks for a restart to finish the install; the new version is installed and the agent runs from it.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "The publisher of the package was not compared with yours: releases are not signed yet, and the signed manifest vouched for the file.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "chaveiro {version} is downloaded and checked; {installed} is installed.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "The agent is stopped and started again for the update.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "The agent is stopped and started again for the update, and that locks {keys} unlocked key(s) and {vaults} unlocked vault(s).\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "The agent does not answer; it is ended and started again for the update.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
+msgid "Install it? [y/N] "
 msgstr ""

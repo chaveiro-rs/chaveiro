@@ -218,6 +218,9 @@ chaveiro update check        Look for a newer release in the signed feed
                              (--channel stable|beta: look in that channel, not config.toml's)
 chaveiro update stage        Check, then download the newer release of this install,
                              verified against the signed manifest, without installing it
+chaveiro update apply        Install the downloaded release: check it again, stop the agent,
+                             replace the programs, start the agent again, which comes up
+                             locked (--yes installs without asking)
 ```
 
 `--vault <name>` picks one of [several vaults](#the-vault) for the `vault` commands and for
@@ -1922,6 +1925,7 @@ beside `installed`, `channel` and, when it found one, `latest`, `published_at` a
 has in effect. `chaveiro update stage` does the same and then downloads the release asset for this
 machine into the `update/staged` directory under the state directory ([locations](configuration.md#locations)),
 and prints its path, size and SHA-256 (`state` is `staged`). It installs nothing.
+`chaveiro update apply` installs what `stage` downloaded (below).
 
 A feed with no file for the channel (HTTP 404 on `stable.json`, or on both `beta.json` and
 `stable.json` for a beta install) means nothing is published there yet: the command says so
@@ -1929,8 +1933,10 @@ plainly and exits 0, so the agent's daily check logs nothing. A missing `.sig` b
 manifest that is there, and any other HTTP error, are errors.
 
 Only one `chaveiro update` runs at a time on a machine: the state directory holds a lock
-(`update/lock`) for the whole run, and a second command, or the agent's daily check, finds it
-taken and stops with a message that names the lock file; run it again when the first ends.
+(`update/lock`) for the whole run, `apply` included from the receipt check until its answer,
+and a second command, or the agent's daily check, finds it taken and stops with a message
+that names the lock file; run it again when the first ends. Two applies can not replace the
+programs at once.
 
 What is checked, in this order:
 
@@ -1948,13 +1954,79 @@ What is checked, in this order:
    invents, stops reading at the size the manifest states, and keeps the file only when
    its SHA-256 and size match.
 
-`stage` works only on an install that has an `install-receipt.json` next to the programs
-(in `Contents/Resources` of the macOS bundle): `{"schema": 1, "kind": "tar.gz", "version":
-"0.2.0", "target": "x86_64-unknown-linux-gnu"}`, where `kind` is the asset the install came
-from (`tar.gz`, `zip`, `msi` or `app.tar.gz`) and `target` must be the program's own. Without
-one, an install made from source or by `apt` or `dnf` says so and requests nothing: those
-are updated the way they were installed. The release packages do not carry a receipt yet,
-so for now `stage` stops there on every install they made.
+`stage` and `apply` work only on an install that has an `install-receipt.json` next to the
+programs (in `Contents/Resources` of the macOS bundle): `{"schema": 1, "kind": "tar.gz",
+"version": "0.2.0", "target": "x86_64-unknown-linux-gnu"}`, where `kind` is the asset the
+install came from (`tar.gz`, `zip`, `msi` or `app.tar.gz`) and `target` must be the
+program's own. The release archives, the macOS app and the MSI carry one. Without it, an
+install made from source or by `apt` or `dnf` says so and requests nothing: those are
+updated the way they were installed. A receipt that is there and damaged is an error, not
+"no receipt".
+
+The macOS app of the Homebrew cask carries the receipt too (it is the disk image's own app,
+and a signed bundle is not changed afterwards), so the receipt alone cannot tell it from an
+app dragged to `/Applications`. `stage` and `apply` look in the Caskroom
+(`HOMEBREW_CASKROOM`, `$HOMEBREW_PREFIX/Caskroom`, `/opt/homebrew/Caskroom` and
+`/usr/local/Caskroom`) for `chaveiro/<version>/Chaveiro.app`, the link brew leaves to the
+app it moved into the applications directory, or `<prefix>/bin/chaveiro`, the command the
+cask links; when either leads to the app or program this `chaveiro` runs from, they stop before any request, question or change and say to run `brew upgrade
+--cask chaveiro-rs/tap/chaveiro`. `update check` still reports the release.
+
+`chaveiro update apply [--yes] [--json]` installs the release `stage` downloaded. It does
+not touch the network. In this order:
+
+1. It reads the receipt, and verifies the staged manifest (the signature, a version newer
+   than the installed one) and the staged file (size and SHA-256) again: the staging
+   directory is yours, so nothing in it is trusted because `stage` put it there. A file that
+   no longer matches is deleted. What is installed is what was hashed: an archive is held in
+   memory from the hash to the unpacking, and an MSI stays open (on Windows, closed to
+   writes, renames and deletes by other programs) until `msiexec` has finished, so a swap
+   of the staged file after the check changes nothing.
+2. `[update] install = "ask"` asks `Install it? [y/N]` at the terminal, naming how many keys
+   and vaults stopping the agent locks; `--yes` skips the question, and with no terminal and
+   no `--yes` the command stops. `"when-locked"` does not ask, and refuses unless no agent is
+   running or it holds nothing unlocked (an agent that does not answer counts as holding
+   something). The setting is the one the running agent has approved (it reports it in
+   `chaveiro status --json` as `update_install`), never what `config.toml` says now; when no
+   agent answers, `apply` asks as `"ask"` does.
+   Run it as yourself, not from an elevated shell: a process that is elevated would start
+   the agent elevated too, so when an agent is running and `apply` is elevated it stops
+   before it asks or stops anything, and says to run it from a normal terminal. The MSI
+   asks for its own elevation (step 4).
+3. It stops the agent as `chaveiro stop --force` does, after stopping the systemd user
+   service on Linux (its `Restart=on-failure` would otherwise start a killed agent again in
+   the middle of the swap; the service stays enabled), and checks that nothing answers on the
+   control endpoint any more. A running agent is never replaced: if it is still there, the
+   command stops and nothing is changed.
+4. It replaces the programs. A Linux archive is unpacked entry by entry into a private
+   directory beside the install (regular files and directories only, nothing outside the
+   archive's top directory, bounded entries and size), and each program is swapped with the
+   old one in a single step where the system has one (Linux and macOS on most file systems),
+   so no program is ever missing, and renamed into place after the old one is moved aside
+   elsewhere; if any step fails, the old files are put back. A run that was killed leaves its
+   directory (`.chaveiro-update-*`) beside the install: the next run removes it, and puts
+   back a program the install lacks from the old files it kept. If putting one back fails too,
+   the work directory is kept with the old files in it, the error names it, and the agent is
+   not started again over a half install. The macOS app is swapped as a
+   whole, so a program the new release dropped does not stay. On Windows the MSI is run with
+   `msiexec /i <file> /passive /norestart`, no shell and no log file of its own. The package installs per
+   machine, so Windows shows its elevation prompt (a quiet `/qn` install from a normal
+   process fails with error 1925, and a cancelled prompt is reported as such); only
+   `msiexec` is elevated, and `chaveiro` and the agent it starts again keep running as you.
+   When the install fails, the error points at the MsiInstaller events in the Windows
+   Application log (Event Viewer, Windows Logs, Application), where Windows Installer says
+   why; `chaveiro` asks for no log file, because one written by the elevated installer into
+   a directory your own programs can write could be redirected. If this step fails the agent that was running is started again.
+5. It looks for the agent once more: one that came back by itself during the swap runs files
+   that were replaced under it, so it is stopped and counts as one that was running. It
+   starts the agent again, if one was running, and asks it: the update is reported as done
+   only when it answers with every key and vault locked. It then deletes the staged files.
+
+With `--json` it prints `state` (`applied`), `version`, `previous`, `kind`,
+`agent_restarted`, `publisher_checked` and `restart_required`. The last is true when Windows
+Installer finished and asked for a restart of the machine (exit code 3010): the files are in
+place and the agent runs from them, and the answer says so. The Windows `.zip` is refused before anything is
+stopped; the other kinds are described above.
 
 With `[update] check = false` ([configuration](configuration.md#update)) both commands say
 checks are off and make no request. The agent runs `chaveiro update check` once a day
@@ -1964,8 +2036,10 @@ left), and `chaveiro status` then has an `update` row, and `status --json` an
 problem and does not change the exit status.
 
 Verifying who published the program (the Developer ID Team ID on macOS, the publisher of the
-Authenticode signature on Windows) is not done yet: the releases are not code-signed. It
-comes with the signing of the releases ([#48](https://github.com/chaveiro-rs/chaveiro/issues/48),
+Authenticode signature on Windows) is written and tested but not enforced: the releases are
+not code-signed, so there is nothing to compare, and `apply` says `publisher_checked` is
+false. It is switched on with the signing of the releases
+([#48](https://github.com/chaveiro-rs/chaveiro/issues/48),
 [#192](https://github.com/chaveiro-rs/chaveiro/issues/192)); until then the manifest
 signature and the hash are what an update is trusted by.
 

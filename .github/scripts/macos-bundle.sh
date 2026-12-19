@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Assembles Chaveiro.app from built programs, signs it and checks what it made.
 #
-#   macos-bundle.sh <programs-dir> <version> <destination-dir>
+#   macos-bundle.sh <programs-dir> <version> <destination-dir> [<target>]
 #
 # <programs-dir> holds chaveiro, chaveiro-agent, chaveiro-gui and chaveiro-prompt (such as
 # target/release). The bundle goes to <destination-dir>/Chaveiro.app, replacing one that is
@@ -17,6 +17,9 @@
 # from (packaging/macos). The agent runs from Contents/MacOS: the list names it relative to
 # the bundle.
 #
+# With a <target> triple the bundle carries the install receipt that `chaveiro update` reads
+# (Contents/Resources/install-receipt.json), written before the signature seals it.
+#
 # The signature is ad hoc by default: it seals the bundle against damage and names no
 # developer. With CHAVEIRO_SIGNING_IDENTITY set (packaging/macos/import-certificate.sh) the
 # bundle is signed with a Developer ID instead, see packaging/macos/sign-app.sh. A
@@ -24,13 +27,14 @@
 # is what lets the signed programs carry the keychain access group entitlement.
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "usage: $0 <programs-dir> <version> <destination-dir>" >&2
+if [[ $# -ne 3 && $# -ne 4 ]]; then
+  echo "usage: $0 <programs-dir> <version> <destination-dir> [<target>]" >&2
   exit 2
 fi
 programs=$1
 version=$2
 destination=$3
+target=${4:-}
 
 # Apple reads these as dotted integers. A pre-release suffix (0.2.0-rc.1) is not one.
 core=${version%%[-+]*}
@@ -89,6 +93,11 @@ plutil -lint "$app/Contents/Info.plist"
 install -m 0644 "$packaging/io.github.chaveiro-rs.chaveiro.bundled-agent.plist" \
   "$app/Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
 plutil -lint "$app/Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
+
+if [[ -n "$target" ]]; then
+  mkdir -p "$app/Contents/Resources"
+  "$here/write-install-receipt.sh" "$app/Contents/Resources/install-receipt.json" app.tar.gz "$version" "$target"
+fi
 
 if [[ -n "${CHAVEIRO_PROVISIONING_PROFILE:-}" ]]; then
   if [[ ! -f "$CHAVEIRO_PROVISIONING_PROFILE" ]]; then

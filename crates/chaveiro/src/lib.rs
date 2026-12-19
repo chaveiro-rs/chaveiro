@@ -20,6 +20,8 @@
 //! - [`terminal_detail`]: the lines of the agent's question, worded in the language of the
 //!   command.
 //! - [`terminal_prompt`]: answering the agent's questions in the terminal.
+//! - [`update`] and [`update_apply`]: looking for a newer release, downloading it and
+//!   installing it.
 
 #![forbid(unsafe_code)]
 
@@ -44,3 +46,4 @@ pub mod standard_input;
 pub mod terminal_detail;
 pub mod terminal_prompt;
 pub mod update;
+pub mod update_apply;

@@ -15,6 +15,7 @@ use chaveiro_core::config::{Config, UpdateConfig};
 use chaveiro_i18n::tr;
 use chaveiro_platform::paths::Paths;
 use chaveiro_update::check::{CheckOutcome, Updater};
+use chaveiro_update::managed::homebrew_refusal;
 use chaveiro_update::receipt::{read_receipt, receipt_path};
 use chaveiro_update::signers::TrustedSigners;
 use chaveiro_update::source::UpdateSource;
@@ -46,6 +47,8 @@ pub struct UpdateRun<'a> {
     pub target: &'a str,
     /// The time of the run.
     pub now: SystemTime,
+    /// The Caskroom directories of Homebrew to look in ([`chaveiro_update::managed`]).
+    pub caskrooms: &'a [std::path::PathBuf],
 }
 
 /// The `[update]` table of the configuration file at `config_file`; the defaults when there
@@ -77,11 +80,15 @@ pub fn load_settings(config_file: &Path) -> Result<UpdateConfig, String> {
 ///
 /// A message naming what failed.
 pub fn execute(action: UpdateAction, json: bool, paths: &Paths) -> Result<String, String> {
+    if let UpdateAction::Apply { yes } = action {
+        return crate::update_apply::execute(yes, json, paths);
+    }
     let config_file = paths.config_file();
     let settings = settings_for(action, || load_settings(&config_file))?;
     let executable = crate::autostart::running_executable()
         .map_err(|error| format!("(current executable): expected its path | received: {error}"))?;
     let signers = TrustedSigners::embedded();
+    let caskrooms = chaveiro_update::managed::caskrooms(&|name| std::env::var_os(name));
     let source = chaveiro_update::http::UreqSource::new();
     run(
         action,
@@ -96,6 +103,7 @@ pub fn execute(action: UpdateAction, json: bool, paths: &Paths) -> Result<String
             installed: chaveiro_update::INSTALLED_VERSION,
             target: chaveiro_update::TARGET,
             now: SystemTime::now(),
+            caskrooms: &caskrooms,
         },
     )
 }
@@ -119,7 +127,9 @@ pub fn settings_for(
         UpdateAction::Check { channel: Some(channel) } => {
             Ok(UpdateConfig { check: true, channel, ..UpdateConfig::default() })
         }
-        UpdateAction::Check { channel: None } | UpdateAction::Stage => load(),
+        UpdateAction::Check { channel: None }
+        | UpdateAction::Stage
+        | UpdateAction::Apply { .. } => load(),
     }
 }
 
@@ -142,17 +152,25 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
         UpdateAction::Stage => {
             let path = receipt_path(context.executable);
             match read_receipt(&path, context.target).map_err(|error| error.to_string())? {
-                Some(receipt) => Some(receipt),
-                None => {
-                    return Err(format!(
-                        "({}): expected an install receipt, which the packages of chaveiro \
-                         carry | received: none; this install was not made by one of them, so \
-                         update it the way it was installed (the package manager, or a build \
-                         from source)",
-                        path.display()
-                    ));
+                Some(receipt) => {
+                    // The cask's app carries the receipt too, and brew owns it: nothing
+                    // is staged for it.
+                    if let Some(refusal) =
+                        homebrew_refusal("update stage", context.executable, context.caskrooms)
+                    {
+                        return Err(refusal);
+                    }
+                    Some(receipt)
                 }
+                None => return Err(missing_receipt(&path)),
             }
+        }
+        // Installing needs the agent and the terminal, which only `update_apply` has.
+        UpdateAction::Apply { .. } => {
+            return Err(
+                "(update apply): expected it to run through update_apply | received: update::run"
+                    .to_owned(),
+            );
         }
     };
     let store = UpdateStore::new(context.state_dir);
@@ -246,6 +264,17 @@ pub fn take_lock(store: &UpdateStore) -> Result<UpdateLock, String> {
     }
 }
 
+/// The refusal for an install without a receipt: it was not made by one of our packages, so
+/// it is not ours to modify.
+pub(crate) fn missing_receipt(path: &Path) -> String {
+    format!(
+        "({}): expected an install receipt, which the packages of chaveiro carry | received: \
+         none; this install was not made by one of them, so update it the way it was \
+         installed (the package manager, or a build from source)",
+        path.display()
+    )
+}
+
 /// The answer when `[update] check = false`: no request was made.
 fn disabled(json: bool, context: &UpdateRun<'_>) -> String {
     render(json, "disabled", context, &[], || {
@@ -258,7 +287,7 @@ fn disabled(json: bool, context: &UpdateRun<'_>) -> String {
 
 fn staged_text(staged: &Staged) -> String {
     tr!(
-        "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\n",
+        "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\nRun `chaveiro update apply` to install it.\n",
         version = staged.version,
         size = staged.size,
         sha256 = staged.sha256,
@@ -297,7 +326,9 @@ fn render(
 mod tests {
     use super::*;
     use chaveiro_core::config::UpdateChannel;
-    use chaveiro_update::fake::{AssetSpec, ScriptedFeed, TempState, TestKey, manifest_json};
+    use chaveiro_update::fake::{
+        AssetSpec, BrewCaskInstall, ScriptedFeed, TempState, TestKey, manifest_json,
+    };
     use chaveiro_update::manifest::SignedManifest;
     use chaveiro_update::source::SourceError;
 
@@ -361,6 +392,7 @@ mod tests {
                     installed: "0.1.0",
                     target: TARGET,
                     now: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000),
+                    caskrooms: &[],
                 },
             )
         }
@@ -386,6 +418,48 @@ mod tests {
             "{:?}",
             feed.requests()
         );
+    }
+
+    #[test]
+    fn stage_refuses_a_homebrew_cask_install_and_check_still_reports_the_release() {
+        let key = TestKey::from_seed(1);
+        let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
+        let machine = Machine::new("cli-brew", None);
+        let temp = TempState::new("cli-brew-cask");
+        let app_receipt = r#"{"schema":1,"kind":"app.tar.gz","version":"0.1.0","target":"x86_64-unknown-linux-gnu"}"#;
+        let cask = BrewCaskInstall::in_directory(temp.path(), Some(app_receipt));
+        let run_as = |action| {
+            run(
+                action,
+                false,
+                &UpdateRun {
+                    settings: UpdateConfig::default(),
+                    config_file: Path::new("/home/ana/.config/chaveiro/config.toml"),
+                    state_dir: machine.state.path(),
+                    executable: &cask.executable,
+                    signers: &key.trusted(),
+                    source: &feed,
+                    installed: "0.1.0",
+                    target: TARGET,
+                    now: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000),
+                    caskrooms: std::slice::from_ref(&cask.caskroom),
+                },
+            )
+        };
+        let error = run_as(UpdateAction::Stage).unwrap_err();
+        assert!(
+            error.starts_with("(update stage): expected an install that chaveiro manages")
+                && error.ends_with("run `brew upgrade --cask chaveiro-rs/tap/chaveiro`"),
+            "(stage on a cask install): expected the refusal naming brew upgrade | received: {error}"
+        );
+        assert!(
+            feed.requests().iter().all(|request| !request.ends_with(".tar.gz")),
+            "(stage on a cask install): expected nothing downloaded | {:?}",
+            feed.requests()
+        );
+        // A check changes nothing and tells the user there is a release to get with brew.
+        let text = run_as(UpdateAction::Check { channel: None }).unwrap();
+        assert!(text.contains("chaveiro 0.2.0 is available"), "(check): {text}");
     }
 
     #[test]
@@ -519,6 +593,7 @@ mod tests {
                     installed,
                     target: TARGET,
                     now: SystemTime::UNIX_EPOCH,
+                    caskrooms: &[],
                 },
             )
             .unwrap()

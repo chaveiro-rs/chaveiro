@@ -3104,7 +3104,33 @@ the backup key, and [Signing and publishing a release](release-signing.md#keys) 
 `chaveiro update check` and `chaveiro update stage` apply that rule ([Updates](command-line.md#updates)):
 they verify the manifest with the embedded keys before reading it, refuse a version that is
 not newer than the installed one and a manifest older than the last one seen, and accept an
-asset only by the SHA-256 and size it states. They do not install anything yet.
+asset only by the SHA-256 and size it states. `chaveiro update apply` verifies the staged
+manifest and file again from disk before it uses them, and installs the bytes it hashed: an
+archive is read into memory while it is hashed and unpacked from there, so a program of yours
+that swaps the staged file afterwards changes nothing that is installed. An MSI has to be
+opened by `msiexec` from its path, so on Windows it is kept open while it is hashed and
+while `msiexec` runs, with sharing that lets nobody else write, rename or delete it. An
+open file also stops every directory above it, up to the state directory, from being
+renamed or replaced, so the path `msiexec` opens (elevated, after the consent you give)
+keeps leading to the bytes that were hashed; a test renames each of those directories while
+the file is held, and again after it is released. `msiexec` gets no log file, since an
+elevated installer writing into a directory your own programs can write could be pointed at
+another file. It modifies only an install that carries
+an install receipt of one of our packages, stops the agent and sees it gone before it
+replaces a program (a running agent is never replaced), unpacks the archive with its own
+path checks (no links, nothing outside the archive's top directory, bounded size) and
+swaps each program with its new file in one step where the system can (a rename of the old
+one aside and of the new one in otherwise), undoing the steps if one fails, and keeps the old
+files and names where when even the undo fails. It holds the update lock for the whole run,
+so two applies never replace the programs at once, refuses to run elevated while an agent
+is up (a child of an elevated process would start the agent elevated), and on Linux stops the
+agent's systemd user service first and looks again after the install, so the service
+manager does not start a killed agent in the middle of the swap. The agent that starts
+afterwards starts locked, and `apply` reports success only after asking it. The agent never
+runs `apply`: installing is always your command. `[update].install` is read from the
+running agent, which reports the value you approved (`update_install` in its status), and not
+from `config.toml`, so a program that can write the file cannot make `apply` skip its
+question; with no agent to ask, `apply` asks.
 
 The agent holds unlocked keys, so it has no network code for this. Once a day it starts
 `chaveiro update check`, which has the HTTPS client, and reads what that left in the state
@@ -3118,8 +3144,9 @@ The signature proves who published a manifest; it is not yet backed by code sign
 releases are unsigned (macOS, [#48](https://github.com/chaveiro-rs/chaveiro/issues/48)) or
 have no publisher check on the installed program (Windows,
 [#192](https://github.com/chaveiro-rs/chaveiro/issues/192)), so an install does not compare
-the Developer ID Team ID or the Authenticode publisher of what it downloads. That
-comparison comes with the signing of the releases.
+the Developer ID Team ID or the Authenticode publisher of what it downloads. The comparison
+is written and tested behind a switch that `apply` leaves off, and its answer says the
+publisher was not compared; it is enforced once the releases are signed.
 
 ## Dependencies
 
