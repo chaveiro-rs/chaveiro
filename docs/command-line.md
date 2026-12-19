@@ -1980,7 +1980,9 @@ not touch the network. In this order:
    the agent elevated too, so when an agent is running and `apply` is elevated it stops
    before it asks or stops anything, and says to run it from a normal terminal. The MSI
    asks for its own elevation (step 4).
-3. It stops the agent as `chaveiro stop --force` does and checks that nothing answers on the
+3. It stops the agent as `chaveiro stop --force` does, after stopping the systemd user
+   service on Linux (its `Restart=on-failure` would otherwise start a killed agent again in
+   the middle of the swap; the service stays enabled), and checks that nothing answers on the
    control endpoint any more. A running agent is never replaced: if it is still there, the
    command stops and nothing is changed.
 4. It replaces the programs. A Linux archive is unpacked entry by entry into a private
@@ -2000,7 +2002,9 @@ not touch the network. In this order:
    `msiexec` is elevated, and `chaveiro` and the agent it starts again keep running as you.
    The installer's log is a new file in the staging directory, named in the error when the
    install fails. If this step fails the agent that was running is started again.
-5. It starts the agent again, if one was running, and asks it: the update is reported as done
+5. It looks for the agent once more: one that came back by itself during the swap runs files
+   that were replaced under it, so it is stopped and counts as one that was running. It
+   starts the agent again, if one was running, and asks it: the update is reported as done
    only when it answers with every key and vault locked. It then deletes the staged files.
 
 With `--json` it prints `state` (`applied`), `version`, `previous`, `kind`,

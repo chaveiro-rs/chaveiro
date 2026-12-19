@@ -283,6 +283,10 @@ impl AgentControl for RealAgent {
     }
 
     fn stop(&self) -> Result<(), String> {
+        // First what would start it again: a service manager restarts an agent that is
+        // killed (`Restart=on-failure`), in the middle of the swap. A refusal is not fatal;
+        // the checks around the install still see an agent that is there.
+        let _ = autostart::stop_registered_agent();
         let access = ControlChannelAccess {
             control: self.control.clone(),
             agent_program: self.agent_program.clone(),

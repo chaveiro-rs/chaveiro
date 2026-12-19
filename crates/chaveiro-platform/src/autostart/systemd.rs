@@ -487,6 +487,20 @@ impl<M: ServiceManager> UserUnits<M> {
             == "active")
     }
 
+    /// Stops the service `name` so that systemd does not start it again (`Restart=` restarts
+    /// a process that was killed, and an update replaces the program under it). Returns false
+    /// when there is no unit file, so nothing of systemd's runs it. It stays enabled: it
+    /// starts at the next login, or when [`Self::install`] starts it.
+    pub(crate) fn stop(&self, name: &str) -> io::Result<bool> {
+        if !self.unit_file(name)?.exists() {
+            return Ok(false);
+        }
+        // Stopping a unit that is not running succeeds, so there is no look first: one that
+        // is waiting to be restarted after a failure is "activating", not "active".
+        run_checked(&self.manager, &["stop", name])?;
+        Ok(true)
+    }
+
     /// Writes the unit of `service`, then enables and starts it.
     pub(crate) fn install(&self, service: &UserService, on_install: OnInstall) -> io::Result<()> {
         let text = service.unit_text()?;
@@ -630,6 +644,25 @@ pub fn is_active(name: &str) -> io::Result<bool> {
     #[cfg(target_os = "linux")]
     {
         UserUnits::for_current_user()?.is_active(name)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = name;
+        Err(unsupported())
+    }
+}
+
+/// Stops the user service `name`, which stays enabled. Returns false when it has no unit
+/// file.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::InvalidInput`] for a name that is not a service name; a message naming
+/// the `systemctl` command that failed; [`io::ErrorKind::Unsupported`] outside Linux.
+pub fn stop(name: &str) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        UserUnits::for_current_user()?.stop(name)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1108,6 +1141,48 @@ WantedBy=default.target
                 "(systemctl --user is-active chaveiro-test.service): expected active, inactive"
             ),
             "received: {error}"
+        );
+    }
+
+    #[test]
+    fn stop_runs_systemctl_stop_only_for_a_unit_that_exists() {
+        let scratch = ScratchUnitDirectory::new("stop");
+        let manager = RecordingServiceManager::default();
+        let units = UserUnits::new(scratch.directory(), &manager);
+        assert!(
+            !units.stop(AGENT_SERVICE_NAME).unwrap(),
+            "(stop with no unit file): expected false"
+        );
+        assert!(manager.calls().is_empty(), "(stop with no unit file): expected no systemctl call");
+
+        units.install(&agent_service(Path::new("/opt/agent")), OnInstall::StartIfStopped).unwrap();
+        let before = manager.calls().len();
+        assert!(
+            units.stop(AGENT_SERVICE_NAME).unwrap(),
+            "(stop of an installed unit): expected true"
+        );
+        assert_eq!(
+            manager.calls().split_off(before),
+            [format!("stop {AGENT_SERVICE_NAME}")],
+            "(systemctl calls of stop): expected only a stop, which leaves the unit enabled"
+        );
+    }
+
+    #[test]
+    fn a_stop_that_systemctl_refuses_is_an_error_naming_the_command() {
+        let scratch = ScratchUnitDirectory::new("stop-fails");
+        let ok = RecordingServiceManager::default();
+        UserUnits::new(scratch.directory(), &ok)
+            .install(&agent_service(Path::new("/opt/agent")), OnInstall::StartIfStopped)
+            .unwrap();
+        let refusing = RecordingServiceManager { failing: &["stop"], ..Default::default() };
+        let error =
+            UserUnits::new(scratch.directory(), &refusing).stop(AGENT_SERVICE_NAME).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("(systemctl --user stop chaveiro-agent.service): expected success"),
+            "(stop refused): expected the command named | received: {error}"
         );
     }
 

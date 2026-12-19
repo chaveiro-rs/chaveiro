@@ -296,6 +296,8 @@ struct AgentScript {
     stop_leaves_it_running: bool,
     stop_error: Option<String>,
     start_error: Option<String>,
+    stops_made: u32,
+    later_stop_error: Option<String>,
     cannot_start: Option<String>,
     calls: Vec<String>,
 }
@@ -316,6 +318,8 @@ impl ScriptedAgent {
                 stop_leaves_it_running: false,
                 stop_error: None,
                 start_error: None,
+                stops_made: 0,
+                later_stop_error: None,
                 cannot_start: None,
                 calls: Vec::new(),
             })),
@@ -355,6 +359,17 @@ impl ScriptedAgent {
         self
     }
 
+    /// The first stop works and every later one fails with `reason`.
+    pub fn fail_stops_after_the_first(&self, reason: &str) {
+        self.edit(|script| script.later_stop_error = Some(reason.to_owned()));
+    }
+
+    /// The agent starts by itself, as a service manager starts one that was killed, without
+    /// a call of the update to start it.
+    pub fn comes_back_by_itself(&self) {
+        self.edit(|script| script.state = script.state_after_start);
+    }
+
     /// An agent this process may not start again, for `reason`.
     #[must_use]
     pub fn cannot_start(self, reason: &str) -> Self {
@@ -392,7 +407,13 @@ impl AgentControl for ScriptedAgent {
     fn stop(&self) -> Result<(), String> {
         self.edit(|script| {
             script.calls.push("stop".to_owned());
+            script.stops_made += 1;
             if let Some(reason) = &script.stop_error {
+                return Err(reason.clone());
+            }
+            if script.stops_made > 1
+                && let Some(reason) = &script.later_stop_error
+            {
                 return Err(reason.clone());
             }
             if !script.stop_leaves_it_running {
@@ -431,6 +452,7 @@ pub struct RecordingInstaller {
     watched: Option<ScriptedAgent>,
     breaks_the_install: bool,
     restart_required: bool,
+    brings_back: Option<ScriptedAgent>,
     swap: Option<Vec<u8>>,
     bytes_given: Mutex<Vec<Option<Vec<u8>>>>,
 }
@@ -447,6 +469,7 @@ impl RecordingInstaller {
             watched: None,
             breaks_the_install: false,
             restart_required: false,
+            brings_back: None,
             swap: None,
             bytes_given: Mutex::new(Vec::new()),
         }
@@ -462,6 +485,13 @@ impl RecordingInstaller {
     #[must_use]
     pub fn breaking(reason: &str) -> Self {
         Self { error: Some(reason.to_owned()), breaks_the_install: true, ..Self::working() }
+    }
+
+    /// One that, while it installs, has `agent` start by itself, as systemd does for an
+    /// agent that was killed.
+    #[must_use]
+    pub fn bringing_the_agent_back(self, agent: &ScriptedAgent) -> Self {
+        Self { brings_back: Some(agent.clone()), ..self }
     }
 
     /// One whose installs work and ask for the machine to be restarted, as Windows Installer
@@ -525,6 +555,9 @@ impl Installer for RecordingInstaller {
         executable: &Path,
     ) -> Result<InstallDone, InstallFailure> {
         let staged = verified.staged();
+        if let Some(agent) = &self.brings_back {
+            agent.comes_back_by_itself();
+        }
         if let Some(other) = &self.swap {
             let aside = staged.path.with_extension("swapped");
             std::fs::write(&aside, other)
