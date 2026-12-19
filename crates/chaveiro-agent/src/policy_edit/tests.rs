@@ -42,6 +42,7 @@ fn start_with_account(
         authenticator: None,
         enclave: None,
         update_check: None,
+        version: None,
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }

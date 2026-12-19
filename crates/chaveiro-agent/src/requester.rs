@@ -211,6 +211,7 @@ mod tests {
             distribution: Some("Ubuntu".to_owned()),
             process: Some(client),
             ancestors: vec![claimed(29, "git")],
+            ..Hello::default()
         };
         let requester = requester_from_hello(&hello);
         assert_eq!(
@@ -240,6 +241,7 @@ mod tests {
             distribution: Some("Ubuntu".to_owned()),
             process: Some(claimed(30, "ssh")),
             ancestors: vec![claimed(29, "git"), claimed(28, "bash")],
+            ..Hello::default()
         };
         let requester = requester_from_hello(&hello);
         assert_eq!(requester.distribution.as_deref(), Some("Ubuntu"));

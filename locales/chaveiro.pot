@@ -694,6 +694,11 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgctxt "row label"
+msgid "listener"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "row label"
 msgid "config"
 msgstr ""
 
@@ -720,6 +725,26 @@ msgstr ""
 #: crates/chaveiro/src/render.rs
 msgctxt "row label"
 msgid "helpers"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: one release apart still works; update the older one"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "update chaveiro-wsl inside WSL"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "update chaveiro-agent on Windows"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: more than one release apart, so its connections are refused; {update}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "{place} runs a chaveiro-wsl that reports no version, the agent is {agent}: it works, but is from before the version check; update it"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs

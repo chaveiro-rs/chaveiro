@@ -38,6 +38,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
         authenticator: None,
         enclave: None,
         update_check: None,
+        version: None,
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }

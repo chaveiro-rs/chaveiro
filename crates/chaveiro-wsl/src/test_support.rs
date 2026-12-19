@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chaveiro_core::wsl_hello::Hello;
+use chaveiro_core::version_skew::{
+    Compatibility, ListenerVersion, judge_listener, too_far_message,
+};
+use chaveiro_core::wsl_hello::{Hello, Refusal};
 use chaveiro_platform::ipc::{Listener, Stream};
 use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_ssh_parse::read_frame;
@@ -59,6 +62,10 @@ pub(crate) enum FakeAgentMode {
     /// Closes the connection after its first frame, as the agent does with a hello it
     /// refuses.
     CloseAfterFirstFrame,
+    /// An agent of this version, as the daemon is: it answers like [`Answer`](Self::Answer),
+    /// but a hello of a listener two releases apart gets the refusal in place of the answer
+    /// to the first request.
+    Versioned(&'static str),
 }
 
 #[derive(Default)]
@@ -124,16 +131,28 @@ impl Drop for FakeAgent {
 
 fn serve_fake_connection(mut stream: Stream, mode: FakeAgentMode, seen: &Seen) {
     let mut body = Vec::new();
+    // The reason the hello of this connection was refused for, by a versioned agent.
+    let mut refused_for = None;
     while matches!(read_frame(&mut stream, &mut body), Ok(true)) {
         if Hello::starts(&body) {
             seen.hellos.lock().unwrap().push(body.clone());
+            if let FakeAgentMode::Versioned(agent_version) = mode {
+                refused_for = refusal_of(agent_version, &body);
+            }
         } else {
             seen.requests.lock().unwrap().push(body.clone());
         }
         match mode {
             FakeAgentMode::CloseAfterFirstFrame => return,
             _ if Hello::starts(&body) => {}
-            FakeAgentMode::Answer => {
+            FakeAgentMode::Versioned(_) if refused_for.is_some() => {
+                let refusal = Refusal::frame_body(&refused_for.unwrap_or_default());
+                let mut frame = u32::try_from(refusal.len()).unwrap().to_be_bytes().to_vec();
+                frame.extend_from_slice(&refusal);
+                let _ = stream.write_all(&frame);
+                return;
+            }
+            FakeAgentMode::Answer | FakeAgentMode::Versioned(_) => {
                 let mut reply = body.clone();
                 if let Some(first) = reply.first_mut() {
                     *first += 100;
@@ -157,6 +176,18 @@ fn serve_fake_connection(mut stream: Stream, mode: FakeAgentMode, seen: &Seen) {
                 return;
             }
         }
+    }
+}
+
+/// What a daemon of `agent_version` refuses the listener of `hello` for, when it does.
+fn refusal_of(agent_version: &str, hello: &[u8]) -> Option<String> {
+    let hello = Hello::decode(hello).unwrap();
+    match judge_listener(agent_version, hello.listener_version.as_deref()) {
+        ListenerVersion::Reported(Compatibility::TooFar) => Some(too_far_message(
+            agent_version,
+            hello.listener_version.as_deref().unwrap_or_default(),
+        )),
+        _ => None,
     }
 }
 

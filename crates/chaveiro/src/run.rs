@@ -3238,6 +3238,109 @@ mod tests {
         }
     }
 
+    /// An agent of version `agent` whose last WSL listener, in the distribution Ubuntu,
+    /// reported `listener` and stands to it as `compatibility`: the daemon's answer to
+    /// `chaveiro status`.
+    fn fake_agent_with_wsl_listener(
+        agent: &str,
+        listener: Option<&str>,
+        compatibility: chaveiro_proto::WslCompatibility,
+    ) -> Response {
+        Response::Status(Box::new(DaemonStatus {
+            version: agent.into(),
+            wsl_listeners: vec![chaveiro_proto::WslListener {
+                distribution: Some("Ubuntu".into()),
+                version: listener.map(str::to_owned),
+                compatibility,
+            }],
+            ..sample_status()
+        }))
+    }
+
+    fn status_text_of(response: Response) -> String {
+        let (result, _, _) = converse(&Command::Status { json: false }, &[response]);
+        result.unwrap()
+    }
+
+    #[test]
+    fn status_warns_of_a_listener_one_release_from_the_agent_and_says_it_works() {
+        use chaveiro_proto::WslCompatibility::Compatible;
+        let text = status_text_of(fake_agent_with_wsl_listener("0.4.2", Some("0.5.0"), Compatible));
+        assert!(
+            text.contains(
+                "  listener  WSL \u{b7} Ubuntu runs chaveiro-wsl 0.5.0, the agent is 0.4.2: one \
+                 release apart still works; update the older one\n"
+            ),
+            "(status, listener 0.5.0 against agent 0.4.2): expected a warning row | received:\n{text}"
+        );
+    }
+
+    #[test]
+    fn status_names_both_versions_of_a_listener_the_agent_refuses() {
+        use chaveiro_proto::WslCompatibility::Refused;
+        let text = status_text_of(fake_agent_with_wsl_listener("0.6.0", Some("0.4.1"), Refused));
+        assert!(
+            text.contains(
+                "runs chaveiro-wsl 0.4.1, the agent is 0.6.0: more than one release apart"
+            ) && text.contains("its connections are refused; update chaveiro-wsl inside WSL\n"),
+            "(status, listener 0.4.1 against agent 0.6.0): expected the refusal with both versions | received:\n{text}"
+        );
+        // The agent is the older one: it is the one to update.
+        let text = status_text_of(fake_agent_with_wsl_listener("0.4.1", Some("0.6.0"), Refused));
+        assert!(text.contains("update chaveiro-agent on Windows\n"), "received:\n{text}");
+    }
+
+    #[test]
+    fn status_does_not_warn_of_a_listener_of_the_same_version() {
+        use chaveiro_proto::WslCompatibility::Same;
+        let text = status_text_of(fake_agent_with_wsl_listener("0.4.2", Some("0.4.2"), Same));
+        assert!(!text.contains("listener"), "(same version): expected no row | received:\n{text}");
+        let none = status_text_of(Response::Status(Box::new(sample_status())));
+        assert!(
+            !none.contains("listener"),
+            "(no listener yet): expected no row | received:\n{none}"
+        );
+    }
+
+    #[test]
+    fn status_says_that_a_listener_without_a_version_is_from_before_the_check() {
+        use chaveiro_proto::WslCompatibility::Unknown;
+        let text = status_text_of(fake_agent_with_wsl_listener("0.4.2", None, Unknown));
+        assert!(
+            text.contains("runs a chaveiro-wsl that reports no version, the agent is 0.4.2"),
+            "received:\n{text}"
+        );
+    }
+
+    #[test]
+    fn status_json_carries_each_listener_with_its_version_and_compatibility() {
+        use chaveiro_proto::WslCompatibility::{Compatible, Refused};
+        for (listener, compatibility, word) in
+            [("0.5.0", Compatible, "compatible"), ("0.2.0", Refused, "refused")]
+        {
+            let response = fake_agent_with_wsl_listener("0.4.2", Some(listener), compatibility);
+            let (result, _, _) = converse(&Command::Status { json: true }, &[response]);
+            let json: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+            assert_eq!(
+                json["wsl_listeners"],
+                serde_json::json!([{
+                    "distribution": "Ubuntu",
+                    "version": listener,
+                    "compatibility": word,
+                }]),
+                "(status --json, listener {listener} against agent 0.4.2)"
+            );
+            assert_eq!(json["version"], "0.4.2");
+        }
+        // An agent that has seen no listener leaves the field out, like one from before it.
+        let (result, _, _) = converse(
+            &Command::Status { json: true },
+            &[Response::Status(Box::new(sample_status()))],
+        );
+        let json: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+        assert!(json.get("wsl_listeners").is_none(), "received: {json}");
+    }
+
     #[test]
     fn no_keys_from_an_unreadable_database_does_not_offer_a_login() {
         let unavailable = Response::Status(Box::new(DaemonStatus {
@@ -3613,6 +3716,7 @@ mod tests {
             agent_endpoint: "/run/agent.sock".into(),
             identity_agent: "/run/agent.sock".into(),
             wsl_endpoint: None,
+            wsl_listeners: Vec::new(),
             prompter: "/usr/bin/chaveiro-prompt".into(),
             prompter_available: true,
             keys: 1,

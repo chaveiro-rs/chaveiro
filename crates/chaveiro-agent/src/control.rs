@@ -649,6 +649,7 @@ fn status(state: &DaemonState) -> DaemonStatus {
         agent_endpoint: paths.agent.to_string(),
         identity_agent: paths.agent.identity_agent(),
         wsl_endpoint: paths.wsl.as_ref().map(ToString::to_string),
+        wsl_listeners: state.wsl_listeners.snapshot(),
         prompter: state.prompter.display().to_string(),
         prompter_available: state.agent.prompter() != Prompter::Unavailable,
         keys: count(keys.len()),

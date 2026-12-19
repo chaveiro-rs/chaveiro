@@ -525,6 +525,10 @@ msgid "wsl"
 msgstr "wsl"
 
 msgctxt "row label"
+msgid "listener"
+msgstr "ouvinte"
+
+msgctxt "row label"
 msgid "config"
 msgstr "config"
 
@@ -547,6 +551,21 @@ msgstr "selagem"
 msgctxt "row label"
 msgid "helpers"
 msgstr "auxiliares"
+
+msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: one release apart still works; update the older one"
+msgstr "{place} roda o chaveiro-wsl {version} e o agente é {agent}: uma versão de diferença ainda funciona; atualize o mais antigo"
+
+msgid "update chaveiro-wsl inside WSL"
+msgstr "atualize o chaveiro-wsl dentro do WSL"
+
+msgid "update chaveiro-agent on Windows"
+msgstr "atualize o chaveiro-agent no Windows"
+
+msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: more than one release apart, so its connections are refused; {update}"
+msgstr "{place} roda o chaveiro-wsl {version} e o agente é {agent}: mais de uma versão de diferença, então as conexões dele são recusadas; {update}"
+
+msgid "{place} runs a chaveiro-wsl that reports no version, the agent is {agent}: it works, but is from before the version check; update it"
+msgstr "{place} roda um chaveiro-wsl que não informa a versão e o agente é {agent}: funciona, mas é anterior à verificação de versão; atualize-o"
 
 msgid "{account} at {server}"
 msgstr "{account} em {server}"
