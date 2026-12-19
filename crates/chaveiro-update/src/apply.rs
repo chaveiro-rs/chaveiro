@@ -109,6 +109,15 @@ impl From<String> for InstallFailure {
     }
 }
 
+/// What an install that worked says besides that.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InstallDone {
+    /// The installer finished and asks for the machine to be restarted, as Windows Installer
+    /// does with exit code 3010: the files are in place, and something it replaced is held
+    /// until then.
+    pub restart_required: bool,
+}
+
 /// Puts the staged package in place of the installed programs.
 pub trait Installer {
     /// Whether this installer can install a package of `kind`, said before anything is
@@ -127,7 +136,11 @@ pub trait Installer {
     /// # Errors
     ///
     /// Why it failed, and whether the old install is as it was.
-    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), InstallFailure>;
+    fn install(
+        &self,
+        verified: &Verified,
+        executable: &Path,
+    ) -> Result<InstallDone, InstallFailure>;
 }
 
 /// What the person is told before an update that asked is installed.
@@ -229,6 +242,8 @@ pub struct Applied {
     pub agent_restarted: bool,
     /// Whether the publisher of the package was compared with the install's.
     pub publisher_checked: bool,
+    /// Whether the installer asks for a restart of the machine to finish.
+    pub restart_required: bool,
 }
 
 /// Why the update was not installed, or not finished.
@@ -406,16 +421,19 @@ pub fn apply(
     let installed_now = installer.install(&verified, plan.executable);
     // Let go of the download, which on Windows a handle kept open would otherwise hold.
     drop(verified);
-    if let Err(failure) = installed_now {
-        // An install that is neither the old one nor the new one is not started.
-        let restart =
-            if agent_was_up && failure.old_install_intact { agent.start().err() } else { None };
-        return Err(ApplyError::Install {
-            detail: failure.detail,
-            old_install_intact: failure.old_install_intact,
-            restart,
-        });
-    }
+    let done = match installed_now {
+        Ok(done) => done,
+        Err(failure) => {
+            // An install that is neither the old one nor the new one is not started.
+            let restart =
+                if agent_was_up && failure.old_install_intact { agent.start().err() } else { None };
+            return Err(ApplyError::Install {
+                detail: failure.detail,
+                old_install_intact: failure.old_install_intact,
+                restart,
+            });
+        }
+    };
     // The download is spent: it must not be installed twice, and it is not worth keeping.
     let _ = plan.store.reset_staged_directory();
 
@@ -439,6 +457,7 @@ pub fn apply(
         kind: plan.receipt.kind,
         agent_restarted: agent_was_up,
         publisher_checked,
+        restart_required: done.restart_required,
     })
 }
 
@@ -474,7 +493,11 @@ impl Installer for ArchiveInstaller {
         }
     }
 
-    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), InstallFailure> {
+    fn install(
+        &self,
+        verified: &Verified,
+        executable: &Path,
+    ) -> Result<InstallDone, InstallFailure> {
         let staged = verified.staged();
         let archive = verified.bytes().ok_or_else(|| {
             format!(
@@ -514,12 +537,12 @@ impl Installer for ArchiveInstaller {
                     staged.path.display()
                 )
             })?;
-        replace_from_archive(archive, root, &placement, self.limits).map(|_: Replaced| ()).map_err(
-            |error| InstallFailure {
+        replace_from_archive(archive, root, &placement, self.limits)
+            .map(|_: Replaced| InstallDone::default())
+            .map_err(|error| InstallFailure {
                 detail: error.to_string(),
                 old_install_intact: !error.leaves_old_files_elsewhere(),
-            },
-        )
+            })
     }
 }
 
@@ -800,6 +823,26 @@ mod tests {
     }
 
     #[test]
+    fn an_installer_that_asks_for_a_restart_is_reported_with_the_agent_started_anyway() {
+        let run = Run::new("apply-restart-required");
+        let agent = ScriptedAgent::running(LOCKED).starting_as(LOCKED);
+        let installer = RecordingInstaller::working().requiring_a_restart();
+        let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert!(applied.restart_required, "(applied): expected restart_required");
+        assert!(
+            applied.agent_restarted,
+            "(applied): expected the agent started from the new files"
+        );
+        let plain = Run::new("apply-no-restart-required");
+        let applied = plain.go(
+            &ScriptedAgent::not_running(),
+            &RecordingInstaller::working(),
+            &FixedAnswer::yes(),
+        );
+        assert!(!applied.unwrap().restart_required, "(applied): expected no restart asked for");
+    }
+
+    #[test]
     fn a_broken_install_is_reported_as_such_and_the_agent_is_not_started() {
         let run = Run::new("apply-install-broken");
         let agent = ScriptedAgent::running(LOCKED).starting_as(LOCKED);
@@ -957,7 +1000,8 @@ mod tests {
         };
         // The path is only a name here: nothing is on disk, and the bytes are the archive.
         let verified = Verified::from_bytes(staged.clone(), bytes.clone());
-        ArchiveInstaller::default().install(&verified, &bin.join("chaveiro")).unwrap();
+        let done = ArchiveInstaller::default().install(&verified, &bin.join("chaveiro")).unwrap();
+        assert!(!done.restart_required, "(archive install): expected no restart asked for");
         assert_eq!(std::fs::read_to_string(bin.join("chaveiro")).unwrap(), "new cli");
         assert_eq!(std::fs::read_to_string(bin.join("chaveiro-agent")).unwrap(), "new agent");
 

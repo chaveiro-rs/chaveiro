@@ -2563,6 +2563,10 @@ msgid "No agent was running, and none was started.\n"
 msgstr ""
 
 #: crates/chaveiro/src/update_apply.rs
+msgid "Windows asks for a restart to finish the install; the new version is installed and the agent runs from it.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
 msgid "The publisher of the package was not compared with yours: releases are not signed yet, and the signed manifest vouched for the file.\n"
 msgstr ""
 
