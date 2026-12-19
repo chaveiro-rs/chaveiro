@@ -14,8 +14,13 @@ protects against.
    releases it does not change (`git cliff --unreleased` previews the next section). The
    `release` workflow fails a version whose `CHANGELOG.md` has no `## [<version>]` section,
    before it builds anything. The file goes into the archives, the MSI and the `.deb` and
-   `.rpm`. Merge the bump to `main` and push the tag (`git tag v0.1.0 && git push origin
-   v0.1.0`). A tag with a pre-release suffix (`v0.2.0-beta.1`) drafts a pre-release on the
+   `.rpm`. Open the bump as a pull request: a pull request that changes the workspace
+   version builds every target, Intel macOS included, which an ordinary pull request
+   leaves out, and CI fails one that changes the version without `CHANGELOG.md`. Merge it
+   to `main` and push the tag (`git tag v0.1.0 && git push origin v0.1.0`). The tag's
+   `version` job finds the pull request that merged the tagged commit and fails, before
+   building, unless its `release` run built every target and succeeded on the pull
+   request's head; a bump pushed straight to `main` fails it too. A tag with a pre-release suffix (`v0.2.0-beta.1`) drafts a pre-release on the
    `beta` channel; any other tag is `stable`. The tag must equal `v` plus the workspace
    version in `Cargo.toml`. A pre-release has no Windows MSI, because an MSI version cannot
    carry the suffix: its draft holds the archives, and the Windows zip is what the beta
