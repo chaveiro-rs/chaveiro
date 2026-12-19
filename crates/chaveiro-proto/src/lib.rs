@@ -8302,3 +8302,7 @@ mod tests {
         assert!(matches!(closed, Err(CallError::Closed)), "received: {closed:?}");
     }
 }
+
+// Experiment (#304 control 4): breaks only the x86_64 macOS build.
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+compile_error!("experiment 304: x86_64 macOS only break");
