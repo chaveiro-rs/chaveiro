@@ -1525,6 +1525,47 @@ fn an_installed_update_is_said_in_the_footer_and_the_tray_and_is_not_a_problem()
     );
 }
 
+/// A release the daemon's daily check found, as the status reports it.
+fn with_update_available(mut model: AppModel, version: &str) -> AppModel {
+    let status = model.status.as_mut().expect("(model after a poll): expected a status");
+    status.update_available = Some(version.to_owned());
+    model
+}
+
+#[test]
+fn an_available_update_is_said_under_the_agent_line_and_is_not_a_problem() {
+    let (model, _, now) = unlocked_model();
+    let plain = model.view(now).footer;
+    let (found, _, _) = unlocked_model();
+    let footer = with_update_available(found, "0.2.0").view(now).footer;
+    assert_eq!(
+        footer.agent,
+        FooterLine {
+            tone: Tone::Good,
+            text: plain.agent.text.clone(),
+            detail: "Update 0.2.0 available".to_owned()
+        },
+        "(update available): expected the version under the agent line, in the good tone"
+    );
+    assert_eq!(
+        footer.problems.len(),
+        plain.problems.len(),
+        "(update available): expected the update not to count as a problem | received: {:?}",
+        footer.problems
+    );
+}
+
+#[test]
+fn an_installed_update_outranks_an_available_one_in_the_agent_line() {
+    let (model, _, now) = unlocked_model();
+    let model = with_update_available(with_update_installed(model), "0.3.0");
+    assert_eq!(
+        model.view(now).footer.agent.detail,
+        "Update installed, restart needed",
+        "(both reported): expected the restart, which is what the user must do first"
+    );
+}
+
 #[test]
 fn an_agent_that_does_not_answer_says_nothing_about_an_update() {
     let (mut model, _, now) = new_model();

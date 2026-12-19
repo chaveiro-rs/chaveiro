@@ -1672,6 +1672,10 @@ msgid "Update installed, restart needed"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Update {version} available"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Looking for the agent"
 msgstr ""
 
@@ -2287,6 +2291,34 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
 msgid "Off, only the fingerprints enrolled when quick unlock was turned on open it. On, anyone who knows this Mac's login password can unlock the vault without the master password, and a new fingerprint no longer turns quick unlock off. Turning it on asks first, and changing it asks for the master password to make a new key."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Updates"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Update available"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "This window installs nothing. In a terminal, run the two commands below, in this order."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Download it"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Checks the release against the signed feed and keeps the file; it installs nothing."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Then install it"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Checks the file again, asks, and restarts the agent, which comes back locked."
 msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs

@@ -401,3 +401,57 @@ fn the_security_rows_come_from_the_status() {
         ]
     );
 }
+
+/// What the daemon reports, with `update_available` as given.
+fn status_with_update(update_available: Option<&str>) -> DaemonStatus {
+    let mut status: DaemonStatus = serde_json::from_value(serde_json::json!({
+        "version": "0.1.0", "pid": 1, "started": "2026-12-14T10:00:00Z", "uptime_seconds": 5,
+        "config_file": "c", "agent_endpoint": "a", "identity_agent": "a", "prompter": "p",
+        "prompter_available": true, "keys": 0, "unlocked_keys": 0, "problems": []
+    }))
+    .unwrap();
+    status.update_available = update_available.map(str::to_owned);
+    status
+}
+
+#[test]
+fn a_waiting_update_gets_its_own_group_with_the_version_and_the_commands_in_order() {
+    let page = loaded_page();
+    let view = page.view(Some(&status_with_update(Some("0.2.0"))));
+    let group: Vec<(&str, &str)> = view
+        .rows
+        .iter()
+        .skip_while(|row| row.label != "Updates")
+        .skip(1)
+        .take_while(|row| row.kind != SettingRowKind::Heading)
+        .map(|row| (row.label.as_str(), row.value.as_str()))
+        .collect();
+    assert_eq!(
+        group,
+        [
+            ("Update available", "0.2.0"),
+            ("Download it", "chaveiro update stage"),
+            ("Then install it", "chaveiro update apply"),
+        ],
+        "(Updates group): expected the version, then stage, then apply"
+    );
+    assert!(
+        view.rows.iter().all(|row| !row.caution && !row.changed),
+        "(Updates group): expected no caution and no edit: an update is neither a problem nor a \
+         setting"
+    );
+    assert!(!view.can_save, "(Updates group): expected nothing to save");
+}
+
+#[test]
+fn no_waiting_update_leaves_the_updates_group_out() {
+    let page = loaded_page();
+    for (what, status) in [("no status", None), ("no update", Some(status_with_update(None)))] {
+        let view = page.view(status.as_ref());
+        assert!(
+            view.rows.iter().all(|row| row.label != "Updates"),
+            "({what}): expected no Updates group | received: {:?}",
+            view.rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>()
+        );
+    }
+}

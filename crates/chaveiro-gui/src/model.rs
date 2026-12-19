@@ -4713,6 +4713,16 @@ impl AppModel {
                 text: tr!("Agent {version} running", version = status.version),
                 detail: tr!("Update installed, restart needed").to_owned(),
             },
+            // A newer release waits to be fetched: not a problem, so the tone stays good, and
+            // the window installs nothing; the Settings page names the commands.
+            (Connection::Up, Some(status)) if status.update_available.is_some() => FooterLine {
+                tone: Tone::Good,
+                text: tr!("Agent {version} running", version = status.version),
+                detail: tr!(
+                    "Update {version} available",
+                    version = status.update_available.as_deref().unwrap_or_default()
+                ),
+            },
             (Connection::Up, Some(status)) => FooterLine::of(
                 Tone::Good,
                 &tr!("Agent {version} running", version = status.version),
