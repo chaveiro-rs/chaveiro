@@ -77,6 +77,11 @@ pub enum StageError {
     },
     /// The staging directory could not be prepared.
     Store(StoreError),
+    /// Nothing complete is staged: no manifest beside a download, or no download.
+    NothingStaged {
+        /// The staging directory.
+        directory: PathBuf,
+    },
 }
 
 impl fmt::Display for StageError {
@@ -107,6 +112,12 @@ impl fmt::Display for StageError {
                 )
             }
             Self::Store(error) => error.fmt(f),
+            Self::NothingStaged { directory } => write!(
+                f,
+                "({}): expected a downloaded update with its manifest | received: nothing; run \
+                 `chaveiro update stage` first",
+                directory.display()
+            ),
         }
     }
 }
@@ -175,6 +186,106 @@ pub fn stage_asset(
         size: asset.size,
         sha256: asset.sha256.clone(),
     })
+}
+
+/// The staged asset, checked again from disk: the manifest beside it must still verify, the
+/// release must still be newer than `installed`, and the file must still have the size and
+/// SHA-256 the manifest states.
+///
+/// The staging directory is the user's, so nothing in it is trusted because `stage` put it
+/// there: a program that wrote to it since is caught here, before the file is unpacked.
+///
+/// # Errors
+///
+/// [`StageError`]: nothing staged, a manifest that does not verify, a release that is not
+/// newer, no asset of this target and kind, or a file that is not the one the manifest
+/// describes.
+pub fn verify_staged(
+    signers: &TrustedSigners,
+    store: &UpdateStore,
+    target: &str,
+    kind: AssetKind,
+    installed: &Version,
+) -> Result<Staged, StageError> {
+    let directory = store.staged_directory();
+    let signed = store
+        .load_staged_manifest()
+        .map_err(StageError::Store)?
+        .ok_or_else(|| StageError::NothingStaged { directory: directory.clone() })?;
+    let (manifest, _signer) = signed.open(signers).map_err(StageError::Manifest)?;
+    if manifest.version <= *installed {
+        return Err(StageError::NotNewer {
+            offered: manifest.version.to_string(),
+            installed: installed.to_string(),
+        });
+    }
+    let asset = manifest
+        .asset(target, kind)
+        .ok_or_else(|| StageError::NoAsset { target: target.to_owned(), kind })?;
+    let path = directory.join(&asset.file_name);
+    let io_error =
+        |error: io::Error| StageError::Io { path: path.clone(), detail: error.to_string() };
+    // A link or a directory in the file's place is not the file `stage` wrote.
+    let metadata = fs::symlink_metadata(&path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            StageError::NothingStaged { directory: directory.clone() }
+        } else {
+            io_error(error)
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(StageError::Mismatch {
+            what: "file type",
+            expected: "a regular file".to_owned(),
+            received: "a link, a directory or a device".to_owned(),
+        });
+    }
+    if metadata.len() != asset.size {
+        return Err(StageError::Mismatch {
+            what: "size",
+            expected: format!("{} bytes", asset.size),
+            received: format!("{} bytes", metadata.len()),
+        });
+    }
+    let mut hasher = Sha256::new();
+    let mut file = File::open(&path).map_err(io_error)?;
+    // Read at most the stated size plus one byte: a file that grew since the metadata was
+    // read is not hashed to its end.
+    io::copy(
+        &mut io::Read::take(&mut file, asset.size.saturating_add(1)),
+        &mut hasher_writer(&mut hasher),
+    )
+    .map_err(io_error)?;
+    let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    if digest != asset.sha256 {
+        return Err(StageError::Mismatch {
+            what: "sha256",
+            expected: asset.sha256.clone(),
+            received: digest,
+        });
+    }
+    Ok(Staged {
+        version: manifest.version.clone(),
+        kind,
+        path,
+        size: asset.size,
+        sha256: asset.sha256.clone(),
+    })
+}
+
+/// A writer that feeds a hash.
+fn hasher_writer(hasher: &mut Sha256) -> impl Write + '_ {
+    struct Feed<'a>(&'a mut Sha256);
+    impl Write for Feed<'_> {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.0.update(buffer);
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    Feed(hasher)
 }
 
 fn download_checked(
@@ -434,6 +545,93 @@ mod tests {
         assert!(
             matches!(&error, StageError::Store(store) if store.to_string().contains("staging directory")),
             "(staging directory): expected a store error naming it | received: {error}"
+        );
+    }
+
+    fn verify(key: &TestKey, state: &TempState, installed: &str) -> Result<Staged, StageError> {
+        verify_staged(
+            &key.trusted(),
+            &state.store(),
+            TARGET,
+            AssetKind::TarGz,
+            &installed.parse().unwrap(),
+        )
+    }
+
+    /// A release staged in a fresh state directory, and the path of its file.
+    fn staged_release(key: &TestKey, name: &str) -> (TempState, PathBuf) {
+        let signed = signed_release(key, "0.2.0", AssetSpec::of(TARGET, "tar.gz", ARCHIVE));
+        let feed = ScriptedFeed::empty().serving(&url("0.2.0"), ARCHIVE);
+        let state = TempState::new(name);
+        let staged = stage(key, &feed, &state, &signed, "0.1.0").unwrap();
+        (state, staged.path)
+    }
+
+    #[test]
+    fn a_staged_download_verifies_again_from_disk() {
+        let key = TestKey::from_seed(1);
+        let (state, path) = staged_release(&key, "verify-ok");
+        let verified = verify(&key, &state, "0.1.0").unwrap();
+        assert_eq!(verified.path, path);
+        assert_eq!(verified.version.as_str(), "0.2.0");
+        assert_eq!(verified.sha256, sha256_hex(ARCHIVE));
+    }
+
+    #[test]
+    fn a_staged_file_that_changed_since_it_was_checked_is_refused() {
+        let key = TestKey::from_seed(1);
+        for (what, replacement) in [
+            ("same size, other bytes", vec![b'x'; ARCHIVE.len()]),
+            ("shorter", b"short".to_vec()),
+            ("longer", vec![b'y'; ARCHIVE.len() + 10]),
+        ] {
+            let (state, path) = staged_release(&key, "verify-changed");
+            fs::write(&path, &replacement).unwrap();
+            let error = verify(&key, &state, "0.1.0").unwrap_err();
+            assert!(
+                matches!(&error, StageError::Mismatch { what: field, .. } if *field == "size" || *field == "sha256"),
+                "({what}): expected a size or sha256 mismatch | received: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_staged_manifest_that_does_not_verify_or_is_not_newer_is_refused() {
+        let key = TestKey::from_seed(1);
+        let (state, _path) = staged_release(&key, "verify-manifest");
+        // Signed by another key: the embedded keys of the program do not know it.
+        let stranger = TestKey::from_seed(2);
+        let error = verify_staged(
+            &stranger.trusted(),
+            &state.store(),
+            TARGET,
+            AssetKind::TarGz,
+            &"0.1.0".parse().unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, StageError::Manifest(_)), "(wrong keys): {error}");
+        let error = verify(&key, &state, "0.2.0").unwrap_err();
+        assert!(matches!(error, StageError::NotNewer { .. }), "(installed 0.2.0): {error}");
+    }
+
+    #[test]
+    fn nothing_staged_and_a_link_in_the_files_place_are_refused() {
+        let key = TestKey::from_seed(1);
+        let empty = TempState::new("verify-empty");
+        let error = verify(&key, &empty, "0.1.0").unwrap_err();
+        assert!(
+            matches!(&error, StageError::NothingStaged { .. })
+                && error.to_string().contains("chaveiro update stage"),
+            "(nothing staged): expected the instruction | received: {error}"
+        );
+
+        let (state, path) = staged_release(&key, "verify-directory");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let error = verify(&key, &state, "0.1.0").unwrap_err();
+        assert!(
+            matches!(&error, StageError::Mismatch { what: "file type", .. }),
+            "(a directory in the file's place): {error}"
         );
     }
 }
