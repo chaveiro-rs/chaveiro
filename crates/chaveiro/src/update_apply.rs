@@ -594,9 +594,17 @@ mod tests {
 
         #[test]
         fn nothing_listening_is_no_agent() {
-            let state = TempState::new("apply-real-agent");
-            let control = Endpoint::UnixSocket(state.path().join("control.sock"));
-            assert_eq!(state_of(&control), AgentState::NotRunning);
+            // A short path under /tmp that nothing creates: the temporary directory of macOS
+            // is longer than a socket path may be, and that is another error than "not there".
+            let control = Endpoint::UnixSocket(PathBuf::from(format!(
+                "/tmp/chv-apply-{}-absent.sock",
+                std::process::id()
+            )));
+            assert_eq!(
+                state_of(&control),
+                AgentState::NotRunning,
+                "(state of {control}): expected no agent on a socket nothing listens on"
+            );
         }
     }
 }
