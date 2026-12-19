@@ -31,7 +31,7 @@ use chaveiro_update::apply::{
 use chaveiro_update::manifest::AssetKind;
 use chaveiro_update::receipt::{read_receipt, receipt_path};
 use chaveiro_update::signers::TrustedSigners;
-use chaveiro_update::stage::Staged;
+use chaveiro_update::stage::Verified;
 use chaveiro_update::store::UpdateStore;
 use chaveiro_update::version::Version;
 use serde_json::json;
@@ -345,10 +345,13 @@ impl Installer for PlatformInstaller {
         }
     }
 
-    fn install(&self, staged: &Staged, executable: &Path) -> Result<(), String> {
+    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), String> {
+        let staged = verified.staged();
         if staged.kind != AssetKind::Msi {
-            return self.archives.install(staged, executable);
+            return self.archives.install(verified, executable);
         }
+        // `verified` keeps the package open for as long as it lives, which is past the
+        // `wait` below: on Windows nobody can write or swap the file meanwhile.
         let program = msiexec_program();
         let mut child = ChildRequest::new(&program)
             .args(msiexec_arguments(&staged.path))

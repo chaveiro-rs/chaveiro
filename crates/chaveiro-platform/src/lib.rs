@@ -34,6 +34,7 @@
 //! - [`machine_settings`]: the machine settings the agent's protections depend on (disk
 //!   and swap encryption, hibernation, Yama, System Integrity Protection), read without
 //!   elevation.
+//! - [`self_update`]: the staged download opened so that what is hashed is what is used.
 //! - [`own_executable`]: whether the running program was replaced on disk, an update that
 //!   waits for a restart.
 //! - [`process_tracing`]: whether another program is attached to a process.
@@ -103,6 +104,7 @@ pub mod safe_replace;
 pub mod screen;
 pub mod sealing;
 pub mod secure_input;
+pub mod self_update;
 pub mod standard_input;
 pub mod system_log;
 pub mod terminal;

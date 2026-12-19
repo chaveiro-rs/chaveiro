@@ -1962,7 +1962,10 @@ not touch the network. In this order:
 1. It reads the receipt, and verifies the staged manifest (the signature, a version newer
    than the installed one) and the staged file (size and SHA-256) again: the staging
    directory is yours, so nothing in it is trusted because `stage` put it there. A file that
-   no longer matches is deleted.
+   no longer matches is deleted. What is installed is what was hashed: an archive is held in
+   memory from the hash to the unpacking, and an MSI stays open (on Windows, closed to
+   writes, renames and deletes by other programs) until `msiexec` has finished, so a swap
+   of the staged file after the check changes nothing.
 2. `[update] install = "ask"` asks `Install it? [y/N]` at the terminal, naming how many keys
    and vaults stopping the agent locks; `--yes` skips the question, and with no terminal and
    no `--yes` the command stops. `"when-locked"` does not ask, and refuses unless no agent is
