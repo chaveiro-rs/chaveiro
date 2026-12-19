@@ -63,6 +63,8 @@ jobs:
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
         env:
           PYTHONDONTWRITEBYTECODE: 1
+          # The tests that sign with a sandbox ssh-agent fail here instead of skipping.
+          CHAVEIRO_REQUIRE_SANDBOX_AGENT: 1
 
   # The pull request that changes the workspace version prepares a release. It must also
   # regenerate CHANGELOG.md: the file is in release.yml's `paths`, so that is what makes

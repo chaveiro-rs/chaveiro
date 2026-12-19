@@ -12,12 +12,40 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import unittest
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 REPOSITORY_ROOT = SCRIPTS.parent.parent
 REAL_SIGNERS = REPOSITORY_ROOT / "packaging" / "update-signers"
+# Set by CI, where the sandbox agent must start: there a failure to start fails the tests.
+REQUIRE_AGENT_VARIABLE = "CHAVEIRO_REQUIRE_SANDBOX_AGENT"
+
+
+def start_sandbox_or_skip(start: Callable[[], "Sandbox"] | None = None) -> "Sandbox":
+    """A Sandbox whose agent answers `ssh-add`, or unittest.SkipTest where none can.
+
+    For the setUpModule of tests that load keys into the agent. On Windows, Git for
+    Windows' ssh-agent starts, but the ssh-add that the tests run cannot reach its socket
+    (exit 2), so those tests can only run where a Unix ssh-agent does (WSL, Linux, macOS).
+    With CHAVEIRO_REQUIRE_SANDBOX_AGENT=1 the failure propagates instead, so CI never
+    passes by skipping.
+    """
+    sandbox = None
+    try:
+        sandbox = (start or Sandbox)()
+        sandbox.check_agent_answers()
+        return sandbox
+    except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
+        if sandbox is not None:
+            sandbox.close()
+        if os.environ.get(REQUIRE_AGENT_VARIABLE) == "1":
+            raise
+        raise unittest.SkipTest(
+            f"(sandbox ssh-agent): expected an agent that ssh-add reaches | received: {error!r}"
+        ) from error
 
 
 @dataclass(frozen=True)
@@ -52,6 +80,15 @@ class Sandbox:
         env.pop("SSH_AGENT_PID", None)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         return env
+
+    def check_agent_answers(self) -> None:
+        """Raise RuntimeError unless `ssh-add -l` reaches the sandbox agent (exit 0 or 1)."""
+        listed = subprocess.run(["ssh-add", "-l"], capture_output=True, text=True, env=self.env)
+        if listed.returncode not in (0, 1):
+            raise RuntimeError(
+                f"(ssh-add -l): expected exit 0 or 1 from the agent at {self.socket} | "
+                f"received: exit {listed.returncode}, {listed.stderr.strip()!r}"
+            )
 
     def close(self) -> None:
         for pid in [self.agent_pid, *self.extra_agent_pids]:
