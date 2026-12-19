@@ -14,6 +14,8 @@
 //! * [`stage`]: the download of this machine's asset into the state directory, verified
 //!   against the manifest's SHA-256 and size.
 //! * [`receipt`]: what an install says about itself, so that nothing else is ever modified.
+//! * [`replace`]: unpacking a verified archive and renaming its programs over the installed
+//!   ones, with the old install put back if anything fails.
 //! * [`source`]: where bytes come from. The agent holds unlocked keys and never downloads, so
 //!   the HTTPS source ([`http`]) is built only with the `network` feature, which the
 //!   `chaveiro` command turns on.
@@ -21,6 +23,7 @@
 pub mod check;
 pub mod manifest;
 pub mod receipt;
+pub mod replace;
 pub mod signers;
 pub mod source;
 pub mod stage;

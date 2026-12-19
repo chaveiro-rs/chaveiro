@@ -19,11 +19,13 @@ test-support = []
 [dependencies]
 chaveiro-core = { workspace = true }
 chaveiro-platform = { workspace = true }
+flate2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 # The SSH signature (SshSig) of the manifest, with the Ed25519 keys the signers file holds.
 ssh-key = { workspace = true }
+tar = { workspace = true }
 rustls = { workspace = true, optional = true, features = ["ring", "std", "tls12"] }
 ureq = { workspace = true, optional = true, features = ["rustls-no-provider", "platform-verifier"] }
 

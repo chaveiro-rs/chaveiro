@@ -74,6 +74,9 @@ crc32fast = { version = "1.5.6", default-features = false }
 # The fixed-size integers and constant-time Montgomery exponentiation of the RSA-OAEP
 # decryption in chaveiro-vault. Already in the lockfile as `rsa`'s big-integer crate.
 crypto-bigint = { version = "0.7.12", default-features = false }
+# Reads the gzip layer of a release archive in chaveiro-update. Already in the lockfile, and
+# with the same pure-Rust backend as the KDBX payload.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 getrandom = { version = "0.4.4", default-features = false }
 hkdf = { version = "0.13.0", default-features = false }
 hmac = { version = "0.13.0", default-features = false }
@@ -132,6 +135,9 @@ ssh-key = { version = "0.7", default-features = false, features = [
     "p521",
     "rsa",
 ] }
+# Unpacks a release archive in chaveiro-update, entry by entry, with its own path checks. Already
+# in the lockfile.
+tar = { version = "0.4.46", default-features = false }
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
 # Rewrites the configuration file in place, keeping its comments and layout. Already in
 # the build through Slint's compiler; it adds no crate.
