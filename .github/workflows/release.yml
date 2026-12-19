@@ -62,6 +62,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+# Experiment (#304 contrast): a comment that makes this pull request run release.yml.
 
 # Actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 # Dependabot proposes the updates.
