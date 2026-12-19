@@ -1,0 +1,36 @@
+# Rendered by .github/scripts/render_package_manifests.py from packaging/homebrew/chaveiro.rb.in.
+# Change the template, not this file. docs/packaging.md explains how it reaches the tap.
+cask "chaveiro" do
+  arch arm: "aarch64", intel: "x86_64"
+
+  version "@@VERSION@@"
+  sha256 arm:   "@@DMG_AARCH64_SHA256@@",
+         intel: "@@DMG_X86_64_SHA256@@"
+
+  url "@@DOWNLOAD_BASE@@/v#{version}/chaveiro-#{version}-#{arch}-apple-darwin.dmg"
+  name "chaveiro"
+  desc "@@SHORT_DESCRIPTION@@"
+  homepage "https://github.com/@@REPOSITORY@@"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on :macos
+
+  # No `auto_updates`: a Homebrew install carries no install-receipt.json, so chaveiro never
+  # replaces itself, and `chaveiro update` only says to run `brew upgrade`. With
+  # `auto_updates true` brew would skip the cask on `brew upgrade` and nothing would update it.
+  app "Chaveiro.app"
+  # The command only. The agent and the programs it starts stay in the bundle, and the
+  # command finds them through the link (docs/install.md, "Put the programs in place").
+  binary "#{appdir}/Chaveiro.app/Contents/MacOS/chaveiro"
+
+  zap trash: [
+    "~/Library/Application Support/chaveiro",
+    "~/Library/Caches/chaveiro",
+    "~/Library/Logs/chaveiro",
+  ]
+@@CASK_CAVEATS@@
+end

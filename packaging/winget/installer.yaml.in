@@ -1,0 +1,38 @@
+# Rendered by .github/scripts/render_package_manifests.py from packaging/winget/installer.yaml.in.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.@@MANIFEST_VERSION@@.schema.json
+
+PackageIdentifier: @@WINGET_IDENTIFIER@@
+PackageVersion: @@VERSION@@
+InstallerLocale: en-US
+InstallerType: wix
+Scope: machine
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+# The MSI stops a running agent itself before it replaces the programs, and its MajorUpgrade
+# replaces the older version, so winget has nothing to uninstall first.
+UpgradeBehavior: install
+Commands:
+- chaveiro
+- chaveiro-agent
+- chaveiro-wsl
+InstallerSwitches:
+  InstallLocation: INSTALLFOLDER="<INSTALLPATH>"
+Installers:
+- Architecture: x64
+  InstallerUrl: @@DOWNLOAD_BASE@@/v@@VERSION@@/chaveiro-@@VERSION@@-x86_64-pc-windows-msvc.msi
+  InstallerSha256: @@MSI_X64_SHA256@@
+  ProductCode: '@@MSI_X64_PRODUCT_CODE@@'
+  AppsAndFeaturesEntries:
+  - ProductCode: '@@MSI_X64_PRODUCT_CODE@@'
+    UpgradeCode: '@@MSI_UPGRADE_CODE@@'
+- Architecture: arm64
+  InstallerUrl: @@DOWNLOAD_BASE@@/v@@VERSION@@/chaveiro-@@VERSION@@-aarch64-pc-windows-msvc.msi
+  InstallerSha256: @@MSI_ARM64_SHA256@@
+  ProductCode: '@@MSI_ARM64_PRODUCT_CODE@@'
+  AppsAndFeaturesEntries:
+  - ProductCode: '@@MSI_ARM64_PRODUCT_CODE@@'
+    UpgradeCode: '@@MSI_UPGRADE_CODE@@'
+ManifestType: installer
+ManifestVersion: @@MANIFEST_VERSION@@

@@ -163,6 +163,39 @@ the new ones (see [Upgrade](#upgrade)). The package of a pre-release such as `0.
 has the version `0.2.0~beta.1`, which `apt` and `dnf` sort before `0.2.0`, so installing the
 release upgrades the pre-release.
 
+## Install with a package manager
+
+Once the maintainer has published them (they follow the first stable release, and a
+pre-release is never in them), a package manager installs the release's own files:
+
+| System | Install | Update |
+| --- | --- | --- |
+| macOS | `brew install --cask chaveiro-rs/tap/chaveiro` | `brew upgrade --cask chaveiro-rs/tap/chaveiro` |
+| Arch Linux | `yay -S chaveiro-bin`, or any AUR helper, or `makepkg -si` in a clone of the AUR repository | the same helper, or `makepkg -si` again |
+| Windows | `winget install chaveiro-rs.chaveiro` | `winget upgrade chaveiro-rs.chaveiro` |
+
+The package manager owns what it installed. It leaves no `install-receipt.json`, so
+chaveiro does not replace its own files and only says that an update exists; update with the
+command above, then run `chaveiro stop` and start the agent again, as in [Upgrade](#upgrade).
+Uninstalling is the manager's too: `brew uninstall --cask chaveiro`, `sudo pacman -R
+chaveiro-bin`, `winget uninstall chaveiro-rs.chaveiro`. Run `chaveiro autostart disable`
+first, as in [Uninstall](#uninstall).
+
+- **Homebrew** loads a third-party tap only once you trust it; installing by the full name
+  above trusts just that cask. The app is not notarized yet, so macOS blocks the first start
+  as it does for the archive: see [macOS: Gatekeeper](#macos-gatekeeper). The cask prints
+  the way through. `brew upgrade` takes the new release as it does any cask.
+- **The AUR package** (`chaveiro-bin`) installs the Linux `.tar.gz` of the release in the
+  layout of the [Linux packages](#install-a-linux-package), after `makepkg` checks it against
+  the SHA-256 in the PKGBUILD. Read the PKGBUILD before you build, as you would any AUR
+  package. It provides and conflicts with `chaveiro`. The graphical libraries are optional
+  dependencies, from the Arch row of [Linux: system libraries](#linux-system-libraries).
+- **winget** installs the [MSI](#windows-installer-msi), per machine and with an
+  administrator prompt, and upgrades it the way the MSI upgrades itself. The MSI is not
+  signed yet: see [Windows: SmartScreen](#windows-smartscreen).
+
+[Publishing to Homebrew, the AUR and winget](packaging.md) is for the maintainer.
+
 ## Put the programs in place
 
 Keep the programs together in one directory: the agent starts the dialog and the
@@ -368,6 +401,8 @@ chaveiro-agent &        # or log out and in, with autostart enabled
 
 A [Linux package](#install-a-linux-package) replaces the files itself: install the newer
 one with `apt` or `dnf`, as above, and then run `chaveiro stop` and start the agent again.
+An install from a [package manager](#install-with-a-package-manager) updates with that
+manager, and then the same restart.
 
 ## Uninstall
 

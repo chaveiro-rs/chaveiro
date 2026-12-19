@@ -1,0 +1,122 @@
+name: package-managers
+
+# The files for Homebrew, the AUR and winget (docs/packaging.md), rendered from a stand-in
+# release and run through each system's own linter. Only a pull request that touches the
+# packaging runs it, and none of it takes a macOS runner: Homebrew's style and audit run on
+# Linux, where the runner image has Homebrew.
+#
+# Nothing here publishes. No secret is read and the token cannot write.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/package-managers.yml
+      - .github/scripts/render_package_manifests.py
+      - .github/scripts/test_render_package_manifests.py
+      - .github/scripts/test_package_managers_workflow.py
+      - .github/scripts/package_testing/**
+      - .github/scripts/aur-check.sh
+      - packaging/homebrew/**
+      - packaging/aur/**
+      - packaging/winget/**
+      - packaging/windows/chaveiro.wxs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-managers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: 1
+
+# Actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
+# Dependabot proposes the updates.
+jobs:
+  # The renderer's tests, with msitools installed so the one that reads the ProductCode of a
+  # real MSI (built with wixl) runs instead of skipping.
+  render-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CHAVEIRO_REQUIRE_MSITOOLS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/apt-install.sh msitools wixl
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_render_package_manifests.py' -v
+
+  homebrew:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render the cask from a stand-in release
+        run: |
+          python3 .github/scripts/package_testing/fake_release.py "$RUNNER_TEMP/release" 0.1.0 > /dev/null
+          codes=()
+          while IFS= read -r line; do codes+=(--product-code "$line"); done < "$RUNNER_TEMP/release/PRODUCT-CODES"
+          python3 .github/scripts/render_package_manifests.py --version 0.1.0 --repository chaveiro-rs/chaveiro \
+            --sums "$RUNNER_TEMP/release/SHA256SUMS" --output-dir "$RUNNER_TEMP/out" "${codes[@]}"
+          cat "$RUNNER_TEMP/out/homebrew/Casks/chaveiro.rb"
+      - run: ruby -c "$RUNNER_TEMP/out/homebrew/Casks/chaveiro.rb"
+      # The cask goes into a scratch tap, which is what `brew style` and `brew audit` read a
+      # cask from. Homebrew is on the image but not on the PATH.
+      - name: brew style and brew audit
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew --version
+          brew tap-new --no-git chaveiro-rs/scratch
+          tap=$(brew --repository chaveiro-rs/scratch)
+          mkdir -p "$tap/Casks"
+          cp "$RUNNER_TEMP/out/homebrew/Casks/chaveiro.rb" "$tap/Casks/"
+          brew trust chaveiro-rs/scratch
+          brew style chaveiro-rs/scratch
+          # On Linux, brew audit fetches the Linux cask API, which has no entry for a macOS app
+          # (404); the simulation makes it read the macOS one.
+          HOMEBREW_DEVELOPER=1 HOMEBREW_SIMULATE_MACOS_ON_LINUX=1 brew audit --cask --strict chaveiro-rs/scratch/chaveiro
+
+  aur:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # makepkg, namcap and pacman, in the system the package is for.
+      - name: Build, check, install and remove the package
+        run: |
+          docker run --rm \
+            --volume "$PWD:/repository:ro" \
+            archlinux:base-devel bash /repository/.github/scripts/aur-check.sh /repository
+
+  winget:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render the manifests from a stand-in release
+        shell: pwsh
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP release
+          $out = Join-Path $env:RUNNER_TEMP out
+          python .github/scripts/package_testing/fake_release.py $release 0.1.0 | Out-Null
+          $codes = Get-Content -LiteralPath (Join-Path $release PRODUCT-CODES) -Encoding utf8 | ForEach-Object { '--product-code', $_ }
+          python .github/scripts/render_package_manifests.py --version 0.1.0 --repository chaveiro-rs/chaveiro `
+            --sums (Join-Path $release SHA256SUMS) --output-dir $out @codes
+          if ($LASTEXITCODE -ne 0) { throw "(render_package_manifests.py): expected exit status 0 | received: $LASTEXITCODE" }
+          "MANIFESTS=$out\winget\manifests\c\chaveiro-rs\chaveiro\0.1.0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # The image ships winget (1.11 at the time of writing, which is why the manifests use
+      # schema 1.10.0, the newest it knows).
+      - name: winget validate
+        shell: pwsh
+        run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "(winget): expected it on the windows-latest image | received: not found" }
+          winget --version
+          winget validate --manifest $env:MANIFESTS
+          if ($LASTEXITCODE -ne 0) { throw "(winget validate): expected exit status 0 | received: $LASTEXITCODE" }

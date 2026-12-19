@@ -1,0 +1,56 @@
+# Maintainer: Julio Polycarpo <julio@polycarpo.dev>
+#
+# Rendered by .github/scripts/render_package_manifests.py from packaging/aur/PKGBUILD.in.
+# Change the template, not this file. docs/packaging.md explains how it reaches the AUR.
+#
+# Installs the programs of the release archive as they are, the files the release's build
+# attestation covers, with the layout of the .deb and the .rpm (docs/install.md). The
+# archive's install-receipt.json, if it has one, is not installed: a package manager owns
+# this install, so chaveiro never replaces it and `chaveiro update` only says to update the
+# package.
+pkgname=chaveiro-bin
+pkgver=@@VERSION@@
+pkgrel=@@PKGREL@@
+pkgdesc='@@SHORT_DESCRIPTION@@'
+arch=('x86_64' 'aarch64')
+url='https://github.com/@@REPOSITORY@@'
+license=('GPL-3.0-or-later')
+depends=('glibc')
+# What the approval dialog and the window load when they open. A machine with no graphical
+# session does without them: the agent asks in the terminal there.
+optdepends=(
+  'fontconfig: approval dialog and window'
+  'libx11: approval dialog and window on X11'
+  'libxcursor: approval dialog and window on X11'
+  'libxi: approval dialog and window on X11'
+  'libxkbcommon: approval dialog and window'
+  'libxkbcommon-x11: approval dialog and window on X11'
+  'wayland: approval dialog and window on Wayland'
+)
+provides=("chaveiro=$pkgver")
+conflicts=('chaveiro')
+# The release binaries are what the attestation covers; makepkg's strip would change them.
+options=('!strip')
+_release="@@DOWNLOAD_BASE@@/v$pkgver"
+source_x86_64=("$_release/chaveiro-$pkgver-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('@@LINUX_X86_64_SHA256@@')
+source_aarch64=("$_release/chaveiro-$pkgver-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_aarch64=('@@LINUX_AARCH64_SHA256@@')
+
+package() {
+  cd "$srcdir/chaveiro-$pkgver-$CARCH-unknown-linux-gnu"
+
+  # Where only root can write. The dialog and the window are 0711: users can run them and
+  # not read them (docs/security.md, "Installing the programs where you cannot read them").
+  install -Dm755 chaveiro chaveiro-agent chaveiro-wsl -t "$pkgdir/usr/lib/chaveiro"
+  install -Dm711 chaveiro-prompt chaveiro-gui -t "$pkgdir/usr/lib/chaveiro"
+  # The agent and `chaveiro autostart` follow these links to /usr/lib/chaveiro, so the dialog
+  # and the window are found beside the real file.
+  install -d "$pkgdir/usr/bin"
+  for program in chaveiro chaveiro-agent chaveiro-wsl; do
+    ln -s "../lib/chaveiro/$program" "$pkgdir/usr/bin/$program"
+  done
+
+  install -Dm644 LICENSE THIRD-PARTY-LICENSES.txt -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/chaveiro"
+}
