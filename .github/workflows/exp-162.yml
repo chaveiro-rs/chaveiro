@@ -1,0 +1,90 @@
+name: exp-162
+
+# Trial workflow, never merged: the release test groups of ci.yml and the partitions under
+# comparison, side by side in one run. `window` is shared by the base and the agent split;
+# `gui` and `prompt` stand for splitting the window and the dialog.
+on:
+  push:
+    branches: ['exp/162-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exp-162-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test-release:
+    name: ${{ matrix.group }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        group: [window, rest, agent, rest2, gui, prompt]
+        exclude:
+          # The window and the dialog are not on the critical path, and each extra macOS job
+          # takes a slot from the five the account has.
+          - os: macos-latest
+            group: gui
+          - os: macos-latest
+            group: prompt
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: package selection of the group
+        shell: bash
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          case "$GROUP" in
+            window) packages='-p chaveiro-gui -p chaveiro-prompt'; cache=window ;;
+            rest) packages='--workspace --exclude chaveiro-gui --exclude chaveiro-prompt'; cache=rest ;;
+            agent) packages='-p chaveiro-agent -p chaveiro-clipboard --features chaveiro-clipboard/fake'; cache=rest ;;
+            rest2) packages='--workspace --exclude chaveiro-gui --exclude chaveiro-prompt --exclude chaveiro-agent --exclude chaveiro-clipboard --features chaveiro-platform/test-support,chaveiro-ssh/test-support'; cache=rest ;;
+            gui) packages='-p chaveiro-gui'; cache=window ;;
+            prompt) packages='-p chaveiro-prompt'; cache=window ;;
+            *) echo "(group): expected window | rest | agent | rest2 | gui | prompt, received: $GROUP"; exit 1 ;;
+          esac
+          echo "PACKAGES=$packages" >> "$GITHUB_ENV"
+          echo "CACHE_KEY=$cache" >> "$GITHUB_ENV"
+      - run: .github/scripts/prune-rust-toolchains.sh
+        shell: bash
+      - if: runner.os == 'Linux'
+        run: .github/scripts/apt-install.sh libfontconfig1-dev
+      # ci.yml's cache for the `window` and `rest` groups, restored from main and never
+      # saved. `agent` and `rest2` use the key of `rest`, which holds the same dependencies;
+      # `gui` and `prompt` the one of `window`.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ env.CACHE_KEY }}
+          save-if: false
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-nextest
+      - name: build
+        shell: bash
+        run: cargo nextest run $PACKAGES --locked --profile ci --release --no-run
+      - name: test
+        shell: bash
+        run: cargo nextest run $PACKAGES --locked --profile ci --release
+      - name: test inventory
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p evidence
+          cargo nextest list $PACKAGES --locked --release --message-format json > evidence/list.json 2>/dev/null || true
+          cp target/nextest/ci/junit.xml evidence/junit.xml || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evidence-${{ matrix.group }}-${{ matrix.os }}
+          path: evidence
