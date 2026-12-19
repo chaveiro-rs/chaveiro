@@ -1155,6 +1155,42 @@ mod tests {
     }
 
     #[test]
+    fn a_beta_user_is_offered_the_newest_of_beta_and_stable_whichever_ordering_they_have() {
+        let key = TestKey::from_seed(1);
+        // (beta head, stable head, installed, what the answer names, whether it is an update)
+        for (beta, stable_head, installed, named, update) in [
+            ("0.4.0-beta.1", "0.3.0", "0.2.0", "0.4.0-beta.1", true),
+            ("0.3.0-beta.2", "0.3.0", "0.2.0", "0.3.0", true),
+            ("0.3.0-beta.2", "0.3.0", "0.3.0-beta.2", "0.3.0", true),
+            ("0.3.0-beta.2", "0.3.0", "0.3.0", "0.3.0", false),
+            ("0.4.0-beta.1", "0.3.0", "0.4.0-beta.1", "0.4.0-beta.1", false),
+            ("0.4.0-beta.1", "0.3.0", "0.4.0", "0.4.0-beta.1", false),
+        ] {
+            let feed = ScriptedFeed::empty()
+                .serving_channel(BASE, "beta", &release(&key, beta, "beta", "2026-03-01T12:00:00Z"))
+                .serving_channel(
+                    BASE,
+                    "stable",
+                    &stable(&key, stable_head, "2026-03-02T12:00:00Z"),
+                );
+            let state = TempState::new("check-beta-orderings");
+            let outcome = run(settings(Channel::Beta), installed, &key, &feed, &state).unwrap();
+            let (got, is_update) = match outcome {
+                CheckOutcome::Available(found) => (found.manifest.version.to_string(), true),
+                CheckOutcome::UpToDate { latest, .. } => (latest.to_string(), false),
+                other => panic!(
+                    "(beta {beta}, stable {stable_head}, installed {installed}): expected an answer | received: {other:?}"
+                ),
+            };
+            assert_eq!(
+                (got.as_str(), is_update),
+                (named, update),
+                "(beta {beta}, stable {stable_head}, installed {installed}): expected {named} as update = {update}"
+            );
+        }
+    }
+
+    #[test]
     fn a_feed_file_over_the_bound_is_refused() {
         let key = TestKey::from_seed(1);
         let huge = vec![b' '; LONGEST_MANIFEST + 1];

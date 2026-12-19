@@ -16,6 +16,7 @@ use chaveiro_i18n::tr;
 use chaveiro_platform::paths::Paths;
 use chaveiro_update::check::{CheckOutcome, Updater};
 use chaveiro_update::managed::homebrew_refusal;
+use chaveiro_update::manifest::Manifest;
 use chaveiro_update::receipt::{read_receipt, receipt_path};
 use chaveiro_update::signers::TrustedSigners;
 use chaveiro_update::source::UpdateSource;
@@ -224,18 +225,45 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
         fields.push(("expires_soon", "true".to_owned()));
     }
     let warning = expiry_warning(available.expiry.soon, &available.expiry.text);
+    // A release that does not update from this install says which one to install first: the
+    // feed holds only the newest release of a channel, so the step is named, not served.
+    let first = available.manifest.install_first(&installed).cloned();
+    if let Some(first) = &first {
+        fields.push(("install_first", first.to_string()));
+        fields.push(("install_first_url", Manifest::release_page(first)));
+    }
     let Some(receipt) = receipt else {
         return Ok(render(json, "available", context, &fields, || {
             let text = tr!(
-                "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n",
+                "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\n",
                 latest = version,
                 installed = installed,
                 published = available.manifest.published_at_text,
                 signer = available.signer,
             );
-            text + &warning
+            let next = match &first {
+                Some(first) => tr!(
+                    "It cannot be installed over {installed}: install {first} first, from {page}, then update from there.\n",
+                    installed = installed,
+                    first = first,
+                    page = Manifest::release_page(first),
+                ),
+                None => tr!(
+                    "Run `chaveiro update stage` to download it and check it against the signed manifest.\n"
+                )
+                .to_string(),
+            };
+            text + &next + &warning
         }));
     };
+    if let Some(first) = first {
+        return Err(format!(
+            "(update stage): expected chaveiro {first} or newer to update to {version} | \
+             received: {installed}; install {first} first, from {page}, then run `chaveiro \
+             update stage` again",
+            page = Manifest::release_page(&first),
+        ));
+    }
     let staged = stage_asset(
         context.source,
         context.signers,
@@ -348,7 +376,7 @@ mod tests {
     use chaveiro_core::config::UpdateChannel;
     use chaveiro_update::fake::{
         AssetSpec, BrewCaskInstall, ScriptedFeed, TempState, TestKey, manifest_json,
-        manifest_json_expiring,
+        manifest_json_expiring, manifest_json_requiring,
     };
     use chaveiro_update::manifest::SignedManifest;
     use chaveiro_update::source::SourceError;
@@ -455,6 +483,82 @@ mod tests {
             "{:?}",
             feed.requests()
         );
+    }
+
+    /// 0.2.0 that only installs over `minimum` or later; 0.1.0 is what the machines run.
+    fn release_after(key: &TestKey, minimum: &str) -> SignedManifest {
+        key.sign_manifest(&manifest_json_requiring(
+            "0.2.0",
+            "stable",
+            "2026-02-01T12:00:00Z",
+            minimum,
+            &[AssetSpec::of(TARGET, "tar.gz", ARCHIVE)],
+        ))
+    }
+
+    #[test]
+    fn check_says_which_release_to_install_first_and_stage_refuses_to_skip_it() {
+        let key = TestKey::from_seed(1);
+        let feed = ScriptedFeed::empty()
+            .serving_channel(BASE, "stable", &release_after(&key, "0.1.5"))
+            .serving(&url(), ARCHIVE);
+        let page = "https://github.com/chaveiro-rs/chaveiro/releases/tag/v0.1.5";
+
+        let machine = Machine::new("cli-step-check", Some(TAR_GZ_RECEIPT));
+        let text = machine
+            .run(UpdateAction::Check { channel: None }, false, UpdateConfig::default(), &key, &feed)
+            .unwrap();
+        assert!(
+            text.contains(&format!(
+                "It cannot be installed over 0.1.0: install 0.1.5 first, from {page}, then update from there.\n"
+            )) && !text.contains("Run `chaveiro update stage`"),
+            "(update check on a release that needs 0.1.5): expected the step named | received: {text}"
+        );
+        let json_text = machine
+            .run(UpdateAction::Check { channel: None }, true, UpdateConfig::default(), &key, &feed)
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(value["state"], "available", "(json): {json_text}");
+        assert_eq!(value["install_first"], "0.1.5", "(json): {json_text}");
+        assert_eq!(value["install_first_url"], page, "(json): {json_text}");
+
+        let machine = Machine::new("cli-step-stage", Some(TAR_GZ_RECEIPT));
+        let error = machine
+            .run(UpdateAction::Stage, false, UpdateConfig::default(), &key, &feed)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "(update stage): expected chaveiro 0.1.5 or newer to update to 0.2.0 | received: 0.1.0; install 0.1.5 first, from {page}, then run `chaveiro update stage` again"
+            )
+        );
+        assert!(
+            feed.requests().iter().all(|request| !request.ends_with(".tar.gz")),
+            "(stage that skips a step): expected no download | {:?}",
+            feed.requests()
+        );
+        let staged = UpdateStore::new(machine.state.path()).staged_directory();
+        assert!(!staged.exists(), "(stage that skips a step): expected nothing staged");
+    }
+
+    #[test]
+    fn a_release_that_needs_the_installed_version_or_older_is_staged_as_usual() {
+        let key = TestKey::from_seed(1);
+        let feed = ScriptedFeed::empty()
+            .serving_channel(BASE, "stable", &release_after(&key, "0.1.0"))
+            .serving(&url(), ARCHIVE);
+        let machine = Machine::new("cli-step-met", Some(TAR_GZ_RECEIPT));
+        let check = machine
+            .run(UpdateAction::Check { channel: None }, false, UpdateConfig::default(), &key, &feed)
+            .unwrap();
+        assert!(
+            check.contains("Run `chaveiro update stage`") && !check.contains("install 0.1.0 first"),
+            "(update check, minimum met): expected the usual next step | received: {check}"
+        );
+        let staged =
+            machine.run(UpdateAction::Stage, true, UpdateConfig::default(), &key, &feed).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&staged).unwrap();
+        assert_eq!(value["state"], "staged", "(stage, minimum met): {staged}");
     }
 
     #[test]

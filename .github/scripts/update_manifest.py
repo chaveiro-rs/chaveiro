@@ -6,7 +6,9 @@
     update_manifest.py verify       --manifest F --signature F --signers F --tag vV --prerelease true|false
     update_manifest.py public-key   --signers F --principal NAME
     update_manifest.py candidates   --releases F --channel stable|beta
+    update_manifest.py beta-superseded --beta vX --stable vY
     update_manifest.py stamp        --manifest F (--days N | --expires T) [--now T]
+                                    [--minimum-installed V]
     update_manifest.py refresh      --manifest F --signature F --signers F --tag vV
                                     --prerelease true|false (--days N | --expires T)
                                     [--now T] --output F
@@ -189,6 +191,16 @@ def precedence(version: str):
     return (major, minor, patch, 0 if pre else 1, identifiers)
 
 
+def beta_is_superseded(beta_tag: str, stable_tag: str) -> bool:
+    """Whether the stable release is at least as new as the beta head, so the beta feed adds nothing.
+
+    A beta install reads `stable.json` as well and takes the newer of the two, so a beta
+    head that the stable release has caught up with is never the answer. Serving it would
+    only be one more signed file that expires and has to be signed again.
+    """
+    return precedence(stable_tag.removeprefix("v")) >= precedence(beta_tag.removeprefix("v"))
+
+
 def channel_candidates(releases: list[dict]) -> dict[str, list[str]]:
     """The published releases of each channel, highest version first, not newest first.
 
@@ -306,6 +318,27 @@ def with_expiry(manifest: dict, expires: str) -> dict:
     return stamped
 
 
+def with_minimum_installed(manifest: dict, minimum_installed: str) -> dict:
+    """The manifest with `minimum_installed` set, written right after `expires`.
+
+    It is the oldest installed version that may update straight to this release: a client
+    on an older one is told to install `minimum_installed` first instead of being offered
+    this release. The feed holds only the newest release of a channel, so this is how a
+    release that needs a step says which one.
+    """
+    version = manifest["version"]
+    parse_version(minimum_installed, "--minimum-installed")
+    if precedence(minimum_installed) >= precedence(version):
+        raise fail("--minimum-installed", f"a version lower than {version}", minimum_installed)
+    stamped = {}
+    for key, value in manifest.items():
+        if key != "minimum_installed":
+            stamped[key] = value
+        if key == "expires" or (key == "published_at" and "expires" not in manifest):
+            stamped["minimum_installed"] = minimum_installed
+    return stamped
+
+
 def load_manifest(path: Path, require_expiry: bool = False, now: datetime.datetime | None = None) -> dict:
     """Reads a manifest and checks the parts every consumer relies on.
 
@@ -355,6 +388,13 @@ def load_manifest(path: Path, require_expiry: bool = False, now: datetime.dateti
         expires = parse_time(manifest["expires"], f"{subject} expires")
         if expires <= parse_time(manifest["published_at"], f"{subject} published_at"):
             raise fail(f"{subject} expires", f"a time after published_at, {manifest['published_at']}", manifest["expires"])
+    if "minimum_installed" in manifest:
+        minimum = manifest["minimum_installed"]
+        if not isinstance(minimum, str):
+            raise fail(f"{subject} minimum_installed", "a semantic version string", repr(minimum))
+        parse_version(minimum, f"{subject} minimum_installed")
+        if precedence(minimum) >= precedence(version):
+            raise fail(f"{subject} minimum_installed", f"a version lower than {version}", minimum)
     if not isinstance(manifest.get("targets"), dict) or not manifest["targets"]:
         raise fail(f"{subject} targets", "at least one target", repr(manifest.get("targets")))
     return manifest
@@ -694,8 +734,16 @@ def build_parser() -> argparse.ArgumentParser:
     newest.add_argument("--releases", type=Path, required=True, help="gh release list --json tagName,isPrerelease,isDraft")
     newest.add_argument("--channel", choices=CHANNELS, required=True)
 
+    superseded = commands.add_parser("beta-superseded", help="print true when the stable release is at least as new as the beta head")
+    superseded.add_argument("--beta", required=True, help="the beta head's tag, v0.3.0-beta.2")
+    superseded.add_argument("--stable", required=True, help="the stable head's tag, v0.3.0")
+
     stamp = commands.add_parser("stamp", help="set the expires of a manifest, before it is signed")
     stamp.add_argument("--manifest", type=Path, required=True)
+    stamp.add_argument(
+        "--minimum-installed",
+        help="the oldest installed version that may update straight to this release; older ones are told to install it first",
+    )
     add_expiry_options(stamp)
 
     again = commands.add_parser("refresh", help="the manifest of a signed release with a later expires")
@@ -739,10 +787,15 @@ def run(arguments: argparse.Namespace) -> None:
         releases = json.loads(arguments.releases.read_text(encoding="utf-8"))
         for tag in channel_candidates(releases)[arguments.channel]:
             print(tag)
+    elif arguments.command == "beta-superseded":
+        print("true" if beta_is_superseded(arguments.beta, arguments.stable) else "false")
     elif arguments.command == "stamp":
         manifest = load_manifest(arguments.manifest, now=current_time(arguments.now))
         expires = expiry_from(chosen_days(arguments), arguments.expires, arguments.now, manifest["published_at"])
-        arguments.manifest.write_text(render(with_expiry(manifest, expires)), encoding="utf-8", newline="\n")
+        stamped = with_expiry(manifest, expires)
+        if arguments.minimum_installed is not None:
+            stamped = with_minimum_installed(stamped, arguments.minimum_installed)
+        arguments.manifest.write_text(render(stamped), encoding="utf-8", newline="\n")
         print(f"{arguments.manifest.name}: valid until {expires}")
     elif arguments.command == "refresh":
         # The bound on the new time needs published_at, which is read here before the

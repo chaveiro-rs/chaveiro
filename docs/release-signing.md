@@ -94,8 +94,35 @@ publish-update-feed.yml`. It verifies every release it serves the same way and r
 sign it again. [Keeping the feed fresh](#keeping-the-feed-fresh)
 has the procedure.
 
-Both channels are separate: a stable release does not appear on `beta.json`. An install on
-the beta channel that wants the stable release must change channel.
+A stable release does not appear on `beta.json`, and a stable install never reads
+`beta.json`. An install on the beta channel reads both files and is offered the newer
+release by version, so it moves to the stable release that follows its last beta without
+changing channel. Because of that, a beta head that stable has caught up with (the stable
+release is the same version or higher) is left out of the feed and `beta.json` is not
+served until a newer beta is published. The run says so in its log and summary. Serving it
+would only add a signature that expires and has to be signed again.
+
+### Releases the feed does not serve
+
+The feed holds the newest release of each channel and no older ones. An install that is
+several releases behind is offered the newest directly, which is right unless that release
+cannot be installed over the version it runs (it drops a state format, say). The feed does
+not list the steps in between. Each file it served would have to be signed again every 90
+days through your agent for as long as it stays there, and the page of a release is at a
+fixed address anyway. So the release says it instead: sign it with
+
+```sh
+.github/scripts/sign-release.sh --minimum-installed 0.3.0 v0.4.0
+```
+
+and its manifest carries `"minimum_installed": "0.3.0"`, the oldest version that may update
+straight to it. An install older than that is told, by `chaveiro update check`, to install
+0.3.0 first and where its page is, and `chaveiro update stage` refuses; once it runs 0.3.0
+or newer it stages 0.4.0 as usual. The value must be lower than the release's own version,
+and `sign-release.sh` checks with `gh release view` that it names a published release
+(not a draft) and, for a stable release, a stable one, since that is where a person is
+sent. `resign-feed.sh` keeps it. Older clients that do not know the field ignore it, so leave it unset for a
+release every install can take.
 
 ## Keeping the feed fresh
 
@@ -109,7 +136,8 @@ every two months:
 ```
 
 With no tag it takes the head of each channel, `stable` and `beta`: the highest published
-release whose manifest verifies, which is what `publish-update-feed` serves. The tags come
+release whose manifest verifies, which is what `publish-update-feed` serves (a beta head
+that stable has caught up with is left out, as the feed leaves it out). The tags come
 from `gh release list` and never from the live feed, which could point at an older release
 and get it renewed while the real head expired. A tag you name that is not the head of its
 channel is refused; `--allow-older` signs it anyway. For each one it downloads the manifest
@@ -166,6 +194,9 @@ three weeks to act; [Security](security.md#how-updates-are-verified) says why th
   }
 }
 ```
+
+`minimum_installed` is optional, written after `expires` when `sign-release.sh` is given
+`--minimum-installed`; see [Releases the feed does not serve](#releases-the-feed-does-not-serve).
 
 `published_at` is when CI assembled the draft, not when you publish it, so a manifest does
 not change between signing and publishing, or when it is signed again. A consumer decides

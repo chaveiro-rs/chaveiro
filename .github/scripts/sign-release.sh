@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Signs the update manifest of a draft release, on the maintainer's machine:
 #
-#   sign-release.sh [--yes] [--signer chaveiro-sign|chaveiro-backup] [--days N] <tag>
+#   sign-release.sh [--yes] [--signer chaveiro-sign|chaveiro-backup] [--days N]
+#                   [--minimum-installed V] <tag>
 #
+# `--minimum-installed V` is for a release that an install older than V cannot update to
+# directly: the client then says to install V first, and does not stage the release.
 # CI builds the draft and never holds a signing key. This script downloads the draft,
 # checks that what CI built is what the manifest says, stamps the manifest's `expires` (N
 # days from now, 90 by default: the signature is only good until then), shows it, asks,
@@ -33,6 +36,7 @@ signer=chaveiro-sign
 expiry=(--days 90)
 now_option=()
 [[ -z "${CHAVEIRO_SIGN_NOW:-}" ]] || now_option=(--now "$CHAVEIRO_SIGN_NOW")
+minimum=()
 tag=
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -47,7 +51,12 @@ while [[ $# -gt 0 ]]; do
       expiry=(--days "$2")
       shift
       ;;
-    -*) die "($1): expected --yes | --signer NAME | --days N | received: an unknown option" ;;
+    --minimum-installed)
+      [[ $# -ge 2 ]] || die "(--minimum-installed): expected a version | received: nothing"
+      minimum=(--minimum-installed "$2")
+      shift
+      ;;
+    -*) die "($1): expected --yes | --signer NAME | --days N | --minimum-installed V | received: an unknown option" ;;
     *)
       [[ -z "$tag" ]] || die "(arguments): expected one release tag | received: $tag and $1"
       tag=$1
@@ -55,7 +64,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-[[ -n "$tag" ]] || die "(arguments): expected usage: sign-release.sh [--yes] [--signer NAME] [--days N] <tag> | received: no tag"
+[[ -n "$tag" ]] || die "(arguments): expected usage: sign-release.sh [--yes] [--signer NAME] [--days N] [--minimum-installed V] <tag> | received: no tag"
 
 for program in gh ssh-keygen ssh-add sha256sum python3; do
   command -v "$program" > /dev/null || die "($program): expected it on the PATH | received: not found"
@@ -100,8 +109,26 @@ echo "== manifest"
   --repository "$repository" --tag "$tag" --prerelease "$prerelease"
 
 # The expiry is part of what is signed, so it is set here, when the signature is made, and
-# not by CI when it assembled the draft days earlier.
-"${tool[@]}" stamp --manifest "$work/update-manifest.json" "${expiry[@]}" ${now_option[@]+"${now_option[@]}"}
+# not by CI when it assembled the draft days earlier. So is `--minimum-installed`, the
+# oldest install that may update straight to this release (the expansion form keeps an empty
+# array from failing under `set -u` in the bash 3.2 of macOS).
+"${tool[@]}" stamp --manifest "$work/update-manifest.json" "${expiry[@]}" ${minimum[@]+"${minimum[@]}"} ${now_option[@]+"${now_option[@]}"}
+
+# The step is what a person is sent to, so it has to be a release they can open: published
+# (a draft is not public) and, for a stable release, stable (a stable install would be sent
+# to a pre-release). The stamp above has already refused a value that is not a version
+# below this release's.
+if [[ ${#minimum[@]} -gt 0 ]]; then
+  step=v${minimum[1]}
+  step_state=$(gh release view "$step" --repo "$repository" --json isDraft,isPrerelease \
+    --jq '"\(.isDraft) \(.isPrerelease)"' 2> /dev/null) \
+    || die "(--minimum-installed ${minimum[1]}): expected a published release $step | received: no such release in $repository"
+  [[ "${step_state% *}" == false ]] \
+    || die "(--minimum-installed ${minimum[1]}): expected a published release $step | received: $step is a draft, which no install can be sent to"
+  if [[ "$prerelease" == false && "${step_state#* }" != false ]]; then
+    die "(--minimum-installed ${minimum[1]}): expected a stable release, since $tag is stable | received: $step is a pre-release, which a stable install would not follow"
+  fi
+fi
 
 key=$("${tool[@]}" public-key --signers "$signers" --principal "$signer")
 printf '%s %s\n' "$key" "$signer" > "$work/signer.pub"

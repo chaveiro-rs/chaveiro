@@ -1928,6 +1928,12 @@ beside `installed`, `channel` and, when it found one, `latest`, `published_at`, 
 signatures it read run out: the earliest of the manifests, so a beta install hears of the
 stable feed running out too) and `signer`; `expires_soon: true` is added in the last seven
 days of it, and the text then ends with a warning.
+A release that cannot be installed over the running version says so: the text names the
+release to install first and its page, `--json` adds `install_first` and `install_first_url`,
+and `chaveiro update stage` stops with that message instead of downloading. Install that
+release by hand, and `stage` then works from it.
+A `beta` install reads both feeds and is offered the newer of the two by version, so the
+stable release that follows its last beta is its update.
 `chaveiro update check --channel stable|beta` looks in that channel and does not read the
 `[update]` table of the file: it is how the agent runs its daily check with the settings it
 has in effect. `chaveiro update stage` does the same and then downloads the release asset for this
@@ -1966,7 +1972,8 @@ What is checked, in this order:
    and deleting it forgets what was seen. A manifest signed again with a later `expires`
    keeps its publication time, so it is the same manifest and not an older one.
 4. A release that is not newer than the installed one is "up to date", whatever the feed
-   says.
+   says. A newer one whose manifest has a `minimum_installed` above the installed version
+   is reported with the release to install first, and `stage` refuses it.
 5. `stage` accepts only the asset URL the release is published at, never one the manifest
    invents, stops reading at the size the manifest states, and keeps the file only when
    its SHA-256 and size match.
