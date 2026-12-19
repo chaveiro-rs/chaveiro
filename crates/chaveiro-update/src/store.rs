@@ -114,7 +114,7 @@ impl UpdateState {
 }
 
 /// What reading or writing the updater's files failed on.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct StoreError {
     path: PathBuf,
     what: &'static str,
