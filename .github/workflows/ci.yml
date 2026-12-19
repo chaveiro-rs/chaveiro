@@ -64,6 +64,29 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: 1
 
+  # The pull request that changes the workspace version prepares a release. It must also
+  # regenerate CHANGELOG.md: the file is in release.yml's `paths`, so that is what makes
+  # the bump run release.yml with every target built, and the tag's `version` job requires
+  # that run (.github/scripts/release_preparation.py). The base's files come through the
+  # API, since the checkout holds only the merge commit.
+  release-preparation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A version change comes with a regenerated CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          for file in Cargo.toml CHANGELOG.md; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$BASE_SHA" > "$RUNNER_TEMP/base-$file"
+          done
+          python3 .github/scripts/release_preparation.py changelog --base-cargo "$RUNNER_TEMP/base-Cargo.toml" --base-changelog "$RUNNER_TEMP/base-CHANGELOG.md"
+
   test:
     strategy:
       fail-fast: false

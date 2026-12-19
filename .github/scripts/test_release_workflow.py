@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "release.yml"
+CI_WORKFLOW = WORKFLOW.with_name("ci.yml")
 
 # Jobs that are skipped for some tags. A job that needs one of them, directly or through
 # another job, is skipped with it unless its own `if` has a status function.
@@ -94,6 +95,35 @@ class ReleaseWorkflowTest(unittest.TestCase):
         version = job_text(self.text, "version")
         self.assertIn("matrix: ${{ steps.scope.outputs.matrix }}", version)
         self.assertIn("full: ${{ steps.scope.outputs.full }}", version)
+
+    def test_a_pull_request_reads_the_base_version_for_its_scope(self):
+        scope = job_text(self.text, "version").split("- id: scope", 1)[1].split("- id: version", 1)[0]
+        for part in ("BASE_SHA: ${{ github.event.pull_request.base.sha }}", "--base-cargo", "release_matrix.py"):
+            self.assertIn(part, scope, f"(scope step): expected {part} | received: {scope}")
+
+    def test_a_tag_is_gated_on_the_pull_request_that_prepared_it(self):
+        version = job_text(self.text, "version")
+        self.assertRegex(version, r"(?m)^      actions: read$")
+        gate = version.split("release_preparation.py tag-gate", 1)
+        self.assertEqual(len(gate), 2, "(version job): expected a release_preparation.py tag-gate step | received: none")
+        step = gate[0].rsplit("      - ", 1)[1]
+        self.assertIn("if: github.ref_type == 'tag'", step)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", step)
+        # The gate is a step of `version`: `build` needs it, so nothing is built before it passes.
+        self.assertIn("version", self.jobs["build"]["needs"])
+
+    def test_the_changelog_and_the_checks_are_release_triggers(self):
+        head = self.text.split("\npermissions:", 1)[0]
+        for path in ("CHANGELOG.md", ".github/scripts/release_preparation.py", ".github/scripts/release_matrix.py"):
+            self.assertIn(f"      - {path}\n", head, f"(release.yml paths): expected {path} | received: {head}")
+
+    def test_ci_checks_that_a_version_change_regenerates_the_changelog(self):
+        ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
+        job = job_text(ci_text, "release-preparation")
+        self.assertIn("if: github.event_name == 'pull_request'", job)
+        self.assertIn("release_preparation.py changelog --base-cargo", job)
+        for file in ("Cargo.toml", "CHANGELOG.md"):
+            self.assertIn(file, job.split("for file in", 1)[1].splitlines()[0])
 
     def test_the_weekly_run_builds_every_target_without_signing(self):
         self.assertRegex(self.text, r"(?m)^  schedule:\n    - cron: \"[^\"]+\"$")
