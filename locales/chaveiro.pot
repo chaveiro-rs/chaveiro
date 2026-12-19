@@ -2535,6 +2535,10 @@ msgid "chaveiro {installed} is up to date. The newest release on the {channel} c
 msgstr ""
 
 #: crates/chaveiro/src/update.rs
+msgid "No release is published on the {channel} channel yet; chaveiro {installed} is the newest there is.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
 msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n"
 msgstr ""
 

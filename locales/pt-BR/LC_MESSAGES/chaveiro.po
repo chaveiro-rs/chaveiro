@@ -1930,6 +1930,9 @@ msgstr "Código de login: "
 msgid "chaveiro {installed} is up to date. The newest release on the {channel} channel is {latest}.\n"
 msgstr "O chaveiro {installed} está atualizado. A versão mais nova no canal {channel} é a {latest}.\n"
 
+msgid "No release is published on the {channel} channel yet; chaveiro {installed} is the newest there is.\n"
+msgstr "Nenhuma versão foi publicada no canal {channel} ainda; o chaveiro {installed} é a mais nova que existe.\n"
+
 msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n"
 msgstr "O chaveiro {latest} está disponível; a {installed} está instalada.\nPublicado em {published}, assinado por {signer}.\nRode `chaveiro update stage` para baixá-lo e conferi-lo com o manifesto assinado.\n"
 

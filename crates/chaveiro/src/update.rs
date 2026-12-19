@@ -182,6 +182,18 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
                 },
             ));
         }
+        // A beta install also looks at stable; either way the answer names the channel the
+        // install follows.
+        CheckOutcome::NoRelease { .. } => {
+            let channel = context.settings.channel.as_str();
+            return Ok(render(json, "no-release", context, &[], || {
+                tr!(
+                    "No release is published on the {channel} channel yet; chaveiro {installed} is the newest there is.\n",
+                    channel = channel,
+                    installed = installed,
+                )
+            }));
+        }
         CheckOutcome::Available(available) => available,
     };
     let version = available.manifest.version.to_string();
@@ -373,6 +385,52 @@ mod tests {
             feed.requests().iter().all(|request| !request.ends_with(".tar.gz")),
             "{:?}",
             feed.requests()
+        );
+    }
+
+    #[test]
+    fn a_feed_with_no_file_for_the_channel_is_no_release_and_exit_zero() {
+        let key = TestKey::from_seed(1);
+        let machine = Machine::new("cli-no-release", Some(TAR_GZ_RECEIPT));
+        let text = machine
+            .run(
+                UpdateAction::Check { channel: None },
+                false,
+                UpdateConfig::default(),
+                &key,
+                &ScriptedFeed::empty(),
+            )
+            .unwrap();
+        assert_eq!(
+            text,
+            "No release is published on the stable channel yet; chaveiro 0.1.0 is the newest there is.\n"
+        );
+        let json = machine
+            .run(
+                UpdateAction::Check { channel: None },
+                true,
+                UpdateConfig { channel: UpdateChannel::Beta, ..UpdateConfig::default() },
+                &key,
+                &ScriptedFeed::empty(),
+            )
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["state"], "no-release", "(json): {json}");
+        assert_eq!(value["channel"], "beta", "(json): {json}");
+    }
+
+    #[test]
+    fn a_manifest_with_no_signature_file_is_still_an_error() {
+        let key = TestKey::from_seed(1);
+        let signed = release(&key);
+        let feed = ScriptedFeed::empty().serving(&format!("{BASE}/stable.json"), &signed.bytes);
+        let machine = Machine::new("cli-no-sig", Some(TAR_GZ_RECEIPT));
+        let error = machine
+            .run(UpdateAction::Check { channel: None }, false, UpdateConfig::default(), &key, &feed)
+            .unwrap_err();
+        assert!(
+            error.contains("stable.json.sig"),
+            "(missing .sig): expected the file named | {error}"
         );
     }
 

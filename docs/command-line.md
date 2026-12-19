@@ -1915,13 +1915,18 @@ when it starts.
 ### Updates
 
 `chaveiro update check` asks the signed feed whether a newer release exists and says so; it
-needs no agent, and with `--json` prints `state` (`disabled`, `up-to-date` or `available`)
+needs no agent, and with `--json` prints `state` (`disabled`, `up-to-date`, `no-release` or `available`)
 beside `installed`, `channel` and, when it found one, `latest`, `published_at` and `signer`.
 `chaveiro update check --channel stable|beta` looks in that channel and does not read the
 `[update]` table of the file: it is how the agent runs its daily check with the settings it
 has in effect. `chaveiro update stage` does the same and then downloads the release asset for this
 machine into the `update/staged` directory under the state directory ([locations](configuration.md#locations)),
 and prints its path, size and SHA-256 (`state` is `staged`). It installs nothing.
+
+A feed with no file for the channel (HTTP 404 on `stable.json`, or on both `beta.json` and
+`stable.json` for a beta install) means nothing is published there yet: the command says so
+plainly and exits 0, so the agent's daily check logs nothing. A missing `.sig` beside a
+manifest that is there, and any other HTTP error, are errors.
 
 Only one `chaveiro update` runs at a time on a machine: the state directory holds a lock
 (`update/lock`) for the whole run, and a second command, or the agent's daily check, finds it

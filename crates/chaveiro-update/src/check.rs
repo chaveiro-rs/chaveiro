@@ -55,6 +55,12 @@ pub enum CheckOutcome {
     },
     /// A newer release.
     Available(Box<Available>),
+    /// The feed has no file for any channel this install follows: nothing is published
+    /// there yet. Not an error, and not worth a warning every day.
+    NoRelease {
+        /// The channels that were asked, the install's own first.
+        channels: Vec<Channel>,
+    },
 }
 
 /// Why a check failed.
@@ -89,8 +95,6 @@ pub enum CheckError {
         /// What was seen before.
         seen: String,
     },
-    /// No channel has a release.
-    NoRelease(Vec<Channel>),
 }
 
 impl fmt::Display for CheckError {
@@ -114,11 +118,6 @@ impl fmt::Display for CheckError {
                  {seen} | received: {offered}; a signed manifest the feed served before is not \
                  offered again",
                 channel.as_str()
-            ),
-            Self::NoRelease(channels) => write!(
-                f,
-                "(update feed): expected a release on the {} channel | received: none published",
-                channels.iter().map(|channel| channel.as_str()).collect::<Vec<_>>().join(" or ")
             ),
         }
     }
@@ -178,7 +177,9 @@ impl<'a> Updater<'a> {
     /// # Errors
     ///
     /// [`CheckError`]: a damaged state file, a feed file that cannot be fetched, a manifest
-    /// that does not verify or is older than one seen, no release at all.
+    /// that does not verify or is older than one seen. A feed with no file for the channel
+    /// is [`CheckOutcome::NoRelease`], not an error; a missing signature beside a manifest
+    /// that is there, and any other HTTP error, are.
     pub fn check(&self, now: SystemTime) -> Result<CheckOutcome, CheckError> {
         if !self.settings.check {
             return Ok(CheckOutcome::Disabled);
@@ -204,7 +205,7 @@ impl<'a> Updater<'a> {
                 |index: usize| found.get(index).map(|verified| &verified.manifest.version);
             version(one).cmp(&version(other))
         }) else {
-            return Err(CheckError::NoRelease(channels.to_vec()));
+            return Ok(CheckOutcome::NoRelease { channels: channels.to_vec() });
         };
 
         // What was seen is recorded only now that every file has verified, and the manifest
@@ -716,18 +717,38 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_with_no_release_is_reported() {
+    fn a_channel_with_no_release_is_an_outcome_and_not_an_error() {
         let key = TestKey::from_seed(1);
         let state = TempState::new("check-none");
-        let error = run(settings(Channel::Stable), "0.1.0", &key, &ScriptedFeed::empty(), &state)
-            .unwrap_err();
+        let none = run(settings(Channel::Stable), "0.1.0", &key, &ScriptedFeed::empty(), &state);
         assert_eq!(
-            error.to_string(),
-            "(update feed): expected a release on the stable channel | received: none published"
+            none.unwrap(),
+            CheckOutcome::NoRelease { channels: vec![Channel::Stable] },
+            "(no stable file): expected no release, not an error"
         );
-        let beta = run(settings(Channel::Beta), "0.1.0", &key, &ScriptedFeed::empty(), &state)
-            .unwrap_err();
-        assert!(beta.to_string().contains("beta or stable"), "{beta}");
+        let beta = run(settings(Channel::Beta), "0.1.0", &key, &ScriptedFeed::empty(), &state);
+        assert_eq!(
+            beta.unwrap(),
+            CheckOutcome::NoRelease { channels: vec![Channel::Beta, Channel::Stable] }
+        );
+        // The attempt counts, so the check is not repeated at every start.
+        assert_eq!(state.store().load_state().unwrap().last_attempt, Some(NOW));
+    }
+
+    #[test]
+    fn any_other_http_error_on_the_manifest_is_still_an_error() {
+        let key = TestKey::from_seed(1);
+        for status in [403, 500, 503] {
+            let url = format!("{BASE}/stable.json");
+            let feed = ScriptedFeed::empty()
+                .failing(&url, SourceError::Status { url: url.clone(), status });
+            let state = TempState::new("check-http-error");
+            let error = run(settings(Channel::Stable), "0.1.0", &key, &feed, &state).unwrap_err();
+            assert!(
+                matches!(&error, CheckError::Feed(SourceError::Status { status: got, .. }) if *got == status),
+                "(HTTP {status} on the manifest): expected the feed error | received: {error}"
+            );
+        }
     }
 
     #[test]
