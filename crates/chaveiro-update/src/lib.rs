@@ -16,10 +16,13 @@
 //! * [`receipt`]: what an install says about itself, so that nothing else is ever modified.
 //! * [`replace`]: unpacking a verified archive and renaming its programs over the installed
 //!   ones, with the old install put back if anything fails.
+//! * [`apply`]: the order of an install: checks, the agent stopped, the programs replaced, the
+//!   agent started again and found locked.
 //! * [`source`]: where bytes come from. The agent holds unlocked keys and never downloads, so
 //!   the HTTPS source ([`http`]) is built only with the `network` feature, which the
 //!   `chaveiro` command turns on.
 
+pub mod apply;
 pub mod check;
 pub mod manifest;
 pub mod receipt;

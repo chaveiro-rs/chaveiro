@@ -11,16 +11,18 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{HashAlg, LineEnding, PrivateKey};
 
-use crate::manifest::SignedManifest;
+use crate::apply::{AgentControl, AgentState, Confirm, Installer, Question};
+use crate::manifest::{AssetKind, SignedManifest};
 use crate::signers::{NAMESPACE, TrustedSigners};
 use crate::source::{SourceError, UpdateSource};
+use crate::stage::Staged;
 use crate::store::UpdateStore;
 
 /// An Ed25519 key made from a seed, which signs like `ssh-keygen -Y sign` does.
@@ -282,6 +284,246 @@ impl UpdateSource for ScriptedFeed {
             detail: error.to_string(),
         })?;
         Ok(bytes.len() as u64)
+    }
+}
+
+/// What a [`ScriptedAgent`] does when asked, and what it was asked.
+struct AgentScript {
+    state: AgentState,
+    state_after_start: AgentState,
+    stop_leaves_it_running: bool,
+    stop_error: Option<String>,
+    start_error: Option<String>,
+    calls: Vec<String>,
+}
+
+/// An agent that does what a test scripted and keeps the calls made on it, in order, as
+/// `state`, `stop` and `start`. It stands in for the real one, which no test touches.
+#[derive(Clone)]
+pub struct ScriptedAgent {
+    script: Arc<Mutex<AgentScript>>,
+}
+
+impl ScriptedAgent {
+    fn with_state(state: AgentState) -> Self {
+        Self {
+            script: Arc::new(Mutex::new(AgentScript {
+                state,
+                state_after_start: AgentState::Running { unlocked_keys: 0, unlocked_vaults: 0 },
+                stop_leaves_it_running: false,
+                stop_error: None,
+                start_error: None,
+                calls: Vec::new(),
+            })),
+        }
+    }
+
+    /// An agent that answers with `state`.
+    #[must_use]
+    pub fn running(state: AgentState) -> Self {
+        Self::with_state(state)
+    }
+
+    /// No agent.
+    #[must_use]
+    pub fn not_running() -> Self {
+        Self::with_state(AgentState::NotRunning)
+    }
+
+    /// After a start it answers with `state` instead of "locked".
+    #[must_use]
+    pub fn starting_as(self, state: AgentState) -> Self {
+        self.edit(|script| script.state_after_start = state);
+        self
+    }
+
+    /// A stop that succeeds and leaves the agent where it was.
+    #[must_use]
+    pub fn stop_leaves_it_running(self) -> Self {
+        self.edit(|script| script.stop_leaves_it_running = true);
+        self
+    }
+
+    /// A stop that fails with `reason`.
+    #[must_use]
+    pub fn stop_fails(self, reason: &str) -> Self {
+        self.edit(|script| script.stop_error = Some(reason.to_owned()));
+        self
+    }
+
+    /// A start that fails with `reason`.
+    #[must_use]
+    pub fn start_fails(self, reason: &str) -> Self {
+        self.edit(|script| script.start_error = Some(reason.to_owned()));
+        self
+    }
+
+    /// The calls made so far, oldest first.
+    #[must_use]
+    pub fn calls(&self) -> Vec<String> {
+        self.edit(|script| script.calls.clone())
+    }
+
+    #[allow(clippy::expect_used)]
+    fn edit<T>(&self, change: impl FnOnce(&mut AgentScript) -> T) -> T {
+        change(&mut self.script.lock().expect("(ScriptedAgent): expected an unpoisoned script"))
+    }
+}
+
+impl AgentControl for ScriptedAgent {
+    fn state(&self) -> AgentState {
+        self.edit(|script| {
+            script.calls.push("state".to_owned());
+            script.state
+        })
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        self.edit(|script| {
+            script.calls.push("stop".to_owned());
+            if let Some(reason) = &script.stop_error {
+                return Err(reason.clone());
+            }
+            if !script.stop_leaves_it_running {
+                script.state = AgentState::NotRunning;
+            }
+            Ok(())
+        })
+    }
+
+    fn start(&self) -> Result<(), String> {
+        self.edit(|script| {
+            script.calls.push("start".to_owned());
+            if let Some(reason) = &script.start_error {
+                return Err(reason.clone());
+            }
+            script.state = script.state_after_start;
+            Ok(())
+        })
+    }
+}
+
+/// An installer that replaces nothing: it records what it was asked to install, and what the
+/// agent was doing at that moment when it watches one.
+pub struct RecordingInstaller {
+    installed: Mutex<Vec<String>>,
+    seen: Mutex<Vec<AgentState>>,
+    error: Option<String>,
+    refuses: Option<String>,
+    watched: Option<ScriptedAgent>,
+}
+
+impl RecordingInstaller {
+    /// One whose installs succeed.
+    #[must_use]
+    pub fn working() -> Self {
+        Self {
+            installed: Mutex::new(Vec::new()),
+            seen: Mutex::new(Vec::new()),
+            error: None,
+            refuses: None,
+            watched: None,
+        }
+    }
+
+    /// One whose installs fail with `reason`.
+    #[must_use]
+    pub fn failing(reason: &str) -> Self {
+        Self { error: Some(reason.to_owned()), ..Self::working() }
+    }
+
+    /// One that supports no package kind, for `reason`.
+    #[must_use]
+    pub fn refusing_every_kind(self, reason: &str) -> Self {
+        Self { refuses: Some(reason.to_owned()), ..self }
+    }
+
+    /// One that looks at `agent` each time it installs.
+    #[must_use]
+    pub fn watching(self, agent: &ScriptedAgent) -> Self {
+        Self { watched: Some(agent.clone()), ..self }
+    }
+
+    /// `<version> over <program>` for each install made.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn installed(&self) -> Vec<String> {
+        self.installed.lock().expect("(RecordingInstaller): expected an unpoisoned log").clone()
+    }
+
+    /// What the watched agent was doing at each install.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn agent_states_seen(&self) -> Vec<AgentState> {
+        self.seen.lock().expect("(RecordingInstaller): expected an unpoisoned log").clone()
+    }
+}
+
+impl Installer for RecordingInstaller {
+    fn supports(&self, _kind: AssetKind) -> Result<(), String> {
+        self.refuses.clone().map_or(Ok(()), Err)
+    }
+
+    #[allow(clippy::expect_used)]
+    fn install(&self, staged: &Staged, executable: &Path) -> Result<(), String> {
+        if let Some(agent) = &self.watched {
+            self.seen
+                .lock()
+                .expect("(RecordingInstaller): expected an unpoisoned log")
+                .push(agent.state());
+        }
+        if let Some(reason) = &self.error {
+            return Err(reason.clone());
+        }
+        self.installed
+            .lock()
+            .expect("(RecordingInstaller): expected an unpoisoned log")
+            .push(format!("{} over {}", staged.version, executable.display()));
+        Ok(())
+    }
+}
+
+/// A person who answers every question the same way, and keeps the questions.
+pub struct FixedAnswer {
+    answer: Result<bool, String>,
+    asked: Mutex<Vec<Question>>,
+}
+
+impl FixedAnswer {
+    /// Says yes.
+    #[must_use]
+    pub fn yes() -> Self {
+        Self { answer: Ok(true), asked: Mutex::new(Vec::new()) }
+    }
+
+    /// Says no.
+    #[must_use]
+    pub fn no() -> Self {
+        Self { answer: Ok(false), asked: Mutex::new(Vec::new()) }
+    }
+
+    /// Is not there: the question fails with `reason`.
+    #[must_use]
+    pub fn cannot_ask(reason: &str) -> Self {
+        Self { answer: Err(reason.to_owned()), asked: Mutex::new(Vec::new()) }
+    }
+
+    /// The questions asked so far.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn asked(&self) -> Vec<Question> {
+        self.asked.lock().expect("(FixedAnswer): expected an unpoisoned log").clone()
+    }
+}
+
+impl Confirm for FixedAnswer {
+    #[allow(clippy::expect_used)]
+    fn confirm(&self, question: &Question) -> Result<bool, String> {
+        self.asked
+            .lock()
+            .expect("(FixedAnswer): expected an unpoisoned log")
+            .push(question.clone());
+        self.answer.clone()
     }
 }
 

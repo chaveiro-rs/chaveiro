@@ -39,7 +39,7 @@ pub struct Staged {
 }
 
 /// Why an asset was not staged.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum StageError {
     /// The manifest did not verify when it was read again.
     Manifest(ManifestProblem),
@@ -201,6 +201,21 @@ pub fn stage_asset(
 /// newer, no asset of this target and kind, or a file that is not the one the manifest
 /// describes.
 pub fn verify_staged(
+    signers: &TrustedSigners,
+    store: &UpdateStore,
+    target: &str,
+    kind: AssetKind,
+    installed: &Version,
+) -> Result<Staged, StageError> {
+    let result = check_staged(signers, store, target, kind, installed);
+    if matches!(result, Err(StageError::Mismatch { .. })) {
+        // What the message says: a file that is not the one the manifest describes is gone.
+        let _ = store.reset_staged_directory();
+    }
+    result
+}
+
+fn check_staged(
     signers: &TrustedSigners,
     store: &UpdateStore,
     target: &str,
@@ -632,6 +647,10 @@ mod tests {
         assert!(
             matches!(&error, StageError::Mismatch { what: "file type", .. }),
             "(a directory in the file's place): {error}"
+        );
+        assert!(
+            fs::read_dir(state.store().staged_directory()).unwrap().next().is_none(),
+            "(staging directory): expected it emptied after a mismatch"
         );
     }
 }
