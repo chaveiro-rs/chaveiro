@@ -77,6 +77,9 @@ pub fn load_settings(config_file: &Path) -> Result<UpdateConfig, String> {
 ///
 /// A message naming what failed.
 pub fn execute(action: UpdateAction, json: bool, paths: &Paths) -> Result<String, String> {
+    if let UpdateAction::Apply { yes } = action {
+        return crate::update_apply::execute(yes, json, paths);
+    }
     let config_file = paths.config_file();
     let settings = settings_for(action, || load_settings(&config_file))?;
     let executable = crate::autostart::running_executable()
@@ -119,7 +122,9 @@ pub fn settings_for(
         UpdateAction::Check { channel: Some(channel) } => {
             Ok(UpdateConfig { check: true, channel, ..UpdateConfig::default() })
         }
-        UpdateAction::Check { channel: None } | UpdateAction::Stage => load(),
+        UpdateAction::Check { channel: None }
+        | UpdateAction::Stage
+        | UpdateAction::Apply { .. } => load(),
     }
 }
 
@@ -143,16 +148,15 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
             let path = receipt_path(context.executable);
             match read_receipt(&path, context.target).map_err(|error| error.to_string())? {
                 Some(receipt) => Some(receipt),
-                None => {
-                    return Err(format!(
-                        "({}): expected an install receipt, which the packages of chaveiro \
-                         carry | received: none; this install was not made by one of them, so \
-                         update it the way it was installed (the package manager, or a build \
-                         from source)",
-                        path.display()
-                    ));
-                }
+                None => return Err(missing_receipt(&path)),
             }
+        }
+        // Installing needs the agent and the terminal, which only `update_apply` has.
+        UpdateAction::Apply { .. } => {
+            return Err(
+                "(update apply): expected it to run through update_apply | received: update::run"
+                    .to_owned(),
+            );
         }
     };
     let store = UpdateStore::new(context.state_dir);
@@ -246,6 +250,17 @@ pub fn take_lock(store: &UpdateStore) -> Result<UpdateLock, String> {
     }
 }
 
+/// The refusal for an install without a receipt: it was not made by one of our packages, so
+/// it is not ours to modify.
+pub(crate) fn missing_receipt(path: &Path) -> String {
+    format!(
+        "({}): expected an install receipt, which the packages of chaveiro carry | received: \
+         none; this install was not made by one of them, so update it the way it was \
+         installed (the package manager, or a build from source)",
+        path.display()
+    )
+}
+
 /// The answer when `[update] check = false`: no request was made.
 fn disabled(json: bool, context: &UpdateRun<'_>) -> String {
     render(json, "disabled", context, &[], || {
@@ -258,7 +273,7 @@ fn disabled(json: bool, context: &UpdateRun<'_>) -> String {
 
 fn staged_text(staged: &Staged) -> String {
     tr!(
-        "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\n",
+        "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\nRun `chaveiro update apply` to install it.\n",
         version = staged.version,
         size = staged.size,
         sha256 = staged.sha256,

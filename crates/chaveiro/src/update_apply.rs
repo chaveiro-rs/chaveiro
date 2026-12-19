@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `chaveiro update apply`: installing the downloaded release.
+//!
+//! The order of the steps lives in `chaveiro_update::apply`; this module gives it the real
+//! agent (asked through the control channel, stopped as `stop --force` stops it, started
+//! again beside this command), the real installers, and a question at the terminal.
+//!
+//! The publisher check (Developer ID Team ID on macOS, Authenticode subject on Windows) is
+//! not enforced: releases are not signed yet. The answer says so, and
+//! `PublisherPolicy::Enforced` takes over once there is a signature to compare.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use chaveiro_core::config::UpdateConfig;
+use chaveiro_i18n::tr;
+use chaveiro_platform::autostart::{self, AutostartState};
+use chaveiro_platform::ipc::Stream;
+use chaveiro_platform::paths::{Endpoint, Paths};
+use chaveiro_platform::process::ChildRequest;
+use chaveiro_platform::terminal::{ControllingTerminal, Echo, TerminalDevice, read_line};
+use chaveiro_proto::{Client, Request, Response, VaultState};
+use chaveiro_update::apply::{
+    AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, Confirm, Installer,
+    PublisherPolicy, Question, apply,
+};
+use chaveiro_update::manifest::AssetKind;
+use chaveiro_update::receipt::{read_receipt, receipt_path};
+use chaveiro_update::signers::TrustedSigners;
+use chaveiro_update::stage::Staged;
+use chaveiro_update::store::UpdateStore;
+use chaveiro_update::version::Version;
+use serde_json::json;
+
+use crate::force_stop::{ControlChannelAccess, FORCE_STOP_WAITS, force_stop};
+use crate::quick_unlock_input::says_yes;
+
+/// How long the agent has to answer a status request before it is called unresponsive.
+const STATUS_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a started agent has to answer.
+const START_ATTEMPTS: u32 = 50;
+const START_INTERVAL: Duration = Duration::from_millis(100);
+
+/// What a run needs from the outside. The tests give it a scripted agent and installer.
+pub struct ApplyRun<'a> {
+    /// The `[update]` table.
+    pub settings: UpdateConfig,
+    /// The agent's state directory, where the download waits.
+    pub state_dir: &'a Path,
+    /// The running `chaveiro`, which says which install this is.
+    pub executable: &'a Path,
+    /// The keys an update may be signed by.
+    pub signers: &'a TrustedSigners,
+    /// The version of this program.
+    pub installed: &'a str,
+    /// The target triple of this program.
+    pub target: &'a str,
+    /// `--yes`.
+    pub yes: bool,
+    /// The agent.
+    pub agent: &'a dyn AgentControl,
+    /// What replaces the programs.
+    pub installer: &'a dyn Installer,
+    /// Who is asked.
+    pub confirm: &'a dyn Confirm,
+}
+
+/// Carries out `chaveiro update apply` for this install; returns the text to print.
+///
+/// # Errors
+///
+/// A message naming what failed or why nothing was changed.
+pub fn execute(yes: bool, json: bool, paths: &Paths) -> Result<String, String> {
+    let settings = crate::update::load_settings(&paths.config_file())?;
+    let executable = crate::autostart::running_executable()
+        .map_err(|error| format!("(current executable): expected its path | received: {error}"))?;
+    let signers = TrustedSigners::embedded();
+    let agent = RealAgent {
+        control: paths.control.clone(),
+        agent_program: crate::autostart::agent_path_beside(&executable),
+    };
+    run(
+        json,
+        &ApplyRun {
+            settings,
+            state_dir: &paths.state_dir,
+            executable: &executable,
+            signers: &signers,
+            installed: chaveiro_update::INSTALLED_VERSION,
+            target: chaveiro_update::TARGET,
+            yes,
+            agent: &agent,
+            installer: &PlatformInstaller::default(),
+            confirm: &TerminalConfirm,
+        },
+    )
+}
+
+/// Carries out `chaveiro update apply` against `context`.
+///
+/// # Errors
+///
+/// A message naming what failed: an install with no receipt, nothing staged, a staged file
+/// that no longer verifies, an agent that cannot be stopped, a replacement that failed.
+pub fn run(json: bool, context: &ApplyRun<'_>) -> Result<String, String> {
+    let installed: Version = context.installed.parse()?;
+    let path = receipt_path(context.executable);
+    let Some(receipt) = read_receipt(&path, context.target).map_err(|error| error.to_string())?
+    else {
+        return Err(crate::update::missing_receipt(&path));
+    };
+    let store = UpdateStore::new(context.state_dir);
+    let applied = apply(
+        &ApplyPlan {
+            install: context.settings.install,
+            yes: context.yes,
+            signers: context.signers,
+            store: &store,
+            target: context.target,
+            receipt: &receipt,
+            installed: &installed,
+            executable: context.executable,
+            // Releases are not signed with a Developer ID or an Authenticode certificate
+            // yet, so there is nothing to compare; the answer says the check did not run.
+            publisher: PublisherPolicy::NotEnforced,
+        },
+        context.agent,
+        context.installer,
+        context.confirm,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(render(json, &applied))
+}
+
+fn render(json: bool, applied: &Applied) -> String {
+    if json {
+        return format!(
+            "{}\n",
+            json!({
+                "state": "applied",
+                "version": applied.version.as_str(),
+                "previous": applied.previous.as_str(),
+                "kind": applied.kind.as_str(),
+                "agent_restarted": applied.agent_restarted,
+                "publisher_checked": applied.publisher_checked,
+            })
+        );
+    }
+    let mut text = tr!(
+        "chaveiro {version} is installed; {previous} was replaced.\n",
+        version = applied.version,
+        previous = applied.previous,
+    );
+    text.push_str(if applied.agent_restarted {
+        tr!("The agent was started again with every key locked.\n")
+    } else {
+        tr!("No agent was running, and none was started.\n")
+    });
+    if !applied.publisher_checked {
+        text.push_str(tr!(
+            "The publisher of the package was not compared with yours: releases are not signed yet, and the signed manifest vouched for the file.\n"
+        ));
+    }
+    text
+}
+
+/// The question the person is asked, as text.
+#[must_use]
+pub fn question_text(question: &Question) -> String {
+    let mut text = tr!(
+        "chaveiro {version} is downloaded and checked; {installed} is installed.\n",
+        version = question.version,
+        installed = question.installed,
+    );
+    match question.agent {
+        AgentState::NotRunning => {}
+        AgentState::Running { unlocked_keys: 0, unlocked_vaults: 0 } => {
+            text.push_str(tr!("The agent is stopped and started again for the update.\n"));
+        }
+        AgentState::Running { unlocked_keys, unlocked_vaults } => {
+            text.push_str(&tr!(
+                "The agent is stopped and started again for the update, and that locks {keys} unlocked key(s) and {vaults} unlocked vault(s).\n",
+                keys = unlocked_keys,
+                vaults = unlocked_vaults,
+            ));
+        }
+        AgentState::Unresponsive => {
+            text.push_str(tr!(
+                "The agent does not answer; it is ended and started again for the update.\n"
+            ));
+        }
+    }
+    text.push_str(tr!("Install it? [y/N] "));
+    text
+}
+
+/// Asks at the controlling terminal.
+struct TerminalConfirm;
+
+impl Confirm for TerminalConfirm {
+    fn confirm(&self, question: &Question) -> Result<bool, String> {
+        let mut device = ControllingTerminal::open()
+            .map_err(|error| format!("(terminal): expected one to ask at | received: {error}"))?;
+        ask_at(&mut device, question)
+    }
+}
+
+fn ask_at(device: &mut impl TerminalDevice, question: &Question) -> Result<bool, String> {
+    let failed = |error: io::Error| {
+        format!("(terminal): expected to ask whether to install the update | received: {error}")
+    };
+    let answer = read_line(device, &question_text(question), Echo::Shown).map_err(failed)?;
+    Ok(answer.is_some_and(|answer| says_yes(&answer)))
+}
+
+/// The agent behind the control channel.
+struct RealAgent {
+    control: Endpoint,
+    agent_program: PathBuf,
+}
+
+/// What `status` of the control endpoint said, without the connection.
+fn state_of(control: &Endpoint) -> AgentState {
+    let stream = match Stream::connect(control) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return AgentState::NotRunning;
+        }
+        Err(_) => return AgentState::Unresponsive,
+    };
+    match Client::new(stream).call(&Request::Status) {
+        Ok(Response::Status(status)) => {
+            let unlocked = |state: VaultState| u32::from(state == VaultState::Unlocked);
+            let unlocked_vaults = if status.vaults.is_empty() {
+                status.vault.as_ref().map_or(0, |vault| unlocked(vault.state))
+            } else {
+                status.vaults.iter().map(|row| unlocked(row.status.state)).sum()
+            };
+            AgentState::Running { unlocked_keys: status.unlocked_keys, unlocked_vaults }
+        }
+        _ => AgentState::Unresponsive,
+    }
+}
+
+impl AgentControl for RealAgent {
+    fn state(&self) -> AgentState {
+        // Asked away from this thread: an agent that hangs holds a call for good.
+        let (sender, receiver) = mpsc::channel();
+        let control = self.control.clone();
+        thread::spawn(move || {
+            let _ = sender.send(state_of(&control));
+        });
+        receiver.recv_timeout(STATUS_WAIT).unwrap_or(AgentState::Unresponsive)
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        let access = ControlChannelAccess {
+            control: self.control.clone(),
+            agent_program: self.agent_program.clone(),
+        };
+        force_stop(&access, &FORCE_STOP_WAITS).map(|_| ())
+    }
+
+    fn start(&self) -> Result<(), String> {
+        // The login registration, when there is one, starts it the way the system does;
+        // otherwise it is started detached, as `autostart enable` does on Windows.
+        let registered = matches!(autostart::status(), Ok(AutostartState::Registered { .. }));
+        let started = if registered {
+            autostart::enable(&self.agent_program).map(|_| ())
+        } else {
+            ChildRequest::new(&self.agent_program).spawn().map(|_| ())
+        };
+        started.map_err(|error| {
+            format!(
+                "(agent program {}): expected it to start | received: {error}",
+                self.agent_program.display()
+            )
+        })?;
+        let answered = crate::autostart::wait_until(START_ATTEMPTS, START_INTERVAL, || {
+            matches!(self.state(), AgentState::Running { .. })
+        });
+        if answered {
+            Ok(())
+        } else {
+            Err(format!(
+                "(agent {}): expected it to answer within {} ms | received: no answer",
+                self.control,
+                u128::from(START_ATTEMPTS) * START_INTERVAL.as_millis()
+            ))
+        }
+    }
+}
+
+/// Installs by the kind of package: archives by renaming, the MSI with `msiexec`.
+#[derive(Default)]
+pub struct PlatformInstaller {
+    archives: ArchiveInstaller,
+}
+
+/// What `msiexec` returns for "done" and "done, a restart is needed": the second still
+/// installed everything, and the agent can be started from the new files.
+const MSIEXEC_SUCCESS: i32 = 0;
+const MSIEXEC_RESTART_REQUIRED: i32 = 3010;
+
+/// The result of `msiexec` as an install result.
+fn msiexec_outcome(code: Option<i32>) -> Result<(), String> {
+    match code {
+        Some(MSIEXEC_SUCCESS | MSIEXEC_RESTART_REQUIRED) => Ok(()),
+        Some(code) => Err(format!(
+            "(msiexec): expected exit code 0 | received: {code}; Windows Installer rolled the \
+             install back"
+        )),
+        None => Err("(msiexec): expected an exit code | received: it was ended".to_owned()),
+    }
+}
+
+/// `msiexec`'s arguments to install `package` without a window or a restart. Fixed words
+/// and the staged path as one argument: nothing goes through a shell.
+fn msiexec_arguments(package: &Path) -> Vec<std::ffi::OsString> {
+    vec!["/i".into(), package.as_os_str().to_owned(), "/qn".into(), "/norestart".into()]
+}
+
+/// Windows Installer, from the system directory.
+fn msiexec_program() -> PathBuf {
+    let root =
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    root.join("System32").join("msiexec.exe")
+}
+
+impl Installer for PlatformInstaller {
+    fn supports(&self, kind: AssetKind) -> Result<(), String> {
+        match kind {
+            AssetKind::Msi if cfg!(windows) => Ok(()),
+            _ => self.archives.supports(kind),
+        }
+    }
+
+    fn install(&self, staged: &Staged, executable: &Path) -> Result<(), String> {
+        if staged.kind != AssetKind::Msi {
+            return self.archives.install(staged, executable);
+        }
+        let program = msiexec_program();
+        let mut child = ChildRequest::new(&program)
+            .args(msiexec_arguments(&staged.path))
+            .spawn()
+            .map_err(|error| {
+            format!("({}): expected msiexec to start | received: {error}", program.display())
+        })?;
+        let status = child
+            .wait()
+            .map_err(|error| format!("(msiexec): expected it to finish | received: {error}"))?;
+        msiexec_outcome(status.code())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chaveiro_core::config::UpdateInstall;
+    use chaveiro_i18n::with_language;
+    use chaveiro_update::fake::{
+        AssetSpec, FixedAnswer, RecordingInstaller, ScriptedAgent, ScriptedFeed, TempState,
+        TestKey, manifest_json,
+    };
+    use chaveiro_update::stage::stage_asset;
+
+    const TARGET: &str = "x86_64-unknown-linux-gnu";
+    const ARCHIVE: &[u8] = b"the archive of 0.2.0";
+    const TAR_GZ_RECEIPT: &str =
+        r#"{"schema":1,"kind":"tar.gz","version":"0.1.0","target":"x86_64-unknown-linux-gnu"}"#;
+    const LOCKED: AgentState = AgentState::Running { unlocked_keys: 0, unlocked_vaults: 0 };
+
+    /// A state directory with 0.2.0 staged, and an install directory with a receipt.
+    struct Machine {
+        key: TestKey,
+        state: TempState,
+        install: TempState,
+    }
+
+    impl Machine {
+        fn new(name: &str, receipt: Option<&str>) -> Self {
+            let key = TestKey::from_seed(1);
+            let signed = key.sign_manifest(&manifest_json(
+                "0.2.0",
+                "stable",
+                "2026-02-01T12:00:00Z",
+                &[AssetSpec::of(TARGET, "tar.gz", ARCHIVE)],
+            ));
+            let feed = ScriptedFeed::empty().serving(
+                &format!(
+                    "https://github.com/chaveiro-rs/chaveiro/releases/download/v0.2.0/chaveiro-0.2.0-{TARGET}.tar.gz"
+                ),
+                ARCHIVE,
+            );
+            let state = TempState::new(&format!("{name}-state"));
+            stage_asset(
+                &feed,
+                &key.trusted(),
+                &state.store(),
+                &signed,
+                TARGET,
+                AssetKind::TarGz,
+                &"0.1.0".parse().unwrap(),
+            )
+            .unwrap();
+            let install = TempState::new(&format!("{name}-install"));
+            if let Some(receipt) = receipt {
+                std::fs::write(install.path().join("install-receipt.json"), receipt).unwrap();
+            }
+            Self { key, state, install }
+        }
+
+        fn run(
+            &self,
+            json: bool,
+            yes: bool,
+            agent: &ScriptedAgent,
+            installer: &RecordingInstaller,
+            confirm: &FixedAnswer,
+        ) -> Result<String, String> {
+            let executable = self.install.path().join("chaveiro");
+            run(
+                json,
+                &ApplyRun {
+                    settings: UpdateConfig {
+                        install: UpdateInstall::Ask,
+                        ..UpdateConfig::default()
+                    },
+                    state_dir: self.state.path(),
+                    executable: &executable,
+                    signers: &self.key.trusted(),
+                    installed: "0.1.0",
+                    target: TARGET,
+                    yes,
+                    agent,
+                    installer,
+                    confirm,
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn apply_installs_and_says_what_changed() {
+        let machine = Machine::new("apply-text", Some(TAR_GZ_RECEIPT));
+        let agent = ScriptedAgent::running(LOCKED);
+        let installer = RecordingInstaller::working();
+        let text = machine.run(false, true, &agent, &installer, &FixedAnswer::no()).unwrap();
+        assert_eq!(
+            text,
+            "chaveiro 0.2.0 is installed; 0.1.0 was replaced.\n\
+             The agent was started again with every key locked.\n\
+             The publisher of the package was not compared with yours: releases are not signed yet, and the signed manifest vouched for the file.\n"
+        );
+        assert_eq!(
+            installer.installed(),
+            [format!("0.2.0 over {}", machine.install.path().join("chaveiro").display())]
+        );
+    }
+
+    #[test]
+    fn apply_in_json_is_one_object() {
+        let machine = Machine::new("apply-json", Some(TAR_GZ_RECEIPT));
+        let text = machine
+            .run(
+                true,
+                true,
+                &ScriptedAgent::not_running(),
+                &RecordingInstaller::working(),
+                &FixedAnswer::no(),
+            )
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "state": "applied",
+                "version": "0.2.0",
+                "previous": "0.1.0",
+                "kind": "tar.gz",
+                "agent_restarted": false,
+                "publisher_checked": false,
+            })
+        );
+        assert!(text.ends_with('\n') && text.matches('\n').count() == 1, "{text:?}");
+    }
+
+    #[test]
+    fn an_install_without_a_receipt_is_never_modified_nor_is_its_agent_touched() {
+        let machine = Machine::new("apply-no-receipt", None);
+        let agent = ScriptedAgent::running(LOCKED);
+        let installer = RecordingInstaller::working();
+        let error = machine.run(false, true, &agent, &installer, &FixedAnswer::yes()).unwrap_err();
+        assert!(
+            error.contains("expected an install receipt")
+                && error.contains("received: none")
+                && error.contains("the package manager"),
+            "(update apply): expected the missing receipt explained | received: {error}"
+        );
+        assert_eq!(agent.calls(), Vec::<String>::new());
+        assert_eq!(installer.installed(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_damaged_receipt_stops_the_update_with_the_receipts_error() {
+        let machine = Machine::new("apply-bad-receipt", Some("not json"));
+        let agent = ScriptedAgent::running(LOCKED);
+        let error = machine
+            .run(false, true, &agent, &RecordingInstaller::working(), &FixedAnswer::yes())
+            .unwrap_err();
+        assert!(
+            error.contains("unreadable JSON") && error.contains("install-receipt.json"),
+            "{error}"
+        );
+        assert_eq!(agent.calls(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_no_at_the_question_changes_nothing_and_says_so() {
+        let machine = Machine::new("apply-declined", Some(TAR_GZ_RECEIPT));
+        let agent = ScriptedAgent::running(LOCKED);
+        let installer = RecordingInstaller::working();
+        let error = machine.run(false, false, &agent, &installer, &FixedAnswer::no()).unwrap_err();
+        assert_eq!(error, "(update apply): expected a yes | received: no; nothing was changed");
+        assert_eq!(installer.installed(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_question_says_what_stopping_the_agent_locks() {
+        let question = |agent| Question {
+            version: "0.2.0".parse().unwrap(),
+            installed: "0.1.0".parse().unwrap(),
+            agent,
+        };
+        assert_eq!(
+            question_text(&question(AgentState::NotRunning)),
+            "chaveiro 0.2.0 is downloaded and checked; 0.1.0 is installed.\nInstall it? [y/N] "
+        );
+        let holding =
+            question_text(&question(AgentState::Running { unlocked_keys: 2, unlocked_vaults: 1 }));
+        assert!(
+            holding.contains("that locks 2 unlocked key(s) and 1 unlocked vault(s)."),
+            "(question): expected what is locked named | received: {holding}"
+        );
+        assert!(
+            question_text(&question(AgentState::Unresponsive)).contains("does not answer"),
+            "(question): expected the silent agent named"
+        );
+        assert!(
+            with_language(chaveiro_i18n::Language::BrazilianPortuguese, || {
+                question_text(&question(AgentState::NotRunning))
+            })
+            .ends_with("[s/N] "),
+            "(question in Portuguese): expected the [s/N] prompt"
+        );
+    }
+
+    #[test]
+    fn msiexec_is_run_without_a_shell_and_its_codes_are_read() {
+        let arguments = msiexec_arguments(Path::new("C:/state/update/staged/chaveiro 0.2.0.msi"));
+        assert_eq!(
+            arguments,
+            ["/i", "C:/state/update/staged/chaveiro 0.2.0.msi", "/qn", "/norestart"],
+            "(msiexec arguments): expected the path as one argument"
+        );
+        assert_eq!(msiexec_outcome(Some(0)), Ok(()));
+        assert_eq!(msiexec_outcome(Some(3010)), Ok(()));
+        assert!(msiexec_outcome(Some(1603)).unwrap_err().contains("received: 1603"));
+        assert!(msiexec_outcome(None).unwrap_err().contains("it was ended"));
+        assert!(msiexec_program().ends_with("System32/msiexec.exe"));
+    }
+
+    #[test]
+    fn only_windows_installs_an_msi() {
+        let installer = PlatformInstaller::default();
+        assert_eq!(installer.supports(AssetKind::Msi).is_ok(), cfg!(windows));
+        assert!(installer.supports(AssetKind::TarGz).is_ok());
+    }
+
+    #[cfg(unix)]
+    mod real_agent {
+        use super::*;
+        use chaveiro_platform::paths::Endpoint;
+
+        #[test]
+        fn nothing_listening_is_no_agent() {
+            let state = TempState::new("apply-real-agent");
+            let control = Endpoint::UnixSocket(state.path().join("control.sock"));
+            assert_eq!(state_of(&control), AgentState::NotRunning);
+        }
+    }
+}
