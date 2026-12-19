@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 import update_manifest as um
-from release_testing.sandbox import SCRIPTS, Sandbox
+from release_testing.sandbox import SCRIPTS, start_sandbox_or_skip
 
 REPOSITORY = "chaveiro-rs/chaveiro"
 SIGN_RELEASE = SCRIPTS / "sign-release.sh"
@@ -28,7 +28,7 @@ SIGNERS = None
 
 def setUpModule():
     global SANDBOX, PRIMARY, BACKUP, STRANGER, SIGNERS
-    SANDBOX = Sandbox()
+    SANDBOX = start_sandbox_or_skip()
     PRIMARY = SANDBOX.make_key("chaveiro-sign")
     BACKUP = SANDBOX.make_key("chaveiro-backup")
     STRANGER = SANDBOX.make_key("stranger")
