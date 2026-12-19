@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Signs the update manifest of a draft release, on the maintainer's machine:
 #
-#   sign-release.sh [--yes] [--signer chaveiro-sign|chaveiro-backup] <tag>
+#   sign-release.sh [--yes] [--signer chaveiro-sign|chaveiro-backup] [--days N] <tag>
 #
 # CI builds the draft and never holds a signing key. This script downloads the draft,
-# checks that what CI built is what the manifest says, shows the manifest, asks, signs it
-# with the key the SSH agent holds, verifies the result against packaging/update-signers
-# and uploads update-manifest.json.sig. Publishing the release stays a separate step.
-# docs/release-signing.md has the whole procedure.
+# checks that what CI built is what the manifest says, stamps the manifest's `expires` (N
+# days from now, 90 by default: the signature is only good until then), shows it, asks,
+# signs it with the key the SSH agent holds, verifies the result against
+# packaging/update-signers and uploads update-manifest.json and its .sig. Publishing the
+# release stays a separate step, and so does signing it again before it expires
+# (resign-feed.sh). docs/release-signing.md has the whole procedure.
 #
 # Needs gh (logged in), ssh-keygen, ssh-add, sha256sum, python3 and an SSH_AUTH_SOCK whose
 # agent holds the signer's key. CHAVEIRO_REPOSITORY overrides chaveiro-rs/chaveiro, and
-# CHAVEIRO_UPDATE_SIGNERS the signers file; both exist for the tests.
+# CHAVEIRO_UPDATE_SIGNERS the signers file, and CHAVEIRO_SIGN_NOW the time `--days` counts
+# from; all three exist for the tests.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,6 +30,9 @@ die() {
 
 assume_yes=
 signer=chaveiro-sign
+expiry=(--days 90)
+now_option=()
+[[ -z "${CHAVEIRO_SIGN_NOW:-}" ]] || now_option=(--now "$CHAVEIRO_SIGN_NOW")
 tag=
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -36,7 +42,12 @@ while [[ $# -gt 0 ]]; do
       signer=$2
       shift
       ;;
-    -*) die "($1): expected --yes | --signer NAME | received: an unknown option" ;;
+    --days)
+      [[ $# -ge 2 ]] || die "(--days): expected a number of days | received: nothing"
+      expiry=(--days "$2")
+      shift
+      ;;
+    -*) die "($1): expected --yes | --signer NAME | --days N | received: an unknown option" ;;
     *)
       [[ -z "$tag" ]] || die "(arguments): expected one release tag | received: $tag and $1"
       tag=$1
@@ -44,7 +55,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-[[ -n "$tag" ]] || die "(arguments): expected usage: sign-release.sh [--yes] [--signer NAME] <tag> | received: no tag"
+[[ -n "$tag" ]] || die "(arguments): expected usage: sign-release.sh [--yes] [--signer NAME] [--days N] <tag> | received: no tag"
 
 for program in gh ssh-keygen ssh-add sha256sum python3; do
   command -v "$program" > /dev/null || die "($program): expected it on the PATH | received: not found"
@@ -88,6 +99,10 @@ echo "== manifest"
 "${tool[@]}" check-assets --manifest "$work/update-manifest.json" --dir "$work" \
   --repository "$repository" --tag "$tag" --prerelease "$prerelease"
 
+# The expiry is part of what is signed, so it is set here, when the signature is made, and
+# not by CI when it assembled the draft days earlier.
+"${tool[@]}" stamp --manifest "$work/update-manifest.json" "${expiry[@]}" ${now_option[@]+"${now_option[@]}"}
+
 key=$("${tool[@]}" public-key --signers "$signers" --principal "$signer")
 printf '%s %s\n' "$key" "$signer" > "$work/signer.pub"
 fingerprint=$(ssh-keygen -l -f "$work/signer.pub" | cut -d' ' -f2)
@@ -121,7 +136,8 @@ echo "$signed_by"
 [[ "$signed_by" == *"signed by $signer,"* ]] \
   || die "(update-manifest.json.sig): expected signer: $signer | received: $signed_by"
 
-gh release upload "$tag" "$work/update-manifest.json.sig" --repo "$repository"
+# The draft's manifest is replaced by the stamped one the signature covers.
+gh release upload "$tag" "$work/update-manifest.json" "$work/update-manifest.json.sig" --repo "$repository" --clobber
 echo
 echo "Signed and uploaded. Review the draft, then publish it:"
 echo "  gh release edit $tag --repo $repository --draft=false"

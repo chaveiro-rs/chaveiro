@@ -183,22 +183,21 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     let available = match outcome {
         // Settled above, but the updater decides from the same setting.
         CheckOutcome::Disabled => return Ok(disabled(json, context)),
-        CheckOutcome::UpToDate { latest } => {
+        CheckOutcome::UpToDate { latest, expiry } => {
             let channel = context.settings.channel.as_str();
-            return Ok(render(
-                json,
-                "up-to-date",
-                context,
-                &[("latest", latest.to_string())],
-                || {
-                    tr!(
-                        "chaveiro {installed} is up to date. The newest release on the {channel} channel is {latest}.\n",
-                        installed = installed,
-                        channel = channel,
-                        latest = latest,
-                    )
-                },
-            ));
+            let mut fields = vec![("latest", latest.to_string()), ("expires", expiry.text.clone())];
+            if expiry.soon {
+                fields.push(("expires_soon", "true".to_owned()));
+            }
+            return Ok(render(json, "up-to-date", context, &fields, || {
+                let text = tr!(
+                    "chaveiro {installed} is up to date. The newest release on the {channel} channel is {latest}.\n",
+                    installed = installed,
+                    channel = channel,
+                    latest = latest,
+                );
+                text + &expiry_warning(expiry.soon, &expiry.text)
+            }));
         }
         // A beta install also looks at stable; either way the answer names the channel the
         // install follows.
@@ -218,17 +217,23 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     let mut fields = vec![
         ("latest", version.clone()),
         ("published_at", available.manifest.published_at_text.clone()),
+        ("expires", available.expiry.text.clone()),
         ("signer", available.signer.clone()),
     ];
+    if available.expiry.soon {
+        fields.push(("expires_soon", "true".to_owned()));
+    }
+    let warning = expiry_warning(available.expiry.soon, &available.expiry.text);
     let Some(receipt) = receipt else {
         return Ok(render(json, "available", context, &fields, || {
-            tr!(
+            let text = tr!(
                 "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n",
                 latest = version,
                 installed = installed,
                 published = available.manifest.published_at_text,
                 signer = available.signer,
-            )
+            );
+            text + &warning
         }));
     };
     let staged = stage_asset(
@@ -245,7 +250,20 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     fields.push(("path", staged.path.display().to_string()));
     fields.push(("size", staged.size.to_string()));
     fields.push(("sha256", staged.sha256.clone()));
-    Ok(render(json, "staged", context, &fields, || staged_text(&staged)))
+    Ok(render(json, "staged", context, &fields, || staged_text(&staged) + &warning))
+}
+
+/// The line that tells a person the feed is close to the end of its signature, or nothing.
+/// The install cannot fix it: only the maintainer signing the feed again does, so the line
+/// says what will happen and nothing the reader could do about it.
+fn expiry_warning(soon: bool, expires_text: &str) -> String {
+    if !soon {
+        return String::new();
+    }
+    tr!(
+        "Warning: the signed update feed is valid until {expires}. After that, no update is offered until the maintainer signs it again.\n",
+        expires = expires_text,
+    )
 }
 
 /// The lock of the update files, or the message saying another run holds it.
@@ -312,9 +330,11 @@ fn render(
     object.insert("installed".into(), json!(context.installed));
     object.insert("channel".into(), json!(context.settings.channel.as_str()));
     for (name, value) in fields {
-        // The size is a number; everything else is text.
+        // The size is a number and `expires_soon` a flag; everything else is text.
         if *name == "size" {
             object.insert((*name).into(), json!(value.parse::<u64>().unwrap_or_default()));
+        } else if *name == "expires_soon" {
+            object.insert((*name).into(), json!(value == "true"));
         } else {
             object.insert((*name).into(), json!(value));
         }
@@ -328,6 +348,7 @@ mod tests {
     use chaveiro_core::config::UpdateChannel;
     use chaveiro_update::fake::{
         AssetSpec, BrewCaskInstall, ScriptedFeed, TempState, TestKey, manifest_json,
+        manifest_json_expiring,
     };
     use chaveiro_update::manifest::SignedManifest;
     use chaveiro_update::source::SourceError;
@@ -349,6 +370,22 @@ mod tests {
             "2026-02-01T12:00:00Z",
             &[AssetSpec::of(TARGET, "tar.gz", ARCHIVE)],
         ))
+    }
+
+    /// 0.2.0 whose signature runs out `seconds` after the time `Machine::run` reports.
+    fn release_expiring(key: &TestKey, seconds: i64) -> (SignedManifest, String) {
+        let at = SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_secs(1_780_000_000_u64.saturating_add_signed(seconds));
+        let stamp = chaveiro_core::timestamp::rfc3339_utc(at);
+        let expires = format!("{}Z", stamp.split('.').next().unwrap());
+        let signed = key.sign_manifest(&manifest_json_expiring(
+            "0.2.0",
+            "stable",
+            "2026-02-01T12:00:00Z",
+            Some(&expires),
+            &[AssetSpec::of(TARGET, "tar.gz", ARCHIVE)],
+        ));
+        (signed, expires)
     }
 
     /// A state directory and an install directory, with a receipt in the install when asked.
@@ -566,6 +603,7 @@ mod tests {
                 "channel": "stable",
                 "latest": "0.2.0",
                 "published_at": "2026-02-01T12:00:00Z",
+                "expires": "2099-12-31T00:00:00Z",
                 "signer": "chaveiro-sign",
             })
         );
@@ -650,6 +688,101 @@ mod tests {
         assert_eq!(value["state"], "staged");
         assert_eq!(value["kind"], "tar.gz");
         assert_eq!(value["size"], 20);
+    }
+
+    #[test]
+    fn check_and_stage_refuse_an_expired_manifest_and_download_nothing() {
+        let key = TestKey::from_seed(1);
+        let (expired, expires) = release_expiring(&key, -3600);
+        let feed = ScriptedFeed::empty()
+            .serving_channel(BASE, "stable", &expired)
+            .serving(&url(), ARCHIVE);
+        for action in [UpdateAction::Check { channel: None }, UpdateAction::Stage] {
+            let machine = Machine::new("cli-expired", Some(TAR_GZ_RECEIPT));
+            let error =
+                machine.run(action, false, UpdateConfig::default(), &key, &feed).unwrap_err();
+            assert!(
+                error.starts_with("(update manifest): expected one valid until after 2026-05-28T")
+                    && error.contains(&format!("| received: expired at {expires};")),
+                "(update {action:?} on an expired manifest): expected the plain refusal | received: {error}"
+            );
+            let staged = UpdateStore::new(machine.state.path()).staged_directory();
+            assert!(!staged.exists(), "(update {action:?}): expected nothing staged");
+        }
+        assert!(
+            feed.requests().iter().all(|request| !request.ends_with(".tar.gz")),
+            "(expired manifest): expected no download | {:?}",
+            feed.requests()
+        );
+    }
+
+    #[test]
+    fn a_manifest_close_to_its_expiry_is_offered_with_a_warning() {
+        let key = TestKey::from_seed(1);
+        let (closing, expires) = release_expiring(&key, 3 * 24 * 60 * 60);
+        let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &closing);
+        let machine = Machine::new("cli-closing", None);
+        let text = machine
+            .run(UpdateAction::Check { channel: None }, false, UpdateConfig::default(), &key, &feed)
+            .unwrap();
+        assert!(
+            text.starts_with("chaveiro 0.2.0 is available")
+                && text.ends_with(&format!(
+                    "Warning: the signed update feed is valid until {expires}. After that, no update is offered until the maintainer signs it again.\n"
+                )),
+            "(check near the expiry): expected the warning last | received: {text}"
+        );
+        let json_text = machine
+            .run(UpdateAction::Check { channel: None }, true, UpdateConfig::default(), &key, &feed)
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(value["expires"], expires, "(json): {json_text}");
+        assert_eq!(value["expires_soon"], true, "(json): {json_text}");
+
+        // A release the install already has is still reported with the warning.
+        let up_to_date = Machine::new("cli-closing-uptodate", None);
+        let settings = UpdateConfig::default();
+        let executable = up_to_date.install.path().join("chaveiro");
+        let text = run(
+            UpdateAction::Check { channel: None },
+            false,
+            &UpdateRun {
+                settings,
+                config_file: Path::new("config.toml"),
+                state_dir: up_to_date.state.path(),
+                executable: &executable,
+                signers: &key.trusted(),
+                source: &feed,
+                installed: "0.2.0",
+                target: TARGET,
+                now: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000),
+                caskrooms: &[],
+            },
+        )
+        .unwrap();
+        assert!(
+            text.contains("is up to date") && text.contains("Warning: the signed update feed"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_with_time_to_spare_carries_no_warning() {
+        let key = TestKey::from_seed(1);
+        let (fresh, _) = release_expiring(&key, 30 * 24 * 60 * 60);
+        let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &fresh);
+        let machine = Machine::new("cli-fresh", None);
+        let text = machine
+            .run(UpdateAction::Check { channel: None }, false, UpdateConfig::default(), &key, &feed)
+            .unwrap();
+        assert!(
+            !text.contains("Warning"),
+            "(check with 30 days left): expected no warning | {text}"
+        );
+        let json_text = machine
+            .run(UpdateAction::Check { channel: None }, true, UpdateConfig::default(), &key, &feed)
+            .unwrap();
+        assert!(!json_text.contains("expires_soon"), "{json_text}");
     }
 
     #[test]

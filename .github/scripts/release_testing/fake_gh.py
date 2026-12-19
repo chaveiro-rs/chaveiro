@@ -67,7 +67,30 @@ def main(arguments: list[str]) -> int:
             for path in chosen:
                 shutil.copyfile(path, target / path.name)
         else:
-            shutil.copyfile(arguments[3], assets / Path(arguments[3]).name)
+            # `gh release upload <tag> <file>... [--repo R] [--clobber]`: the files are the
+            # positional arguments, which are the ones that are not an option or its value.
+            options_with_value = {"--repo"}
+            files, skip = [], False
+            for argument in arguments[3:]:
+                if skip:
+                    skip = False
+                elif argument in options_with_value:
+                    skip = True
+                elif not argument.startswith("--"):
+                    files.append(argument)
+            # FAKE_GH_FAIL_UPLOADS="2,3" fails the second and third `release upload` of the run
+            # after the first file of each has landed, as an upload cut short does.
+            number = sum(1 for line in (store / "calls.log").read_text().splitlines() if line.startswith("release upload "))
+            failing = {int(n) for n in os.environ.get("FAKE_GH_FAIL_UPLOADS", "").split(",") if n}
+            for position, file in enumerate(files):
+                if number in failing and position == 1:
+                    print(f"HTTP 502: upload of {Path(file).name} failed (FAKE_GH_FAIL_UPLOADS)", file=sys.stderr)
+                    return 1
+                shutil.copyfile(file, assets / Path(file).name)
+        return 0
+
+    if (group, command) == ("workflow", "run"):
+        # Only the call is recorded (calls.log): a test asserts what was started.
         return 0
 
     print(f"FakeGithubCli: unsupported command: gh {' '.join(arguments)}", file=sys.stderr)

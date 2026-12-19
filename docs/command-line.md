@@ -1924,7 +1924,10 @@ when it starts.
 
 `chaveiro update check` asks the signed feed whether a newer release exists and says so; it
 needs no agent, and with `--json` prints `state` (`disabled`, `up-to-date`, `no-release` or `available`)
-beside `installed`, `channel` and, when it found one, `latest`, `published_at` and `signer`.
+beside `installed`, `channel` and, when it found one, `latest`, `published_at`, `expires` (when the
+signatures it read run out: the earliest of the manifests, so a beta install hears of the
+stable feed running out too) and `signer`; `expires_soon: true` is added in the last seven
+days of it, and the text then ends with a warning.
 `chaveiro update check --channel stable|beta` looks in that channel and does not read the
 `[update]` table of the file: it is how the agent runs its daily check with the settings it
 has in effect. `chaveiro update stage` does the same and then downloads the release asset for this
@@ -1948,14 +1951,23 @@ What is checked, in this order:
 1. The manifest (`stable.json` or `beta.json`, with its `.sig`) is verified with the SSH
    public keys built into the program before any of it is read, and only up to a fixed
    size. A manifest of another channel than its file is refused.
-2. A manifest older than the newest one seen on that channel, or for a lower version, is
+2. A manifest whose `expires` has passed is refused: `(update manifest): expected one valid
+   until after <now> | received: expired at <time>`. A manifest without `expires` is
+   refused too. The maintainer signs the feed again before it runs out, so an expired one
+   means the feed has not been looked after, and nothing is offered from it until it is.
+   `<now>` is this machine's clock, or the newest publication time it has seen signed when
+   that is later, so a clock that runs behind does not accept it; for a beta install, an
+   expired `stable.json` is refused as well as an expired `beta.json`. In the last seven
+   days the check still works and prints a warning.
+3. A manifest older than the newest one seen on that channel, or for a lower version, is
    refused with an error that names both. The feed serving an old, validly signed manifest
    again is how an update is rolled back to a release with a known flaw. What was seen is
    kept in `update-state.json` in the state directory; a file that cannot be read is an error that names it,
-   and deleting it forgets what was seen.
-3. A release that is not newer than the installed one is "up to date", whatever the feed
+   and deleting it forgets what was seen. A manifest signed again with a later `expires`
+   keeps its publication time, so it is the same manifest and not an older one.
+4. A release that is not newer than the installed one is "up to date", whatever the feed
    says.
-4. `stage` accepts only the asset URL the release is published at, never one the manifest
+5. `stage` accepts only the asset URL the release is published at, never one the manifest
    invents, stops reading at the size the manifest states, and keeps the file only when
    its SHA-256 and size match.
 

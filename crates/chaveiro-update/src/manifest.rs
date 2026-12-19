@@ -5,7 +5,9 @@
 //!
 //! A manifest is parsed only from bytes whose signature has been verified
 //! ([`SignedManifest::open`]), and then checked for the shapes the rest of the updater relies
-//! on: a version, the channel that version implies, a publication time, and for each target
+//! on: a version, the channel that version implies, a publication time, the time the
+//! signature expires (checked against the clock by [`Manifest::expired_at`], not here, since
+//! a staged manifest is read again days after it was fetched), and for each target
 //! assets whose URL, hash and size are bounded and well formed. The signature already says
 //! the maintainer wrote it; these checks keep a mistake of theirs (or of the generator) from
 //! reaching a download, and hold the URL to this repository's release downloads.
@@ -104,6 +106,12 @@ pub struct Manifest {
     pub published_at: SystemTime,
     /// The `published_at` text, as signed.
     pub published_at_text: String,
+    /// Until when the signature holds. A client that reads the manifest after this time
+    /// refuses it ([`Manifest::expired_at`]), so a feed nobody refreshes stops offering
+    /// updates instead of offering an old one for ever.
+    pub expires: SystemTime,
+    /// The `expires` text, as signed.
+    pub expires_text: String,
     targets: BTreeMap<String, Vec<Asset>>,
 }
 
@@ -113,6 +121,7 @@ struct RawManifest {
     version: Option<String>,
     channel: Option<String>,
     published_at: Option<String>,
+    expires: Option<String>,
     targets: Option<BTreeMap<String, Vec<RawAsset>>>,
 }
 
@@ -203,6 +212,18 @@ impl Manifest {
             raw.published_at.ok_or_else(|| malformed("published_at", "none"))?;
         let published_at = read_timestamp(&published_at_text)
             .ok_or_else(|| malformed("published_at", &format!("{published_at_text:?}")))?;
+        // Required: no release was published before the field existed, so a manifest
+        // without it is not one the maintainer made, and one nothing expires would be the
+        // old signed manifest the expiry is there to stop.
+        let expires_text = raw.expires.ok_or_else(|| malformed("expires", "none"))?;
+        let expires = read_timestamp(&expires_text)
+            .ok_or_else(|| malformed("expires", &format!("{expires_text:?}")))?;
+        if expires <= published_at {
+            return Err(ManifestProblem::Malformed(format!(
+                "(manifest expires): expected a time after published_at, {published_at_text} | \
+                 received: {expires_text}"
+            )));
+        }
         let raw_targets = raw.targets.ok_or_else(|| malformed("targets", "none"))?;
         if raw_targets.is_empty() || raw_targets.len() > MOST_TARGETS {
             return Err(malformed("targets", &format!("{} targets", raw_targets.len())));
@@ -229,7 +250,23 @@ impl Manifest {
             }
             targets.insert(target, parsed);
         }
-        Ok(Self { version, channel, published_at, published_at_text, targets })
+        Ok(Self {
+            version,
+            channel,
+            published_at,
+            published_at_text,
+            expires,
+            expires_text,
+            targets,
+        })
+    }
+
+    /// Whether the signature no longer holds at `clock`, the time to compare against.
+    ///
+    /// A manifest is expired from the very instant `expires` names, not after it.
+    #[must_use]
+    pub fn expired_at(&self, clock: SystemTime) -> bool {
+        clock >= self.expires
     }
 
     /// The asset of `kind` built for `target`, when the release has one.
@@ -251,7 +288,7 @@ fn expectation_of(field: &str) -> &'static str {
         "schema" => "1",
         "version" => "a semantic version string",
         "channel" => "stable or beta",
-        "published_at" => "a UTC time such as 2026-01-31T12:00:00Z",
+        "published_at" | "expires" => "a UTC time such as 2026-01-31T12:00:00Z",
         "targets" => "between 1 and 32 targets",
         "target" => "a target triple such as x86_64-unknown-linux-gnu",
         "assets" => "between 1 and 8 assets",
@@ -340,7 +377,9 @@ impl SignedManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{TestKey, fixture_text, manifest_text};
+    use crate::fake::{
+        AssetSpec, FAR_FUTURE_EXPIRES, TestKey, fixture_text, manifest_json_expiring, manifest_text,
+    };
 
     fn open_with(key: &TestKey, text: &str) -> Result<Manifest, ManifestProblem> {
         let signature = key.sign(crate::signers::NAMESPACE, text.as_bytes());
@@ -359,6 +398,8 @@ mod tests {
         assert_eq!(manifest.version.as_str(), "0.2.0");
         assert_eq!(manifest.channel, Channel::Stable);
         assert_eq!(manifest.published_at_text, "2026-02-01T12:00:00Z");
+        // Stamped by sign-release.sh itself (`--expires`), as it stamps a real release.
+        assert_eq!(manifest.expires_text, FAR_FUTURE_EXPIRES);
         assert_eq!(
             manifest.targets().collect::<Vec<_>>(),
             ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
@@ -419,6 +460,18 @@ mod tests {
                 good.replace("2026-02-01T12:00:00Z", "2026-13-01T12:00:00Z"),
                 "(manifest published_at)",
             ),
+            (
+                good.replace("2099-12-31T00:00:00Z", "2099-12-31 00:00:00"),
+                "(manifest expires): expected a UTC time",
+            ),
+            (
+                good.replace("2099-12-31T00:00:00Z", "2099-12-31T00:00:00+00:00"),
+                "(manifest expires)",
+            ),
+            (
+                good.replace("2099-12-31T00:00:00Z", "2026-02-01T12:00:00Z"),
+                "(manifest expires): expected a time after published_at, 2026-02-01T12:00:00Z | received: 2026-02-01T12:00:00Z",
+            ),
             (good.replace("\"0.2.0\"", "\"0.2\""), "(version): expected a semantic version"),
             (
                 good.replace("\"size\": 32", "\"size\": 0"),
@@ -443,6 +496,41 @@ mod tests {
                 "(manifest): expected a refusal containing {expected:?} | received: {problem}\nfor:\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_signed_manifest_without_expires_is_refused_not_read_as_one_that_never_ends() {
+        let key = TestKey::from_seed(1);
+        let text = manifest_json_expiring(
+            "0.2.0",
+            "stable",
+            "2026-02-01T12:00:00Z",
+            None,
+            &[AssetSpec::of("x86_64-unknown-linux-gnu", "tar.gz", b"archive")],
+        );
+        assert!(!text.contains("expires"), "(fixture): expected no expires field in {text}");
+        let problem = open_with(&key, &text).unwrap_err();
+        assert_eq!(
+            problem.to_string(),
+            "(manifest expires): expected a UTC time such as 2026-01-31T12:00:00Z | received: none"
+        );
+    }
+
+    #[test]
+    fn a_manifest_is_expired_from_the_instant_it_names() {
+        let key = TestKey::from_seed(1);
+        let manifest = open_with(&key, &manifest_text("0.2.0", "stable")).unwrap();
+        assert_eq!(manifest.expires_text, FAR_FUTURE_EXPIRES);
+        let second = std::time::Duration::from_secs(1);
+        assert!(
+            !manifest.expired_at(manifest.expires - second),
+            "(a second before): expected valid"
+        );
+        assert!(manifest.expired_at(manifest.expires), "(at the instant): expected expired");
+        assert!(
+            manifest.expired_at(manifest.expires + second),
+            "(a second after): expected expired"
+        );
     }
 
     #[test]

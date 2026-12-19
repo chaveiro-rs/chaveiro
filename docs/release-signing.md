@@ -44,12 +44,16 @@ protects against.
      `release.yml` at that tag in this repository;
    - `update-manifest.json` does not describe the draft: another version or channel than
      the tag, or a different set of assets, hashes or sizes;
+   - `published_at` is later than the clock plus an hour, which would raise every install's
+     clock floor past the real time (see [The manifest](#the-manifest));
    - the agent does not hold the signer's key.
 
-   It then prints the manifest, the signer's fingerprint and the manifest's SHA-256, and
-   asks. After a `y` it runs `ssh-keygen -Y sign -U -f <signer public key> -n
-   chaveiro-update update-manifest.json`, so the agent signs (with chaveiro, its dialog
-   asks you), verifies the result against `packaging/update-signers`, and uploads
+   It then sets `expires` in the manifest (90 days from now, `--days N` for another count
+   up to 366), prints the manifest, the
+   signer's fingerprint and the manifest's SHA-256, and asks. After a `y` it runs
+   `ssh-keygen -Y sign -U -f <signer public key> -n chaveiro-update update-manifest.json`,
+   so the agent signs (with chaveiro, its dialog asks you), verifies the result against
+   `packaging/update-signers`, and uploads the manifest, which now has `expires`, and
    `update-manifest.json.sig`. `--yes` skips the question, `--signer chaveiro-backup` signs
    with the backup key.
 4. Publish the draft: `gh release edit v0.1.0 --draft=false`.
@@ -85,10 +89,59 @@ next lower release that does verify. The run stays green, so read the warnings a
 publishing. A channel with no release that verifies has no file.
 
 To rebuild the feed without publishing anything, run `gh workflow run
-publish-update-feed.yml`. It verifies every release it serves the same way.
+publish-update-feed.yml`. It verifies every release it serves the same way and requires an
+`expires`, but it serves a manifest that has already expired: installs refuse it until you
+sign it again. [Keeping the feed fresh](#keeping-the-feed-fresh)
+has the procedure.
 
 Both channels are separate: a stable release does not appear on `beta.json`. An install on
 the beta channel that wants the stable release must change channel.
+
+## Keeping the feed fresh
+
+A signed manifest is refused by every install once its `expires` has passed, so a feed that
+is not signed again stops offering updates (`chaveiro update check` says the manifest
+expired). Nothing in CI can sign it again: the key lives in your agent. So you do it, about
+every two months:
+
+```sh
+.github/scripts/resign-feed.sh
+```
+
+With no tag it takes the head of each channel, `stable` and `beta`: the highest published
+release whose manifest verifies, which is what `publish-update-feed` serves. The tags come
+from `gh release list` and never from the live feed, which could point at an older release
+and get it renewed while the real head expired. A tag you name that is not the head of its
+channel is refused; `--allow-older` signs it anyway. For each one it downloads the manifest
+and signature from the release and requires that the
+signature still verifies against `packaging/update-signers`. It then changes `expires` to
+90 days from now (`--days N`, up to 366) and nothing else, so `version`, `published_at` and
+the assets are untouched, and rollback protection sees the same manifest. It shows the
+difference, asks once, signs every manifest through the agent, verifies each signature,
+and only then replaces `update-manifest.json` and its `.sig` on the releases and runs the
+`publish-update-feed` workflow. A failure before the upload leaves the feed as it was.
+`--yes`, `--signer chaveiro-backup` and explicit tags (`resign-feed.sh v0.1.0`) work as in
+`sign-release.sh`.
+
+A release holds the manifest and its signature as two assets, so an upload that fails
+between them would leave a new manifest beside the old signature, which does not verify,
+and `publish-update-feed` would then quietly serve a lower release. When an upload fails,
+the script puts the original pair back on every release it touched and says so. If that
+fails too, it keeps the downloaded originals and prints one command per release, such as
+`gh release upload v0.1.0 <dir>/v0.1.0/update-manifest.json <dir>/v0.1.0/update-manifest.json.sig
+--clobber`; run those before anything else, then `gh workflow run publish-update-feed.yml`.
+
+A release whose signature no longer verifies (its key was dropped from the signers file)
+cannot be signed again this way, since the script will not vouch for a manifest the current
+keys do not. Cut a new release instead. The feed skips such a release the same way.
+
+The `check-update-feed` workflow runs every Monday and on demand. It reads the published
+feed, verifies each channel against `packaging/update-signers`, and fails when a manifest
+has expired or has less than 21 days left, and GitHub notifies the person who last changed
+the schedule of a failed run. It holds no
+secrets and signs nothing. A feed with no file yet passes. If it fails, run
+`resign-feed.sh`. Ninety days with a 21-day alert leaves about two months to notice and
+three weeks to act; [Security](security.md#how-updates-are-verified) says why that window.
 
 ## The manifest
 
@@ -100,6 +153,7 @@ the beta channel that wants the stable release must change channel.
   "version": "0.1.0",
   "channel": "stable",
   "published_at": "2026-01-31T12:00:00Z",
+  "expires": "2026-05-01T09:30:00Z",
   "targets": {
     "x86_64-pc-windows-msvc": [
       {
@@ -114,8 +168,23 @@ the beta channel that wants the stable release must change channel.
 ```
 
 `published_at` is when CI assembled the draft, not when you publish it, so a manifest does
-not change between signing and publishing. A consumer decides whether an update is newer
-from `version`, never from the time.
+not change between signing and publishing, or when it is signed again. A consumer decides
+whether an update is newer from `version`, never from the time.
+
+An install does use `published_at` for one thing: the newest one it has seen is a floor
+under its clock when it checks `expires`, so a machine whose clock was set back cannot
+revive an expired manifest. That makes the value matter, and the signing side holds it to
+the clock: `sign-release.sh`, `resign-feed.sh` and `publish-feed.sh` refuse a manifest
+whose `published_at` is later than the time of the check plus an hour for clock skew, and
+`expires` can be at most 366 days after the signing. The install itself does not second-guess
+a signed `published_at`: any bound it applied against its own clock would be the clock an
+attacker moved, which is what the floor is for.
+
+`expires` is when the signature stops being accepted. The draft from CI does not have it:
+`sign-release.sh` sets it as it signs, and `resign-feed.sh` moves it later. It is required,
+and an install refuses a manifest without it rather than reading it as one that never
+ends. That was possible to require outright because no release had been published when it
+was added.
 
 Which release files become an asset, and of what kind, is the `ASSET_RULES` table in
 `update_manifest.py`:

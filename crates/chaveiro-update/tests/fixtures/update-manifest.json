@@ -3,6 +3,7 @@
   "version": "0.2.0",
   "channel": "stable",
   "published_at": "2026-02-01T12:00:00Z",
+  "expires": "2099-12-31T00:00:00Z",
   "targets": {
     "aarch64-apple-darwin": [
       {

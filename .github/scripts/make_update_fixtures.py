@@ -32,6 +32,10 @@ REPOSITORY = "chaveiro-rs/chaveiro"
 TAG = "v0.2.0"
 # Fixed, so the fixtures are the same on every run of the generator.
 PUBLISHED_AT = "2026-02-01T12:00:00Z"
+# Signed as if it were this day, so that the 90-day default lands far in the future and no
+# test that reads these files meets the expiry by accident: 2099-10-02 plus 90 days is the
+# time crates/chaveiro-update/src/fake.rs calls FAR_FUTURE_EXPIRES.
+SIGNED_ON = "2099-10-02T00:00:00Z"
 TARGETS = (
     ("x86_64-unknown-linux-gnu", "tar.gz"),
     ("x86_64-pc-windows-msvc", "zip"),
@@ -67,7 +71,10 @@ def main(output: Path) -> None:
         env["FAKE_GH_STORE"] = str(store)
         env["CHAVEIRO_UPDATE_SIGNERS"] = str(signers)
         env["CHAVEIRO_REPOSITORY"] = REPOSITORY
-        subprocess.run(["bash", str(SCRIPTS / "sign-release.sh"), "--yes", TAG], check=True, env=env, cwd=scratch)
+        env["CHAVEIRO_SIGN_NOW"] = SIGNED_ON
+        subprocess.run(
+            ["bash", str(SCRIPTS / "sign-release.sh"), "--yes", TAG], check=True, env=env, cwd=scratch
+        )
 
         output.mkdir(parents=True, exist_ok=True)
         for name in ("update-manifest.json", "update-manifest.json.sig"):
