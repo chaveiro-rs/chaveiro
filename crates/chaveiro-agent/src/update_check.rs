@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::config::{UpdateChannel, UpdateConfig};
-use chaveiro_platform::process::ChildRequest;
+use chaveiro_platform::process::{ChildRequest, spawn_restricted};
 use chaveiro_update::check::{check_is_due, stored_update};
 use chaveiro_update::signers::TrustedSigners;
 use chaveiro_update::store::UpdateStore;
@@ -82,10 +82,16 @@ impl UpdateCheckRunner for ProgramUpdateCheck {
         let shown = self.program.display();
         // Null streams: the check keeps its result in the state directory, and what it
         // would print is for a person at a terminal.
-        let mut child =
-            ChildRequest::new(&self.program).args(Self::arguments(channel)).spawn().map_err(
-                |error| format!("({shown}): expected the program to start | received: {error}"),
-            )?;
+        let request = ChildRequest::new(&self.program).args(Self::arguments(channel));
+        // As every other program of ours the agent starts (the window, the prompter): on
+        // Windows the agent restricts the default access list of its token, and a child
+        // started with plain `spawn` would inherit it for its own objects. `spawn_restricted`
+        // gives the child's process the restricted list and the child itself the user's
+        // normal one, which is what its HTTPS client (the system's certificate store) runs
+        // under when the user starts the same command from a shell.
+        let mut child = spawn_restricted(request).map_err(|error| {
+            format!("({shown}): expected the program to start | received: {error}")
+        })?;
         let started = Instant::now();
         loop {
             match child.try_wait() {
