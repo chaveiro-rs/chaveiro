@@ -50,6 +50,7 @@ chaveiro-ssh-parse = { path = "crates/chaveiro-ssh-parse", version = "0.1.0" }
 # Test support only, never published: no version.
 chaveiro-test-alloc = { path = "crates/chaveiro-test-alloc" }
 chaveiro-totp = { path = "crates/chaveiro-totp", version = "0.1.0" }
+chaveiro-update = { path = "crates/chaveiro-update", version = "0.1.0" }
 chaveiro-vault = { path = "crates/chaveiro-vault", version = "0.1.0" }
 
 # External crates. Features stay minimal; each crate turns on what it needs.

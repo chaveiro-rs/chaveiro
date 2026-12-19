@@ -839,6 +839,7 @@ dependencies = [
  "chaveiro-proto",
  "chaveiro-ssh",
  "chaveiro-ssh-parse",
+ "chaveiro-update",
  "chaveiro-vault",
  "getrandom 0.4.4",
  "lexopt",
@@ -867,6 +868,7 @@ dependencies = [
  "chaveiro-ssh-parse",
  "chaveiro-test-alloc",
  "chaveiro-totp",
+ "chaveiro-update",
  "chaveiro-vault",
  "getrandom 0.4.4",
  "hkdf",
@@ -1077,6 +1079,20 @@ dependencies = [
  "sha1",
  "sha2",
  "zeroize",
+]
+
+[[package]]
+name = "chaveiro-update"
+version = "0.1.0"
+dependencies = [
+ "chaveiro-core",
+ "chaveiro-platform",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ssh-key",
+ "ureq",
 ]
 
 [[package]]
