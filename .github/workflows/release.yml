@@ -20,6 +20,9 @@ name: release
 # installed in clean Ubuntu, Debian and Fedora containers before the release is assembled.
 # There is no apt or dnf repository: the packages are release assets.
 #
+# A full run of a stable version also renders the files for the Homebrew tap, the AUR and
+# winget-pkgs from the checksums, as an artifact (docs/packaging.md). Nothing publishes them.
+#
 # The macOS archives also come as a disk image. With the Apple secrets set (docs/install.md
 # lists them) a tag, or a manual run from main, signs the app with the Developer ID,
 # notarizes the image and staples the ticket. A tag with the certificate but not every other
@@ -762,6 +765,29 @@ jobs:
             cat release/update-manifest.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # The cask, the PKGBUILD and the winget manifests of this release (docs/packaging.md),
+      # rendered from its checksums and the ProductCode of each MSI. They are an artifact of
+      # the run and not assets of the draft: sign-release.sh holds the draft to the files
+      # SHA256SUMS and the attestations cover, and what a tap or the AUR installs is theirs
+      # to check. A full run of a stable version only: a pre-release has no MSI, and a run
+      # without Intel macOS has no second disk image. A problem here does not hold back the
+      # release itself; the maintainer renders again after fixing the script.
+      - name: Package manager files
+        id: package-files
+        if: ${{ env.FULL == 'true' && !contains(env.VERSION, '-') }}
+        continue-on-error: true
+        run: |
+          .github/scripts/apt-install.sh msitools
+          python3 .github/scripts/render_package_manifests.py \
+            --version "$VERSION" --repository "$GITHUB_REPOSITORY" \
+            --sums release/SHA256SUMS --msi-dir release --output-dir package-manager-files
+      - if: ${{ steps.package-files.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-manager-files
+          path: package-manager-files/
+          if-no-files-found: error
+          retention-days: 14
       # The header is the changelog file's own; the footer keeps the version heading a link.
       # A summary written by hand in docs/releases/<version>.md, when there is one, goes
       # above the generated list.

@@ -43,5 +43,30 @@ class PackageManagersWorkflowTest(unittest.TestCase):
             self.assertIn(tool, self.workflow)
 
 
+class ReleaseWorkflowRenderStepTest(unittest.TestCase):
+    """The release renders the package-manager files as an artifact, never as draft assets."""
+
+    def setUp(self):
+        self.release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        start = self.release.index("      - name: Package manager files\n")
+        self.step = self.release[start:].split("\n      # The header is the changelog", 1)[0]
+
+    def test_the_render_step_runs_after_the_checksums_on_a_full_stable_run_only(self):
+        self.assertIn("env.FULL == 'true'", self.step)
+        self.assertIn("!contains(env.VERSION, '-')", self.step)
+        self.assertIn("render_package_manifests.py", self.step)
+        self.assertIn("--sums release/SHA256SUMS", self.step)
+        start = self.release.index("      - name: Package manager files\n")
+        self.assertIn("sha256sum chaveiro-*.zip", self.release[:start], "(release.yml): expected the checksums before the render step | received: none")
+
+    def test_a_render_problem_does_not_hold_back_the_release(self):
+        self.assertIn("continue-on-error: true", self.step)
+
+    def test_the_files_are_an_artifact_and_not_a_draft_asset(self):
+        self.assertIn("name: package-manager-files", self.step)
+        draft = self.release.split("name: Draft the release", 1)[1]
+        self.assertNotIn("package-manager-files", draft, "(release.yml draft step): expected no rendered file among the assets | received: package-manager-files")
+
+
 if __name__ == "__main__":
     unittest.main()
