@@ -218,6 +218,9 @@ chaveiro update check        Look for a newer release in the signed feed
                              (--channel stable|beta: look in that channel, not config.toml's)
 chaveiro update stage        Check, then download the newer release of this install,
                              verified against the signed manifest, without installing it
+chaveiro update apply        Install the downloaded release: check it again, stop the agent,
+                             replace the programs, start the agent again, which comes up
+                             locked (--yes installs without asking)
 ```
 
 `--vault <name>` picks one of [several vaults](#the-vault) for the `vault` commands and for
@@ -1922,6 +1925,7 @@ beside `installed`, `channel` and, when it found one, `latest`, `published_at` a
 has in effect. `chaveiro update stage` does the same and then downloads the release asset for this
 machine into the `update/staged` directory under the state directory ([locations](configuration.md#locations)),
 and prints its path, size and SHA-256 (`state` is `staged`). It installs nothing.
+`chaveiro update apply` installs what `stage` downloaded (below).
 
 Only one `chaveiro update` runs at a time on a machine: the state directory holds a lock
 (`update/lock`) for the whole run, and a second command, or the agent's daily check, finds it
@@ -1943,13 +1947,43 @@ What is checked, in this order:
    invents, stops reading at the size the manifest states, and keeps the file only when
    its SHA-256 and size match.
 
-`stage` works only on an install that has an `install-receipt.json` next to the programs
-(in `Contents/Resources` of the macOS bundle): `{"schema": 1, "kind": "tar.gz", "version":
-"0.2.0", "target": "x86_64-unknown-linux-gnu"}`, where `kind` is the asset the install came
-from (`tar.gz`, `zip`, `msi` or `app.tar.gz`) and `target` must be the program's own. Without
-one, an install made from source or by `apt` or `dnf` says so and requests nothing: those
-are updated the way they were installed. The release packages do not carry a receipt yet,
-so for now `stage` stops there on every install they made.
+`stage` and `apply` work only on an install that has an `install-receipt.json` next to the
+programs (in `Contents/Resources` of the macOS bundle): `{"schema": 1, "kind": "tar.gz",
+"version": "0.2.0", "target": "x86_64-unknown-linux-gnu"}`, where `kind` is the asset the
+install came from (`tar.gz`, `zip`, `msi` or `app.tar.gz`) and `target` must be the
+program's own. The release archives, the macOS app and the MSI carry one. Without it, an
+install made from source or by `apt` or `dnf` says so and requests nothing: those are
+updated the way they were installed. A receipt that is there and damaged is an error, not
+"no receipt".
+
+`chaveiro update apply [--yes] [--json]` installs the release `stage` downloaded. It does
+not touch the network. In this order:
+
+1. It reads the receipt, and verifies the staged manifest (the signature, a version newer
+   than the installed one) and the staged file (size and SHA-256) again: the staging
+   directory is yours, so nothing in it is trusted because `stage` put it there. A file that
+   no longer matches is deleted.
+2. `[update] install = "ask"` asks `Install it? [y/N]` at the terminal, naming how many keys
+   and vaults stopping the agent locks; `--yes` skips the question, and with no terminal and
+   no `--yes` the command stops. `"when-locked"` does not ask, and refuses unless no agent is
+   running or it holds nothing unlocked (an agent that does not answer counts as holding
+   something).
+3. It stops the agent as `chaveiro stop --force` does and checks that nothing answers on the
+   control endpoint any more. A running agent is never replaced: if it is still there, the
+   command stops and nothing is changed.
+4. It replaces the programs. A Linux archive is unpacked entry by entry into a private
+   directory beside the install (regular files and directories only, nothing outside the
+   archive's top directory, bounded entries and size), and each program is renamed over the
+   old one; if any rename fails, the old files are put back. The macOS app is swapped as a
+   whole, so a program the new release dropped does not stay. On Windows the MSI is run with
+   `msiexec /i <file> /qn /norestart`, no shell. If this step fails the agent that was
+   running is started again.
+5. It starts the agent again, if one was running, and asks it: the update is reported as done
+   only when it answers with every key and vault locked. It then deletes the staged files.
+
+With `--json` it prints `state` (`applied`), `version`, `previous`, `kind`,
+`agent_restarted` and `publisher_checked`. The Windows `.zip` is refused before anything is
+stopped; the other kinds are described above.
 
 With `[update] check = false` ([configuration](configuration.md#update)) both commands say
 checks are off and make no request. The agent runs `chaveiro update check` once a day
@@ -1959,8 +1993,10 @@ left), and `chaveiro status` then has an `update` row, and `status --json` an
 problem and does not change the exit status.
 
 Verifying who published the program (the Developer ID Team ID on macOS, the publisher of the
-Authenticode signature on Windows) is not done yet: the releases are not code-signed. It
-comes with the signing of the releases ([#48](https://github.com/chaveiro-rs/chaveiro/issues/48),
+Authenticode signature on Windows) is written and tested but not enforced: the releases are
+not code-signed, so there is nothing to compare, and `apply` says `publisher_checked` is
+false. It is switched on with the signing of the releases
+([#48](https://github.com/chaveiro-rs/chaveiro/issues/48),
 [#192](https://github.com/chaveiro-rs/chaveiro/issues/192)); until then the manifest
 signature and the hash are what an update is trusted by.
 
