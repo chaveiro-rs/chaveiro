@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{HashAlg, LineEnding, PrivateKey};
 
-use crate::apply::{AgentControl, AgentState, Confirm, Installer, Question};
+use crate::apply::{AgentControl, AgentState, Confirm, InstallFailure, Installer, Question};
 use crate::manifest::{AssetKind, SignedManifest};
 use crate::signers::{NAMESPACE, TrustedSigners};
 use crate::source::{SourceError, UpdateSource};
@@ -411,6 +411,7 @@ pub struct RecordingInstaller {
     error: Option<String>,
     refuses: Option<String>,
     watched: Option<ScriptedAgent>,
+    breaks_the_install: bool,
     swap: Option<Vec<u8>>,
     bytes_given: Mutex<Vec<Option<Vec<u8>>>>,
 }
@@ -425,6 +426,7 @@ impl RecordingInstaller {
             error: None,
             refuses: None,
             watched: None,
+            breaks_the_install: false,
             swap: None,
             bytes_given: Mutex::new(Vec::new()),
         }
@@ -434,6 +436,12 @@ impl RecordingInstaller {
     #[must_use]
     pub fn failing(reason: &str) -> Self {
         Self { error: Some(reason.to_owned()), ..Self::working() }
+    }
+
+    /// One whose installs fail with `reason` and leave the install neither old nor new.
+    #[must_use]
+    pub fn breaking(reason: &str) -> Self {
+        Self { error: Some(reason.to_owned()), breaks_the_install: true, ..Self::working() }
     }
 
     /// One that supports no package kind, for `reason`.
@@ -484,7 +492,7 @@ impl Installer for RecordingInstaller {
     }
 
     #[allow(clippy::expect_used)]
-    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), String> {
+    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), InstallFailure> {
         let staged = verified.staged();
         if let Some(other) = &self.swap {
             let aside = staged.path.with_extension("swapped");
@@ -503,7 +511,11 @@ impl Installer for RecordingInstaller {
                 .push(agent.state());
         }
         if let Some(reason) = &self.error {
-            return Err(reason.clone());
+            return Err(if self.breaks_the_install {
+                InstallFailure::broken(reason.clone())
+            } else {
+                InstallFailure::intact(reason.clone())
+            });
         }
         self.installed
             .lock()

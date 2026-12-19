@@ -1982,7 +1982,9 @@ not touch the network. In this order:
 4. It replaces the programs. A Linux archive is unpacked entry by entry into a private
    directory beside the install (regular files and directories only, nothing outside the
    archive's top directory, bounded entries and size), and each program is renamed over the
-   old one; if any rename fails, the old files are put back. The macOS app is swapped as a
+   old one; if any rename fails, the old files are put back. If putting one back fails too,
+   the work directory is kept with the old files in it, the error names it, and the agent is
+   not started again over a half install. The macOS app is swapped as a
    whole, so a program the new release dropped does not stay. On Windows the MSI is run with
    `msiexec /i <file> /qn /norestart`, no shell. If this step fails the agent that was
    running is started again.

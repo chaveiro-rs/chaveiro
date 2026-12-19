@@ -25,8 +25,8 @@ use chaveiro_platform::process::ChildRequest;
 use chaveiro_platform::terminal::{ControllingTerminal, Echo, TerminalDevice, read_line};
 use chaveiro_proto::{Client, Request, Response, VaultState};
 use chaveiro_update::apply::{
-    AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, Confirm, Installer,
-    PublisherPolicy, Question, apply,
+    AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, Confirm, InstallFailure,
+    Installer, PublisherPolicy, Question, apply,
 };
 use chaveiro_update::manifest::AssetKind;
 use chaveiro_update::receipt::{read_receipt, receipt_path};
@@ -345,7 +345,7 @@ impl Installer for PlatformInstaller {
         }
     }
 
-    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), String> {
+    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), InstallFailure> {
         let staged = verified.staged();
         if staged.kind != AssetKind::Msi {
             return self.archives.install(verified, executable);
@@ -362,7 +362,8 @@ impl Installer for PlatformInstaller {
         let status = child
             .wait()
             .map_err(|error| format!("(msiexec): expected it to finish | received: {error}"))?;
-        msiexec_outcome(status.code())
+        // Windows Installer rolls a failed install back itself.
+        msiexec_outcome(status.code()).map_err(InstallFailure::from)
     }
 }
 

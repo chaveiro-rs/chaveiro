@@ -79,6 +79,36 @@ pub trait AgentControl {
     fn start(&self) -> Result<(), String>;
 }
 
+/// Why a package was not installed, and whether the old install is still there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallFailure {
+    /// What failed.
+    pub detail: String,
+    /// Whether the old install is as it was. False when undoing a half replacement failed too:
+    /// then `detail` says where the old files are.
+    pub old_install_intact: bool,
+}
+
+impl InstallFailure {
+    /// A failure after which the old install is as it was.
+    #[must_use]
+    pub fn intact(detail: impl Into<String>) -> Self {
+        Self { detail: detail.into(), old_install_intact: true }
+    }
+
+    /// A failure after which the install is neither the old one nor the new one.
+    #[must_use]
+    pub fn broken(detail: impl Into<String>) -> Self {
+        Self { detail: detail.into(), old_install_intact: false }
+    }
+}
+
+impl From<String> for InstallFailure {
+    fn from(detail: String) -> Self {
+        Self::intact(detail)
+    }
+}
+
 /// Puts the staged package in place of the installed programs.
 pub trait Installer {
     /// Whether this installer can install a package of `kind`, said before anything is
@@ -90,13 +120,14 @@ pub trait Installer {
     fn supports(&self, kind: AssetKind) -> Result<(), String>;
 
     /// Installs `verified` over the install `executable` belongs to. On an error the old
-    /// install is still the one in place. It installs the bytes `verified` holds, or the file
-    /// it keeps open, and never reopens the path to read it again.
+    /// install is still the one in place, unless the failure says otherwise. It installs the
+    /// bytes `verified` holds, or the file it keeps open, and never reopens the path to read
+    /// it again.
     ///
     /// # Errors
     ///
-    /// Why it failed.
-    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), String>;
+    /// Why it failed, and whether the old install is as it was.
+    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), InstallFailure>;
 }
 
 /// What the person is told before an update that asked is installed.
@@ -217,11 +248,14 @@ pub enum ApplyError {
     Declined,
     /// The agent could not be stopped, or is still there after it was; nothing was replaced.
     Stop(String),
-    /// The replacement failed; the old install is in place. `restart` is the reason the
-    /// agent that was running could not be started again, when that is so.
+    /// The replacement failed; the old install is in place unless `old_install_intact` is
+    /// false. `restart` is the reason the agent that was running could not be started again,
+    /// when that is so.
     Install {
         /// What failed.
         detail: String,
+        /// Whether the old install is as it was.
+        old_install_intact: bool,
         /// Why the agent could not be started again.
         restart: Option<String>,
     },
@@ -261,7 +295,12 @@ impl fmt::Display for ApplyError {
                 "(agent): expected it stopped before the programs are replaced | received: \
                  {detail}; nothing was replaced"
             ),
-            Self::Install { detail, restart } => {
+            Self::Install { detail, old_install_intact: false, .. } => write!(
+                f,
+                "(update apply): expected the programs replaced | received: {detail}; the \
+                 install is incomplete, and the agent was not started again"
+            ),
+            Self::Install { detail, old_install_intact: true, restart } => {
                 write!(
                     f,
                     "(update apply): expected the programs replaced | received: {detail}; the \
@@ -367,9 +406,15 @@ pub fn apply(
     let installed_now = installer.install(&verified, plan.executable);
     // Let go of the download, which on Windows a handle kept open would otherwise hold.
     drop(verified);
-    if let Err(detail) = installed_now {
-        let restart = if agent_was_up { agent.start().err() } else { None };
-        return Err(ApplyError::Install { detail, restart });
+    if let Err(failure) = installed_now {
+        // An install that is neither the old one nor the new one is not started.
+        let restart =
+            if agent_was_up && failure.old_install_intact { agent.start().err() } else { None };
+        return Err(ApplyError::Install {
+            detail: failure.detail,
+            old_install_intact: failure.old_install_intact,
+            restart,
+        });
     }
     // The download is spent: it must not be installed twice, and it is not worth keeping.
     let _ = plan.store.reset_staged_directory();
@@ -429,7 +474,7 @@ impl Installer for ArchiveInstaller {
         }
     }
 
-    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), String> {
+    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), InstallFailure> {
         let staged = verified.staged();
         let archive = verified.bytes().ok_or_else(|| {
             format!(
@@ -455,7 +500,7 @@ impl Installer for ArchiveInstaller {
                     )
                 })?,
             },
-            AssetKind::Zip | AssetKind::Msi => return Err("not an archive".to_owned()),
+            AssetKind::Zip | AssetKind::Msi => return Err("not an archive".to_owned().into()),
         };
         // The archive's one top directory is named like the file: chaveiro-<version>-<target>.
         let root = staged
@@ -469,9 +514,12 @@ impl Installer for ArchiveInstaller {
                     staged.path.display()
                 )
             })?;
-        replace_from_archive(archive, root, &placement, self.limits)
-            .map(|_: Replaced| ())
-            .map_err(|error| error.to_string())
+        replace_from_archive(archive, root, &placement, self.limits).map(|_: Replaced| ()).map_err(
+            |error| InstallFailure {
+                detail: error.to_string(),
+                old_install_intact: !error.leaves_old_files_elsewhere(),
+            },
+        )
     }
 }
 
@@ -726,7 +774,14 @@ mod tests {
         let agent = ScriptedAgent::running(HOLDING).starting_as(LOCKED);
         let installer = RecordingInstaller::failing("disk full");
         let error = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap_err();
-        assert_eq!(error, ApplyError::Install { detail: "disk full".to_owned(), restart: None });
+        assert_eq!(
+            error,
+            ApplyError::Install {
+                detail: "disk full".to_owned(),
+                old_install_intact: true,
+                restart: None
+            }
+        );
         assert!(error.to_string().contains("the installed version is unchanged"), "{error}");
         assert_eq!(agent.calls(), ["state", "stop", "state", "start"]);
         assert_ne!(run.staged_files(), 0, "(staged download): expected it kept after a failure");
@@ -737,10 +792,39 @@ mod tests {
             error,
             ApplyError::Install {
                 detail: "disk full".to_owned(),
+                old_install_intact: true,
                 restart: Some("no display".to_owned())
             }
         );
         assert!(error.to_string().contains("could not be started again: no display"), "{error}");
+    }
+
+    #[test]
+    fn a_broken_install_is_reported_as_such_and_the_agent_is_not_started() {
+        let run = Run::new("apply-install-broken");
+        let agent = ScriptedAgent::running(LOCKED).starting_as(LOCKED);
+        let installer = RecordingInstaller::breaking("old chaveiro is in /opt/chaveiro/.work");
+        let error = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap_err();
+        assert_eq!(
+            error,
+            ApplyError::Install {
+                detail: "old chaveiro is in /opt/chaveiro/.work".to_owned(),
+                old_install_intact: false,
+                restart: None
+            }
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("/opt/chaveiro/.work")
+                && !text.contains("installed version is unchanged"),
+            "(error): expected where the old files are, and no claim that nothing changed | received: {text}"
+        );
+        assert_eq!(
+            agent.calls(),
+            ["state", "stop", "state"],
+            "(agent calls): expected no start over a broken install"
+        );
+        assert_ne!(run.staged_files(), 0, "(staged download): expected it kept");
     }
 
     #[test]
@@ -880,7 +964,7 @@ mod tests {
         let outside = Verified::from_bytes(Staged { kind: AssetKind::AppTarGz, ..staged }, bytes);
         let error =
             ArchiveInstaller::default().install(&outside, &bin.join("chaveiro")).unwrap_err();
-        assert!(error.contains("Chaveiro.app/Contents/MacOS"), "{error}");
+        assert!(error.detail.contains("Chaveiro.app/Contents/MacOS"), "{error:?}");
     }
 
     #[test]
