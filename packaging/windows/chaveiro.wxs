@@ -113,6 +113,12 @@
       <Component Id="ThirdPartyLicenses" Guid="*">
         <File Id="THIRD_PARTY_LICENSES.txt" Source="$(BinDir)\THIRD-PARTY-LICENSES.txt" KeyPath="yes" />
       </Component>
+      <!-- What `chaveiro update` reads before it modifies an install: this one came from the
+           MSI, so an update of it is the MSI. build-msi.ps1 writes it for the version and the
+           architecture being built. -->
+      <Component Id="InstallReceipt" Guid="*">
+        <File Id="install_receipt.json" Name="install-receipt.json" Source="$(ReceiptJson)" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
   </Fragment>
 </Wix>
