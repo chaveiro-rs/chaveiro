@@ -80,11 +80,16 @@ Decisions the cask carries, and why:
 - **Tap trust.** Homebrew 6 loads nothing from a third-party tap until the user trusts it.
   `brew install --cask chaveiro-rs/tap/chaveiro` trusts only that cask
   ([Tap Trust](https://docs.brew.sh/Tap-Trust)); say so in the tap's README.
-- **No `auto_updates true`.** The issue proposed it, since the app updates itself. A
-  Homebrew install carries no `install-receipt.json`, so the updater of
-  [#191](https://github.com/chaveiro-rs/chaveiro/issues/191) never replaces it and only
-  says to run `brew upgrade`. With `auto_updates true`, `brew upgrade` skips the cask, so
-  nothing would update it.
+- **No `auto_updates true`.** The issue proposed it, since the app updates itself. The
+  updater of [#191](https://github.com/chaveiro-rs/chaveiro/issues/191) does not replace a
+  cask's app, though the disk image's app carries `install-receipt.json` like every macOS
+  app (it is written before the signature seals the bundle, and a signed bundle is not
+  changed after signing, so the disk image cannot have a bundle of its own without a second
+  signing and notarization). Instead `chaveiro update stage` and `apply` look for the
+  cask's entry, `<Caskroom>/chaveiro/<version>/Chaveiro.app`, the link brew leaves to the
+  app it moved into the applications directory (or the command the cask links in
+  `<prefix>/bin`), and refuse when it leads to the app they run from, saying to run `brew upgrade` (`crates/chaveiro-update/src/managed.rs`). With
+  `auto_updates true`, `brew upgrade` skips the cask, so nothing would update it.
 - **Only `chaveiro` is linked.** The agent and the programs it starts stay in the bundle, as
   [Put the programs in place](install.md#put-the-programs-in-place) says.
 - **`livecheck`** follows the latest GitHub release, which is never a pre-release.
@@ -147,7 +152,10 @@ the `UpgradeCode` that never changes (`packaging/windows/chaveiro.wxs`), so wing
 older install of the same product. The MSI is per machine and unsigned until
 [#192](https://github.com/chaveiro-rs/chaveiro/issues/192); the pull request's validation
 runs it, and an unsigned installer may be flagged there. winget and the updater install the
-same MSI, so either can upgrade the other's install.
+same MSI, so either can upgrade the other's install. After `chaveiro update apply`, Windows
+Installer's own registration (Apps & features) holds the new `DisplayVersion` and the new
+`ProductCode`, and winget finds the product through the `UpgradeCode`, so `winget list` shows
+the version the updater installed and `winget upgrade` offers nothing until a newer release.
 
 ## After publishing
 

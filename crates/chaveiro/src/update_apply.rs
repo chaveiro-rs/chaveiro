@@ -29,6 +29,7 @@ use chaveiro_update::apply::{
     AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, Confirm, InstallDone,
     InstallFailure, Installer, PublisherPolicy, Question, apply,
 };
+use chaveiro_update::managed::homebrew_refusal;
 use chaveiro_update::manifest::AssetKind;
 use chaveiro_update::receipt::{read_receipt, receipt_path};
 use chaveiro_update::signers::TrustedSigners;
@@ -53,6 +54,8 @@ pub struct ApplyRun<'a> {
     pub state_dir: &'a Path,
     /// The running `chaveiro`, which says which install this is.
     pub executable: &'a Path,
+    /// The Caskroom directories of Homebrew to look in ([`chaveiro_update::managed`]).
+    pub caskrooms: &'a [PathBuf],
     /// The keys an update may be signed by.
     pub signers: &'a TrustedSigners,
     /// The version of this program.
@@ -78,6 +81,7 @@ pub fn execute(yes: bool, json: bool, paths: &Paths) -> Result<String, String> {
     let executable = crate::autostart::running_executable()
         .map_err(|error| format!("(current executable): expected its path | received: {error}"))?;
     let signers = TrustedSigners::embedded();
+    let caskrooms = chaveiro_update::managed::caskrooms(&|name| std::env::var_os(name));
     let agent = RealAgent {
         control: paths.control.clone(),
         agent_program: crate::autostart::agent_path_beside(&executable),
@@ -87,6 +91,7 @@ pub fn execute(yes: bool, json: bool, paths: &Paths) -> Result<String, String> {
         &ApplyRun {
             state_dir: &paths.state_dir,
             executable: &executable,
+            caskrooms: &caskrooms,
             signers: &signers,
             installed: chaveiro_update::INSTALLED_VERSION,
             target: chaveiro_update::TARGET,
@@ -111,6 +116,10 @@ pub fn run(json: bool, context: &ApplyRun<'_>) -> Result<String, String> {
     else {
         return Err(crate::update::missing_receipt(&path));
     };
+    // The cask's app carries the receipt too (see `managed`), and brew owns it.
+    if let Some(refusal) = homebrew_refusal("update apply", context.executable, context.caskrooms) {
+        return Err(refusal);
+    }
     let store = UpdateStore::new(context.state_dir);
     // The lock of every `chaveiro update` run, held until the answer is made: the agent's
     // check, a `stage` and a second `apply` all wait out this one, so the staged download is
@@ -474,8 +483,8 @@ mod tests {
     use super::*;
     use chaveiro_i18n::with_language;
     use chaveiro_update::fake::{
-        AssetSpec, FixedAnswer, RecordingInstaller, ScriptedAgent, ScriptedFeed, TempState,
-        TestKey, manifest_json,
+        AssetSpec, BrewCaskInstall, FixedAnswer, RecordingInstaller, ScriptedAgent, ScriptedFeed,
+        TempState, TestKey, manifest_json,
     };
     use chaveiro_update::stage::stage_asset;
 
@@ -483,6 +492,8 @@ mod tests {
     const ARCHIVE: &[u8] = b"the archive of 0.2.0";
     const TAR_GZ_RECEIPT: &str =
         r#"{"schema":1,"kind":"tar.gz","version":"0.1.0","target":"x86_64-unknown-linux-gnu"}"#;
+    const APP_RECEIPT: &str =
+        r#"{"schema":1,"kind":"app.tar.gz","version":"0.1.0","target":"x86_64-unknown-linux-gnu"}"#;
     const LOCKED: AgentState = AgentState::Running { unlocked_keys: 0, unlocked_vaults: 0 };
 
     /// A state directory with 0.2.0 staged, and an install directory with a receipt.
@@ -539,6 +550,7 @@ mod tests {
                 &ApplyRun {
                     state_dir: self.state.path(),
                     executable: &executable,
+                    caskrooms: &[],
                     signers: &self.key.trusted(),
                     installed: "0.1.0",
                     target: TARGET,
@@ -571,6 +583,49 @@ mod tests {
     }
 
     #[test]
+    fn a_homebrew_cask_install_is_refused_before_anything_is_asked_stopped_or_replaced() {
+        // The disk image's app carries a receipt, as every macOS app does; only the
+        // Caskroom link says that brew owns it.
+        let machine = Machine::new("apply-brew", None);
+        let temp = TempState::new("apply-brew-cask");
+        let cask = BrewCaskInstall::in_directory(temp.path(), Some(APP_RECEIPT));
+        let agent = ScriptedAgent::running(LOCKED);
+        let installer = RecordingInstaller::working();
+        let confirm = FixedAnswer::yes();
+        let signers = machine.key.trusted();
+        let apply_from = |caskrooms: &[PathBuf]| {
+            run(
+                false,
+                &ApplyRun {
+                    state_dir: machine.state.path(),
+                    executable: &cask.executable,
+                    caskrooms,
+                    signers: &signers,
+                    installed: "0.1.0",
+                    target: TARGET,
+                    yes: true,
+                    agent: &agent,
+                    installer: &installer,
+                    confirm: &confirm,
+                },
+            )
+        };
+        let error = apply_from(std::slice::from_ref(&cask.caskroom)).unwrap_err();
+        assert!(
+            error.contains("one that Homebrew installed")
+                && error.ends_with("run `brew upgrade --cask chaveiro-rs/tap/chaveiro`"),
+            "(apply of a cask install): expected the refusal naming brew upgrade | received: {error}"
+        );
+        assert_eq!(agent.calls(), Vec::<String>::new(), "(agent calls): expected none");
+        assert_eq!(installer.installed(), Vec::<String>::new(), "(installs): expected none");
+        // The same app with no cask behind it (a drag to /Applications) is not refused for
+        // brew's sake: the refusal came from the Caskroom and not from the app or its
+        // receipt. (What it meets instead is that the staged file is not an app archive.)
+        let other = apply_from(&[]).unwrap_err();
+        assert!(!other.contains("Homebrew"), "(apply of a copied app): not brew's | {other}");
+    }
+
+    #[test]
     fn the_update_lock_is_held_for_the_whole_apply() {
         let machine = Machine::new("apply-lock-held", Some(TAR_GZ_RECEIPT));
         let executable = machine.install.path().join("chaveiro");
@@ -586,6 +641,7 @@ mod tests {
             &ApplyRun {
                 state_dir: machine.state.path(),
                 executable: &executable,
+                caskrooms: &[],
                 signers: &signers,
                 installed: "0.1.0",
                 target: TARGET,

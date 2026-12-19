@@ -760,3 +760,64 @@ mod tests {
         );
     }
 }
+
+/// An install of the Homebrew cask, as brew leaves it: the app in an applications directory
+/// and, in the Caskroom, a staged name that leads to it. Made under `root`, which a test owns.
+#[derive(Debug, Clone)]
+pub struct BrewCaskInstall {
+    /// The Caskroom brew would have made; the cask's staged app is under `chaveiro/0.1.0`.
+    pub caskroom: PathBuf,
+    /// The app, `Chaveiro.app`.
+    pub app: PathBuf,
+    /// The program in the app that a `chaveiro` command runs.
+    pub executable: PathBuf,
+}
+
+impl BrewCaskInstall {
+    /// The app with its program, and with `receipt` as its install receipt when it is given
+    /// (the app of the disk image carries one), and the Caskroom's link to it.
+    ///
+    /// # Panics
+    ///
+    /// When a file or link cannot be made.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn in_directory(root: &Path, receipt: Option<&str>) -> Self {
+        let app = root.join("Applications").join("Chaveiro.app");
+        let programs = app.join("Contents").join("MacOS");
+        let resources = app.join("Contents").join("Resources");
+        std::fs::create_dir_all(&programs).expect("(BrewCaskInstall): expected the app's programs");
+        std::fs::create_dir_all(&resources).expect("(BrewCaskInstall): expected the resources");
+        let executable = programs.join("chaveiro");
+        std::fs::write(&executable, b"program").expect("(BrewCaskInstall): expected a program");
+        if let Some(receipt) = receipt {
+            std::fs::write(resources.join("install-receipt.json"), receipt)
+                .expect("(BrewCaskInstall): expected the receipt");
+        }
+        let caskroom = root.join("Caskroom");
+        let staged = caskroom.join("chaveiro").join("0.1.0");
+        std::fs::create_dir_all(&staged).expect("(BrewCaskInstall): expected the staged directory");
+        link_directory(&app, &staged.join("Chaveiro.app"));
+        Self { caskroom, app, executable }
+    }
+}
+
+#[cfg(unix)]
+#[allow(clippy::expect_used)]
+fn link_directory(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("(BrewCaskInstall): expected a link");
+}
+
+/// A junction, which Windows makes without a privilege; paths are compared by their real
+/// location, so a junction and its target are the same app.
+#[cfg(windows)]
+#[allow(clippy::expect_used)]
+fn link_directory(target: &Path, link: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("(BrewCaskInstall): expected cmd to start");
+    assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
+}

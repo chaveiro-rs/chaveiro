@@ -14,6 +14,7 @@
 //! * [`stage`]: the download of this machine's asset into the state directory, verified
 //!   against the manifest's SHA-256 and size.
 //! * [`receipt`]: what an install says about itself, so that nothing else is ever modified.
+//! * [`managed`]: an install with a receipt that a package manager (Homebrew) owns anyway.
 //! * [`replace`]: unpacking a verified archive and renaming its programs over the installed
 //!   ones, with the old install put back if anything fails.
 //! * [`apply`]: the order of an install: checks, the agent stopped, the programs replaced, the
@@ -24,6 +25,7 @@
 
 pub mod apply;
 pub mod check;
+pub mod managed;
 pub mod manifest;
 pub mod receipt;
 pub mod replace;

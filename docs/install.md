@@ -174,9 +174,14 @@ pre-release is never in them), a package manager installs the release's own file
 | Arch Linux | `yay -S chaveiro-bin`, or any AUR helper, or `makepkg -si` in a clone of the AUR repository | the same helper, or `makepkg -si` again |
 | Windows | `winget install chaveiro-rs.chaveiro` | `winget upgrade chaveiro-rs.chaveiro` |
 
-The package manager owns what it installed. It leaves no `install-receipt.json`, so
-chaveiro does not replace its own files and only says that an update exists; update with the
-command above, then run `chaveiro stop` and start the agent again, as in [Upgrade](#upgrade).
+The package manager owns what it installed. The AUR package leaves no `install-receipt.json`,
+and the cask's app, which has one, is recognised by the cask's entry in the Caskroom, so in
+both cases chaveiro does not replace its own files and only says that an update exists
+(`chaveiro update apply` says to run `brew upgrade`); update with the command above, then run
+`chaveiro stop` and start the agent again, as in [Upgrade](#upgrade). The winget package is
+the same MSI the updater installs: `chaveiro update apply` upgrades it in place through
+Windows Installer, and winget then lists the new version, as the MSI registers it in Apps
+& features.
 Uninstalling is the manager's too: `brew uninstall --cask chaveiro`, `sudo pacman -R
 chaveiro-bin`, `winget uninstall chaveiro-rs.chaveiro`. Run `chaveiro autostart disable`
 first, as in [Uninstall](#uninstall).

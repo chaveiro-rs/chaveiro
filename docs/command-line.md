@@ -1963,6 +1963,15 @@ install made from source or by `apt` or `dnf` says so and requests nothing: thos
 updated the way they were installed. A receipt that is there and damaged is an error, not
 "no receipt".
 
+The macOS app of the Homebrew cask carries the receipt too (it is the disk image's own app,
+and a signed bundle is not changed afterwards), so the receipt alone cannot tell it from an
+app dragged to `/Applications`. `stage` and `apply` look in the Caskroom
+(`HOMEBREW_CASKROOM`, `$HOMEBREW_PREFIX/Caskroom`, `/opt/homebrew/Caskroom` and
+`/usr/local/Caskroom`) for `chaveiro/<version>/Chaveiro.app`, the link brew leaves to the
+app it moved into the applications directory, or `<prefix>/bin/chaveiro`, the command the
+cask links; when either leads to the app or program this `chaveiro` runs from, they stop before any request, question or change and say to run `brew upgrade
+--cask chaveiro-rs/tap/chaveiro`. `update check` still reports the release.
+
 `chaveiro update apply [--yes] [--json]` installs the release `stage` downloaded. It does
 not touch the network. In this order:
 
