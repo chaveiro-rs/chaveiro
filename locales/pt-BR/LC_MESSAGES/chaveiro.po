@@ -176,6 +176,12 @@ msgstr "Inicia o agente no login e agora"
 msgid "Stop starting it at login (a running agent keeps running)"
 msgstr "Deixa de iniciá-lo no login (um agente em execução continua)"
 
+msgid "Look for a newer release in the signed feed"
+msgstr "Procura uma versão mais nova no feed assinado"
+
+msgid "Check, then download the newer release of this install, verified\nagainst the signed manifest, without installing it"
+msgstr "Procura e baixa a versão mais nova desta instalação, conferida\ncom o manifesto assinado, sem instalá-la"
+
 msgid "The agent asks in its dialog. With no graphical session it asks in this terminal\ninstead, for a passphrase, the master password or a login code."
 msgstr "O agente pergunta no próprio diálogo. Sem sessão gráfica, ele pergunta neste\nterminal, para uma frase secreta, a senha mestra ou um código de login."
 
@@ -328,6 +334,9 @@ msgstr "Quantos MiB de versões anteriores uma entrada guarda, de 0 a\n1024, ou 
 
 msgid "How many log entries to show (log; default 20)"
 msgstr "Quantas entradas do registro mostrar (log; padrão 20)"
+
+msgid "Look in this channel and not the one in config.toml, whose\n[update] table is then not read (update check)"
+msgstr "Procura neste canal e não no do config.toml, cuja\ntabela [update] então não é lida (update check)"
 
 msgid "Keep the key unlocked this long at most: 15m, 8h, session\n(ssh unlock; default: as its policy says)"
 msgstr "Mantém a chave desbloqueada por no máximo este tempo: 15m, 8h,\nsession (ssh unlock; padrão: o que a política dela diz)"
@@ -488,6 +497,9 @@ msgstr "(nenhum diálogo pode abrir: assinaturas que precisam de aprovação sã
 msgctxt "row label"
 msgid "update"
 msgstr "atualização"
+
+msgid "{version} is available: `chaveiro update stage` downloads it"
+msgstr "{version} está disponível: `chaveiro update stage` a baixa"
 
 msgctxt "row label"
 msgid "keys"
@@ -1914,3 +1926,15 @@ msgstr "Código do e-mail que o servidor enviou para confirmar este dispositivo:
 
 msgid "Login code: "
 msgstr "Código de login: "
+
+msgid "chaveiro {installed} is up to date. The newest release on the {channel} channel is {latest}.\n"
+msgstr "O chaveiro {installed} está atualizado. A versão mais nova no canal {channel} é a {latest}.\n"
+
+msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n"
+msgstr "O chaveiro {latest} está disponível; a {installed} está instalada.\nPublicado em {published}, assinado por {signer}.\nRode `chaveiro update stage` para baixá-lo e conferi-lo com o manifesto assinado.\n"
+
+msgid "Update checks are off ([update] check = false in {file}). Nothing was requested.\n"
+msgstr "As verificações de atualização estão desligadas ([update] check = false em {file}). Nada foi pedido.\n"
+
+msgid "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\n"
+msgstr "O chaveiro {version} foi baixado e conferido: {size} bytes, SHA-256 {sha256}.\nEstá em {path} e não foi instalado.\n"

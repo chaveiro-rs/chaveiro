@@ -45,6 +45,7 @@ exceptions = [
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-prompt" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-proto" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-ssh" },
+    { allow = ["GPL-3.0-or-later"], crate = "chaveiro-update" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-vault" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-wsl" },
     # Slint is used under its GPL option, which makes every executable that links it

@@ -43,3 +43,4 @@ pub mod secrets_stdin;
 pub mod standard_input;
 pub mod terminal_detail;
 pub mod terminal_prompt;
+pub mod update;

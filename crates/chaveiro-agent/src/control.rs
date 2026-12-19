@@ -659,6 +659,13 @@ fn status(state: &DaemonState) -> DaemonStatus {
         sealing: Some(hardening::sealing_backend()),
         helpers_readable: helpers_readable_by_the_user(&state.helper_guards),
         update_installed: state.executable.replaced(),
+        // What the daily check kept, verified again here; nothing is fetched.
+        update_available: crate::update_check::available_version(
+            &state.config_in_effect().update,
+            &chaveiro_update::store::UpdateStore::new(&paths.state_dir),
+            &chaveiro_update::signers::TrustedSigners::embedded(),
+            env!("CARGO_PKG_VERSION"),
+        ),
         // The default vault, or the first, for the clients that read one; then all of them.
         vault: state.default_or_first_vault().map(|vault| commands::status_of(state, vault)),
         vaults: state.vaults.iter().map(|vault| commands::row_of(state, vault)).collect(),

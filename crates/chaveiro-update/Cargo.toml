@@ -1,0 +1,31 @@
+[package]
+name = "chaveiro-update"
+description = "Self-update of chaveiro: the signed manifest, its checks and the download of a release asset"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The HTTPS source (`http::UreqSource`), which the `chaveiro` command links. The agent holds
+# unlocked keys and never downloads, so it depends on this crate without the feature: it
+# reads and verifies what a check left on disk, and no network code is built into it.
+network = ["dep:ureq", "dep:rustls"]
+# `fake::ScriptedFeed`, for the tests of the crates that use this one.
+test-support = []
+
+[dependencies]
+chaveiro-core = { workspace = true }
+chaveiro-platform = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+# The SSH signature (SshSig) of the manifest, with the Ed25519 keys the signers file holds.
+ssh-key = { workspace = true }
+rustls = { workspace = true, optional = true, features = ["ring", "std", "tls12"] }
+ureq = { workspace = true, optional = true, features = ["rustls-no-provider", "platform-verifier"] }
+
+[lints]
+workspace = true

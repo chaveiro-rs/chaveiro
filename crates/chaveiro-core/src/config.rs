@@ -31,6 +31,8 @@ pub struct Config {
     pub agent: AgentConfig,
     /// How the agent runs its password manager window.
     pub window: WindowConfig,
+    /// Whether and how the program looks for a newer release.
+    pub update: UpdateConfig,
     /// The vaults, in the order of the file: one for each `[vaults.<name>]` table, or the
     /// one `[vault]` names, called [`VaultConfig::DEFAULT_NAME`]. None runs the agent with
     /// local key files only.
@@ -109,6 +111,90 @@ pub struct WindowConfig {
 impl Default for WindowConfig {
     fn default() -> Self {
         Self { tray: true, start_in_tray: false }
+    }
+}
+
+/// The feed an update is looked up in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UpdateChannel {
+    /// Releases without a pre-release suffix, such as `0.2.0`.
+    Stable,
+    /// Every release, pre-releases such as `0.3.0-beta.1` included.
+    Beta,
+}
+
+impl UpdateChannel {
+    /// The name the configuration, the feed and the manifest give it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+}
+
+impl FromStr for UpdateChannel {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "stable" => Ok(Self::Stable),
+            "beta" => Ok(Self::Beta),
+            other => Err(format!("expected \"stable\" or \"beta\" | received: {other:?}")),
+        }
+    }
+}
+
+/// When `chaveiro update apply` may be run for an update the user has not asked for by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateInstall {
+    /// The user is asked, and nothing is installed without them running `update apply`.
+    #[default]
+    Ask,
+    /// The update is installed on its own once every key is locked.
+    WhenLocked,
+}
+
+impl UpdateInstall {
+    /// The name the configuration gives it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::WhenLocked => "when-locked",
+        }
+    }
+}
+
+impl FromStr for UpdateInstall {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "ask" => Ok(Self::Ask),
+            "when-locked" => Ok(Self::WhenLocked),
+            other => Err(format!("expected \"ask\" or \"when-locked\" | received: {other:?}")),
+        }
+    }
+}
+
+/// The `[update]` table: whether the program looks for a newer release, in which feed, and
+/// what it does about one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateConfig {
+    /// The agent looks for an update once a day, and `chaveiro update check` does. Off, no
+    /// request is made to the feed at all.
+    pub check: bool,
+    /// The feed to look in.
+    pub channel: UpdateChannel,
+    /// What happens when a newer release is found.
+    pub install: UpdateInstall,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self { check: true, channel: UpdateChannel::Stable, install: UpdateInstall::Ask }
     }
 }
 
@@ -430,9 +516,10 @@ impl FromStr for Config {
         // In the order of the file's usual tables, so the problems are too.
         let agent = validate_agent(raw.agent.unwrap_or_default(), &mut problems);
         let window = validate_window(raw.window.unwrap_or_default(), &mut problems);
+        let update = validate_update(raw.update.unwrap_or_default(), &mut problems);
         let vaults = validate_vaults(raw.vault, raw.vaults, &mut problems);
         let keys = validate_keys(raw.keys, &vaults, &mut problems);
-        let config = Self { agent, window, vaults, keys };
+        let config = Self { agent, window, update, vaults, keys };
         if problems.0.is_empty() { Ok(config) } else { Err(ConfigErrors(problems.0)) }
     }
 }
@@ -474,6 +561,7 @@ fn file_location(location: &str, what: &str) -> Result<String, String> {
 struct RawConfig {
     agent: Option<RawAgent>,
     window: Option<RawWindow>,
+    update: Option<RawUpdate>,
     vault: Option<RawVault>,
     vaults: Option<BTreeMap<String, Spanned<RawVault>>>,
     #[serde(default)]
@@ -495,6 +583,14 @@ struct RawAgent {
 struct RawWindow {
     tray: Option<bool>,
     start_in_tray: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawUpdate {
+    check: Option<bool>,
+    channel: Option<String>,
+    install: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -643,6 +739,19 @@ fn validate_window(raw: RawWindow, problems: &mut Problems) -> WindowConfig {
         );
     }
     window
+}
+
+fn validate_update(raw: RawUpdate, problems: &mut Problems) -> UpdateConfig {
+    let defaults = UpdateConfig::default();
+    UpdateConfig {
+        check: raw.check.unwrap_or(defaults.check),
+        channel: problems
+            .parse("update.channel", raw.channel.as_deref(), |text| text.parse())
+            .unwrap_or(defaults.channel),
+        install: problems
+            .parse("update.install", raw.install.as_deref(), |text| text.parse())
+            .unwrap_or(defaults.install),
+    }
 }
 
 /// Checks the vaults of the file: `[vault]`, read as one called
@@ -2881,6 +2990,71 @@ prompt = "tty"
             typo.to_string().contains("trays"),
             "(unknown key): expected it named | received: {typo}"
         );
+    }
+
+    #[test]
+    fn the_update_table_defaults_to_a_daily_check_on_stable_that_asks() {
+        let defaults: Config = "".parse().unwrap();
+        assert_eq!(
+            defaults.update,
+            UpdateConfig {
+                check: true,
+                channel: UpdateChannel::Stable,
+                install: UpdateInstall::Ask
+            },
+            "(no [update]): expected the check on, the stable channel and install = ask"
+        );
+
+        let configured: Config =
+            "[update]\ncheck = false\nchannel = \"beta\"\ninstall = \"when-locked\"\n"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            configured.update,
+            UpdateConfig {
+                check: false,
+                channel: UpdateChannel::Beta,
+                install: UpdateInstall::WhenLocked
+            }
+        );
+        let partial: Config = "[update]\nchannel = \"beta\"\n".parse().unwrap();
+        assert_eq!(
+            partial.update,
+            UpdateConfig { channel: UpdateChannel::Beta, ..UpdateConfig::default() }
+        );
+    }
+
+    #[test]
+    fn the_update_table_reports_each_value_it_does_not_know() {
+        let reported =
+            errors("[update]\nchannel = \"nightly\"\ninstall = \"always\"\ncheck = \"yes\"\n");
+        // A wrongly typed `check` fails in TOML before validation, with its own message.
+        assert_eq!(reported.len(), 1, "(update): expected one TOML error | received: {reported:?}");
+        assert!(reported[0].contains("check"), "{reported:?}");
+
+        let reported = errors("[update]\nchannel = \"nightly\"\ninstall = \"always\"\n");
+        assert_eq!(
+            reported,
+            [
+                "(update.channel): expected \"stable\" or \"beta\" | received: \"nightly\"",
+                "(update.install): expected \"ask\" or \"when-locked\" | received: \"always\"",
+            ]
+        );
+        let typo = "[update]\nchecks = true\n".parse::<Config>().unwrap_err();
+        assert!(
+            typo.to_string().contains("checks"),
+            "(unknown key): expected it named | received: {typo}"
+        );
+    }
+
+    #[test]
+    fn update_settings_round_trip_through_their_names() {
+        for channel in [UpdateChannel::Stable, UpdateChannel::Beta] {
+            assert_eq!(channel.as_str().parse(), Ok(channel));
+        }
+        for install in [UpdateInstall::Ask, UpdateInstall::WhenLocked] {
+            assert_eq!(install.as_str().parse(), Ok(install));
+        }
     }
 
     const TWO_VAULTS: &str = "\

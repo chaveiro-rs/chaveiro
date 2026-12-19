@@ -498,6 +498,7 @@ mod through_the_daemon {
             tpm: None,
             authenticator: None,
             enclave: None,
+            update_check: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let requester = Requester::default();

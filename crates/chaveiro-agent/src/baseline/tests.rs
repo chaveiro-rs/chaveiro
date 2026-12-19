@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use chaveiro_core::config::Config;
+use chaveiro_core::config::{Config, UpdateChannel, UpdateInstall};
 use chaveiro_core::policy::{Gate, KeyPolicy};
 use chaveiro_core::policy_change::policy_changes;
 use chaveiro_platform::display::DisplayEnvironment;
@@ -1593,6 +1593,85 @@ fn a_refused_loosened_file_keeps_the_stricter_policy_and_the_status_says_so() {
         "(problems): expected the unapproved file listed | received: {:?}",
         status.problems
     );
+}
+
+const LOOSE_UPDATE: &str = "[update]\nchannel = \"beta\"\ninstall = \"when-locked\"\n";
+
+#[test]
+fn an_update_table_that_loosens_at_restart_is_held_to_the_approved_one_until_it_is_approved() {
+    let sandbox = after_a_first_session("baseline-restart-update");
+    // While the agent was down a program of the user's chose the beta channel and
+    // installing without a question.
+    sandbox.write_config(&format!("{HEADER}{}{LOOSE_UPDATE}", work_section("work", "confirm")));
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(PASSPHRASE),
+        DialogAnswer::Secret(PASSPHRASE),
+    ]);
+    let second = start(&sandbox, &dialog);
+
+    assert_eq!(
+        second.state().config_in_effect().update,
+        UpdateConfig::default(),
+        "(update table served before the unlock): expected the approved defaults"
+    );
+    unlock_work(&second);
+    wait_until("the reload dialog to be answered", || {
+        second.state().config_in_effect().update.channel == UpdateChannel::Beta
+    });
+    let shown = dialog.shown();
+    let proto::Action::ReloadConfiguration { settings, .. } = &shown[1].action else {
+        panic!("(second dialog): expected the reload | received: {:?}", shown[1].action);
+    };
+    let asked: Vec<&str> = settings.iter().map(|change| change.setting.as_str()).collect();
+    assert_eq!(
+        asked,
+        ["update.channel", "update.install"],
+        "(settings asked about): expected the two [update] loosenings"
+    );
+    assert_eq!(second.state().config_in_effect().update.install, UpdateInstall::WhenLocked);
+}
+
+#[test]
+fn a_refused_update_table_stays_at_the_approved_one() {
+    let sandbox = after_a_first_session("baseline-restart-update-refused");
+    sandbox.write_config(&format!("{HEADER}{}{LOOSE_UPDATE}", work_section("work", "confirm")));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE), DialogAnswer::Deny]);
+    let second = start(&sandbox, &dialog);
+    unlock_work(&second);
+    wait_until("the refusal to reach the status", || {
+        status_of(&second)
+            .configuration
+            .is_some_and(|standing| standing.detail.contains("not loaded"))
+    });
+    assert_eq!(
+        second.state().config_in_effect().update,
+        UpdateConfig::default(),
+        "(update table after the refusal): expected the approved defaults"
+    );
+}
+
+#[test]
+fn a_record_from_before_the_update_table_reads_as_the_defaults_and_serializes_as_it_did() {
+    // The MAC covers the record as it serializes now: a record written before `[update]`
+    // existed has to come out byte for byte the same.
+    let before = Approved::of(&config_of(""), &[]);
+    let text = serde_json::to_string(&before).unwrap();
+    assert!(
+        !text.contains("update"),
+        "(record at the defaults): expected no update key | received: {text}"
+    );
+    let read: Approved = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.settings().unwrap().update, UpdateConfig::default());
+    assert_eq!(serde_json::to_string(&read).unwrap(), text);
+
+    let beta = Approved::of(&config_of("[update]\nchannel = \"beta\"\n"), &[]);
+    let text = serde_json::to_string(&beta).unwrap();
+    assert!(
+        text.contains(r#""update":{"check":true,"channel":"beta","install":"ask"}"#),
+        "(record with the beta channel): expected the table | received: {text}"
+    );
+    let read: Approved = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.settings().unwrap().update.channel, UpdateChannel::Beta);
 }
 
 #[test]

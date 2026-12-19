@@ -13,7 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::config::{
-    Config, ConfigErrors, VaultConfig, VaultSource, WindowConfig, database_key, expand_home,
+    Config, ConfigErrors, UpdateConfig, VaultConfig, VaultSource, WindowConfig, database_key,
+    expand_home,
 };
 use chaveiro_core::engine::Protection;
 use chaveiro_core::policy::{Gate, RelockEvent};
@@ -38,6 +39,7 @@ use chaveiro_ssh::hosts::KnownHostsFiles;
 use chaveiro_ssh::key::KeyBacking;
 use chaveiro_ssh::origin::Transport;
 use chaveiro_ssh::security_key::{Authenticator, platform_authenticator};
+use chaveiro_update::store::UpdateStore;
 
 use crate::audit_log::{AuditLimits, AuditLog};
 use crate::baseline::{
@@ -54,6 +56,7 @@ use crate::keys::{
 };
 use crate::prompter::{DisplayFinder, ProcessApprover};
 use crate::server::serve;
+use crate::update_check::{self, ScheduleSource, UpdateCheckPlan};
 use crate::vault::client::{ClientAccount, CredentialTokenStore};
 use crate::vault::keepass::{KeePassAccount, KeePassLocation};
 use crate::vault::quick_unlock::QuickUnlockSettings;
@@ -1122,11 +1125,16 @@ pub struct Replacements {
     /// The Secure Enclave the Secure Enclave keys are served from and made in, instead of
     /// the Mac's.
     pub enclave: Option<Arc<dyn EnclaveKeys>>,
+    /// When the daemon looks at the update feed and what runs the check. `None`, the default,
+    /// starts no daily check: a test that does not care must not be able to start the real
+    /// `chaveiro` ten minutes in. The agent program asks for [`UpdateCheckPlan::system`].
+    pub update_check: Option<UpdateCheckPlan>,
 }
 
 impl fmt::Debug for Replacements {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Replacements")
+            .field("update_check", &self.update_check)
             .field("tpm", &self.tpm.is_some())
             .field("authenticator", &self.authenticator.is_some())
             .field("enclave", &self.enclave.is_some())
@@ -1141,6 +1149,17 @@ impl fmt::Debug for Replacements {
             .field("quick_unlock_system", &self.quick_unlock_system.is_some())
             .field("system_log", &self.system_log.is_some())
             .finish()
+    }
+}
+
+/// What the thread of the daily update check reads from a running daemon: the `[update]`
+/// settings in effect and the state directory. It does not keep the daemon alive.
+struct DaemonSchedule(std::sync::Weak<DaemonState>);
+
+impl ScheduleSource for DaemonSchedule {
+    fn settings(&self) -> Option<(UpdateConfig, UpdateStore)> {
+        let state = self.0.upgrade()?;
+        Some((state.config_in_effect().update, UpdateStore::new(&state.options.paths.state_dir)))
     }
 }
 
@@ -1728,6 +1747,7 @@ impl Daemon {
             tpm,
             authenticator,
             enclave,
+            update_check,
         } = replacements;
         let (config, config_text) = read_configuration(&options.config_file)?;
 
@@ -2012,6 +2032,13 @@ impl Daemon {
                 }
             })
             .map_err(StartError::Thread)?;
+
+        // The daily look at the update feed, which `chaveiro update check` makes: the agent
+        // starts that program and reads what it kept, and has no network code of its own.
+        if let Some(plan) = update_check {
+            update_check::start(DaemonSchedule(Arc::downgrade(&state)), plan)
+                .map_err(StartError::Thread)?;
+        }
 
         let session_monitor = start_session_monitor(&state);
         Ok(Self { state, stopped, listeners, _session_monitor: session_monitor })
@@ -2399,6 +2426,7 @@ pub(crate) mod tests {
             tpm: None,
             authenticator: None,
             enclave: None,
+            update_check: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2431,6 +2459,47 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Counts the checks it is asked to run, and runs none.
+    struct CountedChecks(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl update_check::UpdateCheckRunner for CountedChecks {
+        fn run_check(&self, _channel: chaveiro_core::config::UpdateChannel) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn no_replacements_means_no_daily_check_and_a_plan_given_is_the_one_that_runs() {
+        // The default must not start the real `chaveiro` from a test, ten minutes in.
+        assert!(
+            Replacements::default().update_check.is_none(),
+            "(Replacements::default().update_check): expected no plan, so no daily check"
+        );
+
+        let sandbox = Sandbox::new("update-check-plan", &config_with_key("work"));
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replacements = Replacements {
+            approver: headless(),
+            update_check: Some(UpdateCheckPlan {
+                runner: Box::new(CountedChecks(Arc::clone(&runs))),
+                first_look_after: Duration::ZERO,
+                look_every: Duration::from_millis(20),
+            }),
+            ..Replacements::default()
+        };
+        let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while runs.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "(checks run by the plan given): expected exactly one in the day"
+        );
     }
 
     #[test]
@@ -2636,6 +2705,7 @@ pub(crate) mod tests {
             tpm: None,
             authenticator: None,
             enclave: None,
+            update_check: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -3026,6 +3096,7 @@ pub(crate) mod tests {
             tpm: None,
             authenticator: None,
             enclave: None,
+            update_check: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let vault = daemon.state.default_vault().unwrap();
@@ -3113,6 +3184,7 @@ pub(crate) mod tests {
             tpm: None,
             authenticator: None,
             enclave: None,
+            update_check: None,
         };
         let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let mut control = sandbox.control();

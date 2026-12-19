@@ -214,6 +214,10 @@ chaveiro stop --force        The same, and end the agent's process if it does no
 chaveiro autostart           Whether the agent starts at login
 chaveiro autostart enable    Start the agent at login, and now
 chaveiro autostart disable   Stop starting it at login (a running agent keeps running)
+chaveiro update check        Look for a newer release in the signed feed
+                             (--channel stable|beta: look in that channel, not config.toml's)
+chaveiro update stage        Check, then download the newer release of this install,
+                             verified against the signed manifest, without installing it
 ```
 
 `--vault <name>` picks one of [several vaults](#the-vault) for the `vault` commands and for
@@ -1907,6 +1911,58 @@ On every system, a registration whose program no longer exists starts nothing at
 `chaveiro autostart` says so and names the program; `enable` says that the registration it
 replaced named a program that was gone; and the agent logs the same warning in `agent.log`
 when it starts.
+
+### Updates
+
+`chaveiro update check` asks the signed feed whether a newer release exists and says so; it
+needs no agent, and with `--json` prints `state` (`disabled`, `up-to-date` or `available`)
+beside `installed`, `channel` and, when it found one, `latest`, `published_at` and `signer`.
+`chaveiro update check --channel stable|beta` looks in that channel and does not read the
+`[update]` table of the file: it is how the agent runs its daily check with the settings it
+has in effect. `chaveiro update stage` does the same and then downloads the release asset for this
+machine into the `update/staged` directory under the state directory ([locations](configuration.md#locations)),
+and prints its path, size and SHA-256 (`state` is `staged`). It installs nothing.
+
+Only one `chaveiro update` runs at a time on a machine: the state directory holds a lock
+(`update/lock`) for the whole run, and a second command, or the agent's daily check, finds it
+taken and stops with a message that names the lock file; run it again when the first ends.
+
+What is checked, in this order:
+
+1. The manifest (`stable.json` or `beta.json`, with its `.sig`) is verified with the SSH
+   public keys built into the program before any of it is read, and only up to a fixed
+   size. A manifest of another channel than its file is refused.
+2. A manifest older than the newest one seen on that channel, or for a lower version, is
+   refused with an error that names both. The feed serving an old, validly signed manifest
+   again is how an update is rolled back to a release with a known flaw. What was seen is
+   kept in `update-state.json` in the state directory; a file that cannot be read is an error that names it,
+   and deleting it forgets what was seen.
+3. A release that is not newer than the installed one is "up to date", whatever the feed
+   says.
+4. `stage` accepts only the asset URL the release is published at, never one the manifest
+   invents, stops reading at the size the manifest states, and keeps the file only when
+   its SHA-256 and size match.
+
+`stage` works only on an install that has an `install-receipt.json` next to the programs
+(in `Contents/Resources` of the macOS bundle): `{"schema": 1, "kind": "tar.gz", "version":
+"0.2.0", "target": "x86_64-unknown-linux-gnu"}`, where `kind` is the asset the install came
+from (`tar.gz`, `zip`, `msi` or `app.tar.gz`) and `target` must be the program's own. Without
+one, an install made from source or by `apt` or `dnf` says so and requests nothing: those
+are updated the way they were installed. The release packages do not carry a receipt yet,
+so for now `stage` stops there on every install they made.
+
+With `[update] check = false` ([configuration](configuration.md#update)) both commands say
+checks are off and make no request. The agent runs `chaveiro update check` once a day
+itself (the agent has no network code; it starts the command beside it and verifies what it
+left), and `chaveiro status` then has an `update` row, and `status --json` an
+`update_available` field with the version, when a newer release is waiting. It is not a
+problem and does not change the exit status.
+
+Verifying who published the program (the Developer ID Team ID on macOS, the publisher of the
+Authenticode signature on Windows) is not done yet: the releases are not code-signed. It
+comes with the signing of the releases ([#48](https://github.com/chaveiro-rs/chaveiro/issues/48),
+[#192](https://github.com/chaveiro-rs/chaveiro/issues/192)); until then the manifest
+signature and the hash are what an update is trusted by.
 
 ### Language
 
