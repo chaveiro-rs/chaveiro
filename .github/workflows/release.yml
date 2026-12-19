@@ -284,11 +284,16 @@ jobs:
             # The programs ship in Chaveiro.app, with every program in Contents/MacOS where
             # the agent looks for the dialog and the window. It is signed with the Developer
             # ID when the step above imported one, ad hoc otherwise.
-            .github/scripts/macos-bundle.sh "target/$TARGET/release" "$VERSION" "$staging"
+            # The install receipt goes inside the bundle, before the signature seals it.
+            .github/scripts/macos-bundle.sh "target/$TARGET/release" "$VERSION" "$staging" "$TARGET"
           else
             for binary in $BINARIES; do
               cp "target/$TARGET/release/$binary$EXE" "$staging/"
             done
+            # What `chaveiro update` reads before it modifies this install.
+            receipt_kind=tar.gz
+            if [[ "$TARGET" == *windows* ]]; then receipt_kind=zip; fi
+            .github/scripts/write-install-receipt.sh "$staging/install-receipt.json" "$receipt_kind" "$VERSION" "$TARGET"
           fi
           cp LICENSE README.md CHANGELOG.md "$RUNNER_TEMP/notices/THIRD-PARTY-LICENSES.txt" "$staging/"
           if [[ "$TARGET" == *apple-darwin ]]; then
@@ -352,6 +357,7 @@ jobs:
             expected="$expected Chaveiro.app"
             programs="$programs/Chaveiro.app/Contents/MacOS"
           else
+            expected="$expected install-receipt.json"
             for binary in $BINARIES; do expected="$expected $binary$EXE"; done
           fi
           # BSD paste (macOS) wants the "-" for standard input that GNU paste implies.
@@ -378,6 +384,12 @@ jobs:
               exit 1
             fi
             codesign --verify --strict --verbose=2 "$app"
+            # The receipt `chaveiro update` reads, which the signature seals.
+            receipt=$(cat "$app/Contents/Resources/install-receipt.json")
+            if [[ "$receipt" != "{\"schema\":1,\"kind\":\"app.tar.gz\",\"version\":\"$VERSION\",\"target\":\"$TARGET\"}" ]]; then
+              echo "::error::(install receipt): expected a receipt of kind app.tar.gz for $VERSION and $TARGET | received: $receipt"
+              exit 1
+            fi
             # The bundled agent's property list, as `SMAppService` reads it.
             plutil -lint "$app/Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
             # A notarized release stapled the app before the image was made.

@@ -119,6 +119,15 @@ try {
             Fail 'documents' "$document in $installDirectory" 'missing'
         }
     }
+    # The receipt `chaveiro update` reads: this install came from the MSI.
+    $receiptPath = Join-Path $installDirectory 'install-receipt.json'
+    if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
+        Fail 'install receipt' "install-receipt.json in $installDirectory" 'missing'
+    }
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($receipt.schema -ne 1 -or $receipt.kind -ne 'msi' -or $receipt.version -ne $Version -or $receipt.target -notmatch '-pc-windows-msvc$') {
+        Fail 'install receipt' "schema 1, kind msi, version $Version, a windows-msvc target" ((Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8).Trim())
+    }
 
     if (-not (Test-OnMachinePath)) {
         Fail 'machine PATH after the install' "an entry for $installDirectory" ((Get-MachinePathEntries) -join ';')
