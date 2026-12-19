@@ -592,17 +592,93 @@ mod tests {
         );
     }
 
+    /// A WSL pipe of its own, served as the daemon serves its one, that counts the
+    /// connections whose `serve_connection` has not returned. `serve` counts no more than
+    /// the limit, and says nothing of how many are open.
+    struct CountedWslPipe {
+        endpoint: Endpoint,
+        open: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl CountedWslPipe {
+        fn start(daemon: &Daemon, sandbox: &Sandbox) -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let endpoint = if cfg!(windows) {
+                Endpoint::NamedPipe(format!("chaveiro-agent-counted-{}", std::process::id()))
+            } else {
+                let Endpoint::UnixSocket(agent) = &sandbox.options.paths.agent else {
+                    panic!("(agent endpoint): expected a Unix socket off Windows");
+                };
+                Endpoint::UnixSocket(agent.with_file_name("counted.sock"))
+            };
+            let listener = Listener::bind(&endpoint).unwrap();
+            let open = Arc::new(AtomicUsize::new(0));
+            let counting = Arc::clone(&open);
+            let agent = Arc::clone(daemon.agent());
+            let wsl_listeners = Arc::clone(&daemon.state().wsl_listeners);
+            thread::spawn(move || {
+                while let Ok(stream) = listener.accept() {
+                    let (agent, wsl_listeners) = (Arc::clone(&agent), Arc::clone(&wsl_listeners));
+                    // Counted before the thread starts, so a test that sees the connection
+                    // accepted cannot read zero.
+                    counting.fetch_add(1, Ordering::SeqCst);
+                    let counting = Arc::clone(&counting);
+                    thread::spawn(move || {
+                        serve_connection(stream, Transport::Wsl, &agent, &wsl_listeners);
+                        counting.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            });
+            Self { endpoint, open }
+        }
+
+        fn open(&self) -> usize {
+            self.open.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "({what}): expected it within 5s | received: timeout"
+            );
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn a_relay_that_sends_no_request_after_a_refused_hello_is_let_go_when_it_hangs_up() {
         let sandbox = Sandbox::new("wsl-refused-silent", WSL_KEY_CONFIG);
         let approver = RecordingApprover::default();
-        let (_daemon, endpoint) = daemon_of_version(&sandbox, &approver, Some(AGENT_VERSION));
-        let mut stream = Stream::connect(&endpoint).unwrap();
+        let (daemon, _endpoint) = daemon_of_version(&sandbox, &approver, Some(AGENT_VERSION));
+        let pipe = CountedWslPipe::start(&daemon, &sandbox);
+
+        let mut stream = Stream::connect(&pipe.endpoint).unwrap();
         write_frame(&mut stream, &hello_of_listener("Ubuntu", Some("0.9.0")));
+        // The refused connection waits for the request that never comes.
+        wait_until("the refused connection to be served", || pipe.open() == 1);
+        thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(pipe.open(), 1, "(refused, silent relay): expected it to wait for a request");
+
         drop(stream);
-        // Served afterwards as before: the refusal held no thread or state that matters.
+        wait_until("the refused connection's thread to end after the hang-up", || pipe.open() == 0);
+        assert!(approver.shown().is_empty());
+    }
+
+    #[test]
+    fn a_refused_connection_that_got_its_reason_ends_its_thread() {
+        let sandbox = Sandbox::new("wsl-refused-ends", WSL_KEY_CONFIG);
+        let approver = RecordingApprover::default();
+        let (daemon, _endpoint) = daemon_of_version(&sandbox, &approver, Some(AGENT_VERSION));
+        let pipe = CountedWslPipe::start(&daemon, &sandbox);
+
+        // The client stays connected: the agent ends the connection after the reason.
         let (_stream, reply) =
-            first_reply_after(&endpoint, &hello_of_listener("Ubuntu", Some(AGENT_VERSION)));
-        assert_eq!(reply[0], 12, "received: {reply:?}");
+            first_reply_after(&pipe.endpoint, &hello_of_listener("Ubuntu", Some("0.9.0")));
+        assert!(Refusal::message_of(&reply).is_some(), "received: {reply:?}");
+        wait_until("the refused connection's thread to end", || pipe.open() == 0);
     }
 }

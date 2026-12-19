@@ -15,7 +15,9 @@
 //! Before 1.0 the rule is the same: `0.3` and `0.4` are adjacent, `0.3` and `0.5` are not.
 //! That is the stricter reading, since a 0.x release may change anything. Across a major
 //! the minor starts over, so nobody can say which releases are adjacent and nothing is
-//! tolerated. A pre-release or build suffix (`0.4.0-beta.1`, `0.4.0+abc`) is ignored.
+//! tolerated. A pre-release or build suffix (`0.4.0-beta.1`, `0.4.0+abc`) does not count
+//! for the distance, but it does for being the same: [`judge_listener`] calls the same
+//! numbers with another suffix compatible, so a status shows that the builds differ.
 
 use std::fmt;
 
@@ -90,13 +92,22 @@ pub enum ListenerVersion {
 
 /// How the listener of `listener` stands to the agent of `agent`.
 ///
+/// [`Compatibility::Same`] needs the two strings equal: the same numbers with another suffix
+/// (`0.4.2-beta.1` against `0.4.2`) are different builds, so they are
+/// [`Compatibility::Compatible`] and `chaveiro status` shows the difference. The suffix never
+/// makes versions further apart than their numbers do.
+///
 /// An `agent` that is not a version, which a build never has, counts as unknown too: this
 /// check refuses a connection only when it can name both versions.
 #[must_use]
 pub fn judge_listener(agent: &str, listener: Option<&str>) -> ListenerVersion {
     match (Release::parse(agent), listener.and_then(Release::parse)) {
-        (Some(agent), Some(listener)) => {
-            ListenerVersion::Reported(agent.compatibility_with(listener))
+        (Some(agent_release), Some(listener_release)) => {
+            let judged = match agent_release.compatibility_with(listener_release) {
+                Compatibility::Same if listener != Some(agent) => Compatibility::Compatible,
+                other => other,
+            };
+            ListenerVersion::Reported(judged)
         }
         _ => ListenerVersion::Unknown,
     }
@@ -207,6 +218,20 @@ mod tests {
         assert_eq!(judge_listener("0.4.0", None), ListenerVersion::Unknown);
         assert_eq!(judge_listener("0.4.0", Some("latest")), ListenerVersion::Unknown);
         assert_eq!(judge_listener("dev", Some("0.4.0")), ListenerVersion::Unknown);
+        // Same numbers, another suffix: not the same build, and no further apart.
+        for (agent, listener) in
+            [("0.4.2", "0.4.2-anything"), ("0.4.2-beta.1", "0.4.2"), ("0.4.2", "0.4.2+abc")]
+        {
+            assert_eq!(
+                judge_listener(agent, Some(listener)),
+                ListenerVersion::Reported(Compatibility::Compatible),
+                "(agent {agent}, listener {listener})"
+            );
+        }
+        assert_eq!(
+            judge_listener("0.4.2-beta.1", Some("0.4.2-beta.1")),
+            ListenerVersion::Reported(Compatibility::Same)
+        );
         assert_eq!(
             judge_listener("0.4.0", Some("0.5.0")),
             ListenerVersion::Reported(Compatibility::Compatible)

@@ -728,7 +728,7 @@ msgid "helpers"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: one release apart still works; update the older one"
+msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: within one release, so it still works; update the older one"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -741,6 +741,10 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: more than one release apart, so its connections are refused; {update}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "{place} runs a chaveiro-wsl that reports the version {version}, which cannot be read, the agent is {agent}: it works, but check which program it is; update it"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs

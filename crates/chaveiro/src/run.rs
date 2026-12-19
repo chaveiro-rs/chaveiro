@@ -3268,8 +3268,8 @@ mod tests {
         let text = status_text_of(fake_agent_with_wsl_listener("0.4.2", Some("0.5.0"), Compatible));
         assert!(
             text.contains(
-                "  listener  WSL \u{b7} Ubuntu runs chaveiro-wsl 0.5.0, the agent is 0.4.2: one \
-                 release apart still works; update the older one\n"
+                "  listener  WSL \u{b7} Ubuntu runs chaveiro-wsl 0.5.0, the agent is 0.4.2: within one release, so it \
+                 still works; update the older one\n"
             ),
             "(status, listener 0.5.0 against agent 0.4.2): expected a warning row | received:\n{text}"
         );
@@ -3310,6 +3310,20 @@ mod tests {
             text.contains("runs a chaveiro-wsl that reports no version, the agent is 0.4.2"),
             "received:\n{text}"
         );
+    }
+
+    #[test]
+    fn status_says_that_a_version_it_cannot_read_is_not_a_missing_one() {
+        use chaveiro_proto::WslCompatibility::Unknown;
+        for unreadable in ["soon", "0.4"] {
+            let text =
+                status_text_of(fake_agent_with_wsl_listener("0.4.2", Some(unreadable), Unknown));
+            assert!(
+                text.contains(&format!("reports the version {unreadable}, which cannot be read")),
+                "(listener version {unreadable:?}): expected it named as unreadable | received:\n{text}"
+            );
+            assert!(!text.contains("reports no version"), "received:\n{text}");
+        }
     }
 
     #[test]

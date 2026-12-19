@@ -271,7 +271,7 @@ fn wsl_listener_words(agent_version: &str, listener: &WslListener) -> Option<Str
     let version = listener.version.as_deref().unwrap_or_default();
     match listener.compatibility {
         WslCompatibility::Compatible => Some(tr!(
-            "{place} runs chaveiro-wsl {version}, the agent is {agent}: one release apart still works; update the older one",
+            "{place} runs chaveiro-wsl {version}, the agent is {agent}: within one release, so it still works; update the older one",
             place = place,
             version = version,
             agent = agent_version,
@@ -294,6 +294,13 @@ fn wsl_listener_words(agent_version: &str, listener: &WslListener) -> Option<Str
                 update = update,
             ))
         }
+        // A version that is there but is not major.minor.patch: said apart from none at all.
+        WslCompatibility::Unknown if listener.version.is_some() => Some(tr!(
+            "{place} runs a chaveiro-wsl that reports the version {version}, which cannot be read, the agent is {agent}: it works, but check which program it is; update it",
+            place = place,
+            version = version,
+            agent = agent_version,
+        )),
         WslCompatibility::Unknown => Some(tr!(
             "{place} runs a chaveiro-wsl that reports no version, the agent is {agent}: it works, but is from before the version check; update it",
             place = place,
