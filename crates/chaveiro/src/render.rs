@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::offers::VaultOffers;
 use chaveiro_core::quick_unlock::Mechanism;
+use chaveiro_core::version_skew::Release;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::autostart::AutostartState;
 use chaveiro_platform::local_time::UtcOffsets;
@@ -22,7 +23,8 @@ use chaveiro_proto::{
     SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten, VaultHistory,
     VaultHistoryField, VaultHistoryWritten, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved,
     VaultQuickUnlock, VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus,
-    VaultTrashEmptied, VaultWritten, local_time_words, parse_rfc3339_utc, utc_time_words,
+    VaultTrashEmptied, VaultWritten, WslCompatibility, WslListener, local_time_words,
+    parse_rfc3339_utc, utc_time_words,
 };
 
 /// How to decorate the text.
@@ -230,6 +232,13 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
     if let Some(wsl) = &status.wsl_endpoint {
         rows.push((tr!("row label" => "wsl"), wsl.clone()));
     }
+    // A listener whose version is not the agent's: the one thing a person who updated one
+    // side and not the other needs to see, before a refusal in a log tells them.
+    for listener in &status.wsl_listeners {
+        if let Some(words) = wsl_listener_words(&status.version, listener) {
+            rows.push((tr!("row label" => "listener"), style.paint(Tone::Warning, &words)));
+        }
+    }
     rows.push((tr!("row label" => "config"), status.config_file.clone()));
     // Whether the file in force is what the user approved: only a daemon with a baseline
     // says.
@@ -249,6 +258,57 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
     out.push_str(&machine_section(style, &status.machine));
     out.push_str(&problems_section(style, &status.problems));
     out
+}
+
+/// What the `listener` row says of a WSL listener whose version is not the agent's, or
+/// `None` for one that matches, or whose state this build does not know.
+fn wsl_listener_words(agent_version: &str, listener: &WslListener) -> Option<String> {
+    // The dialog names it the same way: `WSL · Ubuntu`.
+    let place = listener
+        .distribution
+        .as_deref()
+        .map_or_else(|| "WSL".to_owned(), |name| format!("WSL \u{b7} {name}"));
+    let version = listener.version.as_deref().unwrap_or_default();
+    match listener.compatibility {
+        WslCompatibility::Compatible => Some(tr!(
+            "{place} runs chaveiro-wsl {version}, the agent is {agent}: within one release, so it still works; update the older one",
+            place = place,
+            version = version,
+            agent = agent_version,
+        )),
+        WslCompatibility::Refused => {
+            // Which one to update: the listener when it is the older of the two.
+            let listener_is_older = Release::parse(version)
+                .zip(Release::parse(agent_version))
+                .is_some_and(|(listener, agent)| listener.is_older_than(agent));
+            let update = if listener_is_older {
+                tr!("update chaveiro-wsl inside WSL")
+            } else {
+                tr!("update chaveiro-agent on Windows")
+            };
+            Some(tr!(
+                "{place} runs chaveiro-wsl {version}, the agent is {agent}: more than one release apart, so its connections are refused; {update}",
+                place = place,
+                version = version,
+                agent = agent_version,
+                update = update,
+            ))
+        }
+        // A version that is there but is not major.minor.patch: said apart from none at all.
+        WslCompatibility::Unknown if listener.version.is_some() => Some(tr!(
+            "{place} runs a chaveiro-wsl that reports the version {version}, which cannot be read, the agent is {agent}: it works, but check which program it is; update it",
+            place = place,
+            version = version,
+            agent = agent_version,
+        )),
+        WslCompatibility::Unknown => Some(tr!(
+            "{place} runs a chaveiro-wsl that reports no version, the agent is {agent}: it works, but is from before the version check; update it",
+            place = place,
+            agent = agent_version,
+        )),
+        // The same version, and a state of a newer agent, say nothing.
+        _ => None,
+    }
 }
 
 /// `unlocked · ana@example.com at https://vault.example.com`: the state of `vault` and
@@ -2020,6 +2080,7 @@ mod tests {
             agent_endpoint: "/run/user/1000/chaveiro/agent.sock".into(),
             identity_agent: "/run/user/1000/chaveiro/agent.sock".into(),
             wsl_endpoint: None,
+            wsl_listeners: Vec::new(),
             prompter: "/usr/bin/chaveiro-prompt".into(),
             prompter_available: true,
             keys: 2,

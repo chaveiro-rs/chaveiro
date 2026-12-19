@@ -139,6 +139,63 @@ started from a shell, rather than by systemd, works only while that terminal's `
 session stays open: when it ends, the relay exits and every relay the listener starts after
 that exits at once.
 
+## Versions
+
+The agent and the Linux `chaveiro-wsl` are installed apart: an update replaces the agent, and
+the listener in each distribution is replaced by hand or by that distribution's package. While
+an update rolls out, one of them is older. They tolerate one release of difference and refuse
+two.
+
+A *release* is the `major.minor` of a version; the patch never counts. Two versions are:
+
+| Versions | Result |
+| --- | --- |
+| Equal (`0.4.2` and `0.4.2`) | The same. |
+| Same `major.minor`, other patch (`0.4.0` and `0.4.7`) | Work together. |
+| Same major, minors one apart (`0.3.5` and `0.4.0`), either one older | Work together. |
+| Same major, minors two or more apart (`0.3.0` and `0.5.0`) | Refused. |
+| Another major (`0.9.0` and `1.0.0`) | Refused. |
+
+Before 1.0 the rule is the same: `0.3` and `0.4` are adjacent, `0.3` and `0.5` are not. A 0.x
+release may change anything, so nothing looser is allowed. Across a major the minor starts
+over, so there is no telling which releases are adjacent, and nothing is tolerated. A
+pre-release or build suffix (`0.4.0-beta.1`) does not count for the distance, but it does for
+being the same: `0.4.2-beta.1` against `0.4.2` works, and `chaveiro status` shows that they
+differ.
+
+Every hello carries the version of the listener that wrote it (`listener_version`). The agent
+holds it against its own. A listener two releases apart gets no service: the agent answers the
+first request of each connection with the reason, naming both versions, and closes it. The
+relay passes the reason to the listener, which logs it (`journalctl --user -u chaveiro-wsl`),
+and `ssh` sees a failed connection:
+
+```
+(wsl listener version): expected the agent's release 0.6.0 or one next to it | received: chaveiro-wsl 0.4.1; update chaveiro-wsl inside WSL
+```
+
+The reason says which side is the older one to update. The agent also writes it to its own log,
+once a minute for each distribution and version, and at most 20 lines a minute in all, so a
+client that retries or makes up names cannot fill the log.
+
+A listener from before this check sends no version. The agent serves it, since refusing it
+would break every distribution on the day the agent updates, and marks it unknown. The same
+holds for an agent from before the check: it ignores the field, so nothing is refused on
+that side. The refusal works only when both programs are from a release that has it.
+
+`chaveiro status` shows a `listener` row for each distribution whose listener differs from
+the agent, whether it still works, refused, or reports no version. `chaveiro status --json`
+lists every listener the agent saw since it started in `wsl_listeners`, with its
+`distribution`, `version` and `compatibility` (`same`, `compatible`, `refused` or `unknown`).
+Only a listener that connected shows up, and a restart of the agent clears the list.
+
+The list shows what clients claim, not verified identities: the hello is written by whoever
+opens the pipe, so a program of yours can name any distribution, and a claim can replace the
+entry of the real one. The list keeps at most 16 names and drops the one seen longest ago, and
+a refusal is logged whether or not its entry was kept. It never changes whom the agent serves:
+that is decided by the version rule alone, and the checks on who may sign are the same as
+for any WSL client.
+A version that is not `major.minor.patch` is served and shown as unreadable.
+
 ## When something is off
 
 - The agent on Windows is not running: `ssh` says the agent refused or failed, and the

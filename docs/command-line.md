@@ -309,6 +309,11 @@ not in `problems`, and does not change the exit status. An agent that was not re
 one older than the field, leave it out. See [An update that waits for a
 restart](security.md#an-update-that-waits-for-a-restart).
 
+When the `chaveiro-wsl` inside a WSL distribution is not the agent's version, `status` has a
+`listener` row for it, saying whether it still works (one release apart) or its connections are
+refused (two or more); `status --json` lists the listeners in `wsl_listeners`. See
+[Versions](wsl.md#versions).
+
 ```console
 $ chaveiro status
 chaveiro-agent 0.1.0 · pid 79497 · up 2h 14m

@@ -41,6 +41,12 @@ pub struct Hello {
     /// The WSL distribution the client runs in, from `WSL_DISTRO_NAME`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distribution: Option<String>,
+    /// The version of the listener that wrote the hello, for the daemon to hold against its
+    /// own: see [`crate::version_skew`]. Added without a change of [`HELLO_VERSION`]: a
+    /// daemon from before it ignores the field, and a listener from before it sends none,
+    /// which the daemon serves as one of unknown version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listener_version: Option<String>,
     /// The process that connected. `None` when the listener could not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<HelloProcess>,
@@ -103,6 +109,44 @@ impl fmt::Display for HelloError {
 
 impl std::error::Error for HelloError {}
 
+/// The frame a daemon answers with when it refuses a hello for a reason worth telling, in
+/// place of the reply to the connection's first request: a JSON object, `{"refused":"..."}`.
+/// No ssh-agent reply starts with `{`, so the relay tells it from an answer and closes the
+/// connection with the message as its reason, which the listener logs. A relay from before
+/// it passes the frame on, and `ssh` reads it as a failure.
+///
+/// The daemon waits for that first request before it answers, so the answer is not lost to
+/// a relay that is still writing when the daemon closes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    /// What is wrong, for a person reading a log.
+    pub refused: String,
+}
+
+/// Most characters kept of the message of a [`Refusal`].
+const MAX_REFUSAL_CHARS: usize = 512;
+
+impl Refusal {
+    /// The frame body that refuses with `message`.
+    #[must_use]
+    pub fn frame_body(message: &str) -> Vec<u8> {
+        let refusal = Self { refused: shown_safely(message, MAX_REFUSAL_CHARS) };
+        // A struct of one string always serializes; an empty body would end the connection,
+        // which is the refusal without its words.
+        serde_json::to_vec(&refusal).unwrap_or_default()
+    }
+
+    /// The message of `body`, when it is a refusal, made safe to log.
+    #[must_use]
+    pub fn message_of(body: &[u8]) -> Option<String> {
+        if !Hello::starts(body) || body.len() > MAX_HELLO_LENGTH {
+            return None;
+        }
+        let refusal: Self = serde_json::from_slice(body).ok()?;
+        Some(shown_safely(&refusal.refused, MAX_REFUSAL_CHARS))
+    }
+}
+
 impl Hello {
     /// Whether the body of a connection's first frame is a hello rather than an ssh-agent
     /// request.
@@ -148,6 +192,10 @@ impl Hello {
                 .distribution
                 .map(|name| shown_safely(&name, MAX_NAME_CHARS))
                 .filter(|name| !name.is_empty()),
+            listener_version: self
+                .listener_version
+                .map(|version| shown_safely(&version, MAX_NAME_CHARS))
+                .filter(|version| !version.is_empty()),
             process: self.process.map(HelloProcess::sanitized),
             ancestors: self
                 .ancestors
@@ -287,9 +335,63 @@ mod tests {
         Hello {
             version: HELLO_VERSION,
             distribution: Some("Ubuntu".to_owned()),
+            listener_version: Some("0.4.1".to_owned()),
             process: Some(process(30, "ssh")),
             ancestors: vec![process(29, "git"), process(28, "bash")],
         }
+    }
+
+    /// `Hello` as a daemon built before `listener_version` reads it: unknown fields are
+    /// ignored.
+    #[derive(Debug, Deserialize)]
+    struct HelloBeforeListenerVersion {
+        version: u32,
+        distribution: Option<String>,
+    }
+
+    #[test]
+    fn a_daemon_from_before_the_listener_version_ignores_it() {
+        let encoded = String::from_utf8(hello().encode().unwrap()).unwrap();
+        assert!(encoded.contains(r#""listener_version":"0.4.1""#), "received: {encoded}");
+        let old: HelloBeforeListenerVersion = serde_json::from_str(&encoded).unwrap();
+        assert_eq!((old.version, old.distribution.as_deref()), (1, Some("Ubuntu")));
+    }
+
+    #[test]
+    fn a_hello_from_a_listener_before_the_version_decodes_without_one() {
+        let before = br#"{"version":1,"distribution":"Ubuntu"}"#;
+        let decoded = Hello::decode(before).unwrap();
+        assert_eq!(decoded.listener_version, None);
+        assert_eq!(decoded.distribution.as_deref(), Some("Ubuntu"));
+    }
+
+    #[test]
+    fn a_listener_version_loses_control_characters_and_is_cut() {
+        let spoofed = Hello {
+            listener_version: Some(format!("0.4.1\n\u{202E}{}", "9".repeat(200))),
+            ..hello()
+        };
+        let shown = Hello::decode(&spoofed.encode().unwrap()).unwrap().listener_version.unwrap();
+        assert_eq!(shown.chars().count(), MAX_NAME_CHARS);
+        assert!(shown.starts_with("0.4.19"), "received: {shown}");
+        let empty = Hello { listener_version: Some("\n".to_owned()), ..hello() }.sanitized();
+        assert_eq!(empty.listener_version, None);
+    }
+
+    #[test]
+    fn a_refusal_carries_its_message_and_starts_with_a_brace() {
+        let body = Refusal::frame_body("expected 0.4.0 | received: 0.6.0");
+        assert!(Hello::starts(&body), "received: {}", String::from_utf8_lossy(&body));
+        assert_eq!(Refusal::message_of(&body).as_deref(), Some("expected 0.4.0 | received: 0.6.0"));
+    }
+
+    #[test]
+    fn replies_that_are_not_refusals_have_no_message() {
+        for body in [&[12_u8, 0, 0, 0, 0][..], &[5], &[], b"{}", b"{\"refused\":3}", b"{not json"] {
+            assert_eq!(Refusal::message_of(body), None, "body {body:?}");
+        }
+        let long = Refusal::frame_body(&"x".repeat(5000));
+        assert_eq!(Refusal::message_of(&long).unwrap().chars().count(), MAX_REFUSAL_CHARS);
     }
 
     #[test]

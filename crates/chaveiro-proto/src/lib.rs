@@ -1217,6 +1217,12 @@ pub struct DaemonStatus {
     /// The endpoint for clients inside WSL. Windows only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl_endpoint: Option<String>,
+    /// The WSL listeners that connected since the daemon started, one per distribution, with
+    /// the version each one reported and how it stands to the daemon's own. Empty when none
+    /// connected yet, and from a daemon older than the field. Not
+    /// [`problems`](Self::problems): a listener a release apart works.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wsl_listeners: Vec<WslListener>,
     /// The program that asks the user.
     pub prompter: String,
     /// Whether that program can be started and has a session to show a dialog in.
@@ -1295,6 +1301,40 @@ pub struct DaemonStatus {
     /// [`ErrorCode::UnknownRequest`] as "not supported".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
+}
+
+/// One WSL listener of [`DaemonStatus::wsl_listeners`], as its last connection described it.
+/// The daemon takes the words from a hello, which is a claim: they are for a person to read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WslListener {
+    /// The distribution it runs in; absent when it did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution: Option<String>,
+    /// The version of `chaveiro-wsl` it reported; absent from a listener older than the
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// How that version stands to the daemon's.
+    pub compatibility: WslCompatibility,
+}
+
+/// How a [`WslListener`]'s version stands to the daemon's: the same release rule decides
+/// all of these (see `docs/wsl.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum WslCompatibility {
+    /// The same version.
+    Same,
+    /// Different, within one release: it works.
+    Compatible,
+    /// Two or more releases apart, or another major: the daemon refuses its connections.
+    Refused,
+    /// It reported no version that can be read; the daemon serves it.
+    Unknown,
+    /// A state from a newer daemon that this build does not know.
+    #[serde(other)]
+    Other,
 }
 
 /// One vault of [`DaemonStatus::vaults`]: its status with its name and how it locks.
@@ -6649,6 +6689,7 @@ mod tests {
             agent_endpoint: "/run/user/1000/chaveiro/agent.sock".into(),
             identity_agent: "/run/user/1000/chaveiro/agent.sock".into(),
             wsl_endpoint: None,
+            wsl_listeners: Vec::new(),
             prompter: "/usr/bin/chaveiro-prompt".into(),
             prompter_available: true,
             keys: 2,
@@ -6696,6 +6737,43 @@ mod tests {
         );
         let read: DaemonStatus = serde_json::from_str(&without).unwrap();
         assert_eq!(read.sealing, None);
+    }
+
+    #[test]
+    fn wsl_listeners_are_read_back_and_an_old_daemon_sends_none() {
+        let with = DaemonStatus {
+            wsl_listeners: vec![
+                WslListener {
+                    distribution: Some("Ubuntu".into()),
+                    version: Some("0.5.0".into()),
+                    compatibility: WslCompatibility::Compatible,
+                },
+                WslListener {
+                    distribution: None,
+                    version: None,
+                    compatibility: WslCompatibility::Unknown,
+                },
+            ],
+            ..sample_status()
+        };
+        let line = serde_json::to_string(&with).unwrap();
+        assert!(
+            line.contains(
+                r#""wsl_listeners":[{"distribution":"Ubuntu","version":"0.5.0","compatibility":"compatible"},{"compatibility":"unknown"}]"#
+            ),
+            "(status json): expected the listeners | received: {line}"
+        );
+        assert_eq!(serde_json::from_str::<DaemonStatus>(&line).unwrap(), with);
+        let none = serde_json::to_string(&sample_status()).unwrap();
+        assert!(!none.contains("wsl_listeners"), "(no listener): received: {none}");
+        assert!(serde_json::from_str::<DaemonStatus>(&none).unwrap().wsl_listeners.is_empty());
+    }
+
+    #[test]
+    fn a_compatibility_from_a_newer_daemon_reads_as_other() {
+        let read: WslListener =
+            serde_json::from_str(r#"{"compatibility":"a-state-from-later"}"#).unwrap();
+        assert_eq!(read.compatibility, WslCompatibility::Other);
     }
 
     #[test]

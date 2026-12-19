@@ -5,7 +5,7 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use chaveiro_core::wsl_hello::Hello;
+use chaveiro_core::wsl_hello::{Hello, Refusal};
 use chaveiro_platform::ipc::{Listener, Stream, is_this_user};
 use chaveiro_ssh::agent::{Agent, Requester};
 use chaveiro_ssh::origin::Transport;
@@ -14,6 +14,7 @@ use chaveiro_ssh_parse::read_frame;
 use crate::acceptor::accept_each;
 use crate::diagnostics;
 use crate::requester::{requester_from_hello, requester_of, unidentified_requester};
+use crate::wsl_listeners::{Admission, WslListeners};
 
 /// Connections served at once. `ssh -A` holds one per forwarded session, so the limit is
 /// generous.
@@ -21,15 +22,26 @@ const MAX_CONNECTIONS: usize = 128;
 
 /// Accepts connections on `listener` until it fails for good, serving each on its own
 /// thread. `transport` is how every connection of this listener is classified.
-pub fn serve(listener: &Listener, transport: Transport, agent: &Arc<Agent>) -> io::Error {
+pub(crate) fn serve(
+    listener: &Listener,
+    transport: Transport,
+    agent: &Arc<Agent>,
+    wsl_listeners: &Arc<WslListeners>,
+) -> io::Error {
     let agent = Arc::clone(agent);
+    let wsl_listeners = Arc::clone(wsl_listeners);
     accept_each(listener, "agent-connection", MAX_CONNECTIONS, move |stream| {
-        serve_connection(stream, transport, &agent);
+        serve_connection(stream, transport, &agent, &wsl_listeners);
     })
 }
 
 /// Serves one client until it disconnects or sends something that is not a frame.
-fn serve_connection(mut stream: Stream, transport: Transport, agent: &Agent) {
+fn serve_connection(
+    mut stream: Stream,
+    transport: Transport,
+    agent: &Agent,
+    wsl_listeners: &WslListeners,
+) {
     let mut body = Vec::new();
     let mut reply = Vec::new();
     // Whether `body` already holds the first request, read while looking for a hello.
@@ -40,9 +52,13 @@ fn serve_connection(mut stream: Stream, transport: Transport, agent: &Agent) {
             None => return,
         },
         // The peer of this pipe is the relay; the client is the one its hello names.
-        Transport::Wsl => match wsl_requester(&mut stream, &mut body) {
-            Some(found) => found,
-            None => return,
+        Transport::Wsl => match wsl_requester(&mut stream, &mut body, wsl_listeners) {
+            WslClient::Serve(requester, first_request_read) => (*requester, first_request_read),
+            WslClient::Refused(message) => {
+                refuse_wsl_client(&mut stream, &mut body, &message);
+                return;
+            }
+            WslClient::Closed => return,
         },
     };
     let mut connection = agent.connect(transport, requester);
@@ -84,25 +100,56 @@ fn identify_local_client(stream: &Stream) -> Option<Requester> {
     Some(requester_of(&peer))
 }
 
+/// What the first frame of a connection on the WSL pipe makes of it.
+enum WslClient {
+    /// Serve it as this requester. The flag says that the frame was the first request of a
+    /// client without a hello, already read.
+    Serve(Box<Requester>, bool),
+    /// Turn it away for this reason, which the relay is to hear.
+    Refused(String),
+    /// Close it without a word: it closed, or its hello cannot be read.
+    Closed,
+}
+
 /// Reads the first frame of a connection on the WSL pipe.
 ///
-/// A hello names the client. Anything else is the first request of an anonymous client,
-/// from a relay that sends no hello, such as `npiperelay` behind `socat`; the second value
-/// says so. `None` ends the connection: it closed, or its hello was refused.
-fn wsl_requester(stream: &mut Stream, body: &mut Vec<u8>) -> Option<(Requester, bool)> {
+/// A hello names the client and the version of the listener that sent it. Anything else is
+/// the first request of an anonymous client, from a relay that sends no hello, such as
+/// `npiperelay` behind `socat`.
+fn wsl_requester(
+    stream: &mut Stream,
+    body: &mut Vec<u8>,
+    wsl_listeners: &WslListeners,
+) -> WslClient {
     if !matches!(read_frame(stream, body), Ok(true)) {
-        return None;
+        return WslClient::Closed;
     }
     if !Hello::starts(body) {
-        return Some((Requester::default(), true));
+        return WslClient::Serve(Box::default(), true);
     }
     match Hello::decode(body) {
-        Ok(hello) => Some((requester_from_hello(&hello), false)),
+        Ok(hello) => match wsl_listeners.admit(&hello) {
+            Admission::Serve => WslClient::Serve(Box::new(requester_from_hello(&hello)), false),
+            Admission::Refuse(message) => WslClient::Refused(message),
+        },
         Err(error) => {
             diagnostics::warning(format_args!("a WSL connection was closed: {error}"));
-            None
+            WslClient::Closed
         }
     }
+}
+
+/// Answers the first request of a refused connection with the reason, then ends it. The
+/// relay sends that request right behind the hello, and reads the answer to it: waiting for
+/// the request is what keeps the reason from being lost to a close the relay has not read
+/// up to yet. A client that sends nothing is closed all the same when it hangs up.
+fn refuse_wsl_client(stream: &mut Stream, body: &mut Vec<u8>, message: &str) {
+    if !matches!(read_frame(stream, body), Ok(true)) {
+        return;
+    }
+    let mut frame = Vec::new();
+    chaveiro_ssh_parse::wire::Writer::new(&mut frame).string(&Refusal::frame_body(message));
+    let _ = stream.write_all(&frame);
 }
 
 #[cfg(test)]
@@ -116,12 +163,13 @@ mod tests {
     use chaveiro_core::wsl_hello::{HELLO_VERSION, HelloProcess};
     use chaveiro_platform::paths::Endpoint;
     use chaveiro_prompt_proto as proto;
+    use chaveiro_proto::WslCompatibility;
     use chaveiro_ssh::agent::{Approver, AskOutcome};
     use chaveiro_ssh_parse::wire::{Reader, Writer};
 
     use super::*;
-    use crate::daemon::Daemon;
     use crate::daemon::tests::Sandbox;
+    use crate::daemon::{Daemon, Replacements};
 
     const PASSPHRASE: &str = "correct horse battery staple";
 
@@ -172,8 +220,22 @@ mod tests {
         sandbox: &Sandbox,
         approver: &RecordingApprover,
     ) -> (Daemon, Endpoint) {
-        let daemon =
-            Daemon::start_with(&sandbox.options, Some(Box::new(approver.clone()))).unwrap();
+        daemon_of_version(sandbox, approver, None)
+    }
+
+    /// [`daemon_with_wsl_endpoint`] for a daemon that takes `version` for its own, to play
+    /// an agent of another release than the listener it is shown.
+    fn daemon_of_version(
+        sandbox: &Sandbox,
+        approver: &RecordingApprover,
+        version: Option<&str>,
+    ) -> (Daemon, Endpoint) {
+        let replacements = Replacements {
+            approver: Some(Box::new(approver.clone())),
+            version: version.map(str::to_owned),
+            ..Replacements::default()
+        };
+        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let endpoint = sandbox.options.paths.wsl.clone().unwrap_or_else(|| {
             let Endpoint::UnixSocket(agent) = &sandbox.options.paths.agent else {
                 panic!("(agent endpoint): expected a Unix socket off Windows");
@@ -181,7 +243,8 @@ mod tests {
             let endpoint = Endpoint::UnixSocket(agent.with_file_name("wsl.sock"));
             let listener = Listener::bind(&endpoint).unwrap();
             let agent = Arc::clone(daemon.agent());
-            thread::spawn(move || serve(&listener, Transport::Wsl, &agent));
+            let wsl_listeners = Arc::clone(&daemon.state().wsl_listeners);
+            thread::spawn(move || serve(&listener, Transport::Wsl, &agent, &wsl_listeners));
             endpoint
         });
         (daemon, endpoint)
@@ -244,6 +307,7 @@ mod tests {
         let hello = Hello {
             version: HELLO_VERSION,
             distribution: Some("Ubuntu".to_owned()),
+            listener_version: None,
             process: Some(client),
             ancestors: vec![claimed(4200, "git"), claimed(4100, "bash")],
         };
@@ -418,5 +482,203 @@ mod tests {
         // The daemon closes its end; a request written now would get no answer.
         assert_eq!(stream.read_to_end(&mut rest).unwrap(), 0, "received: {rest:?}");
         assert!(approver.shown().is_empty());
+    }
+
+    /// The agent these tests play: a listener is judged against this version.
+    const AGENT_VERSION: &str = "0.4.2";
+
+    fn hello_of_listener(distribution: &str, version: Option<&str>) -> Vec<u8> {
+        Hello {
+            version: HELLO_VERSION,
+            distribution: Some(distribution.to_owned()),
+            listener_version: version.map(str::to_owned),
+            ..Hello::default()
+        }
+        .encode()
+        .unwrap()
+    }
+
+    /// Opens a connection with `hello` and asks for the keys, as a relay does with the hello
+    /// and the first request of a client.
+    fn first_reply_after(endpoint: &Endpoint, hello: &[u8]) -> (Stream, Vec<u8>) {
+        let mut stream = Stream::connect(endpoint).unwrap();
+        write_frame(&mut stream, hello);
+        write_frame(&mut stream, &[11]);
+        let reply = read_reply(&mut stream);
+        (stream, reply)
+    }
+
+    #[test]
+    fn a_listener_one_release_older_or_newer_is_served() {
+        let sandbox = Sandbox::new("wsl-one-apart", WSL_KEY_CONFIG);
+        let approver = RecordingApprover::default();
+        let (daemon, endpoint) = daemon_of_version(&sandbox, &approver, Some(AGENT_VERSION));
+        for (distribution, version) in [("Older", "0.3.0"), ("Newer", "0.5.9"), ("Patch", "0.4.0")]
+        {
+            let (_stream, reply) =
+                first_reply_after(&endpoint, &hello_of_listener(distribution, Some(version)));
+            assert_eq!(
+                reply[0], 12,
+                "(listener {version} against agent {AGENT_VERSION}): expected IDENTITIES_ANSWER 12 | received: {reply:?}"
+            );
+        }
+        let states: Vec<_> = daemon
+            .state()
+            .wsl_listeners
+            .snapshot()
+            .into_iter()
+            .map(|listener| listener.compatibility)
+            .collect();
+        assert_eq!(states, [WslCompatibility::Compatible; 3]);
+    }
+
+    #[test]
+    fn a_listener_of_the_same_version_or_of_none_is_served() {
+        let sandbox = Sandbox::new("wsl-same-or-none", WSL_KEY_CONFIG);
+        let approver = RecordingApprover::default();
+        let (daemon, endpoint) = daemon_of_version(&sandbox, &approver, Some(AGENT_VERSION));
+        for hello in [
+            hello_of_listener("Same", Some(AGENT_VERSION)),
+            // A listener from before the field, as it wrote its hello.
+            br#"{"version":1,"distribution":"Before"}"#.to_vec(),
+        ] {
+            let (_stream, reply) = first_reply_after(&endpoint, &hello);
+            assert_eq!(
+                reply[0], 12,
+                "(hello): expected IDENTITIES_ANSWER 12 | received: {reply:?}"
+            );
+        }
+        let seen: Vec<_> = daemon
+            .state()
+            .wsl_listeners
+            .snapshot()
+            .into_iter()
+            .map(|listener| (listener.distribution.unwrap(), listener.compatibility))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Before".to_owned(), WslCompatibility::Unknown),
+                ("Same".to_owned(), WslCompatibility::Same),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_listener_two_releases_apart_is_refused_with_a_message_naming_both_versions() {
+        let sandbox = Sandbox::new("wsl-two-apart", WSL_KEY_CONFIG);
+        let approver = RecordingApprover::default();
+        let (daemon, endpoint) = daemon_of_version(&sandbox, &approver, Some(AGENT_VERSION));
+        for version in ["0.2.0", "0.6.0"] {
+            let (mut stream, reply) =
+                first_reply_after(&endpoint, &hello_of_listener("Ubuntu", Some(version)));
+            let message = Refusal::message_of(&reply).unwrap_or_else(|| {
+                panic!(
+                    "(listener {version} against agent {AGENT_VERSION}): expected a refusal frame | received: {reply:?}"
+                )
+            });
+            assert!(
+                message.contains(AGENT_VERSION) && message.contains(version),
+                "(refusal): expected both versions | received: {message}"
+            );
+            // The connection ends after the refusal: nothing is served behind it.
+            let mut rest = Vec::new();
+            assert_eq!(stream.read_to_end(&mut rest).unwrap(), 0, "received: {rest:?}");
+        }
+        assert!(approver.shown().is_empty());
+        assert_eq!(
+            daemon.state().wsl_listeners.snapshot()[0].compatibility,
+            WslCompatibility::Refused
+        );
+    }
+
+    /// A WSL pipe of its own, served as the daemon serves its one, that counts the
+    /// connections whose `serve_connection` has not returned. `serve` counts no more than
+    /// the limit, and says nothing of how many are open.
+    struct CountedWslPipe {
+        endpoint: Endpoint,
+        open: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl CountedWslPipe {
+        fn start(daemon: &Daemon, sandbox: &Sandbox) -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let endpoint = if cfg!(windows) {
+                Endpoint::NamedPipe(format!("chaveiro-agent-counted-{}", std::process::id()))
+            } else {
+                let Endpoint::UnixSocket(agent) = &sandbox.options.paths.agent else {
+                    panic!("(agent endpoint): expected a Unix socket off Windows");
+                };
+                Endpoint::UnixSocket(agent.with_file_name("counted.sock"))
+            };
+            let listener = Listener::bind(&endpoint).unwrap();
+            let open = Arc::new(AtomicUsize::new(0));
+            let counting = Arc::clone(&open);
+            let agent = Arc::clone(daemon.agent());
+            let wsl_listeners = Arc::clone(&daemon.state().wsl_listeners);
+            thread::spawn(move || {
+                while let Ok(stream) = listener.accept() {
+                    let (agent, wsl_listeners) = (Arc::clone(&agent), Arc::clone(&wsl_listeners));
+                    // Counted before the thread starts, so a test that sees the connection
+                    // accepted cannot read zero.
+                    counting.fetch_add(1, Ordering::SeqCst);
+                    let counting = Arc::clone(&counting);
+                    thread::spawn(move || {
+                        serve_connection(stream, Transport::Wsl, &agent, &wsl_listeners);
+                        counting.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            });
+            Self { endpoint, open }
+        }
+
+        fn open(&self) -> usize {
+            self.open.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "({what}): expected it within 5s | received: timeout"
+            );
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_relay_that_sends_no_request_after_a_refused_hello_is_let_go_when_it_hangs_up() {
+        let sandbox = Sandbox::new("wsl-refused-silent", WSL_KEY_CONFIG);
+        let approver = RecordingApprover::default();
+        let (daemon, _endpoint) = daemon_of_version(&sandbox, &approver, Some(AGENT_VERSION));
+        let pipe = CountedWslPipe::start(&daemon, &sandbox);
+
+        let mut stream = Stream::connect(&pipe.endpoint).unwrap();
+        write_frame(&mut stream, &hello_of_listener("Ubuntu", Some("0.9.0")));
+        // The refused connection waits for the request that never comes.
+        wait_until("the refused connection to be served", || pipe.open() == 1);
+        thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(pipe.open(), 1, "(refused, silent relay): expected it to wait for a request");
+
+        drop(stream);
+        wait_until("the refused connection's thread to end after the hang-up", || pipe.open() == 0);
+        assert!(approver.shown().is_empty());
+    }
+
+    #[test]
+    fn a_refused_connection_that_got_its_reason_ends_its_thread() {
+        let sandbox = Sandbox::new("wsl-refused-ends", WSL_KEY_CONFIG);
+        let approver = RecordingApprover::default();
+        let (daemon, _endpoint) = daemon_of_version(&sandbox, &approver, Some(AGENT_VERSION));
+        let pipe = CountedWslPipe::start(&daemon, &sandbox);
+
+        // The client stays connected: the agent ends the connection after the reason.
+        let (_stream, reply) =
+            first_reply_after(&pipe.endpoint, &hello_of_listener("Ubuntu", Some("0.9.0")));
+        assert!(Refusal::message_of(&reply).is_some(), "received: {reply:?}");
+        wait_until("the refused connection's thread to end", || pipe.open() == 0);
     }
 }

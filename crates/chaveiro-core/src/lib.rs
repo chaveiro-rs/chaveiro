@@ -30,6 +30,7 @@
 //! - [`seal`]: secrets kept encrypted in memory under a key a platform backend holds.
 //! - [`vault_item`]: the kind of a vault item, its custom fields and the names of its secrets.
 //! - [`timestamp`]: the RFC 3339 times of the audit log, written and read back.
+//! - [`version_skew`]: how far apart the agent and the WSL listener may be.
 //! - [`wsl_hello`]: how the WSL relay names the client a connection speaks for.
 
 #![forbid(unsafe_code)]
@@ -56,4 +57,5 @@ pub mod source_words;
 pub mod synced_policy;
 pub mod timestamp;
 pub mod vault_item;
+pub mod version_skew;
 pub mod wsl_hello;

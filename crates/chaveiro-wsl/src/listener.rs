@@ -367,7 +367,15 @@ pub fn hello_of(peer: io::Result<Peer>, distribution: Option<String>) -> Hello {
         }
         Err(_) => (None, Vec::new()),
     };
-    Hello { version: HELLO_VERSION, distribution, process, ancestors }.sanitized()
+    Hello {
+        version: HELLO_VERSION,
+        distribution,
+        // The agent holds this against its own: two releases apart, it refuses.
+        listener_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        process,
+        ancestors,
+    }
+    .sanitized()
 }
 
 /// Whether a process name is one of WSL's own: the processes that start a session
@@ -707,6 +715,8 @@ mod tests {
         let hello = hello_of(accepted.peer(), Some("Ubuntu".to_owned()));
         assert_eq!(hello.version, HELLO_VERSION);
         assert_eq!(hello.distribution.as_deref(), Some("Ubuntu"));
+        // Every hello says which release of the listener wrote it, readable or not.
+        assert_eq!(hello.listener_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
         let process = hello.process.unwrap();
         assert_eq!(process.pid, std::process::id());
         assert!(!process.name.is_empty());
@@ -722,7 +732,14 @@ mod tests {
         assert!(hello.ancestors.iter().all(|ancestor| ancestor.working_directory.is_none()));
 
         let unreadable = hello_of(Err(io::Error::other("gone")), None);
-        assert_eq!(unreadable, Hello { version: HELLO_VERSION, ..Hello::default() });
+        assert_eq!(
+            unreadable,
+            Hello {
+                version: HELLO_VERSION,
+                listener_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                ..Hello::default()
+            }
+        );
         remove_endpoint(&endpoint);
     }
 

@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
+use chaveiro_core::wsl_hello::Refusal;
 use chaveiro_platform::ipc::{Interrupter, Stream};
 use chaveiro_ssh_parse::read_frame;
 
@@ -237,6 +238,12 @@ fn carry_connection<W: Write>(
             Ok(false) => return Err(AGENT_CLOSED.to_owned()),
             Err(error) => return Err(pipe_failure(error)),
         }
+        // An agent that turned the hello away says why in place of the answer. It is the
+        // reason of the close, so the listener logs it, instead of a failure `ssh` shows
+        // without the words.
+        if let Some(message) = Refusal::message_of(&reply) {
+            return Err(message);
+        }
         outgoing
             .send(id, Kind::Data, &reply)
             .map_err(|error| format!("(relay link): expected to write | received: {error}"))?;
@@ -271,6 +278,8 @@ fn write_frame(pipe: &mut Stream, body: &[u8]) -> io::Result<()> {
 pub(crate) mod tests {
     use std::io::PipeReader;
     use std::time::{Duration, Instant};
+
+    use chaveiro_core::wsl_hello::Hello;
 
     use super::*;
     use crate::link::Message;
@@ -400,6 +409,60 @@ pub(crate) mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData, "received: {error}");
         // The pending connection went with it.
         wait_until("the agent to see the hang-up", || agent.hang_ups() == 1);
+    }
+
+    /// The agent the version tests play.
+    const AGENT_VERSION: &str = "0.4.2";
+
+    fn hello_of_listener(version: &str) -> Vec<u8> {
+        Hello {
+            version: chaveiro_core::wsl_hello::HELLO_VERSION,
+            distribution: Some("Ubuntu".to_owned()),
+            listener_version: Some(version.to_owned()),
+            ..Hello::default()
+        }
+        .encode()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_listener_of_the_same_version_or_one_release_apart_is_carried() {
+        let agent =
+            FakeAgent::start("relay-version-works", FakeAgentMode::Versioned(AGENT_VERSION));
+        let mut relay = RelayUnderTest::start(agent.connector());
+        // Same, a patch apart, one minor older, one minor newer.
+        for (id, version) in [(1, "0.4.2"), (2, "0.4.0"), (3, "0.3.9"), (4, "0.5.1")] {
+            relay.send(id, Kind::Open, &hello_of_listener(version));
+            relay.send(id, Kind::Data, &[11]);
+            assert_eq!(
+                relay.receive(),
+                Message { connection: id, kind: Kind::Data, payload: vec![111] },
+                "(listener {version} against agent {AGENT_VERSION}): expected the answer to the request"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listener_two_releases_apart_is_closed_with_both_versions_in_the_reason() {
+        let agent =
+            FakeAgent::start("relay-version-refused", FakeAgentMode::Versioned(AGENT_VERSION));
+        let mut relay = RelayUnderTest::start(agent.connector());
+        for (id, version) in [(1, "0.2.0"), (2, "0.6.0")] {
+            relay.send(id, Kind::Open, &hello_of_listener(version));
+            relay.send(id, Kind::Data, &[11]);
+            let closed = relay.receive();
+            assert_eq!((closed.connection, closed.kind), (id, Kind::Close));
+            let reason = String::from_utf8(closed.payload).unwrap();
+            assert!(
+                reason.contains(AGENT_VERSION) && reason.contains(version),
+                "(close reason): expected both versions | received: {reason}"
+            );
+        }
+        // The refusal is not an answer: no client is shown the frame as a reply, and the link
+        // carries on for the next one.
+        relay.send(3, Kind::Open, &hello_of_listener("0.4.2"));
+        relay.send(3, Kind::Data, &[11]);
+        assert_eq!(relay.receive().payload, [111]);
     }
 
     #[test]

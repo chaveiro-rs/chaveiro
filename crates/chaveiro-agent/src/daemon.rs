@@ -65,6 +65,7 @@ use crate::vault::{
     claimed_fingerprints, commands, load_scoped_vault_keys,
 };
 use crate::window::{ProgramWindowLauncher, WindowLauncher, WindowSlot};
+use crate::wsl_listeners::WslListeners;
 use chaveiro_proto::{ControlError, ErrorCode};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -321,6 +322,8 @@ pub(crate) struct DaemonState {
     pub(crate) helper_guards: Vec<Arc<HelperGuard>>,
     /// The daemon's own program as it was at the start, to tell that an update replaced it.
     pub(crate) executable: ExecutableWatch,
+    /// The WSL listeners that connected, and the version held against theirs.
+    pub(crate) wsl_listeners: Arc<WslListeners>,
     /// The language the dialog and the window are told to speak: `[agent] language`, or the
     /// system's. Followed from the configuration in effect, so a reload changes it for the
     /// next dialog.
@@ -1129,11 +1132,15 @@ pub struct Replacements {
     /// starts no daily check: a test that does not care must not be able to start the real
     /// `chaveiro` ten minutes in. The agent program asks for [`UpdateCheckPlan::system`].
     pub update_check: Option<UpdateCheckPlan>,
+    /// The version the daemon holds the WSL listeners' versions against, and reports as its
+    /// own to them, instead of this build's: a test plays a daemon of another release.
+    pub version: Option<String>,
 }
 
 impl fmt::Debug for Replacements {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Replacements")
+            .field("version", &self.version)
             .field("update_check", &self.update_check)
             .field("tpm", &self.tpm.is_some())
             .field("authenticator", &self.authenticator.is_some())
@@ -1748,6 +1755,7 @@ impl Daemon {
             authenticator,
             enclave,
             update_check,
+            version,
         } = replacements;
         let (config, config_text) = read_configuration(&options.config_file)?;
 
@@ -1951,6 +1959,9 @@ impl Daemon {
             window,
             helper_guards,
             executable: executable.unwrap_or_else(ExecutableWatch::of_this_process),
+            wsl_listeners: Arc::new(WslListeners::new(
+                version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
+            )),
             language,
             screen_capture,
             baseline,
@@ -2007,11 +2018,11 @@ impl Daemon {
 
         let mut listeners =
             vec![spawn_listener("agent-listener", &state, agent_listener, |listener, state| {
-                serve(listener, Transport::Local, &state.agent)
+                serve(listener, Transport::Local, &state.agent, &state.wsl_listeners)
             })?];
         if let Some(listener) = wsl_listener {
             listeners.push(spawn_listener("wsl-listener", &state, listener, |listener, state| {
-                serve(listener, Transport::Wsl, &state.agent)
+                serve(listener, Transport::Wsl, &state.agent, &state.wsl_listeners)
             })?);
         }
         listeners.push(spawn_listener(
@@ -2427,6 +2438,7 @@ pub(crate) mod tests {
             authenticator: None,
             enclave: None,
             update_check: None,
+            version: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2706,6 +2718,7 @@ pub(crate) mod tests {
             authenticator: None,
             enclave: None,
             update_check: None,
+            version: None,
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -3097,6 +3110,7 @@ pub(crate) mod tests {
             authenticator: None,
             enclave: None,
             update_check: None,
+            version: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let vault = daemon.state.default_vault().unwrap();
@@ -3185,6 +3199,7 @@ pub(crate) mod tests {
             authenticator: None,
             enclave: None,
             update_check: None,
+            version: None,
         };
         let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let mut control = sandbox.control();

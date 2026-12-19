@@ -180,6 +180,7 @@ impl FolderDaemon {
             authenticator: None,
             enclave: None,
             update_check: None,
+            version: None,
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         Self { daemon, dialog, sandbox, database }
