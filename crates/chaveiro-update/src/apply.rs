@@ -460,6 +460,18 @@ pub fn apply(
     // The download is spent: it must not be installed twice, and it is not worth keeping.
     let _ = plan.store.reset_staged_directory();
 
+    // A service manager restarts an agent that was killed, and one that came back while the
+    // files were replaced runs programs that were swapped out from under it: stop it, and
+    // start it again below from the new files like the one that was stopped.
+    let came_back = agent.state() != AgentState::NotRunning;
+    if came_back {
+        agent.stop().map_err(|detail| {
+            ApplyError::Start(format!(
+                "an agent that came back during the update could not be stopped: {detail}"
+            ))
+        })?;
+    }
+    let agent_was_up = agent_was_up || came_back;
     if agent_was_up {
         agent.start().map_err(ApplyError::Start)?;
         let started = agent.state();
@@ -692,8 +704,8 @@ mod tests {
         assert!(applied.agent_restarted && !applied.publisher_checked);
         assert_eq!(
             agent.calls(),
-            ["state", "can_start", "stop", "state", "start", "state"],
-            "(agent calls): expected stop before the install and start after it"
+            ["state", "can_start", "stop", "state", "state", "start", "state"],
+            "(agent calls): expected stop before the install, a look after it, and the start"
         );
         assert_eq!(installer.installed(), ["0.2.0 over /opt/chaveiro/chaveiro"]);
         assert_eq!(run.staged_files(), 0, "(staged download): expected it removed once installed");
@@ -745,6 +757,43 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_came_back_during_the_install_is_stopped_and_started_from_the_new_files() {
+        let run = Run::new("apply-came-back");
+        let agent = ScriptedAgent::running(LOCKED).starting_as(LOCKED);
+        let installer = RecordingInstaller::working().bringing_the_agent_back(&agent);
+        let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert!(applied.agent_restarted, "(applied): expected the agent running again");
+        assert_eq!(
+            agent.calls(),
+            ["state", "can_start", "stop", "state", "state", "stop", "start", "state"],
+            "(agent calls): expected a second stop after the install, then the start"
+        );
+
+        // The same when no agent was running before: one that appeared is not left running
+        // the replaced files.
+        let run = Run::new("apply-came-back-unasked");
+        let agent = ScriptedAgent::not_running().starting_as(LOCKED);
+        let installer = RecordingInstaller::working().bringing_the_agent_back(&agent);
+        let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert!(applied.agent_restarted);
+        assert_eq!(agent.calls(), ["state", "state", "state", "stop", "start", "state"]);
+    }
+
+    #[test]
+    fn an_agent_that_came_back_and_cannot_be_stopped_is_reported() {
+        let run = Run::new("apply-came-back-stuck");
+        let agent = ScriptedAgent::running(LOCKED);
+        let installer = RecordingInstaller::working().bringing_the_agent_back(&agent);
+        // The stop before the install works; the one after it refuses.
+        agent.fail_stops_after_the_first("it holds a lock");
+        let error = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap_err();
+        assert!(
+            matches!(&error, ApplyError::Start(detail) if detail.contains("came back during the update") && detail.contains("it holds a lock")),
+            "(error): expected the agent that came back named | received: {error}"
+        );
+    }
+
+    #[test]
     fn an_agent_this_process_could_not_start_again_is_left_running_and_nothing_is_replaced() {
         let run = Run::new("apply-cannot-start");
         let agent = ScriptedAgent::running(LOCKED).cannot_start("this process is elevated");
@@ -777,7 +826,7 @@ mod tests {
         let installer = RecordingInstaller::working();
         let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
         assert!(!applied.agent_restarted);
-        assert_eq!(agent.calls(), ["state", "state"]);
+        assert_eq!(agent.calls(), ["state", "state", "state"]);
     }
 
     #[test]
