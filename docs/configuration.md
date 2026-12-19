@@ -57,13 +57,13 @@ asks about what the file loosens, as a reload does. Do not edit or delete that f
 
 How chaveiro looks for a newer release. The feed is a manifest signed by the maintainer
 ([How updates are verified](security.md#how-updates-are-verified)); nothing here makes the
-programs install anything by itself.
+programs install anything without your command.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `check` | `true` | Whether chaveiro asks the feed at all. The agent runs `chaveiro update check` once a day, the first time ten minutes after it starts, and `chaveiro status` says when a newer release is waiting. `false` makes no request: the agent starts no check, `chaveiro update check` and `chaveiro update stage` print that checks are off, and `status` reports nothing. |
 | `channel` | `"stable"` | `"stable"` offers stable releases only. `"beta"` offers the newest release of either channel, so a beta user is also offered the stable release that ends the series. |
-| `install` | `"ask"` | When an update may be installed: `"ask"` only when you run the command; `"when-locked"` also when every key is locked and no vault is unlocked. Read by `chaveiro update apply`, which later versions add; for now it is only validated. |
+| `install` | `"ask"` | When an update may be installed: `"ask"` only when you run the command; `"when-locked"` also when every key is locked and no vault is unlocked. Read by `chaveiro update apply`: `"ask"` asks before installing (`--yes` answers for you), `"when-locked"` does not ask and refuses while a key or vault is unlocked or the agent does not answer. Nothing installs on its own: the agent never runs `apply`. |
 
 The `chaveiro` command reads the file each time it runs; the agent follows a change
 after `chaveiro reload`. Turning `check` on, moving `channel` to `"beta"` and moving

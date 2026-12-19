@@ -207,7 +207,12 @@ On Linux, `~/.local/bin` is on the `PATH` of most distributions:
 ```sh
 tar -xzf chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz
 install -m 0755 chaveiro-<version>-x86_64-unknown-linux-gnu/chaveiro* ~/.local/bin/
+install -m 0644 chaveiro-<version>-x86_64-unknown-linux-gnu/install-receipt.json ~/.local/bin/
 ```
+
+The last line is optional. `install-receipt.json` says the install came from this archive,
+which is what lets `chaveiro update apply` replace the programs
+([Upgrade](#upgrade)); without it, the update commands leave the install alone.
 
 A directory that your own programs can write lets one of them replace the dialog or the
 window, which the agent trusts. `chaveiro-agent --check` and `chaveiro status` warn when
@@ -407,9 +412,17 @@ manager, and then the same restart.
 To find out whether a newer release exists, run `chaveiro update check`; the agent does it
 once a day and `chaveiro status` says when one is waiting. `chaveiro update stage`
 downloads the release for this install and checks it against the signed manifest, without
-installing it. Both can be turned off with `[update] check = false`
-([configuration](configuration.md#update)). `stage` needs the install receipt that
-[Updates](command-line.md#updates) describes, which the release packages do not carry yet.
+installing it, and `chaveiro update apply` installs what `stage` downloaded: it checks the
+file again, asks (unless you pass `--yes`), stops the agent, replaces the programs and starts
+the agent again, locked. Checking can be turned off with `[update] check = false`
+([configuration](configuration.md#update)).
+
+`stage` and `apply` work on an install that came from one of the release packages and says
+so in an `install-receipt.json` next to the programs ([Updates](command-line.md#updates)):
+the Linux archive in a directory you can write, the macOS app, and the MSI on Windows. A
+Linux package from `apt` or `dnf`, a build from source and a copy without the receipt are
+updated the way they were installed. The Windows `.zip` is not replaced in place, because
+Windows keeps a running program locked: use the MSI, or unpack the new archive yourself.
 
 ## Uninstall
 
