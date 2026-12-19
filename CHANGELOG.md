@@ -3,6 +3,12 @@
 All notable changes to chaveiro are listed here. The file is generated from the commit
 history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [0.1.1] - 2026-12-19
+
+### Fixed
+
+- **experiment:** Throwaway section for the #304 negative controls
+
 ## [0.1.0] - 2026-12-18
 
 ### Added
