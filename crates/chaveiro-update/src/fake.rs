@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use chaveiro_core::config::UpdateInstall;
 use sha2::{Digest, Sha256};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{HashAlg, LineEnding, PrivateKey};
@@ -296,6 +297,7 @@ struct AgentScript {
     stop_leaves_it_running: bool,
     stop_error: Option<String>,
     start_error: Option<String>,
+    approved_install: Option<UpdateInstall>,
     stops_made: u32,
     later_stop_error: Option<String>,
     cannot_start: Option<String>,
@@ -318,6 +320,7 @@ impl ScriptedAgent {
                 stop_leaves_it_running: false,
                 stop_error: None,
                 start_error: None,
+                approved_install: None,
                 stops_made: 0,
                 later_stop_error: None,
                 cannot_start: None,
@@ -368,6 +371,13 @@ impl ScriptedAgent {
     /// a call of the update to start it.
     pub fn comes_back_by_itself(&self) {
         self.edit(|script| script.state = script.state_after_start);
+    }
+
+    /// An agent whose `[update] install` in effect is `install`.
+    #[must_use]
+    pub fn approving(self, install: UpdateInstall) -> Self {
+        self.edit(|script| script.approved_install = Some(install));
+        self
     }
 
     /// An agent this process may not start again, for `reason`.
@@ -421,6 +431,10 @@ impl AgentControl for ScriptedAgent {
             }
             Ok(())
         })
+    }
+
+    fn approved_install(&self) -> Option<UpdateInstall> {
+        self.edit(|script| script.approved_install)
     }
 
     fn can_start(&self) -> Result<(), String> {

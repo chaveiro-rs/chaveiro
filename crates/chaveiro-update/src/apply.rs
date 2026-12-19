@@ -71,6 +71,13 @@ pub trait AgentControl {
     /// Why it could not be stopped.
     fn stop(&self) -> Result<(), String>;
 
+    /// `[update] install` as the running agent has it in effect, which is what the user
+    /// approved: `config.toml` may have been edited since by a program that is not the user.
+    /// `None` when no agent answers or it does not say, and the caller then asks.
+    fn approved_install(&self) -> Option<UpdateInstall> {
+        None
+    }
+
     /// Whether this process may start the agent again, asked before it is stopped: an
     /// update that stops an agent it then cannot start leaves the person without one.
     ///
@@ -219,7 +226,7 @@ pub fn same_publisher(installed: Option<&str>, offered: Option<&str>) -> Result<
 
 /// Everything `apply` needs to know that is not an agent, an installer or a question.
 pub struct ApplyPlan<'a> {
-    /// `[update] install`.
+    /// `[update] install`, as the agent has it approved (see [`AgentControl::approved_install`]).
     pub install: UpdateInstall,
     /// `--yes`: do not ask.
     pub yes: bool,

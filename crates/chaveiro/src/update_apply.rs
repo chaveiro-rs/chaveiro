@@ -16,7 +16,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use chaveiro_core::config::UpdateConfig;
+use chaveiro_core::config::UpdateInstall;
 use chaveiro_i18n::tr;
 use chaveiro_platform::autostart::{self, AutostartState};
 use chaveiro_platform::ipc::Stream;
@@ -24,7 +24,7 @@ use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_platform::process::ChildRequest;
 use chaveiro_platform::self_update::is_elevated;
 use chaveiro_platform::terminal::{ControllingTerminal, Echo, TerminalDevice, read_line};
-use chaveiro_proto::{Client, Request, Response, VaultState};
+use chaveiro_proto::{Client, DaemonStatus, Request, Response, VaultState};
 use chaveiro_update::apply::{
     AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, Confirm, InstallDone,
     InstallFailure, Installer, PublisherPolicy, Question, apply,
@@ -49,8 +49,6 @@ const START_INTERVAL: Duration = Duration::from_millis(100);
 
 /// What a run needs from the outside. The tests give it a scripted agent and installer.
 pub struct ApplyRun<'a> {
-    /// The `[update]` table.
-    pub settings: UpdateConfig,
     /// The agent's state directory, where the download waits.
     pub state_dir: &'a Path,
     /// The running `chaveiro`, which says which install this is.
@@ -77,7 +75,6 @@ pub struct ApplyRun<'a> {
 ///
 /// A message naming what failed or why nothing was changed.
 pub fn execute(yes: bool, json: bool, paths: &Paths) -> Result<String, String> {
-    let settings = crate::update::load_settings(&paths.config_file())?;
     let executable = crate::autostart::running_executable()
         .map_err(|error| format!("(current executable): expected its path | received: {error}"))?;
     let signers = TrustedSigners::embedded();
@@ -88,7 +85,6 @@ pub fn execute(yes: bool, json: bool, paths: &Paths) -> Result<String, String> {
     run(
         json,
         &ApplyRun {
-            settings,
             state_dir: &paths.state_dir,
             executable: &executable,
             signers: &signers,
@@ -120,9 +116,14 @@ pub fn run(json: bool, context: &ApplyRun<'_>) -> Result<String, String> {
     // check, a `stage` and a second `apply` all wait out this one, so the staged download is
     // not reset, and the programs not replaced, by two runs at once.
     let _lock = crate::update::take_lock(&store)?;
+    // Not `[update] install` of config.toml: a program of the user's that can write that
+    // file could turn the question off. The running agent holds the approved value; when it
+    // cannot say (none running, none that answers, one older than the field), the person
+    // is asked, which is the stricter of the two settings.
+    let install = context.agent.approved_install().unwrap_or(UpdateInstall::Ask);
     let applied = apply(
         &ApplyPlan {
-            install: context.settings.install,
+            install,
             yes: context.yes,
             signers: context.signers,
             store: &store,
@@ -235,8 +236,18 @@ struct RealAgent {
     agent_program: PathBuf,
 }
 
-/// What `status` of the control endpoint said, without the connection.
-fn state_of(control: &Endpoint) -> AgentState {
+/// What asking the control endpoint for its status came to.
+enum StatusAnswer {
+    /// Nothing listens there.
+    NoAgent,
+    /// Something is there and did not give a status.
+    Silent,
+    /// The agent's status.
+    Status(Box<DaemonStatus>),
+}
+
+/// Asks `status` of the control endpoint, without keeping the connection.
+fn ask_status(control: &Endpoint) -> StatusAnswer {
     let stream = match Stream::connect(control) {
         Ok(stream) => stream,
         Err(error)
@@ -245,12 +256,22 @@ fn state_of(control: &Endpoint) -> AgentState {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            return AgentState::NotRunning;
+            return StatusAnswer::NoAgent;
         }
-        Err(_) => return AgentState::Unresponsive,
+        Err(_) => return StatusAnswer::Silent,
     };
     match Client::new(stream).call(&Request::Status) {
-        Ok(Response::Status(status)) => {
+        Ok(Response::Status(status)) => StatusAnswer::Status(status),
+        _ => StatusAnswer::Silent,
+    }
+}
+
+/// What the answer says the agent is doing.
+fn state_in(answer: &StatusAnswer) -> AgentState {
+    match answer {
+        StatusAnswer::NoAgent => AgentState::NotRunning,
+        StatusAnswer::Silent => AgentState::Unresponsive,
+        StatusAnswer::Status(status) => {
             let unlocked = |state: VaultState| u32::from(state == VaultState::Unlocked);
             let unlocked_vaults = if status.vaults.is_empty() {
                 status.vault.as_ref().map_or(0, |vault| unlocked(vault.state))
@@ -259,8 +280,21 @@ fn state_of(control: &Endpoint) -> AgentState {
             };
             AgentState::Running { unlocked_keys: status.unlocked_keys, unlocked_vaults }
         }
-        _ => AgentState::Unresponsive,
     }
+}
+
+/// The `[update] install` the answer says the agent has approved; `None` for no agent, a
+/// silent one, one older than the field, and a value this program does not know.
+fn approved_install_in(answer: &StatusAnswer) -> Option<UpdateInstall> {
+    match answer {
+        StatusAnswer::Status(status) => approved_install_named(status.update_install.as_deref()),
+        StatusAnswer::NoAgent | StatusAnswer::Silent => None,
+    }
+}
+
+/// The setting a status names, when it names one of the two this program knows.
+fn approved_install_named(name: Option<&str>) -> Option<UpdateInstall> {
+    name?.parse().ok()
 }
 
 /// Why the agent may not be started from this process, when it is elevated: a child of an
@@ -275,15 +309,26 @@ fn start_refusal(elevated: bool) -> Result<(), String> {
     Ok(())
 }
 
-impl AgentControl for RealAgent {
-    fn state(&self) -> AgentState {
+impl RealAgent {
+    /// The agent's answer to `status`, given up on after [`STATUS_WAIT`].
+    fn ask(&self) -> StatusAnswer {
         // Asked away from this thread: an agent that hangs holds a call for good.
         let (sender, receiver) = mpsc::channel();
         let control = self.control.clone();
         thread::spawn(move || {
-            let _ = sender.send(state_of(&control));
+            let _ = sender.send(ask_status(&control));
         });
-        receiver.recv_timeout(STATUS_WAIT).unwrap_or(AgentState::Unresponsive)
+        receiver.recv_timeout(STATUS_WAIT).unwrap_or(StatusAnswer::Silent)
+    }
+}
+
+impl AgentControl for RealAgent {
+    fn state(&self) -> AgentState {
+        state_in(&self.ask())
+    }
+
+    fn approved_install(&self) -> Option<UpdateInstall> {
+        approved_install_in(&self.ask())
     }
 
     fn stop(&self) -> Result<(), String> {
@@ -442,7 +487,6 @@ impl Installer for PlatformInstaller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chaveiro_core::config::UpdateInstall;
     use chaveiro_i18n::with_language;
     use chaveiro_update::fake::{
         AssetSpec, FixedAnswer, RecordingInstaller, ScriptedAgent, ScriptedFeed, TempState,
@@ -508,10 +552,6 @@ mod tests {
             run(
                 json,
                 &ApplyRun {
-                    settings: UpdateConfig {
-                        install: UpdateInstall::Ask,
-                        ..UpdateConfig::default()
-                    },
                     state_dir: self.state.path(),
                     executable: &executable,
                     signers: &self.key.trusted(),
@@ -559,7 +599,6 @@ mod tests {
         run(
             true,
             &ApplyRun {
-                settings: UpdateConfig { install: UpdateInstall::Ask, ..UpdateConfig::default() },
                 state_dir: machine.state.path(),
                 executable: &executable,
                 signers: &signers,
@@ -615,6 +654,51 @@ mod tests {
             installer.installed(),
             [format!("0.2.0 over {}", machine.install.path().join("chaveiro").display())]
         );
+    }
+
+    #[test]
+    fn the_approved_install_is_what_the_agent_says_and_nothing_else() {
+        assert_eq!(approved_install_named(Some("when-locked")), Some(UpdateInstall::WhenLocked));
+        assert_eq!(approved_install_named(Some("ask")), Some(UpdateInstall::Ask));
+        for unknown in [None, Some("always"), Some("")] {
+            assert_eq!(
+                approved_install_named(unknown),
+                None,
+                "(approved install {unknown:?}): expected none from a value that is not one of the two"
+            );
+        }
+        for silent in [StatusAnswer::NoAgent, StatusAnswer::Silent] {
+            assert_eq!(approved_install_in(&silent), None, "(no status): expected none");
+        }
+    }
+
+    #[test]
+    fn an_agent_that_approved_when_locked_installs_without_asking_when_every_key_is_locked() {
+        let machine = Machine::new("apply-approved-when-locked", Some(TAR_GZ_RECEIPT));
+        let agent =
+            ScriptedAgent::running(LOCKED).starting_as(LOCKED).approving(UpdateInstall::WhenLocked);
+        let confirm = FixedAnswer::no();
+        machine.run(false, false, &agent, &RecordingInstaller::working(), &confirm).unwrap();
+        assert_eq!(confirm.asked(), [], "(questions): expected none for an approved when-locked");
+    }
+
+    #[test]
+    fn without_an_agent_to_say_what_was_approved_the_person_is_asked() {
+        // `[update] install = "when-locked"` in config.toml cannot be told from an edit by
+        // another program, so with no agent that approved it the answer is asked for.
+        let machine = Machine::new("apply-unapproved-when-locked", Some(TAR_GZ_RECEIPT));
+        let confirm = FixedAnswer::no();
+        let error = machine
+            .run(
+                false,
+                false,
+                &ScriptedAgent::not_running(),
+                &RecordingInstaller::working(),
+                &confirm,
+            )
+            .unwrap_err();
+        assert_eq!(confirm.asked().len(), 1, "(questions): expected the person asked | {error}");
+        assert!(error.contains("expected a yes"), "(error): expected the refusal said | {error}");
     }
 
     #[test]
@@ -812,7 +896,7 @@ mod tests {
                 std::process::id()
             )));
             assert_eq!(
-                state_of(&control),
+                state_in(&ask_status(&control)),
                 AgentState::NotRunning,
                 "(state of {control}): expected no agent on a socket nothing listens on"
             );

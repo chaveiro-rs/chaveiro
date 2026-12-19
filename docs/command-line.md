@@ -1977,7 +1977,9 @@ not touch the network. In this order:
    and vaults stopping the agent locks; `--yes` skips the question, and with no terminal and
    no `--yes` the command stops. `"when-locked"` does not ask, and refuses unless no agent is
    running or it holds nothing unlocked (an agent that does not answer counts as holding
-   something).
+   something). The setting is the one the running agent has approved (it reports it in
+   `chaveiro status --json` as `update_install`), never what `config.toml` says now; when no
+   agent answers, `apply` asks as `"ask"` does.
    Run it as yourself, not from an elevated shell: a process that is elevated would start
    the agent elevated too, so when an agent is running and `apply` is elevated it stops
    before it asks or stops anything, and says to run it from a normal terminal. The MSI

@@ -1614,6 +1614,13 @@ fn an_update_table_that_loosens_at_restart_is_held_to_the_approved_one_until_it_
         UpdateConfig::default(),
         "(update table served before the unlock): expected the approved defaults"
     );
+    // What `chaveiro update apply` reads from the status: the approved setting, while the
+    // file already says otherwise.
+    assert_eq!(
+        status_of(&second).update_install.as_deref(),
+        Some("ask"),
+        "(status before the approval): expected the approved install setting, not the file's"
+    );
     unlock_work(&second);
     wait_until("the reload dialog to be answered", || {
         second.state().config_in_effect().update.channel == UpdateChannel::Beta
@@ -1629,6 +1636,11 @@ fn an_update_table_that_loosens_at_restart_is_held_to_the_approved_one_until_it_
         "(settings asked about): expected the two [update] loosenings"
     );
     assert_eq!(second.state().config_in_effect().update.install, UpdateInstall::WhenLocked);
+    assert_eq!(
+        status_of(&second).update_install.as_deref(),
+        Some("when-locked"),
+        "(status after the approval): expected the approved setting"
+    );
 }
 
 #[test]
@@ -1647,6 +1659,11 @@ fn a_refused_update_table_stays_at_the_approved_one() {
         second.state().config_in_effect().update,
         UpdateConfig::default(),
         "(update table after the refusal): expected the approved defaults"
+    );
+    assert_eq!(
+        status_of(&second).update_install.as_deref(),
+        Some("ask"),
+        "(status after the refusal): expected the approved setting"
     );
 }
 
