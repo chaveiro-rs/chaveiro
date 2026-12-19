@@ -43,19 +43,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, account: Option<FakeVaultAc
     let replacements = Replacements {
         approver: Some(Box::new(dialog.clone())),
         vault_account: account.map(|account| Box::new(account) as _),
-        named_vault_accounts: Default::default(),
-        unopenable_vaults: Default::default(),
-        window_launcher: None,
-        quick_unlock_system: None,
-        system_log: None,
-        display_finder: None,
-        executable: None,
-        idle_clock: None,
-        tpm: None,
-        authenticator: None,
-        enclave: None,
-        update_check: None,
-        version: None,
+        ..Replacements::default()
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }
