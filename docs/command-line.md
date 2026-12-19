@@ -2000,12 +2000,14 @@ not touch the network. In this order:
    the work directory is kept with the old files in it, the error names it, and the agent is
    not started again over a half install. The macOS app is swapped as a
    whole, so a program the new release dropped does not stay. On Windows the MSI is run with
-   `msiexec /i <file> /passive /norestart /l*v <log>`, no shell. The package installs per
+   `msiexec /i <file> /passive /norestart`, no shell and no log file of its own. The package installs per
    machine, so Windows shows its elevation prompt (a quiet `/qn` install from a normal
    process fails with error 1925, and a cancelled prompt is reported as such); only
    `msiexec` is elevated, and `chaveiro` and the agent it starts again keep running as you.
-   The installer's log is a new file in the staging directory, named in the error when the
-   install fails. If this step fails the agent that was running is started again.
+   When the install fails, the error points at the MsiInstaller events in the Windows
+   Application log (Event Viewer, Windows Logs, Application), where Windows Installer says
+   why; `chaveiro` asks for no log file, because one written by the elevated installer into
+   a directory your own programs can write could be redirected. If this step fails the agent that was running is started again.
 5. It looks for the agent once more: one that came back by itself during the swap runs files
    that were replaced under it, so it is stopped and counts as one that was running. It
    starts the agent again, if one was running, and asks it: the update is reported as done

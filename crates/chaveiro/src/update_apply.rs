@@ -389,57 +389,43 @@ pub struct PlatformInstaller {
 const MSIEXEC_SUCCESS: i32 = 0;
 const MSIEXEC_RESTART_REQUIRED: i32 = 3010;
 
-/// The result of `msiexec` as an install result; `log` is where it wrote what it did.
-fn msiexec_outcome(code: Option<i32>, log: &Path) -> Result<InstallDone, String> {
+/// Where Windows Installer records what it did, which is what the errors point at: this
+/// program gives `msiexec` no log file of its own. A log written by an elevated installer
+/// into a directory the user's own programs can write could be turned into a write to any
+/// file the elevated process can reach.
+const INSTALLER_EVENTS: &str = "the MsiInstaller events in the Windows Application log \
+     (Event Viewer, Windows Logs, Application)";
+
+/// The result of `msiexec` as an install result.
+fn msiexec_outcome(code: Option<i32>) -> Result<InstallDone, String> {
     match code {
         Some(MSIEXEC_SUCCESS) => Ok(InstallDone::default()),
         // Everything is installed; Windows wants a restart to finish what it held.
         Some(MSIEXEC_RESTART_REQUIRED) => Ok(InstallDone { restart_required: true }),
         // 1602 is the person closing the elevation prompt or the installer's window.
-        Some(1602) => Err(format!(
-            "(msiexec): expected exit code 0 | received: 1602, the install was cancelled; \
-             nothing was changed (log: {})",
-            log.display()
-        )),
+        Some(1602) => {
+            Err("(msiexec): expected exit code 0 | received: 1602, the install was cancelled; \
+             nothing was changed"
+                .to_owned())
+        }
         Some(code) => Err(format!(
             "(msiexec): expected exit code 0 | received: {code}; Windows Installer rolled the \
-             install back (log: {})",
-            log.display()
+             install back, and {INSTALLER_EVENTS} say why"
         )),
         None => Err("(msiexec): expected an exit code | received: it was ended".to_owned()),
     }
 }
 
-/// `msiexec`'s arguments to install `package`, logging to `log`, without a restart.
+/// `msiexec`'s arguments to install `package` without a restart.
 ///
 /// `/passive` and not `/qn`: the MSI installs per machine, and a quiet install started from
 /// a process that is not elevated cannot ask for elevation (it fails with 1925), while
 /// `/passive` shows a progress bar and the elevation prompt, and only `msiexec` is elevated
-/// that way: this program, and the agent it starts again, keep running as the user. Fixed
-/// words and paths as single arguments: nothing goes through a shell.
-fn msiexec_arguments(package: &Path, log: &Path) -> Vec<std::ffi::OsString> {
-    vec![
-        "/i".into(),
-        package.as_os_str().to_owned(),
-        "/passive".into(),
-        "/norestart".into(),
-        "/l*v".into(),
-        log.as_os_str().to_owned(),
-    ]
-}
-
-/// A new, empty log file for `msiexec` beside the staged package, in the staging directory
-/// that only this user's programs can write. It is made here, exclusively, so that an
-/// installer that is elevated never writes through a file or a link someone put there first.
-fn make_msiexec_log(package: &Path) -> Result<PathBuf, String> {
-    let directory = package.parent().ok_or_else(|| {
-        format!("({}): expected the package in a directory | received: none", package.display())
-    })?;
-    let log = directory.join(format!("msiexec-{}.log", std::process::id()));
-    std::fs::OpenOptions::new().write(true).create_new(true).open(&log).map_err(|error| {
-        format!("({}): expected to make the installer's log | received: {error}", log.display())
-    })?;
-    Ok(log)
+/// that way: this program, and the agent it starts again, keep running as the user. No
+/// `/l*v`: see [`INSTALLER_EVENTS`]. Fixed words and paths as single arguments: nothing goes
+/// through a shell.
+fn msiexec_arguments(package: &Path) -> Vec<std::ffi::OsString> {
+    vec!["/i".into(), package.as_os_str().to_owned(), "/passive".into(), "/norestart".into()]
 }
 
 /// Windows Installer, from the system directory.
@@ -469,18 +455,17 @@ impl Installer for PlatformInstaller {
         // `verified` keeps the package open for as long as it lives, which is past the
         // `wait` below: on Windows nobody can write or swap the file meanwhile.
         let program = msiexec_program();
-        let log = make_msiexec_log(&staged.path)?;
         let mut child = ChildRequest::new(&program)
-            .args(msiexec_arguments(&staged.path, &log))
+            .args(msiexec_arguments(&staged.path))
             .spawn()
             .map_err(|error| {
-                format!("({}): expected msiexec to start | received: {error}", program.display())
-            })?;
+            format!("({}): expected msiexec to start | received: {error}", program.display())
+        })?;
         let status = child
             .wait()
             .map_err(|error| format!("(msiexec): expected it to finish | received: {error}"))?;
         // Windows Installer rolls a failed install back itself.
-        msiexec_outcome(status.code(), &log).map_err(InstallFailure::from)
+        msiexec_outcome(status.code()).map_err(InstallFailure::from)
     }
 }
 
@@ -820,49 +805,28 @@ mod tests {
 
     #[test]
     fn msiexec_is_run_without_a_shell_and_its_codes_are_read() {
-        let log = Path::new("C:/state/update/staged/msiexec-7.log");
-        let arguments =
-            msiexec_arguments(Path::new("C:/state/update/staged/chaveiro 0.2.0.msi"), log);
+        let arguments = msiexec_arguments(Path::new("C:/state/update/staged/chaveiro 0.2.0.msi"));
         assert_eq!(
             arguments,
-            [
-                "/i",
-                "C:/state/update/staged/chaveiro 0.2.0.msi",
-                "/passive",
-                "/norestart",
-                "/l*v",
-                "C:/state/update/staged/msiexec-7.log"
-            ],
-            "(msiexec arguments): expected paths as single arguments, /passive and not /qn"
+            ["/i", "C:/state/update/staged/chaveiro 0.2.0.msi", "/passive", "/norestart"],
+            "(msiexec arguments): expected the path as one argument, /passive, no /qn and no \
+             log option (an elevated installer must not write a file in a user's directory)"
         );
-        assert_eq!(msiexec_outcome(Some(0), log), Ok(InstallDone { restart_required: false }));
+        assert_eq!(msiexec_outcome(Some(0)), Ok(InstallDone { restart_required: false }));
         assert_eq!(
-            msiexec_outcome(Some(3010), log),
+            msiexec_outcome(Some(3010)),
             Ok(InstallDone { restart_required: true }),
             "(exit 3010): expected a finished install that asks for a restart"
         );
-        let failed = msiexec_outcome(Some(1603), log).unwrap_err();
+        let failed = msiexec_outcome(Some(1603)).unwrap_err();
         assert!(
-            failed.contains("received: 1603") && failed.contains("msiexec-7.log"),
-            "(exit 1603): expected the code and the log | received: {failed}"
+            failed.contains("received: 1603")
+                && failed.contains("MsiInstaller events in the Windows Application log"),
+            "(exit 1603): expected the code and where the reason is recorded | received: {failed}"
         );
-        assert!(msiexec_outcome(Some(1602), log).unwrap_err().contains("cancelled"));
-        assert!(msiexec_outcome(None, log).unwrap_err().contains("it was ended"));
+        assert!(msiexec_outcome(Some(1602)).unwrap_err().contains("cancelled"));
+        assert!(msiexec_outcome(None).unwrap_err().contains("it was ended"));
         assert!(msiexec_program().ends_with("System32/msiexec.exe"));
-    }
-
-    #[test]
-    fn the_installer_log_is_a_new_file_and_never_one_that_was_there() {
-        let state = TempState::new("msiexec-log");
-        let package = state.path().join("chaveiro-0.2.0.msi");
-        let log = make_msiexec_log(&package).unwrap();
-        assert!(log.is_file() && log.parent() == Some(state.path()), "(log): {}", log.display());
-        // The same name again (a file or a link someone planted) is refused, not written to.
-        let error = make_msiexec_log(&package).unwrap_err();
-        assert!(
-            error.contains("expected to make the installer's log"),
-            "(second log of the same name): expected a refusal | received: {error}"
-        );
     }
 
     #[test]
