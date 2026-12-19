@@ -2572,7 +2572,15 @@ msgid "No release is published on the {channel} channel yet; chaveiro {installed
 msgstr ""
 
 #: crates/chaveiro/src/update.rs
-msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n"
+msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "It cannot be installed over {installed}: install {first} first, from {page}, then update from there.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "Run `chaveiro update stage` to download it and check it against the signed manifest.\n"
 msgstr ""
 
 #: crates/chaveiro/src/update.rs

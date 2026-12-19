@@ -3077,8 +3077,11 @@ before signing.
   read that file, and the updater embeds it, so a program trusts the keys it was built
   with and nothing a server tells it.
 - **What is signed.** The manifest lists, for each target, the asset's URL, SHA-256, size
-  and kind, with the version, the channel (`stable` or `beta`) and the time the signature
-  expires (`expires`). The signature is `ssh-keygen -Y sign -n chaveiro-update` over its
+  and kind, with the version, the channel (`stable` or `beta`), the time the signature
+  expires (`expires`) and, for a release that does not update from every older one, the
+  oldest version that may update to it (`minimum_installed`; an older install is told to
+  install that one first, and the page it is sent to is built from the version, never
+  taken from the manifest). The signature is `ssh-keygen -Y sign -n chaveiro-update` over its
   bytes. An asset is accepted by the hash in a verified manifest, so TLS and GitHub are not
   what makes a download trusted. The namespace keeps a signature the same key made for a Git
   commit from passing as an update.
@@ -3110,7 +3113,9 @@ before signing.
   deploying nothing, unless the signature verifies with `ssh-keygen -Y verify` against the
   signers file and the manifest's version and channel are the release's. The feed on GitHub
   Pages, `https://chaveiro-rs.github.io/chaveiro/updates/stable.json` and `beta.json`, each
-  beside its `.sig`, is what the release holds, byte for byte.
+  beside its `.sig`, is what the release holds, byte for byte. `beta.json` is left out when
+  stable has caught up with the beta head, since a beta install reads `stable.json` too and
+  one fewer signature is one fewer to renew.
 - **By hand.** `ssh-keygen -Y verify -f packaging/update-signers -I chaveiro-sign -n
   chaveiro-update -s update-manifest.json.sig < update-manifest.json`.
 

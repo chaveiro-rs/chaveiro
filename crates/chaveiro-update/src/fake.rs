@@ -196,6 +196,24 @@ pub fn manifest_json_expiring(
     serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n"
 }
 
+/// The same as [`manifest_json`], for a release that only installs over `minimum_installed`
+/// or a later version.
+#[must_use]
+pub fn manifest_json_requiring(
+    version: &str,
+    channel: &str,
+    published_at: &str,
+    minimum_installed: &str,
+    assets: &[AssetSpec],
+) -> String {
+    let text = manifest_json(version, channel, published_at, assets);
+    let mut manifest: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if let Some(object) = manifest.as_object_mut() {
+        object.insert("minimum_installed".to_owned(), serde_json::json!(minimum_installed));
+    }
+    serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n"
+}
+
 /// A manifest of `version` on `channel` with one Linux archive, published on 2026-02-01.
 #[must_use]
 pub fn manifest_text(version: &str, channel: &str) -> String {

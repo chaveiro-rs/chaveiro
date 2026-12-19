@@ -7,7 +7,8 @@
 //! ([`SignedManifest::open`]), and then checked for the shapes the rest of the updater relies
 //! on: a version, the channel that version implies, a publication time, the time the
 //! signature expires (checked against the clock by [`Manifest::expired_at`], not here, since
-//! a staged manifest is read again days after it was fetched), and for each target
+//! a staged manifest is read again days after it was fetched), optionally the oldest
+//! installed version the release updates from, and for each target
 //! assets whose URL, hash and size are bounded and well formed. The signature already says
 //! the maintainer wrote it; these checks keep a mistake of theirs (or of the generator) from
 //! reaching a download, and hold the URL to this repository's release downloads.
@@ -112,6 +113,11 @@ pub struct Manifest {
     pub expires: SystemTime,
     /// The `expires` text, as signed.
     pub expires_text: String,
+    /// The oldest installed version that may be updated straight to this release, when the
+    /// maintainer set one. A release that changes something a running install cannot cross
+    /// (a state format, say) names the release to install first. Absent: any older version
+    /// may update. See [`Manifest::install_first`].
+    pub minimum_installed: Option<Version>,
     targets: BTreeMap<String, Vec<Asset>>,
 }
 
@@ -122,6 +128,7 @@ struct RawManifest {
     channel: Option<String>,
     published_at: Option<String>,
     expires: Option<String>,
+    minimum_installed: Option<String>,
     targets: Option<BTreeMap<String, Vec<RawAsset>>>,
 }
 
@@ -224,6 +231,23 @@ impl Manifest {
                  received: {expires_text}"
             )));
         }
+        // Optional. A step that is not below the release itself would block it for every
+        // install, itself included, so it is not one the maintainer can have meant.
+        let minimum_installed = match raw.minimum_installed {
+            None => None,
+            Some(text) => {
+                let minimum: Version = text
+                    .parse()
+                    .map_err(|_| malformed("minimum_installed", &format!("{text:?}")))?;
+                if minimum >= version {
+                    return Err(ManifestProblem::Malformed(format!(
+                        "(manifest minimum_installed): expected a version lower than {version} | \
+                         received: {minimum}"
+                    )));
+                }
+                Some(minimum)
+            }
+        };
         let raw_targets = raw.targets.ok_or_else(|| malformed("targets", "none"))?;
         if raw_targets.is_empty() || raw_targets.len() > MOST_TARGETS {
             return Err(malformed("targets", &format!("{} targets", raw_targets.len())));
@@ -257,8 +281,16 @@ impl Manifest {
             published_at_text,
             expires,
             expires_text,
+            minimum_installed,
             targets,
         })
+    }
+
+    /// The release to install by hand first, when `installed` is older than the oldest
+    /// version this release updates from. `None`: it may be staged over `installed`.
+    #[must_use]
+    pub fn install_first(&self, installed: &Version) -> Option<&Version> {
+        self.minimum_installed.as_ref().filter(|minimum| installed < *minimum)
     }
 
     /// Whether the signature no longer holds at `clock`, the time to compare against.
@@ -267,6 +299,13 @@ impl Manifest {
     #[must_use]
     pub fn expired_at(&self, clock: SystemTime) -> bool {
         clock >= self.expires
+    }
+
+    /// The page of `version` on GitHub, where a person finds the release that has to be
+    /// installed first. Built from the version, so a manifest cannot point it elsewhere.
+    #[must_use]
+    pub fn release_page(version: &Version) -> String {
+        format!("https://github.com/chaveiro-rs/chaveiro/releases/tag/v{version}")
     }
 
     /// The asset of `kind` built for `target`, when the release has one.
@@ -286,7 +325,7 @@ fn expectation_of(field: &str) -> &'static str {
     match field {
         "JSON" => "a JSON manifest",
         "schema" => "1",
-        "version" => "a semantic version string",
+        "version" | "minimum_installed" => "a semantic version string",
         "channel" => "stable or beta",
         "published_at" | "expires" => "a UTC time such as 2026-01-31T12:00:00Z",
         "targets" => "between 1 and 32 targets",
@@ -378,7 +417,8 @@ impl SignedManifest {
 mod tests {
     use super::*;
     use crate::fake::{
-        AssetSpec, FAR_FUTURE_EXPIRES, TestKey, fixture_text, manifest_json_expiring, manifest_text,
+        AssetSpec, FAR_FUTURE_EXPIRES, TestKey, fixture_text, manifest_json_expiring,
+        manifest_json_requiring, manifest_text,
     };
 
     fn open_with(key: &TestKey, text: &str) -> Result<Manifest, ManifestProblem> {
@@ -531,6 +571,80 @@ mod tests {
             manifest.expired_at(manifest.expires + second),
             "(a second after): expected expired"
         );
+    }
+
+    fn spec() -> [AssetSpec; 1] {
+        [AssetSpec::of("x86_64-unknown-linux-gnu", "tar.gz", b"archive")]
+    }
+
+    #[test]
+    fn a_manifest_without_a_minimum_installed_updates_from_any_older_version() {
+        let key = TestKey::from_seed(1);
+        let manifest = open_with(&key, &manifest_text("0.4.0", "stable")).unwrap();
+        assert_eq!(manifest.minimum_installed, None);
+        let oldest: Version = "0.0.1".parse().unwrap();
+        assert_eq!(manifest.install_first(&oldest), None);
+    }
+
+    #[test]
+    fn a_minimum_installed_names_the_release_to_install_first_until_it_is_reached() {
+        let key = TestKey::from_seed(1);
+        let text =
+            manifest_json_requiring("0.4.0", "stable", "2026-02-01T12:00:00Z", "0.3.0", &spec());
+        let manifest = open_with(&key, &text).unwrap();
+        let version = |text: &str| text.parse::<Version>().unwrap();
+        assert_eq!(manifest.minimum_installed, Some(version("0.3.0")));
+        for (installed, first) in [
+            ("0.2.9", Some("0.3.0")),
+            ("0.3.0-beta.1", Some("0.3.0")),
+            ("0.3.0", None),
+            ("0.3.1", None),
+            ("0.4.0-beta.2", None),
+        ] {
+            assert_eq!(
+                manifest.install_first(&version(installed)),
+                first.map(version).as_ref(),
+                "(install_first of {installed} for a release needing 0.3.0)"
+            );
+        }
+    }
+
+    #[test]
+    fn the_release_page_is_made_from_the_version() {
+        let version: Version = "0.3.0-beta.2".parse().unwrap();
+        assert_eq!(
+            Manifest::release_page(&version),
+            "https://github.com/chaveiro-rs/chaveiro/releases/tag/v0.3.0-beta.2"
+        );
+    }
+
+    #[test]
+    fn a_minimum_installed_that_is_not_below_the_release_or_not_a_version_is_refused() {
+        let key = TestKey::from_seed(1);
+        for (minimum, expected) in [
+            (
+                "0.4.0",
+                "(manifest minimum_installed): expected a version lower than 0.4.0 | received: 0.4.0",
+            ),
+            (
+                "0.5.0",
+                "(manifest minimum_installed): expected a version lower than 0.4.0 | received: 0.5.0",
+            ),
+            (
+                "later",
+                "(manifest minimum_installed): expected a semantic version string | received: \"later\"",
+            ),
+        ] {
+            let text = manifest_json_requiring(
+                "0.4.0",
+                "stable",
+                "2026-02-01T12:00:00Z",
+                minimum,
+                &spec(),
+            );
+            let error = open_with(&key, &text).unwrap_err().to_string();
+            assert_eq!(error, expected, "(minimum_installed {minimum:?})");
+        }
     }
 
     #[test]

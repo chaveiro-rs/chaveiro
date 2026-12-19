@@ -1958,8 +1958,14 @@ msgstr "O chaveiro {installed} está atualizado. A versão mais nova no canal {c
 msgid "No release is published on the {channel} channel yet; chaveiro {installed} is the newest there is.\n"
 msgstr "Nenhuma versão foi publicada no canal {channel} ainda; o chaveiro {installed} é a mais nova que existe.\n"
 
-msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n"
-msgstr "O chaveiro {latest} está disponível; a {installed} está instalada.\nPublicado em {published}, assinado por {signer}.\nRode `chaveiro update stage` para baixá-lo e conferi-lo com o manifesto assinado.\n"
+msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\n"
+msgstr "O chaveiro {latest} está disponível; a {installed} está instalada.\nPublicado em {published}, assinado por {signer}.\n"
+
+msgid "It cannot be installed over {installed}: install {first} first, from {page}, then update from there.\n"
+msgstr "Não dá para instalá-lo sobre a {installed}: instale antes a {first}, em {page}, e atualize a partir dela.\n"
+
+msgid "Run `chaveiro update stage` to download it and check it against the signed manifest.\n"
+msgstr "Rode `chaveiro update stage` para baixá-lo e conferi-lo com o manifesto assinado.\n"
 
 msgid "Warning: the signed update feed is valid until {expires}. After that, no update is offered until the maintainer signs it again.\n"
 msgstr "Aviso: o feed de atualizações assinado vale até {expires}. Depois disso, nenhuma atualização é oferecida até que quem mantém o chaveiro o assine de novo.\n"
