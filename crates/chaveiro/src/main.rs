@@ -23,7 +23,7 @@ use chaveiro::quick_unlock_input::{confirm_quick_unlock, warning_text};
 use chaveiro::render::{self, Style};
 use chaveiro::secrets_stdin::SecretsFromStdin;
 use chaveiro::terminal_prompt::TerminalPrompter;
-use chaveiro::{autostart, force_stop, hardening, run};
+use chaveiro::{autostart, force_stop, hardening, run, update};
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
 use chaveiro_i18n::tr;
 use chaveiro_platform::ipc::Stream;
@@ -274,6 +274,16 @@ fn main() -> ExitCode {
     }
     if let Command::Autostart(action) = command {
         return match autostart::execute(action, &paths.control) {
+            Ok(text) => print(&text),
+            Err(message) => {
+                eprintln!("chaveiro: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // The agent does not download; this command does, so it never needs the agent.
+    if let Command::Update { action, json } = command {
+        return match update::execute(action, json, &paths) {
             Ok(text) => print(&text),
             Err(message) => {
                 eprintln!("chaveiro: {message}");

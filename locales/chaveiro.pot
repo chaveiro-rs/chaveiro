@@ -232,6 +232,14 @@ msgid "Stop starting it at login (a running agent keeps running)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Look for a newer release in the signed feed"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Check, then download the newer release of this install, verified\nagainst the signed manifest, without installing it"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "The agent asks in its dialog. With no graphical session it asks in this terminal\ninstead, for a passphrase, the master password or a login code."
 msgstr ""
 
@@ -2512,4 +2520,20 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Login code: "
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "chaveiro {installed} is up to date. The newest release on the {channel} channel is {latest}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "Update checks are off ([update] check = false in {file}). Nothing was requested.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\n"
 msgstr ""

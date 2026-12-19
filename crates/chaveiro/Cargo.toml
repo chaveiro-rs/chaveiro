@@ -25,6 +25,9 @@ chaveiro-passgen = { workspace = true }
 getrandom = { workspace = true, features = ["sys_rng"] }
 rand_core = { workspace = true }
 lexopt = { workspace = true }
+# `update check` and `update stage`. The only program that downloads: the agent depends on
+# the crate without its `network` feature.
+chaveiro-update = { workspace = true, features = ["network"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Reads `[agent] language` of the configuration file for the language of the command.
@@ -42,6 +45,8 @@ chaveiro-agent = { workspace = true }
 chaveiro-kdbx = { workspace = true, features = ["test-support"] }
 chaveiro-prompt-proto = { workspace = true }
 chaveiro-ssh-parse = { workspace = true }
+# The named fake feed and the throwaway signing keys of the update tests.
+chaveiro-update = { workspace = true, features = ["test-support"] }
 chaveiro-vault = { workspace = true }
 rsa = { workspace = true, features = ["std", "encoding"] }
 

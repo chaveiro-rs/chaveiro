@@ -1691,6 +1691,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::Version
         | Command::SshSetup
         | Command::Autostart(_)
+        | Command::Update { .. }
         | Command::ForceStop { .. }
         | Command::VaultLoginApiKey { .. }
         | Command::VaultQuickUnlock(QuickUnlockAction::Enable { .. })
@@ -1902,7 +1903,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::cli::{AutostartAction, IdentitySecret};
+    use crate::cli::{AutostartAction, IdentitySecret, UpdateAction};
     use crate::secrets_stdin::SecretsFromStdin;
     use chaveiro_proto::{VaultNote, VaultNoteChanges};
 
@@ -4375,6 +4376,8 @@ mod tests {
             Command::Version,
             Command::SshSetup,
             Command::Autostart(AutostartAction::Enable),
+            Command::Update { action: UpdateAction::Check, json: false },
+            Command::Update { action: UpdateAction::Stage, json: true },
             Command::ForceStop { ansi_code_page: false },
             Command::VaultGenerate { rules: PasswordRules::default() },
         ] {
