@@ -2000,7 +2000,9 @@ not touch the network. In this order:
    only when it answers with every key and vault locked. It then deletes the staged files.
 
 With `--json` it prints `state` (`applied`), `version`, `previous`, `kind`,
-`agent_restarted` and `publisher_checked`. The Windows `.zip` is refused before anything is
+`agent_restarted`, `publisher_checked` and `restart_required`. The last is true when Windows
+Installer finished and asked for a restart of the machine (exit code 3010): the files are in
+place and the agent runs from them, and the answer says so. The Windows `.zip` is refused before anything is
 stopped; the other kinds are described above.
 
 With `[update] check = false` ([configuration](configuration.md#update)) both commands say

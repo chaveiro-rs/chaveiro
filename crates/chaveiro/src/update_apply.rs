@@ -25,8 +25,8 @@ use chaveiro_platform::process::ChildRequest;
 use chaveiro_platform::terminal::{ControllingTerminal, Echo, TerminalDevice, read_line};
 use chaveiro_proto::{Client, Request, Response, VaultState};
 use chaveiro_update::apply::{
-    AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, Confirm, InstallFailure,
-    Installer, PublisherPolicy, Question, apply,
+    AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, Confirm, InstallDone,
+    InstallFailure, Installer, PublisherPolicy, Question, apply,
 };
 use chaveiro_update::manifest::AssetKind;
 use chaveiro_update::receipt::{read_receipt, receipt_path};
@@ -148,6 +148,7 @@ fn render(json: bool, applied: &Applied) -> String {
                 "kind": applied.kind.as_str(),
                 "agent_restarted": applied.agent_restarted,
                 "publisher_checked": applied.publisher_checked,
+                "restart_required": applied.restart_required,
             })
         );
     }
@@ -161,6 +162,11 @@ fn render(json: bool, applied: &Applied) -> String {
     } else {
         tr!("No agent was running, and none was started.\n")
     });
+    if applied.restart_required {
+        text.push_str(tr!(
+            "Windows asks for a restart to finish the install; the new version is installed and the agent runs from it.\n"
+        ));
+    }
     if !applied.publisher_checked {
         text.push_str(tr!(
             "The publisher of the package was not compared with yours: releases are not signed yet, and the signed manifest vouched for the file.\n"
@@ -313,9 +319,11 @@ const MSIEXEC_SUCCESS: i32 = 0;
 const MSIEXEC_RESTART_REQUIRED: i32 = 3010;
 
 /// The result of `msiexec` as an install result; `log` is where it wrote what it did.
-fn msiexec_outcome(code: Option<i32>, log: &Path) -> Result<(), String> {
+fn msiexec_outcome(code: Option<i32>, log: &Path) -> Result<InstallDone, String> {
     match code {
-        Some(MSIEXEC_SUCCESS | MSIEXEC_RESTART_REQUIRED) => Ok(()),
+        Some(MSIEXEC_SUCCESS) => Ok(InstallDone::default()),
+        // Everything is installed; Windows wants a restart to finish what it held.
+        Some(MSIEXEC_RESTART_REQUIRED) => Ok(InstallDone { restart_required: true }),
         // 1602 is the person closing the elevation prompt or the installer's window.
         Some(1602) => Err(format!(
             "(msiexec): expected exit code 0 | received: 1602, the install was cancelled; \
@@ -378,7 +386,11 @@ impl Installer for PlatformInstaller {
         }
     }
 
-    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), InstallFailure> {
+    fn install(
+        &self,
+        verified: &Verified,
+        executable: &Path,
+    ) -> Result<InstallDone, InstallFailure> {
         let staged = verified.staged();
         if staged.kind != AssetKind::Msi {
             return self.archives.install(verified, executable);
@@ -507,6 +519,25 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_the_installer_asks_for_is_said_in_text_and_in_json() {
+        let machine = Machine::new("apply-restart-text", Some(TAR_GZ_RECEIPT));
+        let installer = RecordingInstaller::working().requiring_a_restart();
+        let text = machine
+            .run(false, true, &ScriptedAgent::not_running(), &installer, &FixedAnswer::no())
+            .unwrap();
+        assert!(
+            text.contains("Windows asks for a restart to finish the install"),
+            "(text): expected the restart said | received: {text}"
+        );
+        let machine = Machine::new("apply-restart-json", Some(TAR_GZ_RECEIPT));
+        let text = machine
+            .run(true, true, &ScriptedAgent::not_running(), &installer, &FixedAnswer::no())
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["restart_required"], json!(true), "(json): {text}");
+    }
+
+    #[test]
     fn apply_in_json_is_one_object() {
         let machine = Machine::new("apply-json", Some(TAR_GZ_RECEIPT));
         let text = machine
@@ -528,6 +559,7 @@ mod tests {
                 "kind": "tar.gz",
                 "agent_restarted": false,
                 "publisher_checked": false,
+                "restart_required": false,
             })
         );
         assert!(text.ends_with('\n') && text.matches('\n').count() == 1, "{text:?}");
@@ -620,8 +652,12 @@ mod tests {
             ],
             "(msiexec arguments): expected paths as single arguments, /passive and not /qn"
         );
-        assert_eq!(msiexec_outcome(Some(0), log), Ok(()));
-        assert_eq!(msiexec_outcome(Some(3010), log), Ok(()));
+        assert_eq!(msiexec_outcome(Some(0), log), Ok(InstallDone { restart_required: false }));
+        assert_eq!(
+            msiexec_outcome(Some(3010), log),
+            Ok(InstallDone { restart_required: true }),
+            "(exit 3010): expected a finished install that asks for a restart"
+        );
         let failed = msiexec_outcome(Some(1603), log).unwrap_err();
         assert!(
             failed.contains("received: 1603") && failed.contains("msiexec-7.log"),

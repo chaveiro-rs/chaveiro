@@ -18,7 +18,9 @@ use sha2::{Digest, Sha256};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{HashAlg, LineEnding, PrivateKey};
 
-use crate::apply::{AgentControl, AgentState, Confirm, InstallFailure, Installer, Question};
+use crate::apply::{
+    AgentControl, AgentState, Confirm, InstallDone, InstallFailure, Installer, Question,
+};
 use crate::manifest::{AssetKind, SignedManifest};
 use crate::signers::{NAMESPACE, TrustedSigners};
 use crate::source::{SourceError, UpdateSource};
@@ -412,6 +414,7 @@ pub struct RecordingInstaller {
     refuses: Option<String>,
     watched: Option<ScriptedAgent>,
     breaks_the_install: bool,
+    restart_required: bool,
     swap: Option<Vec<u8>>,
     bytes_given: Mutex<Vec<Option<Vec<u8>>>>,
 }
@@ -427,6 +430,7 @@ impl RecordingInstaller {
             refuses: None,
             watched: None,
             breaks_the_install: false,
+            restart_required: false,
             swap: None,
             bytes_given: Mutex::new(Vec::new()),
         }
@@ -442,6 +446,13 @@ impl RecordingInstaller {
     #[must_use]
     pub fn breaking(reason: &str) -> Self {
         Self { error: Some(reason.to_owned()), breaks_the_install: true, ..Self::working() }
+    }
+
+    /// One whose installs work and ask for the machine to be restarted, as Windows Installer
+    /// does with exit code 3010.
+    #[must_use]
+    pub fn requiring_a_restart(self) -> Self {
+        Self { restart_required: true, ..self }
     }
 
     /// One that supports no package kind, for `reason`.
@@ -492,7 +503,11 @@ impl Installer for RecordingInstaller {
     }
 
     #[allow(clippy::expect_used)]
-    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), InstallFailure> {
+    fn install(
+        &self,
+        verified: &Verified,
+        executable: &Path,
+    ) -> Result<InstallDone, InstallFailure> {
         let staged = verified.staged();
         if let Some(other) = &self.swap {
             let aside = staged.path.with_extension("swapped");
@@ -521,7 +536,7 @@ impl Installer for RecordingInstaller {
             .lock()
             .expect("(RecordingInstaller): expected an unpoisoned log")
             .push(format!("{} over {}", staged.version, executable.display()));
-        Ok(())
+        Ok(InstallDone { restart_required: self.restart_required })
     }
 }
 

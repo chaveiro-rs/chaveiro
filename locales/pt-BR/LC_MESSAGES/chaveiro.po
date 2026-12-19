@@ -1954,6 +1954,9 @@ msgstr "O agente foi iniciado de novo, com todas as chaves bloqueadas.\n"
 msgid "No agent was running, and none was started.\n"
 msgstr "Nenhum agente estava rodando, e nenhum foi iniciado.\n"
 
+msgid "Windows asks for a restart to finish the install; the new version is installed and the agent runs from it.\n"
+msgstr "O Windows pede uma reinicialização para concluir a instalação; a nova versão está instalada e o agente roda a partir dela.\n"
+
 msgid "The publisher of the package was not compared with yours: releases are not signed yet, and the signed manifest vouched for the file.\n"
 msgstr "O publicador do pacote não foi comparado com o da sua instalação: as versões ainda não são assinadas, e o manifesto assinado garantiu o arquivo.\n"
 
