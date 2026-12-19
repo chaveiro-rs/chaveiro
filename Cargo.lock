@@ -1087,11 +1087,13 @@ version = "0.1.0"
 dependencies = [
  "chaveiro-core",
  "chaveiro-platform",
+ "flate2",
  "rustls",
  "serde",
  "serde_json",
  "sha2",
  "ssh-key",
+ "tar",
  "ureq",
 ]
 

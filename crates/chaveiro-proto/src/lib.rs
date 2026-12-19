@@ -1254,6 +1254,12 @@ pub struct DaemonStatus {
     /// than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_available: Option<String>,
+    /// `[update] install` as the daemon has it in effect, `"ask"` or `"when-locked"`: the
+    /// setting held to what the user approved, not what `config.toml` says now. `chaveiro
+    /// update apply` reads it here, because a program that can write the file could
+    /// otherwise turn the question off. Absent from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_install: Option<String>,
     /// The default vault, else the first the configuration names, when the daemon has
     /// one. Kept beside [`vaults`](Self::vaults) for the clients that read only this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6652,6 +6658,7 @@ mod tests {
             helpers_readable: Some(true),
             update_installed: false,
             update_available: None,
+            update_install: None,
             vault: Some(sample_vault()),
             vaults: Vec::new(),
             credential_store: Some("Secret Service, collection \"Login\"".into()),
@@ -6882,6 +6889,24 @@ mod tests {
         older.as_object_mut().unwrap().remove("update_available");
         let read: DaemonStatus = serde_json::from_value(older).unwrap();
         assert_eq!(read.update_available, None, "(older daemon)");
+    }
+
+    #[test]
+    fn the_approved_update_install_is_left_out_of_an_older_daemons_status() {
+        let json = serde_json::to_string(&sample_status()).unwrap();
+        assert!(!json.contains("update_install"), "(no setting): expected no field | {json}");
+        let said = DaemonStatus { update_install: Some("when-locked".into()), ..sample_status() };
+        let json = serde_json::to_string(&said).unwrap();
+        assert!(
+            json.contains(r#""update_install":"when-locked""#),
+            "(setting given): expected the field | received: {json}"
+        );
+        let read: DaemonStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.update_install.as_deref(), Some("when-locked"), "(round trip)");
+        let mut older: serde_json::Value = serde_json::from_str(&json).unwrap();
+        older.as_object_mut().unwrap().remove("update_install");
+        let read: DaemonStatus = serde_json::from_value(older).unwrap();
+        assert_eq!(read.update_install, None, "(older daemon): expected none, not a default");
     }
 
     fn sample_settings_changes() -> KeepassSettingsChanges {

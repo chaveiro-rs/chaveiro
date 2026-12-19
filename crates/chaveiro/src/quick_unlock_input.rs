@@ -20,7 +20,7 @@ pub fn question() -> &'static str {
 
 /// Whether `answer` says yes: `y` or `yes` in any case, and in Portuguese also `s` or
 /// `sim`, which the question's `[s/N]` offers. Anything else is no.
-fn says_yes(answer: &str) -> bool {
+pub fn says_yes(answer: &str) -> bool {
     let answer = answer.trim();
     let in_the_language = match language() {
         Language::English => &[][..],

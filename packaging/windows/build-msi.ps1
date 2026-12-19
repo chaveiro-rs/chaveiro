@@ -46,6 +46,12 @@ try {
     $rtfPath = Join-Path $work 'LICENSE.rtf'
     [IO.File]::WriteAllText($rtfPath, "{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern Courier New;}}\f0\fs18`n$body}", [Text.Encoding]::ASCII)
 
+    # The receipt `chaveiro update` reads before it modifies this install. It says the install
+    # came from the MSI, so an update downloads the MSI and runs it. Plain ASCII, no BOM.
+    $target = if ($Architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+    $receiptPath = Join-Path $work 'install-receipt.json'
+    [IO.File]::WriteAllText($receiptPath, "{`"schema`":1,`"kind`":`"msi`",`"version`":`"$Version`",`"target`":`"$target`"}`n", [Text.Encoding]::ASCII)
+
     $wixSource = Join-Path $PSScriptRoot 'chaveiro.wxs'
     $outputPath = [IO.Path]::GetFullPath($Output)
     & wix build $wixSource `
@@ -56,6 +62,7 @@ try {
         -d "Version=$Version" `
         -d "BinDir=$((Resolve-Path -LiteralPath $ProgramsDir).Path)" `
         -d "LicenseRtf=$rtfPath" `
+        -d "ReceiptJson=$receiptPath" `
         -o $outputPath
     if ($LASTEXITCODE -ne 0) {
         throw "(wix build): expected exit status 0 | received: $LASTEXITCODE"
