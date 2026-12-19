@@ -708,7 +708,8 @@ mod tests {
     /// handle denies every other program a write, a rename and a delete.
     #[cfg(windows)]
     #[test]
-    fn a_package_used_by_its_path_cannot_be_changed_while_the_check_holds_it() {
+    fn a_package_used_by_its_path_cannot_be_changed_or_reached_another_way_while_the_check_holds_it()
+     {
         let key = TestKey::from_seed(1);
         let signed = signed_release(&key, "0.2.0", AssetSpec::of(TARGET, "msi", ARCHIVE));
         let feed = ScriptedFeed::empty().serving(&url_of("0.2.0", "msi"), ARCHIVE);
@@ -738,8 +739,33 @@ mod tests {
             fs::rename(&path, path.with_extension("moved")).is_err(),
             "(rename while held): expected a violation"
         );
+        // The path is what `msiexec` opens, so what leads to it must not change either: no
+        // directory above the file can be renamed (to put another one in its place) while the
+        // file is held, up to and including the state directory.
+        let mut directory = path.parent();
+        while let Some(above) = directory {
+            let renamed = above
+                .with_file_name(format!("{}-moved", above.file_name().unwrap().to_string_lossy()));
+            assert!(
+                fs::rename(above, &renamed).is_err(),
+                "(rename of {} while the file under it is held): expected a violation",
+                above.display()
+            );
+            if above == state.path() {
+                break;
+            }
+            directory = above.parent();
+        }
         drop(verified);
         assert!(fs::write(&path, b"other").is_ok(), "(write after release): expected success");
+        // The control for the renames above: the same rename works once nothing is held, so
+        // it was the held file that stopped it and not something else about the directory.
+        let staging = path.parent().unwrap();
+        let renamed = staging.with_file_name("staged-moved");
+        assert!(
+            fs::rename(staging, &renamed).is_ok(),
+            "(rename of the directory after release): expected success"
+        );
     }
 
     #[test]

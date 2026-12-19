@@ -3109,8 +3109,13 @@ manifest and file again from disk before it uses them, and installs the bytes it
 archive is read into memory while it is hashed and unpacked from there, so a program of yours
 that swaps the staged file afterwards changes nothing that is installed. An MSI has to be
 opened by `msiexec` from its path, so on Windows it is kept open while it is hashed and
-while `msiexec` runs, with sharing that lets nobody else write, rename or delete it. It
-modifies only an install that carries
+while `msiexec` runs, with sharing that lets nobody else write, rename or delete it. An
+open file also stops every directory above it, up to the state directory, from being
+renamed or replaced, so the path `msiexec` opens (elevated, after the consent you give)
+keeps leading to the bytes that were hashed; a test renames each of those directories while
+the file is held, and again after it is released. `msiexec` gets no log file, since an
+elevated installer writing into a directory your own programs can write could be pointed at
+another file. It modifies only an install that carries
 an install receipt of one of our packages, stops the agent and sees it gone before it
 replaces a program (a running agent is never replaced), unpacks the archive with its own
 path checks (no links, nothing outside the archive's top directory, bounded size) and
