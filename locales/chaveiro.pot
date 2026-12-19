@@ -232,6 +232,14 @@ msgid "Stop starting it at login (a running agent keeps running)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Look for a newer release in the signed feed"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Check, then download the newer release of this install, verified\nagainst the signed manifest, without installing it"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "The agent asks in its dialog. With no graphical session it asks in this terminal\ninstead, for a passphrase, the master password or a login code."
 msgstr ""
 
@@ -433,6 +441,10 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "How many log entries to show (log; default 20)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Look in this channel and not the one in config.toml, whose\n[update] table is then not read (update check)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -645,6 +657,10 @@ msgstr ""
 #: crates/chaveiro/src/render.rs
 msgctxt "row label"
 msgid "update"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "{version} is available: `chaveiro update stage` downloads it"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -2512,4 +2528,24 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Login code: "
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "chaveiro {installed} is up to date. The newest release on the {channel} channel is {latest}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "No release is published on the {channel} channel yet; chaveiro {installed} is the newest there is.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\nRun `chaveiro update stage` to download it and check it against the signed manifest.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "Update checks are off ([update] check = false in {file}). Nothing was requested.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "chaveiro {version} is downloaded and checked: {size} bytes, SHA-256 {sha256}.\nIt is in {path} and is not installed.\n"
 msgstr ""

@@ -203,6 +203,12 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
             tr!("row label" => "update"),
             style.paint(Tone::Warning, update_installed_words()),
         ));
+    } else if let Some(version) = &status.update_available {
+        // A release the daily check found; nothing is wrong, so it is not a warning.
+        rows.push((
+            tr!("row label" => "update"),
+            tr!("{version} is available: `chaveiro update stage` downloads it", version = version),
+        ));
     }
     rows.push((tr!("row label" => "keys"), keys));
     if status.vaults.is_empty() {
@@ -2022,6 +2028,7 @@ mod tests {
             sealing: None,
             helpers_readable: None,
             update_installed: false,
+            update_available: None,
             vault: None,
             vaults: Vec::new(),
             credential_store: None,
@@ -2679,6 +2686,32 @@ mod tests {
         );
         assert_translated_around("status with an installed update", &[], || {
             status(Style::PLAIN, &installed)
+        });
+    }
+
+    #[test]
+    fn status_names_the_release_the_daily_check_found_without_calling_it_a_problem() {
+        let found = DaemonStatus { update_available: Some("0.2.0".into()), ..sample_status() };
+        let text = status(Style::PLAIN, &found);
+        assert!(
+            text.contains(
+                "\n  update    0.2.0 is available: `chaveiro update stage` downloads it\n"
+            ),
+            "(update found): expected the update row | received:\n{text}"
+        );
+        assert!(
+            !text.contains("problems"),
+            "(update found): expected no problems section | received:\n{text}"
+        );
+        // An installed update waits for a restart, which matters more than the next one.
+        let both = DaemonStatus { update_installed: true, ..found.clone() };
+        let text = status(Style::PLAIN, &both);
+        assert!(
+            text.contains("installed; restart needed") && !text.contains("0.2.0 is available"),
+            "(installed and found): expected only the installed row | received:\n{text}"
+        );
+        assert_translated_around("status with an update found", &[], || {
+            status(Style::PLAIN, &found)
         });
     }
 

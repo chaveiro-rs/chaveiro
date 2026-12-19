@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "version": "0.2.0",
+  "channel": "stable",
+  "published_at": "2026-02-01T12:00:00Z",
+  "targets": {
+    "aarch64-apple-darwin": [
+      {
+        "kind": "app.tar.gz",
+        "url": "https://github.com/chaveiro-rs/chaveiro/releases/download/v0.2.0/chaveiro-0.2.0-aarch64-apple-darwin.tar.gz",
+        "sha256": "32a2d341d58d723dd26cafac7fe62452d8d53fddd405a9e8bc05c61518c3b178",
+        "size": 28
+      }
+    ],
+    "x86_64-pc-windows-msvc": [
+      {
+        "kind": "zip",
+        "url": "https://github.com/chaveiro-rs/chaveiro/releases/download/v0.2.0/chaveiro-0.2.0-x86_64-pc-windows-msvc.zip",
+        "sha256": "c76949865285191dfc5529b2df7bb38558a6ca31e4c118ef442085af1025b713",
+        "size": 30
+      }
+    ],
+    "x86_64-unknown-linux-gnu": [
+      {
+        "kind": "tar.gz",
+        "url": "https://github.com/chaveiro-rs/chaveiro/releases/download/v0.2.0/chaveiro-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+        "sha256": "6c0c6d91068b26406ccce59ee90a60286ab370a382d8c2e67e34228d0c6972dd",
+        "size": 32
+      }
+    ]
+  }
+}

@@ -404,6 +404,13 @@ one with `apt` or `dnf`, as above, and then run `chaveiro stop` and start the ag
 An install from a [package manager](#install-with-a-package-manager) updates with that
 manager, and then the same restart.
 
+To find out whether a newer release exists, run `chaveiro update check`; the agent does it
+once a day and `chaveiro status` says when one is waiting. `chaveiro update stage`
+downloads the release for this install and checks it against the signed manifest, without
+installing it. Both can be turned off with `[update] check = false`
+([configuration](configuration.md#update)). `stage` needs the install receipt that
+[Updates](command-line.md#updates) describes, which the release packages do not carry yet.
+
 ## Uninstall
 
 While the agent runs:

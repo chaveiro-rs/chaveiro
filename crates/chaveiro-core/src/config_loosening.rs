@@ -15,6 +15,9 @@
 //! |------------------------|------------------------------------------------------------|
 //! | `agent.burst`          | "allow this process" lasts longer                          |
 //! | `agent.allow_screen_capture` | it goes from `false` to `true`                     |
+//! | `update.check`         | it goes from `false` to `true`: the agent then asks the feed |
+//! | `update.channel`       | it goes from `stable` to `beta`: pre-releases are offered   |
+//! | `update.install`       | it goes from `ask` to `when-locked`: updates install unasked |
 //! | `vault`, `vaults.<name>` | the vault was not in the file before, or reads another source |
 //! | `….cli_gate`           | it asks for less, as a key's `gate` does                   |
 //! | `….lock_after`         | it is longer, or `never`                                   |
@@ -32,7 +35,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
-use crate::config::{Config, VaultConfig, default_file_key_policy};
+use crate::config::{
+    Config, UpdateChannel, UpdateConfig, UpdateInstall, VaultConfig, default_file_key_policy,
+};
 use crate::duration::format_duration;
 use crate::policy::{Gate, KeyPolicy, RelockEvent};
 use crate::policy_change::{PolicyChange, policy_changes};
@@ -94,6 +99,7 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         new.agent.allow_screen_capture.to_string(),
         new.agent.allow_screen_capture && !old.agent.allow_screen_capture,
     );
+    push_update_changes(&mut changes, &old.update, &new.update);
     let names = old.vaults.iter().chain(&new.vaults).map(|vault| vault.name.as_str());
     let mut seen = BTreeSet::new();
     for name in names.filter(|name| seen.insert(*name)) {
@@ -140,6 +146,56 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         before.push_changes_to(&after, table, &mut changes);
     }
     changes
+}
+
+/// Adds the changes of the `[update]` table: each of its settings that goes toward asking the
+/// feed, offering pre-releases or installing without being asked loosens.
+fn push_update_changes(changes: &mut Vec<SettingChange>, old: &UpdateConfig, new: &UpdateConfig) {
+    push_change(
+        changes,
+        "update.check".to_owned(),
+        old.check.to_string(),
+        new.check.to_string(),
+        new.check && !old.check,
+    );
+    push_change(
+        changes,
+        "update.channel".to_owned(),
+        old.channel.as_str().to_owned(),
+        new.channel.as_str().to_owned(),
+        new.channel == UpdateChannel::Beta && old.channel == UpdateChannel::Stable,
+    );
+    push_change(
+        changes,
+        "update.install".to_owned(),
+        old.install.as_str().to_owned(),
+        new.install.as_str().to_owned(),
+        new.install == UpdateInstall::WhenLocked && old.install == UpdateInstall::Ask,
+    );
+}
+
+/// The `[update]` settings no looser than `approved` or `wanted`: the check is on only when
+/// both have it on, the channel is `beta` only when both say so, and updates install on
+/// their own only when both allow it.
+#[must_use]
+pub fn stricter_update(approved: &UpdateConfig, wanted: &UpdateConfig) -> UpdateConfig {
+    let both = |one: bool, other: bool| one && other;
+    UpdateConfig {
+        check: both(approved.check, wanted.check),
+        channel: if approved.channel == UpdateChannel::Beta && wanted.channel == UpdateChannel::Beta
+        {
+            UpdateChannel::Beta
+        } else {
+            UpdateChannel::Stable
+        },
+        install: if approved.install == UpdateInstall::WhenLocked
+            && wanted.install == UpdateInstall::WhenLocked
+        {
+            UpdateInstall::WhenLocked
+        } else {
+            UpdateInstall::Ask
+        },
+    }
 }
 
 /// Adds the change of `setting` to `changes`, when there is one.
@@ -308,6 +364,8 @@ pub struct SecuritySettings {
     pub burst: Duration,
     /// `agent.allow_screen_capture`.
     pub allow_screen_capture: bool,
+    /// The `[update]` table.
+    pub update: UpdateConfig,
     /// The settings of each vault, by its name.
     pub vaults: BTreeMap<String, VaultSettings>,
     /// What each vault reads, by its name, as [`VaultSource::identity`] writes it.
@@ -330,6 +388,7 @@ impl SecuritySettings {
         Self {
             burst: config.agent.burst,
             allow_screen_capture: config.agent.allow_screen_capture,
+            update: config.update,
             vaults: config
                 .vaults
                 .iter()
@@ -371,6 +430,7 @@ impl SecuritySettings {
         Self {
             burst: approved.burst.min(wanted.burst),
             allow_screen_capture: approved.allow_screen_capture && wanted.allow_screen_capture,
+            update: stricter_update(&approved.update, &wanted.update),
             vaults: wanted
                 .vaults
                 .iter()
@@ -404,6 +464,7 @@ impl SecuritySettings {
     pub fn applied_to(&self, mut config: Config) -> Config {
         config.agent.burst = self.burst;
         config.agent.allow_screen_capture = self.allow_screen_capture;
+        config.update = self.update;
         for vault in &mut config.vaults {
             if let Some(settings) = self.vaults.get(&vault.name) {
                 settings.apply_to(vault);
@@ -552,6 +613,67 @@ mod tests {
         assert_eq!(
             changes(&on, VAULT),
             [row("vault.quick_unlock_login_password", "true", "false", false)]
+        );
+    }
+
+    /// The `[update]` table: asking the feed, offering pre-releases and installing without
+    /// being asked each loosen, and the move back tightens.
+    #[test]
+    fn the_update_settings_loosen_toward_asking_the_feed_beta_and_installing_unasked() {
+        let rows = [
+            ("update.check", "[update]\ncheck = false\n", "[update]\ncheck = true\n", true),
+            ("update.check", "[update]\ncheck = false\n", "", true),
+            ("update.check", "", "[update]\ncheck = false\n", false),
+            ("update.channel", "", "[update]\nchannel = \"beta\"\n", true),
+            ("update.channel", "[update]\nchannel = \"beta\"\n", "", false),
+            ("update.install", "", "[update]\ninstall = \"when-locked\"\n", true),
+            ("update.install", "[update]\ninstall = \"when-locked\"\n", "", false),
+        ];
+        for (setting, old, new, loosens) in rows {
+            let found = setting_changes(&config(old), &config(new));
+            assert_eq!(found.len(), 1, "({setting}: {old:?} -> {new:?}): expected one change");
+            assert_eq!(
+                (found[0].setting.as_str(), found[0].loosens),
+                (setting, loosens),
+                "({old:?} -> {new:?}): expected {setting} to loosen = {loosens} | received: {:?}",
+                found[0]
+            );
+        }
+        assert_eq!(changes("", "[update]\ncheck = true\nchannel = \"stable\"\n"), []);
+    }
+
+    #[test]
+    fn the_stricter_update_settings_loosen_nothing_against_either_side() {
+        let open = UpdateConfig {
+            check: true,
+            channel: UpdateChannel::Beta,
+            install: UpdateInstall::WhenLocked,
+        };
+        let shut = UpdateConfig {
+            check: false,
+            channel: UpdateChannel::Stable,
+            install: UpdateInstall::Ask,
+        };
+        assert_eq!(stricter_update(&open, &shut), shut);
+        assert_eq!(stricter_update(&shut, &open), shut);
+        assert_eq!(stricter_update(&open, &open), open);
+        assert_eq!(stricter_update(&shut, &shut), shut);
+        // One at a time, so each setting is held by its own rule.
+        let beta_only = UpdateConfig { channel: UpdateChannel::Beta, ..shut };
+        let check_only = UpdateConfig { check: true, ..shut };
+        assert_eq!(stricter_update(&beta_only, &check_only), shut);
+        // Applied to a configuration that wants the loose values, the approved ones win.
+        let approved = SecuritySettings::of(&config(""));
+        let wanted = SecuritySettings::of(&config(
+            "[update]\ncheck = true\nchannel = \"beta\"\ninstall = \"when-locked\"\n",
+        ));
+        let held = SecuritySettings::stricter(&approved, &wanted).applied_to(config(
+            "[update]\ncheck = true\nchannel = \"beta\"\ninstall = \"when-locked\"\n",
+        ));
+        assert_eq!(
+            held.update,
+            UpdateConfig::default(),
+            "(approved defaults against a file that loosens every [update] setting)"
         );
     }
 

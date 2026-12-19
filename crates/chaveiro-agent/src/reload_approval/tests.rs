@@ -54,6 +54,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, account: Option<FakeVaultAc
         tpm: None,
         authenticator: None,
         enclave: None,
+        update_check: None,
     };
     Daemon::start_replacing(&sandbox.options, replacements).unwrap()
 }

@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 use chaveiro_agent::arguments::{self, Invocation};
 use chaveiro_agent::daemon::{self, Daemon, Options, Replacements, StartError, StopReason};
+use chaveiro_agent::update_check::UpdateCheckPlan;
 use chaveiro_agent::{autostart_notice, check, diagnostics, hardening};
 use chaveiro_platform::console;
 use chaveiro_platform::environment::{self, LoaderStart};
@@ -206,7 +207,11 @@ fn main() -> ExitCode {
     }
     let options =
         Options { config_file: config_file.unwrap_or_else(|| paths.config_file()), paths, home };
-    let replacements = Replacements { system_log: open_system_log(), ..Replacements::default() };
+    let replacements = Replacements {
+        system_log: open_system_log(),
+        update_check: Some(UpdateCheckPlan::system()),
+        ..Replacements::default()
+    };
     match Daemon::start_replacing(&options, replacements) {
         Ok(daemon) => {
             // SIGTERM, Ctrl+C or a closing console end the daemon the way `chaveiro stop`
