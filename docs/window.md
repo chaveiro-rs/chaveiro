@@ -72,6 +72,13 @@ When an update replaced the agent's program while it ran, the agent's line in th
 says "Update installed, restart needed". It is not in the problems list: the agent works,
 and a restart (`chaveiro stop`, then start `chaveiro-agent`) loads the new version.
 
+When the agent's daily check found a newer release (`update_available` in its status, the
+one `chaveiro status` reports), the same line says "Update 0.2.0 available" under the
+agent's version, and the [Settings page](#settings) gains an **Updates** group with the
+version and the two commands to run in a terminal, `chaveiro update stage` and then
+`chaveiro update apply` ([Updates](command-line.md#updates)). It is not in the problems
+list either. The window installs nothing itself.
+
 **Vault.** Depending on the vault, one of:
 
 - a **Log in** button. With an `email` under `[vault]` in the configuration the agent uses
@@ -613,6 +620,8 @@ a log that cannot be read says why and offers **Try again**.
   what that gives up, and changing it with quick unlock on opens the dialog that makes a new
   key). Its server or database path is shown, not changed: the agent
   opens the vault when it starts, so that one is changed in the file, followed by a restart.
+- **Updates**, only while a newer release waits: its version, and the commands that fetch
+  and install it, which the window does not run.
 - **Security**, read only: whether the process protections are in effect, whether unlocked
   secrets are sealed, whether the configuration in force is checked against the one you
   approved, each problem the agent reports, and the path of the configuration file.
@@ -812,6 +821,7 @@ state:
 | `large` | 5,000 items and 5,000 audit records |
 | `policy-denied` | The `vault` fixture whose policy dialog is denied |
 | `write-denied` | The `vault` fixture whose first write dialog is denied |
+| `update-available` | The `vault` fixture on an agent that found release 0.2.0: the sidebar and the Settings page say so |
 | `quick-unlock` | A locked vault with quick unlock on |
 | `quick-unlock-unavailable` | Quick unlock where Windows Hello cannot run |
 | `keepass`, `keepass-locked` | A KeePass database, unlocked and locked: two logins (one with a one-time code), a note and two SSH keys. The window offers writes and no login or sync, edits an SSH key's name, notes, folder and policy, and the fixture refuses a login as the agent does. `keepass` also lists empty folders and one in the recycle bin (`folders.json`), and renames, moves, removes and restores them as the agent does, refusals included |

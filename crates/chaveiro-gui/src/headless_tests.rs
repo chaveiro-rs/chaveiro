@@ -484,7 +484,7 @@ fn walk_for(name: &str) -> Option<Vec<Step>> {
         "vault" => Some(typed_walk()),
         // The forms of the other kinds are not offered; the login ones are.
         "large" | "policy-denied" | "sync-problem" | "write-denied" | "old-item-types"
-        | "certificates" => Some(UNLOCKED_WALK.to_vec()),
+        | "certificates" | "update-available" => Some(UNLOCKED_WALK.to_vec()),
         "old-agent" => Some(old_agent_walk()),
         "locked" => Some(closed_walk("locked", |app| app.get_screen() == ui::Screen::Locked)),
         "logged-out" => {
@@ -1869,6 +1869,7 @@ every_screen_renders_on! {
     every_screen_renders_on_quick_unlock, every_screen_renders_on_quick_unlock_in_portuguese => "quick-unlock",
     every_screen_renders_on_quick_unlock_unavailable, every_screen_renders_on_quick_unlock_unavailable_in_portuguese => "quick-unlock-unavailable",
     every_screen_renders_on_sync_problem, every_screen_renders_on_sync_problem_in_portuguese => "sync-problem",
+    every_screen_renders_on_update_available, every_screen_renders_on_update_available_in_portuguese => "update-available",
     every_screen_renders_on_vault, every_screen_renders_on_vault_in_portuguese => "vault",
     every_screen_renders_on_write_denied, every_screen_renders_on_write_denied_in_portuguese => "write-denied",
 }
@@ -2164,6 +2165,97 @@ fn an_agent_older_than_quick_unlock_shows_no_toggle() {
     assert!(
         !window.window.global::<App>().get_quick_unlock_shown(),
         "(old-agent): expected no quick unlock toggle | received: one shown"
+    );
+}
+
+/// What the window of the fixture `name` says about an update, in `language`: the agent
+/// line's detail in the sidebar, and the label and value of every Settings row from the
+/// "Updates" heading to the next heading. Read from the window's properties, not measured:
+/// how the text wraps depends on the fonts of the machine, and the CI runners' differ.
+fn update_words_of_fixture(
+    name: &str,
+    language: chaveiro_i18n::Language,
+) -> (String, Vec<(String, String)>) {
+    chaveiro_i18n::with_language(language, || {
+        let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name);
+        let window =
+            FixtureWindow::open(&display, &directory).unwrap_or_else(|error| panic!("{error}"));
+        window
+            .settle("vault list, status read", |app| {
+                app.get_screen() == ui::Screen::Unlocked
+                    && app.get_item_count() > 0
+                    && !app.get_agent_line().is_empty()
+            })
+            .unwrap_or_else(|error| panic!("{error}"));
+        window.window.global::<Actions>().invoke_show_section(ui::Section::Settings);
+        window
+            .settle("settings", |app| app.get_settings_screen() == ui::SettingsScreen::Ready)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let failures = window.render_widths("settings");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let app = window.window.global::<App>();
+        let rows: Vec<(String, String)> = app
+            .get_settings_rows()
+            .iter()
+            .skip_while(|row| {
+                row.kind != ui::SettingKind::Heading || row.label != updates_heading(language)
+            })
+            .skip(1)
+            .take_while(|row| row.kind != ui::SettingKind::Heading)
+            .map(|row| (row.label.to_string(), row.value.to_string()))
+            .collect();
+        (app.get_agent_detail().to_string(), rows)
+    })
+}
+
+/// The "Updates" heading of the Settings page in `language`. Spelled out because the test
+/// binary has no catalog of its own to ask.
+const fn updates_heading(language: chaveiro_i18n::Language) -> &'static str {
+    match language {
+        chaveiro_i18n::Language::BrazilianPortuguese => "Atualizações",
+        _ => "Updates",
+    }
+}
+
+#[test]
+fn an_available_update_is_in_the_footer_and_on_the_settings_page_with_its_commands() {
+    let (detail, rows) =
+        update_words_of_fixture("update-available", chaveiro_i18n::Language::English);
+    assert_eq!(detail, "Update 0.2.0 available", "(sidebar agent line detail)");
+    assert_eq!(
+        rows,
+        [
+            ("Update available".to_owned(), "0.2.0".to_owned()),
+            ("Download it".to_owned(), "chaveiro update stage".to_owned()),
+            ("Then install it".to_owned(), "chaveiro update apply".to_owned()),
+        ],
+        "(Updates group of the Settings page): expected the version, then the two commands in \
+         order"
+    );
+}
+
+#[test]
+fn an_available_update_is_said_in_portuguese() {
+    let (detail, rows) =
+        update_words_of_fixture("update-available", chaveiro_i18n::Language::BrazilianPortuguese);
+    assert_eq!(detail, "Atualização 0.2.0 disponível", "(sidebar agent line detail)");
+    let commands: Vec<&str> = rows.iter().map(|(_, value)| value.as_str()).collect();
+    assert_eq!(
+        commands,
+        ["0.2.0", "chaveiro update stage", "chaveiro update apply"],
+        "(Updates group, Portuguese): expected the version and the commands untranslated"
+    );
+    assert_eq!(rows[0].0, "Atualização disponível", "(Updates group, Portuguese): label");
+}
+
+#[test]
+fn no_update_says_nothing_in_the_footer_or_on_the_settings_page() {
+    let (detail, rows) = update_words_of_fixture("vault", chaveiro_i18n::Language::English);
+    assert_eq!(detail, "", "(sidebar agent line detail): expected nothing without an update");
+    assert!(
+        rows.is_empty(),
+        "(Updates group): expected no rows without an update | received: {rows:?}"
     );
 }
 

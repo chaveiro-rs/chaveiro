@@ -1,0 +1,24 @@
+{
+  "version": "0.1.0",
+  "pid": 4242,
+  "started": "2026-12-08T08:02:11.000Z",
+  "uptime_seconds": 8130,
+  "config_file": "/home/ana/.config/chaveiro/config.toml",
+  "agent_endpoint": "/run/user/1000/chaveiro/agent.sock",
+  "identity_agent": "/run/user/1000/chaveiro/agent.sock",
+  "prompter": "/usr/bin/chaveiro-prompt",
+  "prompter_available": true,
+  "keys": 4,
+  "unlocked_keys": 2,
+  "update_available": "0.2.0",
+  "hardening": ["not_dumpable", "no_ptrace"],
+  "vault": {
+    "server": "https://vault.example.com",
+    "state": "unlocked",
+    "account": "ana@example.com",
+    "login_required": false,
+    "ssh_keys": 2,
+    "synced_seconds_ago": 420
+  },
+  "problems": []
+}
