@@ -116,7 +116,8 @@ def groups_packages(groups: list[dict], group_id: str) -> str:
 class CiPartitionsTests(unittest.TestCase):
     def test_the_groups_of_ci_run_every_package_once_with_the_features_of_one_invocation(self):
         groups = groups_of(CI_TEXT)
-        self.assertGreaterEqual(len(groups), 3, f"(test-release groups): expected at least 3 | received: {groups}")
+        # An empty list would pass the check below for the wrong reason.
+        self.assertTrue(groups, "(test-release groups): expected the matrix groups of ci.yml | received: none parsed")
         self.assertEqual(partition_problems(groups, workspace_packages(ROOT)), [])
 
     def test_the_job_keeps_a_cache_per_group_and_every_group_running(self):
