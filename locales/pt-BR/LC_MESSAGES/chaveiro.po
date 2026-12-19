@@ -335,6 +335,9 @@ msgstr "Quantos MiB de versões anteriores uma entrada guarda, de 0 a\n1024, ou 
 msgid "How many log entries to show (log; default 20)"
 msgstr "Quantas entradas do registro mostrar (log; padrão 20)"
 
+msgid "Look in this channel and not the one in config.toml, whose\n[update] table is then not read (update check)"
+msgstr "Procura neste canal e não no do config.toml, cuja\ntabela [update] então não é lida (update check)"
+
 msgid "Keep the key unlocked this long at most: 15m, 8h, session\n(ssh unlock; default: as its policy says)"
 msgstr "Mantém a chave desbloqueada por no máximo este tempo: 15m, 8h,\nsession (ssh unlock; padrão: o que a política dela diz)"
 

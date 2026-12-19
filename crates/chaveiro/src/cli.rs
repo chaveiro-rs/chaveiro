@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 
+use chaveiro_core::config::UpdateChannel;
 use chaveiro_core::policy::Retention;
 use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::tr;
@@ -508,6 +509,11 @@ pub fn usage() -> String {
         ),
         ("  -n, --lines <n>", tr!("How many log entries to show (log; default 20)")),
         (
+            "      --channel <stable | beta>",
+            tr!("Look in this channel and not the one in config.toml, whose\n\
+                 [update] table is then not read (update check)"),
+        ),
+        (
             "      --for <time>",
             tr!("Keep the key unlocked this long at most: 15m, 8h, session\n\
                  (ssh unlock; default: as its policy says)"),
@@ -908,7 +914,11 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateAction {
     /// Look at the feed and say whether a newer release is out.
-    Check,
+    Check {
+        /// The channel to look at in place of the configuration file's `[update]` table, as
+        /// the agent gives the one it has in effect (`--channel`).
+        channel: Option<UpdateChannel>,
+    },
     /// Check, and download the newer release for this install, checked against the signed
     /// manifest, without installing it.
     Stage,
@@ -2526,6 +2536,7 @@ pub fn parse_invocation(
     let (mut force, mut ansi_code_page) = (false, false);
     let mut lines: Option<u32> = None;
     let mut keep_for: Option<String> = None;
+    let mut update_channel: Option<UpdateChannel> = None;
     let mut write = WriteOptions::default();
     let mut ssh_key = SshKeyOptions::default();
     let mut settings = SettingsOptions::default();
@@ -2662,6 +2673,17 @@ pub fn parse_invocation(
                     format!("(--lines): expected a number from 1 up | received: {text:?}")
                 })?);
             }
+            Long("channel") => {
+                let value = parser.value().map_err(|_| {
+                    "(--channel): expected stable or beta after it | received: nothing".to_owned()
+                })?;
+                update_channel = Some(
+                    value
+                        .to_string_lossy()
+                        .parse()
+                        .map_err(|error: String| format!("(--channel): {error}"))?,
+                );
+            }
             Long("for") => {
                 let value = parser.value().map_err(|_| {
                     "(--for): expected a time after it | received: nothing".to_owned()
@@ -2671,7 +2693,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -2919,7 +2941,9 @@ pub fn parse_invocation(
         ["autostart"] => Command::Autostart(AutostartAction::Status),
         ["autostart", "enable"] => Command::Autostart(AutostartAction::Enable),
         ["autostart", "disable"] => Command::Autostart(AutostartAction::Disable),
-        ["update", "check"] => Command::Update { action: UpdateAction::Check, json },
+        ["update", "check"] => {
+            Command::Update { action: UpdateAction::Check { channel: update_channel.take() }, json }
+        }
         ["update", "stage"] => Command::Update { action: UpdateAction::Stage, json },
         _ => {
             return Err(command_error(&words, last_bare_secret.as_ref()));
@@ -3044,6 +3068,9 @@ pub fn parse_invocation(
     }
     if api_key && !matches!(command, Command::VaultLoginApiKey { .. }) {
         return Err(option_misplaced("--api-key", "vault login", &words));
+    }
+    if update_channel.is_some() {
+        return Err(option_misplaced("--channel", "update check", &words));
     }
     if keep_for.is_some() && !matches!(command, Command::SshUnlock { .. }) {
         return Err(option_misplaced("--for", "ssh unlock", &words));
@@ -3245,7 +3272,7 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&[&str], Command); 51] = [
+        let cases: [(&[&str], Command); 53] = [
             (&["stop", "--force"], Command::ForceStop { ansi_code_page: false }),
             (&["--force", "stop"], Command::ForceStop { ansi_code_page: false }),
             (&["stop", "--force", "--ansi-code-page"], Command::ForceStop { ansi_code_page: true }),
@@ -3307,11 +3334,28 @@ mod tests {
             (&["autostart"], Command::Autostart(AutostartAction::Status)),
             (&["autostart", "enable"], Command::Autostart(AutostartAction::Enable)),
             (&["autostart", "disable"], Command::Autostart(AutostartAction::Disable)),
-            (&["update", "check"], Command::Update { action: UpdateAction::Check, json: false }),
+            (
+                &["update", "check"],
+                Command::Update { action: UpdateAction::Check { channel: None }, json: false },
+            ),
             (&["update", "stage"], Command::Update { action: UpdateAction::Stage, json: false }),
             (
                 &["update", "check", "--json"],
-                Command::Update { action: UpdateAction::Check, json: true },
+                Command::Update { action: UpdateAction::Check { channel: None }, json: true },
+            ),
+            (
+                &["update", "check", "--channel", "beta"],
+                Command::Update {
+                    action: UpdateAction::Check { channel: Some(UpdateChannel::Beta) },
+                    json: false,
+                },
+            ),
+            (
+                &["update", "check", "--channel=stable", "--json"],
+                Command::Update {
+                    action: UpdateAction::Check { channel: Some(UpdateChannel::Stable) },
+                    json: true,
+                },
             ),
             (&[], Command::Help),
             (&["help"], Command::Help),
@@ -3490,6 +3534,18 @@ mod tests {
         assert_eq!(
             parse_all(&["log", "-n"]).unwrap_err(),
             "(--lines): expected a number after it | received: nothing"
+        );
+        assert_eq!(
+            parse_all(&["update", "check", "--channel", "nightly"]).unwrap_err(),
+            "(--channel): expected \"stable\" or \"beta\" | received: \"nightly\""
+        );
+        assert_eq!(
+            parse_all(&["update", "check", "--channel"]).unwrap_err(),
+            "(--channel): expected stable or beta after it | received: nothing"
+        );
+        assert_eq!(
+            parse_all(&["update", "stage", "--channel", "beta"]).unwrap_err(),
+            "(--channel): expected it with update check | received: it with update stage"
         );
         for time in ["never", "0s", "soon", "-1h"] {
             assert_eq!(
@@ -3803,6 +3859,7 @@ mod tests {
             "--json",
             "--public",
             "--lines",
+            "--channel <stable | beta>",
             "--version",
             "--help",
         ]

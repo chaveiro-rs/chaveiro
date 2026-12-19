@@ -4377,7 +4377,7 @@ mod tests {
             Command::Version,
             Command::SshSetup,
             Command::Autostart(AutostartAction::Enable),
-            Command::Update { action: UpdateAction::Check, json: false },
+            Command::Update { action: UpdateAction::Check { channel: None }, json: false },
             Command::Update { action: UpdateAction::Stage, json: true },
             Command::ForceStop { ansi_code_page: false },
             Command::VaultGenerate { rules: PasswordRules::default() },

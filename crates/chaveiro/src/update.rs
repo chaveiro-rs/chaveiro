@@ -78,7 +78,7 @@ pub fn load_settings(config_file: &Path) -> Result<UpdateConfig, String> {
 /// A message naming what failed.
 pub fn execute(action: UpdateAction, json: bool, paths: &Paths) -> Result<String, String> {
     let config_file = paths.config_file();
-    let settings = load_settings(&config_file)?;
+    let settings = settings_for(action, || load_settings(&config_file))?;
     let executable = crate::autostart::running_executable()
         .map_err(|error| format!("(current executable): expected its path | received: {error}"))?;
     let signers = TrustedSigners::embedded();
@@ -100,6 +100,29 @@ pub fn execute(action: UpdateAction, json: bool, paths: &Paths) -> Result<String
     )
 }
 
+/// The `[update]` settings a run uses.
+///
+/// `chaveiro update check --channel <channel>` is how the agent asks for its daily check: the
+/// agent has its own idea of the file (`--config`) and of which of its settings were
+/// approved, and a child that read the default file instead could look in another channel
+/// or find the check off. So the flag stands for the whole table, with the check on and the
+/// channel as given, and `load` is not called.
+///
+/// # Errors
+///
+/// What `load` says, when it is called.
+pub fn settings_for(
+    action: UpdateAction,
+    load: impl FnOnce() -> Result<UpdateConfig, String>,
+) -> Result<UpdateConfig, String> {
+    match action {
+        UpdateAction::Check { channel: Some(channel) } => {
+            Ok(UpdateConfig { check: true, channel, ..UpdateConfig::default() })
+        }
+        UpdateAction::Check { channel: None } | UpdateAction::Stage => load(),
+    }
+}
+
 /// Carries out `chaveiro update <action>` against `context`.
 ///
 /// # Errors
@@ -115,7 +138,7 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     // Looked at before any request: an install this program does not own is not updated, and
     // asking the feed would only suggest otherwise.
     let receipt = match action {
-        UpdateAction::Check => None,
+        UpdateAction::Check { .. } => None,
         UpdateAction::Stage => {
             let path = receipt_path(context.executable);
             match read_receipt(&path, context.target).map_err(|error| error.to_string())? {
@@ -339,8 +362,9 @@ mod tests {
         let key = TestKey::from_seed(1);
         let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
         let machine = Machine::new("cli-check", Some(TAR_GZ_RECEIPT));
-        let text =
-            machine.run(UpdateAction::Check, false, UpdateConfig::default(), &key, &feed).unwrap();
+        let text = machine
+            .run(UpdateAction::Check { channel: None }, false, UpdateConfig::default(), &key, &feed)
+            .unwrap();
         assert!(
             text.starts_with("chaveiro 0.2.0 is available; 0.1.0 is installed.\nPublished 2026-02-01T12:00:00Z, signed by chaveiro-sign."),
             "(update check): expected the release named | received: {text}"
@@ -358,7 +382,7 @@ mod tests {
         let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
         let machine = Machine::new("cli-lock", Some(TAR_GZ_RECEIPT));
         let held = UpdateStore::new(machine.state.path()).try_lock().unwrap().unwrap();
-        for action in [UpdateAction::Check, UpdateAction::Stage] {
+        for action in [UpdateAction::Check { channel: None }, UpdateAction::Stage] {
             let error =
                 machine.run(action, false, UpdateConfig::default(), &key, &feed).unwrap_err();
             assert!(
@@ -369,7 +393,28 @@ mod tests {
         }
         assert_eq!(feed.requests(), Vec::<String>::new(), "(locked out): expected no request");
         drop(held);
-        machine.run(UpdateAction::Check, false, UpdateConfig::default(), &key, &feed).unwrap();
+        machine
+            .run(UpdateAction::Check { channel: None }, false, UpdateConfig::default(), &key, &feed)
+            .unwrap();
+    }
+
+    #[test]
+    fn the_channel_of_the_agent_replaces_the_configuration_file_and_nothing_else_does() {
+        let unread = || -> Result<UpdateConfig, String> {
+            Err("(config.toml): expected it not to be read".to_owned())
+        };
+        for channel in [UpdateChannel::Stable, UpdateChannel::Beta] {
+            assert_eq!(
+                settings_for(UpdateAction::Check { channel: Some(channel) }, unread),
+                Ok(UpdateConfig { check: true, channel, ..UpdateConfig::default() }),
+                "(update check --channel {}): expected the check on in that channel",
+                channel.as_str()
+            );
+        }
+        let in_the_file = UpdateConfig { channel: UpdateChannel::Beta, ..UpdateConfig::default() };
+        for action in [UpdateAction::Check { channel: None }, UpdateAction::Stage] {
+            assert_eq!(settings_for(action, || Ok(in_the_file)), Ok(in_the_file));
+        }
     }
 
     #[test]
@@ -377,8 +422,9 @@ mod tests {
         let key = TestKey::from_seed(1);
         let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
         let machine = Machine::new("cli-check-json", None);
-        let text =
-            machine.run(UpdateAction::Check, true, UpdateConfig::default(), &key, &feed).unwrap();
+        let text = machine
+            .run(UpdateAction::Check { channel: None }, true, UpdateConfig::default(), &key, &feed)
+            .unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             value,
@@ -403,7 +449,7 @@ mod tests {
         let context_run = |installed: &'static str| {
             let executable = machine.install.path().join("chaveiro");
             run(
-                UpdateAction::Check,
+                UpdateAction::Check { channel: None },
                 false,
                 &UpdateRun {
                     settings,
@@ -432,14 +478,15 @@ mod tests {
         let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
         let machine = Machine::new("cli-off", Some(TAR_GZ_RECEIPT));
         let off = UpdateConfig { check: false, ..UpdateConfig::default() };
-        for action in [UpdateAction::Check, UpdateAction::Stage] {
+        for action in [UpdateAction::Check { channel: None }, UpdateAction::Stage] {
             let text = machine.run(action, false, off, &key, &feed).unwrap();
             assert_eq!(
                 text,
                 "Update checks are off ([update] check = false in /home/ana/.config/chaveiro/config.toml). Nothing was requested.\n"
             );
         }
-        let json_text = machine.run(UpdateAction::Check, true, off, &key, &feed).unwrap();
+        let json_text =
+            machine.run(UpdateAction::Check { channel: None }, true, off, &key, &feed).unwrap();
         assert!(json_text.contains("\"state\":\"disabled\""), "{json_text}");
         assert_eq!(feed.requests(), Vec::<String>::new(), "(check = false): expected no request");
     }
@@ -498,7 +545,7 @@ mod tests {
         );
         let machine = Machine::new("cli-down", None);
         let error = machine
-            .run(UpdateAction::Check, false, UpdateConfig::default(), &key, &down)
+            .run(UpdateAction::Check { channel: None }, false, UpdateConfig::default(), &key, &down)
             .unwrap_err();
         assert_eq!(
             error,

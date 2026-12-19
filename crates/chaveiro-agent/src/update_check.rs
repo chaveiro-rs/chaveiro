@@ -4,18 +4,23 @@
 //!
 //! The agent holds unlocked keys, so it contains no network code: it does not link the HTTPS
 //! source of `chaveiro-update`. Once a day it starts `chaveiro update check` beside its own
-//! program, which asks the feed, verifies the signed manifest and keeps what it found in the
-//! state directory. The agent only reads that back: `available_version` verifies the kept
+//! program with the channel the agent has in effect, which asks the feed, verifies the signed
+//! manifest and keeps what it found in the state directory. The agent only reads that back: `available_version` verifies the kept
 //! manifest again with the keys built into this program, so a file another program put in
 //! the state directory is not reported.
 //!
+//! The agent writes the time of the attempt itself, under the update lock, before it starts the
+//! child: a child that fails, hangs or reads another configuration file does not make the
+//! agent start it again every hour.
+//!
 //! With `[update] check = false` the agent starts nothing and reports nothing.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chaveiro_core::config::UpdateConfig;
+use chaveiro_core::config::{UpdateChannel, UpdateConfig};
 use chaveiro_platform::process::ChildRequest;
 use chaveiro_update::check::{check_is_due, stored_update};
 use chaveiro_update::signers::TrustedSigners;
@@ -38,12 +43,12 @@ const LONGEST_CHECK: Duration = Duration::from_secs(5 * 60);
 
 /// Runs one `chaveiro update check`.
 pub trait UpdateCheckRunner: Send + Sync {
-    /// Runs the check to its end.
+    /// Runs the check of `channel` to its end.
     ///
     /// # Errors
     ///
     /// Why the check did not run or did not succeed, for the diagnostics.
-    fn run_check(&self) -> Result<(), String>;
+    fn run_check(&self, channel: UpdateChannel) -> Result<(), String>;
 }
 
 /// Starts `chaveiro update check` as a child process, and waits for it.
@@ -63,15 +68,22 @@ impl ProgramUpdateCheck {
     fn new(program: PathBuf, longest: Duration) -> Self {
         Self { program, longest }
     }
+
+    /// The arguments of the child. The channel is given outright: the child would otherwise
+    /// read the default configuration file, which is not the one an agent started with
+    /// `--config` reads, and not the settings the agent has approved.
+    fn arguments(channel: UpdateChannel) -> [OsString; 4] {
+        ["update".into(), "check".into(), "--channel".into(), channel.as_str().into()]
+    }
 }
 
 impl UpdateCheckRunner for ProgramUpdateCheck {
-    fn run_check(&self) -> Result<(), String> {
+    fn run_check(&self, channel: UpdateChannel) -> Result<(), String> {
         let shown = self.program.display();
         // Null streams: the check keeps its result in the state directory, and what it
         // would print is for a person at a terminal.
         let mut child =
-            ChildRequest::new(&self.program).args(["update", "check"]).spawn().map_err(
+            ChildRequest::new(&self.program).args(Self::arguments(channel)).spawn().map_err(
                 |error| format!("({shown}): expected the program to start | received: {error}"),
             )?;
         let started = Instant::now();
@@ -142,6 +154,8 @@ pub(crate) enum Look {
     Off,
     /// The last check began less than a day ago.
     NotDue,
+    /// Another `chaveiro update` holds the update lock; the next look tries again.
+    Busy,
     /// The check ran and succeeded.
     Checked,
     /// The check could not run or failed, with why.
@@ -149,7 +163,7 @@ pub(crate) enum Look {
 }
 
 /// Starts the check when it is due, `settings` allow it, and `store` can say when the last
-/// one began.
+/// one began. The attempt is recorded before the child starts.
 pub(crate) fn look_at_schedule(
     settings: &UpdateConfig,
     store: &UpdateStore,
@@ -168,10 +182,28 @@ pub(crate) fn look_at_schedule(
     if !check_is_due(last_attempt, now) {
         return Look::NotDue;
     }
-    match runner.run_check() {
+    match record_attempt(store, now) {
+        Ok(true) => {}
+        Ok(false) => return Look::Busy,
+        Err(error) => return Look::Failed(error),
+    }
+    match runner.run_check(settings.channel) {
         Ok(()) => Look::Checked,
         Err(error) => Look::Failed(error),
     }
+}
+
+/// Writes `now` as the time of the last attempt, under the update lock, which is released
+/// before the child needs it. `Ok(false)` when another process holds the lock.
+fn record_attempt(store: &UpdateStore, now: SystemTime) -> Result<bool, String> {
+    let Some(_lock) = store.try_lock().map_err(|error| error.to_string())? else {
+        return Ok(false);
+    };
+    // Read again under the lock: the check that just ended may have written a newer state.
+    let mut state = store.load_state().map_err(|error| error.to_string())?;
+    state.last_attempt = now.duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs());
+    store.save_state(&state).map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 /// The version of a newer release the last check found, for `chaveiro status`.
@@ -238,26 +270,45 @@ mod tests {
         UNIX_EPOCH + Duration::from_secs(NOW)
     }
 
-    /// A runner that counts its runs, and answers as told.
+    /// A runner that counts its runs, remembers the channel and the recorded attempt it was
+    /// started with, and answers as told. It never writes the attempt itself: that is the
+    /// agent's to write before it starts the child.
     #[derive(Default)]
     struct CountingRunner {
         runs: AtomicUsize,
         answer: Mutex<Option<String>>,
+        /// The state directory, to read the attempt as the child finds it.
+        state: Option<Arc<TempState>>,
+        started_with: Mutex<Vec<(UpdateChannel, Option<u64>)>>,
     }
 
     impl CountingRunner {
         fn failing(error: &str) -> Self {
-            Self { runs: AtomicUsize::new(0), answer: Mutex::new(Some(error.to_owned())) }
+            Self { answer: Mutex::new(Some(error.to_owned())), ..Self::default() }
+        }
+
+        fn watching(state: &Arc<TempState>) -> Self {
+            Self { state: Some(Arc::clone(state)), ..Self::default() }
         }
 
         fn runs(&self) -> usize {
             self.runs.load(Ordering::SeqCst)
         }
+
+        fn started_with(&self) -> Vec<(UpdateChannel, Option<u64>)> {
+            self.started_with.lock().unwrap().clone()
+        }
     }
 
     impl UpdateCheckRunner for CountingRunner {
-        fn run_check(&self) -> Result<(), String> {
+        fn run_check(&self, channel: UpdateChannel) -> Result<(), String> {
             self.runs.fetch_add(1, Ordering::SeqCst);
+            let attempt = self
+                .state
+                .as_ref()
+                .and_then(|state| state.store().load_state().ok())
+                .and_then(|state| state.last_attempt);
+            self.started_with.lock().unwrap().push((channel, attempt));
             match self.answer.lock().unwrap().clone() {
                 Some(error) => Err(error),
                 None => Ok(()),
@@ -317,6 +368,81 @@ mod tests {
             "(damaged state file): expected a failure naming the file | received: {look:?}"
         );
         assert_eq!(runner.runs(), 0, "(damaged state file): expected no run");
+
+        // A `seen` entry that cannot be read back stops it as well.
+        std::fs::write(
+            state.store().state_file(),
+            br#"{"seen":{"stable":{"version":"x","published_at":"2026-02-01T12:00:00Z"}}}"#,
+        )
+        .unwrap();
+        let look = look_at_schedule(&settings, &state.store(), now(), &runner);
+        assert!(
+            matches!(&look, Look::Failed(error) if error.contains("seen.version")),
+            "(unreadable seen.version): expected a failure naming the field | received: {look:?}"
+        );
+        assert_eq!(runner.runs(), 0, "(unreadable seen.version): expected no run");
+    }
+
+    #[test]
+    fn the_child_gets_the_agents_channel_and_finds_the_attempt_already_recorded() {
+        let state = Arc::new(TempState::new("agent-schedule-channel"));
+        let beta = UpdateConfig { channel: UpdateChannel::Beta, ..UpdateConfig::default() };
+        let runner = CountingRunner::watching(&state);
+
+        assert_eq!(look_at_schedule(&beta, &state.store(), now(), &runner), Look::Checked);
+        assert_eq!(
+            runner.started_with(),
+            [(UpdateChannel::Beta, Some(NOW))],
+            "(child started): expected the agent's channel and the attempt written before it"
+        );
+    }
+
+    #[test]
+    fn a_child_that_fails_is_not_started_again_before_the_day_is_out() {
+        let state = Arc::new(TempState::new("agent-schedule-failed-once"));
+        let settings = UpdateConfig::default();
+        // The child ends without writing anything, as one that reads another configuration
+        // file and finds the check off does.
+        let runner = CountingRunner::failing("(chaveiro update check): expected exit status 0");
+        assert!(matches!(
+            look_at_schedule(&settings, &state.store(), now(), &runner),
+            Look::Failed(_)
+        ));
+        let an_hour_later = now() + Duration::from_secs(60 * 60);
+        assert_eq!(
+            look_at_schedule(&settings, &state.store(), an_hour_later, &runner),
+            Look::NotDue
+        );
+        assert_eq!(runner.runs(), 1, "(an hour after a failed child): expected no second start");
+    }
+
+    #[test]
+    fn nothing_is_started_while_another_update_run_holds_the_lock() {
+        let state = TempState::new("agent-schedule-busy");
+        let runner = CountingRunner::default();
+        let held = state.store().try_lock().unwrap().unwrap();
+        assert_eq!(
+            look_at_schedule(&UpdateConfig::default(), &state.store(), now(), &runner),
+            Look::Busy
+        );
+        assert_eq!(runner.runs(), 0, "(lock held elsewhere): expected no child");
+        assert_eq!(state.store().load_state().unwrap().last_attempt, None);
+        drop(held);
+        assert_eq!(
+            look_at_schedule(&UpdateConfig::default(), &state.store(), now(), &runner),
+            Look::Checked
+        );
+    }
+
+    #[test]
+    fn the_child_is_started_with_the_channel_on_its_command_line() {
+        for (channel, name) in [(UpdateChannel::Stable, "stable"), (UpdateChannel::Beta, "beta")] {
+            assert_eq!(
+                ProgramUpdateCheck::arguments(channel),
+                ["update", "check", "--channel", name].map(OsString::from),
+                "(arguments for {name}): expected `update check --channel {name}`"
+            );
+        }
     }
 
     fn kept_release(state: &TempState, key: &TestKey, version: &str) {
@@ -380,20 +506,15 @@ mod tests {
         }
     }
 
-    /// A runner that shares its count with the test and writes the attempt as the real
-    /// check does, so that the next look finds it done.
+    /// A runner that shares its count with the test. It writes nothing: the next look finds
+    /// the check done only because the agent recorded the attempt.
     struct RecordingRunner {
         runs: Arc<AtomicUsize>,
-        state: Arc<TempState>,
     }
 
     impl UpdateCheckRunner for RecordingRunner {
-        fn run_check(&self) -> Result<(), String> {
+        fn run_check(&self, _channel: UpdateChannel) -> Result<(), String> {
             self.runs.fetch_add(1, Ordering::SeqCst);
-            state_attempted_at(
-                &self.state,
-                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
-            );
             Ok(())
         }
     }
@@ -411,10 +532,7 @@ mod tests {
         start(
             Arc::clone(&schedule),
             UpdateCheckPlan {
-                runner: Box::new(RecordingRunner {
-                    runs: Arc::clone(&runs),
-                    state: Arc::clone(&state),
-                }),
+                runner: Box::new(RecordingRunner { runs: Arc::clone(&runs) }),
                 first_look_after: Duration::ZERO,
                 look_every: Duration::from_millis(10),
             },
@@ -446,14 +564,15 @@ mod tests {
                 .unwrap_or_else(|| panic!("(program {name}): expected it in /bin or /usr/bin"))
         };
         let long = Duration::from_secs(30);
-        assert_eq!(ProgramUpdateCheck::new(found("true"), long).run_check(), Ok(()));
-        let failed = ProgramUpdateCheck::new(found("false"), long).run_check().unwrap_err();
+        let stable = UpdateChannel::Stable;
+        assert_eq!(ProgramUpdateCheck::new(found("true"), long).run_check(stable), Ok(()));
+        let failed = ProgramUpdateCheck::new(found("false"), long).run_check(stable).unwrap_err();
         assert!(
             failed.contains("expected exit status 0"),
             "(program false): expected the exit status named | received: {failed}"
         );
         let missing = ProgramUpdateCheck::new(PathBuf::from("/nonexistent/chaveiro"), long)
-            .run_check()
+            .run_check(stable)
             .unwrap_err();
         assert!(
             missing.contains("expected the program to start"),

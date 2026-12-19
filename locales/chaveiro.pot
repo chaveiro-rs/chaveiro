@@ -444,6 +444,10 @@ msgid "How many log entries to show (log; default 20)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Look in this channel and not the one in config.toml, whose\n[update] table is then not read (update check)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Keep the key unlocked this long at most: 15m, 8h, session\n(ssh unlock; default: as its policy says)"
 msgstr ""
 
