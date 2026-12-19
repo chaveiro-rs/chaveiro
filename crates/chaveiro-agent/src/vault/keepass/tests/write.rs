@@ -487,19 +487,7 @@ mod through_the_daemon {
         let replacements = Replacements {
             approver: Some(Box::new(dialog.clone())),
             vault_account: Some(Box::new(account)),
-            named_vault_accounts: Default::default(),
-            unopenable_vaults: Default::default(),
-            window_launcher: None,
-            quick_unlock_system: None,
-            system_log: None,
-            display_finder: None,
-            executable: None,
-            idle_clock: None,
-            tpm: None,
-            authenticator: None,
-            enclave: None,
-            update_check: None,
-            version: None,
+            ..Replacements::default()
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let requester = Requester::default();

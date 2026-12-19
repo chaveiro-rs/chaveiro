@@ -2426,19 +2426,7 @@ pub(crate) mod tests {
         let replacements = Replacements {
             approver: headless(),
             vault_account: Some(Box::new(account)),
-            named_vault_accounts: Default::default(),
-            unopenable_vaults: Default::default(),
-            window_launcher: None,
-            quick_unlock_system: None,
-            system_log: None,
-            display_finder: None,
-            executable: None,
-            idle_clock: None,
-            tpm: None,
-            authenticator: None,
-            enclave: None,
-            update_check: None,
-            version: None,
+            ..Replacements::default()
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -2706,19 +2694,8 @@ pub(crate) mod tests {
         let replacements = Replacements {
             approver: scripted(script),
             vault_account: Some(Box::new(account)),
-            named_vault_accounts: Default::default(),
-            unopenable_vaults: Default::default(),
             window_launcher,
-            quick_unlock_system: None,
-            system_log: None,
-            display_finder: None,
-            executable: None,
-            idle_clock: None,
-            tpm: None,
-            authenticator: None,
-            enclave: None,
-            update_check: None,
-            version: None,
+            ..Replacements::default()
         };
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
@@ -3097,20 +3074,7 @@ pub(crate) mod tests {
         // No account in the vault's place: the daemon opens what the configuration names.
         let replacements = Replacements {
             approver: scripted("secret:fixture-password"),
-            vault_account: None,
-            named_vault_accounts: Default::default(),
-            unopenable_vaults: Default::default(),
-            window_launcher: None,
-            quick_unlock_system: None,
-            system_log: None,
-            display_finder: None,
-            executable: None,
-            idle_clock: None,
-            tpm: None,
-            authenticator: None,
-            enclave: None,
-            update_check: None,
-            version: None,
+            ..Replacements::default()
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let vault = daemon.state.default_vault().unwrap();
@@ -3186,20 +3150,7 @@ pub(crate) mod tests {
         let sandbox = Sandbox::new("keepass-missing", &config);
         let replacements = Replacements {
             approver: scripted("secret:fixture-password"),
-            vault_account: None,
-            named_vault_accounts: Default::default(),
-            unopenable_vaults: Default::default(),
-            window_launcher: None,
-            quick_unlock_system: None,
-            system_log: None,
-            display_finder: None,
-            executable: None,
-            idle_clock: None,
-            tpm: None,
-            authenticator: None,
-            enclave: None,
-            update_check: None,
-            version: None,
+            ..Replacements::default()
         };
         let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let mut control = sandbox.control();
