@@ -17,9 +17,17 @@
 //! * [`Placement::Bundle`], the macOS `Chaveiro.app`: the whole bundle directory.
 //!
 //! Everything is unpacked first into a directory beside the install, so that the renames
-//! stay on one file system. The old files are renamed into that directory, the new ones
-//! renamed into place, and the directory removed. If a rename fails, the ones done are
-//! undone in reverse order, so a failed update leaves the old install.
+//! stay on one file system. Where the system can swap two paths in one step
+//! ([`chaveiro_platform::self_update::exchange`]: Linux and macOS on most file systems) each
+//! program is swapped with its new file, so that no program is ever missing; elsewhere the old
+//! file is renamed aside and the new one renamed into place. The directory is removed at the
+//! end. If a step fails, the ones done are undone in reverse order, so a failed update leaves
+//! the old install; if an undo fails as well, the directory is kept with the old files in it,
+//! and the error says so.
+//!
+//! A run that was killed leaves its directory behind (`.chaveiro-update-*`). The next one
+//! sweeps those first, and puts back a program that the install is missing from the old files
+//! one of them holds.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -27,6 +35,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use chaveiro_platform::self_update::exchange;
 use flate2::read::GzDecoder;
 
 use crate::receipt::RECEIPT_FILE;
@@ -110,6 +119,15 @@ impl std::error::Error for ReplaceError {}
 /// One rename the replacement makes, kept to undo it.
 type Rename<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 
+/// Two paths swapped in one step, or [`io::ErrorKind::Unsupported`].
+type Exchange<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
+
+/// The two ways the replacement moves files, which a test replaces with ones that fail.
+struct Moves<'a> {
+    rename: Rename<'a>,
+    exchange: Exchange<'a>,
+}
+
 /// The name of the archive in messages: its bytes come from memory, so there is no path.
 const ARCHIVE_NAME: &str = "downloaded archive";
 
@@ -128,7 +146,13 @@ pub fn replace_from_archive(
     placement: &Placement,
     limits: Limits,
 ) -> Result<Replaced, ReplaceError> {
-    replace_with(archive, root, placement, limits, &|from, to| fs::rename(from, to))
+    replace_with(
+        archive,
+        root,
+        placement,
+        limits,
+        &Moves { rename: &|from, to| fs::rename(from, to), exchange: &exchange },
+    )
 }
 
 /// [`replace_from_archive`] with the rename given, so that a test can make one fail.
@@ -137,7 +161,7 @@ fn replace_with(
     root: &str,
     placement: &Placement,
     limits: Limits,
-    rename: Rename<'_>,
+    moves: &Moves<'_>,
 ) -> Result<Replaced, ReplaceError> {
     let (parent, installed_name) = match placement {
         Placement::Programs { directory } => (directory.clone(), None),
@@ -152,10 +176,11 @@ fn replace_with(
             (parent.to_path_buf(), name)
         }
     };
+    sweep_leftovers(&parent);
     let work = make_work_directory(&parent)?;
     let result =
         unpack(archive, root, placement, limits, &work).map_err(Failed::clean).and_then(|names| {
-            swap_in(&work, &parent, placement, installed_name.as_deref(), &names, rename)
+            swap_in(&work, &parent, placement, installed_name.as_deref(), &names, moves)
         });
     match result {
         Ok(names) => {
@@ -189,10 +214,44 @@ impl Failed {
     }
 }
 
+/// The name every work directory starts with.
+const WORK_PREFIX: &str = ".chaveiro-update-";
+
+/// Removes the work directories that an earlier, killed run left in `parent`, first putting
+/// back every program the install is missing from the old files such a directory kept in
+/// `previous/` (a kill between the two renames of a swap leaves exactly that). A directory
+/// is only looked at when it is one; a link by that name is left alone.
+///
+/// Best effort: whatever cannot be read or moved stays where it is, and the replacement goes
+/// on, because it makes a work directory of its own.
+fn sweep_leftovers(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_text) = name.to_str() else { continue };
+        if !name_text.starts_with(WORK_PREFIX) {
+            continue;
+        }
+        let leftover = entry.path();
+        if !fs::symlink_metadata(&leftover).is_ok_and(|metadata| metadata.is_dir()) {
+            continue;
+        }
+        if let Ok(kept) = fs::read_dir(leftover.join("previous")) {
+            for old in kept.flatten() {
+                let installed = parent.join(old.file_name());
+                if fs::symlink_metadata(&installed).is_err() {
+                    let _ = fs::rename(old.path(), &installed);
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&leftover);
+    }
+}
+
 /// A new empty directory in `parent`, which only the user can enter.
 fn make_work_directory(parent: &Path) -> Result<PathBuf, ReplaceError> {
     for attempt in 0..100u32 {
-        let work = parent.join(format!(".chaveiro-update-{}-{attempt}", std::process::id()));
+        let work = parent.join(format!("{WORK_PREFIX}{}-{attempt}", std::process::id()));
         match fs::create_dir(&work) {
             Ok(()) => {
                 #[cfg(unix)]
@@ -384,9 +443,12 @@ struct Step {
     old_kept_at: Option<PathBuf>,
     incoming: PathBuf,
     new_is_in: bool,
+    /// Whether the new file and the old one traded places in one step: then the old one is
+    /// at `incoming`, and undoing is the same trade.
+    exchanged: bool,
 }
 
-/// Puts the unpacked `names` of `work` in place of the installed ones, undoing every rename
+/// Puts the unpacked `names` of `work` in place of the installed ones, undoing every step
 /// if one fails.
 fn swap_in(
     work: &Path,
@@ -394,13 +456,14 @@ fn swap_in(
     placement: &Placement,
     installed_name: Option<&str>,
     names: &[String],
-    rename: Rename<'_>,
+    moves: &Moves<'_>,
 ) -> Result<Vec<String>, Failed> {
     let previous = work.join("previous");
     fs::create_dir(&previous)
         .map_err(|error| Failed::clean(ReplaceError::io(&previous, "make a directory", &error)))?;
     let mut steps: Vec<Step> = Vec::new();
     let mut failure: Option<ReplaceError> = None;
+    let mut can_exchange = true;
     for name in names {
         let installed = match (placement, installed_name) {
             (Placement::Bundle { bundle }, _) => bundle.clone(),
@@ -409,7 +472,31 @@ fn swap_in(
         let kept = previous.join(name);
         let incoming = work.join(name);
         let had_old = installed.exists();
-        if had_old && let Err(error) = rename(&installed, &kept) {
+        if had_old && can_exchange {
+            match (moves.exchange)(&incoming, &installed) {
+                Ok(()) => {
+                    steps.push(Step {
+                        installed,
+                        old_kept_at: Some(incoming.clone()),
+                        incoming,
+                        new_is_in: true,
+                        exchanged: true,
+                    });
+                    continue;
+                }
+                // This system or file system cannot swap: rename, here and for the rest.
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => can_exchange = false,
+                Err(error) => {
+                    failure = Some(ReplaceError::io(
+                        &installed,
+                        "swap the new file with the old one",
+                        &error,
+                    ));
+                    break;
+                }
+            }
+        }
+        if had_old && let Err(error) = (moves.rename)(&installed, &kept) {
             failure = Some(ReplaceError::io(&installed, "move the old file aside", &error));
             break;
         }
@@ -418,8 +505,9 @@ fn swap_in(
             old_kept_at: had_old.then_some(kept),
             incoming: incoming.clone(),
             new_is_in: false,
+            exchanged: false,
         });
-        if let Err(error) = rename(&incoming, &installed) {
+        if let Err(error) = (moves.rename)(&incoming, &installed) {
             failure = Some(ReplaceError::io(&installed, "move the new file into place", &error));
             break;
         }
@@ -433,8 +521,18 @@ fn swap_in(
     // else, and the person must be told where.
     let mut undo_failures: Vec<String> = Vec::new();
     for step in steps.iter().rev() {
+        if step.exchanged {
+            if let Err(undo) = (moves.exchange)(&step.installed, &step.incoming) {
+                undo_failures.push(format!(
+                    "{} could not be swapped back with {}: {undo}",
+                    step.installed.display(),
+                    step.incoming.display()
+                ));
+            }
+            continue;
+        }
         if step.new_is_in
-            && let Err(undo) = rename(&step.installed, &step.incoming)
+            && let Err(undo) = (moves.rename)(&step.installed, &step.incoming)
         {
             undo_failures.push(format!(
                 "{} could not be moved out of the way: {undo}",
@@ -444,7 +542,7 @@ fn swap_in(
             continue;
         }
         if let Some(kept) = &step.old_kept_at
-            && let Err(undo) = rename(kept, &step.installed)
+            && let Err(undo) = (moves.rename)(kept, &step.installed)
         {
             undo_failures.push(format!(
                 "{} could not be put back from {}: {undo}",
@@ -462,7 +560,7 @@ fn swap_in(
             "expected the old files put back after {error} | received: {}; the old files \
              that are not in the install are in {}, move them back by hand",
             undo_failures.join("; "),
-            previous.display()
+            work.display()
         ),
     );
     broken.old_files_elsewhere = true;
@@ -744,6 +842,24 @@ mod tests {
         assert_eq!(names_in(&directory), ["chaveiro"]);
     }
 
+    /// The moves of a system that cannot swap two paths: renames only, which is what the
+    /// tests of the rename order and of the undo need on every system.
+    fn renaming_only<'a>(rename: Rename<'a>) -> Moves<'a> {
+        fn unsupported(_: &Path, _: &Path) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+        Moves { rename, exchange: &unsupported }
+    }
+
+    /// The work directory a failed run left in the install directory.
+    fn kept_work_directory(install: &Install) -> PathBuf {
+        let kept = names_in(&install.directory)
+            .into_iter()
+            .find(|name| name.starts_with(WORK_PREFIX))
+            .unwrap_or_else(|| panic!("(install directory): expected the work directory kept"));
+        install.directory.join(kept)
+    }
+
     /// A rename that fails on the calls numbered in `fail_on` (counting from one), and works
     /// otherwise.
     struct FailingRename {
@@ -788,7 +904,7 @@ mod tests {
                 ROOT,
                 &programs(&install),
                 Limits::default(),
-                &|from, to| failing.rename(from, to),
+                &renaming_only(&|from, to| failing.rename(from, to)),
             );
             let error = result.unwrap_err();
             assert!(error.to_string().contains("injected failure"), "(call {fail_on}): {error}");
@@ -829,7 +945,7 @@ mod tests {
             ROOT,
             &programs(&install),
             Limits::default(),
-            &|from, to| failing.rename(from, to),
+            &renaming_only(&|from, to| failing.rename(from, to)),
         )
         .unwrap_err();
         let message = error.to_string();
@@ -844,18 +960,207 @@ mod tests {
             "(error): expected both the failure and the failed undo | received: {message}"
         );
         // The message names the directory that holds the old cli, and it does.
-        let kept = names_in(&install.directory)
-            .into_iter()
-            .find(|name| name.starts_with(".chaveiro-update-"))
-            .unwrap_or_else(|| panic!("(install directory): expected the work directory kept"));
-        let previous = install.directory.join(&kept).join("previous");
+        let work = kept_work_directory(&install);
         assert!(
-            message.contains(&previous.display().to_string()),
+            message.contains(&work.display().to_string()),
             "(error): expected it to name {} | received: {message}",
-            previous.display()
+            work.display()
         );
-        assert_eq!(text(&previous.join("chaveiro")), "old cli", "(kept old cli)");
+        assert_eq!(text(&work.join("previous").join("chaveiro")), "old cli", "(kept old cli)");
         assert_eq!(text(&install.directory.join("chaveiro-agent")), "old agent");
+    }
+
+    /// Every program is swapped with its new file in one step, so none is ever missing: no
+    /// old file is renamed aside, and each program takes part in one exchange.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn programs_are_swapped_in_one_step_where_the_system_can() {
+        use std::sync::Mutex;
+        let install = install_with(
+            "replace-exchange",
+            &[("chaveiro", "old cli"), ("chaveiro-agent", "old agent")],
+            &[
+                file(&format!("{ROOT}/chaveiro"), b"new cli"),
+                file(&format!("{ROOT}/chaveiro-agent"), b"new agent"),
+                file(&format!("{ROOT}/chaveiro-gui"), b"a program that is new"),
+            ],
+        );
+        let renames: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        let exchanges = AtomicUsize::new(0);
+        replace_with(
+            &install.archive,
+            ROOT,
+            &programs(&install),
+            Limits::default(),
+            &Moves {
+                rename: &|from, to| {
+                    renames.lock().unwrap().push(to.to_path_buf());
+                    fs::rename(from, to)
+                },
+                exchange: &|first, second| {
+                    exchanges.fetch_add(1, Ordering::SeqCst);
+                    exchange(first, second)
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(exchanges.load(Ordering::SeqCst), 2, "(exchanges): one per installed program");
+        let aside: Vec<_> = renames
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|to| to.components().any(|part| part.as_os_str() == "previous"))
+            .cloned()
+            .collect();
+        assert!(aside.is_empty(), "(old files renamed aside): expected none | received: {aside:?}");
+        assert_eq!(text(&install.directory.join("chaveiro")), "new cli");
+        assert_eq!(text(&install.directory.join("chaveiro-agent")), "new agent");
+        assert_eq!(text(&install.directory.join("chaveiro-gui")), "a program that is new");
+        assert_eq!(
+            names_in(&install.directory),
+            ["chaveiro", "chaveiro-agent", "chaveiro-gui"],
+            "(install directory): expected no work directory left"
+        );
+    }
+
+    /// A swap that fails after one program was swapped swaps it back.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_failed_exchange_swaps_the_programs_done_back() {
+        let install = install_with(
+            "replace-exchange-fails",
+            &[("chaveiro", "old cli"), ("chaveiro-agent", "old agent")],
+            &[
+                file(&format!("{ROOT}/chaveiro"), b"new cli"),
+                file(&format!("{ROOT}/chaveiro-agent"), b"new agent"),
+            ],
+        );
+        let calls = AtomicUsize::new(0);
+        let error = replace_with(
+            &install.archive,
+            ROOT,
+            &programs(&install),
+            Limits::default(),
+            &Moves {
+                rename: &|from, to| fs::rename(from, to),
+                exchange: &|first, second| {
+                    // The second program's swap fails; the swap back is the third call.
+                    if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        return Err(io::Error::other("injected exchange failure"));
+                    }
+                    exchange(first, second)
+                },
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("injected exchange failure"), "{error}");
+        assert!(!error.leaves_old_files_elsewhere(), "{error}");
+        assert_eq!(text(&install.directory.join("chaveiro")), "old cli");
+        assert_eq!(text(&install.directory.join("chaveiro-agent")), "old agent");
+        assert_eq!(names_in(&install.directory), ["chaveiro", "chaveiro-agent"]);
+    }
+
+    /// The same, when swapping back fails too: the old file is where the error says.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_failed_swap_back_keeps_the_old_files_and_names_them() {
+        let install = install_with(
+            "replace-exchange-undo-fails",
+            &[("chaveiro", "old cli"), ("chaveiro-agent", "old agent")],
+            &[
+                file(&format!("{ROOT}/chaveiro"), b"new cli"),
+                file(&format!("{ROOT}/chaveiro-agent"), b"new agent"),
+            ],
+        );
+        let calls = AtomicUsize::new(0);
+        let error = replace_with(
+            &install.archive,
+            ROOT,
+            &programs(&install),
+            Limits::default(),
+            &Moves {
+                rename: &|from, to| fs::rename(from, to),
+                exchange: &|first, second| match calls.fetch_add(1, Ordering::SeqCst) {
+                    1 => Err(io::Error::other("injected exchange failure")),
+                    2 => Err(io::Error::other("injected swap back failure")),
+                    _ => exchange(first, second),
+                },
+            },
+        )
+        .unwrap_err();
+        assert!(error.leaves_old_files_elsewhere(), "{error}");
+        let work = kept_work_directory(&install);
+        assert!(error.to_string().contains(&work.display().to_string()), "{error}");
+        // chaveiro was swapped and not swapped back: the old cli is in the work directory.
+        assert_eq!(
+            text(&work.join("chaveiro")),
+            "old cli",
+            "(old cli, kept in the work directory)"
+        );
+        assert_eq!(text(&install.directory.join("chaveiro")), "new cli");
+    }
+
+    #[test]
+    fn a_work_directory_left_by_a_killed_run_is_swept_and_a_missing_program_comes_back() {
+        let install =
+            install_with("replace-sweep", &[("chaveiro-agent", "agent that is still there")], &[]);
+        let bin = &install.directory;
+        // A run killed between the two renames of a swap: chaveiro was moved aside and the
+        // new one never came in. The agent was never touched, and its old copy is stale.
+        let leftover = bin.join(format!("{WORK_PREFIX}4242-0"));
+        fs::create_dir_all(leftover.join("previous")).unwrap();
+        fs::write(leftover.join("previous").join("chaveiro"), "the old cli").unwrap();
+        fs::write(leftover.join("previous").join("chaveiro-agent"), "a stale agent").unwrap();
+        fs::write(leftover.join("chaveiro-gui"), "half unpacked").unwrap();
+        // Something else that merely starts alike is not ours.
+        let other = bin.join(".chaveiro-updated-notes");
+        fs::create_dir(&other).unwrap();
+        sweep_leftovers(bin);
+        assert_eq!(text(&bin.join("chaveiro")), "the old cli", "(missing program): restored");
+        assert_eq!(
+            text(&bin.join("chaveiro-agent")),
+            "agent that is still there",
+            "(program in the install): expected it not overwritten"
+        );
+        assert!(!leftover.exists(), "(leftover work directory): expected it removed");
+        assert!(other.exists(), "(directory of another name): expected it left alone");
+        assert!(!bin.join("chaveiro-gui").exists(), "(half unpacked file): expected it dropped");
+    }
+
+    #[test]
+    fn a_new_run_sweeps_what_an_old_one_left_before_it_replaces() {
+        let install = install_with(
+            "replace-sweeps-first",
+            &[],
+            &[file(&format!("{ROOT}/chaveiro"), b"new cli")],
+        );
+        let leftover = install.directory.join(format!("{WORK_PREFIX}1-0"));
+        fs::create_dir_all(leftover.join("previous")).unwrap();
+        fs::write(leftover.join("previous").join("chaveiro-agent"), "old agent").unwrap();
+        replace(&install).unwrap();
+        assert_eq!(text(&install.directory.join("chaveiro")), "new cli");
+        assert_eq!(text(&install.directory.join("chaveiro-agent")), "old agent");
+        assert_eq!(names_in(&install.directory), ["chaveiro", "chaveiro-agent"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_a_work_directory_is_not_followed() {
+        let install = install_with("replace-sweep-link", &[], &[]);
+        let elsewhere = install.directory.parent().unwrap().join("elsewhere");
+        fs::create_dir_all(elsewhere.join("previous")).unwrap();
+        fs::write(elsewhere.join("previous").join("chaveiro"), "not ours").unwrap();
+        let link = install.directory.join(format!("{WORK_PREFIX}9-0"));
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        sweep_leftovers(&install.directory);
+        assert!(
+            elsewhere.join("previous").join("chaveiro").exists(),
+            "(directory behind a link): expected it untouched"
+        );
+        assert!(
+            !install.directory.join("chaveiro").exists(),
+            "(program): nothing restored from it"
+        );
     }
 
     #[test]

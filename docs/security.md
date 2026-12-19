@@ -3114,7 +3114,9 @@ modifies only an install that carries
 an install receipt of one of our packages, stops the agent and sees it gone before it
 replaces a program (a running agent is never replaced), unpacks the archive with its own
 path checks (no links, nothing outside the archive's top directory, bounded size) and
-renames programs into place, undoing the renames if one fails. The agent that starts
+swaps each program with its new file in one step where the system can (a rename of the old
+one aside and of the new one in otherwise), undoing the steps if one fails, and keeps the old
+files and names where when even the undo fails. The agent that starts
 afterwards starts locked, and `apply` reports success only after asking it. The agent never
 runs `apply`: installing is always your command.
 
