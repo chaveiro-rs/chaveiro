@@ -281,7 +281,8 @@ fn main() -> ExitCode {
             }
         };
     }
-    // The agent does not download; this command does, so it never needs the agent.
+    // The agent does not download; this command does. It reaches the agent itself, to stop and
+    // start it, so it never needs the shared connection below.
     if let Command::Update { action, json } = command {
         return match update::execute(action, json, &paths) {
             Ok(text) => print(&text),

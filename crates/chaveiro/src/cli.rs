@@ -245,6 +245,11 @@ pub fn usage() -> String {
             tr!("Check, then download the newer release of this install, verified\n\
                  against the signed manifest, without installing it"),
         ),
+        (
+            "  update apply",
+            tr!("Install the downloaded release: check it again, stop the agent,\n\
+                 replace the programs, start the agent again, which comes up locked"),
+        ),
     ];
     for (name, description) in commands {
         push_usage_entry(&mut out, name, description);
@@ -283,7 +288,8 @@ pub fn usage() -> String {
         (
             "      --yes",
             tr!("Turn quick unlock on without asking here (vault quick-unlock\n\
-                 enable); the agent's dialog still asks"),
+                 enable); the agent's dialog still asks. Install the update without\n\
+                 asking first (update apply)"),
         ),
         (
             "      --trash",
@@ -901,7 +907,7 @@ pub enum Command {
     },
     /// `chaveiro autostart [enable | disable]`.
     Autostart(AutostartAction),
-    /// `chaveiro update check` and `chaveiro update stage`.
+    /// `chaveiro update check`, `update stage` and `update apply`.
     Update {
         /// What to do.
         action: UpdateAction,
@@ -922,6 +928,12 @@ pub enum UpdateAction {
     /// Check, and download the newer release for this install, checked against the signed
     /// manifest, without installing it.
     Stage,
+    /// Install the staged release: checked again, the agent stopped, the programs replaced,
+    /// the agent started again. Asks first unless `yes`.
+    Apply {
+        /// Ask nothing at the terminal first: `--yes`.
+        yes: bool,
+    },
 }
 
 /// What `chaveiro autostart` does.
@@ -1345,7 +1357,7 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         login [<email>] | logout | quick-unlock [status | enable | disable] | \
                         keepass [create <file> | change-key | settings]] | \
                         gui | log | reload | stop | \
-                        autostart [enable | disable] | update check | update stage";
+                        autostart [enable | disable] | update check | update stage | update apply";
 
 /// The number of a history version in `word`, counted from 1 as `vault history` lists them.
 fn version_number(command: &str, word: &str) -> Result<u32, String> {
@@ -1393,7 +1405,7 @@ fn command_words(words: &[String]) -> (String, usize) {
             "keepass",
         ],
         Some("autostart") => &["enable", "disable"],
-        Some("update") => &["check", "stage"],
+        Some("update") => &["check", "stage", "apply"],
         Some("status" | "gui" | "log" | "reload" | "stop" | "help") => &[],
         _ => return (String::new(), words.len()),
     };
@@ -2945,6 +2957,7 @@ pub fn parse_invocation(
             Command::Update { action: UpdateAction::Check { channel: update_channel.take() }, json }
         }
         ["update", "stage"] => Command::Update { action: UpdateAction::Stage, json },
+        ["update", "apply"] => Command::Update { action: UpdateAction::Apply { yes }, json },
         _ => {
             return Err(command_error(&words, last_bare_secret.as_ref()));
         }
@@ -2992,7 +3005,7 @@ pub fn parse_invocation(
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, \
              vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, \
-             vault trash empty, vault history, vault keepass, log, update check or update stage",
+             vault trash empty, vault history, vault keepass, log, update check, update stage or update apply",
             &words,
         ));
     }
@@ -3081,8 +3094,14 @@ pub fn parse_invocation(
     if ansi_code_page && !matches!(command, Command::ForceStop { .. }) {
         return Err(option_misplaced("--ansi-code-page", "stop --force", &words));
     }
-    if yes && !matches!(command, Command::VaultQuickUnlock(QuickUnlockAction::Enable { .. })) {
-        return Err(option_misplaced("--yes", "vault quick-unlock enable", &words));
+    if yes
+        && !matches!(
+            command,
+            Command::VaultQuickUnlock(QuickUnlockAction::Enable { .. })
+                | Command::Update { action: UpdateAction::Apply { .. }, .. }
+        )
+    {
+        return Err(option_misplaced("--yes", "vault quick-unlock enable or update apply", &words));
     }
     for (given, option) in [(copy, "--copy"), (show, "--show")] {
         if given && !matches!(command, Command::VaultGet { .. }) {
@@ -3272,7 +3291,7 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&[&str], Command); 53] = [
+        let cases: [(&[&str], Command); 55] = [
             (&["stop", "--force"], Command::ForceStop { ansi_code_page: false }),
             (&["--force", "stop"], Command::ForceStop { ansi_code_page: false }),
             (&["stop", "--force", "--ansi-code-page"], Command::ForceStop { ansi_code_page: true }),
@@ -3339,6 +3358,14 @@ mod tests {
                 Command::Update { action: UpdateAction::Check { channel: None }, json: false },
             ),
             (&["update", "stage"], Command::Update { action: UpdateAction::Stage, json: false }),
+            (
+                &["update", "apply"],
+                Command::Update { action: UpdateAction::Apply { yes: false }, json: false },
+            ),
+            (
+                &["update", "apply", "--yes", "--json"],
+                Command::Update { action: UpdateAction::Apply { yes: true }, json: true },
+            ),
             (
                 &["update", "check", "--json"],
                 Command::Update { action: UpdateAction::Check { channel: None }, json: true },
@@ -3456,8 +3483,8 @@ mod tests {
              options that carry a value take it as --option=value"
         );
         assert!(parse_all(&["autostart", "now"]).unwrap_err().starts_with("(autostart): expected"));
-        // `update` needs a word of its own, and `apply` is not one of them yet.
-        for words in [&["update"][..], &["update", "apply"], &["update", "now"]] {
+        // `update` needs a word of its own.
+        for words in [&["update"][..], &["update", "apply", "now"], &["update", "now"]] {
             let error = parse_all(words).unwrap_err();
             assert!(
                 error.starts_with("(update"),
@@ -3732,11 +3759,11 @@ mod tests {
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_all(&["stop", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check or update stage | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with stop"
         );
         assert_eq!(
             parse_all(&["vault", "unlock", "--json"]).unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check or update stage | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with vault unlock"
         );
         assert_eq!(
             parse_all(&["status", "--public"]).unwrap_err(),
@@ -3774,7 +3801,7 @@ mod tests {
         assert!(parse_all(&["stop", "--force", "--json"]).unwrap_err().starts_with("(--json)"));
         assert_eq!(
             parse_all(&["vault", "quick-unlock", "disable", "--yes"]).unwrap_err(),
-            "(--yes): expected it with vault quick-unlock enable | received: it with vault \
+            "(--yes): expected it with vault quick-unlock enable or update apply | received: it with vault \
              quick-unlock"
         );
         assert!(
@@ -3849,6 +3876,7 @@ mod tests {
             "autostart disable",
             "update check",
             "update stage",
+            "update apply",
             "vault keepass create <file>",
             "vault keepass change-key",
             "vault keepass settings",
