@@ -22,6 +22,9 @@ chaveiro-session = { workspace = true }
 chaveiro-ssh = { workspace = true }
 chaveiro-ssh-parse = { workspace = true }
 chaveiro-totp = { workspace = true }
+# Reads what the daily check kept and verifies it again. Without the `network` feature: the
+# agent holds unlocked keys and has no code that reaches the network.
+chaveiro-update = { workspace = true }
 chaveiro-vault = { workspace = true }
 # The seeds of a database file the daemon saves, and the identifier of a new entry.
 getrandom = { workspace = true }
@@ -44,6 +47,8 @@ chaveiro-platform = { workspace = true, features = ["test-support"] }
 chaveiro-ssh = { workspace = true, features = ["test-support"] }
 # The volatile scan and wipe of the tests' freed-memory allocator.
 chaveiro-test-alloc = { workspace = true }
+# A state directory and keys for the manifests the status tests read.
+chaveiro-update = { workspace = true, features = ["test-support"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
 rsa = { workspace = true, features = ["std", "encoding"] }
 

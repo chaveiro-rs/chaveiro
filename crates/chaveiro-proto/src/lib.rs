@@ -1248,6 +1248,12 @@ pub struct DaemonStatus {
     /// field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub update_installed: bool,
+    /// The version of a release newer than the daemon's that the last check of the update
+    /// feed found and verified, when `[update] check` is on. Not a problem: the user fetches
+    /// it with `chaveiro update stage`. Absent when there is none, and from a daemon older
+    /// than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<String>,
     /// The default vault, else the first the configuration names, when the daemon has
     /// one. Kept beside [`vaults`](Self::vaults) for the clients that read only this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6645,6 +6651,7 @@ mod tests {
             sealing: Some("CryptProtectMemory".into()),
             helpers_readable: Some(true),
             update_installed: false,
+            update_available: None,
             vault: Some(sample_vault()),
             vaults: Vec::new(),
             credential_store: Some("Secret Service, collection \"Login\"".into()),
@@ -6853,6 +6860,28 @@ mod tests {
         older.as_object_mut().unwrap().remove("update_installed");
         let read: DaemonStatus = serde_json::from_value(older).unwrap();
         assert!(!read.update_installed, "(older daemon): expected update_installed = false");
+    }
+
+    #[test]
+    fn an_available_update_is_left_out_unless_there_is_one() {
+        let json = serde_json::to_string(&sample_status()).unwrap();
+        assert!(
+            !json.contains("update_available"),
+            "(no update): expected no field | received: {json}"
+        );
+        let found = DaemonStatus { update_available: Some("0.2.0".into()), ..sample_status() };
+        let json = serde_json::to_string(&found).unwrap();
+        assert!(
+            json.contains(r#""update_available":"0.2.0""#),
+            "(update found): expected the field | received: {json}"
+        );
+        let read: DaemonStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.update_available.as_deref(), Some("0.2.0"), "(round trip)");
+        // A status from a daemon older than the field reads as no update.
+        let mut older: serde_json::Value = serde_json::from_str(&json).unwrap();
+        older.as_object_mut().unwrap().remove("update_available");
+        let read: DaemonStatus = serde_json::from_value(older).unwrap();
+        assert_eq!(read.update_available, None, "(older daemon)");
     }
 
     fn sample_settings_changes() -> KeepassSettingsChanges {

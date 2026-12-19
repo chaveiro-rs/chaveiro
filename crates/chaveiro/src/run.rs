@@ -3621,6 +3621,7 @@ mod tests {
             sealing: None,
             helpers_readable: None,
             update_installed: false,
+            update_available: None,
             vault: None,
             vaults: Vec::new(),
             credential_store: None,

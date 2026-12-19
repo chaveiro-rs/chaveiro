@@ -656,6 +656,10 @@ msgid "update"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "{version} is available: `chaveiro update stage` downloads it"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgctxt "row label"
 msgid "keys"
 msgstr ""

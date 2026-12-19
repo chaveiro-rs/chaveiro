@@ -427,6 +427,7 @@ mod tests {
                 tpm: None,
                 authenticator: None,
                 enclave: None,
+                update_check: None,
             };
             let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
             Self { daemon, dialog, database, sandbox }
@@ -461,6 +462,7 @@ mod tests {
                 tpm: None,
                 authenticator: None,
                 enclave: None,
+                update_check: None,
             };
             let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
             Self { daemon, dialog, database, sandbox }
