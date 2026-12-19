@@ -116,6 +116,10 @@ pub fn run(json: bool, context: &ApplyRun<'_>) -> Result<String, String> {
         return Err(crate::update::missing_receipt(&path));
     };
     let store = UpdateStore::new(context.state_dir);
+    // The lock of every `chaveiro update` run, held until the answer is made: the agent's
+    // check, a `stage` and a second `apply` all wait out this one, so the staged download is
+    // not reset, and the programs not replaced, by two runs at once.
+    let _lock = crate::update::take_lock(&store)?;
     let applied = apply(
         &ApplyPlan {
             install: context.settings.install,
@@ -520,6 +524,79 @@ mod tests {
                 },
             )
         }
+    }
+
+    /// An installer that tries to take the update lock as it installs, and says whether
+    /// someone else held it: the lock must be held across the install.
+    struct LockProbingInstaller<'a> {
+        state_dir: &'a Path,
+        lock_was_held: std::cell::Cell<Option<bool>>,
+    }
+
+    impl Installer for LockProbingInstaller<'_> {
+        fn supports(&self, _kind: AssetKind) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn install(&self, _: &Verified, _: &Path) -> Result<InstallDone, InstallFailure> {
+            let attempt = UpdateStore::new(self.state_dir).try_lock().map(|lock| lock.is_none());
+            self.lock_was_held.set(attempt.ok());
+            Ok(InstallDone::default())
+        }
+    }
+
+    #[test]
+    fn the_update_lock_is_held_for_the_whole_apply() {
+        let machine = Machine::new("apply-lock-held", Some(TAR_GZ_RECEIPT));
+        let executable = machine.install.path().join("chaveiro");
+        let installer = LockProbingInstaller {
+            state_dir: machine.state.path(),
+            lock_was_held: std::cell::Cell::new(None),
+        };
+        let agent = ScriptedAgent::not_running();
+        let confirm = FixedAnswer::yes();
+        let signers = machine.key.trusted();
+        run(
+            true,
+            &ApplyRun {
+                settings: UpdateConfig { install: UpdateInstall::Ask, ..UpdateConfig::default() },
+                state_dir: machine.state.path(),
+                executable: &executable,
+                signers: &signers,
+                installed: "0.1.0",
+                target: TARGET,
+                yes: true,
+                agent: &agent,
+                installer: &installer,
+                confirm: &confirm,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            installer.lock_was_held.get(),
+            Some(true),
+            "(update lock during the install): expected it held by the apply"
+        );
+        assert!(
+            UpdateStore::new(machine.state.path()).try_lock().unwrap().is_some(),
+            "(update lock after the apply): expected it released"
+        );
+    }
+
+    #[test]
+    fn a_second_apply_while_another_run_holds_the_lock_changes_nothing() {
+        let machine = Machine::new("apply-lock-refused", Some(TAR_GZ_RECEIPT));
+        let held = UpdateStore::new(machine.state.path()).try_lock().unwrap().unwrap();
+        let agent = ScriptedAgent::running(LOCKED);
+        let installer = RecordingInstaller::working();
+        let error = machine.run(false, true, &agent, &installer, &FixedAnswer::yes()).unwrap_err();
+        assert!(
+            error.contains("expected no other `chaveiro update` to be running"),
+            "(second apply): expected the lock refusal | received: {error}"
+        );
+        assert_eq!(agent.calls(), Vec::<String>::new(), "(agent calls): expected none");
+        assert_eq!(installer.installed(), Vec::<String>::new());
+        drop(held);
     }
 
     #[test]

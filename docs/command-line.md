@@ -1928,8 +1928,10 @@ and prints its path, size and SHA-256 (`state` is `staged`). It installs nothing
 `chaveiro update apply` installs what `stage` downloaded (below).
 
 Only one `chaveiro update` runs at a time on a machine: the state directory holds a lock
-(`update/lock`) for the whole run, and a second command, or the agent's daily check, finds it
-taken and stops with a message that names the lock file; run it again when the first ends.
+(`update/lock`) for the whole run, `apply` included from the receipt check until its answer,
+and a second command, or the agent's daily check, finds it taken and stops with a message
+that names the lock file; run it again when the first ends. Two applies can not replace the
+programs at once.
 
 What is checked, in this order:
 
