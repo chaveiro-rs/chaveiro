@@ -22,7 +22,7 @@ use crate::apply::{AgentControl, AgentState, Confirm, Installer, Question};
 use crate::manifest::{AssetKind, SignedManifest};
 use crate::signers::{NAMESPACE, TrustedSigners};
 use crate::source::{SourceError, UpdateSource};
-use crate::stage::Staged;
+use crate::stage::Verified;
 use crate::store::UpdateStore;
 
 /// An Ed25519 key made from a seed, which signs like `ssh-keygen -Y sign` does.
@@ -411,6 +411,8 @@ pub struct RecordingInstaller {
     error: Option<String>,
     refuses: Option<String>,
     watched: Option<ScriptedAgent>,
+    swap: Option<Vec<u8>>,
+    bytes_given: Mutex<Vec<Option<Vec<u8>>>>,
 }
 
 impl RecordingInstaller {
@@ -423,6 +425,8 @@ impl RecordingInstaller {
             error: None,
             refuses: None,
             watched: None,
+            swap: None,
+            bytes_given: Mutex::new(Vec::new()),
         }
     }
 
@@ -442,6 +446,21 @@ impl RecordingInstaller {
     #[must_use]
     pub fn watching(self, agent: &ScriptedAgent) -> Self {
         Self { watched: Some(agent.clone()), ..self }
+    }
+
+    /// One that, as it is asked to install, puts `other` in the place of the staged file (as
+    /// a program of the user's could between the check and the install), then records the
+    /// bytes it was given.
+    #[must_use]
+    pub fn swapping_the_download_for(self, other: &[u8]) -> Self {
+        Self { swap: Some(other.to_vec()), ..self }
+    }
+
+    /// The archive bytes each install was given, `None` for one that was given no bytes.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn archives_given(&self) -> Vec<Option<Vec<u8>>> {
+        self.bytes_given.lock().expect("(RecordingInstaller): expected an unpoisoned log").clone()
     }
 
     /// `<version> over <program>` for each install made.
@@ -465,7 +484,18 @@ impl Installer for RecordingInstaller {
     }
 
     #[allow(clippy::expect_used)]
-    fn install(&self, staged: &Staged, executable: &Path) -> Result<(), String> {
+    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), String> {
+        let staged = verified.staged();
+        if let Some(other) = &self.swap {
+            let aside = staged.path.with_extension("swapped");
+            std::fs::write(&aside, other)
+                .and_then(|()| std::fs::rename(&aside, &staged.path))
+                .map_err(|error| format!("(RecordingInstaller): the swap failed: {error}"))?;
+        }
+        self.bytes_given
+            .lock()
+            .expect("(RecordingInstaller): expected an unpoisoned log")
+            .push(verified.bytes().map(<[u8]>::to_vec));
         if let Some(agent) = &self.watched {
             self.seen
                 .lock()

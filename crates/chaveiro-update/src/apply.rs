@@ -23,7 +23,7 @@ use crate::manifest::AssetKind;
 use crate::receipt::InstallReceipt;
 use crate::replace::{Limits, Placement, Replaced, replace_from_archive};
 use crate::signers::TrustedSigners;
-use crate::stage::{StageError, Staged, verify_staged};
+use crate::stage::{StageError, Verified, verify_staged};
 use crate::store::UpdateStore;
 use crate::version::Version;
 
@@ -89,13 +89,14 @@ pub trait Installer {
     /// Why it cannot.
     fn supports(&self, kind: AssetKind) -> Result<(), String>;
 
-    /// Installs `staged` over the install `executable` belongs to. On an error the old
-    /// install is still the one in place.
+    /// Installs `verified` over the install `executable` belongs to. On an error the old
+    /// install is still the one in place. It installs the bytes `verified` holds, or the file
+    /// it keeps open, and never reopens the path to read it again.
     ///
     /// # Errors
     ///
     /// Why it failed.
-    fn install(&self, staged: &Staged, executable: &Path) -> Result<(), String>;
+    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), String>;
 }
 
 /// What the person is told before an update that asked is installed.
@@ -314,9 +315,10 @@ pub fn apply(
     confirm: &dyn Confirm,
 ) -> Result<Applied, ApplyError> {
     installer.supports(plan.receipt.kind).map_err(ApplyError::Unsupported)?;
-    let staged =
+    let verified =
         verify_staged(plan.signers, plan.store, plan.target, plan.receipt.kind, plan.installed)
             .map_err(ApplyError::Staged)?;
+    let staged = verified.staged().clone();
     let publisher_checked = match plan.publisher {
         PublisherPolicy::NotEnforced => false,
         PublisherPolicy::Enforced(lookup) => {
@@ -362,7 +364,10 @@ pub fn apply(
         )));
     }
 
-    if let Err(detail) = installer.install(&staged, plan.executable) {
+    let installed_now = installer.install(&verified, plan.executable);
+    // Let go of the download, which on Windows a handle kept open would otherwise hold.
+    drop(verified);
+    if let Err(detail) = installed_now {
         let restart = if agent_was_up { agent.start().err() } else { None };
         return Err(ApplyError::Install { detail, restart });
     }
@@ -424,7 +429,14 @@ impl Installer for ArchiveInstaller {
         }
     }
 
-    fn install(&self, staged: &Staged, executable: &Path) -> Result<(), String> {
+    fn install(&self, verified: &Verified, executable: &Path) -> Result<(), String> {
+        let staged = verified.staged();
+        let archive = verified.bytes().ok_or_else(|| {
+            format!(
+                "({}): expected the bytes of an archive | received: none kept",
+                staged.path.display()
+            )
+        })?;
         let placement = match staged.kind {
             AssetKind::TarGz => Placement::Programs {
                 directory: executable
@@ -457,7 +469,7 @@ impl Installer for ArchiveInstaller {
                     staged.path.display()
                 )
             })?;
-        replace_from_archive(&staged.path, root, &placement, self.limits)
+        replace_from_archive(archive, root, &placement, self.limits)
             .map(|_: Replaced| ())
             .map_err(|error| error.to_string())
     }
@@ -470,7 +482,7 @@ mod tests {
         AssetSpec, FixedAnswer, RecordingInstaller, ScriptedAgent, ScriptedFeed, TempState,
         TestKey, manifest_json,
     };
-    use crate::stage::stage_asset;
+    use crate::stage::{Staged, stage_asset};
 
     const TARGET: &str = "x86_64-unknown-linux-gnu";
     const ARCHIVE: &[u8] = b"the archive of 0.2.0";
@@ -591,6 +603,19 @@ mod tests {
         );
         assert_eq!(installer.installed(), ["0.2.0 over /opt/chaveiro/chaveiro"]);
         assert_eq!(run.staged_files(), 0, "(staged download): expected it removed once installed");
+    }
+
+    #[test]
+    fn the_installer_gets_the_bytes_that_were_hashed_even_if_the_file_is_swapped_after() {
+        let run = Run::new("apply-swapped");
+        let agent = ScriptedAgent::not_running();
+        let installer = RecordingInstaller::working().swapping_the_download_for(b"not the release");
+        run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert_eq!(
+            installer.archives_given(),
+            [Some(ARCHIVE.to_vec())],
+            "(archive given to the installer): expected the verified bytes, not the swapped file"
+        );
     }
 
     #[test]
@@ -820,7 +845,6 @@ mod tests {
 
     #[test]
     fn the_archive_installer_replaces_the_programs_beside_the_running_one() {
-        use std::io::Write;
         let state = TempState::new("archive-installer");
         let bin = state.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
@@ -840,7 +864,6 @@ mod tests {
             builder.append_data(&mut header, format!("{root}/{name}"), data).unwrap();
         }
         let bytes = builder.into_inner().unwrap().finish().unwrap();
-        std::fs::File::create(&path).unwrap().write_all(&bytes).unwrap();
         let staged = Staged {
             version: "0.2.0".parse().unwrap(),
             kind: AssetKind::TarGz,
@@ -848,11 +871,13 @@ mod tests {
             size: bytes.len() as u64,
             sha256: String::new(),
         };
-        ArchiveInstaller::default().install(&staged, &bin.join("chaveiro")).unwrap();
+        // The path is only a name here: nothing is on disk, and the bytes are the archive.
+        let verified = Verified::from_bytes(staged.clone(), bytes.clone());
+        ArchiveInstaller::default().install(&verified, &bin.join("chaveiro")).unwrap();
         assert_eq!(std::fs::read_to_string(bin.join("chaveiro")).unwrap(), "new cli");
         assert_eq!(std::fs::read_to_string(bin.join("chaveiro-agent")).unwrap(), "new agent");
 
-        let outside = Staged { kind: AssetKind::AppTarGz, ..staged };
+        let outside = Verified::from_bytes(Staged { kind: AssetKind::AppTarGz, ..staged }, bytes);
         let error =
             ArchiveInstaller::default().install(&outside, &bin.join("chaveiro")).unwrap_err();
         assert!(error.contains("Chaveiro.app/Contents/MacOS"), "{error}");

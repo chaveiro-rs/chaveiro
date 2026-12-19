@@ -2,8 +2,9 @@
 
 //! Putting the programs of a downloaded archive in place of the installed ones.
 //!
-//! The archive was verified against the signed manifest before it gets here, and its bytes
-//! are still treated as hostile: it is unpacked entry by entry with path checks of its own,
+//! The archive was verified against the signed manifest before it gets here, and is handed
+//! over as the very bytes that were hashed, never as a path to read again. Its contents are
+//! still treated as hostile: it is unpacked entry by entry with path checks of its own,
 //! never by a library that writes where the archive says. Only regular files and
 //! directories are made; a link, a device or a path that leaves the archive's top directory
 //! is refused, and so is more data than [`Limits::unpacked`].
@@ -22,7 +23,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -101,7 +102,11 @@ impl std::error::Error for ReplaceError {}
 /// One rename the replacement makes, kept to undo it.
 type Rename<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 
-/// Unpacks `archive`, whose top directory is `root`, and puts its programs in place.
+/// The name of the archive in messages: its bytes come from memory, so there is no path.
+const ARCHIVE_NAME: &str = "downloaded archive";
+
+/// Unpacks `archive` (the bytes of a `.tar.gz`), whose top directory is `root`, and puts its
+/// programs in place.
 ///
 /// # Errors
 ///
@@ -110,7 +115,7 @@ type Rename<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 /// `chaveiro` program in it, or a file that cannot be written or renamed. The install is the
 /// old one after any of these.
 pub fn replace_from_archive(
-    archive: &Path,
+    archive: &[u8],
     root: &str,
     placement: &Placement,
     limits: Limits,
@@ -120,7 +125,7 @@ pub fn replace_from_archive(
 
 /// [`replace_from_archive`] with the rename given, so that a test can make one fail.
 fn replace_with(
-    archive: &Path,
+    archive: &[u8],
     root: &str,
     placement: &Placement,
     limits: Limits,
@@ -204,24 +209,23 @@ fn components_under_root(path: &Path, root: &str) -> Result<Vec<String>, String>
 /// Unpacks the wanted entries into `work`; returns the names to put in place: the files of
 /// a programs archive, or `Chaveiro.app`.
 fn unpack(
-    archive: &Path,
+    archive: &[u8],
     root: &str,
     placement: &Placement,
     limits: Limits,
     work: &Path,
 ) -> Result<Vec<String>, ReplaceError> {
-    let file = File::open(archive)
-        .map_err(|error| ReplaceError::io(archive, "open the archive", &error))?;
-    let mut tar = tar::Archive::new(GzDecoder::new(file));
-    let entries = tar
-        .entries()
-        .map_err(|error| ReplaceError::io(archive, "read the archive as tar.gz", &error))?;
-    let bad = |detail: String| ReplaceError::new(archive.display().to_string(), detail);
+    let unreadable = |expected: &str, error: &io::Error| {
+        ReplaceError::new(ARCHIVE_NAME, format!("expected to {expected} | received: {error}"))
+    };
+    let mut tar = tar::Archive::new(GzDecoder::new(archive));
+    let entries =
+        tar.entries().map_err(|error| unreadable("read the archive as tar.gz", &error))?;
+    let bad = |detail: String| ReplaceError::new(ARCHIVE_NAME, detail);
     let mut names = BTreeSet::new();
     let (mut total, mut count) = (0u64, 0usize);
     for entry in entries {
-        let mut entry =
-            entry.map_err(|error| ReplaceError::io(archive, "read an entry", &error))?;
+        let mut entry = entry.map_err(|error| unreadable("read an entry", &error))?;
         count += 1;
         if count > limits.entries {
             return Err(bad(format!(
@@ -232,7 +236,7 @@ fn unpack(
         let kind = entry.header().entry_type();
         let path = entry
             .path()
-            .map_err(|error| ReplaceError::io(archive, "read the name of an entry", &error))?
+            .map_err(|error| unreadable("read the name of an entry", &error))?
             .into_owned();
         // Anything but a file or a directory could point outside the install.
         if !(kind.is_file() || kind.is_dir()) {
@@ -276,10 +280,7 @@ fn unpack(
             fs::create_dir_all(directory)
                 .map_err(|error| ReplaceError::io(directory, "make a directory", &error))?;
         }
-        let size = entry
-            .header()
-            .size()
-            .map_err(|error| ReplaceError::io(archive, "read a size", &error))?;
+        let size = entry.header().size().map_err(|error| unreadable("read a size", &error))?;
         total = total.saturating_add(size);
         if total > limits.unpacked {
             return Err(bad(format!(
@@ -443,7 +444,7 @@ mod tests {
         // Held so the directory outlives the test.
         _state: TempState,
         directory: PathBuf,
-        archive: PathBuf,
+        archive: Vec<u8>,
     }
 
     fn install_with(name: &str, existing: &[(&str, &str)], entries: &[Entry]) -> Install {
@@ -453,9 +454,7 @@ mod tests {
         for (file_name, text) in existing {
             fs::write(directory.join(file_name), text).unwrap();
         }
-        let archive = state.path().join("update.tar.gz");
-        fs::write(&archive, archive_of(entries)).unwrap();
-        Install { _state: state, directory, archive }
+        Install { _state: state, directory, archive: archive_of(entries) }
     }
 
     fn names_in(directory: &Path) -> Vec<String> {
@@ -632,16 +631,17 @@ mod tests {
         let directory = state.path().join("bin");
         fs::create_dir(&directory).unwrap();
         fs::write(directory.join("chaveiro"), "old cli").unwrap();
-        let archive = state.path().join("update.tar.gz");
-        fs::write(&archive, b"this is not gzip").unwrap();
         let error = replace_from_archive(
-            &archive,
+            b"this is not gzip",
             ROOT,
             &Placement::Programs { directory: directory.clone() },
             Limits::default(),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("expected to read"), "{error}");
+        assert!(
+            error.to_string().contains("expected to read an entry | received: invalid gzip header"),
+            "{error}"
+        );
         assert_eq!(names_in(&directory), ["chaveiro"]);
     }
 
@@ -714,23 +714,15 @@ mod tests {
         fs::write(bundle.join("Contents").join("MacOS").join("chaveiro"), "old cli").unwrap();
         fs::write(bundle.join("Contents").join("MacOS").join("removed-program"), "gone in 0.2.0")
             .unwrap();
-        let archive = state.path().join("update.tar.gz");
-        fs::write(
-            &archive,
-            archive_of(&[
-                directory(&format!("{ROOT}/")),
-                directory(&format!("{ROOT}/Chaveiro.app/")),
-                directory(&format!("{ROOT}/Chaveiro.app/Contents/")),
-                directory(&format!("{ROOT}/Chaveiro.app/Contents/MacOS/")),
-                file(&format!("{ROOT}/Chaveiro.app/Contents/MacOS/chaveiro"), b"new cli"),
-                file(
-                    &format!("{ROOT}/Chaveiro.app/Contents/Resources/install-receipt.json"),
-                    b"{}",
-                ),
-                file(&format!("{ROOT}/LICENSE"), b"licence"),
-            ]),
-        )
-        .unwrap();
+        let archive = archive_of(&[
+            directory(&format!("{ROOT}/")),
+            directory(&format!("{ROOT}/Chaveiro.app/")),
+            directory(&format!("{ROOT}/Chaveiro.app/Contents/")),
+            directory(&format!("{ROOT}/Chaveiro.app/Contents/MacOS/")),
+            file(&format!("{ROOT}/Chaveiro.app/Contents/MacOS/chaveiro"), b"new cli"),
+            file(&format!("{ROOT}/Chaveiro.app/Contents/Resources/install-receipt.json"), b"{}"),
+            file(&format!("{ROOT}/LICENSE"), b"licence"),
+        ]);
         let replaced = replace_from_archive(
             &archive,
             ROOT,
@@ -758,12 +750,8 @@ mod tests {
         let bundle = state.path().join("Chaveiro.app");
         fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
         fs::write(bundle.join("Contents/MacOS/chaveiro"), "old cli").unwrap();
-        let archive = state.path().join("update.tar.gz");
-        fs::write(
-            &archive,
-            archive_of(&[file(&format!("{ROOT}/Chaveiro.app/Contents/Info.plist"), b"x")]),
-        )
-        .unwrap();
+        let archive =
+            archive_of(&[file(&format!("{ROOT}/Chaveiro.app/Contents/Info.plist"), b"x")]);
         let error = replace_from_archive(
             &archive,
             ROOT,
