@@ -460,6 +460,81 @@ class FeedDownloadTests(ManifestTestCase):
         self.assertRefused(lambda: um.read_feed(feed.as_uri(), signers), f"a feed file of at most {um.FEED_SIGNATURE_LIMIT} bytes")
 
 
+class MinimumInstalledTests(ManifestTestCase):
+    """`minimum_installed`: the release says which install it cannot be applied over."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_asset("chaveiro-0.3.0-x86_64-unknown-linux-gnu.tar.gz")
+        self.manifest = self.scratch / "update-manifest.json"
+        self.manifest.write_text(um.render(um.generate(self.assets, "0.3.0", REPOSITORY, PUBLISHED_AT)))
+
+    def stamp(self, *arguments):
+        return um.main(["stamp", "--manifest", str(self.manifest), "--expires", EXPIRES, *arguments])
+
+    def test_a_draft_has_none_unless_the_signer_sets_one(self):
+        self.assertNotIn("minimum_installed", um.load_manifest(self.manifest))
+        self.assertEqual(self.stamp(), 0)
+        self.assertNotIn("minimum_installed", json.loads(self.manifest.read_text()))
+
+    def test_stamping_writes_it_right_after_the_expiry(self):
+        self.assertEqual(self.stamp("--minimum-installed", "0.2.0"), 0)
+        manifest = json.loads(self.manifest.read_text())
+        self.assertEqual(manifest["minimum_installed"], "0.2.0")
+        self.assertEqual(list(manifest)[3:6], ["published_at", "expires", "minimum_installed"])
+        self.assertEqual(um.load_manifest(self.manifest, require_expiry=True)["minimum_installed"], "0.2.0")
+
+    def test_stamping_again_replaces_it_and_never_repeats_it(self):
+        self.stamp("--minimum-installed", "0.1.0")
+        self.stamp("--minimum-installed", "0.2.0")
+        self.assertEqual(self.manifest.read_text().count('"minimum_installed"'), 1)
+        self.assertEqual(json.loads(self.manifest.read_text())["minimum_installed"], "0.2.0")
+
+    def test_a_prerelease_below_the_release_is_a_step_below_it(self):
+        self.assertEqual(self.stamp("--minimum-installed", "0.3.0-beta.2"), 0)
+
+    def test_one_that_is_not_below_the_release_or_not_a_version_is_refused(self):
+        for minimum, expected in (
+            ("0.3.0", "a version lower than 0.3.0"),
+            ("0.4.0", "a version lower than 0.3.0"),
+            ("later", "a semantic version"),
+        ):
+            with contextlib.redirect_stderr(io.StringIO()) as printed:
+                status = self.stamp("--minimum-installed", minimum)
+            self.assertNotEqual(status, 0, f"(--minimum-installed {minimum}): expected a refusal | received: stamped")
+            for fragment in ("(--minimum-installed)", expected, minimum):
+                self.assertIn(fragment, printed.getvalue())
+            self.assertNotIn("minimum_installed", json.loads(self.manifest.read_text()), "(manifest): expected it left as it was")
+
+    def test_a_manifest_that_carries_a_wrong_one_does_not_load(self):
+        for value, expected in (
+            ("0.3.0", "(update-manifest.json minimum_installed): expected a version lower than 0.3.0 | received: 0.3.0"),
+            (7, "(update-manifest.json minimum_installed): expected a semantic version string | received: 7"),
+            ("x", "(update-manifest.json minimum_installed): expected a semantic version"),
+        ):
+            manifest = json.loads(self.manifest.read_text())
+            manifest["minimum_installed"] = value
+            self.manifest.write_text(um.render(manifest))
+            self.assertRefused(lambda: um.load_manifest(self.manifest), expected)
+
+    def test_a_beta_head_is_superseded_by_the_stable_release_of_its_series_and_by_a_later_one_only(self):
+        for beta, stable, superseded in (
+            ("v0.3.0-beta.2", "v0.3.0", True),
+            ("v0.3.0-beta.10", "v0.3.0", True),
+            ("v0.2.0-beta.1", "v0.3.0", True),
+            ("v0.4.0-beta.1", "v0.3.0", False),
+            ("v0.3.1-beta.1", "v0.3.0", False),
+            ("v0.10.0-beta.1", "v0.9.0", False),
+        ):
+            self.assertEqual(um.beta_is_superseded(beta, stable), superseded, f"(beta {beta} against stable {stable}): expected superseded = {superseded}")
+
+    def test_the_command_prints_the_answer(self):
+        for beta, stable, answer in (("v0.3.0-beta.2", "v0.3.0", "true"), ("v0.4.0-beta.1", "v0.3.0", "false")):
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(um.main(["beta-superseded", "--beta", beta, "--stable", stable]), 0)
+            self.assertEqual(printed.getvalue(), answer + "\n")
+
+
 class RefreshTests(ManifestTestCase):
     """Signing the same manifest again, with a later expiry."""
 
@@ -483,6 +558,15 @@ class RefreshTests(ManifestTestCase):
         self.assertEqual(refreshed["expires"], "2026-08-01T12:00:00Z")
         self.assertEqual({k: v for k, v in refreshed.items() if k != "expires"}, {k: v for k, v in original.items() if k != "expires"})
         self.assertEqual(list(refreshed), list(original), "(manifest key order): expected unchanged | received: reordered")
+
+    def test_a_minimum_installed_survives_a_refresh_in_its_place(self):
+        manifest = um.with_minimum_installed(json.loads(self.manifest.read_text()), "0.0.9")
+        self.manifest.write_text(um.render(manifest))
+        self.signature = SANDBOX.sign(self.primary, "chaveiro-update", self.manifest)
+        refreshed = self.refresh()
+        self.assertEqual(refreshed["minimum_installed"], "0.0.9")
+        self.assertEqual(refreshed["expires"], "2026-08-01T12:00:00Z")
+        self.assertEqual(list(refreshed), list(manifest))
 
     def test_a_refresh_that_does_not_extend_the_window_is_refused(self):
         for expires in (EXPIRES, "2026-04-01T12:00:00Z"):

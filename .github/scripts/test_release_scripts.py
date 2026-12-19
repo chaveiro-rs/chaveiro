@@ -288,6 +288,26 @@ class SignReleaseTests(ReleaseScriptTestCase):
         self.assertRefused(self.run_script(SIGN_RELEASE, "v0.1.0", stdin="n\n"), "nothing was signed")
         self.assertNotIn("expires", json.loads((self.draft / "update-manifest.json").read_text()))
 
+    def test_a_minimum_installed_is_signed_into_the_manifest_after_the_expiry(self):
+        draft = self.add_release("v0.3.0", draft=True)
+        outcome = self.sign("--minimum-installed", "0.2.0", tag="v0.3.0")
+        self.assertAccepted(outcome)
+        manifest = json.loads((draft / "update-manifest.json").read_text())
+        self.assertEqual(manifest["minimum_installed"], "0.2.0")
+        self.assertEqual(list(manifest)[3:6], ["published_at", "expires", "minimum_installed"])
+        self.assertEqual(um.verify(draft / "update-manifest.json", draft / "update-manifest.json.sig", SIGNERS, "v0.3.0", False), "chaveiro-sign")
+        self.assertIn('"minimum_installed": "0.2.0"', outcome.output, "(shown manifest): expected the step among what is asked about | received: none")
+
+    def test_a_release_signed_without_a_minimum_installed_has_none(self):
+        self.assertAccepted(self.sign())
+        self.assertNotIn("minimum_installed", json.loads((self.draft / "update-manifest.json").read_text()))
+
+    def test_a_minimum_installed_that_is_not_below_the_release_is_refused_and_nothing_is_signed(self):
+        for minimum in ("0.1.0", "0.2.0", "later"):
+            outcome = self.sign("--minimum-installed", minimum)
+            self.assertRefused(outcome, "--minimum-installed")
+            self.assertFalse((self.draft / "update-manifest.json.sig").exists())
+
 
 class PublishFeedTests(ReleaseScriptTestCase):
     def setUp(self):
@@ -440,6 +460,48 @@ class PublishFeedTests(ReleaseScriptTestCase):
         outcome = self.rebuild()
         self.assertRefused(outcome, "(feed): expected at least one channel that verifies | received: none")
         self.assertIsNone(self.feed("stable.json"))
+
+    def test_a_beta_head_the_stable_release_has_caught_up_with_is_not_served(self):
+        stable = self.add_release("v0.3.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.3.0-beta.2", draft=False, signed_by=PRIMARY)
+        outcome = self.rebuild()
+        self.assertAccepted(outcome)
+        self.assertEqual(self.feed("stable.json"), (stable / "update-manifest.json").read_bytes())
+        self.assertIsNone(self.feed("beta.json"), "(updates/beta.json): expected none for a beta that stable 0.3.0 follows | received: a file")
+        self.assertIsNone(self.feed("beta.json.sig"))
+        self.assertIn("received: v0.3.0-beta.2 is not newer than v0.3.0; the feed does not serve it", outcome.output)
+
+    def test_a_beta_head_older_than_stable_is_not_served(self):
+        self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.1.0-beta.1", draft=False, signed_by=PRIMARY)
+        self.assertAccepted(self.rebuild())
+        self.assertIsNotNone(self.feed("stable.json"))
+        self.assertIsNone(self.feed("beta.json"))
+
+    def test_a_beta_head_newer_than_stable_is_served_beside_it(self):
+        stable = self.add_release("v0.3.0", draft=False, signed_by=PRIMARY)
+        beta = self.add_release("v0.4.0-beta.1", draft=False, signed_by=PRIMARY)
+        outcome = self.rebuild()
+        self.assertAccepted(outcome)
+        self.assertEqual(self.feed("stable.json"), (stable / "update-manifest.json").read_bytes())
+        self.assertEqual(self.feed("beta.json"), (beta / "update-manifest.json").read_bytes())
+        self.assertNotIn("the feed does not serve it", outcome.output)
+
+    def test_publishing_a_beta_that_stable_already_passed_is_accepted_and_leaves_it_out(self):
+        self.add_release("v0.3.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.2.0-beta.1", draft=False, signed_by=PRIMARY)
+        self.assertAccepted(self.publish("v0.2.0-beta.1", prerelease=True))
+        self.assertIsNone(self.feed("beta.json"))
+
+    def test_the_step_summary_says_when_the_beta_is_left_out(self):
+        self.add_release("v0.3.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.3.0-beta.2", draft=False, signed_by=PRIMARY)
+        summary = self.scratch / "summary.md"
+        self.assertAccepted(self.run_script(PUBLISH_FEED, str(self.site), extra_env={"GITHUB_STEP_SUMMARY": str(summary)}))
+        self.assertEqual(
+            summary.read_text(),
+            "- `updates/stable.json`: v0.3.0\n- `updates/beta.json`: none, v0.3.0-beta.2 is not newer than v0.3.0\n",
+        )
 
     def test_the_step_summary_lists_each_channel_deployed(self):
         self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)

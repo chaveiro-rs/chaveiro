@@ -14,7 +14,9 @@
 # updates/beta.json beside its .sig, byte for byte as the release has them. A release that
 # does not verify (published without sign-release.sh, or signed by a key since dropped
 # from the signers file) is skipped with a warning and never served; the channel falls back
-# to the next lower version, and has no file when none verifies.
+# to the next lower version, and has no file when none verifies. A beta head that the stable
+# release has caught up with (stable >= beta by version) is not served either: a beta
+# install reads stable.json too, so the beta file would only be one more signature to renew.
 #
 # Needs gh and python3. GITHUB_REPOSITORY names the repository, as in a workflow;
 # CHAVEIRO_UPDATE_SIGNERS overrides the signers file for the tests.
@@ -65,6 +67,7 @@ gh release list --repo "$repository" --exclude-drafts --limit 1000 \
 
 mkdir -p "$site/updates"
 published=0
+declare -A served_in=()
 for channel in stable beta; do
   is_prerelease=false
   [[ "$channel" == beta ]] && is_prerelease=true
@@ -86,9 +89,6 @@ for channel in stable beta; do
     cmp "$work/$candidate/update-manifest.json" "$site/updates/$channel.json"
     cmp "$work/$candidate/update-manifest.json.sig" "$site/updates/$channel.json.sig"
     echo "updates/$channel.json: $candidate ($report)"
-    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-      echo "- \`updates/$channel.json\`: $candidate" >> "$GITHUB_STEP_SUMMARY"
-    fi
     served=$candidate
     published=$((published + 1))
     break
@@ -96,7 +96,32 @@ for channel in stable beta; do
   if [[ -z "$served" ]]; then
     echo "::warning::(updates/$channel.json): expected a published $channel release that verifies | received: none of ${candidates[*]}; the feed has no $channel channel"
   fi
+  served_in[$channel]=$served
 done
+
+# A beta install also reads stable.json and takes the newer of the two, so a beta head that
+# the stable release has caught up with is never the answer. It is left out rather than
+# served: a served manifest expires, and signing a superseded one again every 90 days would
+# be work for nothing, while an expired one would fail the check of every beta install.
+left_out=
+if [[ -n "${served_in[stable]:-}" && -n "${served_in[beta]:-}" ]] \
+  && [[ $("${tool[@]}" beta-superseded --beta "${served_in[beta]}" --stable "${served_in[stable]}") == true ]]; then
+  rm -f "$site/updates/beta.json" "$site/updates/beta.json.sig"
+  published=$((published - 1))
+  left_out="${served_in[beta]} is not newer than ${served_in[stable]}"
+  echo "::notice::(updates/beta.json): expected a beta head newer than stable | received: $left_out; the feed does not serve it"
+fi
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  for channel in stable beta; do
+    if [[ -n "${served_in[$channel]:-}" && ! ( "$channel" == beta && -n "$left_out" ) ]]; then
+      echo "- \`updates/$channel.json\`: ${served_in[$channel]}" >> "$GITHUB_STEP_SUMMARY"
+    fi
+  done
+  if [[ -n "$left_out" ]]; then
+    echo "- \`updates/beta.json\`: none, $left_out" >> "$GITHUB_STEP_SUMMARY"
+  fi
+fi
 
 if [[ "$published" -eq 0 ]]; then
   echo "::error::(feed): expected at least one channel that verifies | received: none"
