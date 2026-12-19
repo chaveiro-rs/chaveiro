@@ -79,11 +79,19 @@ pub struct Replaced {
 pub struct ReplaceError {
     what: String,
     detail: String,
+    old_files_elsewhere: bool,
 }
 
 impl ReplaceError {
     fn new(what: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { what: what.into(), detail: detail.into() }
+        Self { what: what.into(), detail: detail.into(), old_files_elsewhere: false }
+    }
+
+    /// Whether the install is not the old one: a failed undo left an old file only in the
+    /// work directory, which the message names.
+    #[must_use]
+    pub fn leaves_old_files_elsewhere(&self) -> bool {
+        self.old_files_elsewhere
     }
 
     fn io(path: &Path, expected: &str, error: &io::Error) -> Self {
@@ -145,13 +153,40 @@ fn replace_with(
         }
     };
     let work = make_work_directory(&parent)?;
-    let result = unpack(archive, root, placement, limits, &work).and_then(|names| {
-        swap_in(&work, &parent, placement, installed_name.as_deref(), &names, rename)
-    });
-    // Whatever happened, the work directory goes: the new files that were moved out of it
-    // are in place, and the old ones it holds are the install's copy, kept only until now.
-    let _ = fs::remove_dir_all(&work);
-    result.map(|names| Replaced { names })
+    let result =
+        unpack(archive, root, placement, limits, &work).map_err(Failed::clean).and_then(|names| {
+            swap_in(&work, &parent, placement, installed_name.as_deref(), &names, rename)
+        });
+    match result {
+        Ok(names) => {
+            // The new files that were moved out of the work directory are in place, and the
+            // old ones it holds are the install's copy, kept only until now.
+            let _ = fs::remove_dir_all(&work);
+            Ok(Replaced { names })
+        }
+        Err(failed) => {
+            // Unless the old files could not all be put back: then they are in the work
+            // directory, the only copy of them, and the error names where.
+            if !failed.old_files_are_in_work {
+                let _ = fs::remove_dir_all(&work);
+            }
+            Err(failed.error)
+        }
+    }
+}
+
+/// A replacement that stopped, and whether the work directory holds the only copy of an old
+/// file.
+struct Failed {
+    error: ReplaceError,
+    old_files_are_in_work: bool,
+}
+
+impl Failed {
+    /// A failure after which the install is the old one and nothing is kept.
+    fn clean(error: ReplaceError) -> Self {
+        Self { error, old_files_are_in_work: false }
+    }
 }
 
 /// A new empty directory in `parent`, which only the user can enter.
@@ -342,6 +377,15 @@ fn write_new_file(
     file.sync_all().map_err(|error| ReplaceError::io(target, "write the file", &error))
 }
 
+/// One program moved: where it is installed, where the old one went (if there was one), and
+/// the new one's place in the work directory.
+struct Step {
+    installed: PathBuf,
+    old_kept_at: Option<PathBuf>,
+    incoming: PathBuf,
+    new_is_in: bool,
+}
+
 /// Puts the unpacked `names` of `work` in place of the installed ones, undoing every rename
 /// if one fails.
 fn swap_in(
@@ -351,12 +395,11 @@ fn swap_in(
     installed_name: Option<&str>,
     names: &[String],
     rename: Rename<'_>,
-) -> Result<Vec<String>, ReplaceError> {
+) -> Result<Vec<String>, Failed> {
     let previous = work.join("previous");
     fs::create_dir(&previous)
-        .map_err(|error| ReplaceError::io(&previous, "make a directory", &error))?;
-    // (installed path, where the old one went or None, the new one's name in `work`)
-    let mut steps: Vec<(PathBuf, bool, PathBuf)> = Vec::new();
+        .map_err(|error| Failed::clean(ReplaceError::io(&previous, "make a directory", &error)))?;
+    let mut steps: Vec<Step> = Vec::new();
     let mut failure: Option<ReplaceError> = None;
     for name in names {
         let installed = match (placement, installed_name) {
@@ -370,22 +413,60 @@ fn swap_in(
             failure = Some(ReplaceError::io(&installed, "move the old file aside", &error));
             break;
         }
-        steps.push((installed.clone(), had_old, incoming.clone()));
+        steps.push(Step {
+            installed: installed.clone(),
+            old_kept_at: had_old.then_some(kept),
+            incoming: incoming.clone(),
+            new_is_in: false,
+        });
         if let Err(error) = rename(&incoming, &installed) {
             failure = Some(ReplaceError::io(&installed, "move the new file into place", &error));
             break;
         }
-    }
-    let Some(error) = failure else { return Ok(names.to_vec()) };
-    // Undo in reverse: the new one back out (if it got in), then the old one back.
-    for (installed, had_old, incoming) in steps.iter().rev() {
-        let name = incoming.file_name().map(PathBuf::from).unwrap_or_default();
-        let _ = fs::rename(installed, incoming);
-        if *had_old {
-            let _ = fs::rename(previous.join(&name), installed);
+        if let Some(step) = steps.last_mut() {
+            step.new_is_in = true;
         }
     }
-    Err(error)
+    let Some(error) = failure else { return Ok(names.to_vec()) };
+    // Undo in reverse: the new one back out (if it got in), then the old one back. Every
+    // undo that fails is kept, because the old file it was to put back is then somewhere
+    // else, and the person must be told where.
+    let mut undo_failures: Vec<String> = Vec::new();
+    for step in steps.iter().rev() {
+        if step.new_is_in
+            && let Err(undo) = rename(&step.installed, &step.incoming)
+        {
+            undo_failures.push(format!(
+                "{} could not be moved out of the way: {undo}",
+                step.installed.display()
+            ));
+            // The old file cannot go back over the new one that is still there.
+            continue;
+        }
+        if let Some(kept) = &step.old_kept_at
+            && let Err(undo) = rename(kept, &step.installed)
+        {
+            undo_failures.push(format!(
+                "{} could not be put back from {}: {undo}",
+                step.installed.display(),
+                kept.display()
+            ));
+        }
+    }
+    if undo_failures.is_empty() {
+        return Err(Failed::clean(error));
+    }
+    let mut broken = ReplaceError::new(
+        work.display().to_string(),
+        format!(
+            "expected the old files put back after {error} | received: {}; the old files \
+             that are not in the install are in {}, move them back by hand",
+            undo_failures.join("; "),
+            previous.display()
+        ),
+    );
+    broken.old_files_elsewhere = true;
+    Err(Failed { error: broken, old_files_are_in_work: true })
 }
 
 #[cfg(test)]
@@ -663,20 +744,26 @@ mod tests {
         assert_eq!(names_in(&directory), ["chaveiro"]);
     }
 
-    /// A rename that fails on its `fail_on`th call (counting from one), and works otherwise.
+    /// A rename that fails on the calls numbered in `fail_on` (counting from one), and works
+    /// otherwise.
     struct FailingRename {
         calls: AtomicUsize,
-        fail_on: usize,
+        fail_on: Vec<usize>,
     }
 
     impl FailingRename {
         fn on(fail_on: usize) -> Self {
-            Self { calls: AtomicUsize::new(0), fail_on }
+            Self::on_each(&[fail_on])
+        }
+
+        fn on_each(fail_on: &[usize]) -> Self {
+            Self { calls: AtomicUsize::new(0), fail_on: fail_on.to_vec() }
         }
 
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            if self.calls.fetch_add(1, Ordering::SeqCst) + 1 == self.fail_on {
-                return Err(io::Error::other("injected failure"));
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if self.fail_on.contains(&call) {
+                return Err(io::Error::other(format!("injected failure {call}")));
             }
             fs::rename(from, to)
         }
@@ -721,6 +808,54 @@ mod tests {
                 "(call {fail_on}): leftovers"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_undo_keeps_the_old_files_and_says_where_they_are() {
+        // Calls: 1 old cli aside, 2 new cli in, 3 old agent aside, 4 new agent in (fails).
+        // The undo is call 5, the old agent back, 6 the new cli out, 7 the old cli back, which
+        // fails: the old cli is then only in the work directory.
+        let install = install_with(
+            "replace-undo-fails",
+            &[("chaveiro", "old cli"), ("chaveiro-agent", "old agent")],
+            &[
+                file(&format!("{ROOT}/chaveiro"), b"new cli"),
+                file(&format!("{ROOT}/chaveiro-agent"), b"new agent"),
+            ],
+        );
+        let failing = FailingRename::on_each(&[4, 7]);
+        let error = replace_with(
+            &install.archive,
+            ROOT,
+            &programs(&install),
+            Limits::default(),
+            &|from, to| failing.rename(from, to),
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            error.leaves_old_files_elsewhere(),
+            "(error): expected it to say the install is broken"
+        );
+        assert!(
+            message.contains("expected the old files put back after")
+                && message.contains("injected failure 4")
+                && message.contains("injected failure 7"),
+            "(error): expected both the failure and the failed undo | received: {message}"
+        );
+        // The message names the directory that holds the old cli, and it does.
+        let kept = names_in(&install.directory)
+            .into_iter()
+            .find(|name| name.starts_with(".chaveiro-update-"))
+            .unwrap_or_else(|| panic!("(install directory): expected the work directory kept"));
+        let previous = install.directory.join(&kept).join("previous");
+        assert!(
+            message.contains(&previous.display().to_string()),
+            "(error): expected it to name {} | received: {message}",
+            previous.display()
+        );
+        assert_eq!(text(&previous.join("chaveiro")), "old cli", "(kept old cli)");
+        assert_eq!(text(&install.directory.join("chaveiro-agent")), "old agent");
     }
 
     #[test]
