@@ -28,9 +28,14 @@ use crate::win32::last_error;
 /// replacement under its temporary name; with one, the old file always survives under a
 /// name the caller knows, which is how `replace_file` puts things right after such a
 /// failure.
+///
+/// `ReplaceFileW` does not write the rename through; `replace_file` flushes the file
+/// afterwards ([`flush_replacement`]), so that a failure of the flush is told apart from a
+/// failure of the replacement.
 pub(crate) fn rename_into_place(from: &Path, to: &Path) -> io::Result<()> {
     if !to.try_exists()? {
-        return fs::rename(from, to);
+        // Written through, like the other moves: the rename is on disk when it returns.
+        return move_replacing(from, to);
     }
     let replaced = wide_path(to);
     let replacement = wide_path(from);
@@ -54,6 +59,14 @@ pub(crate) fn rename_into_place(from: &Path, to: &Path) -> io::Result<()> {
     // The old file has served; a backup that stays (a scanner holds it) is only clutter.
     let _ = fs::remove_file(&backup_path);
     Ok(())
+}
+
+/// Flushes the file at `path`, which a replacement has just put in place: `ReplaceFileW`
+/// does not write the rename through, and flushing the file's buffers makes it durable.
+/// `FlushFileBuffers` needs a handle with write access, so the file is opened for writing;
+/// nothing is written to it. The moves above are written through and need no flush.
+pub(crate) fn flush_replacement(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
 /// Moves `from` to `to`, replacing what is there, and returns once the move is on disk.
@@ -229,6 +242,34 @@ mod tests {
             ["vault.kdbx"],
             "(files after the replacement): expected only the target"
         );
+    }
+
+    #[test]
+    fn a_file_in_place_is_flushed_without_being_changed() {
+        let scratch = ScratchDirectory::new("replace-flush-real");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let path = scratch.path().join("vault.kdbx");
+        fs::write(&path, b"new contents").unwrap();
+
+        flush_replacement(&path).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new contents", "(file after the flush)");
+    }
+
+    #[test]
+    fn flushing_a_file_that_is_not_there_fails_and_creates_nothing() {
+        let scratch = ScratchDirectory::new("replace-flush-missing");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let path = scratch.path().join("absent.kdbx");
+
+        let error = flush_replacement(&path).unwrap_err();
+
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::NotFound,
+            "(flush of a missing file): expected not-found | received: {error}"
+        );
+        assert!(!path.exists(), "(missing file): expected it not created by the flush");
     }
 
     #[test]
