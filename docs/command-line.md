@@ -1925,7 +1925,8 @@ when it starts.
 `chaveiro update check` asks the signed feed whether a newer release exists and says so; it
 needs no agent, and with `--json` prints `state` (`disabled`, `up-to-date`, `no-release` or `available`)
 beside `installed`, `channel` and, when it found one, `latest`, `published_at`, `expires` (when the
-signature of the manifest runs out) and `signer`; `expires_soon: true` is added in the last seven
+signatures it read run out: the earliest of the manifests, so a beta install hears of the
+stable feed running out too) and `signer`; `expires_soon: true` is added in the last seven
 days of it, and the text then ends with a warning.
 `chaveiro update check --channel stable|beta` looks in that channel and does not read the
 `[update]` table of the file: it is how the agent runs its daily check with the settings it

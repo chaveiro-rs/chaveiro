@@ -51,6 +51,19 @@ pub fn expires_soon(expires: SystemTime, now: SystemTime) -> bool {
     expires.duration_since(now).is_ok_and(|left| !left.is_zero() && left <= EXPIRY_WARNING)
 }
 
+/// When the signatures a check relied on run out: the earliest of the manifests it read, so
+/// a beta install that reads two feeds hears about whichever ends first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expiry {
+    /// The time.
+    pub at: SystemTime,
+    /// The same, as signed.
+    pub text: String,
+    /// Whether it is close ([`expires_soon`]) against the clock the check used, which is
+    /// never earlier than a time this machine has seen signed.
+    pub soon: bool,
+}
+
 /// A release that is newer than the installed one and verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Available {
@@ -60,6 +73,8 @@ pub struct Available {
     pub signed: SignedManifest,
     /// The principal of the signers file whose key signed it.
     pub signer: String,
+    /// When the manifests this answer rests on run out.
+    pub expiry: Expiry,
 }
 
 /// What a check found.
@@ -71,10 +86,8 @@ pub enum CheckOutcome {
     UpToDate {
         /// The newest release the feed has.
         latest: Version,
-        /// When the signature of that release's manifest runs out.
-        expires: SystemTime,
-        /// The same, as signed.
-        expires_text: String,
+        /// When the manifests this answer rests on run out.
+        expiry: Expiry,
     },
     /// A newer release.
     Available(Box<Available>),
@@ -199,6 +212,8 @@ struct Verified {
     manifest: Manifest,
     signed: SignedManifest,
     signer: String,
+    /// The clock its expiry was held against.
+    clock: SystemTime,
 }
 
 impl<'a> Updater<'a> {
@@ -260,12 +275,20 @@ impl<'a> Updater<'a> {
                 found.push(verified);
             }
         }
-        let Some(best_index) = (0..found.len()).max_by(|&one, &other| {
+        let best_index = (0..found.len()).max_by(|&one, &other| {
             let version =
                 |index: usize| found.get(index).map(|verified| &verified.manifest.version);
             version(one).cmp(&version(other))
-        }) else {
+        });
+        // The answer rests on every manifest read, so it ends when the first of them does.
+        let earliest = found.iter().min_by_key(|verified| verified.manifest.expires);
+        let (Some(best_index), Some(earliest)) = (best_index, earliest) else {
             return Ok(CheckOutcome::NoRelease { channels: channels.to_vec() });
+        };
+        let expiry = Expiry {
+            at: earliest.manifest.expires,
+            text: earliest.manifest.expires_text.clone(),
+            soon: expires_soon(earliest.manifest.expires, earliest.clock),
         };
 
         // What was seen is recorded only now that every file has verified, and the manifest
@@ -292,13 +315,10 @@ impl<'a> Updater<'a> {
                 manifest: best.manifest,
                 signed: best.signed,
                 signer: best.signer,
+                expiry,
             })))
         } else {
-            Ok(CheckOutcome::UpToDate {
-                latest: best.manifest.version,
-                expires: best.manifest.expires,
-                expires_text: best.manifest.expires_text,
-            })
+            Ok(CheckOutcome::UpToDate { latest: best.manifest.version, expiry })
         }
     }
 
@@ -348,7 +368,7 @@ impl<'a> Updater<'a> {
         if let Some(seen) = seen {
             self.refuse_rollback(channel, &manifest, seen)?;
         }
-        Ok(Some(Verified { channel, manifest, signed, signer }))
+        Ok(Some(Verified { channel, manifest, signed, signer, clock }))
     }
 
     /// Refuses a manifest of a lower version, or published before the one last seen.
@@ -525,8 +545,11 @@ mod tests {
                 outcome,
                 CheckOutcome::UpToDate {
                     latest: "0.2.0".parse().unwrap(),
-                    expires: crate::manifest::read_timestamp(FAR_FUTURE_EXPIRES).unwrap(),
-                    expires_text: FAR_FUTURE_EXPIRES.to_owned(),
+                    expiry: Expiry {
+                        at: crate::manifest::read_timestamp(FAR_FUTURE_EXPIRES).unwrap(),
+                        text: FAR_FUTURE_EXPIRES.to_owned(),
+                        soon: false,
+                    },
                 },
                 "(installed {installed}): expected 0.2.0 refused as not newer"
             );
@@ -580,10 +603,12 @@ mod tests {
         let state = TempState::new("check-last-second");
         let found = available(run(settings(Channel::Stable), "0.1.0", &key, &feed, &state));
         assert_eq!(found.manifest.expires_text, expires);
+        assert_eq!(found.expiry.text, expires);
+        assert!(found.expiry.soon, "(one second left): expected the expiry close");
 
         let up_to_date = run(settings(Channel::Stable), "0.2.0", &key, &feed, &state).unwrap();
         assert!(
-            matches!(&up_to_date, CheckOutcome::UpToDate { expires_text, .. } if *expires_text == expires),
+            matches!(&up_to_date, CheckOutcome::UpToDate { expiry, .. } if expiry.text == expires && expiry.soon),
             "(up to date): expected the expiry in the answer | received: {up_to_date:?}"
         );
     }
@@ -678,6 +703,56 @@ mod tests {
             "(expired stable feed for a beta install): expected the refusal naming stable | received: {error}"
         );
         assert_eq!(state.store().load_state().unwrap().seen.len(), 0, "nothing is remembered");
+    }
+
+    #[test]
+    fn a_beta_user_hears_of_the_stable_expiry_that_is_close_though_the_beta_one_is_far() {
+        let key = TestKey::from_seed(1);
+        let fresh_beta = release(&key, "0.3.0-beta.1", "beta", "2026-03-01T12:00:00Z");
+        let closing = from_now(2 * DAY as i64);
+        let feed = ScriptedFeed::empty()
+            .serving_channel(BASE, "beta", &fresh_beta)
+            .serving_channel(BASE, "stable", &stable_expiring(&key, Some(&closing)));
+        let state = TempState::new("check-earliest-expiry");
+        let found = available(run(settings(Channel::Beta), "0.1.0", &key, &feed, &state));
+        assert_eq!(found.manifest.version.as_str(), "0.3.0-beta.1");
+        assert_eq!(
+            (found.expiry.text.as_str(), found.expiry.soon),
+            (closing.as_str(), true),
+            "(expiry of a beta check): expected the earlier, stable one, close | received: {:?}",
+            found.expiry
+        );
+        let up_to_date = run(settings(Channel::Beta), "0.3.0-beta.1", &key, &feed, &state).unwrap();
+        assert!(
+            matches!(&up_to_date, CheckOutcome::UpToDate { expiry, .. } if expiry.text == closing && expiry.soon),
+            "(up to date on beta): expected the earlier expiry, close | received: {up_to_date:?}"
+        );
+    }
+
+    #[test]
+    fn the_expiry_is_judged_against_the_clock_a_signed_time_has_raised() {
+        let key = TestKey::from_seed(1);
+        let state = TempState::new("check-soon-floored");
+        let store = state.store();
+        let mut remembered = store.load_state().unwrap();
+        remembered.remember(
+            Channel::Beta,
+            Seen { version: "0.3.0-beta.1".into(), published_at: from_now(10 * DAY as i64) },
+        );
+        store.save_state(&remembered).unwrap();
+        // Twelve days away by this machine's clock, two by the floored one.
+        let expires = from_now(12 * DAY as i64);
+        let feed = ScriptedFeed::empty().serving_channel(
+            BASE,
+            "stable",
+            &stable_expiring(&key, Some(&expires)),
+        );
+        let found = available(run(settings(Channel::Stable), "0.1.0", &key, &feed, &state));
+        assert!(
+            found.expiry.soon,
+            "(floored clock): expected the expiry close | received: {:?}",
+            found.expiry
+        );
     }
 
     #[test]

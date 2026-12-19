@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use chaveiro_core::config::{Config, UpdateConfig};
 use chaveiro_i18n::tr;
 use chaveiro_platform::paths::Paths;
-use chaveiro_update::check::{CheckOutcome, Updater, expires_soon};
+use chaveiro_update::check::{CheckOutcome, Updater};
 use chaveiro_update::managed::homebrew_refusal;
 use chaveiro_update::receipt::{read_receipt, receipt_path};
 use chaveiro_update::signers::TrustedSigners;
@@ -183,12 +183,10 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     let available = match outcome {
         // Settled above, but the updater decides from the same setting.
         CheckOutcome::Disabled => return Ok(disabled(json, context)),
-        CheckOutcome::UpToDate { latest, expires, expires_text } => {
+        CheckOutcome::UpToDate { latest, expiry } => {
             let channel = context.settings.channel.as_str();
-            let mut fields =
-                vec![("latest", latest.to_string()), ("expires", expires_text.clone())];
-            let soon = expires_soon(expires, context.now);
-            if soon {
+            let mut fields = vec![("latest", latest.to_string()), ("expires", expiry.text.clone())];
+            if expiry.soon {
                 fields.push(("expires_soon", "true".to_owned()));
             }
             return Ok(render(json, "up-to-date", context, &fields, || {
@@ -198,7 +196,7 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
                     channel = channel,
                     latest = latest,
                 );
-                text + &expiry_warning(soon, &expires_text)
+                text + &expiry_warning(expiry.soon, &expiry.text)
             }));
         }
         // A beta install also looks at stable; either way the answer names the channel the
@@ -219,14 +217,13 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     let mut fields = vec![
         ("latest", version.clone()),
         ("published_at", available.manifest.published_at_text.clone()),
-        ("expires", available.manifest.expires_text.clone()),
+        ("expires", available.expiry.text.clone()),
         ("signer", available.signer.clone()),
     ];
-    let soon = expires_soon(available.manifest.expires, context.now);
-    if soon {
+    if available.expiry.soon {
         fields.push(("expires_soon", "true".to_owned()));
     }
-    let warning = expiry_warning(soon, &available.manifest.expires_text);
+    let warning = expiry_warning(available.expiry.soon, &available.expiry.text);
     let Some(receipt) = receipt else {
         return Ok(render(json, "available", context, &fields, || {
             let text = tr!(
