@@ -35,7 +35,7 @@
 //!   and swap encryption, hibernation, Yama, System Integrity Protection), read without
 //!   elevation.
 //! - [`self_update`]: the staged download opened so that what is hashed is what is used, and
-//!   two paths swapped in one step.
+//!   two paths swapped in one step, and whether the process is elevated.
 //! - [`own_executable`]: whether the running program was replaced on disk, an update that
 //!   waits for a restart.
 //! - [`process_tracing`]: whether another program is attached to a process.

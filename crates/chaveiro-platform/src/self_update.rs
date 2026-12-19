@@ -8,6 +8,7 @@
 //! * [`exchange`]: two paths swapped in one step (`renameat2` with `RENAME_EXCHANGE` on
 //!   Linux, `renamex_np` with `RENAME_SWAP` on macOS), so that an installed program is never
 //!   missing in between.
+//! * [`is_elevated`]: whether this process runs as root, or with an elevated token.
 
 #![allow(unsafe_code)]
 
@@ -136,6 +137,67 @@ pub fn exchange(first: &Path, second: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether this process runs as root, or with the elevated token of an administrator.
+/// A process whose answer cannot be read counts as elevated, the cautious answer.
+#[must_use]
+pub fn is_elevated() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(windows)]
+    {
+        windows::token_is_elevated().unwrap_or(true)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// `TokenIsElevated` of this process's token.
+    pub(super) fn token_is_elevated() -> io::Result<bool> {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: GetCurrentProcess has no preconditions and returns a pseudo handle.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: the process pseudo handle is valid and `token` is a writable slot.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call succeeded, so `token` is an open handle this code owns.
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut returned = 0_u32;
+        // SAFETY: `elevation` is writable for the size passed.
+        let ok = unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &raw mut returned,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(elevation.TokenIsElevated != 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +292,21 @@ mod tests {
     fn exchange_says_unsupported_where_there_is_none() {
         let error = exchange(Path::new("a"), Path::new("b")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported, "received: {error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_process_is_elevated_exactly_when_it_is_root() {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let root = unsafe { libc::geteuid() } == 0;
+        assert_eq!(is_elevated(), root, "(is_elevated): expected it to follow the effective uid");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_token_of_this_process_can_be_read() {
+        // Elevated or not depends on who runs the tests; what matters is that the token is
+        // read, since an unreadable one counts as elevated.
+        assert!(windows::token_is_elevated().is_ok(), "(token): expected TokenElevation");
     }
 }

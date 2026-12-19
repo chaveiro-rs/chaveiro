@@ -296,6 +296,7 @@ struct AgentScript {
     stop_leaves_it_running: bool,
     stop_error: Option<String>,
     start_error: Option<String>,
+    cannot_start: Option<String>,
     calls: Vec<String>,
 }
 
@@ -315,6 +316,7 @@ impl ScriptedAgent {
                 stop_leaves_it_running: false,
                 stop_error: None,
                 start_error: None,
+                cannot_start: None,
                 calls: Vec::new(),
             })),
         }
@@ -350,6 +352,13 @@ impl ScriptedAgent {
     #[must_use]
     pub fn stop_fails(self, reason: &str) -> Self {
         self.edit(|script| script.stop_error = Some(reason.to_owned()));
+        self
+    }
+
+    /// An agent this process may not start again, for `reason`.
+    #[must_use]
+    pub fn cannot_start(self, reason: &str) -> Self {
+        self.edit(|script| script.cannot_start = Some(reason.to_owned()));
         self
     }
 
@@ -390,6 +399,13 @@ impl AgentControl for ScriptedAgent {
                 script.state = AgentState::NotRunning;
             }
             Ok(())
+        })
+    }
+
+    fn can_start(&self) -> Result<(), String> {
+        self.edit(|script| {
+            script.calls.push("can_start".to_owned());
+            script.cannot_start.clone().map_or(Ok(()), Err)
         })
     }
 

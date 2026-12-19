@@ -71,6 +71,16 @@ pub trait AgentControl {
     /// Why it could not be stopped.
     fn stop(&self) -> Result<(), String>;
 
+    /// Whether this process may start the agent again, asked before it is stopped: an
+    /// update that stops an agent it then cannot start leaves the person without one.
+    ///
+    /// # Errors
+    ///
+    /// Why it may not, and what to do instead.
+    fn can_start(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Starts the agent of the install on disk now, and returns when it answers.
     ///
     /// # Errors
@@ -263,6 +273,9 @@ pub enum ApplyError {
     Declined,
     /// The agent could not be stopped, or is still there after it was; nothing was replaced.
     Stop(String),
+    /// An agent is running, and this process could not start it again as the user; nothing
+    /// was stopped or replaced.
+    CannotRestart(String),
     /// The replacement failed; the old install is in place unless `old_install_intact` is
     /// false. `restart` is the reason the agent that was running could not be started again,
     /// when that is so.
@@ -305,6 +318,11 @@ impl fmt::Display for ApplyError {
             Self::Declined => {
                 f.write_str("(update apply): expected a yes | received: no; nothing was changed")
             }
+            Self::CannotRestart(detail) => write!(
+                f,
+                "(update apply): expected to be able to start the agent again after the update | \
+                 received: {detail}; nothing was changed"
+            ),
             Self::Stop(detail) => write!(
                 f,
                 "(agent): expected it stopped before the programs are replaced | received: \
@@ -385,6 +403,11 @@ pub fn apply(
     };
 
     let before = agent.state();
+    // An agent that is stopped for the update must be one this process can start again, and
+    // before the person is asked or anything stopped.
+    if before != AgentState::NotRunning {
+        agent.can_start().map_err(ApplyError::CannotRestart)?;
+    }
     match plan.install {
         UpdateInstall::WhenLocked => {
             if before.may_hold_unlocked() {
@@ -669,7 +692,7 @@ mod tests {
         assert!(applied.agent_restarted && !applied.publisher_checked);
         assert_eq!(
             agent.calls(),
-            ["state", "stop", "state", "start", "state"],
+            ["state", "can_start", "stop", "state", "start", "state"],
             "(agent calls): expected stop before the install and start after it"
         );
         assert_eq!(installer.installed(), ["0.2.0 over /opt/chaveiro/chaveiro"]);
@@ -722,6 +745,32 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_this_process_could_not_start_again_is_left_running_and_nothing_is_replaced() {
+        let run = Run::new("apply-cannot-start");
+        let agent = ScriptedAgent::running(LOCKED).cannot_start("this process is elevated");
+        let installer = RecordingInstaller::working();
+        let asking = FixedAnswer::yes();
+        let error = run.go(&agent, &installer, &asking).unwrap_err();
+        assert_eq!(error, ApplyError::CannotRestart("this process is elevated".to_owned()));
+        assert!(
+            error.to_string().contains("nothing was changed")
+                && error.to_string().contains("this process is elevated"),
+            "(error): {error}"
+        );
+        assert_eq!(
+            agent.calls(),
+            ["state", "can_start"],
+            "(agent calls): expected no stop after the refusal"
+        );
+        assert_eq!(asking.asked(), Vec::<Question>::new(), "(question): expected none asked");
+        assert_eq!(installer.installed(), Vec::<String>::new());
+
+        // With no agent running there is nothing to start again, so the same process may go on.
+        let agent = ScriptedAgent::not_running().cannot_start("this process is elevated");
+        run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+    }
+
+    #[test]
     fn without_an_agent_nothing_is_stopped_or_started() {
         let run = Run::new("apply-no-agent");
         let agent = ScriptedAgent::not_running();
@@ -748,7 +797,7 @@ mod tests {
                 agent: HOLDING,
             }]
         );
-        assert_eq!(agent.calls(), ["state"], "(agent calls): expected only a look");
+        assert_eq!(agent.calls(), ["state", "can_start"], "(agent calls): expected only looks");
         assert_eq!(installer.installed(), Vec::<String>::new());
 
         let unanswerable = FixedAnswer::cannot_ask("no terminal");
@@ -774,7 +823,7 @@ mod tests {
             let error = run.go(&agent, &installer, &FixedAnswer::no()).unwrap_err();
             assert_eq!(error, ApplyError::NotLocked(state));
             assert!(error.to_string().contains("when-locked"), "{error}");
-            assert_eq!(agent.calls(), ["state"]);
+            assert_eq!(agent.calls(), ["state", "can_start"]);
         }
         assert_eq!(installer.installed(), Vec::<String>::new());
 
@@ -806,7 +855,7 @@ mod tests {
             }
         );
         assert!(error.to_string().contains("the installed version is unchanged"), "{error}");
-        assert_eq!(agent.calls(), ["state", "stop", "state", "start"]);
+        assert_eq!(agent.calls(), ["state", "can_start", "stop", "state", "start"]);
         assert_ne!(run.staged_files(), 0, "(staged download): expected it kept after a failure");
 
         let agent = ScriptedAgent::running(LOCKED).start_fails("no display");
@@ -864,7 +913,7 @@ mod tests {
         );
         assert_eq!(
             agent.calls(),
-            ["state", "stop", "state"],
+            ["state", "can_start", "stop", "state"],
             "(agent calls): expected no start over a broken install"
         );
         assert_ne!(run.staged_files(), 0, "(staged download): expected it kept");
