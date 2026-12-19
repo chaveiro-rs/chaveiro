@@ -1985,8 +1985,12 @@ not touch the network. In this order:
    the work directory is kept with the old files in it, the error names it, and the agent is
    not started again over a half install. The macOS app is swapped as a
    whole, so a program the new release dropped does not stay. On Windows the MSI is run with
-   `msiexec /i <file> /qn /norestart`, no shell. If this step fails the agent that was
-   running is started again.
+   `msiexec /i <file> /passive /norestart /l*v <log>`, no shell. The package installs per
+   machine, so Windows shows its elevation prompt (a quiet `/qn` install from a normal
+   process fails with error 1925, and a cancelled prompt is reported as such); only
+   `msiexec` is elevated, and `chaveiro` and the agent it starts again keep running as you.
+   The installer's log is a new file in the staging directory, named in the error when the
+   install fails. If this step fails the agent that was running is started again.
 5. It starts the agent again, if one was running, and asks it: the update is reported as done
    only when it answers with every key and vault locked. It then deletes the staged files.
 
