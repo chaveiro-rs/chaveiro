@@ -66,8 +66,13 @@ programs install anything by itself.
 | `install` | `"ask"` | When an update may be installed: `"ask"` only when you run the command; `"when-locked"` also when every key is locked and no vault is unlocked. Read by `chaveiro update apply`, which later versions add; for now it is only validated. |
 
 The `chaveiro` command reads the file each time it runs; the agent follows a change
-after `chaveiro reload`. A value that is not one of those listed is an error that names
-the file, the key and the allowed values.
+after `chaveiro reload`. Turning `check` on, moving `channel` to `"beta"` and moving
+`install` to `"when-locked"` [ask you first](security.md#restarting), as the settings of
+the agent and the vault do, so a program that can write the file cannot make the agent ask
+the feed or offer pre-releases on its own. The agent starts the daily check with the
+channel it has in effect (`chaveiro update check --channel`), not the one the file says
+now. A value that is not one of those listed is an error that names the file, the key and
+the allowed values.
 
 ## Example
 

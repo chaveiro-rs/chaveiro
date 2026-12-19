@@ -215,6 +215,7 @@ chaveiro autostart           Whether the agent starts at login
 chaveiro autostart enable    Start the agent at login, and now
 chaveiro autostart disable   Stop starting it at login (a running agent keeps running)
 chaveiro update check        Look for a newer release in the signed feed
+                             (--channel stable|beta: look in that channel, not config.toml's)
 chaveiro update stage        Check, then download the newer release of this install,
                              verified against the signed manifest, without installing it
 ```
@@ -1916,9 +1917,15 @@ when it starts.
 `chaveiro update check` asks the signed feed whether a newer release exists and says so; it
 needs no agent, and with `--json` prints `state` (`disabled`, `up-to-date` or `available`)
 beside `installed`, `channel` and, when it found one, `latest`, `published_at` and `signer`.
-`chaveiro update stage` does the same and then downloads the release asset for this
+`chaveiro update check --channel stable|beta` looks in that channel and does not read the
+`[update]` table of the file: it is how the agent runs its daily check with the settings it
+has in effect. `chaveiro update stage` does the same and then downloads the release asset for this
 machine into the `update/staged` directory under the state directory ([locations](configuration.md#locations)),
 and prints its path, size and SHA-256 (`state` is `staged`). It installs nothing.
+
+Only one `chaveiro update` runs at a time on a machine: the state directory holds a lock
+(`update/lock`) for the whole run, and a second command, or the agent's daily check, finds it
+taken and stops with a message that names the lock file; run it again when the first ends.
 
 What is checked, in this order:
 

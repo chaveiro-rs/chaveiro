@@ -1888,7 +1888,10 @@ anything:
 - Outside the keys, a longer `[agent].burst`, a weaker `[vault].cli_gate`, a longer
   `lock_after` (or `never`), an event taken out of `[vault].relock_on`, a longer
   `clipboard_clear`, a longer `quick_unlock_max_age`, and `quick_unlock_after_restart`,
-  `quick_unlock_login_password` or `[agent].allow_screen_capture` turned on loosen. A
+  `quick_unlock_login_password` or `[agent].allow_screen_capture` turned on loosen, and so do
+  `[update].check` turned on, `[update].channel` moved from `stable` to `beta`, and
+  `[update].install` moved from `ask` to `when-locked`: each makes the agent ask the feed,
+  offer pre-releases or install without being asked. A
   setting the file leaves out counts at its default: `relock_on` left out names every event,
   so writing `relock_on = []` is asked first. With
   [several vaults](configuration.md#several-vaults) each vault's settings are
