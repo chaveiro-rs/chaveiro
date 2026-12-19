@@ -75,7 +75,9 @@ jobs:
           cp "$RUNNER_TEMP/out/homebrew/Casks/chaveiro.rb" "$tap/Casks/"
           brew trust chaveiro-rs/scratch
           brew style chaveiro-rs/scratch
-          brew audit --cask --strict chaveiro-rs/scratch/chaveiro
+          # On Linux, brew audit fetches the Linux cask API, which has no entry for a macOS app
+          # (404); the simulation makes it read the macOS one.
+          HOMEBREW_DEVELOPER=1 HOMEBREW_SIMULATE_MACOS_ON_LINUX=1 brew audit --cask --strict chaveiro-rs/scratch/chaveiro
 
   aur:
     runs-on: ubuntu-latest
