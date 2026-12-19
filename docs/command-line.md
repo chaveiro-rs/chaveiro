@@ -1976,8 +1976,12 @@ not touch the network. In this order:
    command stops and nothing is changed.
 4. It replaces the programs. A Linux archive is unpacked entry by entry into a private
    directory beside the install (regular files and directories only, nothing outside the
-   archive's top directory, bounded entries and size), and each program is renamed over the
-   old one; if any rename fails, the old files are put back. If putting one back fails too,
+   archive's top directory, bounded entries and size), and each program is swapped with the
+   old one in a single step where the system has one (Linux and macOS on most file systems),
+   so no program is ever missing, and renamed into place after the old one is moved aside
+   elsewhere; if any step fails, the old files are put back. A run that was killed leaves its
+   directory (`.chaveiro-update-*`) beside the install: the next run removes it, and puts
+   back a program the install lacks from the old files it kept. If putting one back fails too,
    the work directory is kept with the old files in it, the error names it, and the agent is
    not started again over a half install. The macOS app is swapped as a
    whole, so a program the new release dropped does not stay. On Windows the MSI is run with

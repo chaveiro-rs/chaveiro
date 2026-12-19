@@ -5,6 +5,11 @@
 //! * [`open_for_verification`]: the staged download opened so that what is hashed through
 //!   the handle is what the handle keeps giving. A link in the file's place is refused, and
 //!   on Windows nobody else can write, rename or delete the file while the handle is open.
+//! * [`exchange`]: two paths swapped in one step (`renameat2` with `RENAME_EXCHANGE` on
+//!   Linux, `renamex_np` with `RENAME_SWAP` on macOS), so that an installed program is never
+//!   missing in between.
+
+#![allow(unsafe_code)]
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -65,6 +70,70 @@ fn open_failure(error: io::Error, path: &Path) -> io::Error {
     }
     let _ = path;
     error
+}
+
+/// Swaps what `first` and `second` name in one step; both must exist.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::Unsupported`] when this system or this file system cannot swap two paths
+/// (the caller renames them one after the other instead); the system's error otherwise.
+pub fn exchange(first: &Path, second: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let to_c = |path: &Path| {
+            CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("({}): expected a path without a NUL | received: one", path.display()),
+                )
+            })
+        };
+        let (first_c, second_c) = (to_c(first)?, to_c(second)?);
+        #[cfg(target_os = "linux")]
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        let status = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                first_c.as_ptr(),
+                libc::AT_FDCWD,
+                second_c.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        let status =
+            unsafe { libc::renamex_np(first_c.as_ptr(), second_c.as_ptr(), libc::RENAME_SWAP) };
+        if status == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        // The kernel, or the file system, does not know the exchange.
+        Err(match error.raw_os_error() {
+            Some(code)
+                if [libc::ENOSYS, libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP]
+                    .contains(&code) =>
+            {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("(exchange of two paths): expected support | received: {error}"),
+                )
+            }
+            _ => error,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (first, second);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "(exchange of two paths): expected Linux or macOS | received: another system",
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -133,5 +202,33 @@ mod tests {
         drop(held);
         assert!(fs::remove_file(&file).is_ok(), "(delete after release): expected success");
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn two_directories_trade_places_in_one_step() {
+        let directory = scratch("exchange");
+        let (old, new) = (directory.join("old"), directory.join("new"));
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        fs::write(old.join("which"), b"old").unwrap();
+        fs::write(new.join("which"), b"new").unwrap();
+        exchange(&old, &new).unwrap();
+        assert_eq!(fs::read(old.join("which")).unwrap(), b"new");
+        assert_eq!(fs::read(new.join("which")).unwrap(), b"old");
+        let missing = exchange(&old, &directory.join("absent")).unwrap_err();
+        assert_eq!(
+            missing.kind(),
+            io::ErrorKind::NotFound,
+            "(exchange with a missing path): expected NotFound | received: {missing}"
+        );
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn exchange_says_unsupported_where_there_is_none() {
+        let error = exchange(Path::new("a"), Path::new("b")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported, "received: {error}");
     }
 }
