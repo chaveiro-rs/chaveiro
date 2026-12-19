@@ -8,8 +8,11 @@ name: release
 #
 # A pull request builds every target but Intel macOS, which is cross-compiled on the same
 # runner class as the Apple silicon build and holds one of the five concurrent macOS slots
-# for as long. A tag, a manual run and the weekly run build it, so a break that only Intel
-# macOS shows surfaces within a week (.github/scripts/release_matrix.py decides).
+# for as long. A tag, a manual run, the weekly run and the pull request that changes the
+# workspace version (the release preparation) build it, so a break that only Intel macOS
+# shows surfaces before the tag (.github/scripts/release_matrix.py decides). The tag's
+# `version` job checks that: it fails unless the pull request that merged the tagged commit
+# ran every target and succeeded on its head (.github/scripts/release_preparation.py).
 #
 # The Windows archives also come as an MSI, built and smoke tested in the `msi` job.
 #
@@ -34,6 +37,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/scripts/release_matrix.py
+      - .github/scripts/release_preparation.py
       - .github/scripts/macos-*.sh
       - .github/scripts/update_manifest.py
       - .github/scripts/linux-package-*.sh
@@ -67,6 +71,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # The tag gate reads the workflow runs of the pull request that merged the tag.
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       # Whether every target is built, and the matrix of the `build` job.
@@ -78,10 +84,20 @@ jobs:
           persist-credentials: false
       # A job-level `if` cannot read `matrix`, so the matrix is decided here and `build`
       # reads it with fromJSON. It comes before the checks below, so a run that fails them
-      # still shows what it would have built.
+      # still shows what it would have built. A pull request is full when it changes the
+      # workspace version, so its run compares Cargo.toml with the base's, read through the
+      # API: the checkout holds only the merge commit.
       - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          outputs=$(python3 .github/scripts/release_matrix.py --event "$GITHUB_EVENT_NAME")
+          args=(--event "$GITHUB_EVENT_NAME")
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/Cargo.toml?ref=$BASE_SHA" > "$RUNNER_TEMP/base-Cargo.toml"
+            args+=(--base-cargo "$RUNNER_TEMP/base-Cargo.toml")
+          fi
+          outputs=$(python3 .github/scripts/release_matrix.py "${args[@]}")
           echo "$outputs" | tee -a "$GITHUB_OUTPUT"
           printf 'Event `%s`:\n```\n%s\n```\n' "$GITHUB_EVENT_NAME" "$outputs" >> "$GITHUB_STEP_SUMMARY"
       # A release is named after its tag and its binaries print the workspace version; the
@@ -120,6 +136,13 @@ jobs:
             echo "::error::(tagged commit): expected a commit on main | received: $GITHUB_SHA, which main does not contain"
             exit 1
           fi
+      # A tag is never moved, so a break that only Intel macOS shows has to surface before
+      # it: the pull request that merged the tagged commit must have run every target, and
+      # that run must have succeeded on the pull request's head. Nothing is built before this.
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_preparation.py tag-gate --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
 
   # The licence texts of the crates linked into the programs, once for every archive.
   notices:
