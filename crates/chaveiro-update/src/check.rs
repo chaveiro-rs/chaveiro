@@ -23,9 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chaveiro_core::config::UpdateConfig;
 
 use crate::Channel;
-use crate::manifest::{
-    LONGEST_MANIFEST, Manifest, ManifestProblem, SignedManifest, read_timestamp,
-};
+use crate::manifest::{LONGEST_MANIFEST, Manifest, ManifestProblem, SignedManifest};
 use crate::signers::{LONGEST_SIGNATURE, SignatureProblem, TrustedSigners};
 use crate::source::{SourceError, UpdateSource};
 use crate::store::{Seen, StoreError, UpdateStore};
@@ -186,7 +184,8 @@ impl<'a> Updater<'a> {
             return Ok(CheckOutcome::Disabled);
         }
         let mut state = self.store.load_state()?;
-        state.last_attempt = now.duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs());
+        let attempt = now.duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs());
+        state.last_attempt = attempt;
         self.store.save_state(&state)?;
 
         let channels: &[Channel] = match self.settings.channel {
@@ -210,17 +209,21 @@ impl<'a> Updater<'a> {
 
         // What was seen is recorded only now that every file has verified, and the manifest
         // the user may be offered is kept for the agent's status and for `update apply`.
-        for verified in &found {
-            state.seen.insert(
-                verified.channel.as_str().to_owned(),
+        let best = found.swap_remove(best_index);
+        self.store.save_latest(&best.signed)?;
+        // The state is read again: another program may have raised what was seen while the
+        // requests ran, and `remember` only ever raises it.
+        let mut state = self.store.load_state()?;
+        state.last_attempt = attempt;
+        for verified in found.iter().chain(std::iter::once(&best)) {
+            state.remember(
+                verified.channel,
                 Seen {
                     version: verified.manifest.version.to_string(),
                     published_at: verified.manifest.published_at_text.clone(),
                 },
             );
         }
-        let best = found.swap_remove(best_index);
-        self.store.save_latest(&best.signed)?;
         self.store.save_state(&state)?;
 
         if best.manifest.version > self.installed {
@@ -278,19 +281,14 @@ impl<'a> Updater<'a> {
         manifest: &Manifest,
         seen: &Seen,
     ) -> Result<(), CheckError> {
-        let damaged = |what: &str, value: &str| {
+        // `load_state` refuses an entry that cannot be read, so this holds for any state it
+        // returned; a state made another way is refused all the same.
+        let (seen_version, seen_time) = seen.parsed().map_err(|problem| {
             CheckError::DamagedState(format!(
-                "({}): expected {what} | received: {value:?}; delete the file to forget what \
-                 was seen",
+                "({}): {problem}; delete the file to forget what was seen",
                 self.store.state_file().display()
             ))
-        };
-        let seen_version: Version = seen
-            .version
-            .parse()
-            .map_err(|_| damaged("a semantic version in seen.version", &seen.version))?;
-        let seen_time = read_timestamp(&seen.published_at)
-            .ok_or_else(|| damaged("a UTC time in seen.published_at", &seen.published_at))?;
+        })?;
         if manifest.version < seen_version || manifest.published_at < seen_time {
             return Err(CheckError::Rollback {
                 channel,
@@ -606,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_state_stops_the_check_before_any_request() {
+    fn a_damaged_state_or_an_unreadable_seen_stops_the_check_before_any_request() {
         let key = TestKey::from_seed(1);
         let feed = ScriptedFeed::empty().serving_channel(
             BASE,
@@ -619,16 +617,88 @@ mod tests {
         assert!(matches!(error, CheckError::Store(_)), "{error}");
         assert_eq!(feed.requests(), Vec::<String>::new());
 
-        // A state whose recorded version cannot be read is as bad.
+        // A state whose recorded version cannot be read is as bad: it is refused when it is
+        // read, so it stops the check as the unreadable file does.
         std::fs::write(
             state.path().join("update-state.json"),
-            br#"{"seen":{"stable":{"version":"x","published_at":"y"}}}"#,
+            br#"{"seen":{"stable":{"version":"x","published_at":"2026-02-01T12:00:00Z"}}}"#,
         )
         .unwrap();
         let error = run(settings(Channel::Stable), "0.1.0", &key, &feed, &state).unwrap_err();
         assert!(
-            matches!(&error, CheckError::DamagedState(text) if text.contains("seen.version") && text.contains("update-state.json")),
-            "{error}"
+            matches!(&error, CheckError::Store(_))
+                && error.to_string().contains("seen.version")
+                && error.to_string().contains("update-state.json"),
+            "(unreadable seen.version): expected a stop naming the field and the file | \
+             received: {error}"
+        );
+        assert_eq!(feed.requests(), Vec::<String>::new(), "(unreadable seen.version): no request");
+    }
+
+    /// A feed that runs `during_first_request` once, before it answers the first request, as
+    /// another process would while this one waits for the network.
+    struct RacedFeed<'a> {
+        inner: ScriptedFeed,
+        during_first_request: std::sync::Mutex<Option<Box<dyn FnOnce() + 'a>>>,
+    }
+
+    impl UpdateSource for RacedFeed<'_> {
+        fn fetch(&self, url: &str, limit: usize) -> Result<Vec<u8>, SourceError> {
+            if let Some(race) = self.during_first_request.lock().unwrap().take() {
+                race();
+            }
+            self.inner.fetch(url, limit)
+        }
+
+        fn download(
+            &self,
+            url: &str,
+            limit: u64,
+            sink: &mut dyn std::io::Write,
+        ) -> Result<u64, SourceError> {
+            self.inner.download(url, limit, sink)
+        }
+    }
+
+    #[test]
+    fn a_check_that_started_earlier_does_not_lower_what_another_one_saw() {
+        let key = TestKey::from_seed(1);
+        let state = TempState::new("check-race");
+        // This check fetches 0.2.0 while another process records having seen 0.3.0.
+        let raced = RacedFeed {
+            inner: ScriptedFeed::empty().serving_channel(
+                BASE,
+                "stable",
+                &stable(&key, "0.2.0", "2026-02-01T12:00:00Z"),
+            ),
+            during_first_request: std::sync::Mutex::new(Some(Box::new(|| {
+                let store = state.store();
+                let mut other = store.load_state().unwrap();
+                other.remember(
+                    Channel::Stable,
+                    Seen { version: "0.3.0".into(), published_at: "2026-03-01T12:00:00Z".into() },
+                );
+                store.save_state(&other).unwrap();
+            }))),
+        };
+        let store = state.store();
+        // The 0.2.0 manifest is older than what the other process saw by the time this one
+        // finishes, and the state keeps the higher floor.
+        let outcome = Updater::new(
+            settings(Channel::Stable),
+            "0.1.0".parse().unwrap(),
+            &key.trusted(),
+            &raced,
+            &store,
+        )
+        .with_feed_base(BASE)
+        .check(now());
+        assert!(outcome.is_ok(), "(check): expected it to finish | received: {outcome:?}");
+        assert_eq!(
+            store.load_state().unwrap().seen_on(Channel::Stable),
+            Some(&Seen { version: "0.3.0".into(), published_at: "2026-03-01T12:00:00Z".into() }),
+            "(seen.stable after a race): expected the higher 0.3.0 kept | received: {:?}",
+            store.load_state().unwrap().seen
         );
     }
 

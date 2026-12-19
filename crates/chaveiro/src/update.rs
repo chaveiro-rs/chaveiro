@@ -19,7 +19,7 @@ use chaveiro_update::receipt::{read_receipt, receipt_path};
 use chaveiro_update::signers::TrustedSigners;
 use chaveiro_update::source::UpdateSource;
 use chaveiro_update::stage::{Staged, stage_asset};
-use chaveiro_update::store::UpdateStore;
+use chaveiro_update::store::{UpdateLock, UpdateStore};
 use chaveiro_update::version::Version;
 use serde_json::json;
 
@@ -133,6 +133,9 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
         }
     };
     let store = UpdateStore::new(context.state_dir);
+    // Held until this function returns: another `chaveiro update` at the same time could
+    // lower what was seen, or write the same download as this one.
+    let _lock = take_lock(&store)?;
     let updater =
         Updater::new(context.settings, installed.clone(), context.signers, context.source, &store);
     let outcome = updater.check(context.now).map_err(|error| error.to_string())?;
@@ -190,6 +193,22 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     fields.push(("size", staged.size.to_string()));
     fields.push(("sha256", staged.sha256.clone()));
     Ok(render(json, "staged", context, &fields, || staged_text(&staged)))
+}
+
+/// The lock of the update files, or the message saying another run holds it.
+///
+/// # Errors
+///
+/// Another `chaveiro update` is running, or the lock file cannot be used.
+pub fn take_lock(store: &UpdateStore) -> Result<UpdateLock, String> {
+    match store.try_lock().map_err(|error| error.to_string())? {
+        Some(lock) => Ok(lock),
+        None => Err(format!(
+            "({}): expected no other `chaveiro update` to be running | received: one is; \
+             run this again when it has finished",
+            store.lock_file().display()
+        )),
+    }
 }
 
 /// The answer when `[update] check = false`: no request was made.
@@ -331,6 +350,26 @@ mod tests {
             "{:?}",
             feed.requests()
         );
+    }
+
+    #[test]
+    fn a_second_run_while_one_holds_the_lock_is_refused_before_any_request() {
+        let key = TestKey::from_seed(1);
+        let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
+        let machine = Machine::new("cli-lock", Some(TAR_GZ_RECEIPT));
+        let held = UpdateStore::new(machine.state.path()).try_lock().unwrap().unwrap();
+        for action in [UpdateAction::Check, UpdateAction::Stage] {
+            let error =
+                machine.run(action, false, UpdateConfig::default(), &key, &feed).unwrap_err();
+            assert!(
+                error.contains("expected no other `chaveiro update` to be running")
+                    && error.contains("lock"),
+                "(update {action:?} while another runs): expected the lock named | received: {error}"
+            );
+        }
+        assert_eq!(feed.requests(), Vec::<String>::new(), "(locked out): expected no request");
+        drop(held);
+        machine.run(UpdateAction::Check, false, UpdateConfig::default(), &key, &feed).unwrap();
     }
 
     #[test]

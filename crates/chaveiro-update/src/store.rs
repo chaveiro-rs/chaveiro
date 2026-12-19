@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! <state>/update-state.json          the last manifest seen per channel, the last attempt
+//! <state>/update/lock                the lock one process holds while it checks, stages or applies
 //! <state>/update/latest/manifest.json, manifest.json.sig
 //!                                    the newest manifest that verified, as fetched
 //! <state>/update/staged/             a downloaded asset with the manifest that vouches for it
@@ -26,8 +27,9 @@ use chaveiro_platform::safe_replace::{SystemSteps, replace_file};
 use serde::{Deserialize, Serialize};
 
 use crate::Channel;
-use crate::manifest::{LONGEST_MANIFEST, SignedManifest};
+use crate::manifest::{LONGEST_MANIFEST, SignedManifest, read_timestamp};
 use crate::signers::LONGEST_SIGNATURE;
+use crate::version::Version;
 
 /// The largest `update-state.json` read. It holds two channels and a time.
 const LONGEST_STATE: usize = 16 * 1024;
@@ -39,6 +41,36 @@ pub struct Seen {
     pub version: String,
     /// Its `published_at`, as signed.
     pub published_at: String,
+}
+
+impl Seen {
+    /// The version and the time this entry records.
+    ///
+    /// # Errors
+    ///
+    /// What field is not a semantic version or a UTC time, and its value.
+    pub fn parsed(&self) -> Result<(Version, SystemTime), String> {
+        let version = self.version.parse().map_err(|_| {
+            format!("expected a semantic version in seen.version | received: {:?}", self.version)
+        })?;
+        let published_at = read_timestamp(&self.published_at).ok_or_else(|| {
+            format!("expected a UTC time in seen.published_at | received: {:?}", self.published_at)
+        })?;
+        Ok((version, published_at))
+    }
+
+    /// Whether `self` is not older than `other`, in version and in publication time, so that
+    /// keeping it never lowers what the machine has seen.
+    fn is_at_least(&self, other: &Seen) -> bool {
+        match (self.parsed(), other.parsed()) {
+            (Ok((version, time)), Ok((other_version, other_time))) => {
+                version >= other_version && time >= other_time
+            }
+            // An entry that cannot be read is never better than one that can.
+            (Ok(_), Err(_)) => true,
+            (Err(_), _) => false,
+        }
+    }
 }
 
 /// The updater's memory between runs.
@@ -60,6 +92,18 @@ impl UpdateState {
     #[must_use]
     pub fn seen_on(&self, channel: Channel) -> Option<&Seen> {
         self.seen.get(channel.as_str())
+    }
+
+    /// Records that `channel` was seen at `seen`, unless the state already holds a manifest
+    /// that is newer in version or in publication time: what was seen only goes up, so a
+    /// process that read the state long ago cannot lower the floor a newer one raised.
+    pub fn remember(&mut self, channel: Channel, seen: Seen) {
+        match self.seen.get(channel.as_str()) {
+            Some(kept) if !seen.is_at_least(kept) => {}
+            _ => {
+                self.seen.insert(channel.as_str().to_owned(), seen);
+            }
+        }
     }
 
     /// When the last check began.
@@ -135,9 +179,70 @@ impl UpdateStore {
             what: "read the update state; delete the file to forget it",
             detail,
         };
-        match read_plain_file(&path, LONGEST_STATE).map_err(|error| fail(error.to_string()))? {
-            None => Ok(UpdateState::default()),
-            Some(bytes) => serde_json::from_slice(&bytes).map_err(|error| fail(format!("{error}"))),
+        let Some(bytes) =
+            read_plain_file(&path, LONGEST_STATE).map_err(|error| fail(error.to_string()))?
+        else {
+            return Ok(UpdateState::default());
+        };
+        let state: UpdateState =
+            serde_json::from_slice(&bytes).map_err(|error| fail(format!("{error}")))?;
+        // A value that cannot be read back would switch the refusal of an old manifest off
+        // for its channel, so it stops every user of the state, not just the check.
+        for (channel, seen) in &state.seen {
+            seen.parsed().map_err(|problem| fail(format!("{problem} (channel {channel})")))?;
+        }
+        Ok(state)
+    }
+
+    /// `update/lock`, the file [`try_lock`](Self::try_lock) locks.
+    #[must_use]
+    pub fn lock_file(&self) -> PathBuf {
+        self.state_dir.join("update").join("lock")
+    }
+
+    /// Takes the lock every process that checks, stages or applies holds for the whole run,
+    /// without waiting. Two runs at once could each read the state, and the slower one write
+    /// back an older `seen`; both could unpack into the same `.part` file.
+    ///
+    /// The operating system releases it when its holder ends, however it ends.
+    ///
+    /// # Errors
+    ///
+    /// The lock file cannot be made or is not a plain file.
+    pub fn try_lock(&self) -> Result<Option<UpdateLock>, StoreError> {
+        let path = self.lock_file();
+        let fail = |error: io::Error| StoreError {
+            path: path.clone(),
+            what: "open the update lock file",
+            detail: error.to_string(),
+        };
+        if let Some(directory) = path.parent() {
+            make_private_directory(directory).map_err(fail)?;
+        }
+        // A link or a directory at the path is refused, as for every file of the store.
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(fail(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a link, a directory or a device where a plain file is expected",
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(fail(error)),
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path).map_err(fail)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(UpdateLock { _file: file })),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(fail(error)),
         }
     }
 
@@ -216,6 +321,12 @@ impl UpdateStore {
     pub fn save_staged_manifest(&self, signed: &SignedManifest) -> Result<(), StoreError> {
         write_signed_manifest(&self.staged_directory(), signed)
     }
+}
+
+/// The lock of the update files, held while the value lives.
+#[derive(Debug)]
+pub struct UpdateLock {
+    _file: fs::File,
 }
 
 const MANIFEST_FILE: &str = "manifest.json";
@@ -423,5 +534,72 @@ mod tests {
         assert_eq!(again, directory);
         assert_eq!(fs::read_dir(&again).unwrap().count(), 0, "(staged): expected it empty");
         assert_eq!(store.load_staged_manifest().unwrap(), None);
+    }
+
+    #[test]
+    fn a_seen_entry_that_cannot_be_read_is_refused_when_the_state_is_loaded() {
+        let temp = TempState::new("store-unreadable-seen");
+        for (field, text) in [
+            (
+                "seen.version",
+                r#"{"seen":{"stable":{"version":"x","published_at":"2026-02-01T12:00:00Z"}}}"#,
+            ),
+            (
+                "seen.published_at",
+                r#"{"seen":{"beta":{"version":"0.2.0","published_at":"yesterday"}}}"#,
+            ),
+        ] {
+            fs::write(temp.path().join("update-state.json"), text).unwrap();
+            let error = temp.store().load_state().unwrap_err().to_string();
+            assert!(
+                error.contains(field) && error.contains("update-state.json"),
+                "(state with a bad {field}): expected the field and the file named | received: {error}"
+            );
+        }
+    }
+
+    fn seen(version: &str, published_at: &str) -> Seen {
+        Seen { version: version.into(), published_at: published_at.into() }
+    }
+
+    #[test]
+    fn what_was_seen_only_goes_up() {
+        let mut state = UpdateState::default();
+        state.remember(Channel::Stable, seen("0.3.0", "2026-03-01T12:00:00Z"));
+        // Older in version, older in time, or both: none of them lowers the floor.
+        state.remember(Channel::Stable, seen("0.2.0", "2026-03-01T12:00:00Z"));
+        state.remember(Channel::Stable, seen("0.3.0", "2026-02-01T12:00:00Z"));
+        state.remember(Channel::Stable, seen("0.2.0", "2026-02-01T12:00:00Z"));
+        assert_eq!(state.seen_on(Channel::Stable), Some(&seen("0.3.0", "2026-03-01T12:00:00Z")));
+        state.remember(Channel::Stable, seen("0.3.1", "2026-03-02T12:00:00Z"));
+        assert_eq!(state.seen_on(Channel::Stable), Some(&seen("0.3.1", "2026-03-02T12:00:00Z")));
+        assert_eq!(state.seen_on(Channel::Beta), None, "(beta): expected the other channel alone");
+    }
+
+    #[test]
+    fn the_lock_is_held_by_one_taker_at_a_time_and_freed_when_dropped() {
+        let temp = TempState::new("store-lock");
+        let store = temp.store();
+        let first = store.try_lock().unwrap();
+        assert!(first.is_some(), "(first taker): expected the lock");
+        assert!(
+            store.try_lock().unwrap().is_none(),
+            "(second taker while the first holds it): expected none | the lock file is {}",
+            store.lock_file().display()
+        );
+        drop(first);
+        assert!(
+            store.try_lock().unwrap().is_some(),
+            "(after the first is dropped): expected it free"
+        );
+    }
+
+    #[test]
+    fn a_directory_where_the_lock_file_belongs_is_refused() {
+        let temp = TempState::new("store-lock-directory");
+        let store = temp.store();
+        fs::create_dir_all(store.lock_file()).unwrap();
+        let error = store.try_lock().unwrap_err().to_string();
+        assert!(error.contains("a plain file is expected"), "{error}");
     }
 }
