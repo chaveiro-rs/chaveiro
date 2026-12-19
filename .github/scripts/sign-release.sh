@@ -13,7 +13,8 @@
 #
 # Needs gh (logged in), ssh-keygen, ssh-add, sha256sum, python3 and an SSH_AUTH_SOCK whose
 # agent holds the signer's key. CHAVEIRO_REPOSITORY overrides chaveiro-rs/chaveiro, and
-# CHAVEIRO_UPDATE_SIGNERS the signers file; both exist for the tests.
+# CHAVEIRO_UPDATE_SIGNERS the signers file, and CHAVEIRO_SIGN_NOW the time `--days` counts
+# from; all three exist for the tests.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -30,6 +31,8 @@ die() {
 assume_yes=
 signer=chaveiro-sign
 expiry=(--days 90)
+now_option=()
+[[ -z "${CHAVEIRO_SIGN_NOW:-}" ]] || now_option=(--now "$CHAVEIRO_SIGN_NOW")
 tag=
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -42,12 +45,6 @@ while [[ $# -gt 0 ]]; do
     --days)
       [[ $# -ge 2 ]] || die "(--days): expected a number of days | received: nothing"
       expiry=(--days "$2")
-      shift
-      ;;
-    # The tests' fixtures need a manifest that never expires; a release does not use this.
-    --expires)
-      [[ $# -ge 2 ]] || die "(--expires): expected a UTC time | received: nothing"
-      expiry=(--expires "$2")
       shift
       ;;
     -*) die "($1): expected --yes | --signer NAME | --days N | received: an unknown option" ;;
@@ -104,7 +101,7 @@ echo "== manifest"
 
 # The expiry is part of what is signed, so it is set here, when the signature is made, and
 # not by CI when it assembled the draft days earlier.
-"${tool[@]}" stamp --manifest "$work/update-manifest.json" "${expiry[@]}"
+"${tool[@]}" stamp --manifest "$work/update-manifest.json" "${expiry[@]}" ${now_option[@]+"${now_option[@]}"}
 
 key=$("${tool[@]}" public-key --signers "$signers" --principal "$signer")
 printf '%s %s\n' "$key" "$signer" > "$work/signer.pub"

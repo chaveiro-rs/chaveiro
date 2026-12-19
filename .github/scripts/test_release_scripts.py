@@ -64,7 +64,7 @@ class ReleaseScriptTestCase(unittest.TestCase):
     def write_releases(self):
         (self.store / "releases.json").write_text(json.dumps(self.releases))
 
-    def add_release(self, tag: str, *, draft: bool, signed_by=None, namespace="chaveiro-update", manifest_version=None, expires=None):
+    def add_release(self, tag: str, *, draft: bool, signed_by=None, namespace="chaveiro-update", manifest_version=None, expires=None, published_at="2026-01-31T12:00:00Z"):
         """A release with a linux and a windows archive, SHA256SUMS and a manifest.
 
         A draft has the manifest CI assembles, with no `expires`; a published release has the
@@ -80,7 +80,7 @@ class ReleaseScriptTestCase(unittest.TestCase):
             f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(directory.glob("chaveiro-*"))
         )
         (directory / "SHA256SUMS").write_text(sums)
-        manifest = um.generate(directory, version, REPOSITORY, "2026-01-31T12:00:00Z")
+        manifest = um.generate(directory, version, REPOSITORY, published_at)
         if manifest_version is not None:
             # A manifest that claims another release than the one it rides on.
             manifest["version"] = manifest_version
@@ -268,6 +268,22 @@ class SignReleaseTests(ReleaseScriptTestCase):
             self.assertRefused(outcome, "(--days): expected a whole number of days from 1 to 366", days)
             self.assertFalse((self.draft / "update-manifest.json.sig").exists())
 
+    def test_the_time_days_count_from_can_be_set_for_the_tests(self):
+        self.assertAccepted(self.sign("--days", "30", extra_env={"CHAVEIRO_SIGN_NOW": "2026-03-01T00:00:00Z"}))
+        self.assertEqual(self.uploaded_expiry(), "2026-03-31T00:00:00Z")
+
+    def test_there_is_no_option_to_sign_an_exact_expiry(self):
+        outcome = self.sign("--expires", "2099-12-31T00:00:00Z")
+        self.assertRefused(outcome, "(--expires): expected --yes | --signer NAME | --days N", "an unknown option")
+        self.assertFalse((self.draft / "update-manifest.json.sig").exists())
+
+    def test_a_manifest_published_in_the_future_is_refused_and_nothing_is_signed(self):
+        future = self.add_release("v0.2.0", draft=True, published_at="2099-01-01T00:00:00Z")
+        outcome = self.sign(tag="v0.2.0")
+        self.assertRefused(outcome, "(update-manifest.json published_at): expected a time no later than", "received: 2099-01-01T00:00:00Z")
+        self.assertFalse((future / "update-manifest.json.sig").exists())
+        self.assertNotIn("release upload", self.calls())
+
     def test_a_no_at_the_prompt_leaves_the_draft_manifest_unstamped(self):
         self.assertRefused(self.run_script(SIGN_RELEASE, "v0.1.0", stdin="n\n"), "nothing was signed")
         self.assertNotIn("expires", json.loads((self.draft / "update-manifest.json").read_text()))
@@ -340,6 +356,15 @@ class PublishFeedTests(ReleaseScriptTestCase):
         outcome = self.publish("v0.1.0")
         self.assertRefused(outcome, "(update-manifest.json.sig): expected signer: chaveiro-sign | chaveiro-backup | received: unknown key SHA256:")
         self.assertIsNone(self.feed("stable.json"))
+
+    def test_a_release_published_in_the_future_is_skipped_since_it_would_raise_every_clients_clock(self):
+        signed = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.2.0", draft=False, signed_by=PRIMARY, published_at="2099-01-01T00:00:00Z", expires="2099-04-01T00:00:00Z")
+        outcome = self.rebuild()
+        self.assertAccepted(outcome)
+        self.assertEqual(self.feed("stable.json"), (signed / "update-manifest.json").read_bytes())
+        self.assertIn("received: v0.2.0, skipped:", outcome.output)
+        self.assertIn("published_at", outcome.output)
 
     def test_a_signature_in_the_wrong_namespace_is_refused(self):
         self.add_release("v0.1.0", draft=False, signed_by=PRIMARY, namespace="file")
@@ -432,24 +457,19 @@ class ResignFeedTests(ReleaseScriptTestCase):
     def setUp(self):
         super().setUp()
         SANDBOX.add_to_agent(PRIMARY)
-        self.feed = self.scratch / "feed"
-        self.feed.mkdir()
-
-    def serve(self, channel, directory):
-        """Puts a release's manifest in the feed, as publish-feed.sh does."""
-        for suffix in ("", ".sig"):
-            shutil.copyfile(directory / f"update-manifest.json{suffix}", self.feed / f"{channel}.json{suffix}")
 
     def resign(self, *arguments, stdin="", extra_env=None):
-        environment = {"CHAVEIRO_FEED_URL": self.feed.as_uri(), "CHAVEIRO_RESIGN_NOW": self.NOW, **(extra_env or {})}
+        environment = {"CHAVEIRO_RESIGN_NOW": self.NOW, **(extra_env or {})}
         return self.run_script(RESIGN_FEED, "--yes", *arguments, extra_env=environment, stdin=stdin)
+
+    def manifest_pair(self, directory):
+        return tuple((directory / f"update-manifest.json{suffix}").read_bytes() for suffix in ("", ".sig"))
 
     def expiry_of(self, directory):
         return json.loads((directory / "update-manifest.json").read_text())["expires"]
 
-    def test_the_manifest_the_feed_serves_is_signed_again_and_the_feed_is_rebuilt(self):
+    def test_the_head_of_the_channel_is_signed_again_and_the_feed_is_rebuilt(self):
         release = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
-        self.serve("stable", release)
         before = json.loads((release / "update-manifest.json").read_text())
         outcome = self.resign()
         self.assertAccepted(outcome)
@@ -461,31 +481,95 @@ class ResignFeedTests(ReleaseScriptTestCase):
         self.assertIn("release upload v0.1.0", self.calls())
         self.assertIn(f'-  "expires": "{EXPIRES}"', outcome.output, "(shown change): expected the old expiry removed | received: none")
 
-    def test_both_channels_the_feed_serves_are_refreshed(self):
+    def test_the_head_of_both_channels_is_refreshed(self):
         stable = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
         beta = self.add_release("v0.2.0-beta.1", draft=False, signed_by=PRIMARY)
-        self.serve("stable", stable)
-        self.serve("beta", beta)
         self.assertAccepted(self.resign("--days", "60"))
         for directory in (stable, beta):
             self.assertEqual(self.expiry_of(directory), "2026-04-21T00:00:00Z")
         um.verify(beta / "update-manifest.json", beta / "update-manifest.json.sig", SIGNERS, "v0.2.0-beta.1", True)
 
-    def test_a_named_release_is_refreshed_without_asking_the_feed(self):
+    def test_a_named_release_that_is_the_head_is_refreshed(self):
         release = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
-        outcome = self.resign("v0.1.0", extra_env={"CHAVEIRO_FEED_URL": (self.scratch / "no-feed").as_uri()})
-        self.assertAccepted(outcome)
+        self.assertAccepted(self.resign("v0.1.0"))
         self.assertEqual(self.expiry_of(release), "2026-05-21T00:00:00Z")
+
+    def test_the_head_is_the_highest_release_that_verifies_not_the_highest_published(self):
+        older = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        unsigned = self.add_release("v0.2.0", draft=False)
+        self.assertAccepted(self.resign())
+        self.assertEqual(self.expiry_of(older), "2026-05-21T00:00:00Z")
+        self.assertNotIn("v0.2.0", self.calls().split("release upload", 1)[-1])
+        self.assertFalse((unsigned / "update-manifest.json.sig").exists())
+
+    def test_an_older_release_than_the_head_is_not_renewed_and_nothing_is_uploaded(self):
+        older = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        head = self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        outcome = self.resign("v0.1.0")
+        self.assertRefused(outcome, "(release v0.1.0): expected the head of its channel, v0.2.0 | received: v0.1.0", "--allow-older")
+        self.assertEqual(self.expiry_of(older), EXPIRES)
+        self.assertEqual(self.expiry_of(head), EXPIRES)
+        self.assertNotIn("release upload", self.calls())
+        self.assertNotIn("workflow run", self.calls())
+
+    def test_the_older_release_is_signed_when_the_override_is_given(self):
+        older = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        head = self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        self.assertAccepted(self.resign("--allow-older", "v0.1.0"))
+        self.assertEqual(self.expiry_of(older), "2026-05-21T00:00:00Z")
+        self.assertEqual(self.expiry_of(head), EXPIRES)
+
+    def test_the_tags_never_come_from_a_published_feed(self):
+        # A feed that serves v0.1.0 does not make it the one to renew: the releases decide.
+        older = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        head = self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        feed = self.scratch / "feed"
+        feed.mkdir()
+        for suffix in ("", ".sig"):
+            shutil.copyfile(older / f"update-manifest.json{suffix}", feed / f"stable.json{suffix}")
+        self.assertAccepted(self.resign(extra_env={"CHAVEIRO_FEED_URL": feed.as_uri()}))
+        self.assertEqual(self.expiry_of(head), "2026-05-21T00:00:00Z")
+        self.assertEqual(self.expiry_of(older), EXPIRES)
+
+    def test_a_beta_head_is_checked_against_the_beta_releases(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        older_beta = self.add_release("v0.2.0-beta.1", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.2.0-beta.2", draft=False, signed_by=PRIMARY)
+        self.assertRefused(self.resign("v0.2.0-beta.1"), "expected the head of its channel, v0.2.0-beta.2 | received: v0.2.0-beta.1")
+        self.assertEqual(self.expiry_of(older_beta), EXPIRES)
 
     def test_a_manifest_that_has_already_expired_can_be_signed_again(self):
         release = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY, expires="2026-02-01T00:00:00Z")
-        self.serve("stable", release)
         self.assertAccepted(self.resign())
         self.assertEqual(self.expiry_of(release), "2026-05-21T00:00:00Z")
 
-    def test_with_nothing_served_and_no_tag_it_says_so(self):
-        self.assertRefused(self.resign(), "expected at least one manifest to refresh", "none is published")
+    def test_with_no_release_that_verifies_and_no_tag_it_says_so(self):
+        self.assertRefused(self.resign(), "expected a published release whose manifest verifies", "received: none")
         self.assertNotIn("workflow run", self.calls())
+        self.add_release("v0.1.0", draft=False)
+        self.assertRefused(self.resign(), "expected a published release whose manifest verifies", "received: none")
+        self.assertNotIn("release upload", self.calls())
+
+    def test_a_failed_upload_puts_the_originals_back_on_every_release_it_touched(self):
+        stable = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        beta = self.add_release("v0.2.0-beta.1", draft=False, signed_by=PRIMARY)
+        originals = {directory: self.manifest_pair(directory) for directory in (stable, beta)}
+        outcome = self.resign(extra_env={"FAKE_GH_FAIL_UPLOADS": "2"})
+        self.assertRefused(outcome, "(release upload): expected every manifest to be replaced", "putting the originals back", "The originals are back on v0.1.0 v0.2.0-beta.1")
+        for directory, pair in originals.items():
+            self.assertEqual(self.manifest_pair(directory), pair, f"(release {directory.name}): expected the signed original back | received: a different pair")
+            um.verify(directory / "update-manifest.json", directory / "update-manifest.json.sig", SIGNERS, directory.name, "-" in directory.name)
+        self.assertNotIn("workflow run", self.calls())
+
+    def test_a_failed_upload_and_a_failed_restore_print_the_commands_and_keep_the_originals(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        outcome = self.resign(extra_env={"FAKE_GH_FAIL_UPLOADS": "1,2"})
+        self.assertRefused(outcome, "(rollback): expected the originals back on v0.1.0", "Put them back with:", "gh release upload v0.1.0 ")
+        # The commands name files that still exist, so the maintainer can run them.
+        named = [word for word in outcome.output.split() if word.startswith("/") and word.endswith("/update-manifest.json.sig") and "/new/" not in word]
+        self.assertTrue(named, f"(recovery commands): expected the original .sig named | received:\n{outcome.output}")
+        self.assertTrue(Path(named[0]).exists(), f"(recovery command): expected {named[0]} kept | received: removed")
+        shutil.rmtree(Path(named[0]).parent.parent, ignore_errors=True)
 
     def test_a_no_at_the_prompt_signs_and_uploads_nothing(self):
         release = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
@@ -504,7 +588,9 @@ class ResignFeedTests(ReleaseScriptTestCase):
         manifest = json.loads((bad / "update-manifest.json").read_text())
         manifest["targets"]["x86_64-unknown-linux-gnu"][0]["url"] = "https://example.invalid/evil.tar.gz"
         (bad / "update-manifest.json").write_text(um.render(manifest))
-        outcome = self.resign("v0.1.0", "v0.2.0")
+        # Not the head any more, since the head is the highest release that verifies, so
+        # the override is needed to get as far as the check of the manifest itself.
+        outcome = self.resign("--allow-older", "v0.1.0", "v0.2.0")
         self.assertRefused(outcome, "changed after signing")
         # Both are checked before either is signed, so the good one is left as it was too.
         self.assertEqual(self.expiry_of(good), EXPIRES)
@@ -513,8 +599,10 @@ class ResignFeedTests(ReleaseScriptTestCase):
 
     def test_a_release_signed_by_a_key_the_signers_file_dropped_is_refused(self):
         self.add_release("v0.1.0", draft=False, signed_by=STRANGER)
-        self.assertRefused(self.resign("v0.1.0"), "expected signer: chaveiro-sign | chaveiro-backup", "unknown key")
+        self.assertRefused(self.resign("--allow-older", "v0.1.0"), "expected signer: chaveiro-sign | chaveiro-backup", "unknown key")
         self.assertNotIn("release upload", self.calls())
+        # Without the override it is no head either, since no release of the channel verifies.
+        self.assertRefused(self.resign("v0.1.0"), "expected the head of its channel, none that verifies")
 
     def test_a_window_that_does_not_extend_the_expiry_is_refused(self):
         release = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY, expires="2026-12-01T00:00:00Z")

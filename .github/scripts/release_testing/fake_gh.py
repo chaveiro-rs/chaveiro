@@ -78,7 +78,14 @@ def main(arguments: list[str]) -> int:
                     skip = True
                 elif not argument.startswith("--"):
                     files.append(argument)
-            for file in files:
+            # FAKE_GH_FAIL_UPLOADS="2,3" fails the second and third `release upload` of the run
+            # after the first file of each has landed, as an upload cut short does.
+            number = sum(1 for line in (store / "calls.log").read_text().splitlines() if line.startswith("release upload "))
+            failing = {int(n) for n in os.environ.get("FAKE_GH_FAIL_UPLOADS", "").split(",") if n}
+            for position, file in enumerate(files):
+                if number in failing and position == 1:
+                    print(f"HTTP 502: upload of {Path(file).name} failed (FAKE_GH_FAIL_UPLOADS)", file=sys.stderr)
+                    return 1
                 shutil.copyfile(file, assets / Path(file).name)
         return 0
 

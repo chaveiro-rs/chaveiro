@@ -44,10 +44,12 @@ protects against.
      `release.yml` at that tag in this repository;
    - `update-manifest.json` does not describe the draft: another version or channel than
      the tag, or a different set of assets, hashes or sizes;
+   - `published_at` is later than the clock plus an hour, which would raise every install's
+     clock floor past the real time (see [The manifest](#the-manifest));
    - the agent does not hold the signer's key.
 
    It then sets `expires` in the manifest (90 days from now, `--days N` for another count
-   up to 366, `--expires <RFC 3339 UTC>` for an exact time), prints the manifest, the
+   up to 366), prints the manifest, the
    signer's fingerprint and the manifest's SHA-256, and asks. After a `y` it runs
    `ssh-keygen -Y sign -U -f <signer public key> -n chaveiro-update update-manifest.json`,
    so the agent signs (with chaveiro, its dialog asks you), verifies the result against
@@ -106,8 +108,12 @@ every two months:
 .github/scripts/resign-feed.sh
 ```
 
-With no tag it takes the releases the live feed serves now, `stable` and `beta`. For each
-one it downloads the manifest and signature from the release and requires that the
+With no tag it takes the head of each channel, `stable` and `beta`: the highest published
+release whose manifest verifies, which is what `publish-update-feed` serves. The tags come
+from `gh release list` and never from the live feed, which could point at an older release
+and get it renewed while the real head expired. A tag you name that is not the head of its
+channel is refused; `--allow-older` signs it anyway. For each one it downloads the manifest
+and signature from the release and requires that the
 signature still verifies against `packaging/update-signers`. It then changes `expires` to
 90 days from now (`--days N`, up to 366) and nothing else, so `version`, `published_at` and
 the assets are untouched, and rollback protection sees the same manifest. It shows the
@@ -116,6 +122,14 @@ and only then replaces `update-manifest.json` and its `.sig` on the releases and
 `publish-update-feed` workflow. A failure before the upload leaves the feed as it was.
 `--yes`, `--signer chaveiro-backup` and explicit tags (`resign-feed.sh v0.1.0`) work as in
 `sign-release.sh`.
+
+A release holds the manifest and its signature as two assets, so an upload that fails
+between them would leave a new manifest beside the old signature, which does not verify,
+and `publish-update-feed` would then quietly serve a lower release. When an upload fails,
+the script puts the original pair back on every release it touched and says so. If that
+fails too, it keeps the downloaded originals and prints one command per release, such as
+`gh release upload v0.1.0 <dir>/v0.1.0/update-manifest.json <dir>/v0.1.0/update-manifest.json.sig
+--clobber`; run those before anything else, then `gh workflow run publish-update-feed.yml`.
 
 A release whose signature no longer verifies (its key was dropped from the signers file)
 cannot be signed again this way, since the script will not vouch for a manifest the current
@@ -156,6 +170,15 @@ three weeks to act; [Security](security.md#how-updates-are-verified) says why th
 `published_at` is when CI assembled the draft, not when you publish it, so a manifest does
 not change between signing and publishing, or when it is signed again. A consumer decides
 whether an update is newer from `version`, never from the time.
+
+An install does use `published_at` for one thing: the newest one it has seen is a floor
+under its clock when it checks `expires`, so a machine whose clock was set back cannot
+revive an expired manifest. That makes the value matter, and the signing side holds it to
+the clock: `sign-release.sh`, `resign-feed.sh` and `publish-feed.sh` refuse a manifest
+whose `published_at` is later than the time of the check plus an hour for clock skew, and
+`expires` can be at most 366 days after the signing. The install itself does not second-guess
+a signed `published_at`: any bound it applied against its own clock would be the clock an
+attacker moved, which is what the floor is for.
 
 `expires` is when the signature stops being accepted. The draft from CI does not have it:
 `sign-release.sh` sets it as it signs, and `resign-feed.sh` moves it later. It is required,

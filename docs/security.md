@@ -3084,8 +3084,10 @@ before signing.
   commit from passing as an update.
 - **Before signing.** `sign-release.sh` checks `SHA256SUMS`, the build attestation of
   every archive (`gh attestation verify`: built by `release.yml` at that tag, in this
-  repository) and that the manifest describes exactly the draft's assets, sets `expires`,
-  then shows the manifest.
+  repository) and that the manifest describes exactly the draft's assets, refuses a
+  `published_at` later than the clock plus an hour (it becomes a floor under every install's
+  clock, so a signed far-future value would stop them), sets `expires`, then shows the
+  manifest.
 - **Expiry.** A signed manifest is good for 90 days from the moment it is signed. After that
   an install refuses it, so a feed that is frozen or no longer refreshed stops offering
   updates and says so, instead of looking like "nothing new" for ever. Only the maintainer
@@ -3099,8 +3101,9 @@ before signing.
   signature cannot be made by anyone or anything else: that is the price of keeping every
   signing key out of CI. Ninety days, refreshed about every two months, leaves the
   maintainer three weeks of slack after the warning. An install says so in its last seven
-  days (`chaveiro update check` prints a warning and `--json` an `expires_soon` flag).
-  It compares `expires` with its own clock, never with an earlier time than the newest
+  days (`chaveiro update check` prints a warning and `--json` an `expires_soon` flag, both
+  for the earliest expiry of the manifests it read and judged against the same floored
+  clock). It compares `expires` with its own clock, never with an earlier time than the newest
   publication time it has seen signed, so a clock that was set back does not bring an
   expired manifest back.
 - **Before the feed.** `publish-update-feed.yml` runs on a published release and fails,

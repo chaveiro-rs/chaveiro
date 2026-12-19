@@ -10,7 +10,6 @@
     update_manifest.py refresh      --manifest F --signature F --signers F --tag vV
                                     --prerelease true|false (--days N | --expires T)
                                     [--now T] --output F
-    update_manifest.py feed-tags      --base URL --signers F
     update_manifest.py feed-freshness --base URL --signers F [--warn-days N] [--now T]
 
 `release.yml` generates the manifest, a maintainer signs it off CI with
@@ -63,6 +62,14 @@ LONGEST_EXPIRY_DAYS = 366
 # maintainer three weeks to run resign-feed.sh before any install refuses the feed.
 WARN_DAYS = 21
 FEED_TIMEOUT_SECONDS = 30
+# What the client reads of a feed file at most (LONGEST_MANIFEST and LONGEST_SIGNATURE in
+# crates/chaveiro-update): a larger answer is not the feed of this project.
+FEED_MANIFEST_LIMIT = 256 * 1024
+FEED_SIGNATURE_LIMIT = 4096
+# `published_at` is chosen by CI and is a floor under every client's clock once signed, so a
+# manifest that claims a time after now is refused, with this much allowed for a runner whose
+# clock is a little ahead of the maintainer's.
+PUBLISHED_AT_SKEW = datetime.timedelta(hours=1)
 
 # Files of a release that are not assets of a target.
 NOT_ASSETS = frozenset({"SHA256SUMS", MANIFEST_NAME, SIGNATURE_NAME})
@@ -138,14 +145,22 @@ def current_time(now: str | None) -> datetime.datetime:
 
 
 def expiry_from(days: int | None, expires: str | None, now: str | None, published_at: str) -> str:
-    """The `expires` a signature will carry: `days` from now, or the time given outright."""
+    """The `expires` a signature will carry: `days` from now, or the time given outright.
+
+    Either way it is at most LONGEST_EXPIRY_DAYS from now: a signature must not outlive the
+    maintainer's attention, however it was asked for.
+    """
     if (days is None) == (expires is None):
         raise fail("expiry", "exactly one of --days N | --expires T", f"days={days!r}, expires={expires!r}")
+    moment = current_time(now)
     if expires is None:
         if not 1 <= days <= LONGEST_EXPIRY_DAYS:
             raise fail("--days", f"a whole number of days from 1 to {LONGEST_EXPIRY_DAYS}", repr(days))
-        expires = format_time(current_time(now) + datetime.timedelta(days=days))
-    if parse_time(expires, "--expires") <= parse_time(published_at, "published_at"):
+        expires = format_time(moment + datetime.timedelta(days=days))
+    chosen = parse_time(expires, "--expires")
+    if chosen > moment + datetime.timedelta(days=LONGEST_EXPIRY_DAYS):
+        raise fail("--expires", f"a time at most {LONGEST_EXPIRY_DAYS} days after {format_time(moment)}", expires)
+    if chosen <= parse_time(published_at, "published_at"):
         raise fail("expires", f"a time after published_at, {published_at}", expires)
     return expires
 
@@ -291,8 +306,10 @@ def with_expiry(manifest: dict, expires: str) -> dict:
     return stamped
 
 
-def load_manifest(path: Path, require_expiry: bool = False) -> dict:
+def load_manifest(path: Path, require_expiry: bool = False, now: datetime.datetime | None = None) -> dict:
     """Reads a manifest and checks the parts every consumer relies on.
+
+    `now` is the clock `published_at` is held against: it defaults to the real one.
 
     The draft CI assembles has no `expires` yet: the signature stamps it. Anything that
     is signed or served must have one, so those callers ask for `require_expiry`.
@@ -319,6 +336,15 @@ def load_manifest(path: Path, require_expiry: bool = False) -> dict:
         )
     if not isinstance(manifest.get("published_at"), str) or not TIMESTAMP.match(manifest["published_at"]):
         raise fail(f"{subject} published_at", "a UTC time such as 2026-01-31T12:00:00Z", repr(manifest.get("published_at")))
+    # Clients never accept a manifest older than one they have seen and take its time as a
+    # floor for their clock, so a time far ahead would stop every install from updating.
+    clock = now or current_time(None)
+    if parse_time(manifest["published_at"], f"{subject} published_at") > clock + PUBLISHED_AT_SKEW:
+        raise fail(
+            f"{subject} published_at",
+            f"a time no later than {format_time(clock + PUBLISHED_AT_SKEW)}, which is now plus the clock skew allowed",
+            manifest["published_at"],
+        )
     if "expires" in manifest or require_expiry:
         if "expires" not in manifest:
             raise fail(
@@ -545,11 +571,17 @@ class FeedEntry:
     signer: str
 
 
-def fetch_feed_file(url: str) -> bytes | None:
-    """The bytes at `url`, or None when the feed has no such file (a channel with no release)."""
+def fetch_feed_file(url: str, limit: int) -> bytes | None:
+    """The bytes at `url`, or None when the feed has no such file (a channel with no release).
+
+    At most `limit` bytes are read; one more is refused, so a feed cannot fill the runner.
+    """
     try:
         with urllib.request.urlopen(url, timeout=FEED_TIMEOUT_SECONDS) as response:  # noqa: S310
-            return response.read()
+            body = response.read(limit + 1)
+        if len(body) > limit:
+            raise fail(url, f"a feed file of at most {limit} bytes", f"more than {limit} bytes")
+        return body
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
@@ -571,10 +603,10 @@ def read_feed(base: str, signers_path: Path) -> list[FeedEntry]:
     with tempfile.TemporaryDirectory(prefix="chv435-feed-") as scratch:
         for channel in CHANNELS:
             url = f"{base.rstrip('/')}/{channel}.json"
-            manifest_bytes = fetch_feed_file(url)
+            manifest_bytes = fetch_feed_file(url, FEED_MANIFEST_LIMIT)
             if manifest_bytes is None:
                 continue
-            signature_bytes = fetch_feed_file(url + ".sig")
+            signature_bytes = fetch_feed_file(url + ".sig", FEED_SIGNATURE_LIMIT)
             if signature_bytes is None:
                 raise fail(url + ".sig", "a signature beside the manifest", "none: the feed serves an unsigned manifest")
             # Named as the feed names them, so a message says `stable.json`.
@@ -675,10 +707,6 @@ def build_parser() -> argparse.ArgumentParser:
     again.add_argument("--output", type=Path, required=True)
     add_expiry_options(again)
 
-    tags = commands.add_parser("feed-tags", help="the release tags the published feed serves")
-    tags.add_argument("--base", required=True, help="the feed's URL, https://.../updates")
-    tags.add_argument("--signers", type=Path, required=True)
-
     fresh = commands.add_parser("feed-freshness", help="fail when the published feed is close to expiring")
     fresh.add_argument("--base", required=True)
     fresh.add_argument("--signers", type=Path, required=True)
@@ -712,21 +740,18 @@ def run(arguments: argparse.Namespace) -> None:
         for tag in channel_candidates(releases)[arguments.channel]:
             print(tag)
     elif arguments.command == "stamp":
-        manifest = load_manifest(arguments.manifest)
+        manifest = load_manifest(arguments.manifest, now=current_time(arguments.now))
         expires = expiry_from(chosen_days(arguments), arguments.expires, arguments.now, manifest["published_at"])
         arguments.manifest.write_text(render(with_expiry(manifest, expires)), encoding="utf-8", newline="\n")
         print(f"{arguments.manifest.name}: valid until {expires}")
     elif arguments.command == "refresh":
         # The bound on the new time needs published_at, which is read here before the
         # signature is checked; `refresh` checks the signature before it trusts anything.
-        published_at = load_manifest(arguments.manifest, require_expiry=True)["published_at"]
+        published_at = load_manifest(arguments.manifest, require_expiry=True, now=current_time(arguments.now))["published_at"]
         expires = expiry_from(chosen_days(arguments), arguments.expires, arguments.now, published_at)
         manifest = refresh(arguments.manifest, arguments.signature, arguments.signers, arguments.tag, arguments.prerelease, expires)
         arguments.output.write_text(render(manifest), encoding="utf-8", newline="\n")
         print(f"{arguments.tag}: valid until {expires}")
-    elif arguments.command == "feed-tags":
-        for entry in read_feed(arguments.base, arguments.signers):
-            print(entry.tag)
     elif arguments.command == "feed-freshness":
         entries = read_feed(arguments.base, arguments.signers)
         if not entries:

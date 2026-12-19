@@ -4,7 +4,10 @@ Run with `python3 -m unittest discover -s .github/scripts -p 'test_*.py'`. Signa
 real ssh-keygen ones, made with throwaway keys in a scratch directory.
 """
 
+import contextlib
+import datetime
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -338,6 +341,28 @@ class VerifyTests(ManifestTestCase):
                 self.sign_with(self.primary)
                 self.assertRefused(self.verify, "(update-manifest.json expires): expected a UTC time such as 2026-01-31T12:00:00Z", repr(text))
 
+    def test_a_publication_time_far_in_the_future_is_refused_even_when_signed(self):
+        # published_at is a floor under every client's clock once it is signed.
+        manifest = json.loads(self.manifest.read_text())
+        manifest["published_at"] = "2099-01-01T00:00:00Z"
+        manifest["expires"] = "2099-04-01T00:00:00Z"
+        self.manifest.write_text(um.render(manifest))
+        self.sign_with(self.primary)
+        self.assertRefused(self.verify, "(update-manifest.json published_at): expected a time no later than", "received: 2099-01-01T00:00:00Z")
+
+    def test_a_publication_time_a_little_ahead_of_the_clock_is_allowed_for_skew(self):
+        ahead = um.format_time(um.current_time(None) + um.PUBLISHED_AT_SKEW - datetime.timedelta(minutes=1))
+        self.assertEqual(um.load_manifest(self.with_published_at(ahead))["published_at"], ahead)
+        too_far = um.format_time(um.current_time(None) + um.PUBLISHED_AT_SKEW + datetime.timedelta(minutes=5))
+        self.assertRefused(lambda: um.load_manifest(self.with_published_at(too_far)), "published_at", too_far)
+
+    def with_published_at(self, published_at):
+        manifest = json.loads(self.manifest.read_text())
+        manifest["published_at"] = published_at
+        manifest["expires"] = um.format_time(um.parse_time(published_at, "published_at") + datetime.timedelta(days=90))
+        self.manifest.write_text(um.render(manifest))
+        return self.manifest
+
     def test_a_signature_over_a_manifest_that_has_expired_still_verifies(self):
         # Whether the time has passed is for the clients and feed-freshness. Signing again
         # (resign-feed.sh) has to read a manifest that has already expired.
@@ -367,6 +392,28 @@ class ExpiryTests(ManifestTestCase):
         # Written right after published_at, so the signed bytes read in a stable order.
         self.assertEqual(list(manifest)[:5], ["schema", "version", "channel", "published_at", "expires"])
 
+    def test_stamping_refuses_a_publication_time_in_the_future_of_the_clock(self):
+        # "Now" is a month before the draft says it was assembled.
+        status = self.stamp_quietly("--days", "30", "--now", "2025-12-31T00:00:00Z")
+        self.assertEqual(status[0], 1)
+        self.assertIn("(update-manifest.json published_at): expected a time no later than 2025-12-31T01:00:00Z", status[1])
+        self.assertNotIn("expires", json.loads(self.manifest.read_text()), "(manifest): expected it left unstamped")
+
+    def stamp_quietly(self, *arguments):
+        with contextlib.redirect_stderr(io.StringIO()) as printed:
+            status = um.main(["stamp", "--manifest", str(self.manifest), *arguments])
+        return status, printed.getvalue()
+
+    def test_an_explicit_expiry_is_held_to_the_same_longest_window_as_days(self):
+        now = "2026-02-01T00:00:00Z"
+        longest = um.format_time(um.parse_time(now, "now") + datetime.timedelta(days=um.LONGEST_EXPIRY_DAYS))
+        self.assertEqual(um.expiry_from(None, longest, now, PUBLISHED_AT), longest)
+        later = um.format_time(um.parse_time(longest, "longest") + datetime.timedelta(seconds=1))
+        self.assertRefused(lambda: um.expiry_from(None, later, now, PUBLISHED_AT), f"(--expires): expected a time at most {um.LONGEST_EXPIRY_DAYS} days after {now}", later)
+        status, printed = self.stamp_quietly("--expires", "2099-12-31T00:00:00Z", "--now", now)
+        self.assertEqual(status, 1)
+        self.assertIn("(--expires)", printed)
+
     def test_stamping_again_replaces_the_expiry(self):
         um.main(["stamp", "--manifest", str(self.manifest), "--expires", "2026-03-01T00:00:00Z"])
         um.main(["stamp", "--manifest", str(self.manifest), "--days", "30", "--now", "2026-02-01T00:00:00Z"])
@@ -384,6 +431,33 @@ class ExpiryTests(ManifestTestCase):
 
     def test_an_expiry_before_the_publication_is_refused(self):
         self.assertRefused(lambda: um.expiry_from(None, "2026-01-01T00:00:00Z", None, PUBLISHED_AT), "a time after published_at")
+
+
+class FeedDownloadTests(ManifestTestCase):
+    """A feed file is read up to a bound; one byte more is refused."""
+
+    def test_a_file_at_the_bound_is_read_and_one_byte_over_is_refused(self):
+        path = self.scratch / "stable.json"
+        path.write_bytes(b"x" * 10)
+        self.assertEqual(um.fetch_feed_file(path.as_uri(), 10), b"x" * 10)
+        path.write_bytes(b"x" * 11)
+        self.assertRefused(lambda: um.fetch_feed_file(path.as_uri(), 10), "a feed file of at most 10 bytes", "more than 10 bytes")
+
+    def test_a_missing_file_is_no_release_not_an_error(self):
+        self.assertIsNone(um.fetch_feed_file((self.scratch / "nothing.json").as_uri(), 10))
+
+    def test_the_bounds_match_what_the_client_reads(self):
+        rust = (Path(__file__).resolve().parents[2] / "crates" / "chaveiro-update" / "src")
+        self.assertIn(f"LONGEST_MANIFEST: usize = {um.FEED_MANIFEST_LIMIT // 1024} * 1024", (rust / "manifest.rs").read_text(encoding="utf-8"))
+        self.assertIn(f"LONGEST_SIGNATURE: usize = {um.FEED_SIGNATURE_LIMIT}", (rust / "signers.rs").read_text(encoding="utf-8"))
+
+    def test_an_oversized_signature_in_the_feed_is_refused_by_the_reader(self):
+        feed = self.scratch / "updates"
+        feed.mkdir()
+        (feed / "stable.json").write_text("{}")
+        (feed / "stable.json.sig").write_bytes(b"s" * (um.FEED_SIGNATURE_LIMIT + 1))
+        signers = SANDBOX.write_signers([SANDBOX.make_key("chaveiro-sign")], name=f"signers-{self.id()[-40:]}")
+        self.assertRefused(lambda: um.read_feed(feed.as_uri(), signers), f"a feed file of at most {um.FEED_SIGNATURE_LIMIT} bytes")
 
 
 class RefreshTests(ManifestTestCase):
@@ -423,6 +497,14 @@ class RefreshTests(ManifestTestCase):
         manifest["targets"]["x86_64-unknown-linux-gnu"][0]["sha256"] = "0" * 64
         self.manifest.write_text(um.render(manifest))
         self.assertRefused(self.refresh, "changed after signing")
+
+    def test_a_signed_manifest_published_in_the_future_is_not_refreshed(self):
+        manifest = json.loads(self.manifest.read_text())
+        manifest["published_at"] = "2099-01-01T00:00:00Z"
+        manifest["expires"] = "2099-04-01T00:00:00Z"
+        self.manifest.write_text(um.render(manifest))
+        self.signature = SANDBOX.sign(self.primary, "chaveiro-update", self.manifest)
+        self.assertRefused(lambda: self.refresh("2099-06-01T00:00:00Z"), "(update-manifest.json published_at): expected a time no later than", "received: 2099-01-01T00:00:00Z")
 
     def test_a_manifest_of_another_release_is_not_refreshed(self):
         self.assertRefused(lambda: self.refresh(tag="v0.1.1"), "0.1.1, the version of release v0.1.1")
@@ -516,7 +598,7 @@ class FeedFreshnessTests(ManifestTestCase):
         status = um.main(["feed-freshness", "--base", self.feed.as_uri(), "--signers", str(self.signers), "--now", self.NOW])
         self.assertEqual(status, 1)
 
-    def test_feed_tags_names_the_release_each_channel_serves(self):
+    def test_the_feed_reader_names_the_release_each_channel_serves(self):
         self.publish(channel="stable", version="0.1.0")
         self.publish(channel="beta", version="0.2.0-beta.1")
         self.assertEqual([entry.tag for entry in um.read_feed(self.feed.as_uri(), self.signers)], ["v0.1.0", "v0.2.0-beta.1"])
