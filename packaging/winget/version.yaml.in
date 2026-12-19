@@ -1,0 +1,8 @@
+# Rendered by .github/scripts/render_package_manifests.py from packaging/winget/version.yaml.in.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.@@MANIFEST_VERSION@@.schema.json
+
+PackageIdentifier: @@WINGET_IDENTIFIER@@
+PackageVersion: @@VERSION@@
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: @@MANIFEST_VERSION@@

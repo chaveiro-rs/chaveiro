@@ -1,0 +1,32 @@
+# Rendered by .github/scripts/render_package_manifests.py from packaging/winget/defaultLocale.yaml.in.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.@@MANIFEST_VERSION@@.schema.json
+
+PackageIdentifier: @@WINGET_IDENTIFIER@@
+PackageVersion: @@VERSION@@
+PackageLocale: en-US
+Publisher: chaveiro contributors
+PublisherUrl: https://github.com/@@OWNER@@
+PublisherSupportUrl: https://github.com/@@REPOSITORY@@/issues
+PackageName: chaveiro
+PackageUrl: https://github.com/@@REPOSITORY@@
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/@@REPOSITORY@@/blob/v@@VERSION@@/LICENSE
+Copyright: Copyright (c) chaveiro contributors
+ShortDescription: @@SHORT_DESCRIPTION@@
+Description: chaveiro puts a policy in front of every SSH signature. Each key has its own rule for how long it stays unlocked, what every use requires and where requests may come from, and an approval dialog names the program that asked. It also reads key files, the SSH keys of a Bitwarden-compatible server vault and those of a KeePass database, and has a password manager window.
+Moniker: chaveiro
+Tags:
+- agent
+- bitwarden
+- keepass
+- password-manager
+- ssh
+- ssh-agent
+ReleaseNotesUrl: https://github.com/@@REPOSITORY@@/releases/tag/v@@VERSION@@
+Documentations:
+- DocumentLabel: Installing
+  DocumentUrl: https://github.com/@@REPOSITORY@@/blob/v@@VERSION@@/docs/install.md
+- DocumentLabel: Repository
+  DocumentUrl: https://github.com/@@REPOSITORY@@
+ManifestType: defaultLocale
+ManifestVersion: @@MANIFEST_VERSION@@
