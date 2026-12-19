@@ -316,15 +316,21 @@ fn write_new_file(
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
+    let permissions = {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         // Never setuid, setgid or writable by others, whatever the archive says.
-        options.mode(if mode & 0o100 != 0 { 0o755 } else { 0o644 });
-    }
+        let clean = if mode & 0o100 != 0 { 0o755 } else { 0o644 };
+        options.mode(clean);
+        fs::Permissions::from_mode(clean)
+    };
     #[cfg(not(unix))]
     let _ = mode;
     let mut file =
         options.open(target).map_err(|error| ReplaceError::io(target, "make the file", &error))?;
+    // The mode given to open is cut by the umask; the file gets exactly the clean one.
+    #[cfg(unix)]
+    file.set_permissions(permissions)
+        .map_err(|error| ReplaceError::io(target, "set the file's mode", &error))?;
     let copied = io::copy(&mut source.take(size), &mut file)
         .map_err(|error| ReplaceError::io(target, "write the file", &error))?;
     if copied != size {
@@ -398,18 +404,24 @@ mod tests {
         name: String,
         flag: u8,
         data: Vec<u8>,
+        mode: u32,
     }
 
     fn file(name: &str, data: &[u8]) -> Entry {
-        Entry { name: name.to_owned(), flag: b'0', data: data.to_vec() }
+        file_with_mode(name, data, 0o755)
+    }
+
+    /// A file whose header carries `mode` as the archive's maker wrote it, setuid bits and all.
+    fn file_with_mode(name: &str, data: &[u8], mode: u32) -> Entry {
+        Entry { name: name.to_owned(), flag: b'0', data: data.to_vec(), mode }
     }
 
     fn link(name: &str, flag: u8) -> Entry {
-        Entry { name: name.to_owned(), flag, data: Vec::new() }
+        Entry { name: name.to_owned(), flag, data: Vec::new(), mode: 0o755 }
     }
 
     fn directory(name: &str) -> Entry {
-        Entry { name: name.to_owned(), flag: b'5', data: Vec::new() }
+        Entry { name: name.to_owned(), flag: b'5', data: Vec::new(), mode: 0o755 }
     }
 
     /// A gzipped tar made by hand, so that names the `tar` crate's builder refuses (`..`,
@@ -419,7 +431,7 @@ mod tests {
         for entry in entries {
             let mut header = [0u8; 512];
             header[..entry.name.len()].copy_from_slice(entry.name.as_bytes());
-            header[100..108].copy_from_slice(b"0000755\0");
+            header[100..108].copy_from_slice(format!("{:07o}\0", entry.mode).as_bytes());
             header[108..116].copy_from_slice(b"0000000\0");
             header[116..124].copy_from_slice(b"0000000\0");
             header[124..136].copy_from_slice(format!("{:011o}\0", entry.data.len()).as_bytes());
@@ -531,15 +543,21 @@ mod tests {
             "replace-modes",
             &[],
             &[
-                file(&format!("{ROOT}/chaveiro"), b"cli"),
-                file(&format!("{ROOT}/chaveiro-notes"), b"text"),
+                // Setuid, setgid, sticky and writable by everyone, as a hostile archive says.
+                file_with_mode(&format!("{ROOT}/chaveiro"), b"cli", 0o7777),
+                file_with_mode(&format!("{ROOT}/chaveiro-agent"), b"agent", 0o4755),
+                file_with_mode(&format!("{ROOT}/chaveiro-notes"), b"text", 0o666),
+                file_with_mode(&format!("{ROOT}/chaveiro-private"), b"text", 0o2600),
             ],
         );
         replace(&install).unwrap();
         let mode = |name: &str| {
             fs::metadata(install.directory.join(name)).unwrap().permissions().mode() & 0o7777
         };
-        assert_eq!(mode("chaveiro"), 0o755, "(chaveiro): the archive marks it executable");
+        assert_eq!(mode("chaveiro"), 0o755, "(chaveiro, archive mode 7777)");
+        assert_eq!(mode("chaveiro-agent"), 0o755, "(chaveiro-agent, archive mode 4755)");
+        assert_eq!(mode("chaveiro-notes"), 0o644, "(chaveiro-notes, archive mode 0666)");
+        assert_eq!(mode("chaveiro-private"), 0o644, "(chaveiro-private, archive mode 2600)");
     }
 
     #[test]
