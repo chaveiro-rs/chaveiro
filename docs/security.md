@@ -3098,7 +3098,25 @@ and macOS certificates) stays in CI, is revocable and is checked by the operatin
 adds to the manifest signature and does not replace it. Packages installed by apt or dnf are
 not in the manifest: the package manager updates them. Losing the primary key is answered by
 the backup key, and [Signing and publishing a release](release-signing.md#keys) says how.
-chaveiro does not update itself yet; this is the feed and the rule an updater has to apply.
+`chaveiro update check` and `chaveiro update stage` apply that rule ([Updates](command-line.md#updates)):
+they verify the manifest with the embedded keys before reading it, refuse a version that is
+not newer than the installed one and a manifest older than the last one seen, and accept an
+asset only by the SHA-256 and size it states. They do not install anything yet.
+
+The agent holds unlocked keys, so it has no network code for this. Once a day it starts
+`chaveiro update check`, which has the HTTPS client, and reads what that left in the state
+directory, verifying the manifest again with the embedded keys before `chaveiro status`
+mentions a release. A program that can write your state directory can make the agent skip
+that mention, or leave a staged file there, but cannot make either pass for signed: the
+signature is checked again each time the file is read, and the hash again before anything
+is used. `[update] check = false` stops the daily start and every request.
+
+The signature proves who published a manifest; it is not yet backed by code signing. The
+releases are unsigned (macOS, [#48](https://github.com/chaveiro-rs/chaveiro/issues/48)) or
+have no publisher check on the installed program (Windows,
+[#192](https://github.com/chaveiro-rs/chaveiro/issues/192)), so an install does not compare
+the Developer ID Team ID or the Authenticode publisher of what it downloads. That
+comparison comes with the signing of the releases.
 
 ## Dependencies
 
