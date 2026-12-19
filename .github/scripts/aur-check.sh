@@ -81,6 +81,14 @@ echo "$listing"
 if grep -q 'install-receipt' <<< "$listing"; then
   fail "(package): expected no install-receipt.json, which would let the updater replace files pacman owns | received: one in the package"
 fi
+# The documents are checked in the package and not in the install: the container's pacman
+# does not extract /usr/share/doc.
+for document in usr/share/licenses/chaveiro-bin/LICENSE usr/share/licenses/chaveiro-bin/THIRD-PARTY-LICENSES.txt \
+  usr/share/doc/chaveiro/CHANGELOG.md usr/share/doc/chaveiro/README.md; do
+  if ! grep -Eq "^-rw-r--r-- .* $document\$" <<< "$listing"; then
+    fail "($document): expected a 0644 file in the package | received: $(grep -F "$document" <<< "$listing" || echo 'not in the package')"
+  fi
+done
 
 # `expect <path> <mode> <what>`: the mode and owner of a file in the install.
 expect() {
@@ -104,10 +112,6 @@ for program in chaveiro-prompt chaveiro-gui; do
     fail "(/usr/lib/chaveiro/$program): expected it unreadable by a user | received: readable"
   fi
 done
-expect /usr/share/licenses/chaveiro-bin/LICENSE 644
-expect /usr/share/licenses/chaveiro-bin/THIRD-PARTY-LICENSES.txt 644
-expect /usr/share/doc/chaveiro/CHANGELOG.md 644
-expect /usr/share/doc/chaveiro/README.md 644
 [[ "$(find /usr/lib/chaveiro -mindepth 1 | wc -l)" == 5 ]] \
   || fail "(/usr/lib/chaveiro contents): expected the five programs | received: $(find /usr/lib/chaveiro -mindepth 1 -printf '%f ')"
 

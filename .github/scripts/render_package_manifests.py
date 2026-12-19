@@ -38,7 +38,8 @@ import update_manifest as um
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = REPOSITORY_ROOT / "packaging"
 
-SHORT_DESCRIPTION = "SSH agent that asks before it signs, with a command line and a vault window"
+# "command-line" with a hyphen: `brew audit` insists (Cask/Desc).
+SHORT_DESCRIPTION = "SSH agent that asks before it signs, with a command-line tool and a vault window"
 # The winget-pkgs schema the manifests are written for, and the identifier they live under.
 # The identifier's first segment names the directory: manifests/c/chaveiro-rs/chaveiro.
 # 1.10.0 is the newest schema winget 1.11, the client on GitHub's windows-latest, knows: it

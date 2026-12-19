@@ -17,6 +17,8 @@ cask "chaveiro" do
     strategy :github_latest
   end
 
+  depends_on :macos
+
   # No `auto_updates`: a Homebrew install carries no install-receipt.json, so chaveiro never
   # replaces itself, and `chaveiro update` only says to run `brew upgrade`. With
   # `auto_updates true` brew would skip the cask on `brew upgrade` and nothing would update it.
