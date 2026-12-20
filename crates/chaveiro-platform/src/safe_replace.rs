@@ -8,7 +8,8 @@
 //! that is it renamed over the target. A crash or a refusal leaves the old file or the new
 //! one, never a truncated mix, and no temporary file stays behind. On Windows the new
 //! contents take over the old file's access list, so a list set on the file itself outlives
-//! the replacement.
+//! the replacement; on Unix they take over its group, so a database shared through a group
+//! stays shared.
 //!
 //! Windows can fail a replacement half way: the old file is moved aside under a backup name
 //! (`ERROR_UNABLE_TO_MOVE_REPLACEMENT`, 1176, and `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2`,
@@ -79,12 +80,73 @@ pub trait ReplaceSteps {
         move_replacing(from, to)
     }
 
+    /// Gives the written file `temporary` the group of the file `old` that it is about to
+    /// replace, so that a database shared through a group stays shared. A no-op where the
+    /// system has no groups of files (Windows), and where the writer may not hand the file
+    /// to that group (`EPERM`: the writer is not a member), which leaves the file in the
+    /// writer's own group. `permissions` are the old file's, put back after the group
+    /// changed because some systems clear the set-group-ID bit then.
+    ///
+    /// # Errors
+    ///
+    /// What the system says; the caller removes `temporary`.
+    fn keep_group(
+        &self,
+        temporary: &Path,
+        old: &Path,
+        permissions: &fs::Permissions,
+    ) -> io::Result<()> {
+        keep_group(temporary, old, permissions)
+    }
+
     /// Makes a rename inside `directory` durable.
     ///
     /// # Errors
     ///
     /// What the system says; the rename has happened all the same.
     fn sync_directory(&self, directory: &Path) -> io::Result<()>;
+}
+
+/// [`ReplaceSteps::keep_group`] on the real file system.
+#[cfg(unix)]
+fn keep_group(temporary: &Path, old: &Path, permissions: &fs::Permissions) -> io::Result<()> {
+    keep_group_chowning(temporary, old, permissions, |path, group| {
+        // Only the group: the new file belongs to the writer, as before.
+        std::os::unix::fs::lchown(path, None, Some(group))
+    })
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn keep_group(_: &Path, _: &Path, _: &fs::Permissions) -> io::Result<()> {
+    Ok(())
+}
+
+/// [`keep_group`], changing the group with `chown(path, group)`.
+///
+/// The change goes by path, not by an open file: a database kept read-only (mode 0400) or
+/// write-only cannot be opened again by its owner, and the save must not fail for that.
+/// `chown` does not follow a link at the temporary name. A writer outside the old group is
+/// refused with `EPERM`, which leaves the new file in the writer's own group: the same as
+/// before groups were kept, and not worth failing a save for, so it is not an error. Any
+/// other failure is.
+#[cfg(unix)]
+fn keep_group_chowning(
+    temporary: &Path,
+    old: &Path,
+    permissions: &fs::Permissions,
+    chown: impl Fn(&Path, u32) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let old_group = fs::metadata(old)?.gid();
+    match chown(temporary, old_group) {
+        // Some systems clear the set-group-ID bit when the group changes, so the mode is
+        // put back after it.
+        Ok(()) => fs::set_permissions(temporary, permissions.clone()),
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// The real file system.
@@ -298,8 +360,15 @@ pub fn replace_file(
     };
     let existed = permissions.is_some();
     let prepared = steps
-        .write_new(&temporary, contents, permissions)
+        .write_new(&temporary, contents, permissions.clone())
         .map_err(|error| step_error("write the new file", &temporary, &error))
+        .and_then(|()| match &permissions {
+            // Before the caller looks at the file, so that it sees what will be renamed.
+            Some(permissions) => steps
+                .keep_group(&temporary, target, permissions)
+                .map_err(|error| step_error("keep the group of the old file", &temporary, &error)),
+            None => Ok(()),
+        })
         .and_then(|()| before_rename(&temporary));
     if let Err(error) = prepared {
         let _ = fs::remove_file(&temporary);
@@ -930,6 +999,191 @@ mod tests {
 
             let mode = fs::metadata(&target).unwrap().mode() & 0o777;
             assert_eq!(mode, 0o640, "(mode after replace): expected 640 | received: {mode:o}");
+        }
+
+        /// The groups of the user running the tests, the primary one first, as `id -G`
+        /// lists them.
+        fn groups_of_the_current_user() -> Vec<u32> {
+            let output = std::process::Command::new("id").arg("-G").output().unwrap();
+            assert!(output.status.success(), "(id -G): expected success | received: {output:?}");
+            String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .map(|group| group.parse().unwrap())
+                .collect()
+        }
+
+        fn group_of(path: &Path) -> u32 {
+            fs::metadata(path).unwrap().gid()
+        }
+
+        /// How a [`ChownFake`] answers a change of group.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        enum ChownAnswer {
+            /// `EPERM`: the writer is not in the group.
+            NotAMember,
+            /// `EIO`: the disk failed.
+            DiskFailed,
+            /// Changes the group and clears the set-group-ID bit, as some systems do.
+            ClearsSetGroupId,
+        }
+
+        /// The real file system, but the change of group is the one `answer` says, and each
+        /// request for it is written down.
+        struct ChownFake {
+            answer: ChownAnswer,
+            asked: RefCell<Vec<(PathBuf, u32)>>,
+        }
+
+        impl ChownFake {
+            fn answering(answer: ChownAnswer) -> Self {
+                Self { answer, asked: RefCell::default() }
+            }
+        }
+
+        impl ReplaceSteps for ChownFake {
+            fn write_new(
+                &self,
+                path: &Path,
+                contents: &[u8],
+                permissions: Option<fs::Permissions>,
+            ) -> io::Result<()> {
+                SystemSteps::new().write_new(path, contents, permissions)
+            }
+
+            fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+                SystemSteps::new().rename(from, to)
+            }
+
+            fn keep_group(
+                &self,
+                temporary: &Path,
+                old: &Path,
+                permissions: &fs::Permissions,
+            ) -> io::Result<()> {
+                keep_group_chowning(temporary, old, permissions, |path, group| {
+                    self.asked.borrow_mut().push((path.to_path_buf(), group));
+                    match self.answer {
+                        ChownAnswer::NotAMember => Err(io::Error::from_raw_os_error(libc::EPERM)),
+                        ChownAnswer::DiskFailed => Err(io::Error::from_raw_os_error(libc::EIO)),
+                        ChownAnswer::ClearsSetGroupId => {
+                            std::os::unix::fs::lchown(path, None, Some(group))?;
+                            let mode = fs::metadata(path)?.mode() & !0o2000;
+                            fs::set_permissions(path, fs::Permissions::from_mode(mode))
+                        }
+                    }
+                })
+            }
+
+            fn sync_directory(&self, _: &Path) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn a_replacement_keeps_the_group_of_the_old_file() {
+            let groups = groups_of_the_current_user();
+            if groups.len() < 2 {
+                eprintln!(
+                    "(groups): only {groups:?}; a group other than the primary is not tested"
+                );
+            }
+            for group in groups {
+                let scratch = ScratchDirectory::new("replace-group");
+                fs::create_dir_all(scratch.path()).unwrap();
+                let target = scratch.path().join("vault.kdbx");
+                fs::write(&target, b"old").unwrap();
+                std::os::unix::fs::chown(&target, None, Some(group)).unwrap();
+
+                replace_file(&target, b"new", &SystemSteps::new(), &mut never_refuses).unwrap();
+
+                assert_eq!(fs::read(&target).unwrap(), b"new");
+                assert_eq!(
+                    group_of(&target),
+                    group,
+                    "(group after replace): expected the old file's group {group}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_group_the_writer_is_not_in_does_not_fail_the_save() {
+            let scratch = ScratchDirectory::new("replace-group-refused");
+            fs::create_dir_all(scratch.path()).unwrap();
+            let target = scratch.path().join("vault.kdbx");
+            fs::write(&target, b"old").unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+            let old_group = group_of(&target);
+            let steps = ChownFake::answering(ChownAnswer::NotAMember);
+
+            replace_file(&target, b"new", &steps, &mut never_refuses).unwrap();
+
+            let asked = steps.asked.borrow();
+            assert_eq!(
+                asked.len(),
+                1,
+                "(group changes asked for): expected one | received: {asked:?}"
+            );
+            assert_eq!(asked[0].1, old_group, "(group asked for): expected the old file's");
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(names_in(scratch.path()), ["vault.kdbx"]);
+            let mode = fs::metadata(&target).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o640, "(mode after replace): expected 640 | received: {mode:o}");
+        }
+
+        #[test]
+        fn a_group_change_that_fails_for_another_reason_leaves_the_old_file_whole() {
+            let scratch = ScratchDirectory::new("replace-group-broken");
+            fs::create_dir_all(scratch.path()).unwrap();
+            let target = scratch.path().join("vault.kdbx");
+            fs::write(&target, b"old, whole").unwrap();
+
+            let error = replace_file(
+                &target,
+                b"new",
+                &ChownFake::answering(ChownAnswer::DiskFailed),
+                &mut never_refuses,
+            )
+            .unwrap_err();
+
+            assert!(
+                error.to_string().contains("keep the group of the old file"),
+                "(error): expected the step named | received: {error}"
+            );
+            assert_eq!(fs::read(&target).unwrap(), b"old, whole");
+            assert_eq!(
+                names_in(scratch.path()),
+                ["vault.kdbx"],
+                "(temporary file): expected it gone"
+            );
+        }
+
+        /// A change of group that clears the set-group-ID bit must not leave the new file
+        /// without it: the mode is put back after the group.
+        #[test]
+        fn the_mode_is_put_back_after_the_group_changed() {
+            let scratch = ScratchDirectory::new("replace-group-mode");
+            fs::create_dir_all(scratch.path()).unwrap();
+            let target = scratch.path().join("vault.kdbx");
+            fs::write(&target, b"old").unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o2660)).unwrap();
+            let steps = ChownFake::answering(ChownAnswer::ClearsSetGroupId);
+
+            replace_file(&target, b"new", &steps, &mut never_refuses).unwrap();
+
+            let mode = fs::metadata(&target).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o2660, "(mode after replace): expected 2660 | received: {mode:o}");
+        }
+
+        #[test]
+        fn a_new_file_gets_no_group_change() {
+            let scratch = ScratchDirectory::new("replace-group-new");
+            fs::create_dir_all(scratch.path()).unwrap();
+            let target = scratch.path().join("fresh.kdbx");
+            let steps = ChownFake::answering(ChownAnswer::DiskFailed);
+
+            replace_file(&target, b"new", &steps, &mut never_refuses).unwrap();
+
+            assert_eq!(steps.asked.borrow().len(), 0, "(group changes asked for): expected none");
         }
 
         #[test]
