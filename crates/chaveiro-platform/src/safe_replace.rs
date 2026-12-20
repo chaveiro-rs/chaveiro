@@ -161,20 +161,40 @@ pub(crate) fn rename_into_place(from: &Path, to: &Path) -> io::Result<()> {
 /// when the name is taken, then the old name removed.
 #[cfg(not(windows))]
 pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    move_no_replace_linking(from, to, |from, to| fs::hard_link(from, to))
+    move_no_replace_linking(
+        from,
+        to,
+        |from, to| fs::hard_link(from, to),
+        |from| fs::remove_file(from),
+    )
 }
 
-/// [`move_no_replace`], linking with `link`. A file system without links (FAT, some
-/// network shares) gets a look at `to` and a rename: the window between them is the one
-/// this closes elsewhere, and no worse than before.
+/// [`move_no_replace`], linking with `link` and removing the old name with `unlink`. A file
+/// system without links (FAT, some network shares) gets a look at `to` and a rename: the
+/// window between them is the one this closes elsewhere, and no worse than before.
+///
+/// Once the link is made the file is at `to` and the move has happened, so a name that
+/// cannot be removed is a leftover to report, not a failure: an error here would make the
+/// caller undo work whose result is already in place.
 #[cfg(not(windows))]
 fn move_no_replace_linking(
     from: &Path,
     to: &Path,
     link: impl Fn(&Path, &Path) -> io::Result<()>,
+    unlink: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     match link(from, to) {
-        Ok(()) => fs::remove_file(from),
+        Ok(()) => {
+            if let Err(error) = unlink(from) {
+                eprintln!(
+                    "warning: (remove {}): expected the old name gone after the move to {} | \
+                     received: {error}; the file is in place and the old name was left",
+                    from.display(),
+                    to.display()
+                );
+            }
+            Ok(())
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
         Err(_) if fs::symlink_metadata(to).is_ok() => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -391,18 +411,49 @@ mod tests {
         };
         fs::write(&from, b"new").unwrap();
 
-        move_no_replace_linking(&from, &to, no_links).unwrap();
+        move_no_replace_linking(&from, &to, no_links, unlink_for_real).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"new", "(moved without a link)");
         assert!(!from.exists(), "(temporary name): expected it gone");
 
         fs::write(&from, b"newer").unwrap();
-        let refused = move_no_replace_linking(&from, &to, no_links).unwrap_err();
+        let refused = move_no_replace_linking(&from, &to, no_links, unlink_for_real).unwrap_err();
         assert_eq!(
             refused.kind(),
             io::ErrorKind::AlreadyExists,
             "(move over a file without links): expected already-exists | received: {refused}"
         );
         assert_eq!(fs::read(&to).unwrap(), b"new", "(the file there): expected it untouched");
+    }
+
+    /// The real removal of the old name.
+    #[cfg(not(windows))]
+    fn unlink_for_real(path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
+    /// A directory that refuses to give up a name, as a read-only mount or a sticky
+    /// directory owned by someone else would.
+    #[cfg(not(windows))]
+    fn unlink_refused(_: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    /// The link is made and the old name cannot be removed: the file is at its new name, so
+    /// the move succeeded. An `Err` here made `create_database` delete the key file of a
+    /// database that was in place.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_move_whose_old_name_cannot_be_removed_has_still_happened() {
+        let scratch = ScratchDirectory::new("replace-unlink-refused");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let (from, to) = (scratch.path().join("new.tmp"), scratch.path().join("new"));
+        fs::write(&from, b"new bytes").unwrap();
+
+        let moved =
+            move_no_replace_linking(&from, &to, |from, to| fs::hard_link(from, to), unlink_refused);
+
+        assert!(moved.is_ok(), "(move with a stuck old name): expected Ok | received: {moved:?}");
+        assert_eq!(fs::read(&to).unwrap(), b"new bytes", "(target): expected the new bytes");
     }
 
     fn names_in(directory: &Path) -> Vec<String> {
