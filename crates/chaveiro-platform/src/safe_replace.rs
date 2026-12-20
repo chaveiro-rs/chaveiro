@@ -356,9 +356,10 @@ pub fn resolve_link(path: &Path) -> io::Result<Option<PathBuf>> {
 /// [`files_left_behind`] names the files that hold the only copies, and they are not
 /// deleted.
 ///
-/// On Windows the replaced file is flushed once it is in place. If that fails, the error
-/// says that the new contents are in place: they are not taken back, and only a crash
-/// before the disk has them can bring the old file back.
+/// On Windows the replaced file is flushed once it is in place. As with the directory flush
+/// elsewhere, a failure of that flush is logged and does not fail the replacement: the new
+/// contents are in place, and only a crash before the disk has them can bring the old file
+/// back.
 pub fn replace_file(
     target: &Path,
     contents: &[u8],
@@ -411,20 +412,21 @@ pub fn replace_file(
     if let Some(directory) = directory {
         let _ = steps.sync_directory(directory);
     }
-    // Where there is no directory to flush, a save that reports success must survive a
-    // crash, so this failure is reported. The new file is in place and stays: putting the
-    // old one back would make a second change that could fail too.
-    steps.flush_replacement(target).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "(failed to flush {} after replacing it): expected success | received: \
-                 {error}; the new contents are in place and were not taken back, but a crash \
-                 before the disk takes them may bring the old file back",
-                target.display()
-            ),
-        )
-    })
+    // The same holds where the file itself is flushed (Windows). An error here would tell
+    // the caller the file is unchanged while the new contents are in place: a vault would
+    // keep the old state and a create would delete the key file of its new database. The
+    // flush fails mostly when another program holds the new file open without sharing
+    // writes (a sync client, another password manager), and then only a crash before the
+    // disk takes the rename can bring the old file back.
+    if let Err(error) = steps.flush_replacement(target) {
+        eprintln!(
+            "warning: (flush {}): expected the replacement written through | received: \
+             {error}; the new contents are in place, but a crash now may bring the old file \
+             back",
+            target.display()
+        );
+    }
+    Ok(())
 }
 
 /// What to do once `rename` failed, judged by which files exist rather than by the code the
@@ -875,35 +877,27 @@ mod tests {
         );
     }
 
+    /// A flush that fails after the new contents are in place must not report the
+    /// replacement as failed: callers read an `Err` as "the file is unchanged", and a
+    /// create then deletes the key file of the database it just put there.
     #[test]
-    fn a_failed_flush_is_reported_and_says_the_new_contents_are_in_place() {
+    fn a_failed_flush_does_not_fail_a_replacement_that_happened() {
         let (scratch, target) = scratch_with_old_file("replace-flush-fails");
         let steps = FlushRecording::new(true);
 
-        let error = replace_file(&target, b"new contents", &steps, &mut never_refuses)
-            .expect_err("(replace_file): expected the failed flush to be reported | received: Ok");
+        let replaced = replace_file(&target, b"new contents", &steps, &mut never_refuses);
 
-        let message = error.to_string();
         assert!(
-            message.contains("expected success | received: injected: the flush failed"),
-            "(error): expected the house shape with the cause | received: {message}"
+            replaced.is_ok(),
+            "(replace_file with a failed flush): expected Ok | received: {replaced:?}"
         );
-        assert!(
-            message.contains("the new contents are in place and were not taken back"),
-            "(error): expected it to say the new contents are in place | received: {message}"
-        );
-        assert!(
-            message.contains(&target.display().to_string()),
-            "(error): expected it to name {} | received: {message}",
-            target.display()
-        );
+        assert_eq!(steps.flushed.borrow().len(), 1, "(flushes): expected the one that failed");
         assert_eq!(
             fs::read(&target).unwrap(),
             b"new contents",
             "(target after a failed flush): expected the new contents, not rolled back"
         );
         assert_eq!(names_in(scratch.path()), ["vault.kdbx"], "(files): expected no leftover");
-        assert!(files_left_behind(&error).is_none(), "received: {error}");
     }
 
     /// How a [`HalfDoneRename`] stops.
