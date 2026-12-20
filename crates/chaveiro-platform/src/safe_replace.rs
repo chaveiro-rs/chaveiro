@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(windows)]
-pub(crate) use windows::{move_no_replace, move_replacing, rename_into_place};
+pub(crate) use windows::{flush_replacement, move_no_replace, move_replacing, rename_into_place};
 
 /// The operations a replacement is made of, which tests swap for ones that fail.
 pub trait ReplaceSteps {
@@ -99,6 +99,19 @@ pub trait ReplaceSteps {
         keep_group(temporary, old, permissions)
     }
 
+    /// Makes the replacement at `target` durable once it has been put in place. On Windows
+    /// there is no directory to flush, so the file is opened again and flushed: a rename
+    /// that was not flushed can be forgotten in a crash, which brings the old file back.
+    /// Nothing to do elsewhere, where [`sync_directory`](Self::sync_directory) does it.
+    ///
+    /// # Errors
+    ///
+    /// What the system says; the new contents are in place all the same and are not taken
+    /// back.
+    fn flush_replacement(&self, target: &Path) -> io::Result<()> {
+        flush_replacement(target)
+    }
+
     /// Makes a rename inside `directory` durable.
     ///
     /// # Errors
@@ -147,6 +160,12 @@ fn keep_group_chowning(
         Err(error) if error.raw_os_error() == Some(libc::EPERM) => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)]
+fn flush_replacement(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// The real file system.
@@ -336,6 +355,11 @@ pub fn resolve_link(path: &Path) -> io::Result<Option<PathBuf>> {
 /// stopped the rename half way and neither finishing nor undoing it worked: then
 /// [`files_left_behind`] names the files that hold the only copies, and they are not
 /// deleted.
+///
+/// On Windows the replaced file is flushed once it is in place. As with the directory flush
+/// elsewhere, a failure of that flush is logged and does not fail the replacement: the new
+/// contents are in place, and only a crash before the disk has them can bring the old file
+/// back.
 pub fn replace_file(
     target: &Path,
     contents: &[u8],
@@ -387,6 +411,20 @@ pub fn replace_file(
     // its failure is not the replacement's.
     if let Some(directory) = directory {
         let _ = steps.sync_directory(directory);
+    }
+    // The same holds where the file itself is flushed (Windows). An error here would tell
+    // the caller the file is unchanged while the new contents are in place: a vault would
+    // keep the old state and a create would delete the key file of its new database. The
+    // flush fails mostly when another program holds the new file open without sharing
+    // writes (a sync client, another password manager), and then only a crash before the
+    // disk takes the rename can bring the old file back.
+    if let Err(error) = steps.flush_replacement(target) {
+        eprintln!(
+            "warning: (flush {}): expected the replacement written through | received: \
+             {error}; the new contents are in place, but a crash now may bring the old file \
+             back",
+            target.display()
+        );
     }
     Ok(())
 }
@@ -756,6 +794,110 @@ mod tests {
         replace_file(&target, b"new", &FailingFlush, &mut never_refuses).unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
+
+    /// The real file system, writing down each flush of a replaced file and what the file
+    /// held at that moment; the flush itself fails when `flush_fails` is set.
+    struct FlushRecording {
+        flush_fails: bool,
+        flushed: RefCell<Vec<(PathBuf, Vec<u8>)>>,
+    }
+
+    impl FlushRecording {
+        fn new(flush_fails: bool) -> Self {
+            Self { flush_fails, flushed: RefCell::default() }
+        }
+    }
+
+    impl ReplaceSteps for FlushRecording {
+        fn write_new(
+            &self,
+            path: &Path,
+            contents: &[u8],
+            permissions: Option<fs::Permissions>,
+        ) -> io::Result<()> {
+            SystemSteps::new().write_new(path, contents, permissions)
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            SystemSteps::new().rename(from, to)
+        }
+
+        fn flush_replacement(&self, target: &Path) -> io::Result<()> {
+            self.flushed.borrow_mut().push((target.to_path_buf(), fs::read(target)?));
+            if self.flush_fails {
+                return Err(io::Error::other("injected: the flush failed"));
+            }
+            Ok(())
+        }
+
+        fn sync_directory(&self, _: &Path) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_replacement_is_flushed_once_it_is_in_place() {
+        let (_scratch, target) = scratch_with_old_file("replace-flush-runs");
+        let steps = FlushRecording::new(false);
+
+        replace_file(&target, b"new contents", &steps, &mut never_refuses).unwrap();
+
+        assert_eq!(
+            *steps.flushed.borrow(),
+            [(target.clone(), b"new contents".to_vec())],
+            "(flushes): expected one, of the target, holding the new contents already"
+        );
+    }
+
+    #[test]
+    fn a_new_file_is_flushed_too() {
+        let scratch = ScratchDirectory::new("replace-flush-new");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let target = scratch.path().join("fresh.kdbx");
+        let steps = FlushRecording::new(false);
+
+        replace_file(&target, b"created", &steps, &mut never_refuses).unwrap();
+
+        assert_eq!(*steps.flushed.borrow(), [(target, b"created".to_vec())], "(flushes)");
+    }
+
+    #[test]
+    fn nothing_is_flushed_when_the_replacement_did_not_happen() {
+        let (_scratch, target) = scratch_with_old_file("replace-flush-refused");
+        let steps = FlushRecording::new(false);
+
+        replace_file(&target, b"new contents", &steps, &mut |_| Err(io::Error::other("refused")))
+            .unwrap_err();
+
+        assert!(
+            steps.flushed.borrow().is_empty(),
+            "(flushes after a refusal): expected none | received: {:?}",
+            steps.flushed.borrow()
+        );
+    }
+
+    /// A flush that fails after the new contents are in place must not report the
+    /// replacement as failed: callers read an `Err` as "the file is unchanged", and a
+    /// create then deletes the key file of the database it just put there.
+    #[test]
+    fn a_failed_flush_does_not_fail_a_replacement_that_happened() {
+        let (scratch, target) = scratch_with_old_file("replace-flush-fails");
+        let steps = FlushRecording::new(true);
+
+        let replaced = replace_file(&target, b"new contents", &steps, &mut never_refuses);
+
+        assert!(
+            replaced.is_ok(),
+            "(replace_file with a failed flush): expected Ok | received: {replaced:?}"
+        );
+        assert_eq!(steps.flushed.borrow().len(), 1, "(flushes): expected the one that failed");
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"new contents",
+            "(target after a failed flush): expected the new contents, not rolled back"
+        );
+        assert_eq!(names_in(scratch.path()), ["vault.kdbx"], "(files): expected no leftover");
     }
 
     /// How a [`HalfDoneRename`] stops.
