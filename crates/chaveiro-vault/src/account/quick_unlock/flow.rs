@@ -25,12 +25,10 @@ use super::{
 use crate::account::cache::CacheIndex;
 use crate::account::{
     Account, AccountError, Clock, QuickUnlockForget, Report, State, TokenStore, TokenStoreError,
-    next_generation,
+    next_generation, user_key_from,
 };
 use crate::api::HttpTransport;
-use crate::crypto::kdf::MasterKey;
 use crate::crypto::keys::SymmetricKey;
-use crate::crypto::unlock::decrypt_user_key;
 
 impl From<QuickUnlockWriteError> for AccountError {
     fn from(error: QuickUnlockWriteError) -> Self {
@@ -148,9 +146,7 @@ impl EnableQuickUnlockTicket {
         provider: &dyn QuickUnlockKeyProvider,
         context: &ProviderContext,
     ) -> Result<EnabledQuickUnlock, AccountError> {
-        let kdf = self.index.kdf.to_kdf()?;
-        let master_key = MasterKey::derive(password, &self.index.salt, &kdf)?;
-        let user_key = decrypt_user_key(&master_key, &self.index.wrapped_user_key)?;
+        let user_key = user_key_from(&self.index, password)?;
         let enrolment = QuickUnlockEnrolment::enrol(provider, self.challenge, context, user_key)
             .map_err(|error| provider_failure(&error))?;
         Ok(EnabledQuickUnlock {
@@ -173,12 +169,7 @@ where
     /// `None` when logged out.
     #[must_use]
     pub fn quick_unlock_credential_id(&self) -> Option<String> {
-        match &self.state {
-            State::LoggedOut { .. } => None,
-            State::Locked { index, .. } | State::Unlocked { index, .. } => {
-                Some(credential_id(index))
-            }
-        }
+        self.cached_index().map(credential_id)
     }
 
     /// Has `forget` called with [`Account::quick_unlock_credential_id`] whenever the account
@@ -195,12 +186,10 @@ where
     /// # Errors
     /// [`AccountError::WrongState`] when logged out.
     pub fn start_enable_quick_unlock(&mut self) -> Result<EnableQuickUnlockTicket, AccountError> {
-        let index = match &self.state {
-            State::LoggedOut { .. } => {
-                return Err(self.wrong_state("enable quick unlock", "locked or unlocked"));
-            }
-            State::Locked { index, .. } | State::Unlocked { index, .. } => index.clone(),
-        };
+        let index = self
+            .cached_index()
+            .ok_or_else(|| self.wrong_state("enable quick unlock", "locked or unlocked"))?
+            .clone();
         let challenge = QuickUnlockEnrolment::new_challenge(&mut self.rng);
         Ok(EnableQuickUnlockTicket { generation: self.generation, index, challenge })
     }

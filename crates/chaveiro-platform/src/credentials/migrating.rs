@@ -262,8 +262,8 @@ pub(super) mod tests {
 
     use super::*;
     use crate::credentials::file::FileCredentialStore;
-    use crate::credentials::file::tests::ScratchDirectory;
     use crate::credentials::tests::{check_invalid_names_are_refused, check_store_contract};
+    use crate::scratch_directory::ScratchDirectory;
 
     #[derive(Default)]
     struct MemoryState {

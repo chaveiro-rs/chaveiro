@@ -112,59 +112,6 @@ impl EncString {
         }
     }
 
-    /// Reads the binary form used for attachment bodies: `00 || iv || data`,
-    /// `02 || iv || mac || data` or `07 || COSE_Encrypt0`.
-    ///
-    /// # Errors
-    /// [`CryptoError::Malformed`] for a short buffer or another type byte.
-    pub fn from_buffer(buffer: &[u8]) -> Result<Self, CryptoError> {
-        const WHAT: &str = "binary EncString";
-        let short = || {
-            CryptoError::malformed(
-                WHAT,
-                "a type byte, IV, MAC and data",
-                format!("{} bytes", buffer.len()),
-            )
-        };
-        match buffer.split_first() {
-            Some((0, rest)) => {
-                let (iv, data) = rest.split_at_checked(BLOCK).ok_or_else(short)?;
-                Ok(Self::AesCbc256 { iv: array(WHAT, iv)?, data: data.to_vec() })
-            }
-            Some((2, rest)) => {
-                let (iv, rest) = rest.split_at_checked(BLOCK).ok_or_else(short)?;
-                let (mac, data) = rest.split_at_checked(MAC_SIZE).ok_or_else(short)?;
-                Ok(Self::AesCbc256HmacSha256 {
-                    iv: array(WHAT, iv)?,
-                    data: data.to_vec(),
-                    mac: array(WHAT, mac)?,
-                })
-            }
-            Some((7, rest)) => Ok(Self::CoseEncrypt0 { data: rest.to_vec() }),
-            Some((other, _)) => {
-                Err(CryptoError::unsupported(WHAT, "type 0 | 2 | 7", format!("type {other}")))
-            }
-            None => Err(short()),
-        }
-    }
-
-    /// Writes the binary form. RSA types have none.
-    ///
-    /// # Errors
-    /// [`CryptoError::Unsupported`] for types 3 to 6.
-    pub fn to_buffer(&self) -> Result<Vec<u8>, CryptoError> {
-        match self {
-            Self::AesCbc256 { iv, data } => Ok([&[0u8][..], iv, data].concat()),
-            Self::AesCbc256HmacSha256 { iv, data, mac } => Ok([&[2u8][..], iv, mac, data].concat()),
-            Self::CoseEncrypt0 { data } => Ok([&[7u8][..], data].concat()),
-            other => Err(CryptoError::unsupported(
-                "binary EncString",
-                "type 0 | 2 | 7",
-                format!("type {}", other.type_number()),
-            )),
-        }
-    }
-
     /// Encrypts `plaintext` under `key`: type 2 for an AES-CBC-HMAC key, type 7 for an
     /// XAES-256-GCM key. `format` is recorded in type 7 and ignored by type 2, which has
     /// nowhere to put it; Utf8 is padded in type 7. `rng` supplies the IV or nonce.
@@ -393,12 +340,6 @@ pub(crate) fn secret_utf8(
             ))
         }
     }
-}
-
-fn array<const N: usize>(what: &'static str, bytes: &[u8]) -> Result<[u8; N], CryptoError> {
-    <[u8; N]>::try_from(bytes).map_err(|_| {
-        CryptoError::malformed(what, "a fixed-size field", format!("{} bytes", bytes.len()))
-    })
 }
 
 impl FromStr for EncString {

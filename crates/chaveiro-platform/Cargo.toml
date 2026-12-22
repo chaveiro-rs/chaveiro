@@ -9,8 +9,9 @@ license.workspace = true
 publish = false
 
 [features]
-# What other crates' tests need from this one: on Linux, a seccomp filter that refuses
-# AF_ALG sockets, to check the fallback of the memory sealer.
+# What other crates' tests need from this one: a scratch directory removed on drop, and on
+# Linux a seccomp filter that refuses AF_ALG sockets, to check the fallback of the memory
+# sealer.
 test-support = []
 
 [dependencies]

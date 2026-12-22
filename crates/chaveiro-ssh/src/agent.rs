@@ -39,6 +39,7 @@ use crate::security_key::pin::PinAsker;
 use crate::sign::{SignError, is_rsa_key_blob, sign};
 
 use pin_dialog::PinDialog;
+use question::answer_required;
 
 mod pin_dialog;
 mod question;
@@ -378,6 +379,16 @@ impl Retained {
         let session = SealingSession::start()?;
         let sealed = session.seal(material.expose())?;
         Ok(Self { sealed, _session: session, expires_at })
+    }
+
+    /// Whether the retention has not run out at `now`.
+    fn is_live(&self, now: Instant) -> bool {
+        self.expires_at.is_none_or(|expires_at| expires_at > now)
+    }
+
+    /// How long the retention lasts from `now`; `None` for the session.
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.expires_at.map(|expires_at| expires_at.saturating_duration_since(now))
     }
 
     /// The same key, kept no longer than `ceiling` counted from `now`.
@@ -806,14 +817,8 @@ impl Agent {
             .iter()
             .map(|slot| {
                 let state = match &slot.retained {
-                    Some(retained)
-                        if retained.expires_at.is_none_or(|expires_at| expires_at > now) =>
-                    {
-                        KeyState::Unlocked {
-                            remaining: retained
-                                .expires_at
-                                .map(|expires_at| expires_at.saturating_duration_since(now)),
-                        }
+                    Some(retained) if retained.is_live(now) => {
+                        KeyState::Unlocked { remaining: retained.remaining(now) }
                     }
                     _ if matches!(slot.entry.source, KeyBacking::Device(_)) => KeyState::OnDevice,
                     _ if slot.entry.source.is_ready() => KeyState::Unlocked { remaining: None },
@@ -849,13 +854,8 @@ impl Agent {
     /// [`UnlockError::WrongSecret`] for a wrong secret; [`UnlockError::Unavailable`] when no
     /// key has that fingerprint or its source cannot be read.
     pub fn check_key_secret(&self, fingerprint: &str, secret: &str) -> Result<(), UnlockError> {
-        let entry = self
-            .state()
-            .slots
-            .iter()
-            .find(|slot| slot.entry.public.fingerprint == fingerprint)
-            .map(|slot| Arc::clone(&slot.entry))
-            .ok_or_else(|| {
+        let entry =
+            self.entry_where(|entry| entry.public.fingerprint == fingerprint).ok_or_else(|| {
                 UnlockError::Unavailable(format!(
                     "(key): expected the fingerprint of a served key | received: {fingerprint:?}"
                 ))
@@ -867,6 +867,12 @@ impl Agent {
                 entry.name
             ))),
         }
+    }
+
+    /// The first served key `matches` picks.
+    fn entry_where(&self, matches: impl Fn(&KeyEntry) -> bool) -> Option<Arc<KeyEntry>> {
+        let state = self.state();
+        state.slots.iter().find(|slot| matches(&slot.entry)).map(|slot| Arc::clone(&slot.entry))
     }
 
     /// Locks one key by name, or every key, because the user asked. Returns how many were
@@ -1071,13 +1077,7 @@ impl Agent {
         {
             return Err(self.refuse(event, AuditOutcome::Refused, Violation::KeyMismatch.as_str()));
         }
-        let entry = self
-            .state()
-            .slots
-            .iter()
-            .find(|slot| slot.entry.public.blob == listed_blob)
-            .map(|slot| Arc::clone(&slot.entry));
-        let Some(entry) = entry else {
+        let Some(entry) = self.entry_where(|entry| entry.public.blob == listed_blob) else {
             return Err(self.refuse(event, AuditOutcome::Refused, "unknown-key"));
         };
         event.subject = Some(entry.name.clone());
@@ -1173,14 +1173,7 @@ impl Agent {
             }
             let now = self.clock.now();
             let ready = self.ready_key(&entry, now);
-            let burst_granted = lineage.is_some_and(|lineage| {
-                self.state().grants.covers(
-                    &entry.public.fingerprint,
-                    &described.origin,
-                    lineage,
-                    now,
-                )
-            });
+            let burst_granted = self.burst_covers(&entry, &described.origin, lineage, now);
             let decision = decide(&UseRequest {
                 policy: &policy,
                 origin: &described.origin,
@@ -1448,9 +1441,7 @@ impl Agent {
             let mut state = self.state();
             match state.slot_mut(entry) {
                 Some(slot) => match &slot.retained {
-                    Some(retained)
-                        if retained.expires_at.is_none_or(|expires_at| expires_at > now) =>
-                    {
+                    Some(retained) if retained.is_live(now) => {
                         let started = Instant::now();
                         match retained.sealed.unseal() {
                             Ok(material) => {
@@ -1749,7 +1740,7 @@ impl Agent {
                     let Some(secret) =
                         response.secret.as_ref().filter(|secret| !secret.expose().is_empty())
                     else {
-                        return Said::from(secret_required(plan.ask)).rejected();
+                        return answer_required(request.ask).rejected();
                     };
                     KeyAtHand::unlock(entry, Some(secret.expose())).map(|key| {
                         let retain = plan
@@ -1808,9 +1799,8 @@ impl Agent {
     ) -> bool {
         let policy = policy_in_effect(entry);
         let now = self.clock.now();
-        let burst_granted = requester.lineage.as_ref().is_some_and(|lineage| {
-            self.state().grants.covers(&entry.public.fingerprint, &described.origin, lineage, now)
-        });
+        let burst_granted =
+            self.burst_covers(entry, &described.origin, requester.lineage.as_ref(), now);
         let decision = decide(&UseRequest {
             policy: &policy,
             origin: &described.origin,
@@ -1823,6 +1813,20 @@ impl Agent {
             decision,
             Decision::Ask(AskPlan { ask: Ask::Passphrase | Ask::MasterPassword, .. })
         )
+    }
+
+    /// Whether a burst grant lets `lineage` use `entry` from `origin` at `now` without
+    /// asking. A request of unknown lineage holds no grant.
+    fn burst_covers(
+        &self,
+        entry: &KeyEntry,
+        origin: &Origin,
+        lineage: Option<&Lineage>,
+        now: Instant,
+    ) -> bool {
+        lineage.is_some_and(|lineage| {
+            self.state().grants.covers(&entry.public.fingerprint, origin, lineage, now)
+        })
     }
 
     /// Stores what an approval allows beyond this one signature.
@@ -1936,13 +1940,6 @@ pub const QUICK_UNLOCK_SPENT: &str = proto::Rejection::QuickUnlockSpent.english(
 /// The audit reason of a signature refused because the gate in force, changed by a sync
 /// after a quick unlock answered the dialog, wants the secret typed.
 const GATE_TIGHTENED: &str = "gate-tightened";
-
-const fn secret_required(ask: Ask) -> proto::Rejection {
-    match ask {
-        Ask::MasterPassword => proto::Rejection::TypeMasterPassword,
-        Ask::Passphrase | Ask::Confirm => proto::Rejection::TypePassphrase,
-    }
-}
 
 const fn unlock_reason(error: &UnlockError) -> &'static str {
     match error {

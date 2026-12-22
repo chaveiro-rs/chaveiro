@@ -134,7 +134,7 @@ impl ConfigFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credentials::file::tests::ScratchDirectory;
+    use crate::scratch_directory::ScratchDirectory;
 
     fn names_in(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(directory)

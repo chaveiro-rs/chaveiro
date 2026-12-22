@@ -223,37 +223,12 @@ impl CredentialStore for FileCredentialStore {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use std::sync::atomic::AtomicU32;
 
     use super::*;
     use crate::credentials::tests::{check_invalid_names_are_refused, check_store_contract};
-
-    /// A directory under the system temp directory, removed when the test ends.
-    pub(crate) struct ScratchDirectory(PathBuf);
-
-    impl ScratchDirectory {
-        pub(crate) fn new(label: &str) -> Self {
-            static COUNTER: AtomicU32 = AtomicU32::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "chaveiro-test-{label}-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = fs::remove_dir_all(&path);
-            Self(path)
-        }
-
-        pub(crate) fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for ScratchDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::scratch_directory::ScratchDirectory;
 
     fn entries(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(directory)

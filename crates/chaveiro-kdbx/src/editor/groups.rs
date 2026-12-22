@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use super::{
     Applied, Context, Difference, EditError, Editor, EntryContent, GroupEdit, GroupSummary,
-    HistoryDifferences, NewGroup, element_uuid, insert_before_subgroups, not_found_entry,
-    parse_uuid_text, times_element, touch_location, touch_modified, uuid_text,
+    HistoryDifferences, NewGroup, element_uuid, gone_entry, insert_before_subgroups, modified_at,
+    not_found_entry, parse_uuid_text, times_element, touch_location, touch_modified, uuid_text,
 };
 use crate::limits::ParseLimits;
 use crate::model::Uuid;
@@ -35,6 +35,15 @@ fn gone_group(uuid: Uuid) -> EditError {
     EditError::Conflict(format!(
         "(group {uuid}): expected it in the file as it is now | received: no such group; \
          another program deleted it after the file was read"
+    ))
+}
+
+/// The refusal of a change to a group another program moved to the recycle bin since the
+/// file was read.
+fn group_binned_since(uuid: Uuid) -> EditError {
+    EditError::Conflict(format!(
+        "(group {uuid}): expected it outside the recycle bin as when the file was read | \
+         received: a group another program moved to the recycle bin since"
     ))
 }
 
@@ -92,11 +101,9 @@ impl Editor {
     }
 
     /// The group entry `uuid` is in.
-    #[must_use]
-    pub fn group_of(&self, entry: Uuid) -> Option<Uuid> {
-        let path = self.entry_path(entry)?;
-        let parent = path.split_last()?.1;
-        self.element_at(parent).and_then(element_uuid)
+    #[cfg(test)]
+    pub(crate) fn group_of(&self, entry: Uuid) -> Option<Uuid> {
+        self.parent_uuid(&self.entry_path(entry)?)
     }
 
     /// The parent of the group or entry at `path`.
@@ -377,11 +384,7 @@ impl Editor {
                 if differs.is_empty() && self.comparable(item, RESTORE_KEEPS) != now_comparable {
                     differs.push(Difference::Other);
                 }
-                let modified = item
-                    .child("Times")
-                    .and_then(|times| times.child_text("LastModificationTime"))
-                    .and_then(|text| crate::time::parse_time(&text));
-                HistoryDifferences { modified, differs }
+                HistoryDifferences { modified: modified_at(item), differs }
             })
             .collect()
     }
@@ -609,10 +612,7 @@ impl Editor {
         group: Uuid,
     ) -> Result<(), EditError> {
         let (Some(read), Some(now)) = (base.entry_path(uuid), self.entry_path(uuid)) else {
-            return Err(EditError::Conflict(format!(
-                "(entry {uuid}): expected it in the file as it is now | received: no such \
-                 entry; another program deleted it after the file was read"
-            )));
+            return Err(gone_entry(uuid));
         };
         if let Some(trashed) = self.trashed_since(base, uuid) {
             return Err(trashed);
@@ -636,10 +636,7 @@ impl Editor {
         let Some(path) = self.group_path(group) else { return Err(gone_group(group)) };
         let was_in_bin = base.group_path(group).is_some_and(|path| base.is_in_bin(&path));
         if self.is_in_bin(&path) && !was_in_bin {
-            return Err(EditError::Conflict(format!(
-                "(group {group}): expected it outside the recycle bin as when the file was read | \
-                 received: a group another program moved to the recycle bin since"
-            )));
+            return Err(group_binned_since(group));
         }
         Ok(())
     }
@@ -659,10 +656,7 @@ impl Editor {
         index: usize,
     ) -> Result<(), EditError> {
         let (Some(read), Some(now)) = (base.entry(uuid), self.entry(uuid)) else {
-            return Err(EditError::Conflict(format!(
-                "(entry {uuid}): expected it in the file as it is now | received: no such \
-                 entry; another program deleted it after the file was read"
-            )));
+            return Err(gone_entry(uuid));
         };
         if let Some(trashed) = self.trashed_since(base, uuid) {
             return Err(trashed);
@@ -685,10 +679,7 @@ impl Editor {
         index: Option<usize>,
     ) -> Result<(), EditError> {
         if self.entry(uuid).is_none() {
-            return Err(EditError::Conflict(format!(
-                "(entry {uuid}): expected it in the file as it is now | received: no such \
-                 entry; another program deleted it after the file was read"
-            )));
+            return Err(gone_entry(uuid));
         }
         self.check_history_item_against(base, uuid, index)
     }
@@ -811,10 +802,7 @@ impl Editor {
             return Err(gone_group(uuid));
         };
         if self.is_in_bin(&now) && !base.is_in_bin(&read) {
-            return Err(EditError::Conflict(format!(
-                "(group {uuid}): expected it outside the recycle bin as when the file was read | \
-                 received: a group another program moved to the recycle bin since"
-            )));
+            return Err(group_binned_since(uuid));
         }
         let (was, is) = (base.parent_uuid(&read), self.parent_uuid(&now));
         if was != is && is != Some(parent) {
@@ -843,10 +831,7 @@ impl Editor {
             return Err(gone_group(uuid));
         };
         if self.is_in_bin(&now) && !base.is_in_bin(&read) {
-            return Err(EditError::Conflict(format!(
-                "(group {uuid}): expected it outside the recycle bin as when the file was read | \
-                 received: a group another program moved to the recycle bin since"
-            )));
+            return Err(group_binned_since(uuid));
         }
         // A delete for good takes what is in the group with it: only what the user saw.
         if self.remove_deletes_for_good() {

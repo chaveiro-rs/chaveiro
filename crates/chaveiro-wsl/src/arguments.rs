@@ -270,6 +270,8 @@ fn runnable_program(program: &Path) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    use chaveiro_platform::scratch_directory::ScratchDirectory;
+
     use super::*;
 
     fn parse_all(role: Role, arguments: &[&str]) -> Result<Invocation, String> {
@@ -403,21 +405,17 @@ mod tests {
         assert_eq!(Role::Relay.to_string(), "relay");
     }
 
-    /// A fresh directory under the system's temporary directory, removed on drop, where a
-    /// test puts a stand-in for `chaveiro-wsl.exe`.
-    struct ScratchRelayDirectory(PathBuf);
+    /// A scratch directory where a test puts a stand-in for `chaveiro-wsl.exe`.
+    struct ScratchRelayDirectory(ScratchDirectory);
 
     impl ScratchRelayDirectory {
         fn new(label: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("chaveiro-wsl-relay-test-{}-{label}", std::process::id()));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(ScratchDirectory::created(&format!("wsl-relay-{label}")))
         }
 
         /// Writes a stand-in relay that this process may run, and returns its path.
         fn with_relay(&self) -> PathBuf {
-            let relay = self.0.join(RELAY_FILE_NAME);
+            let relay = self.0.path().join(RELAY_FILE_NAME);
             fs::write(&relay, b"MZ").unwrap();
             #[cfg(unix)]
             {
@@ -428,16 +426,10 @@ mod tests {
         }
     }
 
-    impl Drop for ScratchRelayDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn a_missing_relay_program_names_where_it_is_looked_for() {
         let empty = ScratchRelayDirectory::new("missing");
-        let search_path = std::env::join_paths([&empty.0]).unwrap();
+        let search_path = std::env::join_paths([empty.0.path()]).unwrap();
         assert_eq!(
             relay_program(None, Some(OsString::new()), Some(search_path)),
             Err("(relay program): expected chaveiro-wsl.exe from --relay, CHAVEIRO_WSL_RELAY \
@@ -472,7 +464,7 @@ mod tests {
         let on_path = second.with_relay();
         // An empty entry is skipped rather than read as the working directory.
         let search_path =
-            std::env::join_paths([PathBuf::new(), first.0.clone(), second.0.clone()]).unwrap();
+            std::env::join_paths([Path::new(""), first.0.path(), second.0.path()]).unwrap();
 
         let this_program = std::env::current_exe().unwrap();
         assert_eq!(
@@ -505,7 +497,7 @@ mod tests {
         let error = relay_program(Some(file.clone()), None, None).unwrap_err();
         assert!(error.ends_with("a file without permission to execute it"), "received: {error}");
         // On PATH, such a file is passed over, as a shell would.
-        let search_path = std::env::join_paths([&scratch.0]).unwrap();
+        let search_path = std::env::join_paths([scratch.0.path()]).unwrap();
         assert!(relay_program(None, None, Some(search_path)).is_err());
     }
 }

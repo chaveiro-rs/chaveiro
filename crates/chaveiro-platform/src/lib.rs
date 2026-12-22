@@ -69,6 +69,8 @@
 //!   that decodes it so (Windows Installer's `WixQuietExec`).
 //! - [`panic_report`]: what a panic writes to standard error, which leaves the message out of
 //!   a release build.
+//! - `scratch_directory` (test support only): a directory of a test's own, removed when
+//!   the test ends.
 
 pub mod agent_process;
 pub mod autostart;
@@ -102,8 +104,12 @@ pub mod process;
 pub mod process_tracing;
 pub mod restart;
 pub mod safe_replace;
+#[cfg(any(test, feature = "test-support"))]
+pub mod scratch_directory;
 pub mod screen;
 pub mod sealing;
+#[cfg(target_os = "macos")]
+mod sec_key;
 pub mod secure_input;
 pub mod self_update;
 pub mod standard_input;

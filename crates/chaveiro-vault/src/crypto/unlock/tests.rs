@@ -2,11 +2,31 @@
 
 use super::*;
 use crate::crypto::encoding::b64_decode;
+use crate::crypto::kdf::Kdf;
 use crate::crypto::test_rng::ScriptedRng;
 use crate::crypto::test_support::{
     TEST_PRIVATE_KEY_4098_BITS_DER, TestSigningKey, test_public_key_spki,
 };
 use crate::crypto::test_vectors::{PASSWORD, legacy, sha256_hex, signing as upstream, v1, v2};
+
+/// What a master password unlocks an account from.
+struct MasterPasswordUnlock<'a> {
+    kdf: Kdf,
+    salt: &'a str,
+    master_key_wrapped_user_key: &'a str,
+}
+
+/// The steps of an unlock from the password, as the account takes them: derive the master
+/// key, decrypt the user key, open the account's keys.
+fn unlock_with_master_password(
+    password: &str,
+    unlock: &MasterPasswordUnlock<'_>,
+    keys: &WrappedAccountKeys<'_>,
+) -> Result<UnlockedAccount, CryptoError> {
+    let master_key = MasterKey::derive(password, unlock.salt, &unlock.kdf)?;
+    let user_key = decrypt_user_key(&master_key, unlock.master_key_wrapped_user_key)?;
+    unlock_with_user_key(user_key, keys)
+}
 
 /// The SDK's V2 test account with its genuine signed objects.
 fn genuine_v2_keys() -> WrappedAccountKeys<'static> {

@@ -40,6 +40,7 @@ use super::{
     Candidate, DeviceId, FIDO_USAGE_CTAPHID, FIDO_USAGE_PAGE, MAX_ENTRIES_EXAMINED, REPORT_SIZE,
     Report, io_return_error, select_fido_devices,
 };
+use crate::corefoundation::{CFRelease, Owned, string_from_str};
 
 type CFTypeRef = *const c_void;
 type CFAllocatorRef = *const c_void;
@@ -57,8 +58,6 @@ type IOHIDDeviceRef = *mut c_void;
 /// A `mach_port_t`, which is what an `io_service_t` is.
 type IoService = u32;
 
-/// `kCFStringEncodingUTF8`.
-const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 /// `kCFNumberSInt32Type`.
 const CF_NUMBER_SINT32_TYPE: CFIndex = 3;
 /// What `CFRunLoopRunInMode` returns: `kCFRunLoopRunFinished` and `kCFRunLoopRunHandledSource`.
@@ -132,15 +131,7 @@ unsafe extern "C" {
     static kCFRunLoopDefaultMode: CFStringRef;
 
     fn CFRetain(object: CFTypeRef) -> CFTypeRef;
-    fn CFRelease(object: CFTypeRef);
     fn CFGetTypeID(object: CFTypeRef) -> CFTypeID;
-    fn CFStringCreateWithBytes(
-        allocator: CFAllocatorRef,
-        bytes: *const u8,
-        length: CFIndex,
-        encoding: u32,
-        is_external_representation: Boolean,
-    ) -> CFStringRef;
     fn CFNumberCreate(
         allocator: CFAllocatorRef,
         number_type: CFIndex,
@@ -227,41 +218,6 @@ fn default_mode() -> CFStringRef {
     unsafe { kCFRunLoopDefaultMode }
 }
 
-/// A CoreFoundation object this code owns one reference to, released on drop.
-struct Owned(CFTypeRef);
-
-impl Owned {
-    /// Takes ownership of `object`, which a `Create` or `Copy` function returned. Null means
-    /// the call failed.
-    fn new(object: CFTypeRef, call: &str) -> io::Result<Self> {
-        if object.is_null() {
-            return Err(io::Error::other(format!(
-                "({call}): expected an object | received: null (out of memory)"
-            )));
-        }
-        Ok(Self(object))
-    }
-}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is non-null (checked in `new`) and this is the one reference
-        // `new` took over, released exactly once.
-        unsafe { CFRelease(self.0) };
-    }
-}
-
-fn cf_string(text: &str) -> io::Result<Owned> {
-    let length = CFIndex::try_from(text.len())
-        .map_err(|_| io::Error::other("(CFString): expected a string under isize::MAX bytes"))?;
-    // SAFETY: `text` is valid for `length` bytes and CoreFoundation copies them; a null
-    // allocator means the default one. The result follows the Create rule.
-    let string = unsafe {
-        CFStringCreateWithBytes(ptr::null(), text.as_ptr(), length, CF_STRING_ENCODING_UTF8, 0)
-    };
-    Owned::new(string, "CFStringCreateWithBytes")
-}
-
 fn cf_number(value: u32) -> io::Result<Owned> {
     let value = i32::try_from(value)
         .map_err(|_| io::Error::other("(CFNumber): expected a value that fits 32 bits"))?;
@@ -270,13 +226,13 @@ fn cf_number(value: u32) -> io::Result<Owned> {
     let number = unsafe {
         CFNumberCreate(ptr::null(), CF_NUMBER_SINT32_TYPE, (&raw const value).cast::<c_void>())
     };
-    Owned::new(number, "CFNumberCreate")
+    Owned::from_call(number, "CFNumberCreate")
 }
 
 /// The matching dictionary of the manager: usage page `0xF1D0`, usage `0x01`.
 fn fido_matching() -> io::Result<Owned> {
-    let page_key = cf_string("DeviceUsagePage")?;
-    let usage_key = cf_string("DeviceUsage")?;
+    let page_key = string_from_str("DeviceUsagePage")?;
+    let usage_key = string_from_str("DeviceUsage")?;
     let page = cf_number(FIDO_USAGE_PAGE)?;
     let usage = cf_number(FIDO_USAGE_CTAPHID)?;
     let keys = [page_key.0, usage_key.0];
@@ -295,7 +251,7 @@ fn fido_matching() -> io::Result<Owned> {
             &raw const kCFTypeDictionaryValueCallBacks,
         )
     };
-    Owned::new(dictionary, "CFDictionaryCreate")
+    Owned::from_call(dictionary, "CFDictionaryCreate")
 }
 
 /// What a device's primary usage is read from.
@@ -306,7 +262,10 @@ struct PropertyKeys {
 
 impl PropertyKeys {
     fn new() -> io::Result<Self> {
-        Ok(Self { usage_page: cf_string("PrimaryUsagePage")?, usage: cf_string("PrimaryUsage")? })
+        Ok(Self {
+            usage_page: string_from_str("PrimaryUsagePage")?,
+            usage: string_from_str("PrimaryUsage")?,
+        })
     }
 }
 
@@ -519,7 +478,7 @@ impl LoopContext {
             self.links.forget_unlisted(&[]);
             return Ok(Listing { _set: None, devices: Vec::new() });
         }
-        let set = Owned::new(set, "IOHIDManagerCopyDevices")?;
+        let set = Owned::from_call(set, "IOHIDManagerCopyDevices")?;
         // SAFETY: `set` is a live CFSet.
         let count = usize::try_from(unsafe { CFSetGetCount(set.0) }).unwrap_or(0);
         let mut values: Vec<CFTypeRef> = vec![ptr::null(); count];
@@ -691,7 +650,7 @@ impl LoopSource {
         // SAFETY: `context` is a valid version 0 context, which CoreFoundation copies.
         // The result follows the Create rule.
         let source = unsafe { CFRunLoopSourceCreate(ptr::null(), 0, &raw mut context) };
-        let source = Owned::new(source.cast_const(), "CFRunLoopSourceCreate")?;
+        let source = Owned::from_call(source.cast_const(), "CFRunLoopSourceCreate")?;
         // SAFETY: no preconditions.
         let run_loop = unsafe { CFRunLoopGetCurrent() };
         // SAFETY: `run_loop` is this thread's, `source` a live source, and the mode a
@@ -834,7 +793,7 @@ type WriteJob = Box<dyn FnOnce() + Send>;
 fn serve(mailbox: &Arc<Mailbox<LoopContext>>, ready: &SyncSender<io::Result<LoopWake>>) {
     // SAFETY: no preconditions. The result follows the Create rule.
     let created = unsafe { IOHIDManagerCreate(ptr::null(), OPTIONS_NONE) };
-    let manager = match Owned::new(created.cast_const(), "IOHIDManagerCreate") {
+    let manager = match Owned::from_call(created.cast_const(), "IOHIDManagerCreate") {
         Ok(manager) => manager,
         Err(error) => {
             let _ = ready.send(Err(error));

@@ -311,7 +311,7 @@ impl CipherWire {
 
 /// The value of one item field: an EncString (`String`) in field-level items, or the
 /// decrypted text ([`SecretText`]) inside a sealed blob.
-pub(crate) trait FieldText {
+pub(crate) trait FieldText: Default {
     /// The plaintext, decrypting with `key` when needed.
     fn text(&self, key: &SymmetricKey) -> Result<Zeroizing<String>, CryptoError>;
     /// True when there is nothing in it.
@@ -331,7 +331,7 @@ impl FieldText for String {
 /// Decrypted text from a sealed blob. The string kept here is wiped on drop; `serde_json`
 /// reads text with escape sequences through a scratch buffer of its own, which is not
 /// wiped, so such a field can leave a copy in freed memory.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct SecretText(Zeroizing<String>);
 
@@ -348,7 +348,7 @@ impl FieldText for SecretText {
 /// The per-type fields this client reads, as one flat struct: legacy items keep them in
 /// `login`, `card`, … and blobs in `typeData`, with the same names except the SSH
 /// fingerprint (`keyFingerprint` in legacy items).
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", bound(deserialize = "S: Deserialize<'de>"))]
 pub(crate) struct TypeFields<S> {
     pub(crate) username: Option<S>,
@@ -388,48 +388,6 @@ pub(crate) struct TypeFields<S> {
     pub(crate) public_key: Option<S>,
     #[serde(alias = "keyFingerprint")]
     pub(crate) fingerprint: Option<S>,
-}
-
-impl<S> Default for TypeFields<S> {
-    fn default() -> Self {
-        Self {
-            username: None,
-            password: None,
-            totp: None,
-            uris: Vec::new(),
-            cardholder_name: None,
-            brand: None,
-            number: None,
-            exp_month: None,
-            exp_year: None,
-            code: None,
-            title: None,
-            first_name: None,
-            middle_name: None,
-            last_name: None,
-            address1: None,
-            address2: None,
-            address3: None,
-            city: None,
-            state: None,
-            postal_code: None,
-            country: None,
-            company: None,
-            email: None,
-            phone: None,
-            surname: None,
-            given_name: None,
-            ssn: None,
-            passport_number: None,
-            license_number: None,
-            bank_name: None,
-            account_number: None,
-            pin: None,
-            private_key: None,
-            public_key: None,
-            fingerprint: None,
-        }
-    }
 }
 
 #[derive(Deserialize)]

@@ -446,29 +446,20 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::scratch_directory::ScratchDirectory;
 
     /// A directory of its own that goes with the test.
-    struct Sandbox(PathBuf);
+    struct Sandbox(ScratchDirectory);
 
     impl Sandbox {
         fn new(name: &str) -> Self {
-            let directory = std::env::temp_dir()
-                .join(format!("chaveiro-test-helper-file-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&directory);
-            fs::create_dir_all(&directory).unwrap();
-            Self(directory)
+            Self(ScratchDirectory::created(&format!("helper-file-{name}")))
         }
 
         fn file(&self, name: &str, content: &[u8]) -> PathBuf {
-            let path = self.0.join(name);
+            let path = self.0.path().join(name);
             fs::write(&path, content).unwrap();
             path
-        }
-    }
-
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -758,14 +749,14 @@ mod tests {
             fingerprint.stamp().differences(&look_at_helper(&path).unwrap()).contains(&"size"),
             "(look after a write): expected the size to differ"
         );
-        let error = look_at_helper(&sandbox.0.join("absent")).unwrap_err();
+        let error = look_at_helper(&sandbox.0.path().join("absent")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "(look at a missing helper): {error}");
     }
 
     #[test]
     fn a_directory_is_not_a_helper() {
         let sandbox = Sandbox::new("directory");
-        let error = open_helper(&sandbox.0).unwrap_err();
+        let error = open_helper(sandbox.0.path()).unwrap_err();
         // Windows refuses to open a directory as a file; elsewhere it opens and is refused.
         assert!(
             error.kind() == io::ErrorKind::InvalidData
@@ -777,7 +768,7 @@ mod tests {
     #[test]
     fn a_missing_helper_is_not_found() {
         let sandbox = Sandbox::new("missing");
-        let error = open_helper(&sandbox.0.join("absent")).unwrap_err();
+        let error = open_helper(&sandbox.0.path().join("absent")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "received: {error}");
     }
 
@@ -835,7 +826,7 @@ mod tests {
     fn unreadable_shell(sandbox: &Sandbox, name: &str) -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
 
-        let path = sandbox.0.join(name);
+        let path = sandbox.0.path().join(name);
         fs::copy("/bin/sh", &path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o111)).unwrap();
         File::open(&path).is_err().then_some(path)

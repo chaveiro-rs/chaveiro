@@ -272,6 +272,7 @@ impl PlatformKey {
     /// # Errors
     ///
     /// [`AuthenticatorError::Failed`] for bytes that are no valid scalar.
+    #[cfg(test)]
     pub fn from_scalar(scalar: &[u8]) -> Result<Self, AuthenticatorError> {
         SecretKey::from_slice(scalar).map(|secret| Self { secret }).map_err(|_| {
             AuthenticatorError::Failed(

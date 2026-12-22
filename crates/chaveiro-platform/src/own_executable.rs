@@ -104,30 +104,12 @@ mod tests {
     use std::fs;
 
     use super::*;
-
-    /// A directory of its own that goes with the test.
-    struct Sandbox(PathBuf);
-
-    impl Sandbox {
-        fn new(name: &str) -> Self {
-            let directory = std::env::temp_dir()
-                .join(format!("chaveiro-test-own-executable-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&directory);
-            fs::create_dir_all(&directory).unwrap();
-            Self(directory)
-        }
-    }
-
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::scratch_directory::ScratchDirectory;
 
     #[test]
     fn a_program_nobody_touched_is_not_replaced() {
-        let sandbox = Sandbox::new("untouched");
-        let path = sandbox.0.join("chaveiro-agent");
+        let sandbox = ScratchDirectory::created("own-executable-untouched");
+        let path = sandbox.path().join("chaveiro-agent");
         fs::write(&path, b"version 1").unwrap();
         let watch = ExecutableWatch::watching(&path);
         assert!(!watch.replaced(), "(program as started): expected replaced() = false");
@@ -135,14 +117,14 @@ mod tests {
 
     #[test]
     fn another_file_taking_the_path_is_a_replacement() {
-        let sandbox = Sandbox::new("renamed-over");
-        let path = sandbox.0.join("chaveiro-agent");
+        let sandbox = ScratchDirectory::created("own-executable-renamed-over");
+        let path = sandbox.path().join("chaveiro-agent");
         fs::write(&path, b"version 1").unwrap();
         let watch = ExecutableWatch::watching(&path);
 
         // The new file is open while the rename happens, so its file index cannot go to
         // the old file's successor by chance on a system that reuses them.
-        let incoming = sandbox.0.join("incoming");
+        let incoming = sandbox.path().join("incoming");
         fs::write(&incoming, b"version 2").unwrap();
         let held = File::open(&incoming).unwrap();
         fs::rename(&incoming, &path).unwrap();
@@ -156,8 +138,8 @@ mod tests {
 
     #[test]
     fn a_program_that_was_removed_is_a_replacement() {
-        let sandbox = Sandbox::new("removed");
-        let path = sandbox.0.join("chaveiro-agent");
+        let sandbox = ScratchDirectory::created("own-executable-removed");
+        let path = sandbox.path().join("chaveiro-agent");
         fs::write(&path, b"version 1").unwrap();
         let watch = ExecutableWatch::watching(&path);
         fs::remove_file(&path).unwrap();
@@ -166,8 +148,8 @@ mod tests {
 
     #[test]
     fn a_program_that_could_not_be_looked_at_at_the_start_is_never_replaced() {
-        let sandbox = Sandbox::new("unknown");
-        let path = sandbox.0.join("chaveiro-agent");
+        let sandbox = ScratchDirectory::created("own-executable-unknown");
+        let path = sandbox.path().join("chaveiro-agent");
         let watch = ExecutableWatch::watching(&path);
         fs::write(&path, b"appeared later").unwrap();
         assert!(!watch.replaced(), "(no identity at the start): expected replaced() = false");
@@ -217,8 +199,8 @@ mod tests {
 
         // A copy of this test binary, not of /bin/sleep: where coreutils is one multi-call
         // binary, a copy under another name picks no applet and exits at once.
-        let sandbox = Sandbox::new("kernel-marker");
-        let program = sandbox.0.join("waiter");
+        let sandbox = ScratchDirectory::created("own-executable-kernel-marker");
+        let program = sandbox.path().join("waiter");
         fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         // The kernel names the file by its resolved path.
@@ -250,7 +232,7 @@ mod tests {
         );
 
         // As dpkg replaces it: a new file by rename. The running process keeps the old one.
-        let incoming = sandbox.0.join("incoming");
+        let incoming = sandbox.path().join("incoming");
         fs::write(&incoming, b"version 2").unwrap();
         fs::rename(&incoming, &program).unwrap();
 
@@ -264,9 +246,9 @@ mod tests {
 
     #[test]
     fn a_link_that_is_not_there_does_not_say_deleted() {
-        let sandbox = Sandbox::new("no-link");
+        let sandbox = ScratchDirectory::created("own-executable-no-link");
         assert!(
-            !link_says_deleted(&sandbox.0.join("no-such-link")),
+            !link_says_deleted(&sandbox.path().join("no-such-link")),
             "(missing link): expected false"
         );
     }

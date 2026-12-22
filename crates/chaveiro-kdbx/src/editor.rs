@@ -804,13 +804,7 @@ impl Editor {
     }
 
     fn describe(entry: &Element, uuid: Uuid) -> String {
-        let title = entry
-            .elements()
-            .filter(|child| child.name == "String")
-            .find(|child| child.child_text("Key").as_deref() == Some("Title"))
-            .and_then(|child| child.child_text("Value"))
-            .unwrap_or_default();
-        format!("{title:?} ({uuid})")
+        format!("{:?} ({uuid})", title_of(entry))
     }
 
     // ----- changes -----
@@ -900,10 +894,7 @@ impl Editor {
         edit: &EntryEdit,
     ) -> Result<(), EditError> {
         let (Some(read), Some(now)) = (base.entry(uuid), self.entry(uuid)) else {
-            return Err(EditError::Conflict(format!(
-                "(entry {uuid}): expected it in the file as it is now | received: no such \
-                 entry; another program deleted it after the file was read"
-            )));
+            return Err(gone_entry(uuid));
         };
         if let Some(trashed) = self.trashed_since(base, uuid) {
             return Err(trashed);
@@ -956,10 +947,7 @@ impl Editor {
 
     fn check_remove_against(&self, base: &Editor, uuid: Uuid) -> Result<(), EditError> {
         let (Some(read), Some(now)) = (base.entry(uuid), self.entry(uuid)) else {
-            return Err(EditError::Conflict(format!(
-                "(entry {uuid}): expected it in the file as it is now | received: no such \
-                 entry; another program deleted it after the file was read"
-            )));
+            return Err(gone_entry(uuid));
         };
         if let Some(trashed) = self.trashed_since(base, uuid) {
             return Err(trashed);
@@ -1135,23 +1123,20 @@ impl Editor {
 
     /// What a history item counts as for `HistoryMaxSize`: its strings and attachments.
     fn entry_size(&self, entry: &Element) -> usize {
-        let content = self.content_of(entry);
-        let strings: usize =
-            content.strings.iter().map(|(key, value, _)| key.len() + value.len()).sum();
-        let attachments: usize = entry
+        let length = |element: &Element, name| element.child(name).map_or(0, Element::text_len);
+        entry
             .elements()
-            .filter(|child| child.name == "Binary")
-            .map(|child| {
-                let reference =
-                    child.child("Value").and_then(|value| value.attribute("Ref")).unwrap_or("");
-                reference
-                    .parse::<usize>()
-                    .ok()
+            .map(|child| match child.name.as_str() {
+                "String" => length(child, "Key") + length(child, "Value"),
+                "Binary" => child
+                    .child("Value")
+                    .and_then(|value| value.attribute("Ref"))
+                    .and_then(|reference| reference.parse::<usize>().ok())
                     .and_then(|index| self.pool.get(index))
-                    .map_or(0, |binary| binary.data.len())
+                    .map_or(0, |binary| binary.data.len()),
+                _ => 0,
             })
-            .sum();
-        strings + attachments
+            .sum()
     }
 
     fn remove_entry(&mut self, uuid: Uuid, context: &Context) -> Result<Applied, EditError> {
@@ -1358,19 +1343,7 @@ impl Editor {
             .child("History")
             .into_iter()
             .flat_map(Element::elements)
-            .map(|item| {
-                let title = item
-                    .elements()
-                    .filter(|child| child.name == "String")
-                    .find(|child| child.child_text("Key").as_deref() == Some("Title"))
-                    .and_then(|child| child.child_text("Value"))
-                    .unwrap_or_default();
-                let modified = item
-                    .child("Times")
-                    .and_then(|times| times.child_text("LastModificationTime"))
-                    .and_then(|text| crate::time::parse_time(&text));
-                (title, modified)
-            })
+            .map(|item| (title_of(item), modified_at(item)))
             .collect()
     }
 
@@ -1407,6 +1380,14 @@ fn not_found_entry(uuid: Uuid) -> EditError {
     ))
 }
 
+/// The refusal of a change to an entry the file as it is now no longer holds.
+fn gone_entry(uuid: Uuid) -> EditError {
+    EditError::Conflict(format!(
+        "(entry {uuid}): expected it in the file as it is now | received: no such entry; \
+         another program deleted it after the file was read"
+    ))
+}
+
 /// The base64 text KDBX keeps an identifier in.
 pub(crate) fn uuid_text(uuid: Uuid) -> String {
     STANDARD.encode(uuid.as_bytes())
@@ -1419,6 +1400,24 @@ fn parse_uuid_text(text: &str) -> Option<Uuid> {
 
 fn element_uuid(element: &Element) -> Option<Uuid> {
     parse_uuid_text(&element.child_text("UUID")?)
+}
+
+/// The `Title` of `entry`, empty when it has none.
+fn title_of(entry: &Element) -> String {
+    entry
+        .elements()
+        .filter(|child| child.name == "String")
+        .find(|child| child.child_text("Key").as_deref() == Some("Title"))
+        .and_then(|child| child.child_text("Value"))
+        .unwrap_or_default()
+}
+
+/// When `element`, an entry or a group, was last modified, from its `Times`.
+fn modified_at(element: &Element) -> Option<i64> {
+    element
+        .child("Times")
+        .and_then(|times| times.child_text("LastModificationTime"))
+        .and_then(|text| crate::time::parse_time(&text))
 }
 
 /// A new `Times` element, every time `now` (already spelled for the file's version).

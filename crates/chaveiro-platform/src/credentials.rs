@@ -568,6 +568,7 @@ fn validate_secret_length(secret: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::scratch_directory::ScratchDirectory;
 
     pub(crate) const INVALID_NAMES: [&str; 9] =
         ["", ".", "..", ".hidden", "Upper", "a/b", "a\\b", "space d", "ção"];
@@ -696,7 +697,7 @@ pub(crate) mod tests {
     #[should_panic(expected = "expected one starting with chaveiro-test-")]
     fn the_default_store_refuses_the_legacy_namespace_in_a_test() {
         // The check comes before any store is made, so nothing is read or written.
-        let state_dir = file::tests::ScratchDirectory::new("default-store-legacy");
+        let state_dir = ScratchDirectory::new("default-store-legacy");
         let _ = default_store(state_dir.path(), LEGACY_NAMESPACE);
     }
 
@@ -714,7 +715,7 @@ pub(crate) mod tests {
 
     #[test]
     fn default_store_keeps_a_secret_until_it_is_deleted() {
-        let state_dir = file::tests::ScratchDirectory::new("default-store");
+        let state_dir = ScratchDirectory::new("default-store");
         let store = default_store(state_dir.path(), &unique_test_namespace("default"));
         let name = format!("default-store-test-{}", unique_test_label());
         // Credential Manager is shared with the rest of the system: delete even on failure.
@@ -728,7 +729,7 @@ pub(crate) mod tests {
     #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
     #[test]
     fn a_test_run_selects_the_files_and_does_not_reach_the_session_bus() {
-        let state_dir = file::tests::ScratchDirectory::new("select-test-run");
+        let state_dir = ScratchDirectory::new("select-test-run");
         let selected = select_store(state_dir.path(), &unique_test_namespace("select"));
         assert!(
             selected.description.ends_with("(not the Secret Service: this is a test run)"),
@@ -741,7 +742,7 @@ pub(crate) mod tests {
     fn a_usable_secret_service_collection_is_the_store_and_takes_over_the_files() {
         use secret_service::tests::FakeProvider;
 
-        let state_dir = file::tests::ScratchDirectory::new("select-secret-service");
+        let state_dir = ScratchDirectory::new("select-secret-service");
         FileCredentialStore::new(state_dir.path()).set("api-key", b"from a file").unwrap();
         let provider = FakeProvider::new();
         let selected =
@@ -760,7 +761,7 @@ pub(crate) mod tests {
     fn files_are_the_store_when_the_secret_service_cannot_be_used_and_the_reason_is_said() {
         use secret_service::tests::FakeProvider;
 
-        let state_dir = file::tests::ScratchDirectory::new("select-files");
+        let state_dir = ScratchDirectory::new("select-files");
         let provider = FakeProvider::new();
         {
             let mut state = provider.state.lock().unwrap();
@@ -789,7 +790,7 @@ pub(crate) mod tests {
     fn the_keyring_problem_is_set_only_when_the_secret_service_was_tried_and_failed() {
         use secret_service::tests::FakeProvider;
 
-        let state_dir = file::tests::ScratchDirectory::new("select-keyring-problem");
+        let state_dir = ScratchDirectory::new("select-keyring-problem");
         let locked = FakeProvider::new();
         {
             let mut state = locked.state.lock().unwrap();
@@ -827,7 +828,7 @@ pub(crate) mod tests {
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn default_stores_of_different_namespaces_do_not_see_each_others_entries() {
-        let state_dir = file::tests::ScratchDirectory::new("default-store-namespaces");
+        let state_dir = ScratchDirectory::new("default-store-namespaces");
         let first = default_store(state_dir.path(), &unique_test_namespace("first"));
         let second = default_store(state_dir.path(), &unique_test_namespace("second"));
         let _first = DeleteOnDrop { store: &*first, name: "api-key" };

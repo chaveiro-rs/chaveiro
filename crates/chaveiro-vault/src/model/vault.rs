@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use rand_core::CryptoRng;
+use serde::Deserialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -26,9 +27,7 @@ use crate::crypto::CryptoError;
 use crate::crypto::cipher::{ItemKey, item_key, open_sealed_blob, owner_key};
 use crate::crypto::keys::SymmetricKey;
 use crate::crypto::totp::Totp;
-use crate::crypto::unlock::{
-    AccountVersion, SealedAccountKeys, UnlockedAccount, decrypt_organization_key,
-};
+use crate::crypto::unlock::{SealedAccountKeys, UnlockedAccount, decrypt_organization_key};
 use chaveiro_core::synced_policy::{
     is_certificate_setting, no_looser_than_default, policy_from_fields, policy_setting,
 };
@@ -199,12 +198,6 @@ impl Vault {
         let keys = SealedAccountKeys::seal(reading.account, reading.organization_keys)
             .map_err(VaultError::Sealing)?;
         Ok(Self { keys, items, folders, collections, warnings })
-    }
-
-    /// The account version (field-level only, or with sealed blobs too).
-    #[must_use]
-    pub fn account_version(&self) -> AccountVersion {
-        self.keys.version()
     }
 
     /// The account's keys, sealed, to open one for a write, a sync or a derived key.
@@ -407,15 +400,13 @@ impl Vault {
     }
 }
 
-/// Reads one item of a sync response with the keys in the clear.
-fn read_item(keys: &ReadingKeys, mut value: Value) -> Item {
-    camel_case_keys(&mut value);
-    let id = value.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-    let raw = value.clone();
-    let wire: CipherWire = match serde_json::from_value(value) {
+/// Reads one item of a sync response, as [`parse_sync`] left it, with the keys in the clear.
+fn read_item(keys: &ReadingKeys, raw: Value) -> Item {
+    let wire = match CipherWire::deserialize(&raw) {
         Ok(wire) => wire,
         Err(error) => {
-            let mut summary = skeleton(&id, None);
+            let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
+            let mut summary = skeleton(id, None);
             summary.readability = Readability::Unsupported {
                 reason: format!(
                     "(item JSON): expected the item shape | received: {}",
@@ -587,6 +578,16 @@ trait EditableContent: Sized {
     fn place(&mut self, favorite: bool, folder_id: Option<String>);
 }
 
+/// [`EditableContent::place`] for an item type that keeps both parts in fields of its own.
+macro_rules! place_in_fields {
+    () => {
+        fn place(&mut self, favorite: bool, folder_id: Option<String>) {
+            self.favorite = favorite;
+            self.folder_id = folder_id;
+        }
+    };
+}
+
 /// The text `value` decrypts to under `key`; the error names the field by `label`.
 fn read_back<S: FieldText>(
     key: &SymmetricKey,
@@ -604,10 +605,7 @@ impl EditableContent for LoginItem {
         login_from_view(view, key)
     }
 
-    fn place(&mut self, favorite: bool, folder_id: Option<String>) {
-        self.favorite = favorite;
-        self.folder_id = folder_id;
-    }
+    place_in_fields!();
 }
 
 impl EditableContent for NoteItem {
@@ -625,10 +623,7 @@ impl EditableContent for NoteItem {
         })
     }
 
-    fn place(&mut self, favorite: bool, folder_id: Option<String>) {
-        self.favorite = favorite;
-        self.folder_id = folder_id;
-    }
+    place_in_fields!();
 }
 
 /// The parts of an SSH key item a note also has: [`Vault::ssh_key_parts`].
@@ -839,10 +834,7 @@ impl EditableContent for CardItem {
         })
     }
 
-    fn place(&mut self, favorite: bool, folder_id: Option<String>) {
-        self.favorite = favorite;
-        self.folder_id = folder_id;
-    }
+    place_in_fields!();
 }
 
 impl EditableContent for IdentityItem {
@@ -882,10 +874,7 @@ impl EditableContent for IdentityItem {
         })
     }
 
-    fn place(&mut self, favorite: bool, folder_id: Option<String>) {
-        self.favorite = favorite;
-        self.folder_id = folder_id;
-    }
+    place_in_fields!();
 }
 
 /// As [`read_back`], for a text that is no secret.

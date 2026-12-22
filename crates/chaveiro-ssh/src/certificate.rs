@@ -585,9 +585,9 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
+    use chaveiro_platform::scratch_directory::ScratchDirectory;
     use ssh_key::PublicKey;
     use ssh_key::certificate::CertType;
 
@@ -804,25 +804,6 @@ mod tests {
         );
     }
 
-    /// A directory for certificate files, removed when dropped.
-    struct Directory(PathBuf);
-
-    impl Directory {
-        fn new(label: &str) -> Self {
-            let directory = std::env::temp_dir()
-                .join(format!("chaveiro-ssh-certificate-{label}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&directory);
-            fs::create_dir_all(&directory).unwrap();
-            Self(directory)
-        }
-    }
-
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn found_serial(reading: &CertificateReading) -> u64 {
         match reading {
             CertificateReading::Found(certificate) => certificate.serial,
@@ -839,14 +820,14 @@ mod tests {
 
     #[test]
     fn a_missing_conventional_file_is_no_certificate_and_a_missing_named_file_is_a_problem() {
-        let directory = Directory::new("missing");
-        let key = directory.0.join("id_ed25519");
+        let directory = ScratchDirectory::created("ssh-certificate-missing");
+        let key = directory.path().join("id_ed25519");
 
         let beside = FileCertificate::beside(&key, subject_blob())
             .with_timing(Duration::ZERO, MAX_READING_AGE)
             .current();
-        let named =
-            FileCertificate::named(directory.0.join("gone-cert.pub"), subject_blob()).current();
+        let named = FileCertificate::named(directory.path().join("gone-cert.pub"), subject_blob())
+            .current();
 
         assert_eq!(beside, CertificateReading::Absent, "(conventional file, missing)");
         assert!(
@@ -857,9 +838,9 @@ mod tests {
 
     #[test]
     fn a_file_is_read_once_until_its_size_or_modification_time_changes() {
-        let directory = Directory::new("renew");
-        let key = directory.0.join("id_ed25519");
-        let file = directory.0.join("id_ed25519-cert.pub");
+        let directory = ScratchDirectory::created("ssh-certificate-renew");
+        let key = directory.path().join("id_ed25519");
+        let file = directory.path().join("id_ed25519-cert.pub");
         let source = FileCertificate::beside(&key, subject_blob())
             .with_timing(Duration::ZERO, MAX_READING_AGE);
         let first = CertificateSpec { serial: 1, ..CertificateSpec::default() };
@@ -898,9 +879,9 @@ mod tests {
 
     #[test]
     fn a_removed_file_stops_the_certificate_and_a_restored_one_brings_it_back() {
-        let directory = Directory::new("remove");
-        let file = directory.0.join("id_ed25519-cert.pub");
-        let source = FileCertificate::beside(&directory.0.join("id_ed25519"), subject_blob())
+        let directory = ScratchDirectory::created("ssh-certificate-remove");
+        let file = directory.path().join("id_ed25519-cert.pub");
+        let source = FileCertificate::beside(&directory.path().join("id_ed25519"), subject_blob())
             .with_timing(Duration::ZERO, MAX_READING_AGE);
         fs::write(&file, certificate_line(&subject(), &CertificateSpec::default())).unwrap();
         assert_eq!(found_serial(&source.current()), 7, "(present)");
@@ -914,8 +895,8 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_a_certificate_is_unusable_and_is_not_read_again_while_unchanged() {
-        let directory = Directory::new("garbage");
-        let file = directory.0.join("id_ed25519-cert.pub");
+        let directory = ScratchDirectory::created("ssh-certificate-garbage");
+        let file = directory.path().join("id_ed25519-cert.pub");
         fs::write(&file, "not a certificate\n").unwrap();
         let source = FileCertificate::named(file, subject_blob());
 
@@ -930,8 +911,8 @@ mod tests {
 
     #[test]
     fn a_file_over_the_size_limit_and_a_directory_are_refused_without_being_parsed() {
-        let directory = Directory::new("limits");
-        let big = directory.0.join("big-cert.pub");
+        let directory = ScratchDirectory::created("ssh-certificate-limits");
+        let big = directory.path().join("big-cert.pub");
         fs::write(&big, vec![b'a'; 70 * 1024]).unwrap();
         let too_large = FileCertificate::named(big, subject_blob()).current();
         assert!(
@@ -939,7 +920,8 @@ mod tests {
             "(oversized file): expected Unusable naming the size | received: {too_large:?}"
         );
 
-        let not_a_file = FileCertificate::named(directory.0.clone(), subject_blob()).current();
+        let not_a_file =
+            FileCertificate::named(directory.path().to_owned(), subject_blob()).current();
         assert!(
             matches!(&not_a_file, CertificateReading::Unusable(reason) if reason.contains("a FIFO, socket, device or directory")),
             "(directory): expected Unusable | received: {not_a_file:?}"
@@ -948,8 +930,8 @@ mod tests {
 
     #[test]
     fn only_the_first_line_of_a_file_is_the_certificate() {
-        let directory = Directory::new("lines");
-        let file = directory.0.join("a-cert.pub");
+        let directory = ScratchDirectory::created("ssh-certificate-lines");
+        let file = directory.path().join("a-cert.pub");
         let line = certificate_line(&subject(), &CertificateSpec::default());
         fs::write(&file, format!("{line}\nthis line is ignored\n")).unwrap();
 
@@ -965,9 +947,9 @@ mod tests {
 
     #[test]
     fn a_file_replaced_by_a_rename_with_the_same_size_and_time_is_read_again() {
-        let directory = Directory::new("rename");
-        let file = directory.0.join("id_ed25519-cert.pub");
-        let source = FileCertificate::beside(&directory.0.join("id_ed25519"), subject_blob())
+        let directory = ScratchDirectory::created("ssh-certificate-rename");
+        let file = directory.path().join("id_ed25519-cert.pub");
+        let source = FileCertificate::beside(&directory.path().join("id_ed25519"), subject_blob())
             .with_timing(Duration::ZERO, MAX_READING_AGE);
         fs::write(&file, line_for_serial(1)).unwrap();
         let modified = fs::metadata(&file).unwrap().modified().unwrap();
@@ -975,7 +957,7 @@ mod tests {
 
         // The renewed file is written elsewhere, given the time of the old one and moved
         // over it, as a tool that keeps times does: the path, size and time all match.
-        let renewed = directory.0.join("renewed");
+        let renewed = directory.path().join("renewed");
         fs::write(&renewed, line_for_serial(2)).unwrap();
         fs::File::options().write(true).open(&renewed).unwrap().set_modified(modified).unwrap();
         fs::rename(&renewed, &file).unwrap();
@@ -991,11 +973,11 @@ mod tests {
 
     #[test]
     fn a_reading_older_than_the_limit_is_read_again_whatever_the_stamp_says() {
-        let directory = Directory::new("age");
-        let file = directory.0.join("id_ed25519-cert.pub");
-        let aged = FileCertificate::beside(&directory.0.join("id_ed25519"), subject_blob())
+        let directory = ScratchDirectory::created("ssh-certificate-age");
+        let file = directory.path().join("id_ed25519-cert.pub");
+        let aged = FileCertificate::beside(&directory.path().join("id_ed25519"), subject_blob())
             .with_timing(Duration::ZERO, Duration::ZERO);
-        let fresh = FileCertificate::beside(&directory.0.join("id_ed25519"), subject_blob())
+        let fresh = FileCertificate::beside(&directory.path().join("id_ed25519"), subject_blob())
             .with_timing(Duration::ZERO, MAX_READING_AGE);
         fs::write(&file, line_for_serial(1)).unwrap();
         let modified = fs::metadata(&file).unwrap().modified().unwrap();
@@ -1012,9 +994,9 @@ mod tests {
 
     #[test]
     fn the_file_is_not_looked_at_again_within_the_recheck_interval() {
-        let directory = Directory::new("interval");
-        let file = directory.0.join("id_ed25519-cert.pub");
-        let source = FileCertificate::beside(&directory.0.join("id_ed25519"), subject_blob());
+        let directory = ScratchDirectory::created("ssh-certificate-interval");
+        let file = directory.path().join("id_ed25519-cert.pub");
+        let source = FileCertificate::beside(&directory.path().join("id_ed25519"), subject_blob());
         fs::write(&file, line_for_serial(1)).unwrap();
         assert_eq!(found_serial(&source.current()), 1, "(first read)");
 
@@ -1031,9 +1013,9 @@ mod tests {
 
     #[test]
     fn a_request_that_finds_another_looking_gets_the_previous_reading_and_does_not_wait() {
-        let directory = Directory::new("busy");
-        let file = directory.0.join("id_ed25519-cert.pub");
-        let source = FileCertificate::beside(&directory.0.join("id_ed25519"), subject_blob())
+        let directory = ScratchDirectory::created("ssh-certificate-busy");
+        let file = directory.path().join("id_ed25519-cert.pub");
+        let source = FileCertificate::beside(&directory.path().join("id_ed25519"), subject_blob())
             .with_timing(Duration::ZERO, MAX_READING_AGE);
         fs::write(&file, line_for_serial(1)).unwrap();
 
@@ -1058,8 +1040,8 @@ mod tests {
     fn the_modification_time_of_a_new_file_is_recent() {
         // The cache key means nothing if the platform reports no modification time; this
         // would show a platform where that is so.
-        let directory = Directory::new("mtime");
-        let file = directory.0.join("a");
+        let directory = ScratchDirectory::created("ssh-certificate-mtime");
+        let file = directory.path().join("a");
         fs::write(&file, "x").unwrap();
         let modified = fs::metadata(&file).unwrap().modified().unwrap();
         let age = SystemTime::now().duration_since(modified).unwrap_or_default();

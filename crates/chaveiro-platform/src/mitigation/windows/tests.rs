@@ -35,6 +35,7 @@ use super::*;
 use crate::mitigation::{Policies, apply_missing, read_back};
 use crate::process::windows::create_process;
 use crate::process::{ChildRequest, ChildStdio};
+use crate::scratch_directory::ScratchDirectory;
 use crate::win32::wide;
 
 /// Which part a re-executed test binary plays.
@@ -76,41 +77,12 @@ pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, _reserved: *mu
 }
 "#;
 
-/// A directory under the system's temporary directory, removed on drop.
-struct ScratchDirectory(PathBuf);
-
-impl ScratchDirectory {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "chaveiro-mitigation-{label}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for ScratchDirectory {
-    fn drop(&mut self) {
-        // A probe DLL stays locked until the last process that loaded it has ended.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while std::fs::remove_dir_all(&self.0).is_err() && self.0.exists() {
-            if Instant::now() > deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-}
-
 /// Removes the scratch directories of earlier runs that could not be removed then (a probe
 /// DLL a process still held), once they are an hour old.
 fn remove_stale_scratch_directories() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
     for entry in entries.flatten() {
-        let stale = entry.file_name().to_string_lossy().starts_with("chaveiro-mitigation-")
+        let stale = entry.file_name().to_string_lossy().starts_with("chaveiro-test-mitigation-")
             && entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
@@ -270,13 +242,13 @@ fn after_the_restriction_a_library_beside_the_program_is_not_loaded_by_name() {
         );
         return;
     }
-    let scratch = ScratchDirectory::new("library-search");
-    let probe = hook_probe(&scratch.0);
+    let scratch = ScratchDirectory::created("mitigation-library-search");
+    let probe = hook_probe(scratch.path());
     for name in ["probe-before.dll", "probe-after.dll"] {
-        std::fs::copy(&probe, scratch.0.join(name)).unwrap();
+        std::fs::copy(&probe, scratch.path().join(name)).unwrap();
     }
     let request = role_request(NAME, "library-search")
-        .envs([(PROBE_DIRECTORY_VARIABLE, scratch.0.as_os_str())]);
+        .envs([(PROBE_DIRECTORY_VARIABLE, scratch.path().as_os_str())]);
     assert!(run_with(&request, Policies::NONE), "(library search child)");
 }
 
@@ -364,12 +336,12 @@ fn a_global_window_hook_dll_is_loaded_into_a_plain_process_but_not_a_protected_o
     }
     remove_stale_scratch_directories();
     let desktop = PrivateDesktop::new("pumps");
-    let markers = ScratchDirectory::new("hook-markers");
-    let probe_directory = ScratchDirectory::new("hook-probe");
-    let library = hook_probe(&probe_directory.0);
-    let mut plain = start_pump(NAME, &markers.0, &desktop.name, Policies::NONE);
-    let mut protected = start_pump(NAME, &markers.0, &desktop.name, Policies::ALL);
-    let markers_of = |pump: &Pump| markers.0.join(pump.child.id().to_string());
+    let markers = ScratchDirectory::created("mitigation-hook-markers");
+    let probe_directory = ScratchDirectory::created("mitigation-hook-probe");
+    let library = hook_probe(probe_directory.path());
+    let mut plain = start_pump(NAME, markers.path(), &desktop.name, Policies::NONE);
+    let mut protected = start_pump(NAME, markers.path(), &desktop.name, Policies::ALL);
+    let markers_of = |pump: &Pump| markers.path().join(pump.child.id().to_string());
     let (plain_marker, protected_marker) = (markers_of(&plain), markers_of(&protected));
     let (plain_thread, protected_thread) = (plain.thread, protected.thread);
 

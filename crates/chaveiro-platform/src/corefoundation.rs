@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The few CoreFoundation calls the Secure Enclave code of this crate shares (macOS).
+//! The few CoreFoundation calls the macOS code of this crate shares.
 //!
-//! No crate wraps them; as in `credentials::keychain`, the surface is a handful of functions
-//! and constants. [`Owned`] releases what a `Create` or `Copy` call returned, [`dictionary`]
-//! and [`data`] build the arguments of the Security framework's calls, and [`CfFailure`] says
-//! which step failed and why, for each caller to word in its own terms.
+//! No crate wraps them; the surface is a handful of functions and constants. [`Owned`]
+//! releases what a `Create` or `Copy` call returned and [`string_from_str`] makes a
+//! `CFString`. For the Secure Enclave code, [`dictionary`] and [`data`] build the arguments of
+//! the Security framework's calls, and [`CfFailure`] says which step failed and why, for each
+//! caller to word in its own terms.
 
 #![allow(unsafe_code)]
 
 use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
+use std::io;
 use std::ptr;
 
 use zeroize::Zeroize;
@@ -65,6 +67,13 @@ unsafe extern "C" {
     pub(crate) fn CFDataGetLength(data: CFDataRef) -> CFIndex;
     pub(crate) fn CFDataGetBytePtr(data: CFDataRef) -> *const u8;
     pub(crate) fn CFDictionaryGetValue(dictionary: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
+    fn CFStringCreateWithBytes(
+        allocator: CFTypeRef,
+        bytes: *const u8,
+        length: CFIndex,
+        encoding: u32,
+        is_external_representation: u8,
+    ) -> CFStringRef;
     pub(crate) fn CFStringCreateWithCString(
         allocator: CFTypeRef,
         text: *const c_char,
@@ -99,15 +108,9 @@ impl fmt::Display for CfFailure {
 
 impl std::error::Error for CfFailure {}
 
-/// A CoreFoundation object this code owns one reference to, released on drop.
+/// A CoreFoundation object this code owns one reference to, released on drop. Neither `Send`
+/// nor `Sync`: what it holds may belong to one thread, as the run loop objects do.
 pub(crate) struct Owned(pub(crate) CFTypeRef);
-
-// SAFETY: the objects held here (keys, data, dictionaries) are immutable once made, and
-// CoreFoundation's reference counting is thread-safe; the Security framework documents
-// `SecKey` operations as safe to call from any thread.
-unsafe impl Send for Owned {}
-// SAFETY: as above.
-unsafe impl Sync for Owned {}
 
 impl Owned {
     /// Takes over `object`, which a `Create` or `Copy` call returned. Null is the call's
@@ -123,14 +126,42 @@ impl Owned {
         }
         Ok(Self(object))
     }
+
+    /// Takes over `object`, which `call` returned under the Create or Copy rule, for a call
+    /// that gives no `CFError`: null means it ran out of memory.
+    pub(crate) fn from_call(object: CFTypeRef, call: &str) -> io::Result<Self> {
+        if object.is_null() {
+            return Err(io::Error::other(format!(
+                "({call}): expected an object | received: null (out of memory)"
+            )));
+        }
+        Ok(Self(object))
+    }
 }
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        // SAFETY: `self.0` is non-null (checked in `new`) and this is the one reference
-        // `new` took over, released exactly once.
+        // SAFETY: `self.0` is non-null (checked by every constructor) and this is the one
+        // reference it took over, released exactly once.
         unsafe { CFRelease(self.0) };
     }
+}
+
+/// A `CFString` of `text`, which may hold a NUL, unlike the one [`string`] makes.
+pub(crate) fn string_from_str(text: &str) -> io::Result<Owned> {
+    // SAFETY: `text` is valid for its length and CoreFoundation copies the bytes; a null
+    // allocator is the default one. The result follows the Create rule.
+    let created = unsafe {
+        CFStringCreateWithBytes(
+            ptr::null(),
+            text.as_ptr(),
+            // A `str` is never longer than `isize::MAX` bytes.
+            text.len().cast_signed(),
+            CF_STRING_ENCODING_UTF8,
+            0,
+        )
+    };
+    Owned::from_call(created, "CFStringCreateWithBytes")
 }
 
 /// The code and the text of `error`, a `CFError` the caller owns, which this releases.
@@ -263,4 +294,37 @@ pub(crate) fn number(value: i32, step: &'static str) -> Result<Owned, CfFailure>
     let created =
         unsafe { CFNumberCreate(ptr::null(), CF_NUMBER_SINT32, (&raw const value).cast()) };
     Owned::new(created, step, ptr::null())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_string_holds_the_whole_text() {
+        let made = string_from_str("chaveiro-\u{f1}").unwrap();
+        let mut buffer = [0 as c_char; 32];
+        // SAFETY: `made` is a live CFString and `buffer` is writable for its full size.
+        let written = unsafe {
+            CFStringGetCString(
+                made.0,
+                buffer.as_mut_ptr(),
+                buffer.len() as CFIndex,
+                CF_STRING_ENCODING_UTF8,
+            )
+        };
+        assert_ne!(written, 0);
+        // SAFETY: the call above NUL-terminated the buffer.
+        let read = unsafe { CStr::from_ptr(buffer.as_ptr()) };
+        assert_eq!(read.to_bytes(), "chaveiro-\u{f1}".as_bytes());
+    }
+
+    #[test]
+    fn a_null_object_names_the_call_that_made_it() {
+        let refused = Owned::from_call(ptr::null(), "CFStringCreateWithBytes").map(drop);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "(CFStringCreateWithBytes): expected an object | received: null (out of memory)"
+        );
+    }
 }

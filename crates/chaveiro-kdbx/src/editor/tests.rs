@@ -876,6 +876,34 @@ fn history_is_cut_to_the_items_the_database_allows() {
 }
 
 #[test]
+fn an_entry_reads_its_title_and_when_it_was_modified() {
+    let fixture = fixture();
+    let editor = fixture.editor();
+    let mail = editor.entry(uuid(MAIL)).unwrap();
+    assert_eq!((title_of(mail), modified_at(mail)), ("Mail".to_owned(), Some(CREATED)));
+    let bare = Element::new("Entry");
+    assert_eq!((title_of(&bare), modified_at(&bare)), (String::new(), None));
+}
+
+#[test]
+fn an_entry_counts_for_the_history_size_as_its_strings_and_attachments() {
+    let fixture = fixture();
+    let editor = fixture.editor();
+    let strings = [
+        ("Title", "Mail"),
+        ("UserName", "user"),
+        ("Password", "mail-pw"),
+        ("Notes", "a note"),
+        ("Pin", "1234"),
+        ("Plain", "x"),
+    ];
+    // Keys and values, then "a.txt" and "b.txt", which both hold "alpha".
+    let expected: usize =
+        strings.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>() + 2 * 5;
+    assert_eq!(editor.entry_size(editor.entry(uuid(MAIL)).unwrap()), expected);
+}
+
+#[test]
 fn history_is_cut_to_the_size_the_database_allows_dropping_the_oldest_first() {
     let fixture = fixture();
     let mut editor = fixture.editor();

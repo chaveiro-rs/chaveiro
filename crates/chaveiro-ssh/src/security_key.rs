@@ -31,7 +31,7 @@ use signature::Verifier;
 use ssh_key::private::KeypairData;
 use ssh_key::{PrivateKey, PublicKey, Signature};
 
-use crate::device::{DeviceError, SigningSource};
+use crate::device::{DeviceError, SigningSource, ecdsa_signature_blob};
 use crate::key::{KeyError, PublicKeyInfo, read_key_file_bytes};
 use pin::{NobodyToAsk, PinAsker};
 
@@ -363,9 +363,7 @@ pub fn signature_from_assertion(
             let (r, s) = der_ecdsa_signature(&assertion.signature).ok_or_else(|| {
                 failed("a DER ECDSA signature", "bytes that do not parse".to_owned())
             })?;
-            let mut inner = Vec::new();
-            Writer::new(&mut inner).string(&mpint(r)).string(&mpint(s));
-            inner
+            ecdsa_signature_blob(r, s)
         }
     };
     let mut signature = Vec::new();

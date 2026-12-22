@@ -325,25 +325,6 @@ fn rsa_and_type0_values_refuse_symmetric_decryption() {
 }
 
 #[test]
-fn binary_form_orders_mac_before_data() {
-    let parsed: EncString = test_vectors::TYPE2_ENC_STRING.parse().unwrap();
-    let EncString::AesCbc256HmacSha256 { iv, data, mac } = &parsed else { unreachable!() };
-    let buffer = parsed.to_buffer().unwrap();
-    assert_eq!(buffer[0], 2);
-    assert_eq!(&buffer[1..17], iv);
-    assert_eq!(&buffer[17..49], mac);
-    assert_eq!(&buffer[49..], data.as_slice());
-    assert_eq!(EncString::from_buffer(&buffer).unwrap(), parsed);
-
-    let cose = EncString::CoseEncrypt0 { data: vec![0x83] };
-    assert_eq!(EncString::from_buffer(&cose.to_buffer().unwrap()).unwrap(), cose);
-    assert!(EncString::from_buffer(&[2, 0, 0]).is_err());
-    assert!(EncString::from_buffer(&[4, 0]).is_err());
-    assert!(EncString::from_buffer(&[]).is_err());
-    assert!("4.AQID".parse::<EncString>().unwrap().to_buffer().is_err());
-}
-
-#[test]
 fn debug_shows_type_and_length_only() {
     let parsed: EncString = test_vectors::TYPE2_ENC_STRING.parse().unwrap();
     assert_eq!(format!("{parsed:?}"), "EncString(type 2, 32 bytes)");

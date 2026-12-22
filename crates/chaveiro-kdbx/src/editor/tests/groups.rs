@@ -532,7 +532,14 @@ fn moving_a_group_they_removed_or_into_one_they_removed_is_a_conflict() {
         ),
         "move of a binned group",
     );
-    assert!(reason.contains("moved to the recycle bin since"), "{reason}");
+    assert_eq!(
+        reason,
+        format!(
+            "(group {}): expected it outside the recycle bin as when the file was read | \
+             received: a group another program moved to the recycle bin since",
+            uuid(WORK)
+        )
+    );
     let reason = conflict_text(
         theirs.clone().apply_over(
             &base,
@@ -549,6 +556,31 @@ fn moving_a_group_they_removed_or_into_one_they_removed_is_a_conflict() {
         "rename of a deleted group",
     );
     assert!(reason.contains("another program deleted it"), "{reason}");
+}
+
+#[test]
+fn any_change_to_an_entry_they_deleted_for_good_says_it_is_gone() {
+    let (base, theirs) = base_and_other(&bin_disabled(), &[Change::Remove { uuid: uuid(MAIL) }]);
+    let changes = [
+        password_edit("mine"),
+        Change::Remove { uuid: uuid(MAIL) },
+        Change::MoveEntry { uuid: uuid(MAIL), group: uuid(WORK) },
+        Change::RestoreHistory { uuid: uuid(MAIL), index: 0 },
+        Change::RemoveHistory { uuid: uuid(MAIL), index: None },
+    ];
+    for change in changes {
+        let reason =
+            conflict_text(theirs.clone().apply_over(&base, &change, &context()), "deleted entry");
+        assert_eq!(
+            reason,
+            format!(
+                "(entry {}): expected it in the file as it is now | received: no such entry; \
+                 another program deleted it after the file was read",
+                uuid(MAIL)
+            ),
+            "{change:?}"
+        );
+    }
 }
 
 #[test]

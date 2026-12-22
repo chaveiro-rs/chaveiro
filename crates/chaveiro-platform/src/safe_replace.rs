@@ -505,7 +505,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
-    use crate::credentials::file::tests::ScratchDirectory;
+    use crate::scratch_directory::ScratchDirectory;
 
     #[cfg(not(windows))]
     #[test]

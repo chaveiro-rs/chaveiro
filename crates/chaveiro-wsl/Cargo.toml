@@ -14,5 +14,9 @@ chaveiro-peercred = { workspace = true }
 chaveiro-platform = { workspace = true }
 chaveiro-ssh-parse = { workspace = true }
 
+[dev-dependencies]
+# The scratch directories of the tests.
+chaveiro-platform = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

@@ -28,6 +28,7 @@ use chaveiro_platform::ipc::{Interrupter, Listener, Stream};
 use chaveiro_ssh_parse::read_frame;
 
 use crate::link::{self, Kind};
+use crate::write_frame;
 
 /// Clients served at once, as many as the agent itself serves.
 pub const MAX_CLIENTS: usize = 128;
@@ -330,16 +331,6 @@ fn wait_for_reply(waiting: &Receiver<Reply>, stream: &Stream) -> Waited {
             Err(RecvTimeoutError::Disconnected) => return Waited::RelayEnded,
         }
     }
-}
-
-/// Writes `body` as one ssh-agent frame.
-fn write_frame(stream: &mut Stream, body: &[u8]) -> io::Result<()> {
-    let length = u32::try_from(body.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame over 4 GiB"))?;
-    let mut frame = Vec::with_capacity(4 + body.len());
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(body);
-    stream.write_all(&frame)
 }
 
 /// The hello for a client: its process and ancestors as the kernel reports them, the

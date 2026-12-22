@@ -761,10 +761,7 @@ where
     /// latest sync. `None` when logged out.
     #[must_use]
     pub fn last_sync(&self) -> Option<u64> {
-        match &self.state {
-            State::LoggedOut { .. } => None,
-            State::Locked { index, .. } | State::Unlocked { index, .. } => Some(index.last_sync),
-        }
+        self.cached_index().map(|index| index.last_sync)
     }
 
     /// The device this installation logs in as.
@@ -805,15 +802,10 @@ where
         password: &str,
         label: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, AccountError> {
-        let index = match &self.state {
-            State::LoggedOut { .. } => {
-                return Err(self.wrong_state("derive a key", "locked or unlocked"));
-            }
-            State::Locked { index, .. } | State::Unlocked { index, .. } => index,
-        };
-        let kdf = index.kdf.to_kdf()?;
-        let master_key = MasterKey::derive(password, &index.salt, &kdf)?;
-        let user_key = decrypt_user_key(&master_key, &index.wrapped_user_key)?;
+        let index = self
+            .cached_index()
+            .ok_or_else(|| self.wrong_state("derive a key", "locked or unlocked"))?;
+        let user_key = user_key_from(index, password)?;
         derive_from_user_key(&user_key, label).ok_or(AccountError::Crypto(CryptoError::Malformed {
             what: "derived key",
             expected: "32 bytes of key material",
@@ -839,13 +831,9 @@ where
     /// [`crate::model::SshKeySummary`], from [`Account::vault`].
     #[must_use]
     pub fn ssh_keys(&self) -> Vec<SshKeyEntry> {
-        let index = match &self.state {
-            State::LoggedOut { .. } => return Vec::new(),
-            State::Locked { index, .. } | State::Unlocked { index, .. } => index,
-        };
-        index
-            .ssh_keys
-            .iter()
+        self.cached_index()
+            .into_iter()
+            .flat_map(|index| &index.ssh_keys)
             .map(|key| SshKeyEntry {
                 id: key.id.clone(),
                 name: key.name.clone(),
@@ -879,15 +867,12 @@ where
 
     /// What the device holds that a login checks the server's answers against.
     fn known_account(&self) -> Option<KnownAccount> {
-        match &self.state {
-            State::LoggedOut { .. } => None,
-            State::Locked { index, .. } | State::Unlocked { index, .. } => Some(KnownAccount {
-                user_id: index.user_id.clone(),
-                email: index.email.clone(),
-                // An index whose KDF does not validate gives no reference to compare with.
-                kdf: index.kdf.to_kdf().ok().map(|kdf| (kdf, index.salt.clone())),
-            }),
-        }
+        self.cached_index().map(|index| KnownAccount {
+            user_id: index.user_id.clone(),
+            email: index.email.clone(),
+            // An index whose KDF does not validate gives no reference to compare with.
+            kdf: index.kdf.to_kdf().ok().map(|kdf| (kdf, index.salt.clone())),
+        })
     }
 
     /// The security state this device last verified for `user_id`: the unlocked vault's,
@@ -1071,9 +1056,7 @@ where
     /// logs the account out with the reason.
     pub fn unlock(&mut self, password: &str) -> Result<Report, AccountError> {
         let cached = self.load_locked_cache("unlock")?;
-        let kdf = cached.index.kdf.to_kdf()?;
-        let master_key = MasterKey::derive(password, &cached.index.salt, &kdf)?;
-        let user_key = decrypt_user_key(&master_key, &cached.index.wrapped_user_key)?;
+        let user_key = user_key_from(&cached.index, password)?;
         // The password just opened the account: when quick unlock is on, that is the date
         // its age limit counts from (see `quick_unlock`).
         let proof_key = user_key.duplicate();
@@ -1138,15 +1121,10 @@ where
     /// [`CryptoError::WrongPassword`] for a wrong password; [`AccountError::WrongState`]
     /// when logged out.
     pub fn check_password(&self, password: &str) -> Result<(), AccountError> {
-        let index = match &self.state {
-            State::LoggedOut { .. } => {
-                return Err(self.wrong_state("check password", "locked or unlocked"));
-            }
-            State::Locked { index, .. } | State::Unlocked { index, .. } => index,
-        };
-        let kdf = index.kdf.to_kdf()?;
-        let master_key = MasterKey::derive(password, &index.salt, &kdf)?;
-        let user_key = decrypt_user_key(&master_key, &index.wrapped_user_key)?;
+        let index = self
+            .cached_index()
+            .ok_or_else(|| self.wrong_state("check password", "locked or unlocked"))?;
+        let user_key = user_key_from(index, password)?;
         // The password was proved, as by an unlock: the age limit of quick unlock may count
         // from here.
         self.refresh_password_proof(&user_key, &quick_unlock::account_binding(index));
@@ -1368,22 +1346,9 @@ where
                 }
             };
         check_security_state(known_security_state, account.security_state())?;
-        let mut new_index = index_from_sync(
-            self.client.server(),
-            &sync,
-            kdf_record,
-            salt,
-            wrapped_user_key,
-            self.clock.now_unix(),
-        );
-        let vault = Vault::from_sync(sync, account, &mut self.rng)?;
-        new_index.ssh_keys = ssh_index(&vault);
-        self.cache.store(&mut new_index, bytes)?;
-        self.set_state(State::Unlocked {
-            index: new_index,
-            vault: Box::new(vault),
-            login_required: false,
-        });
+        let (index, vault) =
+            self.replace_cache(sync, bytes, account, kdf_record, salt, wrapped_user_key)?;
+        self.set_state(State::Unlocked { index, vault: Box::new(vault), login_required: false });
         Ok(Report { warnings: kdf_warnings(kdf, kdf_changed) })
     }
 
@@ -1445,17 +1410,8 @@ where
         let changed = check_kdf_change(known_kdf, kdf, &salt, kdf_change)?;
         let known_security_state = self.known_security_state(&sync.profile.id, &user_key);
         check_security_state(known_security_state, account.security_state())?;
-        let mut index = index_from_sync(
-            self.client.server(),
-            &sync,
-            kdf_record,
-            salt,
-            wrapped_user_key,
-            self.clock.now_unix(),
-        );
-        let vault = Vault::from_sync(sync, account, &mut self.rng)?;
-        index.ssh_keys = ssh_index(&vault);
-        self.cache.store(&mut index, &bytes)?;
+        let (index, vault) =
+            self.replace_cache(sync, &bytes, account, kdf_record, salt, wrapped_user_key)?;
         self.save_session(&session)?;
         match &api_key {
             Some(key) => self.tokens.set(API_KEY, &StoredApiKey::to_json(key)?)?,
@@ -1466,6 +1422,32 @@ where
         self.token_store_problem = None;
         self.set_state(State::Unlocked { index, vault: Box::new(vault), login_required: false });
         Ok(Report { warnings: kdf_warnings(kdf, changed) })
+    }
+
+    /// Opens the vault of `sync` and replaces the offline copy with `bytes`, the response
+    /// `sync` was parsed from. Returns the new index and the vault, for the caller to unlock
+    /// with.
+    fn replace_cache(
+        &mut self,
+        sync: SyncResponse,
+        bytes: &[u8],
+        account: UnlockedAccount,
+        kdf_record: KdfRecord,
+        salt: String,
+        wrapped_user_key: String,
+    ) -> Result<(CacheIndex, Vault), AccountError> {
+        let mut index = index_from_sync(
+            self.client.server(),
+            &sync,
+            kdf_record,
+            salt,
+            wrapped_user_key,
+            self.clock.now_unix(),
+        );
+        let vault = Vault::from_sync(sync, account, &mut self.rng)?;
+        index.ssh_keys = ssh_index(&vault);
+        self.cache.store(&mut index, bytes)?;
+        Ok((index, vault))
     }
 
     /// Replaces the state; any sync fetched before is stale from now on.
@@ -1513,6 +1495,22 @@ where
     fn wrong_state(&self, operation: &'static str, expected: &'static str) -> AccountError {
         AccountError::WrongState { operation, expected, received: self.state.name() }
     }
+
+    /// The cached account, which a locked and an unlocked account both hold.
+    fn cached_index(&self) -> Option<&CacheIndex> {
+        match &self.state {
+            State::LoggedOut { .. } => None,
+            State::Locked { index, .. } | State::Unlocked { index, .. } => Some(index),
+        }
+    }
+}
+
+/// The user key `password` opens in the cached account `index`, as an unlock opens it. Costs
+/// one KDF run.
+fn user_key_from(index: &CacheIndex, password: &str) -> Result<SymmetricKey, AccountError> {
+    let kdf = index.kdf.to_kdf()?;
+    let master_key = MasterKey::derive(password, &index.salt, &kdf)?;
+    Ok(decrypt_user_key(&master_key, &index.wrapped_user_key)?)
 }
 
 /// Which account, at which point, a sync was started on.
