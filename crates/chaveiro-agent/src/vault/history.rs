@@ -23,19 +23,20 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use chaveiro_core::audit::{AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, ErrorCode, VaultHistory, VaultHistoryField, VaultHistoryVersion,
-    VaultHistoryWritten, VaultKind, rfc3339_utc, utc_time_words,
+    VaultHistoryWritten, rfc3339_utc, utc_time_words,
 };
 
 use super::commands::{logged_out, open_vault, unlock};
 use super::items::{Refusal, find_item, shown_name};
-use super::write::{Target, approve_about, check_unlocked, write_event, write_failure};
-use super::{CheckedWriteError, HistoryVersion, HistoryWrite, PlannedWrite, VaultState};
+use super::write::{
+    Recheck, Target, WriteRecords, approve_about, check_keepass, check_unlocked, write_approved,
+};
+use super::{HistoryVersion, HistoryWrite, ITEM_HISTORY, PlannedWrite, VaultState};
 use crate::control::{Caller, count};
-use crate::daemon::{DaemonState, OpenVault};
+use crate::daemon::DaemonState;
 
 /// What a request asks to do to the versions of an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +102,7 @@ pub(crate) fn list(
     prompt: bool,
 ) -> Result<VaultHistory, ControlError> {
     let vault = open_vault(state, caller)?;
-    check_keepass(vault, "vault history").map_err(Refusal::into_error)?;
+    check_keepass(vault, "vault history", &ITEM_HISTORY).map_err(Refusal::into_error)?;
     match vault.service.state() {
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list the history")),
         VaultState::Locked { .. } if !prompt => {
@@ -164,39 +165,19 @@ pub(crate) fn remove(
     carry_out(state, caller, &Wanted::Remove { item, number })
 }
 
-/// Refuses a vault that is not a KeePass database: an account on a server keeps no history
-/// that is read or changed from here.
-fn check_keepass(vault: &OpenVault, operation: &str) -> Result<(), Refusal> {
-    if vault.kind == VaultKind::Keepass {
-        return Ok(());
-    }
-    Err(Refusal::new(
-        "not-a-keepass-database",
-        format!(
-            "({operation}): expected a KeePass database, whose entries keep earlier versions | \
-             received: vault {:?}, a Bitwarden account; its item history is read in the web vault",
-            vault.source
-        ),
-    ))
-}
-
 fn carry_out(
     state: &DaemonState,
     caller: &Caller<'_>,
     wanted: &Wanted<'_>,
 ) -> Result<VaultHistoryWritten, ControlError> {
     let vault = open_vault(state, caller)?;
-    let refuse = |target: &Target, refusal: Refusal| {
-        state.audit.record(AuditEvent {
-            reason: Some(refusal.reason.to_owned()),
-            ..write_event(caller, AuditOutcome::Refused, target)
-        });
-        refusal.error.with_reason(refusal.reason)
-    };
+    let records = WriteRecords { state, caller };
+    let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
     // The item as the request names it, until it is found.
     let asked =
         Target { name: wanted.item().to_owned(), id: None, purpose: wanted.purpose().to_owned() };
-    check_keepass(vault, wanted.operation()).map_err(|refusal| refuse(&asked, refusal))?;
+    check_keepass(vault, wanted.operation(), &ITEM_HISTORY)
+        .map_err(|refusal| refuse(&asked, refusal))?;
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
 
     let items = vault
@@ -255,12 +236,8 @@ fn carry_out(
                 wanted.number().unwrap_or_default(),
                 target.name
             );
-            state.audit.record(AuditEvent {
-                reason: Some("internal".to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Failed, &target)
-            });
-            return Err(ControlError::new(ErrorCode::Failed, message).with_reason("internal"));
+            let error = ControlError::new(ErrorCode::Failed, message);
+            return Err(records.failed(&target, approval, "internal", error));
         }
     };
     // What goes or comes back is what the dialog named: another write meanwhile can push
@@ -284,34 +261,9 @@ fn carry_out(
             now.len()
         ))
     };
-    let written = match vault.service.write_if_unchanged(&PlannedWrite::History(write), &unchanged)
-    {
-        Ok(written) => written,
-        Err(CheckedWriteError::Changed(problem)) => {
-            state.audit.record(AuditEvent {
-                reason: Some("conflict".to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Refused, &target)
-            });
-            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
-        }
-        Err(CheckedWriteError::Write(error)) => {
-            let keyring_problem = vault.service.keyring_problem();
-            let (reason, failure) = write_failure(
-                wanted.operation(),
-                &vault.source,
-                vault.kind,
-                keyring_problem.as_deref(),
-                &error,
-            );
-            state.audit.record(AuditEvent {
-                reason: Some(reason.to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Failed, &target)
-            });
-            return Err(failure.with_reason(reason));
-        }
-    };
+    let written =
+        write_approved(vault, &PlannedWrite::History(write), Recheck::Unchanged(&unchanged));
+    let written = records.settled(vault, wanted.operation(), &target, approval, written)?;
     // A restored SSH key item serves the key it had then.
     state.rebuild_keys();
     // How many versions the file has now, as the file the write left says.
@@ -323,10 +275,7 @@ fn carry_out(
         },
         |after| after.len(),
     );
-    state.audit.record(AuditEvent {
-        approval: Some(approval.to_owned()),
-        ..write_event(caller, AuditOutcome::Allowed, &target)
-    });
+    records.allowed(&target, approval);
     Ok(VaultHistoryWritten {
         item: target.name,
         number: match wanted {

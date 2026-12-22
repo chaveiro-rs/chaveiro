@@ -26,7 +26,7 @@ use super::write::{
 };
 use super::{
     FileRead, KeePassAccount, KeePassLocation, ReadForWrite, candidate_keys, check_key_file_for,
-    in_database, read_key_file, read_only_reason, transform_limits,
+    in_database, read_key_file, read_only_reason, same_key_bytes, transform_limits,
 };
 use crate::diagnostics;
 use crate::vault::{
@@ -173,14 +173,9 @@ fn current_password<'a>(
 ) -> Result<Option<&'a str>, WriteError> {
     let candidates = candidate_keys(location, change.current_password).map_err(key_file_failure)?;
     // Compared in full whatever differs first: the digest is the key.
-    let matched = candidates.iter().position(|candidate| {
-        let differing = candidate
-            .expose_digest()
-            .iter()
-            .zip(held.expose_digest())
-            .fold(0u8, |differing, (ours, theirs)| differing | (ours ^ theirs));
-        differing == 0
-    });
+    let matched = candidates
+        .iter()
+        .position(|candidate| same_key_bytes(candidate.expose_digest(), held.expose_digest()));
     match matched {
         // An empty password with a key file is tried as none at all first.
         Some(0) if candidates.len() > 1 => Ok(None),

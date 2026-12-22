@@ -19,20 +19,20 @@
 //! documentation of the command states them. Nothing here carries a secret: the settings
 //! hold none, and the audit record names the settings changed, never a value.
 
-use chaveiro_core::audit::{AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::kdf::{Argon2Variant, KdfCost, KdfLimits};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, ErrorCode, KeepassSettings, KeepassSettingsChanged, KeepassSettingsChanges,
-    VaultKind,
 };
 
 use super::commands::{logged_out, open_vault, unlock};
 use super::folders::{ambiguous, name_matches};
 use super::items::Refusal;
-use super::write::{Target, approve_about, check_unlocked, write_event, write_failure};
+use super::write::{
+    Recheck, Target, WriteRecords, approve_about, check_keepass, check_unlocked, write_approved,
+};
 use super::{
-    BinFolder, CheckedWriteError, DatabaseSettings, FolderListing, PlannedWrite, SettingsWrite,
+    BinFolder, DATABASE_SETTINGS, DatabaseSettings, FolderListing, PlannedWrite, SettingsWrite,
     VaultState, WriteError,
 };
 use crate::daemon::{DaemonState, OpenVault};
@@ -567,23 +567,6 @@ fn settings_answer(vault: &OpenVault, settings: &DatabaseSettings) -> KeepassSet
     }
 }
 
-/// Refuses a vault that is not a KeePass database: an account on a server has no such
-/// settings of its own to change from here.
-fn check_keepass(vault: &OpenVault) -> Result<(), Refusal> {
-    if vault.kind == VaultKind::Keepass {
-        return Ok(());
-    }
-    Err(Refusal::new(
-        "not-a-keepass-database",
-        format!(
-            "({OPERATION}): expected a KeePass database, whose key derivation, cipher and \
-             limits are set here | received: vault {:?}, a Bitwarden account; its settings are \
-             changed in the web vault",
-            vault.source
-        ),
-    ))
-}
-
 /// The settings the unlocked vault has.
 fn current_settings(vault: &OpenVault) -> Result<DatabaseSettings, Refusal> {
     vault.service.database_settings().map_err(|error| match error {
@@ -602,7 +585,7 @@ pub(crate) fn show(
     prompt: bool,
 ) -> Result<KeepassSettings, ControlError> {
     let vault = open_vault(state, caller)?;
-    check_keepass(vault).map_err(Refusal::into_error)?;
+    check_keepass(vault, OPERATION, &DATABASE_SETTINGS).map_err(Refusal::into_error)?;
     match vault.service.state() {
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "show the settings")),
         VaultState::Locked { .. } if !prompt => {
@@ -637,14 +620,10 @@ pub(crate) fn set(
         id: None,
         purpose: "change database settings".to_owned(),
     };
-    let refuse = |target: &Target, refusal: Refusal| {
-        state.audit.record(AuditEvent {
-            reason: Some(refusal.reason.to_owned()),
-            ..write_event(caller, AuditOutcome::Refused, target)
-        });
-        refusal.error.with_reason(refusal.reason)
-    };
-    check_keepass(vault).map_err(|refusal| refuse(&target, refusal))?;
+    let records = WriteRecords { state, caller };
+    let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
+    check_keepass(vault, OPERATION, &DATABASE_SETTINGS)
+        .map_err(|refusal| refuse(&target, refusal))?;
     check_unlocked(vault).map_err(|refusal| refuse(&target, refusal))?;
     let shown = current_settings(vault).map_err(|refusal| refuse(&target, refusal))?;
     // The folders are read only for a request that names the bin's group.
@@ -690,40 +669,13 @@ pub(crate) fn set(
         }
         Ok(())
     };
-    let written = match vault
-        .service
-        .write_if_unchanged(&PlannedWrite::Settings(plan.write.as_write()), &unchanged)
-    {
-        Ok(written) => written,
-        Err(CheckedWriteError::Changed(problem)) => {
-            state.audit.record(AuditEvent {
-                reason: Some("conflict".to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Refused, &target)
-            });
-            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
-        }
-        Err(CheckedWriteError::Write(error)) => {
-            let keyring_problem = vault.service.keyring_problem();
-            let (reason, failure) = write_failure(
-                OPERATION,
-                &vault.source,
-                vault.kind,
-                keyring_problem.as_deref(),
-                &error,
-            );
-            state.audit.record(AuditEvent {
-                reason: Some(reason.to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Failed, &target)
-            });
-            return Err(failure.with_reason(reason));
-        }
-    };
-    state.audit.record(AuditEvent {
-        approval: Some(approval.to_owned()),
-        ..write_event(caller, AuditOutcome::Allowed, &target)
-    });
+    let written = write_approved(
+        vault,
+        &PlannedWrite::Settings(plan.write.as_write()),
+        Recheck::Unchanged(&unchanged),
+    );
+    let written = records.settled(vault, OPERATION, &target, approval, written)?;
+    records.allowed(&target, approval);
     // The file the write left is what the vault holds now.
     let now = current_settings(vault).map_err(Refusal::into_error)?;
     Ok(KeepassSettingsChanged {

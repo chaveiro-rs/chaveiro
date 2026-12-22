@@ -8,8 +8,23 @@ use chaveiro_vault::model::{
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::vault::write::identity_words;
 
 mod kinds;
+
+#[test]
+fn a_merge_and_a_write_word_an_identity_field_the_same_but_the_ssn() {
+    let both: Vec<(Fixed, &str, ItemPart)> = Fixed::ALL
+        .into_iter()
+        .filter_map(|fixed| identity_words(fixed.name()).map(|(words, part)| (fixed, words, part)))
+        .collect();
+    assert_eq!(both.len(), 12, "(identity fields both word): expected 12 | received: {both:?}");
+    for (fixed, words, part) in both {
+        assert_eq!(part, fixed.part(), "({}): the part", fixed.name());
+        let merged = if fixed == Fixed::Ssn { "social security number" } else { words };
+        assert_eq!(fixed.words(), merged, "({}): the words", fixed.name());
+    }
+}
 
 const SOURCE_PASSWORD: &str = "source-password-1357";
 const TARGET_PASSWORD: &str = "target-password-2468";

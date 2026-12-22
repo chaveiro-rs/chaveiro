@@ -83,6 +83,17 @@ impl Moving {
         )
     }
 
+    /// Merges the `GitHub` item of `from` into the one of `work`, settling with the source's
+    /// value each conflict `settle` names: [`picks`] or [`keepass_picks`].
+    fn merge_github_keeping_source(
+        &self,
+        from: &str,
+        settle: fn(VaultMergeKeep, VaultMergeKeep, VaultMergeKeep) -> Vec<VaultMergePick>,
+    ) -> Response {
+        let source = VaultMergeKeep::Source;
+        self.merge_item(from, "GitHub", "work", "GitHub", settle(source, source, source))
+    }
+
     /// What a merge of `item` of `from` into `into` of `to` would hold.
     fn preview(&self, from: &str, item: &str, to: &str, into: &str) -> Response {
         self.call(
@@ -392,13 +403,7 @@ fn a_target_item_that_changes_after_the_dialog_is_a_conflict_and_nothing_is_writ
     let edited =
         LoginItem { password: Some(Zeroizing::new("changed elsewhere".into())), ..work_github() };
     moving.server("work").change_content_from_read(3, EditableItem::Login(edited));
-    let error = refused(moving.merge_item(
-        "home",
-        "GitHub",
-        "work",
-        "GitHub",
-        picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-    ));
+    let error = refused(moving.merge_github_keeping_source("home", picks));
     assert_eq!(error.reason.as_deref(), Some("conflict"), "{}", error.message);
     assert!(error.message.contains("nothing was written"), "{}", error.message);
     assert!(
@@ -414,13 +419,7 @@ fn a_source_item_that_changes_after_the_dialog_is_a_conflict_and_nothing_is_writ
     let edited = LoginItem { username: Some("someone else".into()), ..github() };
     // Reads of home: 1 before the dialog, 2 after it, 3 under the target's turn.
     moving.server("home").change_content_from_read(3, EditableItem::Login(edited));
-    let error = refused(moving.merge_item(
-        "home",
-        "GitHub",
-        "work",
-        "GitHub",
-        picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-    ));
+    let error = refused(moving.merge_github_keeping_source("home", picks));
     assert_eq!(error.reason.as_deref(), Some("conflict"), "{}", error.message);
     assert!(
         moving.server("work").writes().is_empty() && moving.server("home").writes().is_empty(),
@@ -436,13 +435,7 @@ fn a_change_before_the_dialog_ends_is_refused_as_changed_while_asked() {
     let edited =
         LoginItem { totp: Some(Zeroizing::new("JBSWY3DPEHPK3PXP".into())), ..work_github() };
     moving.server("work").change_content_from_read(2, EditableItem::Login(edited));
-    let error = refused(moving.merge_item(
-        "home",
-        "GitHub",
-        "work",
-        "GitHub",
-        picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-    ));
+    let error = refused(moving.merge_github_keeping_source("home", picks));
     assert_eq!(error.reason.as_deref(), Some("changed-while-asked"), "{}", error.message);
     assert!(moving.server("work").writes().is_empty());
 }
@@ -451,13 +444,7 @@ fn a_change_before_the_dialog_ends_is_refused_as_changed_while_asked() {
 fn a_target_that_refuses_the_write_leaves_both_items_as_they_were_and_says_so() {
     let moving = merging("merge-write-refused");
     moving.server("work").refuse_writes();
-    let error = refused(moving.merge_item(
-        "home",
-        "GitHub",
-        "work",
-        "GitHub",
-        picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-    ));
+    let error = refused(moving.merge_github_keeping_source("home", picks));
     assert!(
         error.message.ends_with(
             "the item stays in vault \"home\" only, as it was, and the item it merges into is \
@@ -479,13 +466,7 @@ fn a_merge_that_does_not_read_back_keeps_the_original_and_names_both_items() {
         ..work_github()
     };
     moving.server("work").change_content_from_read(5, EditableItem::Login(other));
-    let error = refused(moving.merge_item(
-        "home",
-        "GitHub",
-        "work",
-        "GitHub",
-        picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-    ));
+    let error = refused(moving.merge_github_keeping_source("home", picks));
     assert_eq!(error.reason.as_deref(), Some("read-back-mismatch"), "{}", error.message);
     assert!(
         error.message.contains("the password differs")
@@ -503,13 +484,7 @@ fn an_original_that_cannot_be_trashed_after_the_merge_stays_and_the_error_says_s
     moving.server("home").fail_writes_with(Some(WriteError::Unavailable(
         "(vault write): expected an answer | received: none".into(),
     )));
-    let error = refused(moving.merge_item(
-        "home",
-        "GitHub",
-        "work",
-        "GitHub",
-        picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-    ));
+    let error = refused(moving.merge_github_keeping_source("home", picks));
     assert_eq!(error.reason.as_deref(), Some("source-not-removed"), "{}", error.message);
     assert!(
         error.message.contains(
@@ -531,13 +506,7 @@ fn a_source_that_changes_after_the_merge_was_written_is_kept_and_both_are_named(
     let edited =
         LoginItem { notes: Some(Zeroizing::new("edited at the last moment".into())), ..github() };
     moving.server("home").change_content_from_read(4, EditableItem::Login(edited));
-    let error = refused(moving.merge_item(
-        "home",
-        "GitHub",
-        "work",
-        "GitHub",
-        picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-    ));
+    let error = refused(moving.merge_github_keeping_source("home", picks));
     assert_eq!(error.reason.as_deref(), Some("source-changed"), "{}", error.message);
     assert!(
         error.message.contains("merged into item work-1"),
@@ -551,13 +520,7 @@ fn a_source_that_changes_after_the_merge_was_written_is_kept_and_both_are_named(
 fn a_denied_merge_writes_nothing() {
     let moving =
         Moving::two("merge-denied", home_with_github(), work_with_github(), &[DialogAnswer::Deny]);
-    let error = refused(moving.merge_item(
-        "home",
-        "GitHub",
-        "work",
-        "GitHub",
-        picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-    ));
+    let error = refused(moving.merge_github_keeping_source("home", picks));
     assert!(error.message.contains("vault move"), "{}", error.message);
     assert!(moving.server("work").writes().is_empty() && moving.server("home").writes().is_empty());
 }
@@ -792,13 +755,7 @@ fn a_merge_between_two_databases_leaves_no_unwiped_copy_of_either_password() {
         two_merging_databases("merge-keepass-freed-target", &[DialogAnswer::Approve]);
     let mut answer = None;
     let freed_target = unwiped_copies_freed(TARGET_PASSWORD.as_bytes(), || {
-        answer = Some(moving.merge_item(
-            "personal",
-            "GitHub",
-            "work",
-            "GitHub",
-            keepass_picks(VaultMergeKeep::Source, VaultMergeKeep::Source, VaultMergeKeep::Source),
-        ));
+        answer = Some(moving.merge_github_keeping_source("personal", keepass_picks));
     });
     assert!(moved(answer.unwrap()).merged);
     assert_eq!(
@@ -942,4 +899,49 @@ fn keepass_2_reads_a_merged_entry() {
         );
     }
     drop(scratch);
+}
+
+#[test]
+fn a_field_reference_a_merge_would_put_in_a_keepass_entry_is_refused() {
+    let scratch = crate::test_support::TestDirectory::new("merge-ref-into-keepass");
+    let work = scratch.path().join("work.kdbx");
+    keepass_database(&work, vec![TestEntry::login(WORK_ENTRY, "GitHub", "octo", TARGET_PASSWORD)]);
+    let config = format!(
+        "[vaults.home]\nserver = \"https://vault.example.com\"\nlock_after = \"never\"\n\
+         cli_gate = \"confirm\"\n\n[vaults.work]\nkind = \"keepass\"\npath = \"{}\"\n\
+         lock_after = \"never\"\ncli_gate = \"confirm\"\n",
+        work.to_string_lossy().replace('\\', "/")
+    );
+    // Only the source has notes, so the merge adds them with no pick.
+    let source = LoginItem {
+        name: "GitHub".into(),
+        notes: Some(Zeroizing::new("{REF:P@T:x}".into())),
+        username: Some("octo".into()),
+        password: None,
+        totp: None,
+        uris: Vec::new(),
+        fields: Vec::new(),
+        favorite: false,
+        folder_id: None,
+    };
+    let home = FakeVaultAccount::locked().with_content("login-1", &EditableItem::Login(source));
+    let accounts: Vec<(&str, Box<dyn VaultAccount>)> =
+        vec![("home", Box::new(home)), ("work", Box::new(keepass_account(&work)))];
+    let moving =
+        Moving::start_over("merge-ref-keepass", &config, accounts, &[DialogAnswer::Approve]);
+    let before = fs::read(&work).unwrap();
+
+    let error = refused(moving.merge_item("home", "GitHub", "work", "GitHub", Vec::new()));
+
+    assert_eq!(error.reason.as_deref(), Some("not-carried"), "{}", error.message);
+    assert!(
+        error.message.contains(
+            "text that vault \"work\" keeps as written, without {REF:, which a move does not \
+             carry | received: a field reference in the string \"Notes\""
+        ),
+        "(merge with {{REF: into KeePass): expected the string named | received: {}",
+        error.message
+    );
+    assert!(moving.shown().is_empty(), "(dialog): expected none for a refused merge");
+    assert_eq!(fs::read(&work).unwrap(), before, "(work.kdbx): expected it unchanged");
 }

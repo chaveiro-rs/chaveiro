@@ -16,7 +16,6 @@ use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::config::{Config, KeySource};
 use chaveiro_core::config_edit::{add_tpm_entry, remove_entry};
 use chaveiro_core::engine::Prompter;
-use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Response, SshKey};
@@ -25,9 +24,12 @@ use chaveiro_ssh::key::PublicKeyInfo;
 use chaveiro_ssh::tpm::{create_tpm_key, public_key_of_point, tpm_key_name};
 use zeroize::Zeroizing;
 
-use crate::control::{Caller, ssh_key};
+use crate::control::Caller;
 use crate::daemon::DaemonState;
-use crate::policy_edit::{EditLimits, Refused, read, rewrite_refused};
+use crate::policy_edit::{
+    LoadedFile, Refused, listed_public_key, load_written, no_device_key, rewrite_refused,
+    served_after,
+};
 use crate::vault::commands::{audit_outcome_of, not_answered, vault_event};
 
 /// The type a dialog shows for the key about to be made.
@@ -129,19 +131,11 @@ fn make(
     attempt: &mut Attempt,
 ) -> Result<SshKey, Refused> {
     let key_name = tpm_key_name(&account_name(), name);
-    let file = ConfigFile::new(&state.options.config_file);
-    let path = file.path().display().to_string();
-    let before = read(&file)?;
-    if before != state.config_text() {
-        return Err(Refused::config_changed(&path));
-    }
-    if state.file_is_held_back() {
-        return Err(Refused::file_not_approved(&path));
-    }
-    let text = before.clone().unwrap_or_default();
+    let loaded = LoadedFile::of(state)?;
+    let text = loaded.text();
     // A dry run with a stand-in for the public key, before anybody is asked: a name the file
     // cannot take, or one an entry has, is refused without a dialog.
-    add_tpm_entry(&text, name, &key_name, "ecdsa-sha2-nistp256 AAAA").map_err(rewrite_refused)?;
+    add_tpm_entry(text, name, &key_name, "ecdsa-sha2-nistp256 AAAA").map_err(rewrite_refused)?;
     let tpm = state.tpm().map_err(|failure| refused_by_tpm(&failure))?;
     // Asked before the dialog, so that a machine without a TPM, and a provider key that is
     // already there under this name, are refused without a question: only a key that is not
@@ -212,40 +206,11 @@ fn make(
             format!("(TPM key {key_name}): expected a public key that encodes | received: {error}"),
         ))
     })?;
-    let written = add_tpm_entry(&text, name, &key_name, &line)
+    let written = add_tpm_entry(text, name, &key_name, &line)
         .map_err(|error| undo(rewrite_refused(error)))?;
-    // The dialog may have stayed open a while: the file is checked again just before it is
-    // replaced.
-    if read(&file).map_err(&undo)? != before {
-        return Err(undo(Refused::config_changed(&path)));
-    }
-    file.replace(&written).map_err(|error| {
-        undo(Refused::new(
-            AuditOutcome::Failed,
-            ErrorCode::Failed,
-            "config-unwritable",
-            format!("({path}): expected the configuration written | received: {error}"),
-        ))
-    })?;
-    load_written(state, &path, &written)?;
-    let fingerprint = created.public.fingerprint;
-    state
-        .agent
-        .statuses()
-        .iter()
-        .find(|served| served.public.fingerprint == fingerprint)
-        .map(|served| ssh_key(served, EditLimits::of(state).for_key(served)))
-        .ok_or_else(|| {
-            Refused::new(
-                AuditOutcome::Failed,
-                ErrorCode::Failed,
-                "key-gone",
-                format!(
-                    "({fingerprint}): expected the key served after it was made | received: not \
-                     served; see `chaveiro status`"
-                ),
-            )
-        })
+    loaded.replace(&written, "the configuration written").map_err(&undo)?;
+    load_written(state, &loaded.path, &written)?;
+    served_after(state, &created.public.fingerprint, "it was made")
 }
 
 /// Deletes the TPM key served as `name` and its entry; gives its fingerprint, and the TPM's
@@ -256,44 +221,22 @@ fn remove(
     name: &str,
     attempt: &mut Attempt,
 ) -> Result<(String, Option<String>), Refused> {
-    let file = ConfigFile::new(&state.options.config_file);
-    let path = file.path().display().to_string();
-    let before = read(&file)?;
-    if before != state.config_text() {
-        return Err(Refused::config_changed(&path));
-    }
-    if state.file_is_held_back() {
-        return Err(Refused::file_not_approved(&path));
-    }
-    let text = before.clone().unwrap_or_default();
+    let loaded = LoadedFile::of(state)?;
+    let (path, text) = (loaded.path.as_str(), loaded.text());
     // The entry itself says which key it is, so an entry whose key the agent cannot serve
     // any more can be deleted too.
-    let config: Config = text.parse().map_err(|errors| {
-        rewrite_refused(chaveiro_core::config_edit::PolicyEditError::InvalidBefore(errors))
-    })?;
-    let Some(KeySource::Tpm { key_name, public_key, .. }) =
-        config.keys.iter().find(|entry| entry.name == name).map(|entry| entry.source.clone())
+    let Some(KeySource::Tpm { key_name, public_key, .. }) = loaded
+        .config()?
+        .keys
+        .iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| entry.source.clone())
     else {
-        return Err(Refused::new(
-            AuditOutcome::Refused,
-            ErrorCode::UnknownKey,
-            "unknown-key",
-            format!(
-                "(key): expected the name of a TPM key | received: {name:?}; `chaveiro ssh keys` \
-                 lists the keys and where each lives"
-            ),
-        ));
+        return Err(no_device_key("TPM", name));
     };
-    let public = PublicKeyInfo::from_openssh_line(&public_key).map_err(|error| {
-        Refused::new(
-            AuditOutcome::Failed,
-            ErrorCode::InvalidConfiguration,
-            "invalid-public-key",
-            format!("(keys.{name}.public_key): expected a public key line | received: {error}"),
-        )
-    })?;
+    let public = listed_public_key(name, &public_key)?;
     attempt.fingerprint = Some(public.fingerprint.clone());
-    let without = remove_entry(&text, name).map_err(rewrite_refused)?;
+    let without = remove_entry(text, name).map_err(rewrite_refused)?;
     let tpm = state.tpm().map_err(|failure| refused_by_tpm(&failure))?;
     // A machine without a TPM is refused before the question; a key already gone is not
     // an obstacle, as its entry can still be removed. A key of that name that is not the
@@ -345,10 +288,10 @@ fn remove(
             Err(failure) => return Err(refused_by_tpm(&failure)),
         }
     }
-    if read(&file)? != before {
-        return Err(config_changed_after_delete(&path, &key_name));
+    if !loaded.is_unchanged()? {
+        return Err(config_changed_after_delete(path, &key_name));
     }
-    file.replace(&without).map_err(|error| {
+    loaded.file.replace(&without).map_err(|error| {
         let of_the_key = if key_stays {
             format!("the key {key_name} stays in the TPM")
         } else {
@@ -364,7 +307,7 @@ fn remove(
             ),
         )
     })?;
-    load_written(state, &path, &without)?;
+    load_written(state, path, &without)?;
     Ok((public.fingerprint, key_stays.then_some(key_name)))
 }
 
@@ -413,21 +356,6 @@ fn config_changed_after_delete(path: &str, key_name: &str) -> Refused {
              file and run `chaveiro reload`"
         ),
     )
-}
-
-/// Loads the text just written, as a policy edit does: the dialog was its approval, and a
-/// file changed in between would load unasked.
-pub(crate) fn load_written(state: &DaemonState, path: &str, written: &str) -> Result<(), Refused> {
-    let config = written.parse::<Config>().map_err(|errors| {
-        Refused::new(
-            AuditOutcome::Failed,
-            ErrorCode::InvalidConfiguration,
-            "reload-failed",
-            format!("({path}): the edit was written, and the agent could not load it: {errors}"),
-        )
-    })?;
-    state.load_edited(config, Some(written.to_owned()));
-    Ok(())
 }
 
 /// Asks in the daemon's dialog only: a device key is made and deleted there or not at all.

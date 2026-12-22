@@ -19,20 +19,19 @@
 
 use std::collections::BTreeSet;
 
-use chaveiro_core::audit::{AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::config::KeySource as ConfiguredSource;
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ControlError, ErrorCode, VaultFolder, VaultFolderWritten, VaultKind};
+use chaveiro_proto::{ControlError, ErrorCode, VaultFolder, VaultFolderWritten};
 use chaveiro_vault::model::ItemType;
 
 use super::commands::{logged_out, open_vault, unlock};
 use super::items::{Refusal, shown_name};
 use super::write::{
-    SeenDeletion, Target, approve_about, check_deletes_as_shown, check_unlocked, write_event,
-    write_failure,
+    Recheck, SeenDeletion, Target, WriteRecords, approve_about, check_deletes_as_shown,
+    check_keepass, check_unlocked, write_approved,
 };
 use super::{
-    CheckedWriteError, Deletion, FolderListing, FolderWrite, PlannedWrite, VaultSshKey, VaultState,
+    Deletion, FOLDER_CHANGES, FolderListing, FolderWrite, PlannedWrite, VaultSshKey, VaultState,
     selects,
 };
 use crate::control::{Caller, count};
@@ -93,7 +92,7 @@ pub(crate) fn list(
     prompt: bool,
 ) -> Result<Vec<VaultFolder>, ControlError> {
     let vault = open_vault(state, caller)?;
-    check_keepass(vault, "vault folder list").map_err(|refusal| refusal.error)?;
+    check_keepass(vault, "vault folder list", &FOLDER_CHANGES).map_err(|refusal| refusal.error)?;
     match vault.service.state() {
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list its folders")),
         VaultState::Locked { .. } if !prompt => {
@@ -163,21 +162,6 @@ pub(crate) fn restore(
     carry_out(state, caller, &Wanted::Restore { folder })
 }
 
-/// Refuses a vault that is not a KeePass database: its folders are not changed from here.
-fn check_keepass(vault: &OpenVault, operation: &str) -> Result<(), Refusal> {
-    if vault.kind == VaultKind::Keepass {
-        return Ok(());
-    }
-    Err(Refusal::new(
-        "not-a-keepass-database",
-        format!(
-            "({operation}): expected a KeePass database, whose folders are groups | received: \
-             vault {:?}, a Bitwarden account; its folders are changed in the web vault",
-            vault.source
-        ),
-    ))
-}
-
 fn carry_out(
     state: &DaemonState,
     caller: &Caller<'_>,
@@ -188,20 +172,16 @@ fn carry_out(
     // answer say the same thing. `false` while the vault is locked, when no dialog follows.
     let deletes_for_good =
         matches!(wanted, Wanted::Remove { .. }) && vault.service.trash_deletes_for_good();
-    let refuse = |target: &Target, refusal: Refusal| {
-        state.audit.record(AuditEvent {
-            reason: Some(refusal.reason.to_owned()),
-            ..write_event(caller, AuditOutcome::Refused, target)
-        });
-        refusal.error.with_reason(refusal.reason)
-    };
+    let records = WriteRecords { state, caller };
+    let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
     // The folder as the request names it, until it is found.
     let asked = Target {
         name: wanted.folder().to_owned(),
         id: None,
         purpose: wanted.purpose(deletes_for_good).to_owned(),
     };
-    check_keepass(vault, wanted.operation()).map_err(|refusal| refuse(&asked, refusal))?;
+    check_keepass(vault, wanted.operation(), &FOLDER_CHANGES)
+        .map_err(|refusal| refuse(&asked, refusal))?;
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
 
     let listings = vault.service.folders().map_err(|error| {
@@ -287,38 +267,10 @@ fn carry_out(
             .map_err(|refusal| refusal.error.message)?;
         seen.as_ref().map_or(Ok(()), |seen| seen.check_unchanged(vault, wanted.operation()))
     };
-    let plan = PlannedWrite::Folder(write);
-    let written = match &shown {
-        Some(shown) => vault.service.write_if_unchanged(&plan, &|| unchanged(shown)),
-        None => vault.service.write(&plan).map_err(CheckedWriteError::Write),
-    };
-    let written = match written {
-        Ok(written) => written,
-        Err(CheckedWriteError::Changed(problem)) => {
-            state.audit.record(AuditEvent {
-                reason: Some("conflict".to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Refused, &target)
-            });
-            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
-        }
-        Err(CheckedWriteError::Write(error)) => {
-            let keyring_problem = vault.service.keyring_problem();
-            let (reason, failure) = write_failure(
-                wanted.operation(),
-                &vault.source,
-                vault.kind,
-                keyring_problem.as_deref(),
-                &error,
-            );
-            state.audit.record(AuditEvent {
-                reason: Some(reason.to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Failed, &target)
-            });
-            return Err(failure.with_reason(reason));
-        }
-    };
+    let removal = shown.as_ref().map(|shown| move || unchanged(shown));
+    let recheck = removal.as_ref().map_or(Recheck::Skipped, |removal| Recheck::Unchanged(removal));
+    let written = write_approved(vault, &PlannedWrite::Folder(write), recheck);
+    let written = records.settled(vault, wanted.operation(), &target, approval, written)?;
     // A removed or restored folder takes SSH key items out of or into service.
     state.rebuild_keys();
     // Where the folder is now, as the file the write left says: a restore goes back to the
@@ -329,10 +281,7 @@ fn carry_out(
         .ok()
         .and_then(|after| after.into_iter().find(|folder| folder.id == found.id))
         .map(|folder| folder.path.join("/"));
-    state.audit.record(AuditEvent {
-        approval: Some(approval.to_owned()),
-        ..write_event(caller, AuditOutcome::Allowed, &target)
-    });
+    records.allowed(&target, approval);
     Ok(VaultFolderWritten {
         folder: target.name,
         now_at,

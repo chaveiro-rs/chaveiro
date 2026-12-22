@@ -16,20 +16,21 @@
 use std::sync::PoisonError;
 
 use chaveiro_core::audit::AuditOutcome;
-use chaveiro_core::config::{Config, KeySource};
+use chaveiro_core::config::KeySource;
 use chaveiro_core::config_edit::{add_enclave_entry, remove_entry};
-use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_platform::enclave_key::{EnclaveAccess, EnclaveFailure};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Response, SshEnclaveAccess, SshKey};
 use chaveiro_ssh::agent::Judgement;
 use chaveiro_ssh::enclave::create_enclave_key;
-use chaveiro_ssh::key::PublicKeyInfo;
 
-use crate::control::{Caller, ssh_key};
+use crate::control::Caller;
 use crate::daemon::DaemonState;
-use crate::policy_edit::{EditLimits, Refused, read, rewrite_refused};
-use crate::tpm_keys::{Attempt, ask_in_dialog, load_written, not_approved, record};
+use crate::policy_edit::{
+    LoadedFile, Refused, listed_public_key, load_written, no_device_key, rewrite_refused,
+    served_after,
+};
+use crate::tpm_keys::{Attempt, ask_in_dialog, not_approved, record};
 
 /// The type a dialog shows for the key about to be made.
 const NEW_KEY_ALGORITHM: &str = "ECDSA P-256";
@@ -87,19 +88,11 @@ fn make(
     access: SshEnclaveAccess,
     attempt: &mut Attempt,
 ) -> Result<SshKey, Refused> {
-    let file = ConfigFile::new(&state.options.config_file);
-    let path = file.path().display().to_string();
-    let before = read(&file)?;
-    if before != state.config_text() {
-        return Err(Refused::config_changed(&path));
-    }
-    if state.file_is_held_back() {
-        return Err(Refused::file_not_approved(&path));
-    }
-    let text = before.clone().unwrap_or_default();
+    let loaded = LoadedFile::of(state)?;
+    let text = loaded.text();
     // A dry run with stand-ins before anybody is asked: a name the file cannot take, or one
     // an entry has, is refused without a dialog.
-    add_enclave_entry(&text, name, "AAAA", "ecdsa-sha2-nistp256 AAAA").map_err(rewrite_refused)?;
+    add_enclave_entry(text, name, "AAAA", "ecdsa-sha2-nistp256 AAAA").map_err(rewrite_refused)?;
     // A system with no Secure Enclave is refused before the question as well.
     let enclave = state.enclave().map_err(|failure| refused_by_enclave(&failure))?;
 
@@ -134,39 +127,11 @@ fn make(
             ),
         )
     })?;
-    let written = add_enclave_entry(&text, name, &created.blob, &line).map_err(rewrite_refused)?;
-    // The dialog may have stayed open a while: the file is checked again just before it is
-    // replaced. The key made is not stored anywhere else, so it is lost with a refusal.
-    if read(&file)? != before {
-        return Err(Refused::config_changed(&path));
-    }
-    file.replace(&written).map_err(|error| {
-        Refused::new(
-            AuditOutcome::Failed,
-            ErrorCode::Failed,
-            "config-unwritable",
-            format!("({path}): expected the configuration written | received: {error}"),
-        )
-    })?;
-    load_written(state, &path, &written)?;
-    let fingerprint = created.public.fingerprint;
-    state
-        .agent
-        .statuses()
-        .iter()
-        .find(|served| served.public.fingerprint == fingerprint)
-        .map(|served| ssh_key(served, EditLimits::of(state).for_key(served)))
-        .ok_or_else(|| {
-            Refused::new(
-                AuditOutcome::Failed,
-                ErrorCode::Failed,
-                "key-gone",
-                format!(
-                    "({fingerprint}): expected the key served after it was made | received: not \
-                     served; see `chaveiro status`"
-                ),
-            )
-        })
+    let written = add_enclave_entry(text, name, &created.blob, &line).map_err(rewrite_refused)?;
+    // The key made is not stored anywhere else, so it is lost with a refusal.
+    loaded.replace(&written, "the configuration written")?;
+    load_written(state, &loaded.path, &written)?;
+    served_after(state, &created.public.fingerprint, "it was made")
 }
 
 /// Removes the entry of the Secure Enclave key served as `name`; gives its fingerprint.
@@ -176,44 +141,21 @@ fn remove(
     name: &str,
     attempt: &mut Attempt,
 ) -> Result<String, Refused> {
-    let file = ConfigFile::new(&state.options.config_file);
-    let path = file.path().display().to_string();
-    let before = read(&file)?;
-    if before != state.config_text() {
-        return Err(Refused::config_changed(&path));
-    }
-    if state.file_is_held_back() {
-        return Err(Refused::file_not_approved(&path));
-    }
-    let text = before.clone().unwrap_or_default();
+    let loaded = LoadedFile::of(state)?;
     // The entry itself says which key it is, so an entry whose key the agent cannot serve
     // any more, on another Mac for one, can be removed too.
-    let config: Config = text.parse().map_err(|errors| {
-        rewrite_refused(chaveiro_core::config_edit::PolicyEditError::InvalidBefore(errors))
-    })?;
-    let Some(KeySource::SecureEnclave { public_key, .. }) =
-        config.keys.iter().find(|entry| entry.name == name).map(|entry| entry.source.clone())
+    let Some(KeySource::SecureEnclave { public_key, .. }) = loaded
+        .config()?
+        .keys
+        .iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| entry.source.clone())
     else {
-        return Err(Refused::new(
-            AuditOutcome::Refused,
-            ErrorCode::UnknownKey,
-            "unknown-key",
-            format!(
-                "(key): expected the name of a Secure Enclave key | received: {name:?}; \
-                 `chaveiro ssh keys` lists the keys and where each lives"
-            ),
-        ));
+        return Err(no_device_key("Secure Enclave", name));
     };
-    let public = PublicKeyInfo::from_openssh_line(&public_key).map_err(|error| {
-        Refused::new(
-            AuditOutcome::Failed,
-            ErrorCode::InvalidConfiguration,
-            "invalid-public-key",
-            format!("(keys.{name}.public_key): expected a public key line | received: {error}"),
-        )
-    })?;
+    let public = listed_public_key(name, &public_key)?;
     attempt.fingerprint = Some(public.fingerprint.clone());
-    let without = remove_entry(&text, name).map_err(rewrite_refused)?;
+    let without = remove_entry(loaded.text(), name).map_err(rewrite_refused)?;
 
     let subject = prompt::Subject::SshKey {
         name: name.to_owned(),
@@ -232,18 +174,8 @@ fn remove(
     not_approved("enclave", name, "delete", outcome, attempt)?;
     attempt.purpose = Some(format!("removed the entry of the Secure Enclave key {name}"));
 
-    if read(&file)? != before {
-        return Err(Refused::config_changed(&path));
-    }
-    file.replace(&without).map_err(|error| {
-        Refused::new(
-            AuditOutcome::Failed,
-            ErrorCode::Failed,
-            "config-unwritable",
-            format!("({path}): expected the entry removed | received: {error}"),
-        )
-    })?;
-    load_written(state, &path, &without)?;
+    loaded.replace(&without, "the entry removed")?;
+    load_written(state, &loaded.path, &without)?;
     Ok(public.fingerprint)
 }
 

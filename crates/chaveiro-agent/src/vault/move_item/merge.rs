@@ -100,91 +100,51 @@ impl Fixed {
         Self::LicenseNumber,
     ];
 
+    /// Each field's [`name`](Self::name), [`words`](Self::words) and [`part`](Self::part).
+    fn spec(self) -> (&'static str, &'static str, ItemPart) {
+        use ItemPart as Part;
+        match self {
+            Self::Cardholder => ("cardholder", "cardholder name", Part::CardholderName),
+            Self::Brand => ("brand", "brand", Part::Brand),
+            Self::CardNumber => ("number", "card number", Part::CardNumber),
+            Self::Expiry => ("expiry", "expiry date", Part::ExpiryDate),
+            Self::SecurityCode => ("code", "card security code", Part::CardSecurityCode),
+            Self::Title => ("title", "title", Part::Title),
+            Self::FirstName => ("firstName", "first name", Part::FirstName),
+            Self::MiddleName => ("middleName", "middle name", Part::MiddleName),
+            Self::LastName => ("lastName", "last name", Part::LastName),
+            Self::Address1 => ("address1", "address line 1", Part::AddressLine1),
+            Self::Address2 => ("address2", "address line 2", Part::AddressLine2),
+            Self::Address3 => ("address3", "address line 3", Part::AddressLine3),
+            Self::City => ("city", "city", Part::City),
+            Self::State => ("state", "state", Part::State),
+            Self::PostalCode => ("postalCode", "postal code", Part::PostalCode),
+            Self::Country => ("country", "country", Part::Country),
+            Self::Company => ("company", "company", Part::Company),
+            Self::Email => ("email", "email", Part::Email),
+            Self::Phone => ("phone", "phone", Part::Phone),
+            Self::Ssn => ("ssn", "social security number", Part::SocialSecurityNumber),
+            Self::PassportNumber => ("passportNumber", "passport number", Part::PassportNumber),
+            Self::LicenseNumber => ("licenseNumber", "licence number", Part::LicenceNumber),
+        }
+    }
+
     /// The name a pick and the preview give the field. An identity's are the keys the
     /// clients store it under.
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Cardholder => "cardholder",
-            Self::Brand => "brand",
-            Self::CardNumber => "number",
-            Self::Expiry => "expiry",
-            Self::SecurityCode => "code",
-            Self::Title => "title",
-            Self::FirstName => "firstName",
-            Self::MiddleName => "middleName",
-            Self::LastName => "lastName",
-            Self::Address1 => "address1",
-            Self::Address2 => "address2",
-            Self::Address3 => "address3",
-            Self::City => "city",
-            Self::State => "state",
-            Self::PostalCode => "postalCode",
-            Self::Country => "country",
-            Self::Company => "company",
-            Self::Email => "email",
-            Self::Phone => "phone",
-            Self::Ssn => "ssn",
-            Self::PassportNumber => "passportNumber",
-            Self::LicenseNumber => "licenseNumber",
-        }
+    fn name(self) -> &'static str {
+        self.spec().0
     }
 
     /// How the dialog and the audit record word the field, and the name of the field that
     /// keeps a value of it set aside.
-    const fn words(self) -> &'static str {
-        match self {
-            Self::Cardholder => "cardholder name",
-            Self::Brand => "brand",
-            Self::CardNumber => "card number",
-            Self::Expiry => "expiry date",
-            Self::SecurityCode => "card security code",
-            Self::Title => "title",
-            Self::FirstName => "first name",
-            Self::MiddleName => "middle name",
-            Self::LastName => "last name",
-            Self::Address1 => "address line 1",
-            Self::Address2 => "address line 2",
-            Self::Address3 => "address line 3",
-            Self::City => "city",
-            Self::State => "state",
-            Self::PostalCode => "postal code",
-            Self::Country => "country",
-            Self::Company => "company",
-            Self::Email => "email",
-            Self::Phone => "phone",
-            Self::Ssn => "social security number",
-            Self::PassportNumber => "passport number",
-            Self::LicenseNumber => "licence number",
-        }
+    fn words(self) -> &'static str {
+        self.spec().1
     }
 
     /// The part a dialog or a terminal client words in the language of its user, in place of
     /// [`Fixed::words`].
-    const fn part(self) -> ItemPart {
-        match self {
-            Self::Cardholder => ItemPart::CardholderName,
-            Self::Brand => ItemPart::Brand,
-            Self::CardNumber => ItemPart::CardNumber,
-            Self::Expiry => ItemPart::ExpiryDate,
-            Self::SecurityCode => ItemPart::CardSecurityCode,
-            Self::Title => ItemPart::Title,
-            Self::FirstName => ItemPart::FirstName,
-            Self::MiddleName => ItemPart::MiddleName,
-            Self::LastName => ItemPart::LastName,
-            Self::Address1 => ItemPart::AddressLine1,
-            Self::Address2 => ItemPart::AddressLine2,
-            Self::Address3 => ItemPart::AddressLine3,
-            Self::City => ItemPart::City,
-            Self::State => ItemPart::State,
-            Self::PostalCode => ItemPart::PostalCode,
-            Self::Country => ItemPart::Country,
-            Self::Company => ItemPart::Company,
-            Self::Email => ItemPart::Email,
-            Self::Phone => ItemPart::Phone,
-            Self::Ssn => ItemPart::SocialSecurityNumber,
-            Self::PassportNumber => ItemPart::PassportNumber,
-            Self::LicenseNumber => ItemPart::LicenceNumber,
-        }
+    fn part(self) -> ItemPart {
+        self.spec().2
     }
 
     /// [`Fixed::words`] with the part it names.

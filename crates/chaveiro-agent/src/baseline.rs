@@ -91,6 +91,7 @@ use zeroize::Zeroizing;
 
 use crate::diagnostics;
 use crate::keys::KeyProblem;
+use crate::vault::keepass::same_key_bytes;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -1406,13 +1407,7 @@ impl ConfigBaseline {
     pub(crate) fn is_the_verifying_key(&self, derived: &[u8; 32]) -> bool {
         let inner = self.inner();
         let Some(verifier) = &inner.verified_by else { return false };
-        // XOR of every byte pair, so a mismatch does not end the comparison early.
-        let differing = verifier
-            .bytes
-            .iter()
-            .zip(derived)
-            .fold(0u8, |differing, (ours, theirs)| differing | (ours ^ theirs));
-        std::hint::black_box(differing) == 0
+        same_key_bytes(&verifier.bytes, derived)
     }
 
     /// Whether the baseline this run verified names `identity` as what the vault called

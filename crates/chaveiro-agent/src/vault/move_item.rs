@@ -59,8 +59,8 @@ use zeroize::Zeroizing;
 use super::commands::{audit_outcome_of, judge_master_password, not_answered, vault_event};
 use super::items::{Refusal, find_item, shown_name};
 use super::write::{
-    WRITTEN_TYPES, check_unlocked, expiry, folder_reason, number_change_of, person_name,
-    refusal_of, write_failure, write_question,
+    WRITTEN_TYPES, check_unlocked, expiry, folder_reason, identity_words, number_change_of,
+    person_name, refusal_of, write_failure, write_question,
 };
 use super::{
     CheckedTrashError, CheckedWriteError, EditableItem, PlannedWrite, VaultItem, VaultSshKey,
@@ -779,6 +779,29 @@ fn not_carried(route: &Route<'_>, expected: &str, received: String) -> Refusal {
     )
 }
 
+/// Refuses a `write` the target cannot hold as it is: one it would refuse or store less of,
+/// and one with text it would read as a field reference, which shows another entry's values
+/// there whatever vault it came from. `refused` words what the target says of the first.
+fn check_target_holds(
+    route: &Route<'_>,
+    write: VaultWrite<'_>,
+    refused: impl Fn(WriteError) -> Refusal,
+) -> Result<(), Refusal> {
+    let target = route.target;
+    target.service.check_create(write).map_err(&refused)?;
+    let references = target.service.field_references_in(write).map_err(&refused)?;
+    if references.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> =
+        references.iter().map(|key| format!("a field reference in the string {key:?}")).collect();
+    Err(not_carried(
+        route,
+        &format!("text that vault {:?} keeps as written, without {{REF:", target.name),
+        named.join(", "),
+    ))
+}
+
 /// The refusal for a vault that did not answer a read of the item that moves.
 fn unavailable(route: &Route<'_>, error: String) -> Refusal {
     Refusal::new("unavailable", format!("({OPERATION} {:?}): {error}", shown_name(&route.found)))
@@ -936,7 +959,6 @@ fn prepare_new(route: &Route<'_>, read: SourceRead) -> Result<Prepared, Refusal>
     let Route { source, target, found, into: _ } = route;
     let name = shown_name(found);
     let unavailable = |error: String| unavailable(route, error);
-    let not_carried = |expected: &str, received: String| not_carried(route, expected, received);
     let SourceRead { read, mut left_behind, revision } = read;
     let content = match read {
         EditableItem::SshKey(parts) => {
@@ -1002,30 +1024,12 @@ fn prepare_new(route: &Route<'_>, read: SourceRead) -> Result<Prepared, Refusal>
             MovedContent::Item(item)
         }
     };
-    target.service.check_create(content.create()).map_err(|error| {
+    check_target_holds(route, content.create(), |error| {
         Refusal::new(
             "not-storable",
             format!("({OPERATION} {name:?} to vault {:?}) {error}", target.name),
         )
     })?;
-    // Text the target would resolve as a field reference shows another entry's values
-    // there, whatever vault it came from.
-    let references = target.service.field_references_in(content.create()).map_err(|error| {
-        Refusal::new(
-            "not-storable",
-            format!("({OPERATION} {name:?} to vault {:?}) {error}", target.name),
-        )
-    })?;
-    if !references.is_empty() {
-        let named: Vec<String> = references
-            .iter()
-            .map(|key| format!("a field reference in the string {key:?}"))
-            .collect();
-        return Err(not_carried(
-            &format!("text that vault {:?} keeps as written, without {{REF:", target.name),
-            named.join(", "),
-        ));
-    }
     let folder_name = match &content {
         MovedContent::Item(_) => found.folder.clone(),
         MovedContent::SshKey(_) => None,
@@ -1052,9 +1056,7 @@ fn prepare_merge(
     // one that does not, loses the secret the pick overwrites, which the dialog must say.
     let replaced = if target.service.edit_keeps_old_values() { Vec::new() } else { replaced };
     let merge = Merge { before, merged, earlier_password, revision };
-    // The target must be able to hold the result as it is, and not read part of it as a
-    // field reference to another entry.
-    let refused = |error: WriteError| {
+    check_target_holds(route, merge.write(&into.id), |error| {
         Refusal::new(
             "not-storable",
             format!(
@@ -1064,20 +1066,7 @@ fn prepare_merge(
                 target.name
             ),
         )
-    };
-    target.service.check_create(merge.write(&into.id)).map_err(refused)?;
-    let references = target.service.field_references_in(merge.write(&into.id)).map_err(refused)?;
-    if !references.is_empty() {
-        let named: Vec<String> = references
-            .iter()
-            .map(|key| format!("a field reference in the string {key:?}"))
-            .collect();
-        return Err(not_carried(
-            route,
-            &format!("text that vault {:?} keeps as written, without {{REF:", target.name),
-            named.join(", "),
-        ));
-    }
+    })?;
     // What the target's pick leaves out is named in the dialog and the audit record, so the
     // user sees it before the original goes to the trash.
     let mut parts: Vec<String> = changed.iter().map(|named| named.words.clone()).collect();
@@ -1458,7 +1447,7 @@ fn described(
                 out.shown("email", prompt::LoginChange::Email { email: Some(email) });
             }
             for (field, value) in identity.wire_fields() {
-                if let Some((words, part)) = identity_field_words(field) {
+                if let Some((words, part)) = identity_words(field) {
                     out.named(words, &part, value.is_some_and(|value| !value.trim().is_empty()));
                 }
             }
@@ -1481,28 +1470,6 @@ fn described(
     // One `URI` for all of them.
     out.parts.dedup();
     (out.shown, out.parts)
-}
-
-/// How the dialog names an identity field it does not show, by its key on the wire;
-/// `None` for the ones on lines of their own (the person's name and the email).
-fn identity_field_words(field: &str) -> Option<(&'static str, prompt::ItemPart)> {
-    use prompt::ItemPart;
-    Some(match field {
-        "ssn" => ("SSN", ItemPart::SocialSecurityNumber),
-        "passportNumber" => ("passport number", ItemPart::PassportNumber),
-        "licenseNumber" => ("licence number", ItemPart::LicenceNumber),
-        "username" => ("user name", ItemPart::UserName),
-        "address1" => ("address line 1", ItemPart::AddressLine1),
-        "address2" => ("address line 2", ItemPart::AddressLine2),
-        "address3" => ("address line 3", ItemPart::AddressLine3),
-        "city" => ("city", ItemPart::City),
-        "state" => ("state", ItemPart::State),
-        "postalCode" => ("postal code", ItemPart::PostalCode),
-        "country" => ("country", ItemPart::Country),
-        "company" => ("company", ItemPart::Company),
-        "phone" => ("phone", ItemPart::Phone),
-        _ => return None,
-    })
 }
 
 /// Checks that item `to_id` of `target` holds what `written` was: every part, compared

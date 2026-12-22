@@ -508,45 +508,72 @@ fn writing(account: &mut dyn VaultAccount) -> Result<&mut dyn VaultWriting, Writ
     })
 }
 
-/// Why a vault that does not change its folders from here, which is every vault but a
-/// KeePass database, refuses to.
-fn no_folder_writes() -> WriteError {
-    WriteError::Refused(
-        "(vault folders): expected a KeePass database, whose folders are groups | received: a \
-         vault whose folders are not changed from here"
-            .to_owned(),
-    )
+/// The database changes of `account`, or why it has none: what [`writing`] says of a vault
+/// that is not written, else that `change` takes a KeePass database.
+fn database_writing<'account>(
+    account: &'account mut dyn VaultAccount,
+    change: &DatabaseOnly,
+) -> Result<&'account mut dyn VaultDatabaseWriting, WriteError> {
+    writing(account)?;
+    account.database_capability().ok_or_else(|| change.unsupported())
 }
 
-/// Why a vault that cannot delete its trash for good from here, which is every vault but a
-/// KeePass database, refuses to.
-fn no_trash_emptying() -> WriteError {
-    WriteError::Refused(
-        "(vault trash): expected a KeePass database, whose recycle bin is emptied from here | \
-         received: a vault whose trash is not emptied from here"
-            .to_owned(),
-    )
+/// A change only a KeePass database takes, in the words any other vault is refused it.
+struct DatabaseOnly {
+    /// What a write that reaches such a vault is refused under.
+    operation: &'static str,
+    /// Why a KeePass database is expected.
+    expected: &'static str,
+    /// What the vault is, to that write.
+    received: &'static str,
+    /// Where the account of a server makes the change.
+    instead: &'static str,
 }
 
-/// Why a vault that keeps no history of its items to read or change from here, which is every
-/// vault but a KeePass database, refuses to.
-fn no_item_history() -> WriteError {
-    WriteError::Refused(
-        "(vault history): expected a KeePass database, whose entries keep earlier versions | \
-         received: a vault whose item history is not read or changed from here"
-            .to_owned(),
-    )
+impl DatabaseOnly {
+    /// The refusal of a write that reached a vault with no such change to make.
+    fn unsupported(&self) -> WriteError {
+        WriteError::Refused(format!(
+            "({}): expected a KeePass database, {} | received: a vault whose {}",
+            self.operation, self.expected, self.received
+        ))
+    }
 }
 
-/// Why a vault with no settings of its own to read or change from here, which is every vault
-/// but a KeePass database, refuses to.
-fn no_database_settings() -> WriteError {
-    WriteError::Refused(
-        "(database settings): expected a KeePass database, whose key derivation, cipher and \
-         limits are set here | received: a vault whose settings are not changed from here"
-            .to_owned(),
-    )
-}
+const FOLDER_CHANGES: DatabaseOnly = DatabaseOnly {
+    operation: "vault folders",
+    expected: "whose folders are groups",
+    received: "folders are not changed from here",
+    instead: "its folders are changed in the web vault",
+};
+
+const TRASH_EMPTYING: DatabaseOnly = DatabaseOnly {
+    operation: "vault trash",
+    expected: "whose recycle bin is emptied from here",
+    received: "trash is not emptied from here",
+    instead: "its trash is emptied in the web vault",
+};
+
+const ITEM_HISTORY: DatabaseOnly = DatabaseOnly {
+    operation: "vault history",
+    expected: "whose entries keep earlier versions",
+    received: "item history is not read or changed from here",
+    instead: "its item history is read in the web vault",
+};
+
+const DELETING_FOR_GOOD: DatabaseOnly = DatabaseOnly {
+    operation: "vault delete",
+    expected: "which is deleted from for good here",
+    received: "content is not deleted for good from here",
+    instead: "its content is deleted in the web vault",
+};
+
+const DATABASE_SETTINGS: DatabaseOnly = DatabaseOnly {
+    operation: "database settings",
+    expected: "whose key derivation, cipher and limits are set here",
+    received: "settings are not changed from here",
+    instead: "its settings are changed in the web vault",
+};
 
 /// The key change of `account`, or why it has none.
 fn key_changing(account: &mut dyn VaultAccount) -> Result<&mut dyn VaultKeyChanging, WriteError> {
@@ -1011,7 +1038,7 @@ pub enum PlannedWrite<'a> {
     Settings(SettingsWrite<'a>),
 }
 
-/// The settings of a database as [`VaultWriting::database_settings`] reads them: nothing
+/// The settings of a database as [`VaultDatabaseWriting::database_settings`] reads them: nothing
 /// secret, no seed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseSettings {
@@ -1071,7 +1098,7 @@ pub struct SettingsWrite<'a> {
     pub history_max_size: Option<i64>,
 }
 
-/// One earlier version of an item, as [`VaultWriting::history`] lists it: what it differs in,
+/// One earlier version of an item, as [`VaultDatabaseWriting::history`] lists it: what it differs in,
 /// never what that held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryVersion {
@@ -1082,7 +1109,7 @@ pub struct HistoryVersion {
 }
 
 /// A change to the earlier versions of an item. A version is named by its place in the list
-/// [`VaultWriting::history`] gives, counted from 0 for the oldest.
+/// [`VaultDatabaseWriting::history`] gives, counted from 0 for the oldest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryWrite<'a> {
     /// Give item `id` the fields of version `index`; the item as it is now becomes the
@@ -1102,7 +1129,7 @@ pub enum HistoryWrite<'a> {
     },
 }
 
-/// A folder of a vault that keeps its items in folders, as [`VaultWriting::folders`] lists
+/// A folder of a vault that keeps its items in folders, as [`VaultDatabaseWriting::folders`] lists
 /// it. Only a KeePass database does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderListing {
@@ -1122,7 +1149,7 @@ pub struct FolderListing {
 }
 
 /// What a removal would take, by the ids the vault gave: see
-/// [`VaultWriting::deletion_digest`].
+/// [`VaultDatabaseWriting::deletion_digest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deletion<'a> {
     /// The item of this id.
@@ -1133,7 +1160,7 @@ pub enum Deletion<'a> {
     RecycleBin,
 }
 
-/// A change to a folder, by the id [`VaultWriting::folders`] gave it.
+/// A change to a folder, by the id [`VaultDatabaseWriting::folders`] gave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderWrite<'a> {
     /// Give folder `id` another name.
@@ -1347,6 +1374,12 @@ pub trait VaultAccount: Send {
         None
     }
 
+    /// The changes only a KeePass database takes, beside those of
+    /// [`write_capability`](Self::write_capability): none for any other source.
+    fn database_capability(&mut self) -> Option<&mut dyn VaultDatabaseWriting> {
+        None
+    }
+
     /// Why a source that writes does not now, in `expected | received` words; `None` for a
     /// source that only reads, or that writes.
     fn write_unavailable(&self) -> Option<String> {
@@ -1501,27 +1534,6 @@ pub trait VaultWriting {
         false
     }
 
-    /// A digest, under `key`, of the content `deletion` would take, for a caller that asks
-    /// the user first to tell whether it changed meanwhile: two reads of the same content
-    /// under one key give one digest.
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault that does not delete for good from here (the
-    /// default); [`WriteError::ItemMissing`] when there is no such item or folder;
-    /// [`WriteError::NotUnlocked`] otherwise when it is locked.
-    fn deletion_digest(
-        &self,
-        deletion: Deletion<'_>,
-        key: &[u8; 32],
-    ) -> Result<[u8; 32], WriteError> {
-        let _ = (deletion, key);
-        Err(WriteError::Refused(
-            "(vault delete): expected a KeePass database, which is deleted from for good here | \
-             received: a vault whose content is not deleted for good from here"
-                .to_owned(),
-        ))
-    }
-
     /// Whether an edit of an item leaves the value it overwrites in the item's history, so
     /// that a merge which replaces a card number, a TOTP secret or the like does not lose
     /// the old one: a KeePass database whose history is not turned off. `false` is the
@@ -1547,82 +1559,6 @@ pub trait VaultWriting {
         )))
     }
 
-    /// The folders of the vault, empty ones and those in the trash included: the top level
-    /// is no folder. Parents come before the folders in them.
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault that keeps no folders of its own to change (the
-    /// default), or that cannot be read for a change.
-    fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
-        Err(no_folder_writes())
-    }
-
-    /// Like [`VaultWriting::start_write`], for a change to a folder. A write that the file
-    /// changed under is refused by the rule of [`VaultWriting::start_write`], and so is one
-    /// the vault would refuse for the folder it names.
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault that does not change its folders (the default),
-    /// and those of [`VaultWriting::start_write`].
-    fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
-        let _ = write;
-        Err(no_folder_writes())
-    }
-
-    /// Like [`VaultWriting::start_write`], for deleting everything in the trash for good,
-    /// recording each deletion so that another client of the file does not bring it back.
-    /// The trash as the file holds it when the write lands is what goes, unless another
-    /// program changed it since it was read, which refuses the write by the rule of
-    /// [`VaultWriting::start_write`].
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault that cannot delete for good from here (the
-    /// default), and those of [`VaultWriting::start_write`].
-    fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
-        Err(no_trash_emptying())
-    }
-
-    /// The earlier versions of item `item_id`, oldest first, by what each differs in.
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault that keeps no history to read from here (the
-    /// default); [`WriteError::NotUnlocked`] and [`WriteError::ItemMissing`] otherwise.
-    fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
-        let _ = item_id;
-        Err(no_item_history())
-    }
-
-    /// Like [`VaultWriting::start_write`], for a change to the earlier versions of an item.
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault that does not change them (the default), and
-    /// those of [`VaultWriting::start_write`].
-    fn start_history_write(&mut self, write: HistoryWrite<'_>) -> Result<WriteSend, WriteError> {
-        let _ = write;
-        Err(no_item_history())
-    }
-
-    /// The settings of the unlocked database, as the file holds them.
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault that has no such settings (the default);
-    /// [`WriteError::NotUnlocked`] otherwise when it is locked.
-    fn database_settings(&self) -> Result<DatabaseSettings, WriteError> {
-        Err(no_database_settings())
-    }
-
-    /// Like [`VaultWriting::start_write`], for changing the settings of the database. A
-    /// setting the file already has is left as it is, and a request that changes nothing
-    /// writes nothing.
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault without such settings (the default) or a value
-    /// the file's format cannot hold, and those of [`VaultWriting::start_write`].
-    fn start_settings_write(&mut self, write: SettingsWrite<'_>) -> Result<WriteSend, WriteError> {
-        let _ = write;
-        Err(no_database_settings())
-    }
-
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
     /// it and syncs. Run that without the account, then hand what it returns to
     /// [`VaultWriting::finish_write`].
@@ -1631,6 +1567,76 @@ pub trait VaultWriting {
     /// Takes what the network half of a write brought back and applies the sync after it
     /// as [`VaultSync::finish_sync`] does.
     fn finish_write(&mut self, sent: SentWrite) -> Result<WriteDone, WriteError>;
+}
+
+/// What a KeePass database adds to [`VaultWriting`]: its folders, its recycle bin, the
+/// earlier versions of its items and its settings. What the half returned by each start
+/// brings back goes to [`VaultWriting::finish_write`].
+pub trait VaultDatabaseWriting {
+    /// The folders of the vault, empty ones and those in the trash included: the top level
+    /// is no folder. Parents come before the folders in them.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that cannot be read for a change.
+    fn folders(&self) -> Result<Vec<FolderListing>, WriteError>;
+
+    /// Like [`VaultWriting::start_write`], for a change to a folder. A write that the file
+    /// changed under is refused by the rule of [`VaultWriting::start_write`], and so is one
+    /// the vault would refuse for the folder it names.
+    ///
+    /// # Errors
+    /// Those of [`VaultWriting::start_write`].
+    fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError>;
+
+    /// Like [`VaultWriting::start_write`], for deleting everything in the trash for good,
+    /// recording each deletion so that another client of the file does not bring it back.
+    /// The trash as the file holds it when the write lands is what goes, unless another
+    /// program changed it since it was read, which refuses the write by the rule of
+    /// [`VaultWriting::start_write`].
+    ///
+    /// # Errors
+    /// Those of [`VaultWriting::start_write`].
+    fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError>;
+
+    /// A digest, under `key`, of the content `deletion` would take, for a caller that asks
+    /// the user first to tell whether it changed meanwhile: two reads of the same content
+    /// under one key give one digest.
+    ///
+    /// # Errors
+    /// [`WriteError::ItemMissing`] when there is no such item or folder;
+    /// [`WriteError::NotUnlocked`] otherwise when it is locked.
+    fn deletion_digest(
+        &self,
+        deletion: Deletion<'_>,
+        key: &[u8; 32],
+    ) -> Result<[u8; 32], WriteError>;
+
+    /// The earlier versions of item `item_id`, oldest first, by what each differs in.
+    ///
+    /// # Errors
+    /// [`WriteError::NotUnlocked`] and [`WriteError::ItemMissing`].
+    fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError>;
+
+    /// Like [`VaultWriting::start_write`], for a change to the earlier versions of an item.
+    ///
+    /// # Errors
+    /// Those of [`VaultWriting::start_write`].
+    fn start_history_write(&mut self, write: HistoryWrite<'_>) -> Result<WriteSend, WriteError>;
+
+    /// The settings of the unlocked database, as the file holds them.
+    ///
+    /// # Errors
+    /// [`WriteError::NotUnlocked`] when it is locked.
+    fn database_settings(&self) -> Result<DatabaseSettings, WriteError>;
+
+    /// Like [`VaultWriting::start_write`], for changing the settings of the database. A
+    /// setting the file already has is left as it is, and a request that changes nothing
+    /// writes nothing.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a value the file's format cannot hold, and those of
+    /// [`VaultWriting::start_write`].
+    fn start_settings_write(&mut self, write: SettingsWrite<'_>) -> Result<WriteSend, WriteError>;
 }
 
 /// The new master key of a [`VaultKeyChanging::start_key_change`]. The password and the key
@@ -2292,10 +2298,21 @@ impl VaultService {
                 }
                 PlannedWrite::Trash { id } => writer.start_write(VaultWrite::Trash { id })?,
                 PlannedWrite::Restore { id } => writer.start_write(VaultWrite::Restore { id })?,
-                PlannedWrite::Folder(folder) => writer.start_folder_write(*folder)?,
-                PlannedWrite::EmptyTrash => writer.start_empty_trash()?,
-                PlannedWrite::History(history) => writer.start_history_write(*history)?,
-                PlannedWrite::Settings(settings) => writer.start_settings_write(*settings)?,
+                PlannedWrite::Folder(folder) => {
+                    database_writing(account.as_mut(), &FOLDER_CHANGES)?
+                        .start_folder_write(*folder)?
+                }
+                PlannedWrite::EmptyTrash => {
+                    database_writing(account.as_mut(), &TRASH_EMPTYING)?.start_empty_trash()?
+                }
+                PlannedWrite::History(history) => {
+                    database_writing(account.as_mut(), &ITEM_HISTORY)?
+                        .start_history_write(*history)?
+                }
+                PlannedWrite::Settings(settings) => {
+                    database_writing(account.as_mut(), &DATABASE_SETTINGS)?
+                        .start_settings_write(*settings)?
+                }
             }
         };
         let sent = send();
@@ -3044,17 +3061,18 @@ impl VaultService {
     }
 
     /// The digest of what `deletion` would take from the unlocked vault, as
-    /// [`VaultWriting::deletion_digest`].
+    /// [`VaultDatabaseWriting::deletion_digest`].
     ///
     /// # Errors
     /// The refusal of a vault that is not written, and those of
-    /// [`VaultWriting::deletion_digest`].
+    /// [`VaultDatabaseWriting::deletion_digest`].
     pub(crate) fn deletion_digest(
         &self,
         deletion: Deletion<'_>,
         key: &[u8; 32],
     ) -> Result<[u8; 32], WriteError> {
-        writing(self.account().as_mut())?.deletion_digest(deletion, key)
+        database_writing(self.account().as_mut(), &DELETING_FOR_GOOD)?
+            .deletion_digest(deletion, key)
     }
 
     /// Whether an edit leaves the old value in the item's history, as
@@ -3063,30 +3081,33 @@ impl VaultService {
         writing(self.account().as_mut()).is_ok_and(|writer| writer.edit_keeps_old_values())
     }
 
-    /// The folders of the unlocked vault, as [`VaultWriting::folders`].
+    /// The folders of the unlocked vault, as [`VaultDatabaseWriting::folders`].
     ///
     /// # Errors
-    /// The refusal of a vault that is not written, and those of [`VaultWriting::folders`].
+    /// The refusal of a vault that is not written or is no KeePass database, and those of
+    /// [`VaultDatabaseWriting::folders`].
     pub fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
-        writing(self.account().as_mut())?.folders()
+        database_writing(self.account().as_mut(), &FOLDER_CHANGES)?.folders()
     }
 
     /// The earlier versions of item `item_id` of the unlocked vault, as
-    /// [`VaultWriting::history`].
+    /// [`VaultDatabaseWriting::history`].
     ///
     /// # Errors
-    /// The refusal of a vault that is not written, and those of [`VaultWriting::history`].
+    /// The refusal of a vault that is not written or is no KeePass database, and those of
+    /// [`VaultDatabaseWriting::history`].
     pub fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
-        writing(self.account().as_mut())?.history(item_id)
+        database_writing(self.account().as_mut(), &ITEM_HISTORY)?.history(item_id)
     }
 
-    /// The settings of the unlocked database, as [`VaultWriting::database_settings`].
+    /// The settings of the unlocked database, as
+    /// [`VaultDatabaseWriting::database_settings`].
     ///
     /// # Errors
-    /// The refusal of a vault that is not written, and those of
-    /// [`VaultWriting::database_settings`].
+    /// The refusal of a vault that is not written or is no KeePass database, and those of
+    /// [`VaultDatabaseWriting::database_settings`].
     pub fn database_settings(&self) -> Result<DatabaseSettings, WriteError> {
-        writing(self.account().as_mut())?.database_settings()
+        database_writing(self.account().as_mut(), &DATABASE_SETTINGS)?.database_settings()
     }
 
     /// The folder a write's `folder` names, as [`VaultWriting::folder`].
@@ -6206,6 +6227,37 @@ pub(crate) mod tests {
         // The password still opens it: unlocking is not a login.
         service.prove_password(MASTER_PASSWORD).unwrap();
         assert!(service.state().is_unlocked());
+    }
+
+    #[test]
+    fn a_vault_that_is_written_but_is_no_database_refuses_what_only_a_database_takes() {
+        let (service, _changes) = service(FakeVaultAccount::locked().already_unlocked());
+        let refused = |text: &str| WriteError::Refused(text.to_owned());
+        let folders = refused(
+            "(vault folders): expected a KeePass database, whose folders are groups | received: \
+             a vault whose folders are not changed from here",
+        );
+        let trash = refused(
+            "(vault trash): expected a KeePass database, whose recycle bin is emptied from here \
+             | received: a vault whose trash is not emptied from here",
+        );
+        let history = refused(
+            "(vault history): expected a KeePass database, whose entries keep earlier versions \
+             | received: a vault whose item history is not read or changed from here",
+        );
+        let settings = refused(
+            "(database settings): expected a KeePass database, whose key derivation, cipher and \
+             limits are set here | received: a vault whose settings are not changed from here",
+        );
+        assert_eq!(service.folders().map(|_| ()), Err(folders));
+        assert_eq!(service.write(&PlannedWrite::EmptyTrash).map(|_| ()), Err(trash));
+        assert_eq!(service.history("item-1").map(|_| ()), Err(history));
+        let deletion = refused(
+            "(vault delete): expected a KeePass database, which is deleted from for good here | \
+             received: a vault whose content is not deleted for good from here",
+        );
+        assert_eq!(service.deletion_digest(Deletion::RecycleBin, &[0; 32]), Err(deletion));
+        assert_eq!(service.database_settings().map(|_| ()), Err(settings));
     }
 
     #[test]
