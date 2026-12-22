@@ -48,7 +48,8 @@ pub(super) fn id_of_uuid(uuid: Uuid) -> String {
 /// The UUID an item id names.
 pub(super) fn uuid_of_id(id: &str) -> Result<Uuid, WriteError> {
     let digits = id.as_bytes();
-    let bytes = if digits.len() == 32 {
+    // Each byte is checked: `from_str_radix` takes a sign, so `+f` would read as a byte.
+    let bytes = if digits.len() == 32 && digits.iter().all(u8::is_ascii_hexdigit) {
         digits
             .chunks(2)
             .map(|pair| {
@@ -482,7 +483,8 @@ mod tests {
         let id = id_of_uuid(uuid);
         assert_eq!(id, "ab010000000000000000000000".to_owned() + "0000ff");
         assert_eq!(uuid_of_id(&id).unwrap(), uuid);
-        for wrong in ["", "ab01", &"zz".repeat(16), &"ab".repeat(17)] {
+        // A sign is no hexadecimal digit, though a number of this base may start with one.
+        for wrong in ["", "ab01", &"zz".repeat(16), &"ab".repeat(17), &"+f".repeat(16)] {
             match uuid_of_id(wrong) {
                 Err(WriteError::ItemMissing(reason)) => assert!(
                     reason.contains("expected 32 hexadecimal digits"),
