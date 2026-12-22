@@ -1202,6 +1202,14 @@ pub trait VaultAccount: Send {
     /// The SSH key items, empty when logged out.
     fn ssh_keys(&self) -> Vec<VaultSshKey>;
 
+    /// The policy of SSH key item `item_id` as [`VaultAccount::ssh_keys`] gives it now,
+    /// `None` when it is not listed or the listing carries none. Read for every key at
+    /// every look at the served keys and at every signature, so a source that finds one
+    /// item by itself does, without building the list.
+    fn ssh_key_policy(&self, item_id: &str) -> Option<KeyPolicy> {
+        self.ssh_keys().into_iter().find(|item| item.id == item_id)?.policy
+    }
+
     /// The certificate line of each SSH key item that has a `chaveiro.certificate` field,
     /// by item id. Custom fields are readable only while unlocked: empty otherwise. An
     /// account with no such field says nothing, which is the default.
@@ -1281,6 +1289,19 @@ pub trait VaultAccount: Send {
 
     /// The items of an unlocked vault that are in the trash.
     fn trashed_items(&self) -> Result<Vec<VaultItem>, VaultError>;
+
+    /// The items of [`VaultAccount::items`], or of [`VaultAccount::trashed_items`] with
+    /// `trashed`, whose id and name `wanted` takes, in their order. A source that builds
+    /// each item on demand builds only those.
+    fn items_matching(
+        &self,
+        trashed: bool,
+        wanted: &dyn Fn(&str, &str) -> bool,
+    ) -> Result<Vec<VaultItem>, VaultError> {
+        let mut items = if trashed { self.trashed_items()? } else { self.items()? };
+        items.retain(|item| wanted(&item.id, &item.name));
+        Ok(items)
+    }
 
     /// SSH key item `item_id` of an unlocked vault, when it is in the trash, as
     /// [`VaultAccount::ssh_keys`] would give it once restored: its policy included.
@@ -2181,7 +2202,9 @@ impl VaultService {
             if let PlannedWrite::Edit { id, .. }
             | PlannedWrite::EditWithEarlierPassword { id, .. }
             | PlannedWrite::Trash { id } = plan
-                && !account.items().is_ok_and(|items| items.iter().any(|item| item.id == *id))
+                && !account
+                    .items_matching(false, &|listed, _| listed == *id)
+                    .is_ok_and(|items| !items.is_empty())
             {
                 return Err(WriteError::ItemMissing(format!(
                     "(vault item {id}): expected it in the vault | received: none; it went to \
@@ -2191,8 +2214,8 @@ impl VaultService {
             // As above, for an item a restore expects in the trash.
             if let PlannedWrite::Restore { id } = plan
                 && !account
-                    .trashed_items()
-                    .is_ok_and(|items| items.iter().any(|item| item.id == *id))
+                    .items_matching(true, &|listed, _| listed == *id)
+                    .is_ok_and(|items| !items.is_empty())
             {
                 return Err(WriteError::ItemMissing(format!(
                     "(vault item {id}): expected it in the trash | received: none; it was \
@@ -2385,12 +2408,15 @@ impl VaultService {
     /// (`SHA256:...`): what tells which vault a served vault key comes from.
     #[must_use]
     pub fn holds_public_key(&self, fingerprint: &str) -> bool {
-        self.ssh_keys().iter().any(|item| {
-            item.public_key
-                .as_deref()
-                .and_then(|line| PublicKeyInfo::from_openssh_line(line).ok())
-                .is_some_and(|public| public.fingerprint == fingerprint)
-        })
+        self.ssh_keys()
+            .iter()
+            .any(|item| fingerprint_of(item).is_some_and(|held| held == fingerprint))
+    }
+
+    /// The fingerprints [`VaultService::holds_public_key`] answers to, for a caller that
+    /// has several keys to look for.
+    pub(crate) fn public_key_fingerprints(&self) -> BTreeSet<String> {
+        self.ssh_keys().iter().filter_map(fingerprint_of).collect()
     }
 
     /// Why each SSH key item listed without a public key has none, when the source says;
@@ -2902,6 +2928,14 @@ impl VaultService {
         Ok(items)
     }
 
+    /// The items of the unlocked vault `wanted` takes, as [`VaultAccount::items_matching`].
+    pub(crate) fn items_matching(
+        &self,
+        wanted: &dyn Fn(&str, &str) -> bool,
+    ) -> Result<Vec<VaultItem>, VaultError> {
+        self.account().items_matching(false, wanted)
+    }
+
     /// The items of the unlocked vault in the trash, as [`VaultAccount::trashed_items`].
     pub fn trashed_items(&self) -> Result<Vec<VaultItem>, VaultError> {
         self.account().trashed_items()
@@ -3046,7 +3080,7 @@ impl VaultService {
     /// The policy the SSH key item `item_id` carries. `None` while the vault is locked,
     /// and for an item that is gone.
     fn carried_policy(&self, item_id: &str) -> Option<KeyPolicy> {
-        self.account().ssh_keys().into_iter().find(|item| item.id == item_id)?.policy
+        self.account().ssh_key_policy(item_id)
     }
 
     /// The private key of `item_id`, ready to sign with, after checking it belongs to the
@@ -3107,9 +3141,15 @@ pub(crate) fn database_subject(path: &str) -> proto::Subject {
     }
 }
 
+/// The fingerprint of `item`'s public key, when it has one that reads.
+fn fingerprint_of(item: &VaultSshKey) -> Option<String> {
+    let line = item.public_key.as_deref()?;
+    PublicKeyInfo::from_openssh_line(line).ok().map(|public| public.fingerprint)
+}
+
 /// The policy `item` would be served with if it were in the key list: what it carries,
-/// tightened by every entry of `config` that names it, as [`load_vault_keys`] tightens a
-/// key an entry claims or names among others.
+/// tightened by every entry of `config` that names it, as [`load_scoped_vault_keys`]
+/// tightens a key an entry claims or names among others.
 #[must_use]
 pub(crate) fn served_policy(
     item: &VaultSshKey,
@@ -3310,38 +3350,6 @@ impl StartedQuickUnlock for VaultKeyStartedUnlock<'_> {
     }
 }
 
-/// Turns the vault's SSH key items into keys the agent serves.
-///
-/// An item the configuration names (`source = "vault"`) is served under the entry's name,
-/// with the item's policy tightened by the entry. Any other item is served under its own
-/// name with its own policy. While the vault is locked nothing vouches for the items'
-/// policies, so each key gets the default one (one click, local requests only), tightened
-/// by its entry; the real policy applies from the unlock on.
-///
-/// `served` are the keys already taken from files: a vault key equal to one of them, or
-/// to another item, is reported and left out, because `ssh` names a key by its public
-/// half and could never reach the second one.
-///
-/// With `quick_unlock`, a key's dialog offers Windows Hello while the vault is locked.
-#[must_use]
-pub fn load_vault_keys(
-    service: &Arc<VaultService>,
-    config: &Config,
-    served: &[KeyEntry],
-    quick_unlock: Option<&Arc<VaultKeyQuickUnlock>>,
-) -> LoadedKeys {
-    let none_left = BTreeSet::new();
-    load_scoped_vault_keys(
-        service,
-        config,
-        VaultScope::EVERY_ENTRY,
-        &none_left,
-        served,
-        quick_unlock,
-        None,
-    )
-}
-
 /// Which `[keys.<name>]` entries with `source = "vault"` a vault serves, when the file
 /// names several vaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3397,18 +3405,28 @@ pub fn claimed_fingerprints(
         .ssh_keys()
         .iter()
         .filter(|item| selectors.iter().any(|selector| selects(selector, item)))
-        .filter_map(|item| {
-            let line = item.public_key.as_deref()?;
-            PublicKeyInfo::from_openssh_line(line).ok().map(|public| public.fingerprint)
-        })
+        .filter_map(fingerprint_of)
         .collect()
 }
 
-/// As [`load_vault_keys`], for the vault `scope` names among several: the entries of
-/// another vault are left for it, and so are the keys with a fingerprint in
-/// `left_to_others` that no entry of `scope` selects: another vault holds them too, and
-/// its entry selects them. `dialog_vault` is the vault's name for the keys' dialogs,
-/// beside several vaults.
+/// Turns the vault's SSH key items into keys the agent serves.
+///
+/// An item the configuration names (`source = "vault"`) is served under the entry's name,
+/// with the item's policy tightened by the entry. Any other item is served under its own
+/// name with its own policy. While the vault is locked nothing vouches for the items'
+/// policies, so each key gets the default one (one click, local requests only), tightened
+/// by its entry; the real policy applies from the unlock on.
+///
+/// `served` are the keys already taken from files: a vault key equal to one of them, or
+/// to another item, is reported and left out, because `ssh` names a key by its public
+/// half and could never reach the second one.
+///
+/// With `quick_unlock`, a key's dialog offers Windows Hello while the vault is locked.
+///
+/// `scope` names the vault among several: the entries of another vault are left for it,
+/// and so are the keys with a fingerprint in `left_to_others` that no entry of `scope`
+/// selects: another vault holds them too, and its entry selects them. `dialog_vault` is
+/// the vault's name for the keys' dialogs, beside several vaults.
 #[must_use]
 pub fn load_scoped_vault_keys(
     service: &Arc<VaultService>,
@@ -3593,6 +3611,25 @@ pub(crate) mod tests {
     use chaveiro_vault::model::{CustomField, CustomValue, FieldKind, LoginUri};
 
     use super::*;
+
+    /// The keys of the only vault of a configuration, which every vault entry is for.
+    fn load_vault_keys(
+        service: &Arc<VaultService>,
+        config: &Config,
+        served: &[KeyEntry],
+        quick_unlock: Option<&Arc<VaultKeyQuickUnlock>>,
+    ) -> LoadedKeys {
+        let none_left = BTreeSet::new();
+        load_scoped_vault_keys(
+            service,
+            config,
+            VaultScope::EVERY_ENTRY,
+            &none_left,
+            served,
+            quick_unlock,
+            None,
+        )
+    }
 
     /// The master password of [`FakeVaultAccount`].
     pub(crate) const MASTER_PASSWORD: &str = "open sesame";
@@ -3916,9 +3953,21 @@ pub(crate) mod tests {
         earlier_passwords: Mutex<BTreeMap<String, Vec<String>>>,
         /// The SSH key items the server took, by id, private keys included.
         written_ssh_keys: Mutex<BTreeMap<String, SshKeyItem>>,
+        /// How many times the account listed every item of the vault, or of its trash.
+        full_listings: AtomicU32,
+        /// How many times the account built its list of SSH keys.
+        key_lists: AtomicU32,
     }
 
     impl FakeVaultServer {
+        pub(crate) fn full_listings(&self) -> u32 {
+            self.full_listings.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn key_lists(&self) -> u32 {
+            self.key_lists.load(Ordering::Relaxed)
+        }
+
         /// Makes the server hold one SSH key item, the RSA fixture key, instead of what
         /// the device has.
         pub(crate) fn hold_only_the_rsa_key(&self, id: &str, name: &str, policy: KeyPolicy) {
@@ -4536,6 +4585,29 @@ pub(crate) mod tests {
                 "(vault items): expected an unlocked vault | received: locked".into(),
             )
         }
+
+        /// The items of the unlocked vault, or of its trash.
+        fn listed_items(&self, trashed: bool) -> Result<Vec<VaultItem>, VaultError> {
+            if !self.unlocked {
+                return Err(Self::locked_error());
+            }
+            let ssh_keys =
+                self.items.iter().filter(|item| item.trashed == trashed).map(FakeItem::listed);
+            // As the real vault does, an item says which of its secrets hold a value.
+            let others = self
+                .other_items
+                .iter()
+                .filter(|other| other.trashed == trashed)
+                .map(FakeSecretItem::listed);
+            let gone = self.server.gone_from_fetch.lock().unwrap().clone();
+            let gone = gone
+                .filter(|(fetch, _)| !trashed && self.server.fetches() >= *fetch)
+                .map(|(_, id)| id);
+            Ok(ssh_keys
+                .chain(others)
+                .filter(|item| gone.as_deref() != Some(item.id.as_str()))
+                .collect())
+        }
     }
 
     impl VaultAccount for FakeVaultAccount {
@@ -4602,6 +4674,7 @@ pub(crate) mod tests {
         }
 
         fn ssh_keys(&self) -> Vec<VaultSshKey> {
+            self.server.key_lists.fetch_add(1, Ordering::Relaxed);
             if !self.logged_in {
                 return Vec::new();
             }
@@ -4614,6 +4687,14 @@ pub(crate) mod tests {
                     ..item.key.clone()
                 })
                 .collect()
+        }
+
+        fn ssh_key_policy(&self, item_id: &str) -> Option<KeyPolicy> {
+            if !self.logged_in || !self.unlocked {
+                return None;
+            }
+            let item = self.items.iter().find(|item| !item.trashed && item.key.id == item_id)?;
+            item.key.policy.clone()
         }
 
         fn ssh_key_certificates(&self) -> BTreeMap<String, String> {
@@ -4667,29 +4748,23 @@ pub(crate) mod tests {
         }
 
         fn items(&self) -> Result<Vec<VaultItem>, VaultError> {
-            if !self.unlocked {
-                return Err(Self::locked_error());
-            }
-            let ssh_keys = self.items.iter().filter(|item| !item.trashed).map(FakeItem::listed);
-            // As the real vault does, an item says which of its secrets hold a value.
-            let others =
-                self.other_items.iter().filter(|other| !other.trashed).map(FakeSecretItem::listed);
-            let gone = self.server.gone_from_fetch.lock().unwrap().clone();
-            let gone = gone.filter(|(fetch, _)| self.server.fetches() >= *fetch).map(|(_, id)| id);
-            Ok(ssh_keys
-                .chain(others)
-                .filter(|item| gone.as_deref() != Some(item.id.as_str()))
-                .collect())
+            self.server.full_listings.fetch_add(1, Ordering::Relaxed);
+            self.listed_items(false)
         }
 
         fn trashed_items(&self) -> Result<Vec<VaultItem>, VaultError> {
-            if !self.unlocked {
-                return Err(Self::locked_error());
-            }
-            let ssh_keys = self.items.iter().filter(|item| item.trashed).map(FakeItem::listed);
-            let others =
-                self.other_items.iter().filter(|other| other.trashed).map(FakeSecretItem::listed);
-            Ok(ssh_keys.chain(others).collect())
+            self.server.full_listings.fetch_add(1, Ordering::Relaxed);
+            self.listed_items(true)
+        }
+
+        fn items_matching(
+            &self,
+            trashed: bool,
+            wanted: &dyn Fn(&str, &str) -> bool,
+        ) -> Result<Vec<VaultItem>, VaultError> {
+            let mut items = self.listed_items(trashed)?;
+            items.retain(|item| wanted(&item.id, &item.name));
+            Ok(items)
         }
 
         fn trashed_ssh_key(&self, item_id: &str) -> Result<Option<VaultSshKey>, VaultError> {
@@ -6503,6 +6578,21 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(server.syncs_started(), 0);
+    }
+
+    /// Regression: the check that a write's item is still there built every item of the
+    /// vault to find one id.
+    #[test]
+    fn a_write_looks_for_its_item_without_listing_the_vault() {
+        let (service, _changes, server) = service_with_a_login();
+        let keep = |item: EditableItem| Ok(item);
+
+        service.write(&PlannedWrite::Edit { id: "login-1", change: &keep }).unwrap();
+        service.write(&PlannedWrite::Restore { id: "login-9" }).unwrap_err();
+        service.write(&PlannedWrite::Trash { id: "login-1" }).unwrap();
+
+        assert_eq!(server.writes().len(), 2, "received: {:?}", server.writes());
+        assert_eq!(server.full_listings(), 0, "(full listings): expected none for a write");
     }
 
     #[test]

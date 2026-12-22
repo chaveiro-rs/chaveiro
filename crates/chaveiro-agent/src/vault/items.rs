@@ -13,8 +13,6 @@
 //! The private key of an SSH key item is never released: it is used through `ssh`, under
 //! the key's own gate, and reading it out would go around that gate.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::Gate;
@@ -34,6 +32,7 @@ use super::commands::{
 use super::{PRIVATE_KEY_REFUSAL, RevealedSecret, VaultItem, VaultState};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
+use crate::unix_now;
 
 /// The name the private key of an SSH key item would be asked for by. It is refused
 /// whatever the item, before any dialog opens.
@@ -167,6 +166,22 @@ pub(super) fn shown_name(item: &VaultItem) -> &str {
     if item.name.is_empty() { &item.id } else { &item.name }
 }
 
+/// Takes the items [`find_item`] could pick for `asked`, or list as one of several, by id
+/// and name, so that a caller looking for one builds no others.
+fn may_be_named(asked: &str) -> impl Fn(&str, &str) -> bool {
+    let wanted = asked.to_lowercase();
+    move |id, name| {
+        id.eq_ignore_ascii_case(asked)
+            || name.to_lowercase() == wanted
+            || (asked.len() >= SHORT_ITEM_ID_LENGTH && starts_the_id(asked, id))
+    }
+}
+
+/// Whether `id` starts with `asked`, in either case.
+fn starts_the_id(asked: &str, id: &str) -> bool {
+    id.get(..asked.len()).is_some_and(|start| start.eq_ignore_ascii_case(asked))
+}
+
 /// The item `asked` names: its id, the start of its id, or its name in any case.
 pub(super) fn find_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a VaultItem, Refusal> {
     if let Some(item) = items.iter().find(|item| item.id.eq_ignore_ascii_case(asked)) {
@@ -176,12 +191,7 @@ pub(super) fn find_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a V
     let mut candidates: Vec<&VaultItem> =
         items.iter().filter(|item| item.name.to_lowercase() == wanted).collect();
     if candidates.is_empty() && asked.len() >= SHORT_ITEM_ID_LENGTH {
-        candidates = items
-            .iter()
-            .filter(|item| {
-                item.id.get(..asked.len()).is_some_and(|start| start.eq_ignore_ascii_case(asked))
-            })
-            .collect();
+        candidates = items.iter().filter(|item| starts_the_id(asked, &item.id)).collect();
     }
     match candidates.as_slice() {
         [item] => Ok(item),
@@ -334,10 +344,6 @@ fn reveal_event(
     }
 }
 
-fn unix_seconds() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
-}
-
 /// A value that is no secret, as a reveal returns it; an empty one counts as none.
 fn plain_value(value: Option<String>) -> Option<RevealedSecret> {
     value
@@ -435,7 +441,7 @@ pub(crate) fn get(
         VaultState::Unlocked { .. } => {}
     }
 
-    let items = vault.service.items().map_err(|error| {
+    let items = vault.service.items_matching(&may_be_named(asked_item)).map_err(|error| {
         let refusal = Refusal::new("unavailable", error.to_string());
         refuse(asked_item, None, asked_field, refusal)
     })?;
@@ -511,7 +517,7 @@ pub(crate) fn get(
         ItemField::Uris => Ok(plain_value(Some(item.uris.join("\n")))),
         ItemField::PublicKey => Ok(plain_value(item.public_key.clone())),
         ItemField::Fingerprint => Ok(plain_value(item.fingerprint.clone())),
-        ItemField::Secret(secret) => vault.service.reveal(&item.id, secret, unix_seconds()),
+        ItemField::Secret(secret) => vault.service.reveal(&item.id, secret, unix_now()),
     };
     let revealed = match revealed {
         Ok(Some(revealed)) => revealed,
@@ -617,9 +623,7 @@ fn list_from(
     if let Some(search) = search.map(str::to_lowercase).filter(|search| !search.is_empty()) {
         items.retain(|item| matches_search(item, &search));
     }
-    items.sort_by(|one, other| {
-        (one.name.to_lowercase(), &one.id).cmp(&(other.name.to_lowercase(), &other.id))
-    });
+    items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
     Ok(items.into_iter().map(listed).collect())
 }
 
@@ -794,6 +798,37 @@ mod tests {
             find_item(&items, "item-3").map(|item| item.item_type).ok(),
             Some(ItemType::SecureNote)
         );
+    }
+
+    #[test]
+    fn the_items_that_may_be_named_answer_as_the_whole_list_does() {
+        let items = [
+            login_item("0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10", "GitHub"),
+            login_item("0b9c1a6e-ffff-4000-8000-000000000001", "github"),
+            login_item("7f1e2d3c-0000-4000-8000-000000000002", "Mail"),
+            login_item("7f1e2d3c-0000-4000-8000-000000000003", "0b9c1a6e"),
+        ];
+        let outcome = |items: &[VaultItem], asked: &str| {
+            find_item(items, asked)
+                .map(|item| item.id.clone())
+                .map_err(|refusal| (refusal.reason, refusal.error.message))
+        };
+        for asked in [
+            "0B9C1A6E-5F43-4D0A-9C1E-2A7F3B8D4E10",
+            "0b9c1a6e",
+            "0b9c1a6e-5f",
+            "7f1e2d3c",
+            "GITHUB",
+            "mail",
+            "0b9c1a6",
+            "nothing",
+        ] {
+            let taken = may_be_named(asked);
+            let kept: Vec<VaultItem> =
+                items.iter().filter(|item| taken(&item.id, &item.name)).cloned().collect();
+            assert!(kept.len() < items.len(), "(asked {asked:?}): expected others left out");
+            assert_eq!(outcome(&kept, asked), outcome(&items, asked), "(asked {asked:?})");
+        }
     }
 
     #[test]

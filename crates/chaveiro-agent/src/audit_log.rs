@@ -264,9 +264,43 @@ impl AuditLog {
     /// The last `limit` records, oldest first, reading rotated files as needed. Lines
     /// that do not parse are skipped: a log cut short by a crash still reads.
     pub fn recent(&self, limit: usize) -> io::Result<Vec<AuditRecord>> {
+        // A client that follows the log asks again after every record, and signatures wait
+        // for the lock: take every line for a record while reading, and parse afterwards.
+        let mut tails: Vec<Vec<Vec<u8>>> = Vec::new();
+        self.read_tails(limit, |lines| {
+            let count = lines.len();
+            tails.push(lines);
+            count
+        })?;
+        let lines: usize = tails.iter().map(Vec::len).sum();
+        let mut newest_first: Vec<Vec<AuditRecord>> =
+            tails.iter().map(|tail| records_of(tail)).collect();
+        if newest_first.iter().map(Vec::len).sum::<usize>() < lines {
+            // A line that is no record leaves room for one more from an older file, so a
+            // damaged log is read again, counting records.
+            newest_first.clear();
+            self.read_tails(limit, |lines| {
+                let records = records_of(&lines);
+                let count = records.len();
+                newest_first.push(records);
+                count
+            })?;
+        }
+        let mut records: Vec<AuditRecord> = newest_first.into_iter().rev().flatten().collect();
+        let excess = records.len().saturating_sub(limit);
+        records.drain(..excess);
+        Ok(records)
+    }
+
+    /// Hands `keep` the last lines of the current file and then of each older one, until
+    /// the counts it returns reach `limit`.
+    fn read_tails(
+        &self,
+        limit: usize,
+        mut keep: impl FnMut(Vec<Vec<u8>>) -> usize,
+    ) -> io::Result<()> {
         // Keep new records out while reading, so a rotation cannot move a file mid-read.
         let _open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut newest_first: Vec<Vec<AuditRecord>> = Vec::new();
         let mut count = 0;
         let files = std::iter::once(self.path.clone())
             .chain((1..=self.limits.rotated_files).map(|index| self.rotated_path(index)));
@@ -279,19 +313,10 @@ impl AuditLog {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            // Only the end of the file is read: a client that follows the log asks again
-            // after every record, and signatures wait for this lock.
-            let records: Vec<AuditRecord> = last_lines(&mut file, limit - count)?
-                .iter()
-                .filter_map(|line| serde_json::from_slice(line).ok())
-                .collect();
-            count += records.len();
-            newest_first.push(records);
+            // Only the end of the file is read.
+            count += keep(last_lines(&mut file, limit - count)?);
         }
-        let mut records: Vec<AuditRecord> = newest_first.into_iter().rev().flatten().collect();
-        let excess = records.len().saturating_sub(limit);
-        records.drain(..excess);
-        Ok(records)
+        Ok(())
     }
 
     /// Reads every file kept, oldest first, and reports each place where a line does not
@@ -351,6 +376,11 @@ impl AuditLog {
     }
 }
 
+/// The records among `lines`; a line that is not one is left out.
+fn records_of(lines: &[Vec<u8>]) -> Vec<AuditRecord> {
+    lines.iter().filter_map(|line| serde_json::from_slice(line).ok()).collect()
+}
+
 /// The last component of `path`, for naming a file in a report.
 fn file_name_of(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
@@ -377,20 +407,22 @@ const TAIL_BLOCK_BYTES: u64 = 64 * 1024;
 /// counts as a line; empty lines do not.
 fn last_lines<F: Read + Seek>(file: &mut F, wanted: usize) -> io::Result<Vec<Vec<u8>>> {
     let mut start = file.seek(SeekFrom::End(0))?;
-    // The bytes from `start` to the end of the file.
-    let mut tail: Vec<u8> = Vec::new();
+    // What was read from `start` to the end of the file, the last block first.
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
     // A line is whole once the line end before it was read, or the file starts with it:
     // one more line end than lines wanted, to be sure of the first of them.
-    let enough = |tail: &[u8]| tail.iter().filter(|&&byte| byte == b'\n').count() > wanted;
-    while start > 0 && !enough(&tail) {
+    let mut line_ends = 0;
+    while start > 0 && line_ends <= wanted {
         let block = TAIL_BLOCK_BYTES.min(start);
         start -= block;
         file.seek(SeekFrom::Start(start))?;
         let mut read = vec![0; usize::try_from(block).map_err(io::Error::other)?];
         file.read_exact(&mut read)?;
-        read.extend_from_slice(&tail);
-        tail = read;
+        line_ends += read.iter().filter(|&&byte| byte == b'\n').count();
+        blocks.push(read);
     }
+    blocks.reverse();
+    let tail = blocks.concat();
     let mut lines: Vec<&[u8]> = tail.split(|&byte| byte == b'\n').collect();
     if start > 0 {
         // The first piece began before what was read.
@@ -1031,6 +1063,49 @@ mod tests {
             "(10 MB log, 100 records wanted): expected one block read | received: {} bytes",
             file.bytes_read
         );
+    }
+
+    #[test]
+    fn a_tail_of_several_blocks_joins_the_records_split_between_them() {
+        // Numbered lines of a length that does not divide a block, so block edges fall
+        // inside them, and no line end after the last.
+        let line = |index: usize| format!("{index:05}{}", "r".repeat(96));
+        let written: Vec<String> = (0..3_000).map(line).collect();
+        let content = written.join("\n").into_bytes();
+        let block = usize::try_from(TAIL_BLOCK_BYTES).unwrap();
+        assert_ne!(content[content.len() - block - 1], b'\n', "(block edge): expected mid-line");
+        let mut file = CountingFile { content: io::Cursor::new(content), bytes_read: 0 };
+
+        let lines = last_lines(&mut file, 2_000).unwrap();
+
+        assert_eq!(file.bytes_read, 4 * block, "(blocks read): expected four");
+        let expected: Vec<&[u8]> = written[1_000..].iter().map(String::as_bytes).collect();
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn records_of_leaves_out_the_lines_that_are_none() {
+        let temporary = TemporaryLog::new("records-of");
+        let log = AuditLog::open(&temporary.path, AuditLimits::default()).unwrap();
+        log.append(&sign_event("work"), at(1)).unwrap();
+        let written = fs::read(&temporary.path).unwrap();
+        let lines = [b"not json".to_vec(), written.trim_ascii_end().to_vec()];
+        assert_eq!(subjects(&records_of(&lines)), ["work"]);
+    }
+
+    #[test]
+    fn a_damaged_line_leaves_room_for_a_record_of_an_older_file() {
+        let temporary = TemporaryLog::new("damaged-across-files");
+        let limits =
+            AuditLimits { max_file_bytes: 400, rotated_files: 2, ..AuditLimits::default() };
+        let log = AuditLog::open(&temporary.path, limits).unwrap();
+        // Two records fit in a file: key-0 and key-1 are rotated, key-2 is current.
+        for index in 0..3 {
+            log.append(&sign_event(&format!("key-{index}")), at(index)).unwrap();
+        }
+        let mut file = OpenOptions::new().append(true).open(&temporary.path).unwrap();
+        file.write_all(b"not json\n").unwrap();
+        assert_eq!(subjects(&log.recent(2).unwrap()), ["key-1", "key-2"]);
     }
 
     #[test]

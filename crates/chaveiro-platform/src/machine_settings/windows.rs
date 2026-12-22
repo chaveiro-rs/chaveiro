@@ -5,6 +5,8 @@
 //! capabilities. Both read without elevation: the BitLocker WMI class
 //! (`Win32_EncryptableVolume`) needs an administrator, the shell property does not.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::{MachineSetting, SettingReading, SettingState};
@@ -19,6 +21,31 @@ pub trait BitLockerProperty {
     /// # Errors
     /// The shell could not be asked.
     fn protection(&self, volume_root: &str) -> Result<Option<i32>, String>;
+}
+
+/// Asks `property` about each volume once and repeats its answer, for one reading of the
+/// settings: the directories read are normally on one volume, and the shell is slow.
+pub struct OncePerVolume<'a> {
+    property: &'a dyn BitLockerProperty,
+    answers: RefCell<BTreeMap<String, Result<Option<i32>, String>>>,
+}
+
+impl<'a> OncePerVolume<'a> {
+    /// Nothing asked yet.
+    #[must_use]
+    pub fn new(property: &'a dyn BitLockerProperty) -> Self {
+        Self { property, answers: RefCell::new(BTreeMap::new()) }
+    }
+}
+
+impl BitLockerProperty for OncePerVolume<'_> {
+    fn protection(&self, volume_root: &str) -> Result<Option<i32>, String> {
+        self.answers
+            .borrow_mut()
+            .entry(volume_root.to_owned())
+            .or_insert_with(|| self.property.protection(volume_root))
+            .clone()
+    }
 }
 
 /// What the power capabilities say of hibernation.
@@ -260,7 +287,6 @@ mod system {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::path::PathBuf;
 
     use super::*;
@@ -346,6 +372,18 @@ mod tests {
             (reading.state, reading.detail.as_str()),
             (SettingState::Off, r"BitLocker is off on C:\data\")
         );
+    }
+
+    #[test]
+    fn a_volume_is_asked_about_once_however_many_directories_are_on_it() {
+        let shell = FakeBitLockerProperty::answering(Ok(Some(2)));
+        let once = OncePerVolume::new(&shell);
+        let data = FakeVolumeOfPath(Ok(r"D:\".to_owned()));
+        let first = disk_encryption(&on_c(), &once, &state_dir());
+        assert_eq!(disk_encryption(&on_c(), &once, &state_dir()), first);
+        let other = disk_encryption(&data, &once, &state_dir());
+        assert_eq!(other.detail, r"BitLocker is off on D:\");
+        assert_eq!(shell.asked.borrow().as_slice(), [r"C:\", r"D:\"], "(volumes asked about)");
     }
 
     #[test]

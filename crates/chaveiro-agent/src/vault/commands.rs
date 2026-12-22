@@ -6,8 +6,6 @@
 //! The master password is asked for in the daemon's own dialog and never travels over the
 //! control channel: a client can start an unlock, only the user can finish it.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditProcess, AuditSink};
 use chaveiro_core::engine::Prompter;
 use chaveiro_prompt_proto as prompt;
@@ -24,8 +22,8 @@ use super::{
     VaultError, VaultState,
 };
 use crate::control::Caller;
-use crate::daemon::{DaemonState, OpenVault};
-use crate::diagnostics;
+use crate::daemon::{DaemonState, OpenVault, ServedKeys};
+use crate::{diagnostics, unix_now};
 
 /// The vault `caller` asks about: the one it names, or the default one.
 pub(super) fn open_vault<'state>(
@@ -37,15 +35,16 @@ pub(super) fn open_vault<'state>(
 
 /// The vault as the control channel shows it.
 pub(crate) fn status_of(daemon: &DaemonState, vault: &OpenVault) -> VaultStatus {
-    let ssh_keys = daemon
-        .agent
-        .statuses()
-        .iter()
-        .filter(|key| {
-            key.kind == prompt::KeySource::Vault
-                && daemon.serves_key(vault, &key.public.fingerprint)
-        })
-        .count();
+    status_among(daemon, vault, &daemon.served_keys())
+}
+
+/// [`status_of`], for an answer that has read the `served` keys already.
+pub(crate) fn status_among(
+    daemon: &DaemonState,
+    vault: &OpenVault,
+    served: &ServedKeys<'_>,
+) -> VaultStatus {
+    let ssh_keys = served.of_vault(vault).count();
     let (state, account, login_required, reason) = match vault.service.state() {
         VaultState::LoggedOut { reason } => {
             (chaveiro_proto::VaultState::LoggedOut, None, false, reason)
@@ -57,7 +56,7 @@ pub(crate) fn status_of(daemon: &DaemonState, vault: &OpenVault) -> VaultStatus 
             (chaveiro_proto::VaultState::Unlocked, Some(email), login_required, None)
         }
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let now = unix_now();
     let capabilities = vault.service.capabilities();
     VaultStatus {
         server: vault.source.clone(),
@@ -94,7 +93,11 @@ pub(crate) fn status_of(daemon: &DaemonState, vault: &OpenVault) -> VaultStatus 
 
 /// `vault` as a row of `chaveiro status`: its status with its name, lock timer, the
 /// events that lock it, and whether quick unlock is on.
-pub(crate) fn row_of(daemon: &DaemonState, vault: &OpenVault) -> chaveiro_proto::VaultRow {
+pub(crate) fn row_of(
+    daemon: &DaemonState,
+    vault: &OpenVault,
+    served: &ServedKeys<'_>,
+) -> chaveiro_proto::VaultRow {
     let quick_unlock = vault
         .service
         .capabilities()
@@ -103,11 +106,15 @@ pub(crate) fn row_of(daemon: &DaemonState, vault: &OpenVault) -> chaveiro_proto:
         .flatten();
     chaveiro_proto::VaultRow {
         name: vault.name.clone(),
-        status: status_of(daemon, vault),
+        status: status_among(daemon, vault, served),
         lock_after: daemon
             .vault_lock_after(&vault.name)
             .map_or_else(|| "never".to_owned(), chaveiro_core::duration::format_duration),
-        relock_on: daemon.vault_relock_events(vault).iter().map(ToString::to_string).collect(),
+        relock_on: daemon
+            .vault_relock_events(vault, served)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         quick_unlock,
     }
 }
@@ -609,7 +616,7 @@ pub(crate) fn quick_unlock_status_of(
             ),
         )
     })?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let now = unix_now();
     let (enabled, unusable, expires_in_seconds) = match held {
         QuickUnlockStatus::NotEnrolled => (false, None, None),
         QuickUnlockStatus::Enrolled { password_proved_at, .. } => (

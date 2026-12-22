@@ -460,8 +460,8 @@ fn a_suspend_waits_for_the_lock_of_one_vault_that_locks_on_it() {
     accounts.insert("work".into(), Box::new(FakeVaultAccount::locked()));
     let replacements = Replacements { named_vault_accounts: accounts, ..Replacements::default() };
     let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let keys = daemon.agent().statuses();
-    let context = crate::control::note_context_of(daemon.state(), &keys);
+    let served = daemon.state().served_keys();
+    let context = crate::control::note_context_of(daemon.state(), &served);
     assert!(
         !context.everything_locks_on_suspend,
         "(everything locks on suspend): expected false, work does not | received: true"

@@ -355,6 +355,14 @@ impl ReadEntries {
         self.keyed_entries(false).map(|(entry, key)| ssh_key(entry, key)).collect()
     }
 
+    /// The policy [`ReadEntries::ssh_keys`] gives key `item_id`, found by itself.
+    pub(super) fn ssh_key_policy(&self, item_id: &str) -> Option<KeyPolicy> {
+        let index = *self.by_id.get(item_id)?;
+        let entry = &self.entries.get(index)?.shape;
+        let key = self.keys.get(&index)?;
+        (!entry.in_recycle_bin).then(|| ssh_key(entry, key).policy)?
+    }
+
     /// Why each SSH key that cannot be served cannot, by item id.
     pub(super) fn ssh_key_problems(&self) -> BTreeMap<String, String> {
         self.keyed_entries(false)

@@ -717,6 +717,32 @@ fn reveal_names_missing_items_and_fields() {
 }
 
 #[test]
+fn items_are_found_through_the_id_index_and_the_first_of_an_id_wins() {
+    let mut fixture = Fixture::new(false);
+    let ciphers = ["one", "two", "one"]
+        .into_iter()
+        .zip(["First", "Second", "Third"])
+        .map(|(id, name)| {
+            fixture.field_item(id, 1, json!({"name": name, "login": {"username": "u"}}), false)
+        })
+        .collect();
+    let mut vault = fixture.vault(ciphers);
+    let name = |vault: &Vault, id: &str| vault.item(id).map(|item| item.name.clone());
+    assert_eq!(name(&vault, "one").as_deref(), Some("First"), "(id one): expected the first");
+    assert_eq!(name(&vault, "two").as_deref(), Some("Second"));
+    assert_eq!(vault.stored_item("one").unwrap().summary.name, "First");
+    // Nothing else finds an item: a lookup does not walk the list.
+    vault.positions.clear();
+    assert_eq!(name(&vault, "one"), None, "(emptied index): expected no scan to find it");
+    assert!(vault.stored_item("two").is_none());
+    assert!(matches!(vault.item_extras("two"), Err(VaultError::ItemNotFound { .. })));
+    assert!(matches!(
+        vault.reveal("two", SecretField::Password),
+        Err(VaultError::ItemNotFound { .. })
+    ));
+}
+
+#[test]
 fn a_body_that_is_not_a_sync_response_is_malformed() {
     let mut fixture = Fixture::new(false);
     for (body, received) in [

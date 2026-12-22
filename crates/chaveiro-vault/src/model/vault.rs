@@ -84,6 +84,9 @@ pub(crate) struct StoredItem<'a> {
 pub struct Vault {
     keys: SealedAccountKeys,
     items: Vec<Item>,
+    /// Where each id is in `items`; of two items with one id, the first. A listing looks
+    /// each item up several times over.
+    positions: HashMap<String, usize>,
     folders: Vec<Folder>,
     collections: Vec<Collection>,
     warnings: Vec<String>,
@@ -194,10 +197,20 @@ impl Vault {
             .collect();
 
         let reading = ReadingKeys { account, organization_keys };
-        let items = sync.ciphers.into_iter().map(|value| read_item(&reading, value)).collect();
+        let items: Vec<Item> =
+            sync.ciphers.into_iter().map(|value| read_item(&reading, value)).collect();
+        let mut positions = HashMap::with_capacity(items.len());
+        for (position, item) in items.iter().enumerate() {
+            positions.entry(item.summary.id.clone()).or_insert(position);
+        }
         let keys = SealedAccountKeys::seal(reading.account, reading.organization_keys)
             .map_err(VaultError::Sealing)?;
-        Ok(Self { keys, items, folders, collections, warnings })
+        Ok(Self { keys, items, positions, folders, collections, warnings })
+    }
+
+    /// The item with `id`, as held.
+    fn find(&self, id: &str) -> Option<&Item> {
+        self.positions.get(id).and_then(|&position| self.items.get(position))
     }
 
     /// The account's keys, sealed, to open one for a write, a sync or a derived key.
@@ -213,7 +226,7 @@ impl Vault {
     /// The item with `id`.
     #[must_use]
     pub fn item(&self, id: &str) -> Option<&ItemSummary> {
-        self.items.iter().find(|item| item.summary.id == id).map(|item| &item.summary)
+        self.find(id).map(|item| &item.summary)
     }
 
     /// The folders.
@@ -241,11 +254,7 @@ impl Vault {
     /// [`VaultError::ItemNotFound`], [`VaultError::FieldAbsent`] when the item has no such
     /// field, [`VaultError::Unreadable`] when its keys or the field do not decrypt.
     pub fn reveal(&self, id: &str, field: SecretField) -> Result<Zeroizing<String>, VaultError> {
-        let item = self
-            .items
-            .iter()
-            .find(|item| item.summary.id == id)
-            .ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
         let wire = item.wire.as_ref().ok_or_else(|| VaultError::Unreadable {
             id: id.to_owned(),
             reason: unsupported_reason(&item.summary),
@@ -345,21 +354,13 @@ impl Vault {
     /// # Errors
     /// [`VaultError::ItemNotFound`].
     pub fn item_extras(&self, id: &str) -> Result<ItemExtras, VaultError> {
-        let item = self
-            .items
-            .iter()
-            .find(|item| item.summary.id == id)
-            .ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
         Ok(ItemExtras::of_raw(&item.raw))
     }
 
     /// The content of item `id`, of the type `T` is, as an update takes it.
     fn editable_content<T: EditableContent>(&self, id: &str) -> Result<T, VaultError> {
-        let item = self
-            .items
-            .iter()
-            .find(|item| item.summary.id == id)
-            .ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
         let unreadable = |reason: String| VaultError::Unreadable { id: id.to_owned(), reason };
         let wire =
             item.wire.as_ref().ok_or_else(|| unreadable(unsupported_reason(&item.summary)))?;
@@ -386,7 +387,7 @@ impl Vault {
 
     /// Item `id` as stored, for a write.
     pub(crate) fn stored_item(&self, id: &str) -> Option<StoredItem<'_>> {
-        self.items.iter().find(|item| item.summary.id == id).map(|item| StoredItem {
+        self.find(id).map(|item| StoredItem {
             summary: &item.summary,
             wire: item.wire.as_ref(),
             raw: &item.raw,
