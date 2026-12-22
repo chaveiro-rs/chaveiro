@@ -34,7 +34,7 @@ use crate::error::KdbxError;
 use crate::gzip::{gunzip, gzip_compress};
 use crate::limits::ParseLimits;
 use crate::model::SecretBytes;
-use crate::wiped::WipedText;
+use crate::wiped::{WipedText, lossy_text};
 use crate::xml::{Event, XmlReader};
 
 /// An attachment of the pool, with the flags the KDBX 4 inner header gives it.
@@ -92,7 +92,9 @@ impl BinaryPool {
         stream: &mut InnerStream,
         limits: &ParseLimits,
     ) -> Result<PoolBinary, KdbxError> {
-        let mut bytes = decode_base64("attachment", &element.text())?;
+        // Unprotected and uncompressed, the text is the attachment in base64.
+        let text = Zeroizing::new(element.text());
+        let mut bytes = decode_base64("attachment", &text)?;
         let protected = element.flag("Protected");
         if protected {
             stream.apply(&mut bytes)?;
@@ -200,9 +202,12 @@ impl Element {
         })
     }
 
-    /// The text of the element: its character data pieces joined.
+    /// The text of the element: its character data pieces joined, in a buffer made at its
+    /// final size. One that grew would free the smaller ones unwiped.
     pub(crate) fn text(&self) -> String {
-        self.text_pieces().collect()
+        let mut text = String::with_capacity(self.text_len());
+        text.extend(self.text_pieces());
+        text
     }
 
     /// The length of [`Element::text`] in bytes, without copying what may be a secret.
@@ -215,6 +220,32 @@ impl Element {
             Node::Text(text) => Some(text.as_str()),
             Node::Element(_) => None,
         })
+    }
+
+    /// Makes one node of each run of text pieces that follow each other, as comments and
+    /// CDATA sections leave them. Like [`Element::text`], into a buffer of the final size.
+    fn join_text_runs(&mut self) {
+        let is_text = |node: &Node| matches!(node, Node::Text(_));
+        if !self.children.windows(2).any(|pair| pair.iter().all(is_text)) {
+            return;
+        }
+        let mut nodes = std::mem::take(&mut self.children).into_iter().peekable();
+        while let Some(node) = nodes.next() {
+            let Node::Text(first) = node else {
+                self.children.push(node);
+                continue;
+            };
+            let mut run = vec![first];
+            while let Some(Node::Text(next)) = nodes.next_if(is_text) {
+                run.push(next);
+            }
+            let mut joined =
+                Zeroizing::new(String::with_capacity(run.iter().map(|piece| piece.len()).sum()));
+            for piece in &run {
+                joined.push_str(piece);
+            }
+            self.children.push(Node::Text(joined));
+        }
     }
 
     /// Replaces the content with `text`; an empty text leaves the element empty.
@@ -315,23 +346,22 @@ pub(crate) fn parse_tree(
                     attributes: tag
                         .attributes
                         .iter()
-                        .map(|(name, value)| ((*name).to_owned(), value.as_ref().to_owned()))
+                        .map(|(name, value)| ((*name).to_owned(), String::from(&**value)))
                         .collect(),
                     children: Vec::new(),
                 });
             }
             Event::Text(text) => {
+                // Each piece is its own node until the element ends and its size is known.
                 if let Some(top) = open.last_mut() {
-                    match top.children.last_mut() {
-                        Some(Node::Text(existing)) => existing.push_str(&text),
-                        _ => top.children.push(Node::Text(Zeroizing::new(text.into_owned()))),
-                    }
+                    top.children.push(Node::Text(Zeroizing::new(text.into_owned())));
                 }
             }
             Event::End => {
                 let Some(mut element) = open.pop() else {
                     return Err(KdbxError::corrupt("XML document", "an open element", "none"));
                 };
+                element.join_text_runs();
                 if element.has_elements() {
                     // Indentation between child elements is not content.
                     element.children.retain(|node| match node {
@@ -407,15 +437,8 @@ fn decrypt_in_place(value: &mut Element, stream: &mut InnerStream) -> Result<(),
     let text = value.text();
     let mut bytes = decode_base64("protected value", &text)?;
     stream.apply(&mut bytes)?;
-    let raw = std::mem::take(&mut *bytes);
     // Invalid UTF-8 reads as replacement characters, as the reader does.
-    let plain = match String::from_utf8(raw) {
-        Ok(plain) => Zeroizing::new(plain),
-        Err(error) => {
-            let bytes = Zeroizing::new(error.into_bytes());
-            Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned())
-        }
-    };
+    let plain = lossy_text(bytes);
     value.children = if plain.is_empty() { Vec::new() } else { vec![Node::Text(plain)] };
     Ok(())
 }
@@ -811,6 +834,21 @@ mod tests {
         let tree = parse("<a>\n  <b>  padded  </b>\n  <c/>\n</a>").unwrap();
         assert_eq!(tree.children.len(), 2, "(indentation between children): expected none");
         assert_eq!(tree.child_text("b").as_deref(), Some("  padded  "));
+    }
+
+    #[test]
+    fn split_text_joins_into_one_piece_of_its_own_size() {
+        let tree = parse("<a> x<!---->y<![CDATA[ z]]></a>").unwrap();
+        assert_eq!(tree.children.len(), 1, "(split text): expected one node");
+        let text = tree.text();
+        assert_eq!((text.as_str(), text.capacity()), (" xy z", 5));
+
+        // Runs on each side of a child element stay apart, and the space beside an `x` is
+        // part of its run, not indentation.
+        let tree = parse("<a> <!---->x<b/>y<!---->z</a>").unwrap();
+        assert_eq!(tree.children.len(), 3, "(mixed content): expected two runs and an element");
+        let text = tree.text();
+        assert_eq!((text.as_str(), text.capacity()), (" xyz", 4));
     }
 
     #[test]

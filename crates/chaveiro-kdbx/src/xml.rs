@@ -10,11 +10,14 @@
 //! text and attribute values are normalised to `\n` as the XML specification requires.
 //!
 //! The parser borrows the input and allocates only for a text or attribute value that
-//! contains a reference or a carriage return, plus one name stack bounded by the depth cap.
+//! contains a reference or a carriage return, or comes in pieces, plus one name stack
+//! bounded by the depth cap. Those copies are wiped on drop ([`XmlText`]).
 //! It does not validate namespaces, name characters beyond rejecting markup characters, or
 //! the document's encoding: the caller hands it valid UTF-8.
 
-use std::borrow::Cow;
+use std::ops::Deref;
+
+use zeroize::Zeroizing;
 
 use crate::error::KdbxError;
 use crate::limits::MAX_XML_ATTRIBUTES;
@@ -26,18 +29,48 @@ const MAX_ENTITY_BODY: usize = 8;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct StartTag<'a> {
     pub(crate) name: &'a str,
-    pub(crate) attributes: Vec<(&'a str, Cow<'a, str>)>,
+    pub(crate) attributes: Vec<(&'a str, XmlText<'a>)>,
 }
 
 impl StartTag<'_> {
     /// The value of attribute `name`, if present.
     pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
-        self.attributes.iter().find(|(key, _)| *key == name).map(|(_, value)| value.as_ref())
+        self.attributes.iter().find(|(key, _)| *key == name).map(|(_, value)| &**value)
     }
 
     /// True when attribute `name` is the text `True` in any case, as KeePass writes booleans.
     pub(crate) fn flag(&self, name: &str) -> bool {
         self.attribute(name).is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    }
+}
+
+/// Character data or an attribute value: the input itself or, where it had to be rewritten,
+/// a copy. The copy can hold a value the file does not protect, so it is wiped on drop.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum XmlText<'a> {
+    Borrowed(&'a str),
+    Rewritten(Zeroizing<String>),
+}
+
+impl XmlText<'_> {
+    /// The text in a `String` of its own, which the caller wipes if it is a secret. A
+    /// rewritten text moves there, leaving no copy behind.
+    pub(crate) fn into_owned(self) -> String {
+        match self {
+            Self::Borrowed(text) => text.to_owned(),
+            Self::Rewritten(mut text) => std::mem::take(&mut *text),
+        }
+    }
+}
+
+impl Deref for XmlText<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Borrowed(text) => text,
+            Self::Rewritten(text) => text,
+        }
     }
 }
 
@@ -49,7 +82,7 @@ pub(crate) enum Event<'a> {
     /// The closing tag of the innermost open element.
     End,
     /// Character data or a CDATA section. Adjacent pieces arrive as separate events.
-    Text(Cow<'a, str>),
+    Text(XmlText<'a>),
 }
 
 /// Pulls [`Event`]s out of a document.
@@ -189,19 +222,13 @@ impl<'a> XmlReader<'a> {
 
     /// Reads the text of the element just opened, through its closing tag. Child elements
     /// are skipped with their content.
-    pub(crate) fn read_text(&mut self) -> Result<Cow<'a, str>, KdbxError> {
-        let mut text = Cow::Borrowed("");
+    pub(crate) fn read_text(&mut self) -> Result<XmlText<'a>, KdbxError> {
+        let mut pieces = Vec::new();
         loop {
             match self.next_required()? {
-                Event::Text(piece) => {
-                    if text.is_empty() {
-                        text = piece;
-                    } else {
-                        text.to_mut().push_str(&piece);
-                    }
-                }
+                Event::Text(piece) => pieces.push(piece),
                 Event::Start(_) => self.skip_element()?,
-                Event::End => return Ok(text),
+                Event::End => return Ok(join_pieces(pieces)),
             }
         }
     }
@@ -364,7 +391,7 @@ fn check_name(what: &'static str, name: &str) -> Result<(), KdbxError> {
 }
 
 /// Parses `name = "value"` at the start of `text`, returning the pair and what follows.
-fn parse_attribute(text: &str) -> Result<((&str, Cow<'_, str>), &str), KdbxError> {
+fn parse_attribute(text: &str) -> Result<((&str, XmlText<'_>), &str), KdbxError> {
     let name_end = text.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(text.len());
     let (name, after_name) = text.split_at(name_end);
     check_name("XML attribute name", name)?;
@@ -403,11 +430,12 @@ fn parse_attribute(text: &str) -> Result<((&str, Cow<'_, str>), &str), KdbxError
 }
 
 /// Resolves references and line endings in character data or an attribute value.
-fn decode(raw: &str) -> Result<Cow<'_, str>, KdbxError> {
+fn decode(raw: &str) -> Result<XmlText<'_>, KdbxError> {
     if !raw.contains(['&', '\r']) {
-        return Ok(Cow::Borrowed(raw));
+        return Ok(XmlText::Borrowed(raw));
     }
-    let mut decoded = String::with_capacity(raw.len());
+    // No reference is longer than what it stands for, so this does not grow.
+    let mut decoded = Zeroizing::new(String::with_capacity(raw.len()));
     let mut rest = raw;
     while let Some(index) = rest.find(['&', '\r']) {
         let (before, tail) = rest.split_at(index);
@@ -430,7 +458,21 @@ fn decode(raw: &str) -> Result<Cow<'_, str>, KdbxError> {
         rest = after.get(1..).unwrap_or_default();
     }
     decoded.push_str(rest);
-    Ok(Cow::Owned(decoded))
+    Ok(XmlText::Rewritten(decoded))
+}
+
+/// The pieces of a text as one. Several are joined into a buffer made at its final size: one
+/// that grew would free the smaller ones unwiped.
+fn join_pieces(mut pieces: Vec<XmlText<'_>>) -> XmlText<'_> {
+    if pieces.len() <= 1 {
+        return pieces.pop().unwrap_or(XmlText::Borrowed(""));
+    }
+    let length = pieces.iter().map(|piece| piece.len()).sum();
+    let mut joined = Zeroizing::new(String::with_capacity(length));
+    for piece in &pieces {
+        joined.push_str(piece);
+    }
+    XmlText::Rewritten(joined)
 }
 
 fn resolve_reference(body: &str) -> Result<char, KdbxError> {
@@ -458,12 +500,20 @@ fn resolve_reference(body: &str) -> Result<char, KdbxError> {
 }
 
 /// Line-ending normalisation for CDATA, which is otherwise taken literally.
-fn normalise_newlines(text: &str) -> Cow<'_, str> {
-    if text.contains('\r') {
-        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(text)
+fn normalise_newlines(text: &str) -> XmlText<'_> {
+    if !text.contains('\r') {
+        return XmlText::Borrowed(text);
     }
+    // Never longer than the text it comes from, so it does not grow, which `str::replace`
+    // would, freeing what it held unwiped.
+    let mut normalised = Zeroizing::new(String::with_capacity(text.len()));
+    let mut lines = text.split('\r');
+    normalised.push_str(lines.next().unwrap_or_default());
+    for line in lines {
+        normalised.push('\n');
+        normalised.push_str(line.strip_prefix('\n').unwrap_or(line));
+    }
+    XmlText::Rewritten(normalised)
 }
 
 #[cfg(test)]
@@ -485,11 +535,11 @@ mod tests {
             out.push(match event {
                 Event::Start(tag) => {
                     let attributes: Vec<String> =
-                        tag.attributes.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                        tag.attributes.iter().map(|(k, v)| format!("{k}={}", &**v)).collect();
                     format!("<{} {}>", tag.name, attributes.join(" ")).replace(" >", ">")
                 }
                 Event::End => "</>".to_owned(),
-                Event::Text(text) => format!("'{text}'"),
+                Event::Text(text) => format!("'{}'", &*text),
             });
         }
         Ok(out)
@@ -499,6 +549,44 @@ mod tests {
     fn reads_elements_attributes_and_text() {
         let events = events(r#"<a x="1" y='two'><b>hi</b><c/></a>"#).unwrap();
         assert_eq!(events, ["<a x=1 y=two>", "<b>", "'hi'", "</>", "<c>", "</>", "</>"]);
+    }
+
+    #[test]
+    fn the_text_of_an_element_is_its_pieces_in_a_buffer_of_their_size() {
+        let mut reader = XmlReader::new("<a> x<!---->y<b>z</b><![CDATA[ w]]></a>", 16, 100);
+        reader.next_required().unwrap();
+        let text = reader.read_text().unwrap().into_owned();
+        assert_eq!((text.as_str(), text.capacity()), (" xy w", 5));
+
+        let mut reader = XmlReader::new("<a><b/></a>", 16, 100);
+        reader.next_required().unwrap();
+        assert_eq!(&*reader.read_text().unwrap(), "");
+    }
+
+    #[test]
+    fn a_rewritten_text_moves_into_its_owner_without_a_copy() {
+        let rewritten = decode("a &amp; b").unwrap();
+        let block = rewritten.as_ptr();
+        let owned = rewritten.into_owned();
+        assert_eq!(owned, "a & b");
+        assert_eq!(owned.as_ptr(), block, "(rewritten text): expected its own buffer");
+        assert_eq!(decode("plain").unwrap().into_owned(), "plain");
+    }
+
+    #[test]
+    fn every_line_end_becomes_a_line_feed() {
+        for (from, to) in [
+            ("a\r\nb\rc\nd", "a\nb\nc\nd"),
+            ("\r\r\n\n\r", "\n\n\n\n"),
+            ("", ""),
+            ("no line end", "no line end"),
+        ] {
+            let normalised = normalise_newlines(from);
+            assert_eq!(&*normalised, to, "({from:?}): expected {to:?}");
+            if let XmlText::Rewritten(text) = normalised {
+                assert_eq!(text.capacity(), from.len(), "({from:?}): expected one buffer");
+            }
+        }
     }
 
     #[test]
@@ -614,7 +702,7 @@ mod tests {
             XmlReader::new("<r><t>a<![CDATA[b]]>&amp;<x>skipped</x>c</t></r>", 16, 100);
         reader.next_required().unwrap();
         reader.next_required().unwrap();
-        assert_eq!(reader.read_text().unwrap(), "ab&c");
+        assert_eq!(&*reader.read_text().unwrap(), "ab&c");
         assert_eq!(reader.next_required().unwrap(), Event::End);
     }
 

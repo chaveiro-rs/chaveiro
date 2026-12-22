@@ -43,6 +43,10 @@ required-features = ["test-support"]
 name = "no_unwiped_kdbx3_copies"
 required-features = ["test-support"]
 
+[[test]]
+name = "no_unwiped_open_copies"
+required-features = ["test-support"]
+
 [[example]]
 name = "kdf_timing"
 required-features = ["test-support"]
