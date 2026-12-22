@@ -253,8 +253,14 @@ Expand-Archive chaveiro-<version>-x86_64-pc-windows-msvc.zip -DestinationPath $e
 $dir = "$env:LOCALAPPDATA\Programs\chaveiro"
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $env:TEMP\chaveiro\chaveiro-<version>-x86_64-pc-windows-msvc\*.exe $dir
+Copy-Item $env:TEMP\chaveiro\chaveiro-<version>-x86_64-pc-windows-msvc\install-receipt.json $dir
 [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$dir", 'User')
 ```
+
+`install-receipt.json` says the programs came from the zip. A zip install is not replaced in
+place, and with the receipt the update commands say so and name the MSI
+([Upgrade](#upgrade)); without it they only say that they do not know where the install came
+from.
 
 ### Windows installer (MSI)
 
