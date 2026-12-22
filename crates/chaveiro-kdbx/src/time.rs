@@ -12,6 +12,11 @@ use base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT;
 /// Seconds from 0001-01-01 to 1970-01-01.
 const EPOCH_OFFSET_SECONDS: i64 = 62_135_596_800;
 
+// The format's clients keep times in .NET's `DateTime`, which ends with the year 9999.
+const LAST_YEAR: i64 = 9999;
+/// Seconds from 0001-01-01 to the last second of [`LAST_YEAR`].
+const LAST_SECOND: i64 = 315_537_897_599;
+
 /// Seconds since the Unix epoch for `text`, or `None` if it is neither spelling.
 pub(crate) fn parse_time(text: &str) -> Option<i64> {
     let text = text.trim();
@@ -21,7 +26,7 @@ pub(crate) fn parse_time(text: &str) -> Option<i64> {
         let mut raw = [0u8; 12];
         let length = STANDARD_PAD_INDIFFERENT.decode_slice(text.as_bytes(), &mut raw).ok()?;
         let seconds = i64::from_le_bytes(<[u8; 8]>::try_from(raw.get(..length)?).ok()?);
-        seconds.checked_sub(EPOCH_OFFSET_SECONDS)
+        (0..=LAST_SECOND).contains(&seconds).then(|| seconds - EPOCH_OFFSET_SECONDS)
     }
 }
 
@@ -45,7 +50,12 @@ fn parse_iso(text: &str) -> Option<i64> {
         2 => 28,
         _ => return None,
     };
-    if !(1..=days_in_month).contains(&day) || hour > 23 || minute > 59 || second > 60 || year < 1 {
+    if !(1..=LAST_YEAR).contains(&year)
+        || !(1..=days_in_month).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
         return None;
     }
     let days = days_from_civil(year, month, day);
@@ -129,6 +139,44 @@ impl TimeSpelling {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a year too large for the calendar arithmetic overflowed in it.
+    #[test]
+    fn iso_years_the_format_cannot_hold_are_none() {
+        for bad in ["9223372036854775807-01-01T00:00:00Z", "10000-01-01T00:00:00Z"] {
+            assert_eq!(parse_time(bad), None, "({bad:?}): expected a year from 1 to 9999");
+        }
+        assert_eq!(parse_time("9999-12-31T23:59:59Z"), Some(253_402_300_799));
+        assert_eq!(parse_time("0001-01-01T00:00:00Z"), Some(-EPOCH_OFFSET_SECONDS));
+    }
+
+    /// Regression: only the upper end of each part was checked, so a negative one gave a
+    /// wrong time, and a large negative hour overflowed.
+    #[test]
+    fn negative_parts_of_a_time_of_day_are_none() {
+        for bad in [
+            "2024-01-01T-9223372036854775808:00:00Z",
+            "2024-01-01T-1:00:00Z",
+            "2024-01-01T00:-1:00Z",
+            "2024-01-01T00:00:-1Z",
+        ] {
+            assert_eq!(parse_time(bad), None, "({bad:?}): expected no negative part");
+        }
+    }
+
+    /// Regression: a binary time outside those years was read, and was past what a
+    /// `SystemTime` holds.
+    #[test]
+    fn binary_times_the_format_cannot_hold_are_none() {
+        let binary =
+            |seconds: i64| base64::engine::general_purpose::STANDARD.encode(seconds.to_le_bytes());
+        let last = 315_537_897_599;
+        for bad in [i64::MAX, last + 1, -1, i64::MIN] {
+            assert_eq!(parse_time(&binary(bad)), None, "({bad} s): expected 0 to {last} s");
+        }
+        assert_eq!(parse_time(&binary(last)), parse_time("9999-12-31T23:59:59Z"));
+        assert_eq!(parse_time(&binary(0)), parse_time("0001-01-01T00:00:00Z"));
+    }
 
     #[test]
     fn iso_times_convert_to_unix_seconds() {
