@@ -178,15 +178,12 @@ pub fn read_machine_settings(stored_dirs: &[&Path]) -> Vec<SettingReading> {
     }
     #[cfg(windows)]
     {
+        let shell = windows::OncePerVolume::new(&windows::ShellBitLockerProperty);
         vec![
             weakest_reading(
                 MachineSetting::DiskEncryption,
                 stored_dirs.iter().map(|directory| {
-                    windows::disk_encryption(
-                        &windows::SystemVolumes,
-                        &windows::ShellBitLockerProperty,
-                        directory,
-                    )
+                    windows::disk_encryption(&windows::SystemVolumes, &shell, directory)
                 }),
             ),
             windows::hibernation(&windows::SystemPowerCapabilities),

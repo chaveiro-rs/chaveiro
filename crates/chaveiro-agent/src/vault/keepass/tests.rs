@@ -404,6 +404,22 @@ fn the_keys_keeagent_marks_are_served_and_one_with_a_passphrase_opens_with_the_e
 }
 
 #[test]
+fn the_policy_of_one_key_is_the_one_the_list_gives_it() {
+    let scratch = Scratch::new("policy-by-id");
+    scratch.hold_fixture("kdbx4-argon2d-aes.kdbx");
+    let mut account = scratch.account();
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+    let listed = account.ssh_keys();
+    assert!(!listed.is_empty(), "(keys): expected some");
+    for key in &listed {
+        assert_eq!(account.ssh_key_policy(&key.id), key.policy, "({})", key.name);
+    }
+    assert_eq!(account.ssh_key_policy("no-such-item"), None);
+    account.lock();
+    assert_eq!(account.ssh_key_policy(&listed[0].id), None, "(locked): expected no policy");
+}
+
+#[test]
 fn a_locked_database_lists_the_keys_it_held_and_none_of_what_they_may_do() {
     let scratch = Scratch::new("remembered");
     scratch.hold_fixture("kdbx4-argon2d-aes.kdbx");

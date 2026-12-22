@@ -110,6 +110,36 @@ struct Ended {
     kdf_changed: bool,
 }
 
+/// Records how the login of `email` ended and answers it.
+fn finish_login(
+    state: &DaemonState,
+    vault: &OpenVault,
+    caller: &Caller<'_>,
+    email: &str,
+    ended: Ended,
+) -> Result<VaultStatus, ControlError> {
+    let accepted = ended.outcome == QuestionOutcome::Accepted;
+    if ended.outcome.is_worth_recording() {
+        state.audit.record(AuditEvent {
+            reason: ended.outcome.audit_reason().map(str::to_owned),
+            approval: accepted.then(|| ended.approval.to_owned()),
+            ..vault_event(AuditAction::Login, audit_outcome_of(&ended.outcome), email, caller)
+        });
+    }
+    record_lock_applied_by_login(state, vault);
+    // A login that failed late may have replaced what the device holds all the same.
+    state.rebuild_keys();
+    if accepted {
+        return Ok(status_of(state, vault));
+    }
+    let asker = state.agent.prompter_with(caller.terminal);
+    let mut error = not_answered("vault login", ended.wanted, ended.outcome, asker);
+    if ended.kdf_changed {
+        error.code = ErrorCode::KdfChanged;
+    }
+    Err(error)
+}
+
 /// Runs the dialogs of one login against the server.
 fn converse(
     state: &DaemonState,
@@ -229,26 +259,7 @@ pub(crate) fn login(
     }
 
     let ended = converse(state, vault, caller, &email, accept_kdf_change);
-    let accepted = ended.outcome == QuestionOutcome::Accepted;
-    if ended.outcome.is_worth_recording() {
-        state.audit.record(AuditEvent {
-            reason: ended.outcome.audit_reason().map(str::to_owned),
-            approval: accepted.then(|| ended.approval.to_owned()),
-            ..vault_event(AuditAction::Login, audit_outcome_of(&ended.outcome), &email, caller)
-        });
-    }
-    record_lock_applied_by_login(state, vault);
-    // A login that failed late may have replaced what the device holds all the same.
-    state.rebuild_keys();
-    if accepted {
-        return Ok(status_of(state, vault));
-    }
-    let asker = state.agent.prompter_with(caller.terminal);
-    let mut error = not_answered("vault login", ended.wanted, ended.outcome, asker);
-    if ended.kdf_changed {
-        error.code = ErrorCode::KdfChanged;
-    }
-    Err(error)
+    finish_login(state, vault, caller, &email, ended)
 }
 
 /// What the audit log names as the approval of an API key login: the key proved who the
@@ -384,25 +395,13 @@ pub(crate) fn login_with_api_key(
                 }
             }
         });
-    let accepted = outcome == QuestionOutcome::Accepted;
-    if outcome.is_worth_recording() {
-        state.audit.record(AuditEvent {
-            reason: outcome.audit_reason().map(str::to_owned),
-            approval: accepted.then(|| API_KEY_APPROVAL.to_owned()),
-            ..vault_event(AuditAction::Login, audit_outcome_of(&outcome), &email, caller)
-        });
-    }
-    record_lock_applied_by_login(state, vault);
-    state.rebuild_keys();
-    if accepted {
-        return Ok(status_of(state, vault));
-    }
-    let asker = state.agent.prompter_with(caller.terminal);
-    let mut error = not_answered("vault login", "the master password", outcome, asker);
-    if kdf_changed.get() {
-        error.code = ErrorCode::KdfChanged;
-    }
-    Err(error)
+    let ended = Ended {
+        outcome,
+        wanted: "the master password",
+        approval: API_KEY_APPROVAL,
+        kdf_changed: kdf_changed.get(),
+    };
+    finish_login(state, vault, caller, &email, ended)
 }
 
 /// The account the device holds, if any.
@@ -415,7 +414,11 @@ fn held_account(vault: &OpenVault) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use chaveiro_ssh::agent::Requester;
+
     use super::*;
+    use crate::daemon::tests::{Sandbox, VAULT_SECTION, start_with_vault};
+    use crate::vault::tests::FakeVaultAccount;
 
     fn response(secret: Option<&str>) -> prompt::PromptResponse {
         prompt::PromptResponse {
@@ -426,6 +429,40 @@ mod tests {
             burst: false,
             quick_unlock: None,
         }
+    }
+
+    #[test]
+    fn a_refused_login_is_recorded_for_its_account_and_keeps_why_it_stopped() {
+        let sandbox = Sandbox::new("login-finish", VAULT_SECTION);
+        let daemon = start_with_vault(&sandbox, "deny", FakeVaultAccount::logged_out());
+        let state = daemon.state();
+        let vault = state.vault_for(None).unwrap();
+        let requester = Requester::default();
+        let caller = Caller {
+            requester: &requester,
+            hung_up: &|| false,
+            terminal: None,
+            window: false,
+            vault: None,
+            audit_vault: None,
+        };
+        let ended = Ended {
+            outcome: QuestionOutcome::Denied,
+            wanted: "the code",
+            approval: "master-password+code",
+            kdf_changed: true,
+        };
+
+        let error = finish_login(state, vault, &caller, "ana@example.com", ended).unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::KdfChanged, "received: {error}");
+        let audit = std::fs::read_to_string(sandbox.options.paths.audit_log()).unwrap();
+        assert!(
+            audit.contains(r#""action":"login","outcome":"denied""#)
+                && audit.contains("ana@example.com")
+                && !audit.contains("master-password+code"),
+            "(audit): expected a denied login with no approval | received: {audit}"
+        );
     }
 
     #[test]

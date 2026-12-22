@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use chaveiro_core::policy::KeyPolicy;
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::{CredentialStore, MAX_SECRET_LENGTH};
 use chaveiro_vault::account::{
@@ -444,6 +445,12 @@ impl VaultAccount for ClientAccount {
             .collect()
     }
 
+    fn ssh_key_policy(&self, item_id: &str) -> Option<KeyPolicy> {
+        // Listed are the SSH key items outside the trash; a locked vault knows no policy.
+        let item = self.account.vault()?.item(item_id).filter(|item| !item.deleted)?;
+        Some(item.ssh_key.as_ref()?.policy.clone())
+    }
+
     fn ssh_key_certificates(&self) -> BTreeMap<String, String> {
         let Some(vault) = self.account.vault() else {
             return BTreeMap::new();
@@ -495,21 +502,24 @@ impl VaultAccount for ClientAccount {
     }
 
     fn items(&self) -> Result<Vec<VaultItem>, VaultError> {
-        let vault = self.account.vault().ok_or_else(|| locked("vault items"))?;
-        let folders = vault.folders();
-        Ok(vault
-            .items()
-            .filter(|item| !item.deleted)
-            .map(|item| vault_item(vault, item, folders))
-            .collect())
+        self.items_matching(false, &|_, _| true)
     }
 
     fn trashed_items(&self) -> Result<Vec<VaultItem>, VaultError> {
-        let vault = self.account.vault().ok_or_else(|| locked("vault trash"))?;
+        self.items_matching(true, &|_, _| true)
+    }
+
+    fn items_matching(
+        &self,
+        trashed: bool,
+        wanted: &dyn Fn(&str, &str) -> bool,
+    ) -> Result<Vec<VaultItem>, VaultError> {
+        let what = if trashed { "vault trash" } else { "vault items" };
+        let vault = self.account.vault().ok_or_else(|| locked(what))?;
         let folders = vault.folders();
         Ok(vault
             .items()
-            .filter(|item| item.deleted)
+            .filter(|item| item.deleted == trashed && wanted(&item.id, &item.name))
             .map(|item| vault_item(vault, item, folders))
             .collect())
     }

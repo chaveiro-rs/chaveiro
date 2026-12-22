@@ -1492,8 +1492,8 @@ fn decrypt_key_file(
 
 /// Refuses a name an SSH key item has, or an `item = "<name>"` entry of the configuration
 /// names. A second item of that name would make such an entry name two items, and the
-/// key it means could no longer be told apart. Matched as [`crate::vault::load_vault_keys`]
-/// matches an entry: exactly.
+/// key it means could no longer be told apart. Matched as
+/// [`crate::vault::load_scoped_vault_keys`] matches an entry: exactly.
 fn check_name_free(
     operation: &str,
     name: &str,

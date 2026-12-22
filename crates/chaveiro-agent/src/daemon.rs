@@ -32,8 +32,8 @@ use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 use chaveiro_proto::{Event, ProblemKind};
 use chaveiro_session::{SessionEvent, SessionMonitor, SuspendWait, SuspendWaitReader};
 use chaveiro_ssh::agent::{
-    Agent, AgentSettings, Approver, Clock, KeyEntry, LOCKED_BY_STOP, SignTiming, SystemClock,
-    lock_event,
+    Agent, AgentSettings, Approver, Clock, KeyEntry, KeyStatus, LOCKED_BY_STOP, SignTiming,
+    SystemClock, lock_event,
 };
 use chaveiro_ssh::hosts::KnownHostsFiles;
 use chaveiro_ssh::key::KeyBacking;
@@ -260,6 +260,28 @@ impl OpenVault {
     /// while its vault is unlocked, so its policy's events and its lock are the vault's.
     pub(crate) fn holds_key(&self, fingerprint: &str) -> bool {
         self.service.holds_public_key(fingerprint)
+    }
+}
+
+/// The served keys as one request reads them. Building the list takes every vault's lock,
+/// so a request builds it once and hands it to each part of its answer.
+pub(crate) struct ServedKeys<'vaults> {
+    pub(crate) all: Vec<KeyStatus>,
+    /// For each of `all`, the vault that serves it; `None` for a key that is no vault's.
+    serving: Vec<Option<&'vaults OpenVault>>,
+}
+
+impl ServedKeys<'_> {
+    /// The keys `vault` serves: its lock, its events and its count of keys are theirs.
+    pub(crate) fn of_vault<'keys>(
+        &'keys self,
+        vault: &'keys OpenVault,
+    ) -> impl Iterator<Item = &'keys KeyStatus> {
+        self.all
+            .iter()
+            .zip(&self.serving)
+            .filter(move |(_, serving)| serving.is_some_and(|serving| std::ptr::eq(serving, vault)))
+            .map(|(key, _)| key)
     }
 }
 
@@ -505,7 +527,16 @@ impl DaemonState {
     /// first whose entries select it, else the first, as [`DaemonState::keys_of`] serves
     /// it.
     pub(crate) fn vault_of_key(&self, fingerprint: &str) -> Option<&OpenVault> {
-        let mut holders = self.vaults.iter().filter(|vault| vault.holds_key(fingerprint));
+        let holders = self.vaults.iter().filter(|vault| vault.holds_key(fingerprint));
+        self.serving_vault(fingerprint, holders)
+    }
+
+    /// Which of `holders`, the vaults that hold the key with `fingerprint`, serves it.
+    fn serving_vault<'a>(
+        &self,
+        fingerprint: &str,
+        mut holders: impl Iterator<Item = &'a OpenVault>,
+    ) -> Option<&'a OpenVault> {
         let first = holders.next()?;
         let Some(second) = holders.next() else { return Some(first) };
         let config = self.config_in_effect();
@@ -518,10 +549,31 @@ impl DaemonState {
         )
     }
 
-    /// Whether `vault` serves the key with `fingerprint`: see [`DaemonState::vault_of_key`].
-    /// Its lock, its events and its count of keys are that vault's.
-    pub(crate) fn serves_key(&self, vault: &OpenVault, fingerprint: &str) -> bool {
-        self.vault_of_key(fingerprint).is_some_and(|serving| std::ptr::eq(serving, vault))
+    /// The served keys, each with the vault that serves it: see
+    /// [`DaemonState::vault_of_key`]. Each vault's keys are read once, however many keys
+    /// there are.
+    pub(crate) fn served_keys(&self) -> ServedKeys<'_> {
+        let all = self.agent.statuses();
+        let held: Vec<(&OpenVault, BTreeSet<String>)> = self
+            .vaults
+            .iter()
+            .map(|vault| (vault, vault.service.public_key_fingerprints()))
+            .collect();
+        let serving = all
+            .iter()
+            .map(|key| {
+                if key.kind != chaveiro_prompt_proto::KeySource::Vault {
+                    return None;
+                }
+                let fingerprint = key.public.fingerprint.as_str();
+                let holders = held
+                    .iter()
+                    .filter(|(_, held)| held.contains(fingerprint))
+                    .map(|(vault, _)| *vault);
+                self.serving_vault(fingerprint, holders)
+            })
+            .collect();
+        ServedKeys { all, serving }
     }
 
     /// How the daemon runs its window, by the configuration in effect.
@@ -558,39 +610,51 @@ impl DaemonState {
 
     /// Whether `event` locks `vault`: its table says so, or one of its keys does. A vault
     /// key is at hand while its vault is unlocked, so the vault is what there is to lock.
-    pub(crate) fn vault_relocks_on(&self, vault: &OpenVault, event: RelockEvent) -> bool {
+    pub(crate) fn vault_relocks_on(
+        &self,
+        vault: &OpenVault,
+        event: RelockEvent,
+        served: &ServedKeys<'_>,
+    ) -> bool {
         let configured = self.vault_setting(&vault.name, |configured| {
             configured.is_some_and(|configured| configured.relock_on.contains(&event))
         });
-        configured
-            || self.agent.statuses().iter().any(|key| {
-                key.kind == chaveiro_prompt_proto::KeySource::Vault
-                    && key.policy.relock_on.contains(&event)
-                    && self.serves_key(vault, &key.public.fingerprint)
-            })
+        configured || served.of_vault(vault).any(|key| key.policy.relock_on.contains(&event))
     }
 
     /// The session events that lock `vault`, as [`DaemonState::vault_relocks_on`] reads
     /// them, in their order.
-    pub(crate) fn vault_relock_events(&self, vault: &OpenVault) -> Vec<RelockEvent> {
+    pub(crate) fn vault_relock_events(
+        &self,
+        vault: &OpenVault,
+        served: &ServedKeys<'_>,
+    ) -> Vec<RelockEvent> {
         [RelockEvent::ScreenLock, RelockEvent::Suspend, RelockEvent::Logout]
             .into_iter()
-            .filter(|event| self.vault_relocks_on(vault, *event))
+            .filter(|event| self.vault_relocks_on(vault, *event, served))
             .collect()
     }
 
     /// Whether `event` locks every vault the daemon has, for a note that everything
     /// locks on a suspend. `None` without a vault.
-    pub(crate) fn every_vault_relocks_on(&self, event: RelockEvent) -> Option<bool> {
+    pub(crate) fn every_vault_relocks_on(
+        &self,
+        event: RelockEvent,
+        served: &ServedKeys<'_>,
+    ) -> Option<bool> {
         (!self.vaults.is_empty())
-            .then(|| self.vaults.iter().all(|vault| self.vault_relocks_on(vault, event)))
+            .then(|| self.vaults.iter().all(|vault| self.vault_relocks_on(vault, event, served)))
     }
 
     /// Whether `event` locks at least one vault the daemon has, for a note on what a
     /// suspend has to wait for. `None` without a vault.
-    pub(crate) fn some_vault_relocks_on(&self, event: RelockEvent) -> Option<bool> {
+    pub(crate) fn some_vault_relocks_on(
+        &self,
+        event: RelockEvent,
+        served: &ServedKeys<'_>,
+    ) -> Option<bool> {
         (!self.vaults.is_empty())
-            .then(|| self.vaults.iter().any(|vault| self.vault_relocks_on(vault, event)))
+            .then(|| self.vaults.iter().any(|vault| self.vault_relocks_on(vault, event, served)))
     }
 
     /// How long the daemon has been running.
@@ -802,7 +866,7 @@ impl DaemonState {
     /// Serves the keys the file names at start: the stricter of it and the baseline, until
     /// an unlock verifies the baseline.
     fn apply_at_start(&self, file: Config, text: Option<String>) {
-        let entries = self.keys_of(&file).entries;
+        let LoadedKeys { entries, problems } = self.keys_of(&file);
         // The keys this run can produce: the key of the vault that seals the baseline, and
         // each key file's with a passphrase. A baseline that waits for another one is never
         // checked.
@@ -827,8 +891,11 @@ impl DaemonState {
             .collect();
         self.baseline.begin(&file, &entries, self.used_before_start, expected_keys, checking_vault);
         self.baseline.set_held_back(self.baseline.is_loosened_by(&file, &entries));
-        drop(entries);
-        self.apply(self.baseline.hold_back_config(file), text, Serving::HeldToBaseline);
+        // The keys judged above are the keys served, unless the baseline holds the settings
+        // they were loaded under to stricter ones.
+        let held = self.baseline.hold_back_config(file.clone());
+        let loaded = (held == file).then_some(LoadedKeys { entries, problems });
+        self.apply_loaded(held, text, loaded, Serving::HeldToBaseline);
     }
 
     /// The configuration in effect.
@@ -844,6 +911,17 @@ impl DaemonState {
     /// Makes `config`, read from `text`, the configuration in effect. Returns how many keys
     /// are served.
     fn apply(&self, config: Config, text: Option<String>, serving: Serving) -> usize {
+        self.apply_loaded(config, text, None, serving)
+    }
+
+    /// [`DaemonState::apply`], with the keys of `config` when the caller loaded them.
+    fn apply_loaded(
+        &self,
+        config: Config,
+        text: Option<String>,
+        loaded: Option<LoadedKeys>,
+        serving: Serving,
+    ) -> usize {
         *self.config_text.lock().unwrap_or_else(PoisonError::into_inner) = text;
         self.language.set(Language::detect(config.agent.language));
         self.screen_capture.store(config.agent.allow_screen_capture, Ordering::Relaxed);
@@ -854,20 +932,20 @@ impl DaemonState {
         self.hosts.set_extra_candidates(forwarded_host_candidates(&config));
         let mut in_effect = self.config.lock().unwrap_or_else(PoisonError::into_inner);
         *in_effect = config;
-        self.serve_keys_of(&in_effect, serving)
+        let loaded = loaded.unwrap_or_else(|| self.keys_of(&in_effect));
+        self.serve_keys(&in_effect, loaded, serving)
     }
 
     /// Builds the key list again from the configuration in effect, after the vault was
     /// unlocked, locked or synced: its keys and their policies depend on that.
     pub(crate) fn rebuild_keys(&self) -> usize {
         let in_effect = self.config.lock().unwrap_or_else(PoisonError::into_inner);
-        self.serve_keys_of(&in_effect, Serving::HeldToBaseline)
+        self.serve_keys(&in_effect, self.keys_of(&in_effect), Serving::HeldToBaseline)
     }
 
-    /// Serves the keys `config` names and the ones the vault holds. The caller holds the
-    /// configuration lock.
-    fn serve_keys_of(&self, config: &Config, serving: Serving) -> usize {
-        let mut loaded = self.keys_of(config);
+    /// Serves `loaded`, the keys `config` names and the ones the vault holds. The caller
+    /// holds the configuration lock.
+    fn serve_keys(&self, config: &Config, mut loaded: LoadedKeys, serving: Serving) -> usize {
         match serving {
             Serving::Approved => self.baseline.adopt(config, &loaded.entries),
             Serving::Edited => self.baseline.adopt_edited(config, &loaded.entries),
@@ -2150,14 +2228,76 @@ fn on_session_event(state: &DaemonState, event: SessionEvent) {
         SessionEvent::Unlocked | SessionEvent::Resumed => return,
     };
     // Asked before the keys lock: a key's policy is read from the list as it stands.
-    let locks_the_vaults: Vec<&OpenVault> =
-        state.vaults.iter().filter(|vault| state.vault_relocks_on(vault, relock)).collect();
+    let served = state.served_keys();
+    let locks_the_vaults: Vec<&OpenVault> = state
+        .vaults
+        .iter()
+        .filter(|vault| state.vault_relocks_on(vault, relock, &served))
+        .collect();
     let locked = state.agent.relock(relock);
     if locked > 0 {
         diagnostics::info(format_args!("{relock}: locked {locked} key(s)"));
     }
     for vault in locks_the_vaults {
         commands::lock_unattended(state, vault, &relock.to_string());
+    }
+}
+
+/// What the changes of one vault set off.
+trait ChangeFollower {
+    /// Builds the key list again.
+    fn rebuild_keys(&mut self);
+
+    /// Tells whoever waits for `change`, the keys being as it left them.
+    fn pass_on(&mut self, change: VaultChange);
+}
+
+/// [`ChangeFollower`] for a vault of the running daemon.
+struct DaemonFollower {
+    state: Arc<DaemonState>,
+    /// Each event names its vault, so a client reads again only that one's items.
+    vault_name: Option<String>,
+    sync_wanted: mpsc::Sender<()>,
+    idle_changed: mpsc::Sender<()>,
+}
+
+impl ChangeFollower for DaemonFollower {
+    fn rebuild_keys(&mut self) {
+        self.state.rebuild_keys();
+        // The rebuild derives the baseline's key from the unlocked vault: from the user
+        // key, opened under its session key, or from a KeePass database's key.
+        chaveiro_core::secret::scrub_stack();
+    }
+
+    fn pass_on(&mut self, change: VaultChange) {
+        // A failed sync changed nothing the idle timer reads.
+        if change != VaultChange::SyncFailed {
+            // What was just unlocked is as old as the last time it was open.
+            if change == VaultChange::Unlocked {
+                let _ = self.sync_wanted.send(());
+            }
+            let _ = self.idle_changed.send(());
+        }
+        self.state.events.publish(&Event::Vault {
+            change: change.on_the_wire(),
+            vault: self.vault_name.clone(),
+        });
+    }
+}
+
+/// Follows `changes` until their sender is gone. The changes waiting together share one
+/// build of the key list, made before any of them is passed on, so that a client that
+/// reads the keys again finds them new.
+fn follow_changes(changes: &mpsc::Receiver<VaultChange>, follower: &mut impl ChangeFollower) {
+    while let Ok(first) = changes.recv() {
+        let waiting: Vec<VaultChange> = std::iter::once(first).chain(changes.try_iter()).collect();
+        // A failed sync changed nothing the keys read.
+        if waiting.iter().any(|change| *change != VaultChange::SyncFailed) {
+            follower.rebuild_keys();
+        }
+        for change in waiting {
+            follower.pass_on(change);
+        }
     }
 }
 
@@ -2178,28 +2318,9 @@ fn follow_vault(
     let vault_name = state.vaults.get(index).map(|vault| vault.name.clone());
     chaveiro_core::secret::scrubbing_thread("vault-changes")
         .spawn(move || {
-            // The sender lives in the vault's service, which the state keeps: the loop
-            // ends with the process.
-            for change in changes {
-                // A failed sync changed nothing the keys or the idle timer read.
-                if change != VaultChange::SyncFailed {
-                    follower.rebuild_keys();
-                    // The rebuild derives the baseline's key from the unlocked vault:
-                    // from the user key, opened under its session key, or from a KeePass
-                    // database's key.
-                    chaveiro_core::secret::scrub_stack();
-                    // What was just unlocked is as old as the last time it was open.
-                    if change == VaultChange::Unlocked {
-                        let _ = sync_wanted.send(());
-                    }
-                    let _ = idle_changed.send(());
-                }
-                // After the keys, so a client that reads them again finds them new.
-                follower.events.publish(&Event::Vault {
-                    change: change.on_the_wire(),
-                    vault: vault_name.clone(),
-                });
-            }
+            let mut follower =
+                DaemonFollower { state: follower, vault_name, sync_wanted, idle_changed };
+            follow_changes(&changes, &mut follower);
         })
         .map_err(StartError::Thread)?;
     let idle_watcher = Arc::clone(state);
@@ -3061,6 +3182,55 @@ pub(crate) mod tests {
 
         drop(ask);
         assert!(!sync_is_due(&wake, never), "(no vault left to ask): expected the loop to end");
+    }
+
+    /// A follower that records what was asked of it, and can make a change while it
+    /// rebuilds.
+    #[derive(Default)]
+    struct RecordingFollower {
+        asked: Vec<String>,
+        during_rebuild: Option<(mpsc::Sender<VaultChange>, VaultChange)>,
+    }
+
+    impl ChangeFollower for RecordingFollower {
+        fn rebuild_keys(&mut self) {
+            self.asked.push("rebuild".to_owned());
+            if let Some((changes, change)) = self.during_rebuild.take() {
+                changes.send(change).unwrap();
+            }
+        }
+
+        fn pass_on(&mut self, change: VaultChange) {
+            self.asked.push(format!("{change:?}"));
+        }
+    }
+
+    #[test]
+    fn changes_that_wait_together_share_one_build_of_the_key_list() {
+        use VaultChange::{Locked, Replaced, SyncFailed, Unlocked};
+
+        let (changed, changes) = mpsc::channel();
+        for change in [Unlocked, Replaced, SyncFailed, Locked] {
+            changed.send(change).unwrap();
+        }
+        // One made during the rebuild is not in that key list: it takes one of its own.
+        let mut follower = RecordingFollower {
+            during_rebuild: Some((changed.clone(), Replaced)),
+            ..RecordingFollower::default()
+        };
+        drop(changed);
+        follow_changes(&changes, &mut follower);
+        assert_eq!(
+            follower.asked,
+            ["rebuild", "Unlocked", "Replaced", "SyncFailed", "Locked", "rebuild", "Replaced"]
+        );
+
+        let (changed, changes) = mpsc::channel();
+        changed.send(SyncFailed).unwrap();
+        drop(changed);
+        let mut follower = RecordingFollower::default();
+        follow_changes(&changes, &mut follower);
+        assert_eq!(follower.asked, ["SyncFailed"], "(failed sync): expected no rebuild");
     }
 
     #[test]

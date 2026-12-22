@@ -33,9 +33,9 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::kdf::{Argon2Variant, KdfComparison, KdfCost, KdfLimits};
+use chaveiro_core::policy::KeyPolicy;
 use chaveiro_core::seal::{MemorySealer, SealError, SealedValue, SealingSession};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::vault_item::SecretField;
@@ -51,6 +51,7 @@ use zeroize::Zeroizing;
 use self::entries::ReadEntries;
 use self::remembered::Remembered;
 use crate::diagnostics;
+use crate::unix_now;
 use crate::vault::{
     FetchedVault, NewerCopyWatch, RevealedSecret, SyncError, VaultAccount, VaultError, VaultFetch,
     VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync,
@@ -541,6 +542,11 @@ impl VaultAccount for KeePassAccount {
         }
     }
 
+    fn ssh_key_policy(&self, item_id: &str) -> Option<KeyPolicy> {
+        // A locked database lists its remembered keys without a policy.
+        self.unlocked.as_ref()?.entries.ssh_key_policy(item_id)
+    }
+
     fn ssh_key_certificates(&self) -> BTreeMap<String, String> {
         self.unlocked
             .as_ref()
@@ -828,10 +834,6 @@ fn stamp_of(database: &Path) -> Option<FileStamp> {
     let file = fs::File::open(database).ok()?;
     let metadata = file.metadata().ok()?;
     Some(FileStamp::of(&file, &metadata))
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// An error of the reader, with the file it is about.

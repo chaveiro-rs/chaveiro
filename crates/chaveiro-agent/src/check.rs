@@ -10,7 +10,6 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::config::{VaultSource, expand_home};
 use chaveiro_core::display_text::without_disguises;
@@ -26,6 +25,7 @@ use crate::keys::load_file_keys;
 use crate::machine_notes::{
     AF_ALG_BACKEND, NoteContext, everything_locks_on_suspend, machine_lines, machine_notes,
 };
+use crate::unix_now;
 use crate::vault::keepass::KeePassAccount;
 
 /// What `--check` found.
@@ -212,10 +212,6 @@ fn install_lines(warnings: &[InstallWarning]) -> String {
         let _ = writeln!(report, "  {}  {}", warning.subject, warning.message);
     }
     report
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// One line for each key that has a certificate or a certificate file that cannot be used,

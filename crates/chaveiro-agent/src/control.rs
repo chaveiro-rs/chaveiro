@@ -25,8 +25,7 @@ use chaveiro_prompt_proto::KeySource;
 use chaveiro_proto::{
     ControlError, DaemonStatus, ErrorCode, Problem, ProblemKind, Request, Response, SshKey,
     SshKeyCertificate, SshKeyCertificateDetails, SshKeyCertificateState, SshKeyPolicy,
-    SshKeyPolicyEdit, SshKeySource, SshKeyState, VaultQuickUnlock, VaultStatus, WipingBufReader,
-    read_request, write_response,
+    SshKeyPolicyEdit, SshKeySource, SshKeyState, WipingBufReader, read_request, write_response,
 };
 use chaveiro_session::SuspendWait;
 use chaveiro_ssh::agent::{
@@ -36,7 +35,7 @@ use chaveiro_ssh::agent::{
 use chaveiro_ssh::certificate::Validity;
 
 use crate::acceptor::accept_each;
-use crate::daemon::{DaemonState, StopReason};
+use crate::daemon::{DaemonState, ServedKeys, StopReason};
 use crate::diagnostics;
 use crate::enclave_keys;
 use crate::events::forward_events;
@@ -217,14 +216,11 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         None
     };
     let caller = &Caller { audit_vault: audit_vault.map(|vault| vault.name.as_str()), ..*caller };
-    let vault = |result: Result<VaultStatus, ControlError>| match result {
-        Ok(status) => Response::Vault(status),
-        Err(error) => Response::Error(error),
-    };
-    let quick_unlock = |result: Result<VaultQuickUnlock, ControlError>| match result {
-        Ok(held) => Response::VaultQuickUnlock(held),
-        Err(error) => Response::Error(error),
-    };
+    let vault = |done| answer(done, Response::Vault);
+    let quick_unlock = |done| answer(done, Response::VaultQuickUnlock);
+    let written = |done| answer(done, Response::VaultWritten);
+    let history_written = |done| answer(done, Response::VaultHistoryWritten);
+    let folder_written = |done| answer(done, Response::VaultFolderWritten);
     match request {
         Request::Status => Response::Status(Box::new(status(state))),
         Request::SshKeys => {
@@ -271,131 +267,112 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             quick_unlock(commands::disable_quick_unlock(state, caller))
         }
         Request::VaultItems { search, prompt } => {
-            match items::list(state, caller, search.as_deref(), *prompt) {
-                Ok(items) => Response::VaultItems { items },
-                Err(error) => Response::Error(error),
-            }
+            answer(items::list(state, caller, search.as_deref(), *prompt), |items| {
+                Response::VaultItems { items }
+            })
         }
         Request::VaultGet { item, field, prompt } => {
-            match items::get(state, caller, item, field, *prompt) {
-                Ok(value) => Response::VaultField(value),
-                Err(error) => Response::Error(error),
-            }
+            answer(items::get(state, caller, item, field, *prompt), Response::VaultField)
         }
-        Request::VaultCreateLogin { login } => {
-            written_or_error(vault_write::create(state, caller, login))
-        }
+        Request::VaultCreateLogin { login } => written(vault_write::create(state, caller, login)),
         Request::VaultEditLogin { item, changes } => {
-            written_or_error(vault_write::edit(state, caller, item, changes))
+            written(vault_write::edit(state, caller, item, changes))
         }
-        Request::VaultTrash { item } => written_or_error(vault_write::trash(state, caller, item)),
-        Request::VaultCreateSshKey { key } => match vault_write::create_ssh_key(state, caller, key)
-        {
-            Ok(created) => Response::VaultSshKeyCreated(created),
-            Err(error) => Response::Error(error),
-        },
-        Request::VaultGeneratePassword { rules } => match vault_write::generate(rules) {
-            Ok(password) => Response::GeneratedPassword { password },
-            Err(error) => Response::Error(error),
-        },
-        Request::VaultKeepassCreate { path, key_file } => {
-            match keepass_commands::create(state, caller, path, key_file.as_deref()) {
-                Ok(created) => Response::KeepassCreated(created),
-                Err(error) => Response::Error(error),
-            }
+        Request::VaultTrash { item } => written(vault_write::trash(state, caller, item)),
+        Request::VaultCreateSshKey { key } => {
+            answer(vault_write::create_ssh_key(state, caller, key), Response::VaultSshKeyCreated)
         }
+        Request::VaultGeneratePassword { rules } => {
+            answer(vault_write::generate(rules), |password| Response::GeneratedPassword {
+                password,
+            })
+        }
+        Request::VaultKeepassCreate { path, key_file } => answer(
+            keepass_commands::create(state, caller, path, key_file.as_deref()),
+            Response::KeepassCreated,
+        ),
         Request::VaultKeepassChangeKey { key_file, remove_key_file, keep_password } => {
             let request = KeyChangeRequest {
                 key_file: key_file.as_deref(),
                 remove_key_file: *remove_key_file,
                 keep_password: *keep_password,
             };
-            match keepass_commands::change_key(state, caller, request) {
-                Ok(changed) => Response::KeepassKeyChanged(changed),
-                Err(error) => Response::Error(error),
-            }
+            answer(
+                keepass_commands::change_key(state, caller, request),
+                Response::KeepassKeyChanged,
+            )
         }
-        Request::VaultApproveSource => match approve_source::approve(state, caller) {
-            Ok(approved) => Response::VaultSourceApproved(approved),
-            Err(error) => Response::Error(error),
-        },
-        Request::VaultMove { item, to, into, picks } => {
-            match move_item::move_item(state, caller, item, to, into.as_deref(), picks) {
-                Ok(moved) => Response::VaultMoved(moved),
-                Err(error) => Response::Error(error),
-            }
+        Request::VaultApproveSource => {
+            answer(approve_source::approve(state, caller), Response::VaultSourceApproved)
         }
-        Request::VaultMergePreview { item, to, into } => {
-            match move_item::merge_preview(state, caller, item, to, into) {
-                Ok(preview) => Response::VaultMergePreview(preview),
-                Err(error) => Response::Error(error),
-            }
+        Request::VaultMove { item, to, into, picks } => answer(
+            move_item::move_item(state, caller, item, to, into.as_deref(), picks),
+            Response::VaultMoved,
+        ),
+        Request::VaultMergePreview { item, to, into } => answer(
+            move_item::merge_preview(state, caller, item, to, into),
+            Response::VaultMergePreview,
+        ),
+        Request::VaultFolders { prompt } => {
+            answer(folders::list(state, caller, *prompt), |folders| Response::VaultFolders {
+                folders,
+            })
         }
-        Request::VaultFolders { prompt } => match folders::list(state, caller, *prompt) {
-            Ok(folders) => Response::VaultFolders { folders },
-            Err(error) => Response::Error(error),
-        },
         Request::VaultFolderRename { folder, name } => {
-            folder_written_or_error(folders::rename(state, caller, folder, name))
+            folder_written(folders::rename(state, caller, folder, name))
         }
         Request::VaultFolderMove { folder, parent } => {
-            folder_written_or_error(folders::move_into(state, caller, folder, parent.as_deref()))
+            folder_written(folders::move_into(state, caller, folder, parent.as_deref()))
         }
         Request::VaultFolderRemove { folder } => {
-            folder_written_or_error(folders::remove(state, caller, folder))
+            folder_written(folders::remove(state, caller, folder))
         }
         Request::VaultFolderRestore { folder } => {
-            folder_written_or_error(folders::restore(state, caller, folder))
+            folder_written(folders::restore(state, caller, folder))
         }
-        Request::VaultTrashEmpty => match empty_trash::empty(state, caller) {
-            Ok(emptied) => Response::VaultTrashEmptied(emptied),
-            Err(error) => Response::Error(error),
-        },
-        Request::VaultHistory { item, prompt } => match history::list(state, caller, item, *prompt)
-        {
-            Ok(versions) => Response::VaultHistory(versions),
-            Err(error) => Response::Error(error),
-        },
+        Request::VaultTrashEmpty => {
+            answer(empty_trash::empty(state, caller), Response::VaultTrashEmptied)
+        }
+        Request::VaultHistory { item, prompt } => {
+            answer(history::list(state, caller, item, *prompt), Response::VaultHistory)
+        }
         Request::VaultHistoryRestore { item, number } => {
-            history_written_or_error(history::restore(state, caller, item, *number))
+            history_written(history::restore(state, caller, item, *number))
         }
         Request::VaultHistoryRemove { item, number } => {
-            history_written_or_error(history::remove(state, caller, item, *number))
+            history_written(history::remove(state, caller, item, *number))
         }
         Request::VaultKeepassSettings { prompt } => {
-            match keepass_settings::show(state, caller, *prompt) {
-                Ok(settings) => Response::VaultKeepassSettings(settings),
-                Err(error) => Response::Error(error),
-            }
+            answer(keepass_settings::show(state, caller, *prompt), Response::VaultKeepassSettings)
         }
-        Request::VaultKeepassSettingsSet { changes } => {
-            match keepass_settings::set(state, caller, changes) {
-                Ok(changed) => Response::VaultKeepassSettingsChanged(changed),
-                Err(error) => Response::Error(error),
-            }
-        }
+        Request::VaultKeepassSettingsSet { changes } => answer(
+            keepass_settings::set(state, caller, changes),
+            Response::VaultKeepassSettingsChanged,
+        ),
         Request::Reload => reload_approval::reload(state, caller),
         Request::Settings => settings_edit::settings(state),
         Request::SettingsSet { settings } => settings_edit::set_settings(state, caller, settings),
         Request::AuditTail { limit } => {
             let limit = usize::try_from((*limit).min(MAX_AUDIT_RECORDS)).unwrap_or(usize::MAX);
-            match state.audit.recent(limit) {
-                Ok(records) => Response::AuditTail { records },
-                Err(error) => Response::Error(ControlError::new(
+            let records = state.audit.recent(limit).map_err(|error| {
+                ControlError::new(
                     ErrorCode::Failed,
                     format!("(audit log): expected a readable log | received: {error}"),
-                )),
-            }
+                )
+            });
+            answer(records, |records| Response::AuditTail { records })
         }
-        Request::AuditVerify => match state.audit.verify_chain() {
-            Ok(breaks) => Response::AuditChain { breaks },
-            Err(error) => Response::Error(ControlError::new(
-                ErrorCode::Failed,
-                format!(
-                    "(audit log): expected files that can be read to check the chain | received: {error}"
-                ),
-            )),
-        },
+        Request::AuditVerify => {
+            let breaks = state.audit.verify_chain().map_err(|error| {
+                ControlError::new(
+                    ErrorCode::Failed,
+                    format!(
+                        "(audit log): expected files that can be read to check the chain | received: {error}"
+                    ),
+                )
+            });
+            answer(breaks, |breaks| Response::AuditChain { breaks })
+        }
         Request::Stop => Response::Stopping,
         // The connection serves it before it gets here: it takes the connection over.
         Request::Watch => Response::Error(ControlError::new(
@@ -403,82 +380,56 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             "(watch): expected it on a control connection of its own | received: it as one \
              request among others",
         )),
-        Request::OpenWindow => match state.window.open(&state.events, state.window_config().tray) {
-            Ok(already) => Response::WindowOpened { already },
-            Err(error) => Response::Error(error),
-        },
+        Request::OpenWindow => {
+            answer(state.window.open(&state.events, state.window_config().tray), |already| {
+                Response::WindowOpened { already }
+            })
+        }
         // A window with a program attached is no window here. `replace` checks only the
         // process's identity again, under its lock, so that a window replaced meanwhile
         // cannot have its successor replaced.
         Request::ReplaceWindow if !caller.window => {
             Response::Error(crate::window::replacement_refused())
         }
-        Request::ReplaceWindow => match state.window.replace(caller.requester, &state.events) {
-            Ok(()) => Response::WindowReplaced,
-            Err(error) => Response::Error(error),
-        },
+        Request::ReplaceWindow => {
+            answer(state.window.replace(caller.requester, &state.events), |()| {
+                Response::WindowReplaced
+            })
+        }
         Request::VaultCreateNote { note } => {
-            written_or_error(vault_write::create_item(state, caller, NewItem::Note(note)))
+            written(vault_write::create_item(state, caller, NewItem::Note(note)))
         }
         Request::VaultCreateCard { card } => {
-            written_or_error(vault_write::create_item(state, caller, NewItem::Card(card)))
+            written(vault_write::create_item(state, caller, NewItem::Card(card)))
         }
         Request::VaultCreateIdentity { identity } => {
-            written_or_error(vault_write::create_item(state, caller, NewItem::Identity(identity)))
+            written(vault_write::create_item(state, caller, NewItem::Identity(identity)))
         }
         Request::VaultEditNote { item, changes } => {
-            written_or_error(vault_write::edit_item(state, caller, item, Changes::Note(changes)))
+            written(vault_write::edit_item(state, caller, item, Changes::Note(changes)))
         }
         Request::VaultEditCard { item, changes } => {
-            written_or_error(vault_write::edit_item(state, caller, item, Changes::Card(changes)))
+            written(vault_write::edit_item(state, caller, item, Changes::Card(changes)))
         }
-        Request::VaultEditIdentity { item, changes } => written_or_error(vault_write::edit_item(
-            state,
-            caller,
-            item,
-            Changes::Identity(changes),
-        )),
+        Request::VaultEditIdentity { item, changes } => {
+            written(vault_write::edit_item(state, caller, item, Changes::Identity(changes)))
+        }
         Request::VaultEditSshKey { item, changes } => {
-            written_or_error(vault_write::edit_item(state, caller, item, Changes::SshKey(changes)))
+            written(vault_write::edit_item(state, caller, item, Changes::SshKey(changes)))
         }
-        Request::VaultRestore { item } => {
-            written_or_error(vault_write::restore(state, caller, item))
-        }
+        Request::VaultRestore { item } => written(vault_write::restore(state, caller, item)),
         Request::VaultTrashed { search, prompt } => {
-            match items::list_trashed(state, caller, search.as_deref(), *prompt) {
-                Ok(items) => Response::VaultItems { items },
-                Err(error) => Response::Error(error),
-            }
+            answer(items::list_trashed(state, caller, search.as_deref(), *prompt), |items| {
+                Response::VaultItems { items }
+            })
         }
     }
 }
 
-/// The answer to a vault write.
-fn written_or_error(written: Result<chaveiro_proto::VaultWritten, ControlError>) -> Response {
-    match written {
-        Ok(written) => Response::VaultWritten(written),
-        Err(error) => Response::Error(error),
-    }
-}
-
-/// The answer to a write to the history of an item.
-fn history_written_or_error(
-    written: Result<chaveiro_proto::VaultHistoryWritten, ControlError>,
-) -> Response {
-    match written {
-        Ok(written) => Response::VaultHistoryWritten(written),
-        Err(error) => Response::Error(error),
-    }
-}
-
-/// The answer to a folder write.
-fn folder_written_or_error(
-    written: Result<chaveiro_proto::VaultFolderWritten, ControlError>,
-) -> Response {
-    match written {
-        Ok(written) => Response::VaultFolderWritten(written),
-        Err(error) => Response::Error(error),
-    }
+/// The response to a request: what `done` holds, in the form `into` gives it, or the
+/// error.
+fn answer<T>(done: Result<T, ControlError>, into: impl FnOnce(T) -> Response) -> Response {
+    done.map_or_else(Response::Error, into)
 }
 
 pub(crate) fn count(number: usize) -> u32 {
@@ -588,8 +539,11 @@ fn helpers_readable_by_the_user(guards: &[Arc<HelperGuard>]) -> Option<bool> {
 /// The machine notes of the status: the settings read now, hibernation only while a suspend
 /// leaves something unlocked, the credential store when it is the files, and whether a
 /// suspend waits for the lock while something locks on it.
-fn machine_notes_of(state: &DaemonState, keys: &[KeyStatus]) -> Vec<chaveiro_proto::MachineNote> {
-    let context = note_context_of(state, keys);
+fn machine_notes_of(
+    state: &DaemonState,
+    served: &ServedKeys<'_>,
+) -> Vec<chaveiro_proto::MachineNote> {
+    let context = note_context_of(state, served);
     let paths = &state.options.paths;
     let readings = read_machine_settings(&[paths.state_dir.as_path(), paths.cache_dir.as_path()]);
     machine_notes::machine_notes(&readings, &context)
@@ -599,13 +553,13 @@ fn machine_notes_of(state: &DaemonState, keys: &[KeyStatus]) -> Vec<chaveiro_pro
 /// every vault does; a suspend waits for the lock as soon as one vault locks on it.
 pub(crate) fn note_context_of(
     state: &DaemonState,
-    keys: &[KeyStatus],
+    served: &ServedKeys<'_>,
 ) -> machine_notes::NoteContext {
     use chaveiro_core::policy::RelockEvent;
-    let relock_on = || keys.iter().map(|key| (key.kind, &key.policy.relock_on));
+    let relock_on = || served.all.iter().map(|key| (key.kind, &key.policy.relock_on));
     machine_notes::NoteContext {
         everything_locks_on_suspend: machine_notes::everything_locks_on_suspend(
-            state.every_vault_relocks_on(RelockEvent::Suspend),
+            state.every_vault_relocks_on(RelockEvent::Suspend, served),
             relock_on(),
         ),
         credential_files: state
@@ -614,7 +568,7 @@ pub(crate) fn note_context_of(
             .find(|vault| vault.credential_store_in_files)
             .and_then(|vault| vault.credential_store.clone()),
         suspend_wait: machine_notes::something_locks_on_suspend(
-            state.some_vault_relocks_on(RelockEvent::Suspend),
+            state.some_vault_relocks_on(RelockEvent::Suspend, served),
             relock_on(),
         )
         .then(|| suspend_wait_of(state)),
@@ -635,7 +589,9 @@ fn suspend_wait_of(state: &DaemonState) -> SuspendWait {
 }
 
 fn status(state: &DaemonState) -> DaemonStatus {
-    let keys = state.agent.statuses();
+    // Read once for every part of the answer that speaks of the keys.
+    let served = state.served_keys();
+    let keys = &served.all;
     let paths = &state.options.paths;
     let baseline = state.baseline.report();
     let mut key_problems = state.problems();
@@ -670,8 +626,10 @@ fn status(state: &DaemonState) -> DaemonStatus {
         // What `chaveiro update apply` must obey: the setting held to the approved one.
         update_install: Some(state.config_in_effect().update.install.as_str().to_owned()),
         // The default vault, or the first, for the clients that read one; then all of them.
-        vault: state.default_or_first_vault().map(|vault| commands::status_of(state, vault)),
-        vaults: state.vaults.iter().map(|vault| commands::row_of(state, vault)).collect(),
+        vault: state
+            .default_or_first_vault()
+            .map(|vault| commands::status_among(state, vault, &served)),
+        vaults: state.vaults.iter().map(|vault| commands::row_of(state, vault, &served)).collect(),
         credential_store: state
             .default_or_first_vault()
             .and_then(|vault| vault.credential_store.clone()),
@@ -679,10 +637,10 @@ fn status(state: &DaemonState) -> DaemonStatus {
             verified: baseline.verified,
             detail: baseline.detail,
         }),
-        machine: machine_notes_of(state, &keys),
+        machine: machine_notes_of(state, &served),
         problems: problems(&key_problems, hardening::problems())
             .into_iter()
-            .chain(certificate_problems(&keys))
+            .chain(certificate_problems(keys))
             .chain(state.helper_guards.iter().filter_map(|guard| guard.problem()))
             .chain(install_problems(&state.helper_guards))
             .collect(),
@@ -708,11 +666,11 @@ pub(crate) fn unknown_key(served: &[KeyStatus], name: &str) -> ControlError {
 }
 
 fn lock(state: &DaemonState, key: Option<&str>, caller: &Caller<'_>) -> Response {
-    let served = state.agent.statuses();
+    let served = state.served_keys();
     if let Some(name) = key
-        && !served.iter().any(|served| served.name == name)
+        && !served.all.iter().any(|served| served.name == name)
     {
-        return Response::Error(unknown_key(&served, name));
+        return Response::Error(unknown_key(&served.all, name));
     }
     let mut locked = state.agent.lock_recording(
         key,
@@ -721,17 +679,11 @@ fn lock(state: &DaemonState, key: Option<&str>, caller: &Caller<'_>) -> Response
     // A vault key is at hand exactly while its vault is unlocked, so locking one means
     // locking that vault, and with it the vault's other keys.
     for vault in &state.vaults {
-        let from_vault = |served: &&KeyStatus| {
-            served.kind == KeySource::Vault && state.serves_key(vault, &served.public.fingerprint)
-        };
-        let asked_for_a_vault_key = served
-            .iter()
-            .filter(from_vault)
-            .any(|served| key.is_none_or(|name| served.name == name));
+        let asked_for_a_vault_key =
+            served.of_vault(vault).any(|served| key.is_none_or(|name| served.name == name));
         if asked_for_a_vault_key && commands::lock_on_request(state, vault, caller) {
             locked += served
-                .iter()
-                .filter(from_vault)
+                .of_vault(vault)
                 .filter(|served| matches!(served.state, KeyState::Unlocked { .. }))
                 .count();
         }
@@ -940,7 +892,9 @@ mod tests {
     use std::fs;
 
     use chaveiro_core::policy::{Gate, KeyPolicy};
-    use chaveiro_proto::{VaultFieldValue, VaultItemType, VaultLoginMethod, VaultState};
+    use chaveiro_proto::{
+        VaultFieldValue, VaultItemType, VaultLoginMethod, VaultState, VaultStatus,
+    };
     use chaveiro_ssh::certificate::testing::{CertificateSpec, certificate_line_for_blob};
     use chaveiro_vault::model::{FieldKind, FieldSummary, SecretField};
 
@@ -2657,6 +2611,49 @@ mod tests {
         assert!(error.message.ends_with("the dialog was denied"), "received: {error}");
     }
 
+    /// Regression: one `status` built the vault's key list several times for every one of
+    /// its keys.
+    #[test]
+    fn a_status_builds_the_key_list_of_a_vault_once() {
+        let sandbox = Sandbox::new("control-status-once", &vault_config());
+        let account = account_with_a_key();
+        let server = account.server();
+        let _daemon = start_with_vault(&sandbox, "deny", account);
+        let mut control = sandbox.control();
+        // Locked, so nothing but the requests reads the list.
+        for request in [Request::Status, Request::VaultStatus, Request::Status] {
+            let before = server.key_lists();
+            control.call(&request).unwrap();
+            assert_eq!(server.key_lists() - before, 1, "({request:?}): expected one key list");
+        }
+    }
+
+    /// Regression: a start loaded the keys once to judge them against the baseline and
+    /// again to serve them.
+    #[test]
+    fn a_start_loads_the_keys_once_when_the_baseline_tightens_nothing() {
+        let sandbox = Sandbox::new("control-start-once", &vault_config());
+        let account = account_with_a_key();
+        let server = account.server();
+        let daemon = start_with_vault(&sandbox, "deny", account);
+        let at_start = server.key_lists();
+
+        daemon.state().rebuild_keys();
+
+        assert_eq!(server.key_lists(), 2 * at_start, "(key lists): expected a start to cost one");
+        assert_eq!(daemon.agent().statuses().len(), 2, "(keys served): the file's and the vault's");
+    }
+
+    #[test]
+    fn an_answer_is_what_the_request_brought_or_its_error() {
+        let found = answer(Ok(true), |already| Response::WindowOpened { already });
+        assert_eq!(found, Response::WindowOpened { already: true });
+
+        let error = ControlError::new(ErrorCode::Failed, "(x): expected y | received: z");
+        let refused = answer(Err(error.clone()), |()| Response::WindowReplaced);
+        assert_eq!(refused, Response::Error(error));
+    }
+
     #[test]
     fn a_logout_takes_the_account_and_its_keys_off_the_device() {
         let sandbox = Sandbox::new("control-logout", &vault_config());
@@ -2840,6 +2837,26 @@ mod tests {
         let error =
             refusal(sandbox.control().call(&Request::VaultItems { search: None, prompt: true }));
         assert_eq!(error.code, ErrorCode::NotApproved);
+    }
+
+    /// Regression: `vault-get` built every item of the vault to read a field of one.
+    #[test]
+    fn a_field_is_read_without_listing_the_whole_vault() {
+        let sandbox = Sandbox::new("control-get-one-item", &vault_config());
+        let account = account_with_items();
+        let server = account.server();
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve"), account);
+        let mut control = sandbox.control();
+
+        for asked in ["item-2", "Mail"] {
+            field_of(control.call(&get(asked, "username")));
+        }
+        let shared = refusal(control.call(&get("GITHUB", "password")));
+        assert!(shared.message.contains("2 of them"), "received: {shared}");
+
+        assert_eq!(server.full_listings(), 0, "(full listings): expected none for a field");
+        control.call(&Request::VaultItems { search: None, prompt: true }).unwrap();
+        assert_eq!(server.full_listings(), 1, "(full listings): expected one for a list");
     }
 
     #[test]

@@ -61,3 +61,29 @@ pub mod update_check;
 pub mod vault;
 pub mod window;
 mod wsl_listeners;
+
+/// Seconds since 1970, 0 for a clock set before it.
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn unix_now_counts_the_seconds_since_1970() {
+        let seconds_of = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let before = seconds_of();
+        let now = super::unix_now();
+        let after = seconds_of();
+        // A clock stepped back between the readings is allowed a minute.
+        let slack = Duration::from_secs(60).as_secs();
+        assert!(
+            (before - slack..=after + slack).contains(&now),
+            "(unix_now): expected seconds between {before} and {after} | received: {now}"
+        );
+    }
+}
