@@ -16,7 +16,7 @@ use chaveiro_gui::catalog::FolderFilter;
 use chaveiro_gui::daemon::{DaemonError, EventFeed};
 use chaveiro_proto::{Request, Response};
 
-use super::headless_display::HeadlessDisplay;
+use super::headless_display::{HeadlessDisplay, OrPanic};
 use super::*;
 
 /// The narrowest the window goes, a middle width and a wide one.
@@ -954,7 +954,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 /// not carry stays English, so each language is checked against what it must read.
 #[test]
 fn the_slint_text_of_the_window_follows_the_language_in_use() {
-    HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    HeadlessDisplay::install().or_panic();
     for (language, expected) in [
         (chaveiro_i18n::Language::English, "Connecting to the agent"),
         (chaveiro_i18n::Language::BrazilianPortuguese, "Conectando ao agente"),
@@ -993,17 +993,15 @@ fn the_field_cursor_stays_on_a_field_of_the_item_shown() {
 }
 
 fn the_field_cursor_stays_on_a_field_of_the_item_shown_in_one_language() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
-    let window =
-        FixtureWindow::open(&display, &directory).unwrap_or_else(|error| panic!("{error}"));
+    let window = FixtureWindow::open(&display, &directory).or_panic();
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
-    let failures =
-        window.field_cursor_stays_within_the_shown_item().unwrap_or_else(|e| panic!("{e}"));
+        .or_panic();
+    let failures = window.field_cursor_stays_within_the_shown_item().or_panic();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -1026,7 +1024,7 @@ fn custom_field_inputs_keep_their_widths_whatever_they_hold() {
 }
 
 fn custom_field_inputs_keep_their_widths_whatever_they_hold_in_one_language() {
-    HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    HeadlessDisplay::install().or_panic();
     let long = "a long value that wants more room than its share of the row ".repeat(3);
     // The shapes a row takes: an item's field with arrows, a new field with none, and a
     // field of the item whose name cannot change.
@@ -1042,15 +1040,13 @@ fn custom_field_inputs_keep_their_widths_whatever_they_hold_in_one_language() {
                 existing,
                 ..ui::CustomRow::default()
             };
-            let empty = custom_input_widths(row_width, row("", "", "Value"))
-                .unwrap_or_else(|error| panic!("{error}"));
+            let empty = custom_input_widths(row_width, row("", "", "Value")).or_panic();
             for (what, held) in [
                 ("a placeholder", row("", "", "Unchanged")),
                 ("short text", row("PIN", "1234", "Unchanged")),
                 ("long text", row(&long, &long, "Unchanged")),
             ] {
-                let widths =
-                    custom_input_widths(row_width, held).unwrap_or_else(|error| panic!("{error}"));
+                let widths = custom_input_widths(row_width, held).or_panic();
                 assert_eq!(
                     widths, empty,
                     "(custom row, {shape}, {row_width} px, {what}): expected the input widths \
@@ -1070,14 +1066,14 @@ fn custom_field_inputs_keep_their_widths_whatever_they_hold_in_one_language() {
 /// toggle up: a toggle that came up later would change the pictures a test compares.
 fn unlocked_vault_window(display: &HeadlessDisplay) -> FixtureWindow<'_> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
-    let window = FixtureWindow::open(display, &directory).unwrap_or_else(|error| panic!("{error}"));
+    let window = FixtureWindow::open(display, &directory).or_panic();
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked
                 && app.get_item_count() > 0
                 && app.get_quick_unlock_shown()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     window
 }
 
@@ -1097,20 +1093,18 @@ fn two_vaults_render_in_the_sidebar_and_in_the_search() {
 fn two_vaults_render_in_the_sidebar_and_in_the_search_in_one_language() {
     use chaveiro_gui::fixture::several_vaults::SeveralVaultsDaemon;
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let open = |name: &str| {
-        FixtureDaemon::open(&fixtures.join(name)).unwrap_or_else(|error| panic!("{error}"))
-    };
+    let open = |name: &str| FixtureDaemon::open(&fixtures.join(name)).or_panic();
     // Home's name is long, as a vault named after a client can be: the sidebar elides it.
     let daemon = SeveralVaultsDaemon::new(vec![
         ("work".into(), open("keepass")),
         ("home-and-the-family-accounts".into(), open("vault")),
         ("archive".into(), open("locked")),
     ])
-    .unwrap_or_else(|message| panic!("{message}"));
-    let window = FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon))
-        .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
+    let window =
+        FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon)).or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     window
@@ -1119,7 +1113,7 @@ fn two_vaults_render_in_the_sidebar_and_in_the_search_in_one_language() {
                 && app.get_screen() == ui::Screen::Unlocked
                 && app.get_vaults().iter().all(|entry| !entry.state.is_empty())
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     assert_eq!(vault_entries(&app), ["work*", "home-and-the-family-accounts", "archive"]);
     let mut failures = window.render_widths("several vaults in the sidebar");
 
@@ -1127,14 +1121,12 @@ fn two_vaults_render_in_the_sidebar_and_in_the_search_in_one_language() {
     window.shell.search("GitHub");
     window
         .settle("search across vaults", |app| app.get_marks_vaults() && app.get_visible_count() > 0)
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     failures.extend(window.render_widths("search across vaults"));
 
     // The locked vault, chosen in the sidebar, shows its lock screen.
     actions.invoke_choose_vault(2);
-    window
-        .settle("archive chosen", |app| app.get_screen() == ui::Screen::Locked)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("archive chosen", |app| app.get_screen() == ui::Screen::Locked).or_panic();
     assert_eq!(vault_entries(&app), ["work", "home-and-the-family-accounts", "archive*"]);
     failures.extend(window.render_widths("a locked vault chosen beside others"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -1150,31 +1142,29 @@ fn move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away() {
 fn move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away_in_one_language() {
     use chaveiro_gui::fixture::several_vaults::SeveralVaultsDaemon;
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let open = |name: &str| {
-        FixtureDaemon::open(&fixtures.join(name)).unwrap_or_else(|error| panic!("{error}"))
-    };
+    let open = |name: &str| FixtureDaemon::open(&fixtures.join(name)).or_panic();
     let daemon = SeveralVaultsDaemon::new(vec![
         ("work".into(), open("keepass")),
         ("home-and-the-family-accounts".into(), open("vault")),
     ])
-    .unwrap_or_else(|message| panic!("{message}"));
-    let window = FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon))
-        .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
+    let window =
+        FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon)).or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     window
         .settle("two vaults unlocked", |app| {
             app.get_vaults().row_count() == 2 && app.get_screen() == ui::Screen::Unlocked
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     actions.invoke_select_row(first_login(&app));
     window
         .settle("a login selected", |app| {
             app.get_has_detail() && app.get_move_targets().row_count() == 1
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let targets: Vec<String> =
         app.get_move_targets().iter().map(|target| target.to_string()).collect();
     assert_eq!(targets, ["home-and-the-family-accounts"]);
@@ -1183,9 +1173,7 @@ fn move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away_in_one_lan
 
     let count = app.get_visible_count();
     actions.invoke_move_item("home-and-the-family-accounts".into());
-    window
-        .settle("the item moved", |app| !app.get_notice().is_empty())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("the item moved", |app| !app.get_notice().is_empty()).or_panic();
     assert_eq!(app.get_visible_count(), count - 1, "(after the move): expected one row fewer");
     let notice = app.get_notice().to_string();
     assert!(
@@ -1198,7 +1186,7 @@ fn move_to_renders_beside_two_unlocked_vaults_and_takes_the_item_away_in_one_lan
 
 #[test]
 fn one_vault_keeps_the_one_vault_entry_and_unmarked_rows() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
     let app = window.window.global::<App>();
     window.shell.search("git");
@@ -1222,10 +1210,9 @@ fn the_search_box_holds_what_filters_the_list_after_a_section_switch() {
 }
 
 fn the_search_box_holds_what_filters_the_list_after_a_section_switch_in_one_language() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
-    let failures =
-        window.search_box_holds_what_filters_the_list().unwrap_or_else(|e| panic!("{e}"));
+    let failures = window.search_box_holds_what_filters_the_list().or_panic();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     // A lock starts clean: the search box is empty, and holds nothing from before when the
@@ -1237,7 +1224,7 @@ fn the_search_box_holds_what_filters_the_list_after_a_section_switch_in_one_lang
         "(before the lock): expected the typed search"
     );
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/locked");
-    let locked = FixtureDaemon::open(&directory).unwrap_or_else(|error| panic!("{error}"));
+    let locked = FixtureDaemon::open(&directory).or_panic();
     window.shell.apply(worker::poll_once(&locked));
     assert_eq!(
         app.get_search_text().as_str(),
@@ -1252,7 +1239,7 @@ fn the_search_box_holds_what_filters_the_list_after_a_section_switch_in_one_lang
 /// leaving it.
 #[test]
 fn the_login_password_reports_the_keyboard_and_the_other_fields_do_not() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
     let actions = window.window.global::<Actions>();
     let reports = Rc::new(RefCell::new(Vec::new()));
@@ -1263,7 +1250,7 @@ fn the_login_password_reports_the_keyboard_and_the_other_fields_do_not() {
     actions.invoke_new_login();
     window
         .settle("new login form", |app| app.get_form_open() && !app.get_form_editing())
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     // Past the password and on; the form has fewer stops than this.
     for _ in 0..12 {
         window.press(slint::platform::Key::Tab);
@@ -1295,7 +1282,7 @@ fn the_login_password_reports_the_keyboard_and_the_other_fields_do_not() {
 /// on Windows, measured) for as long as the code is up.
 #[test]
 fn a_code_counting_down_is_still_between_its_seconds() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
     let daemon = FixtureDaemon::with_scenario(&directory, |scenario| {
         // Gate off, so the code comes without the fixture's dialog.
@@ -1305,9 +1292,9 @@ fn a_code_counting_down_is_still_between_its_seconds() {
         // comes, and that code would come from a worker thread.
         scenario.totp_unix_seconds = Some(1_800_000_000);
     })
-    .unwrap_or_else(|error| panic!("{error}"));
-    let window = FixtureWindow::open_over(&display, "vault".to_owned(), Arc::new(daemon))
-        .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
+    let window =
+        FixtureWindow::open_over(&display, "vault".to_owned(), Arc::new(daemon)).or_panic();
     // The model's time is the display's from here on, so the seconds of the code move only
     // when the test moves the display's clock.
     window.shell.set_clock(Rc::new(display.instant_source()));
@@ -1315,7 +1302,7 @@ fn a_code_counting_down_is_still_between_its_seconds() {
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     window.shell.search("fastmail");
     let totp = window
         .shell
@@ -1331,7 +1318,7 @@ fn a_code_counting_down_is_still_between_its_seconds() {
         .settle("a code shown", |app| {
             app.get_fields().iter().any(|field| field.shown && field.countdown >= 0)
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
 
     // Two ticks of the countdown. The bar eases for 150 ms and a row's background for 100 ms
     // after a refresh; what the bar's old 900 ms easing did was to still be moving between
@@ -1350,7 +1337,7 @@ fn a_code_counting_down_is_still_between_its_seconds() {
     let countdown =
         || window.window.global::<App>().get_fields().iter().map(|field| field.countdown).max();
     let clock = display.hold_clock();
-    display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+    display.render(1040, 680).or_panic();
     let mut seconds_seen = std::collections::BTreeSet::new();
     seconds_seen.extend(countdown());
     for tick in 1..=2 {
@@ -1364,7 +1351,7 @@ fn a_code_counting_down_is_still_between_its_seconds() {
                  {TICK_WITHIN:?} on the display's clock | received: no change after {waited:?}"
             );
             clock.advance(FRAME);
-            display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+            display.render(1040, 680).or_panic();
         }
         let seconds = countdown();
         seconds_seen.extend(seconds);
@@ -1373,7 +1360,7 @@ fn a_code_counting_down_is_still_between_its_seconds() {
         let mut frames_checked = 0;
         while clock.now() - changed_at < WATCHED_FOR {
             clock.advance(FRAME);
-            display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+            display.render(1040, 680).or_panic();
             let animating = window.window.window().has_active_animations();
             eased_at_first.get_or_insert(animating);
             let since_change = clock.now() - changed_at;
@@ -1414,7 +1401,7 @@ fn a_code_counting_down_is_still_between_its_seconds() {
 fn the_shell_follows_the_minimized_state_and_every_sign_of_the_window_being_up_clears_it() {
     use chaveiro_gui::minimized::WindowSignal;
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
     let minimized = || window.shell.model.borrow().minimized();
     let size = WindowSignal::Resized { width: 1040, height: 680 };
@@ -1498,7 +1485,7 @@ fn the_footer_elides_a_long_text_instead_of_running_past_the_pane() {
 }
 
 fn the_footer_elides_a_long_text_instead_of_running_past_the_pane_in_one_language() {
-    HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    HeadlessDisplay::install().or_panic();
     let right_edge = MINIMUM_PANE_WIDTH - FOOTER_PADDING + SLACK;
     let long = long_line(60);
     for (what, counts, message, busy) in [
@@ -1533,7 +1520,7 @@ fn a_long_toast_wraps_inside_its_room_and_a_short_one_stays_a_pill() {
 }
 
 fn a_long_toast_wraps_inside_its_room_and_a_short_one_stays_a_pill_in_one_language() {
-    HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    HeadlessDisplay::install().or_panic();
     let short = "Copied password · clears in 20 s";
     let long = long_line(80);
     let wide = toast_size(short, 2000.0);
@@ -1565,7 +1552,7 @@ fn a_long_toast_and_footer_render_at_the_minimum_window_size() {
 }
 
 fn a_long_toast_and_footer_render_at_the_minimum_window_size_in_one_language() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
     let app = window.window.global::<App>();
     let long = long_line(80);
@@ -1575,7 +1562,7 @@ fn a_long_toast_and_footer_render_at_the_minimum_window_size_in_one_language() {
     app.set_sync_words(long.as_str().into());
     let (width, height) = MINIMUM_SIZE;
     enter(format!("(long toast and footer, {width} x {height})"));
-    let frame = display.render(width, height).unwrap_or_else(|error| panic!("{error}"));
+    let frame = display.render(width, height).or_panic();
     assert!(
         frame.foreground_pixels > 0,
         "(long toast and footer, {width} x {height}): expected something drawn | received: a blank frame"
@@ -1603,7 +1590,7 @@ fn hover_for(
         slint::platform::update_timers_and_animations();
         std::thread::sleep(Duration::from_millis(10));
     }
-    display.render(1040, 680).unwrap_or_else(|error| panic!("{error}")).fingerprint
+    display.render(1040, 680).or_panic().fingerprint
 }
 
 /// Moves the pointer to `(x, y)`, then draws until `wanted` holds for the picture or
@@ -1622,8 +1609,7 @@ fn hover_until(
     let until = Instant::now() + deadline;
     loop {
         slint::platform::update_timers_and_animations();
-        let picture =
-            display.render(1040, 680).unwrap_or_else(|error| panic!("{error}")).fingerprint;
+        let picture = display.render(1040, 680).or_panic().fingerprint;
         if wanted(picture) || Instant::now() >= until {
             return picture;
         }
@@ -1635,9 +1621,9 @@ fn hover_until(
 /// when the deadline passes first.
 #[test]
 fn hover_until_stops_on_the_wanted_picture_or_at_the_deadline() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
-    display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+    display.render(1040, 680).or_panic();
     // The pictures `wanted` saw, in order. Comparing the returned picture with the last one
     // seen checks the contract without assuming the window stays still between two calls: a
     // hover state settling under the pointer once made that comparison flaky.
@@ -1685,15 +1671,13 @@ fn an_icon_only_button_names_itself_on_hover_and_the_hint_leaves_with_the_pointe
 
 fn an_icon_only_button_names_itself_on_hover_and_the_hint_leaves_with_the_pointer_in_one_language()
 {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
     let app = window.window.global::<App>();
     window.window.global::<Actions>().invoke_select_row(first_login(&app));
-    window
-        .settle("detail of the first login", |app| app.get_has_detail())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("detail of the first login", |app| app.get_has_detail()).or_panic();
     // Size the window first: a pointer position means nothing before that.
-    display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+    display.render(1040, 680).or_panic();
     // The copy button of the first field, in the 1040 x 680 window: found in a render of it.
     let (button_x, button_y) = (939.0, 196.0);
     // Away from every button.
@@ -1738,14 +1722,12 @@ fn a_hover_hint_does_not_outlive_the_button_it_named() {
 }
 
 fn a_hover_hint_does_not_outlive_the_button_it_named_in_one_language() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
     let app = window.window.global::<App>();
     window.window.global::<Actions>().invoke_select_row(first_login(&app));
-    window
-        .settle("detail of the first login", |app| app.get_has_detail())
-        .unwrap_or_else(|error| panic!("{error}"));
-    display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+    window.settle("detail of the first login", |app| app.get_has_detail()).or_panic();
+    display.render(1040, 680).or_panic();
     // The copy button of the first field, as in the hover test above.
     let (button_x, button_y) = (939.0, 196.0);
     let soon = hover_for(&display, &window, button_x, button_y, Duration::from_millis(250));
@@ -1760,7 +1742,7 @@ fn a_hover_hint_does_not_outlive_the_button_it_named_in_one_language() {
 
     // The vault locks with the pointer still on the button: the screen under it is swapped.
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/locked");
-    let locked = FixtureDaemon::open(&directory).unwrap_or_else(|error| panic!("{error}"));
+    let locked = FixtureDaemon::open(&directory).or_panic();
     window.shell.apply(worker::poll_once(&locked));
     let corner = (2.0, 2.0);
     let after_the_lock =
@@ -1771,13 +1753,12 @@ fn a_hover_hint_does_not_outlive_the_button_it_named_in_one_language() {
     );
 
     // The same screen from a window that never showed a hint.
-    let reference =
-        FixtureWindow::open(&display, &directory).unwrap_or_else(|error| panic!("{error}"));
+    let reference = FixtureWindow::open(&display, &directory).or_panic();
     reference
         .settle("locked", |app| {
             app.get_screen() == ui::Screen::Locked && app.get_quick_unlock_shown()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let untouched = hover_for(&display, &reference, corner.0, corner.1, Duration::from_millis(700));
     assert_eq!(
         after_the_lock, untouched,
@@ -1797,7 +1778,7 @@ fn every_screen_renders_on_fixture(name: &str, language: chaveiro_i18n::Language
 }
 
 fn walk_every_screen_of_fixture(name: &str, language: chaveiro_i18n::Language) {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name);
     let steps = walk_for(name).unwrap_or_else(|| {
         panic!("(fixture {name}): expected a walk for it in walk_for | received: none")
@@ -1931,8 +1912,7 @@ impl RecordingDaemon {
         latency: Duration,
     ) -> Self {
         Self {
-            inner: FixtureDaemon::with_scenario(directory, adjust)
-                .unwrap_or_else(|error| panic!("{error}")),
+            inner: FixtureDaemon::with_scenario(directory, adjust).or_panic(),
             started: Instant::now(),
             latency,
             calls: std::sync::Mutex::default(),
@@ -2009,7 +1989,7 @@ impl Daemon for RecordingDaemon {
 /// once more (it closes the gap between the first poll and the subscription), not twice.
 #[test]
 fn opening_the_window_asks_the_daemon_for_what_it_shows_once() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let latency = Duration::from_millis(300);
     // The items are asked for when the first status is answered, alongside the keys. The
     // daemon holds the keys' answer until they are, so a window that asked for them only
@@ -2023,12 +2003,12 @@ fn opening_the_window_asks_the_daemon_for_what_it_shows_once() {
         "vault, 300 ms away".to_owned(),
         Arc::clone(&daemon) as Arc<dyn Daemon>,
     )
-    .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let count_of =
         |wanted: &str| daemon.requests().iter().filter(|(_, name)| *name == wanted).count();
     // The list is up; the subscription's own poll follows. Waited for, then given a few
@@ -2067,13 +2047,13 @@ fn quick_unlock_settled(app: &App<'_>, on: bool) -> bool {
 /// and the toolbar draws at every width in each state.
 #[test]
 fn the_quick_unlock_toggle_turns_it_on_and_off_in_the_toolbar() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
-    let daemon = FixtureDaemon::with_scenario(&directory, |scenario| scenario.dialog_ms = 0)
-        .unwrap_or_else(|error| panic!("{error}"));
+    let daemon =
+        FixtureDaemon::with_scenario(&directory, |scenario| scenario.dialog_ms = 0).or_panic();
     let window =
         FixtureWindow::open_over(&display, "vault, quick dialogs".to_owned(), Arc::new(daemon))
-            .unwrap_or_else(|error| panic!("{error}"));
+            .or_panic();
     let actions = window.window.global::<Actions>();
     let off: fn(&App<'_>) -> bool = |app| quick_unlock_settled(app, false);
     let on: fn(&App<'_>) -> bool = |app| quick_unlock_settled(app, true);
@@ -2084,7 +2064,7 @@ fn the_quick_unlock_toggle_turns_it_on_and_off_in_the_toolbar() {
         if click {
             actions.invoke_switch_quick_unlock();
         }
-        window.settle(screen, reached).unwrap_or_else(|error| panic!("{error}"));
+        window.settle(screen, reached).or_panic();
         failures.extend(window.render_widths(screen));
     }
     let app = window.window.global::<App>();
@@ -2101,19 +2081,16 @@ fn the_quick_unlock_toggle_turns_it_on_and_off_in_the_toolbar() {
 /// width of the window with nothing logged by Slint.
 #[test]
 fn a_key_card_shows_its_certificate_and_a_key_without_one_shows_no_line() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/certificates");
-    let window =
-        FixtureWindow::open(&display, &directory).unwrap_or_else(|error| panic!("{error}"));
+    let window = FixtureWindow::open(&display, &directory).or_panic();
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     window.window.global::<Actions>().invoke_show_section(ui::Section::Keys);
-    window
-        .settle("ssh keys", |app| app.get_keys().row_count() > 0)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("ssh keys", |app| app.get_keys().row_count() > 0).or_panic();
 
     let rows = window.window.global::<App>().get_keys();
     let line = |name: &str| {
@@ -2152,15 +2129,14 @@ fn a_key_card_shows_its_certificate_and_a_key_without_one_shows_no_line() {
 /// back.
 #[test]
 fn an_agent_older_than_quick_unlock_shows_no_toggle() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/old-agent");
-    let window =
-        FixtureWindow::open(&display, &directory).unwrap_or_else(|error| panic!("{error}"));
+    let window = FixtureWindow::open(&display, &directory).or_panic();
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     window.pump(Duration::from_millis(300));
     assert!(
         !window.window.global::<App>().get_quick_unlock_shown(),
@@ -2177,21 +2153,20 @@ fn update_words_of_fixture(
     language: chaveiro_i18n::Language,
 ) -> (String, Vec<(String, String)>) {
     chaveiro_i18n::with_language(language, || {
-        let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+        let display = HeadlessDisplay::install().or_panic();
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name);
-        let window =
-            FixtureWindow::open(&display, &directory).unwrap_or_else(|error| panic!("{error}"));
+        let window = FixtureWindow::open(&display, &directory).or_panic();
         window
             .settle("vault list, status read", |app| {
                 app.get_screen() == ui::Screen::Unlocked
                     && app.get_item_count() > 0
                     && !app.get_agent_line().is_empty()
             })
-            .unwrap_or_else(|error| panic!("{error}"));
+            .or_panic();
         window.window.global::<Actions>().invoke_show_section(ui::Section::Settings);
         window
             .settle("settings", |app| app.get_settings_screen() == ui::SettingsScreen::Ready)
-            .unwrap_or_else(|error| panic!("{error}"));
+            .or_panic();
         let failures = window.render_widths("settings");
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         let app = window.window.global::<App>();
@@ -2263,7 +2238,7 @@ fn no_update_says_nothing_in_the_footer_or_on_the_settings_page() {
 /// Slint neither panics nor logs. A text bound to its own width would panic here.
 #[test]
 fn the_quick_unlock_hint_shows_on_hover_whether_the_toggle_is_labelled_or_not() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     display.forget_windows();
     let probe = ui::QuickUnlockToggleProbe::new()
         .unwrap_or_else(|error| panic!("(quick unlock probe): {error}"));
@@ -2317,7 +2292,7 @@ fn the_quick_unlock_hint_shows_on_hover_whether_the_toggle_is_labelled_or_not() 
 fn the_move_to_menu_opens_on_a_click_and_chooses_with_the_keyboard() {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     display.forget_windows();
     let probe =
         ui::MoveToMenuProbe::new().unwrap_or_else(|error| panic!("(move to probe): {error}"));
@@ -2383,7 +2358,7 @@ fn the_move_to_menu_opens_on_a_click_and_chooses_with_the_keyboard() {
 fn the_move_to_menu_offers_a_second_step_where_items_merge() {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     display.forget_windows();
     let probe =
         ui::MoveToMenuProbe::new().unwrap_or_else(|error| panic!("(move to probe): {error}"));
@@ -2478,11 +2453,9 @@ fn the_merge_panel_shows_in_one_language() {
     use chaveiro_gui::fixture::several_vaults::SeveralVaultsDaemon;
     use chaveiro_proto::{SecretText, VaultLogin};
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let open = |name: &str| {
-        FixtureDaemon::open(&fixtures.join(name)).unwrap_or_else(|error| panic!("{error}"))
-    };
+    let open = |name: &str| FixtureDaemon::open(&fixtures.join(name)).or_panic();
     let home = open("vault")
         .holding_login(VaultLogin {
             name: "Intranet".into(),
@@ -2492,25 +2465,25 @@ fn the_merge_panel_shows_in_one_language() {
             uris: vec!["https://intranet.home.example".into()],
             ..VaultLogin::default()
         })
-        .unwrap_or_else(|message| panic!("{message}"));
+        .or_panic();
     let daemon = SeveralVaultsDaemon::new(vec![
         ("work".into(), open("keepass")),
         ("home-and-the-family-accounts".into(), home),
     ])
-    .unwrap_or_else(|message| panic!("{message}"));
-    let window = FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon))
-        .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
+    let window =
+        FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon)).or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     window
         .settle("two vaults unlocked", |app| {
             app.get_vaults().row_count() == 2 && app.get_screen() == ui::Screen::Unlocked
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     actions.invoke_select_row(row_named(&app, ui::Kind::Login, "Intranet"));
     window
         .settle("Intranet selected", |app| app.get_has_detail() && app.get_merge_offered())
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     assert_eq!(app.get_detail_name(), "Intranet");
     let mut failures = window.render_widths("Move to, where items merge");
 
@@ -2578,13 +2551,9 @@ fn the_merge_panel_shows_in_one_language() {
 
     // The keyboard: Down and Up move the selection, Enter compares with the one selected.
     window.press(slint::platform::Key::DownArrow);
-    window
-        .settle("second item selected", |app| app.get_merge_selected() == 1)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("second item selected", |app| app.get_merge_selected() == 1).or_panic();
     window.press(slint::platform::Key::UpArrow);
-    window
-        .settle("first item selected again", |app| app.get_merge_selected() == 0)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("first item selected again", |app| app.get_merge_selected() == 0).or_panic();
     window.press(slint::platform::Key::Return);
     window
         .settle("comparison", |app| {
@@ -2592,7 +2561,7 @@ fn the_merge_panel_shows_in_one_language() {
                 && !app.get_merge_loading()
                 && app.get_merge_rows().row_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let rows: Vec<ui::MergeRow> = app.get_merge_rows().iter().collect();
     let password = rows.iter().position(|row| row.conflict).unwrap_or_else(|| {
         panic!("(comparison): expected a field that differs | received: {rows:?}")
@@ -2607,9 +2576,7 @@ fn the_merge_panel_shows_in_one_language() {
 
     // Back returns to the picker, and Escape does the same from the keyboard.
     actions.invoke_merge_back();
-    window
-        .settle("picker again", |app| !app.get_merge_comparing())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("picker again", |app| !app.get_merge_comparing()).or_panic();
     actions.invoke_merge_compare();
     window
         .settle("comparison again", |app| {
@@ -2617,13 +2584,13 @@ fn the_merge_panel_shows_in_one_language() {
                 && !app.get_merge_loading()
                 && app.get_merge_rows().row_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     window.press(slint::platform::Key::Escape);
     window
         .settle("Escape from the comparison", |app| {
             !app.get_merge_comparing() && app.get_merge_open()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     actions.invoke_merge_compare();
     window
         .settle("comparison a third time", |app| {
@@ -2631,21 +2598,17 @@ fn the_merge_panel_shows_in_one_language() {
                 && !app.get_merge_loading()
                 && app.get_merge_rows().row_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
 
     actions.invoke_merge_pick(i32::try_from(password).unwrap_or(0), 2);
-    window
-        .settle("a pick made", |app| app.get_merge_can_merge())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("a pick made", |app| app.get_merge_can_merge()).or_panic();
     assert_eq!(app.get_merge_rows().row_data(password).map(|row| row.pick), Some(2));
     assert_no_secret("pick made");
     failures.extend(window.render_widths("merge comparison, every pick made"));
 
     let count = app.get_visible_count();
     actions.invoke_merge_confirm();
-    window
-        .settle("merged", |app| !app.get_merge_open() && !app.get_notice().is_empty())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("merged", |app| !app.get_merge_open() && !app.get_notice().is_empty()).or_panic();
     assert_eq!(app.get_visible_count(), count - 1, "(after the merge): expected one row fewer");
     let notice = app.get_notice().to_string();
     assert!(
@@ -2692,7 +2655,7 @@ fn database_window<'display>(
     );
     let window =
         FixtureWindow::open_over(display, name.to_owned(), Arc::clone(&daemon) as Arc<dyn Daemon>)
-            .unwrap_or_else(|error| panic!("{error}"));
+            .or_panic();
     (window, daemon)
 }
 
@@ -2701,13 +2664,13 @@ fn database_window<'display>(
 /// or a sync would ask never reaches the daemon.
 #[test]
 fn an_unlocked_database_the_agent_writes_shows_the_write_controls_and_no_login_or_sync() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let (window, daemon) = database_window(&display, "keepass");
     window
         .settle("database list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     assert!(
@@ -2719,9 +2682,7 @@ fn an_unlocked_database_the_agent_writes_shows_the_write_controls_and_no_login_o
         "(database the agent writes): expected no sync, as it has no server"
     );
     actions.invoke_select_row(first_login(&app));
-    window
-        .settle("database detail", |app| app.get_has_detail())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("database detail", |app| app.get_has_detail()).or_panic();
     assert!(
         app.get_can_edit() && app.get_can_trash(),
         "(database detail): expected Edit and Trash usable on a login"
@@ -2749,7 +2710,7 @@ fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good() {
 }
 
 fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good_in_one_language() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let daemon = RecordingDaemon::over_fixture(
         "keepass",
         |scenario| {
@@ -2765,18 +2726,16 @@ fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good_in_one_
         "keepass".to_owned(),
         Arc::clone(&daemon) as Arc<dyn Daemon>,
     )
-    .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
     window
         .settle("database list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_select_row(first_login(&app));
-    window
-        .settle("database detail", |app| app.get_has_detail())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("database detail", |app| app.get_has_detail()).or_panic();
     assert!(
         app.get_trash_deletes_for_good() && app.get_can_trash(),
         "(database without a recycle bin): expected the trash button on and worded as a delete"
@@ -2785,9 +2744,7 @@ fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good_in_one_
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     actions.invoke_trash_item();
-    window
-        .settle("waiting for the dialog", |app| app.get_write_waiting())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("waiting for the dialog", |app| app.get_write_waiting()).or_panic();
     let waiting = app.get_write_wait_text().to_string();
     let (says_delete, says_trash) = match chaveiro_i18n::language() {
         chaveiro_i18n::Language::BrazilianPortuguese => ("de vez", "lixeira"),
@@ -2802,9 +2759,98 @@ fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good_in_one_
     let failures = window.render_widths("waiting for the dialog, delete for good");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     actions.invoke_withdraw_write();
+    window.settle("withdrawn", |app| !app.get_write_waiting()).or_panic();
+}
+
+/// Escape on a side panel: it withdraws the request while the agent's dialog is up, and
+/// closes the panel otherwise. The merge panel's step back is covered with the merge.
+#[test]
+fn escape_withdraws_while_a_side_panel_waits_and_closes_it_otherwise() {
+    let display = HeadlessDisplay::install().or_panic();
+    let daemon = RecordingDaemon::over_fixture(
+        "keepass",
+        |scenario| {
+            scenario.gate = Some("none".into());
+            // Long enough for Escape to be what ends the wait.
+            scenario.dialog_ms = 60_000;
+        },
+        Duration::ZERO,
+    );
+    let window = FixtureWindow::open_over(
+        &display,
+        "keepass".to_owned(),
+        Arc::clone(&daemon) as Arc<dyn Daemon>,
+    )
+    .or_panic();
     window
-        .settle("withdrawn", |app| !app.get_write_waiting())
-        .unwrap_or_else(|error| panic!("{error}"));
+        .settle("database list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
+        })
+        .or_panic();
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+
+    actions.invoke_folders_open(true);
+    window.settle("folders panel", folders_read).or_panic();
+    let failures = window.render_widths("folders panel");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    actions.invoke_folder_select(folder_row(&app, "Archive", false));
+    actions.invoke_folder_rename_text("Past".into());
+    actions.invoke_folder_change("rename".into());
+    window.settle("waiting for the dialog", |app| app.get_write_waiting()).or_panic();
+    window.press(slint::platform::Key::Escape);
+    window
+        .settle("Escape while waiting", |app| !app.get_write_waiting() && app.get_folders_open())
+        .or_panic();
+    window.press(slint::platform::Key::Escape);
+    window.settle("Escape on the folders panel", |app| !app.get_folders_open()).or_panic();
+
+    actions.invoke_select_row(row_named(&app, ui::Kind::Login, "Intranet"));
+    window
+        .settle("Intranet selected", |app| app.get_has_detail() && app.get_history_offered())
+        .or_panic();
+    actions.invoke_history_open(true);
+    window
+        .settle("history panel", |app| app.get_history_open() && !app.get_history_loading())
+        .or_panic();
+    let failures = window.render_widths("history panel");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    window.press(slint::platform::Key::Escape);
+    window.settle("Escape on the history panel", |app| !app.get_history_open()).or_panic();
+}
+
+#[test]
+fn a_closed_form_leaves_no_typed_text_in_the_window() {
+    let display = HeadlessDisplay::install().or_panic();
+    let daemon = RecordingDaemon::over_fixture("keepass", |_| {}, Duration::ZERO);
+    let window = FixtureWindow::open_over(
+        &display,
+        "keepass".to_owned(),
+        Arc::clone(&daemon) as Arc<dyn Daemon>,
+    )
+    .or_panic();
+    window.settle("database list", |app| app.get_screen() == ui::Screen::Unlocked).or_panic();
+    let app = window.window.global::<App>();
+    let actions = window.window.global::<Actions>();
+    type Open = fn(&Actions<'_>);
+    let forms: [(&str, Open); 2] = [
+        ("login", |actions| actions.invoke_new_login()),
+        ("card", |actions| actions.invoke_new_item("card".into())),
+    ];
+    for (form, open) in forms {
+        open(&actions);
+        window.settle(form, |app| app.get_form_open()).or_panic();
+        actions.invoke_form_text("name".into(), 0, "Draft".into());
+        actions.invoke_form_text("folder".into(), 0, "Past".into());
+        window.settle(form, |app| app.get_form_name() == "Draft").or_panic();
+        let typed = (app.get_form_folder(), app.get_form_can_save());
+        assert_eq!(typed, ("Past".into(), true), "({form} form, typed): expected it shown");
+        actions.invoke_form_cancel();
+        window.settle(form, no_form).or_panic();
+        let left = (app.get_form_name(), app.get_form_folder(), app.get_form_waiting());
+        let empty = (SharedString::new(), SharedString::new(), false);
+        assert_eq!(left, empty, "({form} form, closed): expected no typed text left");
+    }
 }
 
 /// The narrowest the detail pane gets: the list stops 361 px short of the pane, less its
@@ -2819,7 +2865,7 @@ fn the_folder_actions_fit_the_narrowest_detail_pane() {
 }
 
 fn the_folder_actions_fit_the_narrowest_detail_pane_in_one_language() {
-    HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    HeadlessDisplay::install().or_panic();
     for deletes_for_good in [false, true] {
         let probe = ui::FolderLinesProbe::new()
             .unwrap_or_else(|error| panic!("(folder lines probe): {error}"));
@@ -2847,13 +2893,13 @@ fn the_folders_panel_shows_its_controls_and_notices_in_each_language() {
 }
 
 fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let (window, _daemon) = database_window(&display, "keepass");
     window
         .settle("database list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     assert!(app.get_folders_offered(), "(database the agent writes): expected the Folders button");
@@ -2861,7 +2907,7 @@ fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     actions.invoke_folders_open(true);
-    window.settle("folders panel", folders_read).unwrap_or_else(|error| panic!("{error}"));
+    window.settle("folders panel", folders_read).or_panic();
     let names: Vec<String> = app.get_folder_rows().iter().map(|row| row.path.to_string()).collect();
     assert_eq!(
         names,
@@ -2872,9 +2918,7 @@ fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     actions.invoke_folder_select(folder_row(&app, "Work", false));
-    window
-        .settle("a folder selected", |app| app.get_folder_selected() >= 0)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("a folder selected", |app| app.get_folder_selected() >= 0).or_panic();
     let (bin_word, delete_word) = match chaveiro_i18n::language() {
         chaveiro_i18n::Language::BrazilianPortuguese => ("lixeira", "apagar de vez"),
         _ => ("recycle bin", "for good"),
@@ -2896,7 +2940,7 @@ fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
     actions.invoke_folder_rename_text("a/b".into());
     window
         .settle("a name with a slash", |app| !app.get_folder_rename_problem().is_empty())
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     assert!(
         !app.get_folder_can_rename(),
         "(name with a slash): expected Rename off | received: on"
@@ -2912,7 +2956,7 @@ fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
                 && !app.get_notice().is_empty()
                 && app.get_folder_selected() >= 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     assert!(
         app.get_notice().contains("Job"),
         "(after the rename): expected the notice to name the new path | received: {}",
@@ -2927,7 +2971,7 @@ fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
         .settle("a folder in the recycle bin", |app| {
             app.get_folder_selected_trashed() && app.get_folder_can_restore()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     assert!(
         app.get_folder_can_restore() && !app.get_folder_can_remove() && !app.get_folder_can_move(),
         "(folder in the recycle bin): expected Restore on, Remove and Move off | received: \
@@ -2950,7 +2994,7 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_each_language() {
 }
 
 fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let daemon = RecordingDaemon::over_fixture(
         "keepass",
         |scenario| {
@@ -2965,18 +3009,18 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
         "keepass".to_owned(),
         Arc::clone(&daemon) as Arc<dyn Daemon>,
     )
-    .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
     window
         .settle("database list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_select_row(row_named(&app, ui::Kind::Login, "Intranet"));
     window
         .settle("Intranet selected", |app| app.get_has_detail() && app.get_history_offered())
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let failures = window.render_widths("detail with the History button");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
@@ -2987,7 +3031,7 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
                 && !app.get_history_loading()
                 && app.get_history_rows().row_count() == 2
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let (password_word, version_word) = match chaveiro_i18n::language() {
         chaveiro_i18n::Language::BrazilianPortuguese => ("senha", "Versão"),
         _ => ("password", "Version"),
@@ -3012,7 +3056,7 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
         .settle("a version selected", |app| {
             app.get_history_selected() == 0 && app.get_history_can_restore()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     assert!(
         app.get_history_restore_note().contains(password_word),
         "(version 1 selected, {}): expected the note to name the password | received: {}",
@@ -3023,9 +3067,7 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     actions.invoke_history_restore();
-    window
-        .settle("restore waiting for the dialog", |app| app.get_write_waiting())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("restore waiting for the dialog", |app| app.get_write_waiting()).or_panic();
     assert!(
         app.get_write_wait_text().contains("Intranet") && !app.get_history_can_restore(),
         "(restore waiting): expected the line to name the item and no second restore | received: {}",
@@ -3036,20 +3078,18 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
     actions.invoke_withdraw_write();
     window
         .settle("restore withdrawn", |app| !app.get_write_waiting() && !app.get_notice().is_empty())
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let failures = window.render_widths("history panel, restore withdrawn");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     actions.invoke_history_open(false);
-    window
-        .settle("history closed", |app| !app.get_history_open())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("history closed", |app| !app.get_history_open()).or_panic();
 
     actions.invoke_show_trash(true);
     window
         .settle("trash", |app| {
             app.get_trash_shown() && app.get_item_count() == 2 && app.get_trash_empty_offered()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     assert!(app.get_can_empty_trash(), "(trash read): expected Empty the recycle bin enabled");
     let failures = window.render_widths("trash with Empty the recycle bin");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -3058,13 +3098,13 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
         .settle("emptying waiting for the dialog", |app| {
             app.get_write_waiting() && app.get_trash_emptying()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let failures = window.render_widths("trash, emptying waiting for the dialog");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     actions.invoke_withdraw_write();
     window
         .settle("emptying withdrawn", |app| !app.get_write_waiting() && !app.get_trash_emptying())
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     drop(window);
 
     // The dialog answers at once: the bin is emptied, and the notice says how much went.
@@ -3073,7 +3113,7 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
         .settle("database list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_show_trash(true);
@@ -3081,13 +3121,13 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
         .settle("trash", |app| {
             app.get_trash_shown() && app.get_item_count() == 2 && app.get_can_empty_trash()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     actions.invoke_empty_trash();
     window
         .settle("bin emptied", |app| {
             app.get_item_count() == 0 && !app.get_notice().is_empty() && !app.get_trash_emptying()
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let (items_word, folder_word) = match chaveiro_i18n::language() {
         chaveiro_i18n::Language::BrazilianPortuguese => ("2 itens", "1 pasta"),
         _ => ("2 items", "1 folder"),
@@ -3117,7 +3157,7 @@ fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good(
 }
 
 fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good_in_one_language() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let daemon = RecordingDaemon::over_fixture(
         "keepass",
         |scenario| {
@@ -3133,20 +3173,18 @@ fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good_
         "keepass".to_owned(),
         Arc::clone(&daemon) as Arc<dyn Daemon>,
     )
-    .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
     window
         .settle("database list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_folders_open(true);
-    window.settle("folders panel", folders_read).unwrap_or_else(|error| panic!("{error}"));
+    window.settle("folders panel", folders_read).or_panic();
     actions.invoke_folder_select(folder_row(&app, "Work", false));
-    window
-        .settle("a folder selected", |app| app.get_folder_selected() >= 0)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("a folder selected", |app| app.get_folder_selected() >= 0).or_panic();
     let (says_delete, says_bin) = match chaveiro_i18n::language() {
         chaveiro_i18n::Language::BrazilianPortuguese => ("de vez", "lixeira"),
         _ => ("for good", "recycle bin"),
@@ -3163,9 +3201,7 @@ fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good_
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     actions.invoke_folder_change("remove".into());
-    window
-        .settle("waiting for the dialog", |app| app.get_write_waiting())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("waiting for the dialog", |app| app.get_write_waiting()).or_panic();
     let waiting = app.get_write_wait_text().to_string();
     assert!(
         waiting.contains(says_delete) && !waiting.contains(says_bin),
@@ -3176,16 +3212,14 @@ fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good_
     let failures = window.render_widths("folders panel, waiting for the dialog, delete for good");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     actions.invoke_withdraw_write();
-    window
-        .settle("withdrawn", |app| !app.get_write_waiting())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("withdrawn", |app| !app.get_write_waiting()).or_panic();
 }
 
 /// A Bitwarden vault shows no Folders button, and an older agent that only reads the database
 /// shows the folders without a control that changes them.
 #[test]
 fn a_bitwarden_vault_has_no_folders_button_and_a_read_only_database_has_no_folder_action() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
     assert!(
         !window.window.global::<App>().get_folders_offered(),
@@ -3198,15 +3232,13 @@ fn a_bitwarden_vault_has_no_folders_button_and_a_read_only_database_has_no_folde
         .settle("database list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_folders_open(true);
-    window.settle("folders panel", folders_read).unwrap_or_else(|error| panic!("{error}"));
+    window.settle("folders panel", folders_read).or_panic();
     actions.invoke_folder_select(folder_row(&app, "Work", false));
-    window
-        .settle("a folder selected", |app| app.get_folder_selected() >= 0)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("a folder selected", |app| app.get_folder_selected() >= 0).or_panic();
     assert!(
         !app.get_writes_offered()
             && !app.get_folder_can_rename()
@@ -3229,13 +3261,13 @@ fn a_bitwarden_vault_has_no_folders_button_and_a_read_only_database_has_no_folde
 /// listed.
 #[test]
 fn an_unlocked_database_offers_no_write_sync_or_login_and_asks_the_daemon_for_none() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let (window, daemon) = database_window(&display, "keepass-read-only");
     window
         .settle("database list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     let offered = |app: &App<'_>| {
@@ -3259,9 +3291,7 @@ fn an_unlocked_database_offers_no_write_sync_or_login_and_asks_the_daemon_for_no
     );
     // The same window draws, at every width, with the toolbar and the detail bare.
     actions.invoke_select_row(first_login(&app));
-    window
-        .settle("database detail", |app| app.get_has_detail())
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("database detail", |app| app.get_has_detail()).or_panic();
     assert!(
         !app.get_can_edit() && !app.get_can_trash() && !app.get_can_restore(),
         "(database detail): expected neither Edit, Trash nor Restore usable"
@@ -3282,9 +3312,7 @@ fn an_unlocked_database_offers_no_write_sync_or_login_and_asks_the_daemon_for_no
     actions.invoke_history_restore();
     actions.invoke_switch_quick_unlock();
     actions.invoke_show_section(ui::Section::Keys);
-    window
-        .settle("ssh keys", |app| app.get_section() == ui::Section::Keys)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("ssh keys", |app| app.get_section() == ui::Section::Keys).or_panic();
     actions.invoke_new_key();
     window.type_text("n");
     window.pump(Duration::from_millis(300));
@@ -3311,9 +3339,7 @@ fn an_unlocked_database_offers_no_write_sync_or_login_and_asks_the_daemon_for_no
 
     // What a database does offer: a secret field is revealed.
     actions.invoke_show_section(ui::Section::Vault);
-    window
-        .settle("vault section", |app| app.get_section() == ui::Section::Vault)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("vault section", |app| app.get_section() == ui::Section::Vault).or_panic();
     let password = window
         .shell
         .model
@@ -3326,18 +3352,16 @@ fn an_unlocked_database_offers_no_write_sync_or_login_and_asks_the_daemon_for_no
     window.shell.update(|model, now| model.field_action(password, FieldPurpose::Reveal, now));
     window
         .settle("a password shown", |app| app.get_fields().iter().any(|field| field.shown))
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
 }
 
 /// A locked database names itself and its password, offers no login, and unlocks; a file
 /// that is missing says why and offers neither a login nor an unlock.
 #[test]
 fn a_locked_database_names_its_source_and_a_missing_one_says_why_and_offers_no_login() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let (window, daemon) = database_window(&display, "keepass-locked");
-    window
-        .settle("database locked", |app| app.get_screen() == ui::Screen::Locked)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("database locked", |app| app.get_screen() == ui::Screen::Locked).or_panic();
     let app = window.window.global::<App>();
     assert_eq!(
         (app.get_source().to_string(), app.get_explanation().contains("master password")),
@@ -3353,13 +3377,13 @@ fn a_locked_database_names_its_source_and_a_missing_one_says_why_and_offers_no_l
         .settle("database unlocked", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     drop(daemon);
 
     let (window, daemon) = database_window(&display, "keepass-missing");
     window
         .settle("database unavailable", |app| app.get_screen() == ui::Screen::Unavailable)
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     let app = window.window.global::<App>();
     assert!(
         app.get_heading().as_str() == "The database is unavailable"
@@ -3387,17 +3411,15 @@ fn a_locked_database_names_its_source_and_a_missing_one_says_why_and_offers_no_l
 /// source and not of a key the window never saw.
 #[test]
 fn the_n_key_opens_the_new_key_form_where_the_source_takes_keys() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let (window, _) = database_window(&display, "vault");
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     window.window.global::<Actions>().invoke_show_section(ui::Section::Keys);
-    window
-        .settle("ssh keys", |app| app.get_section() == ui::Section::Keys)
-        .unwrap_or_else(|error| panic!("{error}"));
+    window.settle("ssh keys", |app| app.get_section() == ui::Section::Keys).or_panic();
     let app = window.window.global::<App>();
     assert!(app.get_newkey_offered(), "(vault): expected New key offered");
     window.type_text("n");
@@ -3410,7 +3432,7 @@ fn the_n_key_opens_the_new_key_form_where_the_source_takes_keys() {
 fn dividers_follow_the_pointer_and_recover_after_a_narrow_window() {
     use slint::platform::{PointerEventButton, WindowEvent};
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     display.forget_windows();
     let view = AppWindow::new().unwrap_or_else(|error| panic!("(divider window): {error}"));
     let app = view.global::<App>();
@@ -3420,7 +3442,7 @@ fn dividers_follow_the_pointer_and_recover_after_a_narrow_window() {
     // interval on the display's clock. On the wall clock, a slow frame drawn between them
     // under load let the interval run out, so every press here happens at one moment.
     let _clock = display.hold_clock();
-    let draw = |width| display.render(width, 680).unwrap_or_else(|error| panic!("{error}"));
+    let draw = |width| display.render(width, 680).or_panic();
     let drag = |from, to| {
         let position = slint::LogicalPosition::new(from, 340.0);
         let button = PointerEventButton::Left;
@@ -3486,12 +3508,12 @@ fn resizing_the_vault_list_keeps_the_toolbar_still() {
 fn a_press_on_the_list_side_of_a_seam_leaves_the_divider_alone() {
     use slint::platform::{PointerEventButton, WindowEvent};
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     display.forget_windows();
     let view = AppWindow::new().unwrap_or_else(|error| panic!("(seam window): {error}"));
     view.global::<App>().set_screen(ui::Screen::Unlocked);
     view.show().unwrap_or_else(|error| panic!("(seam window): {error}"));
-    let draw = || display.render(1040, 680).unwrap_or_else(|error| panic!("{error}"));
+    let draw = || display.render(1040, 680).or_panic();
     let drag = |from: f32, by: f32| {
         let button = PointerEventButton::Left;
         let position = slint::LogicalPosition::new(from, 340.0);
@@ -3540,12 +3562,12 @@ fn replaceable_window(
         "vault, the daemon's window".to_owned(),
         Arc::clone(&daemon) as Arc<dyn Daemon>,
     )
-    .unwrap_or_else(|error| panic!("{error}"));
+    .or_panic();
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
     // The subscription says this process is the daemon's window, and the poll that follows
     // it is the second status request (the first came with opening): the window then
     // knows it is the daemon's, however long the subscription took to open.
@@ -3577,12 +3599,12 @@ fn requests_named(daemon: &RecordingDaemon, wanted: &str) -> Vec<Duration> {
 /// one that showed none keeps its own.
 #[test]
 fn a_window_hidden_after_a_reveal_asks_for_a_new_process_and_one_without_keeps_its_own() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let (window, daemon) = replaceable_window(&display, Duration::ZERO);
     reveal_the_password(&window);
     window
         .settle("the password shown", |app| app.get_fields().iter().any(|field| field.shown))
-        .unwrap_or_else(|error| panic!("{error}"));
+        .or_panic();
 
     window.shell.hide_to_tray();
     // Waits for the request, then gives a second one a moment to show: the first assertion
@@ -3605,7 +3627,7 @@ fn a_window_hidden_after_a_reveal_asks_for_a_new_process_and_one_without_keeps_i
 /// a process that ended would withdraw it.
 #[test]
 fn a_window_asks_for_a_new_process_only_after_its_requests_are_answered() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let dialog = Duration::from_millis(400);
     let (window, daemon) = replaceable_window(&display, dialog);
     reveal_the_password(&window);

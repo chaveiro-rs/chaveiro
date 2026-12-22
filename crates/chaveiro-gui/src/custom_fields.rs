@@ -23,7 +23,7 @@ use chaveiro_proto::{SecretText, VaultCustomField, VaultFieldKind, VaultItem};
 use zeroize::Zeroizing;
 
 use crate::fields::fields_of;
-use crate::login_editor::Secret;
+use crate::form_shell::Secret;
 use crate::policy_editor::ChoiceView;
 
 /// What the user changes among the custom fields.

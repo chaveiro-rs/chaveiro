@@ -110,6 +110,17 @@ impl Catalog {
         Self { entries, positions, folders, unfiled }
     }
 
+    /// Lists `items` in place of the ones held and says whether the list changed. The
+    /// same items, in whatever order they arrive, leave it as it is.
+    pub fn relist(&mut self, items: Vec<VaultItem>) -> bool {
+        let next = Self::new(items);
+        if next.items().eq(self.items()) {
+            return false;
+        }
+        *self = next;
+        true
+    }
+
     /// How many items there are.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -224,6 +235,19 @@ mod tests {
     /// The names of the items anywhere that match `query`, in the order shown.
     fn find(catalog: &Catalog, query: &str) -> Vec<String> {
         names(catalog, &catalog.search(query, &FolderFilter::All))
+    }
+
+    #[test]
+    fn relisting_the_same_items_changes_nothing_and_a_changed_item_does() {
+        let mut catalog = sample();
+        let mut items: Vec<VaultItem> = catalog.items().cloned().collect();
+        items.reverse();
+        assert!(!catalog.relist(items.clone()), "(same items, other order): expected no change");
+        items[0].name = "Renamed".to_owned();
+        assert!(catalog.relist(items), "(one item renamed): expected a change");
+        assert_eq!(find(&catalog, "renamed"), ["Renamed"]);
+        assert!(catalog.relist(Vec::new()), "(no items left): expected a change");
+        assert!(catalog.is_empty(), "(no items left): expected none | received: {}", catalog.len());
     }
 
     fn filed(mut item: VaultItem, folder: Option<&str>, favorite: bool) -> VaultItem {

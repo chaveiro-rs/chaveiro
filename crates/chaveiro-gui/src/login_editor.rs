@@ -20,8 +20,8 @@ use chaveiro_proto::{
 };
 use zeroize::Zeroizing;
 
-use crate::custom_fields::{CustomEdit, CustomFieldView, CustomFields};
-use crate::folder_draft::FolderDraft;
+use crate::custom_fields::{CustomEdit, CustomFieldView};
+use crate::form_shell::{FormShell, Listed, Secret, changes_words};
 use crate::policy_editor::ChoiceView;
 use crate::view::Tone;
 use crate::worker::ItemWrite;
@@ -195,72 +195,6 @@ const fn edit_name(edit: &LoginEdit) -> &'static str {
     }
 }
 
-/// A secret as the form holds it; the other item forms hold every value the list does not
-/// carry this way too.
-#[derive(Clone, PartialEq, Eq, Default)]
-pub(crate) enum Secret {
-    /// Nothing typed: an edit keeps the item's value, a new login has none.
-    #[default]
-    Unchanged,
-    /// Typed or generated.
-    Typed(Zeroizing<String>),
-    /// The item's value is to go.
-    Cleared,
-}
-
-impl Secret {
-    /// What the input shows: only what was typed here.
-    pub(crate) fn shown(&self) -> Zeroizing<String> {
-        match self {
-            Self::Typed(text) => text.clone(),
-            Self::Unchanged | Self::Cleared => Zeroizing::new(String::new()),
-        }
-    }
-
-    /// The value a new login gets.
-    pub(crate) fn created(&self) -> Option<SecretText> {
-        match self {
-            Self::Typed(text) if !text.is_empty() => {
-                Some(SecretText::new(text.as_str().to_owned()))
-            }
-            _ => None,
-        }
-    }
-
-    /// The value an edit sends: none to keep, an empty one to clear.
-    pub(crate) fn changed(&self) -> Option<SecretText> {
-        match self {
-            Self::Unchanged => None,
-            Self::Typed(text) => Some(SecretText::new(text.as_str().to_owned())),
-            Self::Cleared => Some(SecretText::new(String::new())),
-        }
-    }
-}
-
-/// What the form started from, for an edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Original {
-    item_id: String,
-    name: String,
-    username: String,
-    uris: Vec<String>,
-    favorite: bool,
-    /// The fields that hold a value, as `vault-items` names them; `None` from an agent
-    /// that does not say.
-    filled: Option<Vec<String>>,
-}
-
-/// Where a form stands: this one, and the form of the other item types.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Phase {
-    /// The user is editing.
-    Editing,
-    /// Saved; the agent's dialog is up, and the form waits as long as it does.
-    Waiting { write: u64 },
-    /// The last Save did not save, for this reason, or was withdrawn; the draft is kept.
-    Outcome { tone: Tone, text: String },
-}
-
 /// The generator panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Generator {
@@ -341,28 +275,21 @@ impl fmt::Debug for LoginEditorView {
 /// The form of one login. See the [module documentation](self).
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginEditor {
-    original: Option<Original>,
-    name: String,
-    /// The name was typed in: an empty one is then a problem worth showing.
-    name_touched: bool,
+    pub(crate) shell: FormShell,
+    /// The user name an edit started from; empty for a new login.
+    original_username: String,
+    /// The websites an edit started from; none for a new login.
+    original_uris: Vec<String>,
     username: String,
     uris: Vec<String>,
-    favorite: bool,
-    folder: FolderDraft,
     secrets: [Secret; 3],
     password_shown: bool,
-    custom: CustomFields,
     generator: Option<Generator>,
-    phase: Phase,
 }
 
 impl fmt::Debug for LoginEditor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoginEditor")
-            .field("item", &self.original.as_ref().map(|original| &original.item_id))
-            .field("name", &self.name)
-            .field("phase", &self.phase)
-            .finish_non_exhaustive()
+        f.debug_struct("LoginEditor").field("shell", &self.shell).finish_non_exhaustive()
     }
 }
 
@@ -395,42 +322,15 @@ impl LoginEditor {
     #[must_use]
     pub fn new_login() -> Self {
         Self {
-            original: None,
-            name: String::new(),
-            name_touched: false,
+            shell: FormShell::new(),
+            original_username: String::new(),
+            original_uris: Vec::new(),
             username: String::new(),
             uris: vec![String::new()],
-            favorite: false,
-            folder: FolderDraft::default(),
             secrets: Default::default(),
             password_shown: false,
-            custom: CustomFields::default(),
             generator: None,
-            phase: Phase::Editing,
         }
-    }
-
-    /// The same form, offering a checkbox for a new field when `taken`: the agent takes
-    /// a kind for a written field. An older agent would write a checkbox as text.
-    #[must_use]
-    pub fn taking_kinds(mut self, taken: bool) -> Self {
-        self.custom = std::mem::take(&mut self.custom).taking_kinds(taken);
-        self
-    }
-
-    /// The same form, letting the custom fields of an edit move when `taken`: the agent
-    /// takes a new order of them.
-    #[must_use]
-    pub fn taking_order(mut self, taken: bool) -> Self {
-        self.custom = std::mem::take(&mut self.custom).taking_order(taken);
-        self
-    }
-
-    /// The same form, showing the folder input when `taken`: the agent takes a folder.
-    #[must_use]
-    pub fn taking_folders(mut self, taken: bool) -> Self {
-        self.folder = std::mem::take(&mut self.folder).offering(taken);
-        self
     }
 
     /// The form of an edit of `item`, filled with what the list says of it, or `None` for
@@ -446,54 +346,23 @@ impl LoginEditor {
             uris.push(String::new());
         }
         Some(Self {
-            original: Some(Original {
-                item_id: item.id.clone(),
-                name: item.name.clone(),
-                username: username.clone(),
-                uris: item.uris.clone(),
-                favorite: item.favorite,
-                filled: item.filled_fields.clone(),
-            }),
-            name: item.name.clone(),
-            name_touched: true,
+            shell: FormShell::listed(item),
+            original_username: username.clone(),
+            original_uris: item.uris.clone(),
             username,
             uris,
-            favorite: item.favorite,
-            folder: FolderDraft::listed(item),
-            custom: CustomFields::listed(item),
             ..Self::new_login()
         })
-    }
-
-    /// The id of the edited item; `None` for a new login.
-    #[must_use]
-    pub fn item_id(&self) -> Option<&str> {
-        self.original.as_ref().map(|original| original.item_id.as_str())
-    }
-
-    /// The write whose dialog the form waits for.
-    #[must_use]
-    pub const fn waiting_write(&self) -> Option<u64> {
-        match self.phase {
-            Phase::Waiting { write } => Some(write),
-            _ => None,
-        }
     }
 
     /// Takes in what the user changed. Nothing changes while the dialog is up. Returns the
     /// rules to generate a password with, when the change asks for one.
     pub fn apply(&mut self, edit: LoginEdit) -> Option<PasswordRules> {
-        if self.waiting_write().is_some() {
+        if !self.shell.accepts_change() {
             return None;
         }
-        if matches!(self.phase, Phase::Outcome { .. }) {
-            self.phase = Phase::Editing;
-        }
         match edit {
-            LoginEdit::Name(name) => {
-                self.name = name;
-                self.name_touched = true;
-            }
+            LoginEdit::Name(name) => self.shell.rename(name),
             LoginEdit::Username(username) => self.username = username,
             LoginEdit::Uri(index, text) => {
                 if let Some(uri) = self.uris.get_mut(index) {
@@ -510,22 +379,22 @@ impl LoginEditor {
                     self.uris.push(String::new());
                 }
             }
-            LoginEdit::Favorite(on) => self.favorite = on,
-            LoginEdit::Folder(text) => self.folder.type_text(text),
+            LoginEdit::Favorite(on) => self.shell.favorite = on,
+            LoginEdit::Folder(text) => self.shell.folder.type_text(text),
             LoginEdit::Secret(slot, text) => {
-                *self.secret_mut(slot) = if text.is_empty() && self.original.is_some() {
+                *self.secret_mut(slot) = if text.is_empty() && self.shell.original.is_some() {
                     Secret::Unchanged
                 } else {
                     Secret::Typed(Zeroizing::new(text))
                 };
             }
             LoginEdit::ClearSecret(slot) => {
-                if self.holds(slot.field()) {
+                if self.shell.holds(slot.field()) {
                     *self.secret_mut(slot) = Secret::Cleared;
                 }
             }
             LoginEdit::ShowPassword(on) => self.password_shown = on,
-            LoginEdit::Custom(edit) => self.custom.apply(edit),
+            LoginEdit::Custom(edit) => self.shell.custom.apply(edit),
             LoginEdit::Generator(open) => {
                 if !open {
                     self.generator = None;
@@ -576,7 +445,7 @@ impl LoginEditor {
             return;
         };
         generator.asked = None;
-        if self.waiting_write().is_none() {
+        if self.shell.waiting_write().is_none() {
             *self.secret_mut(SecretSlot::Password) =
                 Secret::Typed(Zeroizing::new(password.expose().to_owned()));
         }
@@ -590,14 +459,6 @@ impl LoginEditor {
         }
     }
 
-    /// Whether the item holds `field`, as the list says. A list that names no fields says
-    /// nothing, and every field may hold a value.
-    fn holds(&self, field: &str) -> bool {
-        self.original.as_ref().is_some_and(|original| {
-            original.filled.as_ref().is_none_or(|filled| filled.iter().any(|held| held == field))
-        })
-    }
-
     /// The websites as saved: trimmed, empty ones left out.
     fn cleaned_uris(&self) -> Vec<String> {
         self.uris.iter().map(|uri| uri.trim().to_owned()).filter(|uri| !uri.is_empty()).collect()
@@ -605,34 +466,28 @@ impl LoginEditor {
 
     /// What is wrong with the draft, one line each.
     fn problems(&self) -> Vec<String> {
-        let mut problems = Vec::new();
-        if self.name_touched && self.name.trim().is_empty() {
-            problems.push(
-                tr!("(name): expected a name for the login | received: an empty one").to_owned(),
-            );
-        }
-        problems.extend(self.custom.problems());
-        problems
+        self.shell.problems(tr!("(name): expected a name for the login | received: an empty one"))
     }
 
     /// What an edit changes, compared with what the form started from.
-    fn changes(&self, original: &Original) -> VaultLoginChanges {
-        let name = self.name.trim();
+    fn changes(&self, original: &Listed) -> VaultLoginChanges {
+        let shell = &self.shell;
+        let name = shell.name.trim();
         let uris = self.cleaned_uris();
         let [password, totp, notes] = &self.secrets;
         VaultLoginChanges {
             name: (name != original.name).then(|| name.to_owned()),
-            username: (self.username.trim() != original.username)
+            username: (self.username.trim() != self.original_username)
                 .then(|| self.username.trim().to_owned()),
             password: password.changed(),
             totp: totp.changed(),
             notes: notes.changed(),
-            uris: (uris != original.uris).then_some(uris),
-            fields: self.custom.written(),
-            remove_fields: self.custom.removed(),
-            field_order: self.custom.order(),
-            favorite: (self.favorite != original.favorite).then_some(self.favorite),
-            folder: self.folder.changed(),
+            uris: (uris != self.original_uris).then_some(uris),
+            fields: shell.custom.written(),
+            remove_fields: shell.custom.removed(),
+            field_order: shell.custom.order(),
+            favorite: (shell.favorite != original.favorite).then_some(shell.favorite),
+            folder: shell.folder.changed(),
         }
     }
 
@@ -640,25 +495,25 @@ impl LoginEditor {
     fn created(&self) -> VaultLogin {
         let [password, totp, notes] = &self.secrets;
         VaultLogin {
-            name: self.name.trim().to_owned(),
+            name: self.shell.name.trim().to_owned(),
             username: Some(self.username.trim().to_owned()).filter(|name| !name.is_empty()),
             password: password.created(),
             totp: totp.created(),
             uris: self.cleaned_uris(),
             notes: notes.created(),
-            fields: self.custom.written(),
-            favorite: self.favorite,
-            folder: self.folder.created(),
+            fields: self.shell.custom.written(),
+            favorite: self.shell.favorite,
+            folder: self.shell.folder.created(),
         }
     }
 
     /// What Save would write, or `None` when it would write nothing or the draft has a
     /// problem.
     fn write(&self) -> Option<ItemWrite> {
-        if self.name.trim().is_empty() || !self.problems().is_empty() {
+        if !self.shell.savable() {
             return None;
         }
-        match &self.original {
+        match &self.shell.original {
             None => Some(ItemWrite::Create(Box::new(self.created()))),
             Some(original) => {
                 let changes = self.changes(original);
@@ -673,25 +528,17 @@ impl LoginEditor {
     /// Starts a save as write number `write`: what to send, or `None` when Save has nothing
     /// to do.
     pub fn save(&mut self, write: u64) -> Option<ItemWrite> {
-        if self.waiting_write().is_some() {
-            return None;
-        }
-        let what = self.write()?;
-        self.phase = Phase::Waiting { write };
-        Some(what)
-    }
-
-    /// The agent did not save the draft: `text` says why, in `tone`.
-    pub fn failed(&mut self, tone: Tone, text: String) {
-        self.phase = Phase::Outcome { tone, text };
+        let what = self.write();
+        self.shell.save(write, what)
     }
 
     /// The form as the window shows it.
     #[must_use]
     pub fn view(&self) -> LoginEditorView {
+        let shell = &self.shell;
         let problems = self.problems();
         let write = self.write();
-        let summary = match (&write, &self.original) {
+        let summary = match (&write, &shell.original) {
             (Some(ItemWrite::Edit { changes, .. }), _) => {
                 tr!("Save changes to: {changes}.", changes = changes_words(&changes.touched()))
             }
@@ -700,11 +547,11 @@ impl LoginEditor {
             (None, None) => tr!("Give the login a name to save it.").to_owned(),
         };
         let placeholder = |slot: SecretSlot| -> String {
-            match (self.secret(slot), &self.original) {
+            match (self.secret(slot), &shell.original) {
                 // Short enough for the password row at the window's narrowest; the form
                 // says once, under its title, that typing replaces an unchanged secret.
                 (Secret::Cleared, _) => tr!("Removed on save").to_owned(),
-                (_, Some(_)) if self.holds(slot.field()) => tr!("Unchanged").to_owned(),
+                (_, Some(_)) if shell.holds(slot.field()) => tr!("Unchanged").to_owned(),
                 (_, Some(_)) => tr!("Not set").to_owned(),
                 (_, None) => match slot {
                     SecretSlot::Password => tr!("Type or generate").to_owned(),
@@ -717,26 +564,26 @@ impl LoginEditor {
         let rules = generator.map(|generator| generator.rules).unwrap_or_default();
         let classes =
             [rules.lowercase, rules.uppercase, rules.digits, rules.symbols, rules.avoid_ambiguous];
-        let waiting = self.waiting_write().is_some();
+        let waiting = shell.waiting_write().is_some();
         LoginEditorView {
-            title: match &self.original {
+            title: match &shell.original {
                 Some(original) => tr!("Edit {item}", item = original.name),
                 None => tr!("New login").to_owned(),
             },
-            editing: self.original.is_some(),
-            name: self.name.clone(),
+            editing: shell.original.is_some(),
+            name: shell.name.clone(),
             username: self.username.clone(),
             uris: self.uris.clone(),
-            favorite: self.favorite,
-            folder: self.folder.text().to_owned(),
-            folder_shown: self.folder.shown(),
-            folder_placeholder: self.folder.placeholder().to_owned(),
+            favorite: shell.favorite,
+            folder: shell.folder.text().to_owned(),
+            folder_shown: shell.folder.shown(),
+            folder_placeholder: shell.folder.placeholder().to_owned(),
             secrets: SLOTS.map(|slot| self.secret(slot).shown()),
             secret_placeholders: SLOTS.map(placeholder),
             can_clear: SLOTS
-                .map(|slot| self.holds(slot.field()) && *self.secret(slot) != Secret::Cleared),
+                .map(|slot| shell.holds(slot.field()) && *self.secret(slot) != Secret::Cleared),
             password_shown: self.password_shown,
-            custom: self.custom.views(waiting),
+            custom: shell.custom.views(waiting),
             generator_open: generator.is_some(),
             generator_length: rules.length,
             generator_classes: generator_classes()
@@ -759,10 +606,7 @@ impl LoginEditor {
             summary,
             can_save: write.is_some() && !waiting,
             waiting,
-            outcome: match &self.phase {
-                Phase::Outcome { tone, text } => Some((*tone, text.clone())),
-                _ => None,
-            },
+            outcome: shell.outcome(),
         }
     }
 }
@@ -785,64 +629,6 @@ fn rules_to_generate(generator: &mut Generator) -> Option<PasswordRules> {
         return None;
     }
     Some(generator.rules)
-}
-
-/// The touched fields of an edit in words: `name, password and PIN`. The names are those
-/// of the changes' `touched`, for a login or any other type.
-pub(crate) fn changes_words(touched: &[String]) -> String {
-    let words: Vec<String> = touched
-        .iter()
-        .map(|name| match changed_field_words(name) {
-            Some(words) => words.to_owned(),
-            // A custom field's own name, or one of a type's with no words of its own.
-            None => name.replace('_', " "),
-        })
-        .collect();
-    match words.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => tr!("{rest} and {last}", rest = rest.join(", "), last = last),
-    }
-}
-
-/// A field of the changes' `touched`, in the words of "Save changes to: ...", in the
-/// language in use; `None` for a name the window has no words for.
-fn changed_field_words(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "name" => tr!("changed field" => "name"),
-        "username" => tr!("changed field" => "user name"),
-        "password" => tr!("changed field" => "password"),
-        "uri" => tr!("changed field" => "websites"),
-        "totp" => tr!("changed field" => "one-time code"),
-        "notes" => tr!("changed field" => "notes"),
-        "favorite" => tr!("changed field" => "favorite"),
-        "folder" => tr!("changed field" => "folder"),
-        "cardholder_name" => tr!("changed field" => "cardholder"),
-        "brand" => tr!("changed field" => "brand"),
-        "number" => tr!("changed field" => "card number"),
-        "exp_month" => tr!("changed field" => "expiry month"),
-        "exp_year" => tr!("changed field" => "expiry year"),
-        "code" => tr!("changed field" => "security code"),
-        "title" => tr!("changed field" => "title"),
-        "first_name" => tr!("changed field" => "first name"),
-        "middle_name" => tr!("changed field" => "middle name"),
-        "last_name" => tr!("changed field" => "last name"),
-        "company" => tr!("changed field" => "company"),
-        "email" => tr!("changed field" => "email"),
-        "phone" => tr!("changed field" => "phone"),
-        "ssn" => tr!("changed field" => "social security number"),
-        "passport_number" => tr!("changed field" => "passport number"),
-        "license_number" => tr!("changed field" => "license number"),
-        "address1" => tr!("changed field" => "address line 1"),
-        "address2" => tr!("changed field" => "address line 2"),
-        "address3" => tr!("changed field" => "address line 3"),
-        "city" => tr!("changed field" => "city"),
-        "state" => tr!("changed field" => "state"),
-        "postal_code" => tr!("changed field" => "postal code"),
-        "country" => tr!("changed field" => "country"),
-        "field_order" => tr!("changed field" => "custom field order"),
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

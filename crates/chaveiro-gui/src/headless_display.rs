@@ -224,6 +224,31 @@ impl HeadlessDisplay {
     }
 }
 
+/// Unwraps in a window test, failing with the error's own words at the line that asked.
+pub(crate) trait OrPanic<T> {
+    fn or_panic(self) -> T;
+}
+
+impl<T, E: std::fmt::Display> OrPanic<T> for Result<T, E> {
+    #[track_caller]
+    fn or_panic(self) -> T {
+        // Not `unwrap_or_else`: a closure does not carry the caller's line to the panic.
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
+#[test]
+fn or_panic_gives_the_value_or_fails_with_the_errors_words() {
+    assert_eq!(Ok::<u8, String>(7).or_panic(), 7);
+    let words = "(value): expected a number | received: none";
+    let failed = std::panic::catch_unwind(|| Err::<(), _>(words).or_panic());
+    let said = failed.err().and_then(|payload| payload.downcast_ref::<String>().cloned());
+    assert_eq!(said.as_deref(), Some(words), "(failed result): expected its words in the panic");
+}
+
 #[test]
 fn a_held_display_clock_moves_only_when_told_and_never_runs_back() {
     let clock = Rc::new(DisplayClock::new());

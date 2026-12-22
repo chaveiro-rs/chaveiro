@@ -414,6 +414,14 @@ fn refusal(code: ErrorCode, message: impl Into<String>) -> DaemonError {
     DaemonError::Refused(ControlError::new(code, message))
 }
 
+/// What a daemon older than the request named `name` answers it with.
+fn unknown_request(name: &str) -> DaemonError {
+    refusal(
+        ErrorCode::UnknownRequest,
+        format!("(request): expected a request this daemon knows | received: {name:?}"),
+    )
+}
+
 /// How long a key with `retain` stays unlocked, in seconds: `8h`, `15m` and `30s` are
 /// times; `session` and anything else last until logout, which has no count.
 fn retained_seconds(retain: &str) -> Option<u64> {
@@ -2907,13 +2915,7 @@ impl FixtureDaemon {
                 Ok(Response::Reloaded { keys, problems: Vec::new() })
             }
             Request::Settings | Request::SettingsSet { .. } if self.scenario.without_events => {
-                Err(refusal(
-                    ErrorCode::UnknownRequest,
-                    format!(
-                        "(request): expected a request this daemon knows | received: {:?}",
-                        request.name()
-                    ),
-                ))
+                Err(unknown_request(request.name()))
             }
             Request::Settings => Ok(Response::Settings(Box::new(self.settings()))),
             Request::SettingsSet { settings } => self.set_settings(settings),
@@ -2961,13 +2963,7 @@ impl FixtureDaemon {
             | Request::VaultQuickUnlockDisable
                 if self.older_than_quick_unlock() =>
             {
-                Err(refusal(
-                    ErrorCode::UnknownRequest,
-                    format!(
-                        "(request): expected a request this daemon knows | received: {:?}",
-                        request.name()
-                    ),
-                ))
+                Err(unknown_request(request.name()))
             }
             Request::VaultQuickUnlockStatus => self.quick_unlock_status(),
             Request::VaultQuickUnlockEnable => self.enable_quick_unlock(),
@@ -2996,19 +2992,15 @@ impl FixtureDaemon {
                  from another process",
             )),
             // See `Scenario::replaces_window`.
-            Request::ReplaceWindow => Err(refusal(
-                ErrorCode::UnknownRequest,
-                "(request): expected a request this daemon knows | received: \"replace-window\"",
-            )),
+            Request::ReplaceWindow => Err(unknown_request("replace-window")),
             // A subscription takes a connection of its own, which a call does not have.
             Request::Watch => Err(refusal(
                 ErrorCode::Failed,
                 "(watch): expected it on a connection of its own | received: it as a call",
             )),
-            Request::SshSetPolicy { .. } if self.scenario.without_events => Err(refusal(
-                ErrorCode::UnknownRequest,
-                "(request): expected a request this daemon knows | received: \"ssh-set-policy\"",
-            )),
+            Request::SshSetPolicy { .. } if self.scenario.without_events => {
+                Err(unknown_request("ssh-set-policy"))
+            }
             Request::SshSetPolicy { key, policy } => self.set_policy(key, policy),
             // The window does not make or delete TPM or Secure Enclave keys; the command line does.
             Request::SshTpmCreate { .. }
@@ -3028,13 +3020,7 @@ impl FixtureDaemon {
             | Request::VaultCreateSshKey { .. }
                 if self.scenario.without_events =>
             {
-                Err(refusal(
-                    ErrorCode::UnknownRequest,
-                    format!(
-                        "(request): expected a request this daemon knows | received: {:?}",
-                        request.name()
-                    ),
-                ))
+                Err(unknown_request(request.name()))
             }
             Request::VaultGeneratePassword { rules } => Self::generate(rules),
             Request::VaultCreateLogin { login } => {
@@ -3059,13 +3045,7 @@ impl FixtureDaemon {
             | Request::VaultTrashed { .. }
                 if self.scenario.without_events || self.scenario.without_item_types =>
             {
-                Err(refusal(
-                    ErrorCode::UnknownRequest,
-                    format!(
-                        "(request): expected a request this daemon knows | received: {:?}",
-                        request.name()
-                    ),
-                ))
+                Err(unknown_request(request.name()))
             }
             Request::VaultTrashed { search, .. } => self.items(search.as_deref(), true),
             Request::VaultRestore { item } => {
@@ -3106,13 +3086,7 @@ impl FixtureDaemon {
             | Request::VaultTrashEmpty
                 if self.scenario.without_events || self.scenario.without_item_types =>
             {
-                Err(refusal(
-                    ErrorCode::UnknownRequest,
-                    format!(
-                        "(request): expected a request this daemon knows | received: {:?}",
-                        request.name()
-                    ),
-                ))
+                Err(unknown_request(request.name()))
             }
             Request::VaultFolders { .. } => self.list_folders(),
             Request::VaultFolderRename { folder, name } => {
@@ -4241,10 +4215,22 @@ mod tests {
         // An account has no such refusal.
         assert!(
             !matches!(
-                open("vault").call(&Request::VaultSync),
+                quick(Scenario::default()).call(&Request::VaultSync),
                 Err(DaemonError::Refused(ref refusal)) if refusal.code == ErrorCode::NotAllowed
             ),
             "(sync of an account): expected no refusal for the source"
+        );
+    }
+
+    #[test]
+    fn a_request_older_daemons_lack_is_refused_by_its_name() {
+        let DaemonError::Refused(refused) = unknown_request("vault-trash") else {
+            panic!("(unknown request): expected a refusal");
+        };
+        assert_eq!(refused.code, ErrorCode::UnknownRequest);
+        assert_eq!(
+            refused.message,
+            "(request): expected a request this daemon knows | received: \"vault-trash\""
         );
     }
 

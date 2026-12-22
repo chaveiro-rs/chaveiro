@@ -3,6 +3,7 @@
 use chaveiro_proto::{VaultFieldKind, VaultFieldSummary};
 
 use super::*;
+use crate::form_shell::FormOffers;
 
 fn github() -> VaultItem {
     VaultItem {
@@ -65,7 +66,7 @@ fn a_new_login_saves_what_was_typed_and_drops_empty_values() {
     // An agent not known to take a kind is sent only `hidden`.
     assert_eq!((login.fields[0].hidden, login.fields[0].kind), (Some(true), None));
     assert!(login.favorite);
-    assert_eq!(editor.waiting_write(), Some(4));
+    assert_eq!(editor.shell.waiting_write(), Some(4));
     assert!(editor.view().waiting && !editor.view().can_save);
 }
 
@@ -198,7 +199,8 @@ fn a_new_checkbox_is_offered_only_by_an_agent_that_takes_kinds_and_sent_as_one()
     older.apply(LoginEdit::Custom(CustomEdit::Kind(0, 2)));
     assert!(!older.view().custom[0].checkbox, "(older agent): a third kind is not there");
 
-    let mut editor = LoginEditor::new_login().taking_kinds(true);
+    let mut editor = LoginEditor::new_login();
+    editor.shell.offer(FormOffers { kinds: true, ..FormOffers::default() });
     for edit in [
         LoginEdit::Name("Mail".into()),
         LoginEdit::Custom(CustomEdit::Add),
@@ -310,7 +312,7 @@ fn nothing_changes_while_the_dialog_is_up_and_an_outcome_clears_on_the_next_edit
     editor.apply(LoginEdit::Name("other".into()));
     assert_eq!(editor.view().name, "GitHub", "(waiting): expected edits ignored");
     assert!(editor.save(6).is_none(), "(waiting): expected no second save");
-    editor.failed(Tone::Neutral, "Not saved: denied in the dialog.".into());
+    editor.shell.failed(Tone::Neutral, "Not saved: denied in the dialog.".into());
     let view = editor.view();
     assert_eq!(view.outcome, Some((Tone::Neutral, "Not saved: denied in the dialog.".into())));
     assert!(view.can_save, "(denied): expected the draft kept for another try");

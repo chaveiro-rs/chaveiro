@@ -18,6 +18,14 @@ component Note inherits Text {
     wrap: word-wrap;
 }
 
+// Beside a control whose new value loosens a setting.
+component AsksFirst inherits Text {
+    text: @tr("asks first");
+    color: Theme.caution;
+    font-size: Theme.caption;
+    vertical-alignment: center;
+}
+
 // One row of the page.
 component SettingLine inherits VerticalLayout {
     in property <SettingRow> setting;
@@ -62,12 +70,7 @@ component SettingLine inherits VerticalLayout {
             }
         }
 
-        if root.setting.loosens: Text {
-            text: @tr("asks first");
-            color: Theme.caution;
-            font-size: Theme.caption;
-            vertical-alignment: center;
-        }
+        if root.setting.loosens: AsksFirst {}
 
         Rectangle {
             horizontal-stretch: 1;
@@ -86,12 +89,7 @@ component SettingLine inherits VerticalLayout {
             }
         }
 
-        if root.setting.loosens: Text {
-            text: @tr("asks first");
-            color: Theme.caution;
-            font-size: Theme.caption;
-            vertical-alignment: center;
-        }
+        if root.setting.loosens: AsksFirst {}
     }
 
     if root.setting.kind == SettingKind.choice: HorizontalLayout {
@@ -109,12 +107,7 @@ component SettingLine inherits VerticalLayout {
             }
         }
 
-        if root.setting.loosens: Text {
-            text: @tr("asks first");
-            color: Theme.caution;
-            font-size: Theme.caption;
-            vertical-alignment: center;
-        }
+        if root.setting.loosens: AsksFirst {}
     }
 
     if root.setting.note != "": Note {

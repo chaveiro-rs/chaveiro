@@ -241,6 +241,49 @@ export component FlatButton inherits Rectangle {
     }
 }
 
+// The raised card behind a popup's content. It fills the popup.
+export component PopupCard inherits Rectangle {
+    border-radius: Theme.radius;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: Theme.shadow;
+}
+
+// The fill behind a row of a list, inset from the row's edges: tinted while the row is
+// selected, pressed or hovered, with a bar on the selected one, so the active row has a
+// distinct shape as well as a change in colour. It fills its row; the row's content goes
+// inside it.
+export component RowHighlight inherits Rectangle {
+    in property <bool> selected;
+    in property <bool> pressed;
+    in property <bool> hovered;
+    in property <length> inset-x: 4px;
+    in property <length> inset-y: 1px;
+    in property <length> bar-height: 18px;
+
+    Rectangle {
+        x: root.inset-x;
+        y: root.inset-y;
+        width: parent.width - 2 * root.inset-x;
+        height: parent.height - 2 * root.inset-y;
+        border-radius: 6px;
+        background: root.selected ? Theme.brass-wash : root.pressed ? Theme.pressed : root.hovered ? Theme.hover : transparent;
+        animate background { duration: 100ms; }
+
+        if root.selected: Rectangle {
+            x: 0;
+            width: 3px;
+            height: root.bar-height;
+            border-radius: 1.5px;
+            background: Theme.brass;
+        }
+
+        @children
+    }
+}
+
 // A small round mark in a tone's color.
 export component Dot inherits Rectangle {
     in property <Tone> tone;

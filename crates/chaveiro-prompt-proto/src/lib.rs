@@ -1259,20 +1259,6 @@ pub enum ItemKind {
     SshKey,
 }
 
-impl ItemKind {
-    /// The kind in words, as a headline puts it: `secure note`, `card`, `identity`, `SSH
-    /// key`.
-    #[must_use]
-    pub const fn words(self) -> &'static str {
-        match self {
-            Self::SecureNote => "secure note",
-            Self::Card => "card",
-            Self::Identity => "identity",
-            Self::SshKey => "SSH key",
-        }
-    }
-}
-
 /// One setting of a policy, as the configuration writes it: `gate` = `confirm`, `origins`
 /// = `[local, wsl]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3463,11 +3449,6 @@ mod tests {
             serde_json::to_value(Action::RestoreItem).unwrap(),
             serde_json::json!({ "type": "restore-item" })
         );
-        let words: Vec<&str> =
-            [ItemKind::SecureNote, ItemKind::Card, ItemKind::Identity, ItemKind::SshKey]
-                .map(ItemKind::words)
-                .into();
-        assert_eq!(words, ["secure note", "card", "identity", "SSH key"]);
     }
 
     #[test]

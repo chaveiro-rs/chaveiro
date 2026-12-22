@@ -331,6 +331,137 @@ msgid_plural "Moves the folder and the {count} items in it to the recycle bin, w
 msgstr[0] "Move a pasta e o {count} item dentro dela para a lixeira, de onde esta lista pode restaurá-la."
 msgstr[1] "Move a pasta e os {count} itens dentro dela para a lixeira, de onde esta lista pode restaurá-la."
 
+msgid "{rest} and {last}"
+msgstr "{rest} e {last}"
+
+msgctxt "changed field"
+msgid "name"
+msgstr "nome"
+
+msgctxt "changed field"
+msgid "user name"
+msgstr "nome de usuário"
+
+msgctxt "changed field"
+msgid "password"
+msgstr "senha"
+
+msgctxt "changed field"
+msgid "websites"
+msgstr "sites"
+
+msgctxt "changed field"
+msgid "one-time code"
+msgstr "código de uso único"
+
+msgctxt "changed field"
+msgid "notes"
+msgstr "notas"
+
+msgctxt "changed field"
+msgid "favorite"
+msgstr "favorito"
+
+msgctxt "changed field"
+msgid "folder"
+msgstr "pasta"
+
+msgctxt "changed field"
+msgid "cardholder"
+msgstr "titular"
+
+msgctxt "changed field"
+msgid "brand"
+msgstr "bandeira"
+
+msgctxt "changed field"
+msgid "card number"
+msgstr "número do cartão"
+
+msgctxt "changed field"
+msgid "expiry month"
+msgstr "mês de validade"
+
+msgctxt "changed field"
+msgid "expiry year"
+msgstr "ano de validade"
+
+msgctxt "changed field"
+msgid "security code"
+msgstr "código de segurança"
+
+msgctxt "changed field"
+msgid "title"
+msgstr "tratamento"
+
+msgctxt "changed field"
+msgid "first name"
+msgstr "primeiro nome"
+
+msgctxt "changed field"
+msgid "middle name"
+msgstr "nome do meio"
+
+msgctxt "changed field"
+msgid "last name"
+msgstr "sobrenome"
+
+msgctxt "changed field"
+msgid "company"
+msgstr "empresa"
+
+msgctxt "changed field"
+msgid "email"
+msgstr "e-mail"
+
+msgctxt "changed field"
+msgid "phone"
+msgstr "telefone"
+
+msgctxt "changed field"
+msgid "social security number"
+msgstr "número do seguro social"
+
+msgctxt "changed field"
+msgid "passport number"
+msgstr "número do passaporte"
+
+msgctxt "changed field"
+msgid "license number"
+msgstr "número da licença"
+
+msgctxt "changed field"
+msgid "address line 1"
+msgstr "endereço, linha 1"
+
+msgctxt "changed field"
+msgid "address line 2"
+msgstr "endereço, linha 2"
+
+msgctxt "changed field"
+msgid "address line 3"
+msgstr "endereço, linha 3"
+
+msgctxt "changed field"
+msgid "city"
+msgstr "cidade"
+
+msgctxt "changed field"
+msgid "state"
+msgstr "estado"
+
+msgctxt "changed field"
+msgid "postal code"
+msgstr "código postal"
+
+msgctxt "changed field"
+msgid "country"
+msgstr "país"
+
+msgctxt "changed field"
+msgid "custom field order"
+msgstr "ordem dos campos personalizados"
+
 msgid "{item} has no earlier versions."
 msgstr "{item} não tem versões anteriores."
 
@@ -500,15 +631,6 @@ msgstr "Srta."
 
 msgid "Dr"
 msgstr "Dr(a)."
-
-msgid "no approval"
-msgstr "sem aprovação"
-
-msgid "one click per use"
-msgstr "um clique por uso"
-
-msgid "master password every use"
-msgstr "senha mestra a cada uso"
 
 msgid "any dialog"
 msgstr "qualquer diálogo"
@@ -695,137 +817,6 @@ msgstr "Novo login"
 
 msgid "(password rules): expected at least one of a–z, A–Z, 0–9, symbols | received: none"
 msgstr "(regras da senha): esperado pelo menos um entre a–z, A–Z, 0–9, símbolos | recebido: nenhum"
-
-msgid "{rest} and {last}"
-msgstr "{rest} e {last}"
-
-msgctxt "changed field"
-msgid "name"
-msgstr "nome"
-
-msgctxt "changed field"
-msgid "user name"
-msgstr "nome de usuário"
-
-msgctxt "changed field"
-msgid "password"
-msgstr "senha"
-
-msgctxt "changed field"
-msgid "websites"
-msgstr "sites"
-
-msgctxt "changed field"
-msgid "one-time code"
-msgstr "código de uso único"
-
-msgctxt "changed field"
-msgid "notes"
-msgstr "notas"
-
-msgctxt "changed field"
-msgid "favorite"
-msgstr "favorito"
-
-msgctxt "changed field"
-msgid "folder"
-msgstr "pasta"
-
-msgctxt "changed field"
-msgid "cardholder"
-msgstr "titular"
-
-msgctxt "changed field"
-msgid "brand"
-msgstr "bandeira"
-
-msgctxt "changed field"
-msgid "card number"
-msgstr "número do cartão"
-
-msgctxt "changed field"
-msgid "expiry month"
-msgstr "mês de validade"
-
-msgctxt "changed field"
-msgid "expiry year"
-msgstr "ano de validade"
-
-msgctxt "changed field"
-msgid "security code"
-msgstr "código de segurança"
-
-msgctxt "changed field"
-msgid "title"
-msgstr "tratamento"
-
-msgctxt "changed field"
-msgid "first name"
-msgstr "primeiro nome"
-
-msgctxt "changed field"
-msgid "middle name"
-msgstr "nome do meio"
-
-msgctxt "changed field"
-msgid "last name"
-msgstr "sobrenome"
-
-msgctxt "changed field"
-msgid "company"
-msgstr "empresa"
-
-msgctxt "changed field"
-msgid "email"
-msgstr "e-mail"
-
-msgctxt "changed field"
-msgid "phone"
-msgstr "telefone"
-
-msgctxt "changed field"
-msgid "social security number"
-msgstr "número do seguro social"
-
-msgctxt "changed field"
-msgid "passport number"
-msgstr "número do passaporte"
-
-msgctxt "changed field"
-msgid "license number"
-msgstr "número da licença"
-
-msgctxt "changed field"
-msgid "address line 1"
-msgstr "endereço, linha 1"
-
-msgctxt "changed field"
-msgid "address line 2"
-msgstr "endereço, linha 2"
-
-msgctxt "changed field"
-msgid "address line 3"
-msgstr "endereço, linha 3"
-
-msgctxt "changed field"
-msgid "city"
-msgstr "cidade"
-
-msgctxt "changed field"
-msgid "state"
-msgstr "estado"
-
-msgctxt "changed field"
-msgid "postal code"
-msgstr "código postal"
-
-msgctxt "changed field"
-msgid "country"
-msgstr "país"
-
-msgctxt "changed field"
-msgid "custom field order"
-msgstr "ordem dos campos personalizados"
 
 msgid "(name could not be read)"
 msgstr "(não foi possível ler o nome)"
@@ -1149,9 +1140,6 @@ msgstr "Digite a senha mestra no diálogo do chaveiro para esvaziar a lixeira de
 msgid "Approve in the chaveiro dialog to empty the recycle bin for good…"
 msgstr "Aprove no diálogo do chaveiro para esvaziar a lixeira de vez…"
 
-msgid "the item"
-msgstr "o item"
-
 msgid "Answer the chaveiro dialog to merge {name} into {into} in {to}…"
 msgstr "Responda à janela do chaveiro para mesclar {name} em {into}, em {to}…"
 
@@ -1181,6 +1169,9 @@ msgstr "Digite a senha mestra no diálogo do chaveiro para salvar…"
 
 msgid "Approve in the chaveiro dialog to save…"
 msgstr "Aprove no diálogo do chaveiro para salvar…"
+
+msgid "the item"
+msgstr "o item"
 
 msgid "log in"
 msgstr "entrar"
@@ -1525,8 +1516,17 @@ msgstr "A frase secreta da chave a cada uso; nada é mantido."
 msgid "The vault's master password on every use; nothing is kept."
 msgstr "A senha mestra do cofre a cada uso; nada é mantido."
 
+msgid "no approval"
+msgstr "sem aprovação"
+
+msgid "one click per use"
+msgstr "um clique por uso"
+
 msgid "passphrase every use"
 msgstr "frase secreta a cada uso"
+
+msgid "master password every use"
+msgstr "senha mestra a cada uso"
 
 msgctxt "retention"
 msgid "Never"
@@ -2639,6 +2639,21 @@ msgstr "REMOVER"
 msgid "RESTORE"
 msgstr "RESTAURAR"
 
+msgid "Favorite"
+msgstr "Favorito"
+
+msgid "NAME"
+msgstr "NOME"
+
+msgid "Shown in the list"
+msgstr "Exibido na lista"
+
+msgid "FOLDER"
+msgstr "PASTA"
+
+msgid "Folder"
+msgstr "Pasta"
+
 msgid "Move up"
 msgstr "Mover para cima"
 
@@ -2708,23 +2723,8 @@ msgstr "Versões anteriores da entrada"
 msgid "Remove the {}"
 msgstr "Remover {}"
 
-msgid "Favorite"
-msgstr "Favorito"
-
 msgid "Values the list does not show read Unchanged: type to replace one, or × to empty a secret."
 msgstr "Os valores que a lista não mostra aparecem como Inalterado: digite para substituir um, ou use × para esvaziar um segredo."
-
-msgid "NAME"
-msgstr "NOME"
-
-msgid "Shown in the list"
-msgstr "Exibido na lista"
-
-msgid "FOLDER"
-msgstr "PASTA"
-
-msgid "Folder"
-msgstr "Pasta"
 
 msgid "{}. {}. From {}. {}"
 msgstr "{}. {}. De {}. {}"

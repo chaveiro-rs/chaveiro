@@ -459,6 +459,20 @@ fn switched_to_home() -> (SeveralVaultsDaemon, AppModel, Instant) {
 }
 
 #[test]
+fn another_vaults_unchanged_items_keep_the_listing() {
+    let daemon = work_and_home();
+    daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut model, now) = polled_model(&daemon);
+    let listed = model.listing_generation();
+    let outcome =
+        daemon.call_in_vault("home", &Request::VaultItems { search: None, prompt: false });
+    let event = Event::Finished { vault: Some("home".into()), job: Job::FetchItems, outcome };
+    model.apply(event, now);
+    let again = model.listing_generation();
+    assert_eq!(again, listed, "(home's items read again): expected the listing kept");
+}
+
+#[test]
 fn late_answers_for_the_vault_left_leave_the_vault_shown_alone() {
     let (daemon, mut model, now) = switched_to_home();
     let shown = model.view(now).vault;

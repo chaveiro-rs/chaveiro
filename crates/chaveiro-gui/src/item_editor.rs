@@ -32,8 +32,8 @@ use chaveiro_proto::{
 use zeroize::Zeroizing;
 
 use crate::custom_fields::{CustomEdit, CustomFieldView, CustomFields};
-use crate::folder_draft::FolderDraft;
-use crate::login_editor::{Phase, Secret, changes_words};
+use crate::form_shell::{FormShell, Listed, Secret, changes_words};
+use crate::policy_editor::gate_words;
 use crate::view::Tone;
 use crate::worker::{ItemWrite, TypedChanges, TypedItem};
 
@@ -277,9 +277,7 @@ pub fn choice_label(stored: &'static str) -> &'static str {
         "Mrs" => tr!("Mrs"),
         "Ms" => tr!("Ms"),
         "Dr" => tr!("Dr"),
-        "none" => tr!("no approval"),
-        "confirm" => tr!("one click per use"),
-        "master" => tr!("master password every use"),
+        "none" | "confirm" | "master" => gate_words(stored),
         "any" => tr!("any dialog"),
         "gui-only" => tr!("window dialog only"),
         "true" => tr!("on"),
@@ -550,17 +548,6 @@ fn field_index(kind: ItemKind, key: &str) -> Option<usize> {
     kind.fields().iter().position(|spec| spec.key == key)
 }
 
-/// What an edit starts from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Original {
-    item_id: String,
-    name: String,
-    favorite: bool,
-    /// The fields that hold a value, as `vault-items` names them; `None` from an agent
-    /// that does not say.
-    filled: Option<Vec<String>>,
-}
-
 /// One field as the window shows it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ItemFieldView {
@@ -656,25 +643,16 @@ impl fmt::Debug for ItemEditorView {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ItemEditor {
     kind: ItemKind,
-    original: Option<Original>,
-    name: String,
-    /// The name was typed in: an empty one is then a problem worth showing.
-    name_touched: bool,
-    favorite: bool,
-    folder: FolderDraft,
+    pub(crate) shell: FormShell,
     /// One per field of [`ItemKind::fields`].
     values: Vec<Value>,
-    custom: CustomFields,
-    phase: Phase,
 }
 
 impl fmt::Debug for ItemEditor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ItemEditor")
             .field("kind", &self.kind)
-            .field("item", &self.original.as_ref().map(|original| &original.item_id))
-            .field("name", &self.name)
-            .field("phase", &self.phase)
+            .field("shell", &self.shell)
             .finish_non_exhaustive()
     }
 }
@@ -722,38 +700,9 @@ impl ItemEditor {
     pub fn new_item(kind: ItemKind) -> Self {
         Self {
             kind,
-            original: None,
-            name: String::new(),
-            name_touched: false,
-            favorite: false,
-            folder: FolderDraft::default(),
+            shell: FormShell::new(),
             values: kind.fields().iter().map(|_| known("")).collect(),
-            custom: CustomFields::default(),
-            phase: Phase::Editing,
         }
-    }
-
-    /// The same form, offering a checkbox for a new custom field when `taken`: the agent
-    /// takes a kind for a written field. An older agent would write a checkbox as text.
-    #[must_use]
-    pub fn taking_kinds(mut self, taken: bool) -> Self {
-        self.custom = std::mem::take(&mut self.custom).taking_kinds(taken);
-        self
-    }
-
-    /// The same form, letting the custom fields of an edit move when `taken`: the agent
-    /// takes a new order of them.
-    #[must_use]
-    pub fn taking_order(mut self, taken: bool) -> Self {
-        self.custom = std::mem::take(&mut self.custom).taking_order(taken);
-        self
-    }
-
-    /// The same form, showing the folder input when `taken`: the agent takes a folder.
-    #[must_use]
-    pub fn taking_folders(mut self, taken: bool) -> Self {
-        self.folder = std::mem::take(&mut self.folder).offering(taken);
-        self
     }
 
     /// The form of an edit of `item`, filled with what the list says of it, or `None` for
@@ -777,33 +726,18 @@ impl ItemEditor {
                 }
             })
             .collect();
+        let mut shell = FormShell::listed(item);
         // An SSH key's policy fields count as filled when the item carries them, so each
         // offers Remove; its custom fields are not edited as such.
-        let (filled, custom) = if kind.has_custom_fields() {
-            (item.filled_fields.clone(), CustomFields::listed(item))
-        } else {
-            let filled = item.filled_fields.clone().map(|mut filled| {
+        if !kind.has_custom_fields() {
+            shell.custom = CustomFields::default();
+            if let Some(filled) =
+                shell.original.as_mut().and_then(|original| original.filled.as_mut())
+            {
                 filled.extend(carried_policy(item));
-                filled
-            });
-            (filled, CustomFields::default())
-        };
-        Some(Self {
-            kind,
-            original: Some(Original {
-                item_id: item.id.clone(),
-                name: item.name.clone(),
-                favorite: item.favorite,
-                filled,
-            }),
-            name: item.name.clone(),
-            name_touched: true,
-            favorite: item.favorite,
-            folder: FolderDraft::listed(item),
-            values,
-            custom,
-            phase: Phase::Editing,
-        })
+            }
+        }
+        Some(Self { kind, shell, values })
     }
 
     /// The type.
@@ -812,44 +746,22 @@ impl ItemEditor {
         self.kind
     }
 
-    /// The id of the edited item; `None` for a new one.
-    #[must_use]
-    pub fn item_id(&self) -> Option<&str> {
-        self.original.as_ref().map(|original| original.item_id.as_str())
-    }
-
-    /// The write whose dialog the form waits for.
-    #[must_use]
-    pub const fn waiting_write(&self) -> Option<u64> {
-        match self.phase {
-            Phase::Waiting { write } => Some(write),
-            _ => None,
-        }
-    }
-
     /// Whether the item holds the secret `spec`, as the list says. A list that names no
     /// fields says nothing, and every secret may hold a value.
     fn holds(&self, spec: &FieldSpec) -> bool {
-        let (Some(original), Some(listed)) = (&self.original, spec.listed) else { return false };
-        original.filled.as_ref().is_none_or(|filled| filled.iter().any(|held| held == listed))
+        spec.listed.is_some_and(|listed| self.shell.holds(listed))
     }
 
     /// Takes in what the user changed. Nothing changes while the dialog is up.
     pub fn apply(&mut self, edit: ItemEdit) {
-        if self.waiting_write().is_some() {
+        if !self.shell.accepts_change() {
             return;
-        }
-        if matches!(self.phase, Phase::Outcome { .. }) {
-            self.phase = Phase::Editing;
         }
         let specs = self.kind.fields();
         match edit {
-            ItemEdit::Name(name) => {
-                self.name = name;
-                self.name_touched = true;
-            }
-            ItemEdit::Favorite(on) => self.favorite = on,
-            ItemEdit::Folder(text) => self.folder.type_text(text),
+            ItemEdit::Name(name) => self.shell.rename(name),
+            ItemEdit::Favorite(on) => self.shell.favorite = on,
+            ItemEdit::Folder(text) => self.shell.folder.type_text(text),
             ItemEdit::Text(index, typed) => {
                 if specs.get(index).is_some_and(|spec| matches!(spec.input, Input::Choice(_))) {
                     return;
@@ -890,34 +802,24 @@ impl ItemEditor {
                     *value = Value::Blind(Secret::Cleared);
                 }
             }
-            ItemEdit::Custom(edit) => self.custom.apply(edit),
+            ItemEdit::Custom(edit) => self.shell.custom.apply(edit),
         }
     }
 
     /// What is wrong with the draft, one line each.
     fn problems(&self) -> Vec<String> {
-        let mut problems = Vec::new();
-        if self.name_touched && self.name.trim().is_empty() {
-            problems.push(
-                match self.kind {
-                    ItemKind::Note => {
-                        tr!("(name): expected a name for the secure note | received: an empty one")
-                    }
-                    ItemKind::Card => {
-                        tr!("(name): expected a name for the card | received: an empty one")
-                    }
-                    ItemKind::Identity => {
-                        tr!("(name): expected a name for the identity | received: an empty one")
-                    }
-                    ItemKind::SshKey => {
-                        tr!("(name): expected a name for the SSH key | received: an empty one")
-                    }
-                }
-                .to_owned(),
-            );
-        }
-        problems.extend(self.custom.problems());
-        problems
+        self.shell.problems(match self.kind {
+            ItemKind::Note => {
+                tr!("(name): expected a name for the secure note | received: an empty one")
+            }
+            ItemKind::Card => tr!("(name): expected a name for the card | received: an empty one"),
+            ItemKind::Identity => {
+                tr!("(name): expected a name for the identity | received: an empty one")
+            }
+            ItemKind::SshKey => {
+                tr!("(name): expected a name for the SSH key | received: an empty one")
+            }
+        })
     }
 
     /// The value of the field `key` for the write: what a new item gets, or what an edit
@@ -925,7 +827,7 @@ impl ItemEditor {
     fn value_of(&self, key: &str) -> Option<SecretText> {
         let index = field_index(self.kind, key)?;
         let value = self.values.get(index)?;
-        if self.original.is_some() { value.changed() } else { value.created() }
+        if self.shell.original.is_some() { value.changed() } else { value.created() }
     }
 
     /// The same, as plain text, for a field that is not a secret.
@@ -959,11 +861,11 @@ impl ItemEditor {
 
     /// The new item a save creates.
     fn created(&self) -> TypedItem {
-        let name = self.name.trim().to_owned();
-        let favorite = self.favorite;
-        let folder = self.folder.created();
+        let name = self.shell.name.trim().to_owned();
+        let favorite = self.shell.favorite;
+        let folder = self.shell.folder.created();
         let notes = self.value_of("notes");
-        let fields = self.custom.written();
+        let fields = self.shell.custom.written();
         match self.kind {
             // Never sent for an SSH key: [`ItemEditor::write`] creates none.
             ItemKind::Note | ItemKind::SshKey => {
@@ -994,15 +896,16 @@ impl ItemEditor {
     }
 
     /// What an edit changes, compared with what the form started from.
-    fn changes(&self, original: &Original) -> TypedChanges {
-        let name = self.name.trim();
+    fn changes(&self, original: &Listed) -> TypedChanges {
+        let shell = &self.shell;
+        let name = shell.name.trim();
         let name = (name != original.name).then(|| name.to_owned());
-        let favorite = (self.favorite != original.favorite).then_some(self.favorite);
-        let folder = self.folder.changed();
+        let favorite = (shell.favorite != original.favorite).then_some(shell.favorite);
+        let folder = shell.folder.changed();
         let notes = self.value_of("notes");
-        let fields = self.custom.written();
-        let remove_fields = self.custom.removed();
-        let field_order = self.custom.order();
+        let fields = shell.custom.written();
+        let remove_fields = shell.custom.removed();
+        let field_order = shell.custom.order();
         match self.kind {
             ItemKind::Note => TypedChanges::Note(VaultNoteChanges {
                 name,
@@ -1086,10 +989,10 @@ impl ItemEditor {
     /// What Save would write, or `None` when it would write nothing or the draft has a
     /// problem.
     fn write(&self) -> Option<ItemWrite> {
-        if self.name.trim().is_empty() || !self.problems().is_empty() {
+        if !self.shell.savable() {
             return None;
         }
-        match &self.original {
+        match &self.shell.original {
             None if !self.kind.creates() => None,
             None => Some(ItemWrite::CreateTyped(Box::new(self.created()))),
             Some(original) => {
@@ -1105,17 +1008,8 @@ impl ItemEditor {
     /// Starts a save as write number `write`: what to send, or `None` when Save has nothing
     /// to do.
     pub fn save(&mut self, write: u64) -> Option<ItemWrite> {
-        if self.waiting_write().is_some() {
-            return None;
-        }
-        let what = self.write()?;
-        self.phase = Phase::Waiting { write };
-        Some(what)
-    }
-
-    /// The agent did not save the draft: `text` says why, in `tone`.
-    pub fn failed(&mut self, tone: Tone, text: String) {
-        self.phase = Phase::Outcome { tone, text };
+        let what = self.write();
+        self.shell.save(write, what)
     }
 
     /// One field as the window shows it.
@@ -1124,7 +1018,7 @@ impl ItemEditor {
             Value::Blind(Secret::Cleared) => tr!("Removed on save").to_owned(),
             _ => unchanged.to_owned(),
         };
-        let placeholder = match (value, &self.original) {
+        let placeholder = match (value, &self.shell.original) {
             (Value::Known { .. }, None) => spec.placeholder.words().to_owned(),
             (Value::Known { .. }, Some(_)) => tr!("Not set").to_owned(),
             // A secret the list names as empty; any other field the list does not carry.
@@ -1176,8 +1070,9 @@ impl ItemEditor {
     /// The form as the window shows it.
     #[must_use]
     pub fn view(&self) -> ItemEditorView {
+        let shell = &self.shell;
         let write = self.write();
-        let summary = match (&write, &self.original) {
+        let summary = match (&write, &shell.original) {
             (Some(ItemWrite::EditTyped { changes, .. }), _) => {
                 tr!("Save changes to: {changes}.", changes = changes_words(&changes.touched()))
             }
@@ -1198,24 +1093,24 @@ impl ItemEditor {
                 }
             },
         };
-        let waiting = self.waiting_write().is_some();
+        let waiting = shell.waiting_write().is_some();
         ItemEditorView {
             kind: self.kind,
-            title: match (&self.original, self.kind) {
+            title: match (&shell.original, self.kind) {
                 (Some(original), _) => tr!("Edit {item}", item = original.name),
                 (None, ItemKind::Note) => tr!("New secure note").to_owned(),
                 (None, ItemKind::Card) => tr!("New card").to_owned(),
                 (None, ItemKind::Identity) => tr!("New identity").to_owned(),
                 (None, ItemKind::SshKey) => tr!("New SSH key").to_owned(),
             },
-            editing: self.original.is_some(),
-            name: self.name.clone(),
-            favorite: self.favorite,
+            editing: shell.original.is_some(),
+            name: shell.name.clone(),
+            favorite: shell.favorite,
             favorite_shown: self.kind.has_custom_fields(),
             custom_shown: self.kind.has_custom_fields(),
-            folder: self.folder.text().to_owned(),
-            folder_shown: self.folder.shown(),
-            folder_placeholder: self.folder.placeholder().to_owned(),
+            folder: shell.folder.text().to_owned(),
+            folder_shown: shell.folder.shown(),
+            folder_placeholder: shell.folder.placeholder().to_owned(),
             fields: self
                 .kind
                 .fields()
@@ -1223,15 +1118,12 @@ impl ItemEditor {
                 .zip(&self.values)
                 .map(|(spec, value)| self.field_view(spec, value))
                 .collect(),
-            custom: self.custom.views(waiting),
+            custom: shell.custom.views(waiting),
             problems: self.problems().join("\n"),
             summary,
             can_save: write.is_some() && !waiting,
             waiting,
-            outcome: match &self.phase {
-                Phase::Outcome { tone, text } => Some((*tone, text.clone())),
-                _ => None,
-            },
+            outcome: shell.outcome(),
         }
     }
 }

@@ -15,7 +15,7 @@ use chaveiro_prompt::deadline;
 use chaveiro_prompt_proto::Decision;
 
 use super::banner_window::fake::FakeDesktop;
-use super::headless_display::HeadlessDisplay;
+use super::headless_display::{HeadlessDisplay, OrPanic};
 use super::hello_fake::FakeHello;
 use super::*;
 
@@ -330,13 +330,13 @@ fn reading_gate_at_floor(
 /// window starts with, before the dialog dresses it, is the catalog's.
 #[test]
 fn the_slint_text_follows_the_language_of_the_process() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     for (language, expected) in
         [(Language::English, "Deny"), (Language::BrazilianPortuguese, "Negar")]
     {
         let shown = chaveiro_i18n::with_language(language, || {
             display.forget_windows();
-            let window = new_window().unwrap_or_else(|error| panic!("{error}"));
+            let window = new_window().or_panic();
             chaveiro_prompt::select_slint_language();
             window.get_deny_label().to_string()
         });
@@ -349,7 +349,7 @@ fn the_slint_text_follows_the_language_of_the_process() {
 /// before its end has been on screen.
 #[test]
 fn reading_gate_holds_at_the_smallest_height_limit() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let failures = in_each_language(|| {
         [("reload-loosen.json", true), ("policy-loosen-short.json", false)]
             .into_iter()
@@ -369,7 +369,7 @@ fn reading_gate_holds_at_the_smallest_height_limit() {
 /// list boxes are below the region's first view, must not arm their approve button.
 #[test]
 fn caution_dialogs_open_on_their_question_at_the_smallest_height_limit() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let failures = in_each_language(|| caution_dialog_failures(&display));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
@@ -436,11 +436,10 @@ fn caution_dialog_failures(display: &HeadlessDisplay) -> Vec<String> {
 /// scrolls in its own box still starts with the keyboard on the list, as before issue 67.
 #[test]
 fn a_long_caution_list_takes_the_keyboard_on_a_normal_screen() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let limit = view::dialog_height_limit(None);
     let place = format!("(request {LONG_LIST_REQUEST}, limit {limit} px) as it opens");
-    let (window, prompt_view) =
-        open_armed(&display, LONG_LIST_REQUEST, limit).unwrap_or_else(|error| panic!("{error}"));
+    let (window, prompt_view) = open_armed(&display, LONG_LIST_REQUEST, limit).or_panic();
     let (on_list, region_scrolls) = (window.get_list_focused(), window.get_upper_scrolls());
     let (shown, expected) = (window.get_keys_line_text(), prompt_view.keyboard_hint(true));
     assert!(
@@ -457,7 +456,7 @@ fn a_long_caution_list_takes_the_keyboard_on_a_normal_screen() {
 /// read where it goes. Its warning shows above the list.
 #[test]
 fn an_unapproved_vault_source_starts_the_keyboard_on_cancel() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let failures = in_each_language(|| {
         let mut failures = Vec::new();
         for name in [
@@ -582,9 +581,9 @@ const SHORT_LIST_HEIGHT: f32 = 80.0;
 /// the server too.
 #[test]
 fn a_long_unapproved_source_stays_whole_above_the_field_at_the_smallest_height() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let limit = view::dialog_height_limit(Some(0.0));
-    let requests = long_unapproved_sources().unwrap_or_else(|error| panic!("{error}"));
+    let requests = long_unapproved_sources().or_panic();
     let failures = in_each_language(|| {
         let mut failures = Vec::new();
         for (case, request, tallest) in &requests {
@@ -656,10 +655,9 @@ fn a_long_unapproved_source_stays_whole_above_the_field_at_the_smallest_height()
 /// stays off while Windows Hello is up.
 #[test]
 fn an_unlock_with_windows_hello_opens_on_it_with_the_line_to_cancel_it() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
-    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
-        .unwrap_or_else(|error| panic!("{error}"));
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None)).or_panic();
     let place = format!("(request {name})");
     let state = |window: &PromptWindow| {
         (
@@ -685,8 +683,8 @@ fn an_unlock_with_windows_hello_opens_on_it_with_the_line_to_cancel_it() {
         "{place} as it opens: (waiting, field, unlock, status, cancel line, keys line)"
     );
 
-    press(&window, slint::platform::Key::Return).unwrap_or_else(|error| panic!("{error}"));
-    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    press(&window, slint::platform::Key::Return).or_panic();
+    redraw(&display, &window).or_panic();
     assert_eq!(state(&window), expected, "{place} after Enter: expected nothing changed");
     let logged = display.take_log();
     assert!(logged.is_empty(), "{place}: expected Slint to log nothing | received: {logged:?}");
@@ -697,7 +695,7 @@ fn an_unlock_with_windows_hello_opens_on_it_with_the_line_to_cancel_it() {
 /// while turning quick unlock on. Above the floor, nothing but the list scrolls for it.
 #[test]
 fn the_windows_hello_lines_fit_when_they_stand_out() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let failures = in_each_language(|| windows_hello_line_failures(&display));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
@@ -770,10 +768,10 @@ fn windows_hello_line_failures(display: &HeadlessDisplay) -> Vec<String> {
 /// Windows Hello line until the password is typed.
 #[test]
 fn turning_quick_unlock_on_opens_on_the_password_field() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-enable-quick-unlock.json";
-    let (window, prompt_view) = open_armed(&display, name, view::dialog_height_limit(None))
-        .unwrap_or_else(|error| panic!("{error}"));
+    let (window, prompt_view) =
+        open_armed(&display, name, view::dialog_height_limit(None)).or_panic();
     assert!(!prompt_view.offers_hello);
     assert!(!prompt_view.opens_on_hello(true) && !prompt_view.offers_hello_button(false));
     let state = (
@@ -803,10 +801,9 @@ fn turning_quick_unlock_on_opens_on_the_password_field() {
 /// fingerprint changes nothing. Windows Hello has no such choice: its dialog is the plain one.
 #[test]
 fn turning_quick_unlock_on_with_the_login_password_says_what_it_gives_up() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-enable-quick-unlock-login-password.json";
-    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
-        .unwrap_or_else(|error| panic!("{error}"));
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None)).or_panic();
     let expected = if cfg!(target_os = "macos") {
         "anyone who knows its login password, unlocks the vault without the master password. \
          A new fingerprint no longer turns quick unlock off."
@@ -822,14 +819,13 @@ fn turning_quick_unlock_on_with_the_login_password_says_what_it_gives_up() {
 
 #[test]
 fn the_password_field_reports_when_it_gains_and_loses_the_keyboard() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     // The field also reports `true` every 250 ms while it has the keyboard. With the clock
     // held that heartbeat never comes, however long a loaded machine takes to draw, and
     // only the changes below are reported.
     let _held_clock = display.hold_clock();
     let name = "vault-enable-quick-unlock.json";
-    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
-        .unwrap_or_else(|error| panic!("{error}"));
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None)).or_panic();
     let reports = Rc::new(RefCell::new(Vec::new()));
     window.on_secret_typing({
         let reports = Rc::clone(&reports);
@@ -842,7 +838,7 @@ fn the_password_field_reports_when_it_gains_and_loses_the_keyboard() {
             .window()
             .dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(active))
             .unwrap_or_else(|error| panic!("(active {active}): expected it delivered: {error}"));
-        redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+        redraw(&display, &window).or_panic();
     }
     let reports = reports.borrow().clone();
     assert_eq!(
@@ -859,10 +855,10 @@ fn the_password_field_reports_when_it_gains_and_loses_the_keyboard() {
 fn a_dialog_never_active_keeps_secure_input_off_while_its_field_has_the_keyboard() {
     use chaveiro_platform::secure_input::{HEARTBEAT, SecureInput};
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-enable-quick-unlock.json";
-    let (window, _, _) = open_armed_as(&display, name, view::dialog_height_limit(None), false)
-        .unwrap_or_else(|error| panic!("{error}"));
+    let (window, _, _) =
+        open_armed_as(&display, name, view::dialog_height_limit(None), false).or_panic();
     let system = secret_typing::CountingSecureEventInput::default();
     let secure_input = Rc::new(RefCell::new(SecureInput::new(system.clone())));
     let field_typing = secret_typing::secret_typing_handler(&secure_input);
@@ -876,7 +872,7 @@ fn a_dialog_never_active_keeps_secure_input_off_while_its_field_has_the_keyboard
     });
     // Long enough for the field's heartbeat to report that it has the keyboard.
     thread::sleep(HEARTBEAT + Duration::from_millis(100));
-    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &window).or_panic();
     let reports = reports.borrow().clone();
     assert!(
         reports.contains(&true),
@@ -897,7 +893,7 @@ fn a_dialog_never_active_keeps_secure_input_off_while_its_field_has_the_keyboard
         .window()
         .dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(true))
         .unwrap_or_else(|error| panic!("(activation): expected it delivered: {error}"));
-    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &window).or_panic();
     assert!(secure_input.borrow().is_on(), "(window activated, field focused): expected on");
     secure_input.borrow_mut().release();
     let counts = *system.counts.borrow();
@@ -909,14 +905,13 @@ fn a_dialog_never_active_keeps_secure_input_off_while_its_field_has_the_keyboard
 /// password twice goes to the daemon once.
 #[test]
 fn a_new_password_goes_out_only_once_both_fields_match() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "keepass-create.json";
     let place = format!("(request {name})");
     let opened = open_dialog(&display, name, true, &FakeHello::new(), hold_over());
     let window = &opened.window;
     assert!(window.get_confirm_entry_shown(), "{place}: expected the second field shown");
-    let enter =
-        || press(window, slint::platform::Key::Return).unwrap_or_else(|error| panic!("{error}"));
+    let enter = || press(window, slint::platform::Key::Return).or_panic();
 
     type_text(window, "correct horse");
     enter();
@@ -933,7 +928,7 @@ fn a_new_password_goes_out_only_once_both_fields_match() {
         "{place} with two different passwords: (error line, answers sent)"
     );
     for _ in 0.."hose".len() {
-        press(window, slint::platform::Key::Backspace).unwrap_or_else(|error| panic!("{error}"));
+        press(window, slint::platform::Key::Backspace).or_panic();
     }
     assert_eq!(window.get_shown_error(), "", "{place} once the field changed: expected no error");
     type_text(window, "horse");
@@ -953,14 +948,13 @@ fn a_new_password_goes_out_only_once_both_fields_match() {
 fn the_confirmation_field_reports_the_keyboard_as_the_first_field_does() {
     use chaveiro_platform::secure_input::HEARTBEAT;
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     // The display's clock moves only where this test moves it. The 250 ms heartbeat then
     // comes once, when the test lets that time pass, and never between the activity changes
     // below, however long a loaded machine takes to get from one to the next.
     let clock = display.hold_clock();
     let name = "keepass-create.json";
-    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
-        .unwrap_or_else(|error| panic!("{error}"));
+    let (window, _) = open_armed(&display, name, view::dialog_height_limit(None)).or_panic();
     let reports = Rc::new(RefCell::new(Vec::new()));
     window.on_secret_typing({
         let reports = Rc::clone(&reports);
@@ -968,11 +962,11 @@ fn the_confirmation_field_reports_the_keyboard_as_the_first_field_does() {
     });
     type_text(&window, "correct horse");
     // Enter in the first field moves the keyboard to the second.
-    press(&window, slint::platform::Key::Return).unwrap_or_else(|error| panic!("{error}"));
-    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    press(&window, slint::platform::Key::Return).or_panic();
+    redraw(&display, &window).or_panic();
     reports.borrow_mut().clear();
     clock.advance(HEARTBEAT + Duration::from_millis(100));
-    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &window).or_panic();
     let beats = reports.borrow().clone();
     assert!(
         !beats.is_empty() && beats.iter().all(|focused| *focused),
@@ -985,7 +979,7 @@ fn the_confirmation_field_reports_the_keyboard_as_the_first_field_does() {
             .window()
             .dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(active))
             .unwrap_or_else(|error| panic!("(active {active}): expected it delivered: {error}"));
-        redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+        redraw(&display, &window).or_panic();
     }
     let reports = reports.borrow().clone();
     assert_eq!(
@@ -1005,15 +999,14 @@ fn the_confirmation_field_reports_the_keyboard_as_the_first_field_does() {
 /// Any other secret has one field, whatever it is typed for.
 #[test]
 fn only_a_new_password_has_a_second_field() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     for (name, second_field) in [
         ("keepass-create.json", true),
         ("keepass-change-key-new.json", true),
         ("keepass-change-key-current.json", false),
         ("vault-unlock.json", false),
     ] {
-        let (window, _) = open_armed(&display, name, view::dialog_height_limit(None))
-            .unwrap_or_else(|error| panic!("{error}"));
+        let (window, _) = open_armed(&display, name, view::dialog_height_limit(None)).or_panic();
         assert_eq!(
             (window.get_secret_entry_shown(), window.get_confirm_entry_shown()),
             (true, second_field),
@@ -1163,8 +1156,7 @@ fn open_dialog_on(
     desktop: FakeDesktop,
 ) -> OpenDialog {
     let (window, prompt_view, request) =
-        open_armed_as(display, name, view::dialog_height_limit(None), opened_active)
-            .unwrap_or_else(|error| panic!("{error}"));
+        open_armed_as(display, name, view::dialog_height_limit(None), opened_active).or_panic();
     let (events, answers) = (QueuedEventLoop::default(), RecordedAnswers::default());
     let prompt = FakePromptOnScreen::default();
     let timeout = Duration::from_millis(request.timeout_ms);
@@ -1191,7 +1183,7 @@ fn open_dialog_on(
 
 /// The credential of the example `name`'s check.
 fn credential_of(name: &str) -> String {
-    let request = example_request(name).unwrap_or_else(|error| panic!("{error}"));
+    let request = example_request(name).or_panic();
     request.quick_unlock.map(|check| check.credential).unwrap_or_default()
 }
 
@@ -1201,7 +1193,7 @@ fn credential_of(name: &str) -> String {
 /// the waiting line and starts the check.
 #[test]
 fn an_unlock_opened_inactive_starts_windows_hello_only_from_its_button() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let place = format!("(request {name}, opened inactive)");
     let hello = FakeHello::with_key(&credential_of(name));
@@ -1238,7 +1230,7 @@ fn an_unlock_opened_inactive_starts_windows_hello_only_from_its_button() {
     assert_eq!(hello.counts(), (0, 0), "{place} as it opens: expected no signature asked for");
 
     window.invoke_use_hello();
-    redraw(&display, &window).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &window).or_panic();
     let pressed = (
         window.get_hello_waiting(),
         window.get_secret_entry_shown(),
@@ -1261,7 +1253,7 @@ fn an_unlock_opened_inactive_starts_windows_hello_only_from_its_button() {
 /// while Windows Hello is up, and the refusal wins over its answer.
 #[test]
 fn escape_refuses_while_windows_hello_started_from_its_button_is_up() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let place = format!("(request {name}, opened inactive, Escape after the button)");
     let hello = FakeHello::with_key(&credential_of(name));
@@ -1274,7 +1266,7 @@ fn escape_refuses_while_windows_hello_started_from_its_button_is_up() {
         hello.counts()
     );
 
-    press(&opened.window, slint::platform::Key::Escape).unwrap_or_else(|error| panic!("{error}"));
+    press(&opened.window, slint::platform::Key::Escape).or_panic();
     assert_eq!(
         hello_state(&opened),
         (true, true, true, 0),
@@ -1295,7 +1287,7 @@ fn escape_refuses_while_windows_hello_started_from_its_button_is_up() {
 /// no button for it.
 #[test]
 fn an_unlock_opened_active_starts_windows_hello_at_once() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let hello = FakeHello::with_key(&credential_of(name));
     let OpenDialog { window, dialog: _dialog, .. } =
@@ -1314,7 +1306,7 @@ fn an_unlock_opened_active_starts_windows_hello_at_once() {
 /// and what Windows Hello signs goes to the agent as the answer.
 #[test]
 fn a_signature_starts_windows_hello_only_from_its_button_even_opened_active() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-quick-unlock.json";
     let place = format!("(request {name}, opened active)");
     let hello = FakeHello::with_key(&credential_of(name));
@@ -1399,7 +1391,7 @@ fn open_key_dialog_on_waiting_hello(
 /// the burst; "Use Windows Hello" sends none.
 #[test]
 fn the_burst_button_uses_windows_hello_and_its_answer_carries_the_burst() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-quick-unlock.json";
     let presses: [(&str, Press, bool); 2] = [
         ("the burst button", |window| window.invoke_approve(SharedString::new(), true), true),
@@ -1440,7 +1432,7 @@ fn the_burst_button_uses_windows_hello_and_its_answer_carries_the_burst() {
 /// for its verdict with the time held. Windows Hello is never asked.
 #[test]
 fn a_touch_id_press_tells_the_daemon_and_waits_for_its_verdict() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-touch-id.json";
     let presses: [(&str, Press, bool); 2] = [
         ("the burst button", |window| window.invoke_approve(SharedString::new(), true), true),
@@ -1465,7 +1457,7 @@ fn a_touch_id_press_tells_the_daemon_and_waits_for_its_verdict() {
         assert_eq!(opened.answers.responses().len(), 0, "{place} as it opens: expected no answer");
 
         press(window);
-        redraw(&display, window).unwrap_or_else(|error| panic!("{error}"));
+        redraw(&display, window).or_panic();
         let waiting = (
             window.get_hello_waiting(),
             window.get_secret_entry_shown(),
@@ -1501,7 +1493,7 @@ fn a_touch_id_press_tells_the_daemon_and_waits_for_its_verdict() {
         // press is not offered again, and the password goes alone.
         let cancelled = "Touch ID was cancelled.";
         opened.dialog.verdict(Verdict::Rejected { message: cancelled.into(), reason: None });
-        redraw(&display, window).unwrap_or_else(|error| panic!("{error}"));
+        redraw(&display, window).or_panic();
         let refused = (
             window.get_hello_waiting(),
             window.get_secret_entry_shown(),
@@ -1544,7 +1536,7 @@ fn a_touch_id_press_tells_the_daemon_and_waits_for_its_verdict() {
 /// succeeds approves nothing, and the dialog ends with the daemon's verdict, whatever it is.
 #[test]
 fn a_refusal_while_the_touch_id_sheet_is_up_reaches_the_daemon_and_ends_the_dialog() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-touch-id.json";
     let verdicts = [
         ("the sheet succeeds", Verdict::Accepted),
@@ -1599,7 +1591,7 @@ fn a_refusal_while_the_touch_id_sheet_is_up_reaches_the_daemon_and_ends_the_dial
 /// Hello, and runs again once the daemon answers.
 #[test]
 fn the_dialogs_time_waits_for_the_daemons_touch_id_sheet() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-touch-id.json";
     let hello = FakeHello::with_key(&credential_of(name));
     let opened = open_dialog(&display, name, true, &hello, hold_over());
@@ -1640,7 +1632,7 @@ fn type_text(window: &PromptWindow, text: &str) {
 /// fits either way, at every height limit.
 #[test]
 fn the_burst_button_says_when_it_uses_windows_hello() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-quick-unlock.json";
     let limits = [
         view::dialog_height_limit(None),
@@ -1668,7 +1660,7 @@ fn the_burst_button_says_when_it_uses_windows_hello() {
         look("as it opens", with_hello);
         type_text(&window, "o");
         look("with a letter typed", plain);
-        press(&window, slint::platform::Key::Backspace).unwrap_or_else(|error| panic!("{error}"));
+        press(&window, slint::platform::Key::Backspace).or_panic();
         look("with the field empty again", with_hello);
     }
     let logged = display.take_log();
@@ -1684,7 +1676,7 @@ fn the_burst_button_says_when_it_uses_windows_hello() {
 /// button is gone, and the password typed next is the answer.
 #[test]
 fn a_key_dialog_whose_windows_hello_the_agent_refuses_asks_for_the_password() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-quick-unlock.json";
     let place = format!("(request {name}, Windows Hello signed, then refused)");
     let (opened, hello) =
@@ -1694,7 +1686,7 @@ fn a_key_dialog_whose_windows_hello_the_agent_refuses_asks_for_the_password() {
 
     let needs_password = "The vault is unlocked. This key also asks for the master password.";
     opened.dialog.verdict(Verdict::Rejected { message: needs_password.into(), reason: None });
-    redraw(&display, &opened.window).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &opened.window).or_panic();
     let refused = (
         opened.window.get_hello_waiting(),
         opened.window.get_secret_entry_shown(),
@@ -1729,7 +1721,7 @@ fn a_key_dialog_whose_windows_hello_the_agent_refuses_asks_for_the_password() {
 /// nothing.
 #[test]
 fn a_refusal_while_a_key_dialogs_windows_hello_is_up_sends_only_the_refusal() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-quick-unlock.json";
     let mut failures = Vec::new();
     for (attempt, refuse) in refusals() {
@@ -1766,7 +1758,7 @@ const EXPIRED_NOTICE: &str =
 /// without a check, and the agent's first message back replaces it for good.
 #[test]
 fn the_quick_unlock_notice_shows_until_the_agent_says_something_newer() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-unlock-quick-unlock-expired.json";
     let place = format!("(request {name})");
     let hello = FakeHello::new();
@@ -1794,7 +1786,7 @@ fn the_quick_unlock_notice_shows_until_the_agent_says_something_newer() {
 
     // The same line over Windows Hello, opened active and inactive.
     let with_check = "vault-quick-unlock.json";
-    let mut request = example_request(with_check).unwrap_or_else(|error| panic!("{error}"));
+    let mut request = example_request(with_check).or_panic();
     request.quick_unlock_notice = Some(EXPIRED_NOTICE.to_owned());
     for opened_active in [true, false] {
         let place = format!("(request {with_check} with a notice, opened active {opened_active})");
@@ -1888,7 +1880,7 @@ fn decisions_sent(opened: &OpenDialog) -> (Vec<Decision>, bool) {
 /// then answers, even a signature, the dialog refuses.
 #[test]
 fn a_refusal_while_windows_hello_is_up_wins_over_its_answer() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let user_answers = [Ok(()), Err(HelloError::Cancelled)];
     let mut failures = Vec::new();
@@ -1939,7 +1931,7 @@ fn a_refusal_while_windows_hello_is_up_wins_over_its_answer() {
 /// for the user to close. A prompt still on screen keeps the refusal waiting.
 #[test]
 fn a_refusal_goes_through_once_the_windows_hello_prompt_is_gone() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let mut failures = Vec::new();
     for (attempt, refuse) in refusals() {
@@ -2010,7 +2002,7 @@ fn a_refusal_goes_through_once_the_windows_hello_prompt_is_gone() {
 /// it counts down the timeout otherwise.
 #[test]
 fn the_deny_button_counts_down_the_end_of_the_hold() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let (opened, _hello) = open_on_waiting_hello(&display, name);
     let decline = opened.prompt_view.decline_label;
@@ -2038,7 +2030,7 @@ fn the_deny_button_counts_down_the_end_of_the_hold() {
 /// time is up.
 #[test]
 fn the_clock_wakes_the_dialog_for_its_countdown_and_its_end_and_for_nothing_else() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-confirm.json";
     let shown_at = hold_over();
     let opened = open_dialog(&display, name, true, &FakeHello::new(), shown_at);
@@ -2068,7 +2060,7 @@ fn the_clock_wakes_the_dialog_for_its_countdown_and_its_end_and_for_nothing_else
 /// the check returns, so the clock looks four times a second, and the countdown with it.
 #[test]
 fn the_clock_watches_windows_hello_four_times_a_second_while_it_holds_the_time() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let (opened, _hello) = open_on_waiting_hello(&display, name);
     for after_timeout in [Duration::ZERO, Duration::from_secs(30)] {
@@ -2086,13 +2078,12 @@ fn the_clock_watches_windows_hello_four_times_a_second_while_it_holds_the_time()
 /// runs sets it for `wake_in`, once, and again from what the timer does.
 #[test]
 fn the_clock_is_set_once_and_runs_down_to_the_end_of_the_dialog() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-confirm.json";
     // A dialog 1.2 s long: in its countdown from the start, so it wakes once a second.
     let shown_at = Instant::now();
     let (window, prompt_view, request) =
-        open_armed_as(&display, name, view::dialog_height_limit(None), true)
-            .unwrap_or_else(|error| panic!("{error}"));
+        open_armed_as(&display, name, view::dialog_height_limit(None), true).or_panic();
     let (events, answers) = (QueuedEventLoop::default(), RecordedAnswers::default());
     let dialog = Dialog::new(
         &window,
@@ -2167,7 +2158,7 @@ impl Drop for StopTheClock {
 /// and deny ends the dialog.
 #[test]
 fn cancelling_windows_hello_brings_the_password_field_back() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let mut failures = Vec::new();
     let place = format!("(request {name}, the timeout while Windows Hello is up)");
@@ -2243,7 +2234,7 @@ fn cancelling_windows_hello_brings_the_password_field_back() {
 /// screen (issue 92), and a signature that arrives after it changes nothing.
 #[test]
 fn the_daemon_ends_the_dialog_while_windows_hello_is_up() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let endings: [(&str, Ending); 3] = [
         ("the daemon closing its end", |opened| opened.dialog.end()),
@@ -2299,7 +2290,7 @@ fn open_enrolling(display: &HeadlessDisplay, name: &str) -> (OpenDialog, FakeHel
 /// waits and is kept, and wins over a signature that arrives afterwards.
 #[test]
 fn turning_quick_unlock_on_refused_while_windows_hello_is_up_sends_only_the_refusal() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-enable-quick-unlock.json";
     let place = format!("(request {name})");
     let (opened, hello) = open_enrolling(&display, name);
@@ -2345,7 +2336,7 @@ fn turning_quick_unlock_on_refused_while_windows_hello_is_up_sends_only_the_refu
 /// cancelled check go to the daemon together.
 #[test]
 fn turning_quick_unlock_on_sends_the_password_with_a_cancelled_check() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-enable-quick-unlock.json";
     let place = format!("(request {name})");
     let (opened, hello) = open_enrolling(&display, name);
@@ -2384,7 +2375,7 @@ impl Drop for DropFlag {
 #[test]
 fn windows_hello_results_go_to_slint_and_are_dropped_without_an_event_loop() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let _display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let _display = HeadlessDisplay::install().or_panic();
     let setup = HelloSetup::windows();
     let (ran, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (ran_flag, guard) = (Arc::clone(&ran), DropFlag(Arc::clone(&dropped)));
@@ -2445,7 +2436,7 @@ fn natural_height_of(
 /// shorter than their limit and so show how many lines the folder took.
 #[test]
 fn a_long_or_wide_folder_takes_at_most_one_line_more_than_a_short_one() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let limits = [
         view::dialog_height_limit(None),
         view::dialog_height_limit(Some(SMALL_SCREEN_WORK_AREA)),
@@ -2463,7 +2454,7 @@ fn a_long_or_wide_folder_takes_at_most_one_line_more_than_a_short_one() {
         request
     };
     let height = |request: &PromptRequest, limit: f32| {
-        natural_height_of(&display, request, limit).unwrap_or_else(|error| panic!("{error}"))
+        natural_height_of(&display, request, limit).or_panic()
     };
     let huge_narrow = format!("/srv/{}", "x/".repeat(4000));
     let huge_wide = format!("/srv/{}", "\u{65e5}".repeat(4000));
@@ -2512,7 +2503,7 @@ fn a_long_or_wide_folder_takes_at_most_one_line_more_than_a_short_one() {
 fn a_long_certificate_takes_at_most_one_line_more_than_a_short_one() {
     use chaveiro_prompt_proto::{Action as RequestedAction, LoginCertificate};
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let limits = [
         view::dialog_height_limit(None),
         view::dialog_height_limit(Some(SMALL_SCREEN_WORK_AREA)),
@@ -2536,7 +2527,7 @@ fn a_long_certificate_takes_at_most_one_line_more_than_a_short_one() {
         client_presented: false,
     };
     let height = |request: &PromptRequest, limit: f32| {
-        natural_height_of(&display, request, limit).unwrap_or_else(|error| panic!("{error}"))
+        natural_height_of(&display, request, limit).or_panic()
     };
     for limit in limits {
         let place = format!("(login-certificate, limit {limit} px)");
@@ -2575,7 +2566,7 @@ fn a_long_certificate_takes_at_most_one_line_more_than_a_short_one() {
 fn the_folder_line_is_in_the_list_at_every_height_limit() {
     use slint::Model;
 
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let limits = [
         view::dialog_height_limit(None),
         view::dialog_height_limit(Some(SMALL_SCREEN_WORK_AREA)),
@@ -2633,7 +2624,7 @@ fn whole_pixels_rounds_up() {
 /// height limit.
 #[test]
 fn every_request_renders() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let failures = in_each_language(|| every_request_failures(&display));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }

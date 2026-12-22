@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::form_shell::FormOffers;
 
 /// A listed item of `item_type`, as `vault-items` gives it.
 fn listed(
@@ -194,7 +195,7 @@ fn a_new_note_saves_its_name_and_text() {
     assert_eq!(note.name, "Wifi");
     assert_eq!(note.notes.as_ref().map(SecretText::expose), Some("ssid: home\npassword: hunter2"));
     assert!(note.favorite);
-    assert_eq!(editor.waiting_write(), Some(3));
+    assert_eq!(editor.shell.waiting_write(), Some(3));
 }
 
 #[test]
@@ -330,7 +331,7 @@ fn a_form_waits_for_the_dialog_takes_no_edit_then_keeps_the_draft_on_a_failure()
     assert_eq!(editor.save(8), None, "(second save): expected none while waiting");
     editor.apply(ItemEdit::Name("Other".into()));
     assert_eq!(editor.view().name, "Wifi", "(waiting): expected no edit taken");
-    editor.failed(Tone::Neutral, "Not saved: denied in the dialog.".into());
+    editor.shell.failed(Tone::Neutral, "Not saved: denied in the dialog.".into());
     let view = editor.view();
     assert_eq!(view.outcome, Some((Tone::Neutral, "Not saved: denied in the dialog.".into())));
     assert!(view.can_save, "(after a denial): expected Save on again");
@@ -422,9 +423,9 @@ fn a_listed_brand_is_read_from_the_subtitle_only_when_offered() {
 fn a_type_this_form_does_not_write_opens_no_form() {
     let login = listed(VaultItemType::Login, "GitHub", Some("ana"), &["password"]);
     assert!(ItemEditor::edit(&login).is_none());
-    assert_eq!(ItemEditor::new_item(ItemKind::Card).item_id(), None);
+    assert_eq!(ItemEditor::new_item(ItemKind::Card).shell.item_id(), None);
     assert_eq!(
-        ItemEditor::edit(&visa()).and_then(|e| e.item_id().map(str::to_owned)),
+        ItemEditor::edit(&visa()).and_then(|e| e.shell.item_id().map(str::to_owned)),
         Some("Visa-id".into())
     );
 }
@@ -512,7 +513,8 @@ fn a_listed_choice_the_form_does_not_offer_is_shown_last_and_kept() {
 #[test]
 fn a_new_note_card_or_identity_saves_its_custom_fields_with_their_kinds() {
     for kind in ItemKind::ALL {
-        let mut editor = ItemEditor::new_item(kind).taking_kinds(true);
+        let mut editor = ItemEditor::new_item(kind);
+        editor.shell.offer(FormOffers { kinds: true, ..FormOffers::default() });
         editor.apply(ItemEdit::Name("With fields".into()));
         for edit in [
             CustomEdit::Add,
@@ -784,4 +786,10 @@ fn only_a_field_typed_blind_or_a_custom_value_counts_as_a_secret_typed() {
     assert!(passport.types_a_secret(ItemKind::Identity), "(identity, passport number)");
     let city = ItemEdit::typed(ItemKind::Identity, "city", "Lisboa".into()).unwrap();
     assert!(!city.types_a_secret(ItemKind::Identity), "(identity, city)");
+}
+
+#[test]
+fn an_ssh_key_gate_is_named_as_the_policy_summary_names_it() {
+    let labels = SSH_KEY_GATES.map(choice_label);
+    assert_eq!(labels, ["no approval", "one click per use", "master password every use"]);
 }

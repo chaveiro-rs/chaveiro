@@ -306,50 +306,51 @@ fn with_shell(action: impl FnOnce(&Shell)) {
     }
 }
 
+/// What a change to the model leaves to carry out: its effects, or nothing.
+trait Outcome {
+    fn effects(self) -> Vec<Effect>;
+}
+
+impl Outcome for () {
+    fn effects(self) -> Vec<Effect> {
+        Vec::new()
+    }
+}
+
+impl Outcome for Vec<Effect> {
+    fn effects(self) -> Vec<Effect> {
+        self
+    }
+}
+
+/// Runs `change` on the model, for a callback that needs nothing else of the shell.
+fn act<O: Outcome>(change: impl FnOnce(&mut AppModel) -> O) {
+    with_shell(|shell| shell.update(|model, _| change(model).effects()));
+}
+
 /// The vault's writes, the login form and the item form.
 fn connect_login_actions(actions: &Actions<'_>) {
     let edit = |edit: Option<LoginEdit>| {
         if let Some(edit) = edit {
-            with_shell(|shell| shell.update(|model, _| model.edit_login(edit)));
+            act(|model| model.edit_login(edit));
         }
     };
-    actions.on_new_login(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.open_new_login();
-                Vec::new()
-            })
-        })
-    });
+    actions.on_new_login(|| act(AppModel::open_new_login));
     actions.on_new_item(|kind| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                if let Some(kind) = ItemKind::named(&kind) {
-                    model.open_new_item(kind);
-                }
-                Vec::new()
-            })
+        act(|model| {
+            if let Some(kind) = ItemKind::named(&kind) {
+                model.open_new_item(kind);
+            }
         })
     });
-    actions.on_edit_item(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.open_edit();
-                Vec::new()
-            })
-        })
-    });
-    actions.on_trash_item(|| with_shell(|shell| shell.update(|model, _| model.trash_selected())));
+    actions.on_edit_item(|| act(AppModel::open_edit));
+    actions.on_trash_item(|| act(AppModel::trash_selected));
     actions.on_move_item(|to| {
-        with_shell(|shell| shell.update(|model, _| model.move_selected_to(to.as_str())));
+        act(|model| model.move_selected_to(to.as_str()));
     });
-    actions
-        .on_restore_item(|| with_shell(|shell| shell.update(|model, _| model.restore_selected())));
-    actions.on_show_trash(|shown| {
-        with_shell(|shell| shell.update(|model, _| model.show_trash(shown)))
-    });
-    actions
-        .on_withdraw_write(|| with_shell(|shell| shell.update(|model, _| model.withdraw_write())));
+    actions.on_restore_item(|| act(AppModel::restore_selected));
+    actions.on_show_trash(|shown| act(|model| model.show_trash(shown)));
+    actions.on_withdraw_write(|| act(AppModel::withdraw_write));
     actions.on_folders_open(|open| {
         with_shell(|shell| {
             shell.update(|model, now| {
@@ -362,29 +363,14 @@ fn connect_login_actions(actions: &Actions<'_>) {
         });
     });
     actions.on_folder_select(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.select_folder(usize::try_from(index).unwrap_or(usize::MAX));
-                Vec::new()
-            })
-        });
+        act(|model| model.select_folder(usize::try_from(index).unwrap_or(usize::MAX)));
     });
     actions.on_folder_rename_text(|text| {
         let text = text.to_string();
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.type_folder_name(text);
-                Vec::new()
-            })
-        });
+        act(|model| model.type_folder_name(text));
     });
     actions.on_folder_choose_target(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.choose_folder_target(usize::try_from(index).unwrap_or(usize::MAX));
-                Vec::new()
-            })
-        });
+        act(|model| model.choose_folder_target(usize::try_from(index).unwrap_or(usize::MAX)));
     });
     actions.on_folder_change(|action| {
         let action = match action.as_str() {
@@ -394,138 +380,103 @@ fn connect_login_actions(actions: &Actions<'_>) {
             "restore" => FolderAction::Restore,
             _ => return,
         };
-        with_shell(|shell| shell.update(|model, _| model.change_folder(action)));
+        act(|model| model.change_folder(action));
     });
     actions.on_history_open(|open| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                if open {
-                    return model.open_history();
-                }
-                model.close_history();
-                Vec::new()
-            })
+        act(|model| {
+            if open {
+                return model.open_history();
+            }
+            model.close_history();
+            Vec::new()
         });
     });
     actions.on_history_select(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.select_history_version(usize::try_from(index).unwrap_or(usize::MAX));
-                Vec::new()
-            })
-        });
+        act(|model| model.select_history_version(usize::try_from(index).unwrap_or(usize::MAX)));
     });
     actions.on_history_restore(|| {
-        with_shell(|shell| shell.update(|model, _| model.restore_history_version()));
+        act(AppModel::restore_history_version);
     });
     actions.on_merge_open(|to| {
-        with_shell(|shell| shell.update(|model, _| model.open_merge(to.as_str())));
+        act(|model| model.open_merge(to.as_str()));
     });
     actions.on_merge_close(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.close_merge();
-                Vec::new()
-            })
-        });
+        act(AppModel::close_merge);
     });
     actions.on_merge_select(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.select_merge_target(usize::try_from(index).unwrap_or(usize::MAX));
-                Vec::new()
-            })
-        });
+        act(|model| model.select_merge_target(usize::try_from(index).unwrap_or(usize::MAX)));
     });
-    actions.on_merge_compare(|| with_shell(|shell| shell.update(|model, _| model.compare_merge())));
+    actions.on_merge_compare(|| act(AppModel::compare_merge));
     actions.on_merge_back(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.back_to_merge_picker();
-                Vec::new()
-            })
-        });
+        act(AppModel::back_to_merge_picker);
     });
     actions.on_merge_pick(|row, keep| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.pick_merge(
-                    usize::try_from(row).unwrap_or(usize::MAX),
-                    usize::try_from(keep).unwrap_or(usize::MAX),
-                );
-                Vec::new()
-            })
+        act(|model| {
+            model.pick_merge(
+                usize::try_from(row).unwrap_or(usize::MAX),
+                usize::try_from(keep).unwrap_or(usize::MAX),
+            )
         });
     });
-    actions
-        .on_merge_confirm(|| with_shell(|shell| shell.update(|model, _| model.merge_selected())));
-    actions.on_empty_trash(|| with_shell(|shell| shell.update(|model, _| model.empty_trash())));
+    actions.on_merge_confirm(|| act(AppModel::merge_selected));
+    actions.on_empty_trash(|| act(AppModel::empty_trash));
     // The name and the favorite belong to whichever form is open.
     actions.on_form_text(move |what, index, text| {
         let text = text.to_string();
-        with_shell(|shell| shell.update(|model, _| model.form_text(&what, index, text)));
+        act(|model| model.form_text(&what, index, text));
     });
     actions.on_form_toggle(move |what, index, on| {
-        with_shell(|shell| shell.update(|model, _| model.form_toggle(&what, index, on)));
+        act(|model| model.form_toggle(&what, index, on));
     });
     actions.on_item_text(move |key, text| {
         let text = text.to_string();
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                if let Some(edit) =
-                    model.item_form_kind().and_then(|kind| ItemEdit::typed(kind, &key, text))
-                {
-                    model.edit_item(edit);
-                }
-                Vec::new()
-            })
+        act(|model| {
+            if let Some(edit) =
+                model.item_form_kind().and_then(|kind| ItemEdit::typed(kind, &key, text))
+            {
+                model.edit_item(edit);
+            }
         });
     });
     actions.on_item_choose(move |key, choice| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                if let Some(edit) =
-                    model.item_form_kind().and_then(|kind| ItemEdit::chosen(kind, &key, choice))
-                {
-                    model.edit_item(edit);
-                }
-                Vec::new()
-            })
+        act(|model| {
+            if let Some(edit) =
+                model.item_form_kind().and_then(|kind| ItemEdit::chosen(kind, &key, choice))
+            {
+                model.edit_item(edit);
+            }
         });
     });
     actions.on_item_clear(move |key| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                if let Some(edit) =
-                    model.item_form_kind().and_then(|kind| ItemEdit::cleared(kind, &key))
-                {
-                    model.edit_item(edit);
-                }
-                Vec::new()
-            })
+        act(|model| {
+            if let Some(edit) =
+                model.item_form_kind().and_then(|kind| ItemEdit::cleared(kind, &key))
+            {
+                model.edit_item(edit);
+            }
         });
     });
     // The custom fields are in both forms: the model sends these to the open one.
     actions.on_form_choose(move |what, index, choice| {
-        with_shell(|shell| shell.update(|model, _| model.form_choose(&what, index, choice)));
+        act(|model| model.form_choose(&what, index, choice));
     });
     actions.on_form_add(move |what| {
-        with_shell(|shell| shell.update(|model, _| model.form_row(&what, None)));
+        act(|model| model.form_row(&what, None));
     });
     actions.on_form_remove(move |what, index| {
-        with_shell(|shell| shell.update(|model, _| model.form_row(&what, Some(index))));
+        act(|model| model.form_row(&what, Some(index)));
     });
     actions.on_form_move(move |what, index, down| {
-        with_shell(|shell| shell.update(|model, _| model.form_move(&what, index, down)));
+        act(|model| model.form_move(&what, index, down));
     });
     actions.on_form_clear(move |what| edit(SecretSlot::named(&what).map(LoginEdit::ClearSecret)));
     actions.on_generator_length(move |length| {
         edit(u32::try_from(length).ok().map(LoginEdit::GeneratorLength));
     });
     actions.on_regenerate(move || edit(Some(LoginEdit::Regenerate)));
-    actions.on_form_save(|| with_shell(|shell| shell.update(|model, _| model.save_form())));
+    actions.on_form_save(|| act(AppModel::save_form));
     actions.on_form_cancel(|| {
-        with_shell(|shell| shell.update(|model, _| model.close_form()));
+        act(AppModel::close_form);
     });
 }
 
@@ -533,28 +484,16 @@ fn connect_login_actions(actions: &Actions<'_>) {
 fn connect_new_key_actions(actions: &Actions<'_>) {
     let edit = |edit: Option<NewKeyEdit>| {
         if let Some(edit) = edit {
-            with_shell(|shell| {
-                shell.update(|model, _| {
-                    model.edit_new_key(edit);
-                    Vec::new()
-                })
-            });
+            act(|model| model.edit_new_key(edit));
         }
     };
-    actions.on_new_key(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.open_key_creator();
-                Vec::new()
-            })
-        })
-    });
+    actions.on_new_key(|| act(AppModel::open_key_creator));
     actions
         .on_newkey_choose(move |index| edit(usize::try_from(index).ok().map(NewKeyEdit::Source)));
     actions.on_newkey_text(move |what, text| edit(NewKeyEdit::typed(&what, text.to_string())));
-    actions.on_newkey_save(|| with_shell(|shell| shell.update(|model, _| model.save_new_key())));
+    actions.on_newkey_save(|| act(AppModel::save_new_key));
     actions.on_newkey_cancel(|| {
-        with_shell(|shell| shell.update(|model, _| model.close_key_creator()));
+        act(AppModel::close_key_creator);
     });
     actions.on_newkey_copy(|| {
         with_shell(|shell| {
@@ -570,50 +509,35 @@ fn connect_actions(window: &AppWindow) {
     let actions = window.global::<Actions>();
     actions.on_search(|text| with_shell(|shell| shell.search(&text)));
     actions.on_choose_folder(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                usize::try_from(index).map(|index| model.choose_folder(index)).unwrap_or_default()
-            })
+        act(|model| {
+            usize::try_from(index).map(|index| model.choose_folder(index)).unwrap_or_default()
         })
     });
     actions.on_choose_vault(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                usize::try_from(index).map(|index| model.choose_vault(index)).unwrap_or_default()
-            })
+        act(|model| {
+            usize::try_from(index).map(|index| model.choose_vault(index)).unwrap_or_default()
         })
     });
-    actions.on_search_elsewhere(|text| {
-        with_shell(|shell| shell.update(|model, _| model.search_elsewhere(&text)))
-    });
+    actions.on_search_elsewhere(|text| act(|model| model.search_elsewhere(&text)));
     actions.on_select_row(|row| {
-        with_shell(|shell| {
-            shell
-                .update(|model, _| model.select_visible(usize::try_from(row).unwrap_or(usize::MAX)))
-        })
+        act(|model| model.select_visible(usize::try_from(row).unwrap_or(usize::MAX)))
     });
-    actions.on_move_selection(|delta| {
-        with_shell(|shell| shell.update(|model, _| model.move_selection(delta)))
-    });
+    actions.on_move_selection(|delta| act(|model| model.move_selection(delta)));
     actions.on_show_section(|section| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.select_section(match section {
-                    ui::Section::Vault => Section::Vault,
-                    ui::Section::Keys => Section::SshKeys,
-                    ui::Section::Activity => Section::Activity,
-                    ui::Section::Settings => Section::Settings,
-                })
+        act(|model| {
+            model.select_section(match section {
+                ui::Section::Vault => Section::Vault,
+                ui::Section::Keys => Section::SshKeys,
+                ui::Section::Activity => Section::Activity,
+                ui::Section::Settings => Section::Settings,
             })
         })
     });
-    actions.on_login(|email| with_shell(|shell| shell.update(|model, _| model.login(&email))));
-    actions.on_unlock(|| with_shell(|shell| shell.update(|model, _| model.unlock())));
-    actions.on_lock(|| with_shell(|shell| shell.update(|model, _| model.lock())));
-    actions.on_sync(|| with_shell(|shell| shell.update(|model, _| model.sync())));
-    actions.on_switch_quick_unlock(|| {
-        with_shell(|shell| shell.update(|model, _| model.switch_quick_unlock()))
-    });
+    actions.on_login(|email| act(|model| model.login(&email)));
+    actions.on_unlock(|| act(AppModel::unlock));
+    actions.on_lock(|| act(AppModel::lock));
+    actions.on_sync(|| act(AppModel::sync));
+    actions.on_switch_quick_unlock(|| act(AppModel::switch_quick_unlock));
     actions.on_field(|index, reveal| {
         with_shell(|shell| {
             shell.update(|model, now| {
@@ -627,38 +551,25 @@ fn connect_actions(window: &AppWindow) {
         with_shell(|shell| shell.update(|model, now| model.copy_field_named(&name, now)))
     });
     actions.on_lock_key(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                usize::try_from(index)
-                    .map_or_else(|_| Vec::new(), |index| model.lock_keys(Some(index)))
-            })
+        act(|model| {
+            usize::try_from(index).map_or_else(|_| Vec::new(), |index| model.lock_keys(Some(index)))
         })
     });
     actions.on_unlock_key(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                usize::try_from(index).map_or_else(|_| Vec::new(), |index| model.unlock_key(index))
-            })
+        act(|model| {
+            usize::try_from(index).map_or_else(|_| Vec::new(), |index| model.unlock_key(index))
         })
     });
-    actions.on_lock_all_keys(|| with_shell(|shell| shell.update(|model, _| model.lock_keys(None))));
+    actions.on_lock_all_keys(|| act(|model| model.lock_keys(None)));
     actions.on_edit_policy(|index| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                if let Ok(index) = usize::try_from(index) {
-                    model.open_policy_editor(index);
-                }
-                Vec::new()
-            })
+        act(|model| {
+            if let Ok(index) = usize::try_from(index) {
+                model.open_policy_editor(index);
+            }
         })
     });
     let edit = |edit: PolicyEdit| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.edit_policy(edit);
-                Vec::new()
-            })
-        });
+        act(|model| model.edit_policy(edit));
     };
     actions.on_editor_choose(move |setting, index| {
         let Ok(index) = usize::try_from(index) else { return };
@@ -689,94 +600,45 @@ fn connect_actions(window: &AppWindow) {
         }
     });
     actions.on_editor_add_origin(move || edit(PolicyEdit::AddOrigin));
-    actions.on_editor_save(|| with_shell(|shell| shell.update(|model, _| model.save_policy())));
+    actions.on_editor_save(|| act(AppModel::save_policy));
     actions.on_editor_cancel(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.close_policy_editor();
-                Vec::new()
-            })
+        act(|model| {
+            model.close_policy_editor();
         })
     });
     connect_login_actions(&actions);
     connect_new_key_actions(&actions);
-    actions.on_activity_search(|text| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.set_activity_query(&text);
-                Vec::new()
-            })
-        })
-    });
+    actions.on_activity_search(|text| act(|model| model.set_activity_query(&text)));
     actions.on_activity_filter(|refused_only| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.set_activity_filter(if refused_only {
-                    ActivityFilter::Refused
-                } else {
-                    ActivityFilter::All
-                });
-                Vec::new()
+        act(|model| {
+            model.set_activity_filter(if refused_only {
+                ActivityFilter::Refused
+            } else {
+                ActivityFilter::All
             })
         })
     });
-    actions.on_activity_move(|delta| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.move_activity_selection(delta);
-                Vec::new()
-            })
-        })
-    });
-    actions.on_activity_open(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.open_activity_detail();
-                Vec::new()
-            })
-        })
-    });
+    actions.on_activity_move(|delta| act(|model| model.move_activity_selection(delta)));
+    actions.on_activity_open(|| act(AppModel::open_activity_detail));
     actions.on_activity_click(|row| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.open_activity_at(usize::try_from(row).unwrap_or(usize::MAX));
-                Vec::new()
-            })
-        })
+        act(|model| model.open_activity_at(usize::try_from(row).unwrap_or(usize::MAX)))
     });
     actions.on_activity_close(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.close_activity_detail();
-                Vec::new()
-            })
+        act(|model| {
+            model.close_activity_detail();
         })
     });
-    actions.on_refresh_activity(|| {
-        with_shell(|shell| shell.update(|model, _| model.refresh_activity()))
-    });
+    actions.on_refresh_activity(|| act(AppModel::refresh_activity));
     let edit_setting = |row: i32, input: SettingsInput| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.edit_setting(usize::try_from(row).unwrap_or(usize::MAX), input);
-                Vec::new()
-            })
-        });
+        act(|model| model.edit_setting(usize::try_from(row).unwrap_or(usize::MAX), input));
     };
     actions.on_settings_text(move |row, text| edit_setting(row, SettingsInput::Text(text.into())));
     actions.on_settings_flag(move |row, on| edit_setting(row, SettingsInput::Flag(on)));
     actions.on_settings_choose(move |row, choice| {
         edit_setting(row, SettingsInput::Choose(usize::try_from(choice).unwrap_or(usize::MAX)));
     });
-    actions.on_settings_save(|| with_shell(|shell| shell.update(|model, _| model.save_settings())));
-    actions.on_settings_revert(|| {
-        with_shell(|shell| {
-            shell.update(|model, _| {
-                model.revert_settings();
-                Vec::new()
-            })
-        })
-    });
+    actions.on_settings_save(|| act(AppModel::save_settings));
+    actions.on_settings_revert(|| act(AppModel::revert_settings));
     actions.on_copy_key(|index, fingerprint| {
         with_shell(|shell| {
             shell.update(|model, now| {
@@ -1411,8 +1273,8 @@ impl Shell {
         app.set_trash_empty_offered(writes.empty_trash_offered);
         app.set_can_empty_trash(writes.can_empty_trash);
         app.set_trash_emptying(writes.emptying);
-        // The login form first: closed, it says the form waits for nothing, and the item
-        // form, when it is the one open, says otherwise after it.
+        let form = vault.editor.as_ref().map(FormShellView::from);
+        show_form_shell(&app, form.or_else(|| vault.item_editor.as_ref().map(FormShellView::from)));
         self.login_form.show(&app, vault.editor.as_ref());
         self.item_form.show(&app, vault.item_editor.as_ref());
         let login_fields = vault.editor.as_ref().map(|form| form.custom.as_slice());
@@ -1701,6 +1563,80 @@ impl EditorRows {
     }
 }
 
+/// What the login form and the item form show in the same window properties.
+struct FormShellView<'a> {
+    title: &'a str,
+    editing: bool,
+    name: &'a str,
+    favorite: bool,
+    folder: &'a str,
+    folder_shown: bool,
+    folder_placeholder: &'a str,
+    problems: &'a str,
+    summary: &'a str,
+    can_save: bool,
+    waiting: bool,
+    outcome: &'a Option<(Tone, String)>,
+}
+
+/// Both forms' views name these alike.
+macro_rules! form_shell_view_from {
+    ($($view:ty),+) => {$(
+        impl<'a> From<&'a $view> for FormShellView<'a> {
+            fn from(form: &'a $view) -> Self {
+                Self {
+                    title: &form.title,
+                    editing: form.editing,
+                    name: &form.name,
+                    favorite: form.favorite,
+                    folder: &form.folder,
+                    folder_shown: form.folder_shown,
+                    folder_placeholder: &form.folder_placeholder,
+                    problems: &form.problems,
+                    summary: &form.summary,
+                    can_save: form.can_save,
+                    waiting: form.waiting,
+                    outcome: &form.outcome,
+                }
+            }
+        }
+    )+};
+}
+form_shell_view_from!(LoginEditorView, ItemEditorView);
+
+/// Writes `shown` back into a typed input only when the model holds something else, so the
+/// caret stays put.
+fn write_back(shown: SharedString, wanted: &str, set: &dyn Fn(SharedString)) {
+    if shown != wanted {
+        set(wanted.into());
+    }
+}
+
+/// Shows what the open form shares with the other one. With none open, no typed name or
+/// folder stays in the window's properties, and no form waits.
+fn show_form_shell(app: &App<'_>, form: Option<FormShellView<'_>>) {
+    let Some(form) = form else {
+        app.set_form_name(SharedString::new());
+        app.set_form_folder(SharedString::new());
+        app.set_form_waiting(false);
+        return;
+    };
+    app.set_form_title(form.title.into());
+    app.set_form_editing(form.editing);
+    write_back(app.get_form_name(), form.name, &|text| app.set_form_name(text));
+    write_back(app.get_form_folder(), form.folder, &|text| app.set_form_folder(text));
+    app.set_form_folder_shown(form.folder_shown);
+    app.set_form_folder_placeholder(form.folder_placeholder.into());
+    app.set_form_favorite(form.favorite);
+    app.set_form_problems(form.problems.into());
+    app.set_form_summary(form.summary.into());
+    app.set_form_can_save(form.can_save);
+    app.set_form_waiting(form.waiting);
+    let (outcome_tone, outcome) = form.outcome.clone().unwrap_or_default();
+    app.set_form_outcome(outcome.into());
+    app.set_form_outcome_tone(tone(outcome_tone));
+}
+
 /// The lists of the login form.
 #[derive(Default)]
 struct LoginFormRows {
@@ -1729,15 +1665,12 @@ impl ItemFormRows {
         ));
     }
 
-    /// Shows `form`, or none: a closed form leaves no typed value in the window's
-    /// properties. The title, the name, the folder, the favorite and the footer are the
-    /// login form's properties, written here while this form is the one open.
+    /// Shows `form`'s own part, or none: a closed form leaves no typed value in the
+    /// window's properties. [`show_form_shell`] shows the rest.
     fn show(&self, app: &App<'_>, form: Option<&ItemEditorView>) {
         let Some(form) = form else {
             if self.shown.replace(false) {
                 app.set_item_form_open(false);
-                app.set_form_name(SharedString::new());
-                app.set_form_folder(SharedString::new());
                 sync_rows(&self.fields, Vec::new());
             }
             return;
@@ -1752,17 +1685,6 @@ impl ItemFormRows {
         }));
         app.set_form_favorite_shown(form.favorite_shown);
         app.set_form_custom_shown(form.custom_shown);
-        app.set_form_title(form.title.as_str().into());
-        app.set_form_editing(form.editing);
-        // Typed text is written back only when it differs, so the caret stays put.
-        if app.get_form_name() != form.name.as_str() {
-            app.set_form_name(form.name.as_str().into());
-        }
-        if app.get_form_folder() != form.folder.as_str() {
-            app.set_form_folder(form.folder.as_str().into());
-        }
-        app.set_form_folder_shown(form.folder_shown);
-        app.set_form_folder_placeholder(form.folder_placeholder.as_str().into());
         let rows = {
             let mut lists = self.choices.borrow_mut();
             lists.resize_with(form.fields.len(), Default::default);
@@ -1794,14 +1716,6 @@ impl ItemFormRows {
                 .collect()
         };
         sync_rows(&self.fields, rows);
-        app.set_form_favorite(form.favorite);
-        app.set_form_problems(form.problems.as_str().into());
-        app.set_form_summary(form.summary.as_str().into());
-        app.set_form_can_save(form.can_save);
-        app.set_form_waiting(form.waiting);
-        let (outcome_tone, outcome) = form.outcome.clone().unwrap_or_default();
-        app.set_form_outcome(outcome.into());
-        app.set_form_outcome_tone(tone(outcome_tone));
     }
 }
 
@@ -2177,37 +2091,22 @@ impl LoginFormRows {
         ));
     }
 
-    /// Shows `form`, or none: a closed form leaves no typed secret in the window's
-    /// properties.
+    /// Shows `form`'s own part, or none: a closed form leaves no typed secret in the
+    /// window's properties. [`show_form_shell`] shows the rest.
     fn show(&self, app: &App<'_>, form: Option<&LoginEditorView>) {
         let Some(form) = form else {
             if self.shown.replace(false) {
                 app.set_form_password(SharedString::new());
                 app.set_form_totp(SharedString::new());
                 app.set_form_notes(SharedString::new());
-                app.set_form_name(SharedString::new());
                 app.set_form_username(SharedString::new());
-                app.set_form_folder(SharedString::new());
                 sync_rows(&self.uris, Vec::new());
             }
-            app.set_form_waiting(false);
             return;
         };
         self.shown.set(true);
-        app.set_form_title(form.title.as_str().into());
-        app.set_form_editing(form.editing);
-        // Typed text is written back only when it differs, so the caret stays put.
-        let write_back = |shown: SharedString, wanted: &str, set: &dyn Fn(SharedString)| {
-            if shown != wanted {
-                set(wanted.into());
-            }
-        };
         let [password, totp, notes] = &form.secrets;
-        write_back(app.get_form_name(), &form.name, &|text| app.set_form_name(text));
         write_back(app.get_form_username(), &form.username, &|text| app.set_form_username(text));
-        write_back(app.get_form_folder(), &form.folder, &|text| app.set_form_folder(text));
-        app.set_form_folder_shown(form.folder_shown);
-        app.set_form_folder_placeholder(form.folder_placeholder.as_str().into());
         write_back(app.get_form_password(), password, &|text| app.set_form_password(text));
         write_back(app.get_form_totp(), totp, &|text| app.set_form_totp(text));
         write_back(app.get_form_notes(), notes, &|text| app.set_form_notes(text));
@@ -2221,18 +2120,10 @@ impl LoginFormRows {
         app.set_form_can_clear_password(password);
         app.set_form_can_clear_totp(totp);
         app.set_form_can_clear_notes(notes);
-        app.set_form_favorite(form.favorite);
         app.set_form_password_shown(form.password_shown);
         app.set_generator_open(form.generator_open);
         app.set_generator_length(i32::try_from(form.generator_length).unwrap_or(i32::MAX));
         app.set_generating(form.generating);
         app.set_generator_problem(form.generator_problem.as_str().into());
-        app.set_form_problems(form.problems.as_str().into());
-        app.set_form_summary(form.summary.as_str().into());
-        app.set_form_can_save(form.can_save);
-        app.set_form_waiting(form.waiting);
-        let (outcome_tone, outcome) = form.outcome.clone().unwrap_or_default();
-        app.set_form_outcome(outcome.into());
-        app.set_form_outcome_tone(tone(outcome_tone));
     }
 }

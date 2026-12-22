@@ -316,8 +316,6 @@ pub struct MergeView {
 /// One earlier version in the history panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRowView {
-    /// Its number, 1 for the oldest.
-    pub number: String,
     /// "Version 2".
     pub label: String,
     /// When it was saved, in local time; or that the file does not say.

@@ -12,42 +12,6 @@ use crate::folder_panel::FolderAction;
 use crate::view::FoldersView;
 use crate::worker::FolderWrite;
 
-/// The `keepass` fixture, its dialogs answering at once, changed by `adjust`.
-fn keepass_daemon(adjust: impl FnOnce(&mut Scenario)) -> FixtureDaemon {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("keepass");
-    FixtureDaemon::with_scenario(&directory, |scenario| {
-        scenario.dialog_ms = 0;
-        adjust(scenario);
-    })
-    .unwrap_or_else(|message| panic!("(fixture keepass): expected it to open | {message}"))
-}
-
-/// Answers the reads among `effects` from `daemon`, and those the answers ask for in turn.
-fn settle(model: &mut AppModel, daemon: &FixtureDaemon, effects: Vec<Effect>, now: Instant) {
-    let mut pending = effects;
-    while let Some(effect) = pending.pop() {
-        let Effect::Run(job) = effect else { continue };
-        if matches!(job, Job::FetchItems | Job::FetchFolders) {
-            pending.extend(answer(model, daemon, &job, now));
-        }
-    }
-}
-
-/// Sends `job` to `daemon` and gives its answer to `model`.
-fn answer(model: &mut AppModel, daemon: &FixtureDaemon, job: &Job, now: Instant) -> Vec<Effect> {
-    let request = job.request().unwrap_or_else(|error| panic!("(job {job:?}): {error}"));
-    let outcome = daemon.call(&request);
-    model.apply(Event::Finished { vault: None, job: job.clone(), outcome }, now)
-}
-
-/// A model that polled `daemon` and read its items.
-fn database_of(daemon: &FixtureDaemon) -> (AppModel, Instant) {
-    let (mut model, _, now) = new_model();
-    let effects = beside_quick_unlock(model.apply(poll_once(daemon), now));
-    settle(&mut model, daemon, effects, now);
-    (model, now)
-}
-
 /// A model on the `keepass` fixture with the panel open and its folders read.
 fn open_panel(daemon: &FixtureDaemon) -> (AppModel, Instant) {
     let (mut model, now) = database_of(daemon);
@@ -57,7 +21,7 @@ fn open_panel(daemon: &FixtureDaemon) -> (AppModel, Instant) {
         [Effect::Run(Job::FetchFolders)],
         "(open the panel): expected the folders read"
     );
-    settle(&mut model, daemon, effects, now);
+    settle_reads(&mut model, daemon, effects, now);
     (model, now)
 }
 
@@ -110,7 +74,7 @@ fn a_database_offers_the_panel_and_lists_the_folders_the_agent_lists_empty_and_b
     assert_eq!(effects, [Effect::Run(Job::FetchFolders)]);
     let view = folders_of(&model, now);
     assert!(view.open && view.loading, "(while the list is read): received: {view:?}");
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let view = folders_of(&model, now);
     let rows: Vec<(&str, usize, &str, bool)> = view
         .rows
@@ -139,7 +103,7 @@ fn the_folder_the_list_is_filtered_to_is_selected_when_the_panel_opens() {
     let work = choices.iter().position(|choice| choice == "Work").expect("a Work choice");
     model.choose_folder(work);
     let effects = model.open_folders(now);
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     assert_eq!(
         folders_of(&model, now).selected_name,
         "Work",
@@ -222,7 +186,7 @@ fn an_agent_that_lists_no_folder_requests_gets_none() {
     }
     let effects =
         beside_quick_unlock(model.apply(Event::Polled { status, keys, items: None }, now));
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     assert!(
         !folders_of(&model, now).offered && model.open_folders(now).is_empty(),
         "(agent older than the folders): expected no button and nothing to open"
@@ -241,9 +205,9 @@ fn an_agent_that_lacks_one_request_leaves_that_action_off() {
     }
     let effects =
         beside_quick_unlock(model.apply(Event::Polled { status, keys, items: None }, now));
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let effects = model.open_folders(now);
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     model.select_folder(row_of(&model, now, "Work", false));
     let view = folders_of(&model, now);
     assert_eq!(
@@ -259,9 +223,9 @@ fn a_database_an_older_agent_only_reads_lists_folders_and_offers_no_change() {
     let daemon = fixture("keepass-read-only");
     let (mut model, _, now) = new_model();
     let effects = beside_quick_unlock(model.apply(poll_once(&daemon), now));
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let effects = model.open_folders(now);
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     model.select_folder(row_of(&model, now, "Work", false));
     model.type_folder_name("Job".into());
     let view = folders_of(&model, now);
@@ -367,7 +331,7 @@ fn a_rename_goes_to_the_worker_waits_for_the_dialog_and_follows_the_folder_on_su
         Some((Tone::Good, "Renamed the folder Work to Job.".to_owned())),
         "(after the rename): expected the new path said"
     );
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let vault = model.view(now).vault;
     assert_eq!(
         vault.folder_choices.get(vault.folder_choice).map(String::as_str),
@@ -399,7 +363,7 @@ fn a_move_goes_into_the_chosen_folder_and_to_the_top_level() {
         notice_of(&model, now),
         Some((Tone::Good, "Moved the folder Archive to Work/Archive.".to_owned()))
     );
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
 
     model.select_folder(row_of(&model, now, "Work/Archive", false));
     assert_eq!(
@@ -436,7 +400,7 @@ fn a_removal_goes_to_the_recycle_bin_and_a_restore_brings_the_folder_back_with_i
             && text.contains("recycle bin"),
         "(after the removal): expected the folder, its count and the bin named | received: {text:?}"
     );
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let vault = model.view(now).vault;
     assert_eq!(vault.item_count, 0, "(after the removal): expected the items gone with it");
     assert!(
@@ -454,7 +418,7 @@ fn a_removal_goes_to_the_recycle_bin_and_a_restore_brings_the_folder_back_with_i
         notice_of(&model, now),
         Some((Tone::Good, "Restored the folder Work to Work.".to_owned()))
     );
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     assert_eq!(model.view(now).vault.item_count, 5, "(after the restore): expected the items back");
 }
 
@@ -612,7 +576,7 @@ fn a_conflict_says_nothing_was_written_and_reads_the_items_and_the_folders_again
         model.view(now).vault.editor.is_none(),
         "(conflict, items not read again): expected no form yet"
     );
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     model.open_edit();
     assert!(
         model.view(now).vault.editor.is_some() || model.view(now).vault.item_editor.is_some(),
@@ -685,7 +649,7 @@ fn a_form_opened_after_a_rename_starts_from_the_new_path_not_the_old_one() {
         "(rename answered, items not read): the list still names the old path"
     );
 
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     model.open_edit();
     let editor = model.view(now).vault.editor.expect("(items read again): expected the form");
     assert_eq!(
@@ -715,7 +679,7 @@ fn the_items_are_read_again_when_the_agent_announces_a_change_beside_a_folder_wr
             // The first read is on its way.
             model.apply(announcement(), now);
         }
-        settle(&mut model, &daemon, effects, now);
+        settle_reads(&mut model, &daemon, effects, now);
         let view = model.view(now).vault;
         assert!(
             view.writes.can_create,
@@ -739,7 +703,7 @@ fn a_form_waits_for_the_items_after_every_kind_of_folder_change_that_went_throug
         !model.view(now).vault.writes.can_create,
         "(move answered, items not read): expected the New menu off"
     );
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     assert!(
         model.view(now).vault.writes.can_create,
         "(move answered, items read): expected the New menu back"

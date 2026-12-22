@@ -954,7 +954,7 @@ export component PromptWindow inherits Window {
 
                         if root.burst-row-shown: Button {
                             text: root.burst-text;
-                            enabled: !root.busy && !root.hello-waiting && root.approvable;
+                            enabled: root.approve-enabled;
                             clicked => {
                                 root.submit(true);
                             }
@@ -991,7 +991,7 @@ export component PromptWindow inherits Window {
 
                         if root.burst-label != "" && !root.burst-row-shown: Button {
                             text: root.burst-text;
-                            enabled: !root.busy && !root.hello-waiting && root.approvable;
+                            enabled: root.approve-enabled;
                             clicked => {
                                 root.submit(true);
                             }
@@ -1000,7 +1000,7 @@ export component PromptWindow inherits Window {
                         approve-button := Button {
                             text: root.approve-label;
                             primary: true;
-                            enabled: !root.busy && !root.hello-waiting && root.approvable;
+                            enabled: root.approve-enabled;
                             clicked => {
                                 root.submit(false);
                             }
