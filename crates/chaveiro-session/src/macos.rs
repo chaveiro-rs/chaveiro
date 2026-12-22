@@ -26,7 +26,7 @@
 // The frameworks' own names, kept as they are so they can be searched for in Apple's docs.
 #![allow(non_upper_case_globals, non_camel_case_types)]
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::io;
 use std::ptr;
@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
-use crate::delivery::Delivery;
+use crate::delivery::{Delivery, current_delivery, set_current_delivery};
 use crate::macos_events::{
     ConsoleUser, PowerChangeAcknowledger, ScreenLockNames, ScreenLockTokens,
     deliver_screen_lock_message,
@@ -262,8 +262,6 @@ unsafe extern "C" {
 }
 
 thread_local! {
-    /// The delivery of the monitor whose run loop is this thread's.
-    static DELIVERY: RefCell<Option<Arc<Delivery>>> = const { RefCell::new(None) };
     /// The root power domain connection `IOAllowPowerChange` answers on; 0 when none.
     static ROOT_POWER_DOMAIN: Cell<io_connect_t> = const { Cell::new(0) };
     /// The notify tokens of this thread's screen lock watch; `None` when none.
@@ -444,7 +442,7 @@ fn run_monitor_thread(
     stop: &AtomicBool,
     ready: &mpsc::Sender<io::Result<Started>>,
 ) {
-    DELIVERY.set(Some(delivery));
+    set_current_delivery(Some(delivery));
     match Subscriptions::create(screen_lock).and_then(|subscriptions| {
         let stop_signal = StopSignal::install()?;
         Ok((subscriptions, stop_signal))
@@ -469,7 +467,7 @@ fn run_monitor_thread(
             let _ = ready.send(Err(error));
         }
     }
-    DELIVERY.set(None);
+    set_current_delivery(None);
 }
 
 fn run_until_stopped(stop: &AtomicBool) {
@@ -483,14 +481,6 @@ fn run_until_stopped(stop: &AtomicBool) {
             return;
         }
     }
-}
-
-/// The delivery for this thread's monitor, if one runs here.
-fn current_delivery() -> Option<Arc<Delivery>> {
-    DELIVERY
-        .try_with(|slot| slot.try_borrow().ok().and_then(|delivery| delivery.clone()))
-        .ok()
-        .flatten()
 }
 
 /// Every source on the monitor's run loop. Fields drop in declaration order.
@@ -869,9 +859,9 @@ mod tests {
     /// Runs `body` with `delivery` installed as this thread's monitor delivery, the way the
     /// monitor thread has it while its callbacks run.
     fn with_thread_delivery(delivery: Arc<Delivery>, body: impl FnOnce()) {
-        DELIVERY.set(Some(delivery));
+        set_current_delivery(Some(delivery));
         body();
-        DELIVERY.set(None);
+        set_current_delivery(None);
     }
 
     /// A dynamic store session with no callback, for reading the console user.

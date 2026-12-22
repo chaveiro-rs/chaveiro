@@ -37,6 +37,14 @@ pub const NO_DISTRIBUTION_WARNING: &str = "WSL_DISTRO_NAME is not set, so the se
     without it: the dialog will say just \"WSL\" and the audit log will record the origin as \
     wsl";
 
+/// Exit status for a command line that was not understood, of the listener and the relay.
+/// The service does not restart after it.
+pub const EXIT_USAGE: u8 = 2;
+
+/// The listener's exit status when something already listens on the socket. The service
+/// does not restart after it either.
+pub const EXIT_ALREADY_RUNNING: u8 = 3;
+
 /// The listener's exit status when the relay cannot be found or run: moved, deleted, or
 /// on a drive not mounted yet. The service retries it like any failure, slowly.
 pub const EXIT_RELAY_MISSING: u8 = 4;
@@ -143,11 +151,11 @@ pub fn listener_service(setup: &ListenerSetup) -> Result<UserService, String> {
             .collect(),
         final_exit_statuses: vec![
             FinalExitStatus {
-                status: 2,
+                status: EXIT_USAGE,
                 meaning: "the command line was not understood".to_owned(),
             },
             FinalExitStatus {
-                status: 3,
+                status: EXIT_ALREADY_RUNNING,
                 meaning: "something already listens on the socket".to_owned(),
             },
         ],

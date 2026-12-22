@@ -10,10 +10,13 @@ use crate::wire::{ParseError, ParseErrorKind, Reader, Writer};
 /// Largest frame body accepted, the same limit OpenSSH uses (`AGENT_MAX_LEN`).
 pub const MAX_FRAME_LENGTH: usize = 256 * 1024;
 
-const SSH_AGENT_FAILURE: u8 = 5;
+/// Message number of a refused or failed request.
+pub const SSH_AGENT_FAILURE: u8 = 5;
 const SSH_AGENT_SUCCESS: u8 = 6;
-const SSH_AGENTC_REQUEST_IDENTITIES: u8 = 11;
-const SSH_AGENT_IDENTITIES_ANSWER: u8 = 12;
+/// Message number of a client asking for the agent's keys.
+pub const SSH_AGENTC_REQUEST_IDENTITIES: u8 = 11;
+/// Message number of the answer that lists the agent's keys.
+pub const SSH_AGENT_IDENTITIES_ANSWER: u8 = 12;
 const SSH_AGENTC_SIGN_REQUEST: u8 = 13;
 const SSH_AGENT_SIGN_RESPONSE: u8 = 14;
 const SSH_AGENTC_ADD_IDENTITY: u8 = 17;

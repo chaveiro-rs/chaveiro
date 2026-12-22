@@ -7,13 +7,9 @@
 use std::fmt;
 
 use chaveiro_ssh_parse::wire::Reader;
-
-/// `SSH_AGENTC_REQUEST_IDENTITIES`.
-const REQUEST_IDENTITIES: u8 = 11;
-/// `SSH_AGENT_IDENTITIES_ANSWER`.
-const IDENTITIES_ANSWER: u8 = 12;
-/// `SSH_AGENT_FAILURE`.
-const AGENT_FAILURE: u8 = 5;
+use chaveiro_ssh_parse::{
+    SSH_AGENT_FAILURE, SSH_AGENT_IDENTITIES_ANSWER, SSH_AGENTC_REQUEST_IDENTITIES,
+};
 
 /// What the socket did when asked for the agent's keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +46,7 @@ impl fmt::Display for SocketAnswer {
 /// The request `ssh-add -l` sends, framed.
 #[must_use]
 pub const fn identities_request() -> [u8; 5] {
-    [0, 0, 0, 1, REQUEST_IDENTITIES]
+    [0, 0, 0, 1, SSH_AGENTC_REQUEST_IDENTITIES]
 }
 
 /// Reads the body of the reply to [`identities_request`].
@@ -58,13 +54,14 @@ pub const fn identities_request() -> [u8; 5] {
 pub fn answer_from_reply(body: &[u8]) -> SocketAnswer {
     let mut reader = Reader::new(body);
     match reader.u8("reply type") {
-        Ok(IDENTITIES_ANSWER) => match reader.u32("key count") {
+        Ok(SSH_AGENT_IDENTITIES_ANSWER) => match reader.u32("key count") {
             Ok(count) => SocketAnswer::Keys(count),
             Err(error) => SocketAnswer::Failed(error.to_string()),
         },
-        Ok(AGENT_FAILURE) => SocketAnswer::Refused,
+        Ok(SSH_AGENT_FAILURE) => SocketAnswer::Refused,
         Ok(other) => SocketAnswer::Failed(format!(
-            "(reply type): expected {IDENTITIES_ANSWER} or {AGENT_FAILURE} | received: {other}"
+            "(reply type): expected {SSH_AGENT_IDENTITIES_ANSWER} or {SSH_AGENT_FAILURE} | \
+             received: {other}"
         )),
         Err(error) => SocketAnswer::Failed(error.to_string()),
     }

@@ -89,28 +89,20 @@ pub(super) fn unpin_pages(start: usize, length: usize) -> io::Result<()> {
 
 pub(super) fn harden_process(scope: HardeningScope) -> Hardening {
     let copy = |error: &io::Error| io::Error::new(error.kind(), error.to_string());
-    let (process, default, threads) = match restricted_sddl() {
-        Ok(sddl) => match SecurityDescriptor::from_sddl(&sddl) {
-            Ok(descriptor) => {
-                let process = outcome(descriptor.apply("the process", current_process()));
-                // The default list changes before the sweep, so a thread created in
-                // between is born restricted rather than missed.
-                let default = match scope {
-                    HardeningScope::Daemon => outcome(restrict_default_access(&descriptor, sddl)),
-                    // Nothing to open a window for: a leaf never goes back.
-                    HardeningScope::Leaf => outcome(descriptor.dacl().and_then(set_default_dacl)),
-                };
-                (process, default, outcome(restrict_threads(&descriptor)))
-            }
-            Err(error) => {
-                let (first, second) = (copy(&error), copy(&error));
-                (
-                    MeasureOutcome::Failed(error),
-                    MeasureOutcome::Failed(first),
-                    MeasureOutcome::Failed(second),
-                )
-            }
-        },
+    let parsed = restricted_sddl()
+        .and_then(|sddl| SecurityDescriptor::from_sddl(&sddl).map(|descriptor| (sddl, descriptor)));
+    let (process, default, threads) = match parsed {
+        Ok((sddl, descriptor)) => {
+            let process = outcome(descriptor.apply("the process", current_process()));
+            // The default list changes before the sweep, so a thread created in between is
+            // born restricted rather than missed.
+            let default = match scope {
+                HardeningScope::Daemon => outcome(restrict_default_access(&descriptor, sddl)),
+                // Nothing to open a window for: a leaf never goes back.
+                HardeningScope::Leaf => outcome(descriptor.dacl().and_then(set_default_dacl)),
+            };
+            (process, default, outcome(restrict_threads(&descriptor)))
+        }
         Err(error) => {
             // io::Error is not Clone; the measures failed for the same reason.
             let (first, second) = (copy(&error), copy(&error));
@@ -167,12 +159,7 @@ pub(super) fn with_open_window<T>(work: impl FnOnce() -> T) -> io::Result<T> {
     let Some(access) = state.as_ref() else {
         return Ok(work());
     };
-    let restricted = SecurityDescriptor::from_sddl(&access.restricted_sddl)?;
-    // SAFETY: `original` holds the TOKEN_DEFAULT_DACL the system wrote, for which it is
-    // aligned, and the list it points to lies inside the same buffer.
-    let original = unsafe { (*access.original.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl };
-    set_default_dacl(original)?;
-    let mut window = SpawnWindow { restricted: &restricted, closed: false };
+    let mut window = SpawnWindow::open(access)?;
     let value = work();
     window.close()?;
     Ok(value)
@@ -218,16 +205,11 @@ fn spawn_in_window<P>(
         let (request, prepared) = prepare()?;
         return Ok((create_process(&request, None, extra_flags, Policies::ALL)?, prepared));
     };
-    let restricted = SecurityDescriptor::from_sddl(&access.restricted_sddl)?;
-    // SAFETY: `original` holds the TOKEN_DEFAULT_DACL the system wrote, for which it is
-    // aligned, and the list it points to lies inside the same buffer.
-    let original = unsafe { (*access.original.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl };
-    set_default_dacl(original)?;
     // From here the window closes whatever happens, on a panic too.
-    let mut window = SpawnWindow { restricted: &restricted, closed: false };
+    let mut window = SpawnWindow::open(access)?;
     // The request goes with the closure, so the child's ends of the pipes close here.
     let created = prepare().and_then(|(request, prepared)| {
-        create_process(&request, Some(&restricted), extra_flags, Policies::ALL)
+        create_process(&request, Some(&window.restricted), extra_flags, Policies::ALL)
             .map(|created| (created, prepared))
     });
     // Puts the restricted list back, then sweeps the threads.
@@ -247,20 +229,33 @@ fn spawn_in_window<P>(
 /// The time the user's normal default list is in place. Closing it puts the restricted
 /// list back and sweeps the threads created meanwhile; dropping it unclosed, on a panic,
 /// does the same.
-struct SpawnWindow<'a> {
-    restricted: &'a SecurityDescriptor,
+struct SpawnWindow {
+    restricted: SecurityDescriptor,
     closed: bool,
 }
 
-impl SpawnWindow<'_> {
+impl SpawnWindow {
+    /// Puts the user's normal default list, saved in `access`, back in place. The caller
+    /// holds the [`DEFAULT_ACCESS`] lock for as long as the window is open.
+    fn open(access: &DefaultAccess) -> io::Result<Self> {
+        // Parsed first, so that nothing is opened that could not be closed again.
+        let restricted = SecurityDescriptor::from_sddl(&access.restricted_sddl)?;
+        // SAFETY: `original` holds the TOKEN_DEFAULT_DACL the system wrote, for which it
+        // is aligned, and the list it points to lies inside the same buffer.
+        let original =
+            unsafe { (*access.original.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl };
+        set_default_dacl(original)?;
+        Ok(Self { restricted, closed: false })
+    }
+
     fn close(&mut self) -> io::Result<()> {
         self.closed = true;
         set_default_dacl(self.restricted.dacl()?)?;
-        restrict_threads(self.restricted)
+        restrict_threads(&self.restricted)
     }
 }
 
-impl Drop for SpawnWindow<'_> {
+impl Drop for SpawnWindow {
     fn drop(&mut self) {
         if !self.closed {
             let _ = self.close();

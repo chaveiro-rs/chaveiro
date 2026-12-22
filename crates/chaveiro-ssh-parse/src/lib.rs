@@ -44,6 +44,7 @@ pub use message::{
     Identity, MAX_FRAME_LENGTH, Mutation, Request, Response, SignFlags, is_certificate_algorithm,
     is_security_key_algorithm, key_blob_algorithm, read_frame,
 };
+pub use message::{SSH_AGENT_FAILURE, SSH_AGENT_IDENTITIES_ANSWER, SSH_AGENTC_REQUEST_IDENTITIES};
 pub use session_bind::{SESSION_BIND_EXTENSION, SessionBind};
 pub use sign_data::{SignData, SshSigRequest, UserAuthRequest};
 pub use wire::{ParseError, ParseErrorKind};

@@ -19,7 +19,6 @@
 
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
@@ -45,7 +44,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::SessionEvent;
-use crate::delivery::Delivery;
+use crate::delivery::{Delivery, current_delivery, set_current_delivery};
 
 /// Posted by `Drop` to wake the message loop. The loop stops on the `stop` flag, not on
 /// this message, so another process that posts it achieves nothing.
@@ -67,12 +66,6 @@ struct Started {
     thread_id: u32,
     #[cfg(test)]
     window: usize,
-}
-
-thread_local! {
-    /// The delivery of the monitor whose window lives on this thread. Keeping it here spares
-    /// the window procedure a raw pointer in the window's user data.
-    static DELIVERY: RefCell<Option<Arc<Delivery>>> = const { RefCell::new(None) };
 }
 
 impl Monitor {
@@ -143,7 +136,9 @@ fn run_monitor_thread(
     stop: &AtomicBool,
     ready: &mpsc::Sender<io::Result<Started>>,
 ) {
-    DELIVERY.set(Some(delivery));
+    // Kept on the thread, which spares the window procedure a raw pointer in the window's
+    // user data.
+    set_current_delivery(Some(delivery));
     match HiddenWindow::create() {
         Ok(hidden) => {
             // SAFETY: GetCurrentThreadId has no preconditions.
@@ -163,7 +158,7 @@ fn run_monitor_thread(
             let _ = ready.send(Err(error));
         }
     }
-    DELIVERY.set(None);
+    set_current_delivery(None);
 }
 
 fn pump_messages(stop: &AtomicBool) {
@@ -190,14 +185,10 @@ extern "system" fn window_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if let Some(event) = translate(message, wparam) {
-        let delivery = DELIVERY
-            .try_with(|slot| slot.try_borrow().ok().and_then(|delivery| delivery.clone()))
-            .ok()
-            .flatten();
-        if let Some(delivery) = delivery {
-            delivery.deliver(event);
-        }
+    if let Some(event) = translate(message, wparam)
+        && let Some(delivery) = current_delivery()
+    {
+        delivery.deliver(event);
     }
     match message {
         // TRUE acknowledges a power event.

@@ -26,9 +26,6 @@ use chaveiro_core::secret::SecretBytes;
 use chaveiro_peercred::ProcessInfo;
 use windows_future::IAsyncOperation;
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -37,7 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{HelloAvailability, HelloCancel, HelloError};
-use crate::win32::wide;
+use crate::win32::{export, load_system_library, wide};
 
 pub(super) fn in_remote_session() -> bool {
     // SAFETY: the call takes an index and returns a number.
@@ -176,22 +173,9 @@ fn window_id_with(get_window_id: Option<GetWindowIdFromWindow>, window: u64) -> 
 /// Looks up `GetWindowIdFromWindow`, `None` on a Windows without it. The module stays
 /// loaded for the life of the process, as the cached pointer needs.
 fn load_get_window_id_from_window() -> Option<GetWindowIdFromWindow> {
-    let api_set = wide(WINDOWING_API_SET);
-    // SAFETY: `api_set` is NUL-terminated and outlives the call; the search is limited to
-    // System32 (API set names resolve before any search).
-    let module = unsafe {
-        LoadLibraryExW(api_set.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
-    };
-    if module.is_null() {
-        return None;
-    }
-    // SAFETY: `module` is loaded and the name is a NUL-terminated ANSI string.
-    let export = unsafe { GetProcAddress(module, c"GetWindowIdFromWindow".as_ptr().cast()) }?;
-    // SAFETY: the export has the signature `windows.ui.interop.h` declares, which
-    // `GetWindowIdFromWindow` restates; both are `extern "system"` function pointers.
-    Some(unsafe {
-        std::mem::transmute::<unsafe extern "system" fn() -> isize, GetWindowIdFromWindow>(export)
-    })
+    let module = load_system_library(WINDOWING_API_SET).ok()?;
+    // `GetWindowIdFromWindow` restates the signature `windows.ui.interop.h` declares.
+    export!(module, "GetWindowIdFromWindow", GetWindowIdFromWindow).ok()
 }
 
 /// Starts `RequestSignForWindowAsync`, which puts the prompt over the window `window_id`

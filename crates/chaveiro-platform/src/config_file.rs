@@ -16,7 +16,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::safe_replace::{SystemSteps, rename_into_place, replace_file};
+use crate::safe_replace::{SystemSteps, rename_into_place, replace_file, resolve_link};
 
 /// The configuration file at one path.
 #[derive(Debug)]
@@ -62,13 +62,7 @@ impl ConfigFile {
     /// The path holds something other than a regular file this user owns, or cannot be
     /// examined.
     fn target(&self) -> io::Result<Option<PathBuf>> {
-        let metadata = match fs::symlink_metadata(&self.path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let target =
-            if metadata.is_symlink() { fs::canonicalize(&self.path)? } else { self.path.clone() };
+        let Some(target) = resolve_link(&self.path)? else { return Ok(None) };
         self.check(&target, &fs::metadata(&target)?)?;
         Ok(Some(target))
     }
