@@ -44,6 +44,24 @@ impl Sandbox {
         self.directory.join(name)
     }
 
+    /// The prefix of this sandbox's endpoints: tests of one process must not share it.
+    fn pipe_prefix(&self) -> String {
+        self.directory.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    /// Points `command` at this sandbox's directories and endpoints.
+    fn point_here(&self, command: &mut Command) {
+        let text = |path: PathBuf| path.display().to_string().replace('\\', "/");
+        command
+            .env("CHAVEIRO_CONFIG_DIR", text(self.path("config")))
+            .env("CHAVEIRO_STATE_DIR", text(self.path("state")))
+            .env("CHAVEIRO_CACHE_DIR", text(self.path("cache")))
+            .env("CHAVEIRO_RUNTIME_DIR", text(self.path("run")))
+            .env("CHAVEIRO_PIPE_PREFIX", self.pipe_prefix())
+            .env("HOME", text(self.path("home")))
+            .env("USERPROFILE", text(self.path("home")));
+    }
+
     /// Runs the agent with `arguments`, ending it at the deadline.
     fn run(&self, arguments: &[&Path]) -> Output {
         self.run_command(Command::new(env!("CARGO_BIN_EXE_chaveiro-agent")), arguments)
@@ -77,19 +95,9 @@ impl Sandbox {
         arguments: &[&Path],
         deadline: Duration,
     ) -> Result<Output, String> {
-        let text = |path: PathBuf| path.display().to_string().replace('\\', "/");
-        command
-            .args(arguments)
-            .env("CHAVEIRO_CONFIG_DIR", text(self.path("config")))
-            .env("CHAVEIRO_STATE_DIR", text(self.path("state")))
-            .env("CHAVEIRO_CACHE_DIR", text(self.path("cache")))
-            .env("CHAVEIRO_RUNTIME_DIR", text(self.path("run")))
-            .env("CHAVEIRO_PIPE_PREFIX", format!("command-line-{}", std::process::id()))
-            .env("HOME", text(self.path("home")))
-            .env("USERPROFILE", text(self.path("home")))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(arguments);
+        self.point_here(&mut command);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let (mut child, contained) = contained::spawn(&mut command);
         let started = Instant::now();
         while child.try_wait().unwrap().is_none() {
@@ -369,6 +377,55 @@ fn a_run_of_a_serving_agent_returns_and_ends_the_process_it_restarted_as() {
              itself with {result:?}"
         );
     }
+}
+
+/// A launcher that reads the output of the agent it started sees its end once the agent
+/// serves, although the agent goes on: the second process of the restart lets go of the
+/// standard streams it was given.
+#[cfg(windows)]
+#[test]
+fn a_serving_agent_lets_go_of_the_streams_it_was_started_with() {
+    use std::io::{Read, Write};
+
+    let sandbox = Sandbox::new("streams");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chaveiro-agent"));
+    sandbox.point_here(&mut command);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, contained) = contained::spawn(&mut command);
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let (mut out, mut error) = (Vec::new(), Vec::new());
+        let _ = stdout.read_to_end(&mut out);
+        let _ = stderr.read_to_end(&mut error);
+        let _ = sender.send(error);
+    });
+
+    let ended = receiver.recv_timeout(Duration::from_secs(30));
+    // Taken before the wait, which closes the input it finds.
+    let mut stdin = child.stdin.take().unwrap();
+    let status = child.wait().unwrap();
+    let stdin_write = stdin.write_all(b"x");
+    let endpoint = format!(r"\\.\pipe\{}-agent", sandbox.pipe_prefix());
+    let serving = fs::OpenOptions::new().read(true).write(true).open(&endpoint);
+    contained.end_all(&mut child);
+
+    let error = ended.expect(
+        "(output of a serving agent): expected its end while it serves | received: still open \
+         after 30 s",
+    );
+    let error = String::from_utf8_lossy(&error);
+    assert_eq!(status.code(), Some(0), "(first process): expected 0 | stderr: {error}");
+    assert!(
+        serving.is_ok(),
+        "({endpoint} after the output ended): expected the agent serving | received: {serving:?}; \
+         stderr: {error}"
+    );
+    assert!(
+        stdin_write.is_err(),
+        "(write to the agent's standard input): expected no reader | received: {stdin_write:?}"
+    );
 }
 
 #[test]

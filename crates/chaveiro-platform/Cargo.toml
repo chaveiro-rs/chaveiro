@@ -43,6 +43,8 @@ zbus = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 # The random name of the pipe the two processes of the agent's restart talk over.
 getrandom = { workspace = true }
+# The C runtime's descriptors of the standard streams, which the restarted agent lets go of.
+libc = { workspace = true }
 windows = { workspace = true, features = [
     "Foundation",
     "Security_Credentials",

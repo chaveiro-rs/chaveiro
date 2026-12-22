@@ -5,7 +5,7 @@
 //! What goes over the pipe, once the first process has checked who connected: the first
 //! sends four bytes, little-endian, saying how restricting its own access list went (0
 //! for done, otherwise the system's error code, or [`NO_ERROR_CODE`] for an error without
-//! one); the second sends [`SERVES`] once it serves.
+//! one); the second lets go of its standard streams and sends [`SERVES`] once it serves.
 
 #![allow(unsafe_code)]
 
@@ -35,6 +35,10 @@ use windows_sys::Win32::System::Threading::{
     WaitForMultipleObjects, WaitForSingleObject,
 };
 
+mod streams;
+
+pub(super) use streams::release_standard_streams;
+
 use super::{Restart, STARTED_SIGNAL_OPTION, SignalName, StartedSignal};
 use crate::ipc::windows::{OpenPipeError, open_pipe};
 use crate::memory::{MeasureOutcome, restrict_process_and_threads, restricted_descriptor};
@@ -60,7 +64,8 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 pub(super) fn restart_detached(arguments: Vec<OsString>) -> Restart {
     let launched = std::env::current_exe().and_then(|program| {
         // The streams the launcher gave, as the agent had them before restarts: a startup
-        // error still reaches a file the launcher redirected standard error to.
+        // error still reaches a file the launcher redirected standard error to. The second
+        // process lets go of them once it serves ([`StartedSignal::send`]).
         let request = ChildRequest::new(program)
             .args(arguments)
             .stdin(ChildStdio::inherit())

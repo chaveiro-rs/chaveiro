@@ -29,6 +29,11 @@ terminal gets its prompt back, and neither Ctrl+C nor closing the terminal ends 
 still ends it while you develop; `chaveiro status` then reports `launcher_handle_dropped`
 as a hardening problem.
 
+Until it serves, the second process writes to the standard streams you gave the first one,
+so a startup error reaches a file or pipe you redirected it to. Once it serves it lets go
+of all three, and a script that reads the output gets to its end. From then on the lines
+are in [`agent.log`](#where-the-agent-logs) alone.
+
 `--config <file>` reads that file instead of the default one, and the file must exist: a
 typo in the path is an error (exit status 1), not a start with no keys. Without
 `--config`, a missing default file is an empty configuration, as on a first run.

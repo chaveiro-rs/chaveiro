@@ -5,6 +5,7 @@
 //! test then looks at every handle in the system that names the restarted process.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::windows::io::AsHandle;
 use std::process::{Command, Stdio};
 
 use windows_sys::Win32::Foundation::{
@@ -196,8 +197,10 @@ fn play_restarted() {
     let mut stdout = io::stdout();
     stdout.write_all(format!("\n{PID_PREFIX}{}\n", std::process::id()).as_bytes()).unwrap();
     stdout.flush().unwrap();
-    started.send();
-    let _ = io::stdin().read(&mut [0_u8; 1]);
+    // Sending lets go of the standard streams: keep the one this role waits on.
+    let mut stdin = File::from(io::stdin().as_handle().try_clone_to_owned().unwrap());
+    started.send().unwrap();
+    let _ = stdin.read(&mut [0_u8; 1]);
 }
 
 /// The value after `prefix` on a line of `text`.
@@ -231,6 +234,8 @@ fn no_program_of_the_user_holds_more_than_the_restricted_grant_on_the_restarted_
         );
         seen.push_str(&line);
     }
+    // Taken before the wait, which closes the input it finds.
+    let stdin = launcher.stdin.take();
     let status = launcher.wait().unwrap();
     assert_eq!(
         status.code(),
@@ -246,7 +251,7 @@ fn no_program_of_the_user_holds_more_than_the_restricted_grant_on_the_restarted_
 
     // The restarted process ends once its standard input, shared through the launcher,
     // closes.
-    drop(launcher.stdin.take());
+    drop(stdin);
     // SAFETY: the handle is open with SYNCHRONIZE.
     unsafe { WaitForSingleObject(waitable.as_raw_handle(), 10_000) };
     assert!(

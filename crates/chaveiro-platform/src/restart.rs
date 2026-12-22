@@ -20,6 +20,9 @@
 //!   process talks only to a client whose process id is the second process's. It tells the
 //!   second whether restricting its own access list worked; the second reports the restart
 //!   as applied only once it has heard that it did.
+//! - The second process has the launcher's standard streams, so a startup error reaches
+//!   them. Once it serves it points all three at the null device: a launcher that reads
+//!   the output would otherwise wait until the agent stops.
 //! - The first process waits until the second says it serves and exits with status 0, or
 //!   until it ends, and exits with its status. The launcher sees the status it saw
 //!   before, and only one agent is left running.
@@ -212,13 +215,24 @@ impl StartedSignal {
     }
 
     /// Tells the first process that the agent serves, which then exits with status 0.
-    pub fn send(self) {
+    ///
+    /// With a first process to tell, the standard streams are first pointed at the null
+    /// device, so that whoever reads them sees their end: later writes to them go nowhere.
+    ///
+    /// # Errors
+    ///
+    /// When a stream could not be redirected, and whoever reads it keeps waiting. The
+    /// first process is told either way.
+    pub fn send(self) -> io::Result<()> {
         #[cfg(windows)]
         if let Some(mut pipe) = self.pipe {
             use std::io::Write as _;
+            let released = windows::release_standard_streams();
             // Best effort: a first process that is gone has nothing to be told.
             let _ = pipe.write_all(&[windows::SERVES]);
+            return released;
         }
+        Ok(())
     }
 }
 
@@ -249,8 +263,8 @@ mod tests {
             "(restart with a started signal off Windows): expected unsupported | received: \
              {outcome}"
         );
-        // Nothing was opened, so there is nothing to send through.
-        started.send();
+        // Nothing was opened, so there is nothing to send through, and no stream to let go.
+        started.send().unwrap();
     }
 
     #[test]
