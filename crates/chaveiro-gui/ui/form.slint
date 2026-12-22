@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// What the login form and the item form share: the one-line input, and the custom fields.
+// What the login form and the item form share: the heading, the one-line input, and the
+// custom fields.
 // The custom fields of the open form are `App.form-custom`, whichever form it is, and
 // their callbacks are the `form-*` ones; the host sends each to the open form.
 
 import { LineEdit } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, CustomRow } from "globals.slint";
-import { Segment, Setting } from "policy.slint";
+import { EditorCheck, Segment, Setting } from "policy.slint";
 import { FlatButton, Icons } from "widgets.slint";
 
 // A one-line input of a form: Enter saves, and the keyboard's arrival scrolls it into
@@ -36,6 +37,79 @@ export component FormLine inherits LineEdit {
         running: root.secret && root.has-focus;
         triggered => {
             Actions.secret-typing(true);
+        }
+    }
+}
+
+// The top of a form: its title with Favorite, what an edit says about the values it leaves
+// out, the name, and the folder where there are folders.
+export component FormHeading inherits VerticalLayout {
+    // Said once here while an item is edited, so each placeholder can be one word.
+    in property <string> hint;
+    in property <bool> favorite-shown: true;
+    in property <bool> enabled;
+    spacing: Theme.gap-wide;
+
+    // Puts the keyboard in the name, with the caret after it.
+    public function focus-name() {
+        name.focus();
+        // Past the end: Slint clamps the offsets.
+        name.set-selection-offsets(1000000, 1000000);
+    }
+
+    HorizontalLayout {
+        spacing: Theme.gap-medium;
+
+        Text {
+            horizontal-stretch: 1;
+            text: App.form-title;
+            color: Theme.text;
+            font-size: Theme.heading;
+            font-weight: 600;
+            overflow: elide;
+            accessible-role: text;
+        }
+
+        if root.favorite-shown: EditorCheck {
+            text: @tr("Favorite");
+            checked: App.form-favorite;
+            enabled: root.enabled;
+            toggled(on) => {
+                Actions.form-toggle("favorite", 0, on);
+            }
+        }
+    }
+
+    if App.form-editing: Text {
+        text: root.hint;
+        color: Theme.muted;
+        font-size: Theme.caption;
+        wrap: word-wrap;
+    }
+
+    Setting {
+        title: @tr("NAME");
+        name := FormLine {
+            text <=> App.form-name;
+            enabled: root.enabled;
+            placeholder-text: @tr("Shown in the list");
+            accessible-label: @tr("Name");
+            edited(text) => {
+                Actions.form-text("name", -1, text);
+            }
+        }
+    }
+
+    if App.form-folder-shown: Setting {
+        title: @tr("FOLDER");
+        FormLine {
+            text <=> App.form-folder;
+            enabled: root.enabled;
+            placeholder-text: App.form-folder-placeholder;
+            accessible-label: @tr("Folder");
+            edited(text) => {
+                Actions.form-text("folder", -1, text);
+            }
         }
     }
 }

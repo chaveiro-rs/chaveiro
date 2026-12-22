@@ -87,6 +87,46 @@ fn unlocked_model() -> (AppModel, SharedFakeClipboard, Instant) {
     (model, clipboard, now)
 }
 
+/// The `keepass` fixture, its dialogs answering at once, changed by `adjust`.
+fn keepass_daemon(adjust: impl FnOnce(&mut Scenario)) -> FixtureDaemon {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("keepass");
+    FixtureDaemon::with_scenario(&directory, |scenario| {
+        scenario.dialog_ms = 0;
+        adjust(scenario);
+    })
+    .unwrap_or_else(|message| panic!("(fixture keepass): expected it to open | {message}"))
+}
+
+/// Answers the reads among `effects` from `daemon`, and those the answers ask for in turn.
+/// A write is left waiting: [`settle`] carries those out too.
+fn settle_reads(model: &mut AppModel, daemon: &FixtureDaemon, effects: Vec<Effect>, now: Instant) {
+    let mut pending = effects;
+    while let Some(effect) = pending.pop() {
+        let Effect::Run(job) = effect else { continue };
+        if matches!(
+            job,
+            Job::FetchItems | Job::FetchHistory { .. } | Job::FetchTrash | Job::FetchFolders
+        ) {
+            pending.extend(answer(model, daemon, &job, now));
+        }
+    }
+}
+
+/// Sends `job` to `daemon` and gives its answer to `model`.
+fn answer(model: &mut AppModel, daemon: &FixtureDaemon, job: &Job, now: Instant) -> Vec<Effect> {
+    let request = job.request().unwrap_or_else(|error| panic!("(job {job:?}): {error}"));
+    let outcome = daemon.call(&request);
+    model.apply(Event::Finished { vault: None, job: job.clone(), outcome }, now)
+}
+
+/// A model that polled `daemon` and read its items.
+fn database_of(daemon: &FixtureDaemon) -> (AppModel, Instant) {
+    let (mut model, _, now) = new_model();
+    let effects = beside_quick_unlock(model.apply(poll_once(daemon), now));
+    settle_reads(&mut model, daemon, effects, now);
+    (model, now)
+}
+
 fn select_named(model: &mut AppModel, query: &str) {
     model.set_query(query);
     assert!(
@@ -697,6 +737,27 @@ fn a_copied_secret_stays_as_long_as_the_configuration_says() {
 }
 
 #[test]
+fn a_listed_item_is_named_and_one_that_left_the_list_is_the_item() {
+    let (mut model, _, _) = unlocked_model();
+    select_named(&mut model, "fastmail");
+    let item = model.selected_item().expect("(fastmail): expected it selected");
+    let (id, name) = (item.id.clone(), item.name.clone());
+    assert_eq!(model.listed_name(&id), name);
+    assert_eq!(model.listed_name("gone"), "the item");
+}
+
+#[test]
+fn an_answer_of_the_wrong_shape_is_a_danger_notice_that_stays() {
+    let expected = Notice {
+        tone: Tone::Danger,
+        text: "The agent answered with something else.".to_owned(),
+        until: None,
+    };
+    let notice = answered_otherwise_notice();
+    assert_eq!(notice, expected, "(wrong shape): expected {expected:?} | received: {notice:?}");
+}
+
+#[test]
 fn a_vault_that_locks_takes_every_item_and_secret_with_it() {
     let (mut model, _, now) = unlocked_model();
     select_named(&mut model, "fastmail");
@@ -720,6 +781,43 @@ fn a_vault_that_locks_takes_every_item_and_secret_with_it() {
         (VaultScreen::Locked, 0, true)
     );
     assert_eq!(model.catalog_generation(), 0);
+}
+
+#[test]
+fn the_same_items_again_keep_the_listing_the_window_built_its_rows_from() {
+    let (mut model, _, now) = unlocked_model();
+    let listed = model.listing_generation();
+    let again = |model: &mut AppModel, outcome: Result<Response, DaemonError>| {
+        model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome }, now);
+        model.listing_generation()
+    };
+    let same = again(&mut model, fixture_items());
+    assert_eq!(same, listed, "(same items fetched again): expected the listing kept");
+
+    let Ok(Response::VaultItems { mut items }) = fixture_items() else {
+        panic!("(fixture items): expected the list");
+    };
+    items.pop();
+    let fewer = again(&mut model, Ok(Response::VaultItems { items }));
+    assert_ne!(fewer, listed, "(one item fewer): expected a new listing");
+
+    model.apply(poll_once(&fixture("locked")), now);
+    model.apply(poll_once(&fixture("vault")), now);
+    let unlocked_again = again(&mut model, fixture_items());
+    assert!(
+        unlocked_again != fewer && unlocked_again != listed,
+        "(locked and unlocked): expected a listing of its own | received: {unlocked_again:?} \
+         after {listed:?} and {fewer:?}"
+    );
+}
+
+#[test]
+fn an_empty_list_fetched_counts_as_fetched() {
+    let (mut model, _, now) = new_model();
+    model.apply(poll_once(&fixture("vault")), now);
+    let outcome = Ok(Response::VaultItems { items: Vec::new() });
+    model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome }, now);
+    assert_eq!(model.catalog_generation(), 1, "(empty vault listed): expected it counted");
 }
 
 /// The view's `search` is what the search box has to show. The box is built anew with the

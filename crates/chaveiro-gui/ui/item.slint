@@ -14,10 +14,10 @@
 import { ComboBox, ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, ItemField } from "globals.slint";
-import { EditorCheck, Setting } from "policy.slint";
+import { Setting } from "policy.slint";
 import { FlatButton, Icons } from "widgets.slint";
 import { FormFooter, SecretLine } from "login.slint";
-import { CustomFields, FormLine } from "form.slint";
+import { CustomFields, FormHeading } from "form.slint";
 
 // One field: a heading when it opens a group, its label, its input, and the hint of its
 // check.
@@ -115,9 +115,7 @@ export component ItemForm inherits Rectangle {
     property <bool> open-for-edits: !App.form-waiting;
 
     init => {
-        name.focus();
-        // Past the end: Slint clamps the offsets, so the caret lands after the name.
-        name.set-selection-offsets(1000000, 1000000);
+        heading.focus-name();
     }
 
     // Escape of the whole form, whichever input has the keyboard.
@@ -140,61 +138,10 @@ export component ItemForm inherits Rectangle {
                     spacing: Theme.gap-wide;
                     alignment: start;
 
-                    HorizontalLayout {
-                        spacing: Theme.gap-medium;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: App.form-title;
-                            color: Theme.text;
-                            font-size: Theme.heading;
-                            font-weight: 600;
-                            overflow: elide;
-                            accessible-role: text;
-                        }
-
-                        if App.form-favorite-shown: EditorCheck {
-                            text: @tr("Favorite");
-                            checked: App.form-favorite;
-                            enabled: root.open-for-edits;
-                            toggled(on) => {
-                                Actions.form-toggle("favorite", 0, on);
-                            }
-                        }
-                    }
-
-                    // Said once here, so each placeholder can be one word.
-                    if App.form-editing: Text {
-                        text: @tr("Values the list does not show read Unchanged: type to replace one, or × to empty a secret.");
-                        color: Theme.muted;
-                        font-size: Theme.caption;
-                        wrap: word-wrap;
-                    }
-
-                    Setting {
-                        title: @tr("NAME");
-                        name := FormLine {
-                            text <=> App.form-name;
-                            enabled: root.open-for-edits;
-                            placeholder-text: @tr("Shown in the list");
-                            accessible-label: @tr("Name");
-                            edited(text) => {
-                                Actions.form-text("name", -1, text);
-                            }
-                        }
-                    }
-
-                    if App.form-folder-shown: Setting {
-                        title: @tr("FOLDER");
-                        FormLine {
-                            text <=> App.form-folder;
-                            enabled: root.open-for-edits;
-                            placeholder-text: App.form-folder-placeholder;
-                            accessible-label: @tr("Folder");
-                            edited(text) => {
-                                Actions.form-text("folder", -1, text);
-                            }
-                        }
+                    heading := FormHeading {
+                        hint: @tr("Values the list does not show read Unchanged: type to replace one, or × to empty a secret.");
+                        favorite-shown: App.form-favorite-shown;
+                        enabled: root.open-for-edits;
                     }
 
                     for field in App.item-fields: ItemFieldLine {

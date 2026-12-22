@@ -689,7 +689,7 @@ fn gate_explanation(gate: &str) -> &'static str {
 }
 
 /// What a gate asks, as the summary says it.
-fn gate_words(gate: &str) -> &str {
+pub(crate) fn gate_words(gate: &str) -> &str {
     match gate {
         "none" => tr!("no approval"),
         "confirm" => tr!("one click per use"),

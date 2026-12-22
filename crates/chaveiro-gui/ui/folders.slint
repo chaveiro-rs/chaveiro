@@ -15,7 +15,7 @@ import { ComboBox, LineEdit, ListView, ScrollView, Spinner } from "std-widgets.s
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, FolderRow } from "globals.slint";
 import { Setting } from "policy.slint";
-import { FlatButton, Icons } from "widgets.slint";
+import { FlatButton, Icons, RowHighlight } from "widgets.slint";
 
 // One folder of the list: its name, indented by how deep it is, and what is in it.
 component FolderLine inherits Rectangle {
@@ -29,22 +29,10 @@ component FolderLine inherits Rectangle {
     accessible-description: root.folder.trashed ? @tr("{}, in the recycle bin", root.folder.items) : root.folder.items;
     accessible-item-selected: root.selected;
 
-    Rectangle {
-        x: 4px;
-        y: 1px;
-        width: parent.width - 8px;
-        height: parent.height - 2px;
-        border-radius: 6px;
-        background: root.selected ? Theme.brass-wash : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
-        animate background { duration: 100ms; }
-
-        if root.selected: Rectangle {
-            x: 0;
-            width: 3px;
-            height: 18px;
-            border-radius: 1.5px;
-            background: Theme.brass;
-        }
+    RowHighlight {
+        selected: root.selected;
+        pressed: touch.pressed;
+        hovered: touch.has-hover;
 
         HorizontalLayout {
             padding-left: 10px + root.folder.depth * 14px;
@@ -190,7 +178,7 @@ export component FolderLinesProbe inherits Window {
 }
 
 // The wait for the agent's dialog, and Withdraw; pinned under the panel while it waits.
-export component FoldersFooter inherits Rectangle {
+component FoldersFooter inherits Rectangle {
     background: Theme.surface;
 
     Rectangle {
@@ -252,22 +240,30 @@ export component FoldersFooter inherits Rectangle {
     }
 }
 
-export component FoldersPanel inherits Rectangle {
-    // Nothing changes while the dialog is up: the request is what the agent was sent.
-    property <bool> open-for-edits: !App.write-waiting;
+// The frame of a panel that takes the detail's place: its title and Close, its body in a
+// scrolled column, and under them the wait for the agent's dialog. Escape withdraws the
+// request while the dialog is up and closes the panel otherwise; Close is off meanwhile.
+export component SidePanel inherits Rectangle {
+    in property <string> title;
+    callback close();
+    // Sees each key before Escape is read, for a panel with keys of its own.
+    callback panel-key(KeyEvent) -> EventResult;
 
-    // The keyboard comes into the panel, so Esc closes it.
+    // The keyboard comes into the panel, so its keys reach it.
     init => {
         scope.focus();
     }
 
     scope := FocusScope {
         key-pressed(event) => {
+            if (root.panel-key(event) == EventResult.accept) {
+                return accept;
+            }
             if (event.text == Key.Escape) {
                 if (App.write-waiting) {
                     Actions.withdraw-write();
                 } else {
-                    Actions.folders-open(false);
+                    root.close();
                 }
                 return accept;
             }
@@ -284,7 +280,7 @@ export component FoldersPanel inherits Rectangle {
 
                 Text {
                     horizontal-stretch: 1;
-                    text: @tr("Folders");
+                    text: root.title;
                     color: Theme.text;
                     font-size: Theme.heading;
                     font-weight: 600;
@@ -298,9 +294,9 @@ export component FoldersPanel inherits Rectangle {
                     label: @tr("Close");
                     show-label: false;
                     hint: "Esc";
-                    enabled: root.open-for-edits;
+                    enabled: !App.write-waiting;
                     clicked => {
-                        Actions.folders-open(false);
+                        root.close();
                     }
                 }
             }
@@ -317,123 +313,135 @@ export component FoldersPanel inherits Rectangle {
                     spacing: Theme.gap-wide;
                     alignment: start;
 
-                    Text {
-                        text: @tr("The folders as the database holds them, empty ones and those in the recycle bin included.");
-                        color: Theme.muted;
-                        font-size: Theme.caption;
-                        wrap: word-wrap;
-                    }
-
-                    if App.folders-loading: HorizontalLayout {
-                        spacing: Theme.gap;
-                        Spinner {
-                            width: 14px;
-                            height: 14px;
-                            indeterminate: true;
-                        }
-                        Text {
-                            text: @tr("Reading the folders…");
-                            color: Theme.muted;
-                            font-size: Theme.secondary;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    if App.folders-problem != "": Text {
-                        text: App.folders-problem;
-                        color: Theme.danger;
-                        font-size: Theme.secondary;
-                        wrap: word-wrap;
-                        accessible-role: text;
-                    }
-
-                    if App.folders-empty-text != "": Text {
-                        text: App.folders-empty-text;
-                        color: Theme.muted;
-                        font-size: Theme.secondary;
-                        wrap: word-wrap;
-                    }
-
-                    if App.folder-rows.length > 0: Rectangle {
-                        // Room for a few folders, then the list scrolls inside its box.
-                        height: min(App.folder-rows.length * 32px + 4px, 196px);
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: Theme.hairline;
-                        background: Theme.surface;
-
-                        ListView {
-                            x: 0px;
-                            y: 2px;
-                            width: parent.width;
-                            height: parent.height - 4px;
-                            accessible-label: @tr("Folders of the database");
-                            for row[index] in App.folder-rows: FolderLine {
-                                folder: row;
-                                selected: index == App.folder-selected;
-                                clicked => {
-                                    Actions.folder-select(index);
-                                }
-                            }
-                        }
-                    }
-
-                    if App.folder-selected >= 0: Text {
-                        text: App.folder-selected-name;
-                        color: Theme.text;
-                        font-size: Theme.body;
-                        font-weight: 600;
-                        wrap: word-wrap;
-                        accessible-role: text;
-                    }
-
-                    // A source that is only read, or an agent without the request, gets no
-                    // buttons: the panel then only lists.
-                    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered: Setting {
-                        title: @tr("RENAME");
-                        note: @tr("One name: not empty, and no /.");
-                        RenameLine {
-                            enabled: root.open-for-edits;
-                        }
-
-                        if App.folder-rename-problem != "": Text {
-                            text: App.folder-rename-problem;
-                            color: Theme.danger;
-                            font-size: Theme.caption;
-                            wrap: word-wrap;
-                            accessible-role: text;
-                        }
-                    }
-
-                    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered && App.folder-targets.length > 0: Setting {
-                        title: @tr("MOVE TO");
-                        MoveLine {
-                            enabled: root.open-for-edits;
-                        }
-                    }
-
-                    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered && App.folder-targets.length == 0 && App.folder-move-note != "": Text {
-                        text: App.folder-move-note;
-                        color: Theme.faint;
-                        font-size: Theme.caption;
-                        wrap: word-wrap;
-                    }
-
-                    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered: Setting {
-                        title: App.trash-deletes-for-good ? @tr("DELETE") : @tr("REMOVE");
-                        note: App.folder-remove-note;
-                        RemoveLine { }
-                    }
-
-                    if App.folder-selected >= 0 && App.folder-selected-trashed && App.writes-offered: Setting {
-                        title: @tr("RESTORE");
-                        note: App.folder-restore-note;
-                        RestoreLine { }
-                    }
+                    @children
                 }
             }
 
             if App.write-waiting: FoldersFooter { }
         }
+    }
+}
+
+export component FoldersPanel inherits SidePanel {
+    // Nothing changes while the dialog is up: the request is what the agent was sent.
+    property <bool> open-for-edits: !App.write-waiting;
+
+    title: @tr("Folders");
+    close => {
+        Actions.folders-open(false);
+    }
+
+    Text {
+        text: @tr("The folders as the database holds them, empty ones and those in the recycle bin included.");
+        color: Theme.muted;
+        font-size: Theme.caption;
+        wrap: word-wrap;
+    }
+
+    if App.folders-loading: HorizontalLayout {
+        spacing: Theme.gap;
+        Spinner {
+            width: 14px;
+            height: 14px;
+            indeterminate: true;
+        }
+        Text {
+            text: @tr("Reading the folders…");
+            color: Theme.muted;
+            font-size: Theme.secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    if App.folders-problem != "": Text {
+        text: App.folders-problem;
+        color: Theme.danger;
+        font-size: Theme.secondary;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+
+    if App.folders-empty-text != "": Text {
+        text: App.folders-empty-text;
+        color: Theme.muted;
+        font-size: Theme.secondary;
+        wrap: word-wrap;
+    }
+
+    if App.folder-rows.length > 0: Rectangle {
+        // Room for a few folders, then the list scrolls inside its box.
+        height: min(App.folder-rows.length * 32px + 4px, 196px);
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        background: Theme.surface;
+
+        ListView {
+            x: 0px;
+            y: 2px;
+            width: parent.width;
+            height: parent.height - 4px;
+            accessible-label: @tr("Folders of the database");
+            for row[index] in App.folder-rows: FolderLine {
+                folder: row;
+                selected: index == App.folder-selected;
+                clicked => {
+                    Actions.folder-select(index);
+                }
+            }
+        }
+    }
+
+    if App.folder-selected >= 0: Text {
+        text: App.folder-selected-name;
+        color: Theme.text;
+        font-size: Theme.body;
+        font-weight: 600;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+
+    // A source that is only read, or an agent without the request, gets no buttons: the
+    // panel then only lists.
+    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered: Setting {
+        title: @tr("RENAME");
+        note: @tr("One name: not empty, and no /.");
+        RenameLine {
+            enabled: root.open-for-edits;
+        }
+
+        if App.folder-rename-problem != "": Text {
+            text: App.folder-rename-problem;
+            color: Theme.danger;
+            font-size: Theme.caption;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+    }
+
+    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered && App.folder-targets.length > 0: Setting {
+        title: @tr("MOVE TO");
+        MoveLine {
+            enabled: root.open-for-edits;
+        }
+    }
+
+    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered && App.folder-targets.length == 0 && App.folder-move-note != "": Text {
+        text: App.folder-move-note;
+        color: Theme.faint;
+        font-size: Theme.caption;
+        wrap: word-wrap;
+    }
+
+    if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered: Setting {
+        title: App.trash-deletes-for-good ? @tr("DELETE") : @tr("REMOVE");
+        note: App.folder-remove-note;
+        RemoveLine { }
+    }
+
+    if App.folder-selected >= 0 && App.folder-selected-trashed && App.writes-offered: Setting {
+        title: @tr("RESTORE");
+        note: App.folder-restore-note;
+        RestoreLine { }
     }
 }

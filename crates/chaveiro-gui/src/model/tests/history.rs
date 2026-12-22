@@ -10,45 +10,6 @@ use chaveiro_proto::ControlError;
 use super::*;
 use crate::view::HistoryView;
 
-/// The `keepass` fixture, its dialogs answering at once, changed by `adjust`.
-fn keepass_daemon(adjust: impl FnOnce(&mut Scenario)) -> FixtureDaemon {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("keepass");
-    FixtureDaemon::with_scenario(&directory, |scenario| {
-        scenario.dialog_ms = 0;
-        adjust(scenario);
-    })
-    .unwrap_or_else(|message| panic!("(fixture keepass): expected it to open | {message}"))
-}
-
-/// Answers the reads among `effects` from `daemon`, and those the answers ask for in turn.
-fn settle(model: &mut AppModel, daemon: &FixtureDaemon, effects: Vec<Effect>, now: Instant) {
-    let mut pending = effects;
-    while let Some(effect) = pending.pop() {
-        let Effect::Run(job) = effect else { continue };
-        if matches!(
-            job,
-            Job::FetchItems | Job::FetchHistory { .. } | Job::FetchTrash | Job::FetchFolders
-        ) {
-            pending.extend(answer(model, daemon, &job, now));
-        }
-    }
-}
-
-/// Sends `job` to `daemon` and gives its answer to `model`.
-fn answer(model: &mut AppModel, daemon: &FixtureDaemon, job: &Job, now: Instant) -> Vec<Effect> {
-    let request = job.request().unwrap_or_else(|error| panic!("(job {job:?}): {error}"));
-    let outcome = daemon.call(&request);
-    model.apply(Event::Finished { vault: None, job: job.clone(), outcome }, now)
-}
-
-/// A model that polled `daemon` and read its items.
-fn database_of(daemon: &FixtureDaemon) -> (AppModel, Instant) {
-    let (mut model, _, now) = new_model();
-    let effects = beside_quick_unlock(model.apply(poll_once(daemon), now));
-    settle(&mut model, daemon, effects, now);
-    (model, now)
-}
-
 /// Selects the item called `name` in the list.
 fn select_named(model: &mut AppModel, name: &str) {
     let position = model
@@ -70,7 +31,7 @@ fn open_panel(daemon: &FixtureDaemon) -> (AppModel, Instant) {
         matches!(effects.as_slice(), [Effect::Run(Job::FetchHistory { .. })]),
         "(open the panel): expected the versions read | received: {effects:?}"
     );
-    settle(&mut model, daemon, effects, now);
+    settle_reads(&mut model, daemon, effects, now);
     (model, now)
 }
 
@@ -103,7 +64,7 @@ fn a_database_offers_the_panel_for_the_selected_item_and_lists_its_versions_with
     );
     let effects = model.open_history();
     assert!(history_of(&model, now).loading, "(while the list is read): expected loading");
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let view = history_of(&model, now);
     let rows: Vec<(&str, &str)> =
         view.rows.iter().map(|row| (row.label.as_str(), row.differs.as_str())).collect();
@@ -128,7 +89,7 @@ fn an_entry_without_history_says_so() {
     let (mut model, now) = database_of(&daemon);
     select_named(&mut model, "deploy");
     let effects = model.open_history();
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let view = history_of(&model, now);
     assert!(
         view.rows.is_empty() && view.empty_text == "deploy has no earlier versions.",
@@ -153,7 +114,7 @@ fn a_bitwarden_vault_and_an_agent_without_the_request_offer_no_history() {
     }
     let effects =
         beside_quick_unlock(model.apply(Event::Polled { status, keys, items: None }, now));
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     select_named(&mut model, "Intranet");
     assert!(
         !history_of(&model, now).offered && model.open_history().is_empty(),
@@ -173,10 +134,10 @@ fn an_agent_that_lists_history_but_not_its_restore_shows_the_list_without_the_bu
     }
     let effects =
         beside_quick_unlock(model.apply(Event::Polled { status, keys, items: None }, now));
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     select_named(&mut model, "Intranet");
     let effects = model.open_history();
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     model.select_history_version(0);
     let view = history_of(&model, now);
     assert!(
@@ -193,7 +154,7 @@ fn a_database_that_is_only_read_lists_the_versions_and_offers_no_restore_or_empt
     let (mut model, now) = database_of(&daemon);
     select_named(&mut model, "Intranet");
     let effects = model.open_history();
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     model.select_history_version(0);
     let view = history_of(&model, now);
     assert!(
@@ -240,7 +201,7 @@ fn restoring_a_version_waits_for_the_dialog_then_reads_the_item_and_its_versions
         "(restore answered): expected the items and the versions read again | received: \
          {effects:?}"
     );
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let view = history_of(&model, now);
     let rows: Vec<(&str, &str)> =
         view.rows.iter().map(|row| (row.label.as_str(), row.differs.as_str())).collect();
@@ -263,7 +224,7 @@ fn a_version_equal_to_the_item_cannot_be_restored() {
     let effects = model.restore_history_version();
     let Effect::Run(job) = &effects[0] else { panic!("(restore): expected a write") };
     let effects = answer(&mut model, &daemon, job, now);
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     model.select_history_version(0);
     let view = history_of(&model, now);
     assert!(
@@ -340,7 +301,7 @@ fn selecting_another_item_or_opening_the_folders_closes_the_panel() {
     select_named(&mut model, "Payroll portal");
     assert!(!history_of(&model, now).open, "(other item selected): expected the panel closed");
     let effects = model.open_history();
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     assert_eq!(history_of(&model, now).item_name, "Payroll portal");
     model.open_folders(now);
     let view = model.view(now).vault;
@@ -397,7 +358,7 @@ fn an_answer_for_an_item_the_panel_left_is_ignored() {
     select_named(&mut model, "Intranet");
     let effects = model.open_history();
     model.close_history();
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     assert!(
         !history_of(&model, now).open && history_of(&model, now).rows.is_empty(),
         "(panel closed before the answer): expected it to stay closed"
@@ -410,8 +371,26 @@ fn an_answer_for_an_item_the_panel_left_is_ignored() {
 fn trash_of(daemon: &FixtureDaemon) -> (AppModel, Instant) {
     let (mut model, now) = database_of(daemon);
     let effects = model.show_trash(true);
-    settle(&mut model, daemon, effects, now);
+    settle_reads(&mut model, daemon, effects, now);
     (model, now)
+}
+
+#[test]
+fn a_new_form_and_the_trash_close_the_history_panel() {
+    let daemon = keepass_daemon(|_| {});
+    let (mut model, now) = open_panel(&daemon);
+    model.open_new_login();
+    let view = model.view(now).vault;
+    assert!(
+        view.editor.is_some() && !view.history.open,
+        "(new login with the panel open): expected the form in its place | received: {:?}",
+        view.history
+    );
+
+    let (mut model, now) = open_panel(&daemon);
+    model.show_trash(true);
+    let view = history_of(&model, now);
+    assert!(!view.open, "(trash with the panel open): expected it closed | received: {view:?}");
 }
 
 #[test]
@@ -477,7 +456,7 @@ fn an_emptied_bin_says_how_much_went_and_the_trash_is_read_again_empty() {
         effects.contains(&Effect::Run(Job::FetchTrash)) && effects.contains(&Effect::PollNow),
         "(emptied): expected the trash read again | received: {effects:?}"
     );
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let view = model.view(now).vault;
     assert_eq!(view.item_count, 0, "(trash after): expected it empty | received: {view:?}");
     assert_eq!(
@@ -548,9 +527,9 @@ fn a_read_only_agent_and_a_missing_request_offer_no_emptying() {
     }
     let effects =
         beside_quick_unlock(model.apply(Event::Polled { status, keys, items: None }, now));
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     let effects = model.show_trash(true);
-    settle(&mut model, &daemon, effects, now);
+    settle_reads(&mut model, &daemon, effects, now);
     assert!(
         !model.view(now).vault.writes.empty_trash_offered && model.empty_trash().is_empty(),
         "(agent without vault-trash-empty): expected no action"

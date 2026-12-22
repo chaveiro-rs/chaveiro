@@ -50,7 +50,7 @@ fn measure_strip(display: &HeadlessDisplay, text: &str) -> Result<Strip, String>
 
 /// The example `name` with the program that asked renamed to `program`.
 fn request_from(name: &str, program: &str) -> PromptRequest {
-    let mut request = example_request(name).unwrap_or_else(|error| panic!("{error}"));
+    let mut request = example_request(name).or_panic();
     if let Some(process) = request.process.as_mut() {
         process.name = program.to_owned();
     }
@@ -96,7 +96,7 @@ fn requests_of_every_action(program: &str) -> Vec<(&'static str, PromptRequest, 
 /// the narrowest.
 #[test]
 fn the_strip_shows_its_whole_line_for_every_action_within_its_widths() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let long = "a-very-long-program-name-that-keeps-going-and-going.exe";
     let mut failures = Vec::new();
     let mut widths = Vec::new();
@@ -135,8 +135,8 @@ fn the_strip_shows_its_whole_line_for_every_action_within_its_widths() {
 /// are cut by the strip itself, never by running past it.
 #[test]
 fn the_strip_has_a_narrowest_and_a_widest_width() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
-    let short = measure_strip(&display, "chaveiro").unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
+    let short = measure_strip(&display, "chaveiro").or_panic();
     assert!(
         (short.width - 420.0).abs() < 0.5 && short.fits,
         "(strip of one word): expected the narrowest width, 420 px, with the line whole | \
@@ -144,7 +144,7 @@ fn the_strip_has_a_narrowest_and_a_widest_width() {
     );
     // A line of the widest columns, of ordinary letters: the widest the host lets through.
     let ordinary = "abcdefghijklmnopqrstuvwxyz".repeat(5)[..MAX_COLUMNS].to_owned();
-    let widest = measure_strip(&display, &ordinary).unwrap_or_else(|error| panic!("{error}"));
+    let widest = measure_strip(&display, &ordinary).or_panic();
     assert!(
         widest.fits && widest.width <= 960.0 && widest.overflow <= 0.5,
         "(strip of {MAX_COLUMNS} ordinary letters): expected the line whole within 960 px | \
@@ -152,7 +152,7 @@ fn the_strip_has_a_narrowest_and_a_widest_width() {
     );
     // The widest letters in as many columns: more than the widest strip holds.
     let wide = "W".repeat(MAX_COLUMNS);
-    let cut = measure_strip(&display, &wide).unwrap_or_else(|error| panic!("{error}"));
+    let cut = measure_strip(&display, &wide).or_panic();
     assert!(
         (cut.width - 960.0).abs() < 0.5 && !cut.fits && cut.overflow <= 0.5,
         "(strip of {MAX_COLUMNS} capital W): expected the widest strip, 960 px, with the line cut \
@@ -225,7 +225,7 @@ fn open_key_pending_on(
 /// is told not to activate it, and it sits clear of the prompt.
 #[test]
 fn the_dialog_becomes_a_strip_only_once_the_prompt_is_on_screen() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-quick-unlock.json";
     let desktop = FakeDesktop::default();
     desktop.state().prompt = None;
@@ -258,10 +258,7 @@ fn the_dialog_becomes_a_strip_only_once_the_prompt_is_on_screen() {
     desktop.state().prompt = Some(CENTERED_PROMPT);
     opened.dialog.banner.follow(&opened.window, start + Duration::from_millis(300));
     let state = desktop.state();
-    let words = banner_words::text(
-        &example_request(name).unwrap_or_else(|error| panic!("{error}")),
-        QuickUnlockMode::Unlock,
-    );
+    let words = banner_words::text(&example_request(name).or_panic(), QuickUnlockMode::Unlock);
     let width = opened.window.get_banner_width();
     let shown = (
         opened.window.get_banner_shown(),
@@ -283,7 +280,7 @@ fn the_dialog_becomes_a_strip_only_once_the_prompt_is_on_screen() {
 /// covers the whole area, with nowhere clear to go.
 #[test]
 fn the_strip_keeps_clear_of_the_prompt_when_there_is_room() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let top = |monitor: &Monitor, width: f32| expected_place(monitor, width);
     let cases = [
@@ -318,7 +315,7 @@ fn the_strip_keeps_clear_of_the_prompt_when_there_is_room() {
 /// even when the dialog was on another.
 #[test]
 fn the_strip_goes_to_the_monitor_of_the_prompt() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let desktop = FakeDesktop::default();
     let second = fake::monitor(1920, 0, 2560, 1440, 1.5);
@@ -343,7 +340,7 @@ fn the_strip_goes_to_the_monitor_of_the_prompt() {
 /// line whole.
 #[test]
 fn a_strip_on_a_narrow_display_fits_the_display() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-quick-unlock.json";
     let desktop = FakeDesktop::default();
     // 1024 x 600 at 150 %: 682 logical pixels across, 16 of them margin.
@@ -356,7 +353,7 @@ fn a_strip_on_a_narrow_display_fits_the_display() {
     }
     let (opened, _hello) = open_key_pending_on(&display, name, desktop.clone());
     show_strip(&opened);
-    redraw(&display, &opened.window).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &opened.window).or_panic();
     let (width, fits, overflow) = (
         opened.window.get_natural_width(),
         opened.window.get_banner_text_fits(),
@@ -384,7 +381,7 @@ fn a_strip_on_a_narrow_display_fits_the_display() {
 /// again, as the system may have forgotten the mark when the window changed size.
 #[test]
 fn a_refusal_is_said_on_the_strip_and_the_strip_is_centered_and_marked_again() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
 
     // Before the prompt.
@@ -428,7 +425,7 @@ fn a_refusal_is_said_on_the_strip_and_the_strip_is_centered_and_marked_again() {
 /// The banner gives up on a prompt that never shows, and leaves the dialog as it is.
 #[test]
 fn the_banner_gives_up_waiting_for_a_prompt_that_never_shows() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let desktop = FakeDesktop::default();
     desktop.state().prompt = None;
     let (opened, _hello) = open_pending_on(&display, "vault-quick-unlock.json", desktop.clone());
@@ -456,7 +453,7 @@ fn the_banner_gives_up_waiting_for_a_prompt_that_never_shows() {
 /// looking.
 #[test]
 fn the_strip_keeps_its_mark_for_a_moment_and_then_stops_looking() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let desktop = FakeDesktop::default();
     desktop.state().prompt = None;
     let (opened, _hello) = open_pending_on(&display, "vault-quick-unlock.json", desktop.clone());
@@ -487,7 +484,7 @@ fn the_strip_keeps_its_mark_for_a_moment_and_then_stops_looking() {
 /// Whether the dialog is a strip, and whether the banner watches, at each step of a check.
 #[test]
 fn the_banner_knows_whether_the_window_is_a_strip() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let desktop = FakeDesktop::default();
     desktop.state().prompt = None;
     let name = "vault-quick-unlock.json";
@@ -514,10 +511,10 @@ fn the_banner_knows_whether_the_window_is_a_strip() {
 /// A banner starts watching once, and only where there is a banner to show.
 #[test]
 fn a_check_starts_one_banner_and_a_desktop_without_banners_starts_none() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let (opened, _hello) = open_pending_on(&display, name, FakeDesktop::default());
-    let request = example_request(name).unwrap_or_else(|error| panic!("{error}"));
+    let request = example_request(name).or_panic();
     let words = || Words::new(&request, QuickUnlockMode::Unlock);
     let twice = opened.dialog.banner.start(&opened.window, words(), Instant::now());
     assert!(!twice, "(a second start while one watches): expected it refused");
@@ -535,7 +532,7 @@ fn a_check_starts_one_banner_and_a_desktop_without_banners_starts_none() {
 /// window of its own.
 #[test]
 fn the_system_desktop_shows_banners_only_on_windows_and_has_no_keyboard_without_a_window() {
-    let _display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let _display = HeadlessDisplay::install().or_panic();
     assert_eq!(
         SystemDesktop.shows_banner(),
         cfg!(windows),
@@ -551,7 +548,7 @@ fn the_system_desktop_shows_banners_only_on_windows_and_has_no_keyboard_without_
 /// nothing, and still takes the keyboard back for a dialog that had it.
 #[test]
 fn cancelling_before_the_prompt_showed_changes_nothing_but_the_keyboard() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let desktop = FakeDesktop::default();
     desktop.state().prompt = None;
     let (opened, hello) = open_pending_on(&display, "vault-quick-unlock.json", desktop.clone());
@@ -577,7 +574,7 @@ fn cancelling_before_the_prompt_showed_changes_nothing_but_the_keyboard() {
 /// that were to put the dialog back stop instead of moving it from under the new strip.
 #[test]
 fn a_new_check_stops_the_looks_that_put_the_last_dialog_back() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let desktop = FakeDesktop::default();
     let (opened, hello) = open_waiting_on(&display, name, desktop.clone());
@@ -586,7 +583,7 @@ fn a_new_check_stops_the_looks_that_put_the_last_dialog_back() {
     // The frame coming back has shifted the dialog, and a new check starts before the
     // looks have put it right.
     desktop.state().position = PhysicalPosition::new(692, 269);
-    let request = example_request(name).unwrap_or_else(|error| panic!("{error}"));
+    let request = example_request(name).or_panic();
     let started = opened.dialog.banner.start(
         &opened.window,
         Words::new(&request, QuickUnlockMode::Unlock),
@@ -624,7 +621,7 @@ fn outcomes() -> Vec<(&'static str, Result<(), HelloError>)> {
 /// case: even an approval waits for the daemon's word, with a password field or without.
 #[test]
 fn the_dialog_comes_back_for_every_windows_hello_answer() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let mut failures = Vec::new();
     for (outcome, answer) in outcomes() {
@@ -675,7 +672,7 @@ fn the_dialog_comes_back_for_every_windows_hello_answer() {
 /// Turning quick unlock on goes through the same strip, with its own words, and comes back.
 #[test]
 fn turning_quick_unlock_on_shows_its_strip_and_gets_the_dialog_back() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-enable-quick-unlock.json";
     let desktop = FakeDesktop::default();
     let hello = FakeHello::with_key(&credential_of(name));
@@ -705,7 +702,7 @@ fn turning_quick_unlock_on_shows_its_strip_and_gets_the_dialog_back() {
 /// the window ends with the refusal when Windows Hello returns, whatever it answers.
 #[test]
 fn a_refusal_made_on_the_strip_wins_and_the_strip_says_so() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let mut failures = Vec::new();
     for (attempt, refuse) in refusals() {
@@ -747,10 +744,10 @@ fn a_refusal_made_on_the_strip_wins_and_the_strip_says_so() {
 /// the mouse while Windows Hello has the keys.
 #[test]
 fn a_click_on_the_strips_deny_button_refuses() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let (opened, _hello) = open_waiting_on(&display, name, FakeDesktop::default());
-    redraw(&display, &opened.window).unwrap_or_else(|error| panic!("{error}"));
+    redraw(&display, &opened.window).or_panic();
     let width = opened.window.get_natural_width();
     // Inside the button: 8 px of padding and half the 120 px button from the right edge,
     // halfway down the 48 px strip.
@@ -781,7 +778,7 @@ fn a_click_on_the_strips_deny_button_refuses() {
 /// strip, no move, no mark, and a refusal while Windows Hello is up still waits.
 #[test]
 fn without_a_desktop_that_shows_banners_the_dialog_stays_as_it_is() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let name = "vault-quick-unlock.json";
     let desktop = FakeDesktop::default();
     desktop.state().shows_banner = false;
@@ -835,7 +832,7 @@ fn the_strip_names_the_machine_a_forwarded_login_comes_from() {
 /// leaves it alone once it is there.
 #[test]
 fn the_strip_goes_back_to_its_place_when_the_frame_going_off_shifted_it() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let desktop = FakeDesktop::default();
     let (opened, _hello) = open_waiting_on(&display, "vault-quick-unlock.json", desktop.clone());
     let wanted = desktop.state().position;
@@ -860,7 +857,7 @@ fn the_strip_goes_back_to_its_place_when_the_frame_going_off_shifted_it() {
 /// the other way: the looks after the dialog came back put it right, a few times, then stop.
 #[test]
 fn the_dialog_goes_back_to_its_place_when_the_frame_coming_back_shifted_it() {
-    let display = HeadlessDisplay::install().unwrap_or_else(|error| panic!("{error}"));
+    let display = HeadlessDisplay::install().or_panic();
     let desktop = FakeDesktop::default();
     let (opened, hello) = open_waiting_on(&display, "vault-quick-unlock.json", desktop.clone());
     hello.answer_held(Err(HelloError::Cancelled));

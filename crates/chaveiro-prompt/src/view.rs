@@ -829,94 +829,48 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 item = item
             ),
             Subject::VaultItem { item } => tr!("Reveal \u{201c}{item}\u{201d}?", item = item),
-            Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Reveal the vault?").into(),
+            _ => tr!("Reveal the vault?").into(),
         },
         Action::Unlock => match subject {
             Subject::SshKey { name, .. } => tr!("Unlock the key {name}?", name = name),
             Subject::VaultField { item, .. } | Subject::VaultItem { item } => {
                 tr!("Unlock {item}?", item = item)
             }
-            Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Unlock the vault?").into(),
+            _ => tr!("Unlock the vault?").into(),
         },
         Action::Login => match subject {
             Subject::Vault { server, .. } => tr!("Log in to {server}?", server = server),
-            Subject::SshKey { .. }
-            | Subject::VaultField { .. }
-            | Subject::VaultItem { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Log in?").into(),
+            _ => tr!("Log in?").into(),
         },
-        Action::ChangePolicy { .. } => match subject {
-            Subject::SshKey { name, .. } => tr!("Change the policy of {name}?", name = name),
-            Subject::VaultField { .. }
-            | Subject::VaultItem { .. }
-            | Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Change a policy?").into(),
+        Action::ChangePolicy { .. } => match ssh_key_name(subject) {
+            Some(name) => tr!("Change the policy of {name}?", name = name),
+            None => tr!("Change a policy?").into(),
         },
         Action::SaveLogin { new, .. } => save_headline(SavedKind::Login, *new, subject),
         Action::SaveItem { kind, new, .. } => save_headline(SavedKind::of(*kind), *new, subject),
-        Action::RestoreItem => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
-                tr!("Restore \u{201c}{item}\u{201d} from the trash?", item = item)
-            }
-            Subject::SshKey { .. }
-            | Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Restore an item from the trash?").into(),
+        Action::RestoreItem => match item_name(subject) {
+            Some(item) => tr!("Restore \u{201c}{item}\u{201d} from the trash?", item = item),
+            None => tr!("Restore an item from the trash?").into(),
         },
         // Once restored the key signs again, under its policy: the headline says so.
-        Action::RestoreSshKey { .. } => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => tr!(
+        Action::RestoreSshKey { .. } => match item_name(subject) {
+            Some(item) => tr!(
                 "Restore the SSH key \u{201c}{item}\u{201d} from the trash and serve it again?",
                 item = item
             ),
-            Subject::SshKey { .. }
-            | Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => {
-                tr!("Restore an SSH key from the trash and serve it again?").into()
-            }
+            None => tr!("Restore an SSH key from the trash and serve it again?").into(),
         },
-        Action::SaveSshKey { .. } => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
-                tr!("Save the new SSH key \u{201c}{item}\u{201d}?", item = item)
-            }
-            Subject::SshKey { .. }
-            | Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Save a new SSH key?").into(),
+        Action::SaveSshKey { .. } => match item_name(subject) {
+            Some(item) => tr!("Save the new SSH key \u{201c}{item}\u{201d}?", item = item),
+            None => tr!("Save a new SSH key?").into(),
         },
-        Action::TrashItem => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
-                tr!("Move \u{201c}{item}\u{201d} to the trash?", item = item)
-            }
-            Subject::SshKey { .. }
-            | Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Move an item to the trash?").into(),
+        Action::TrashItem => match item_name(subject) {
+            Some(item) => tr!("Move \u{201c}{item}\u{201d} to the trash?", item = item),
+            None => tr!("Move an item to the trash?").into(),
         },
-        Action::DeleteItem => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
-                tr!("Delete \u{201c}{item}\u{201d} for good?", item = item)
-            }
-            Subject::SshKey { .. }
-            | Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Delete an item for good?").into(),
+        Action::DeleteItem => match item_name(subject) {
+            Some(item) => tr!("Delete \u{201c}{item}\u{201d} for good?", item = item),
+            None => tr!("Delete an item for good?").into(),
         },
         Action::ReloadConfiguration { keys, settings, .. } => {
             match (keys.as_slice(), settings.is_empty()) {
@@ -934,152 +888,160 @@ fn headline(action: &Action, subject: &Subject) -> String {
             [source] => tr!("Approve the source of the vault {vault}?", vault = source.vault),
             _ => tr!("Approve the sources of several vaults?").into(),
         },
-        Action::CreateDatabase { .. } => match subject {
-            Subject::Database { path } => {
-                tr!("Create the KeePass database {name}?", name = file_name_of(path))
-            }
-            _ => tr!("Create a KeePass database?").into(),
+        Action::CreateDatabase { .. } => match database_name(subject) {
+            Some(name) => tr!("Create the KeePass database {name}?", name = name),
+            None => tr!("Create a KeePass database?").into(),
         },
-        Action::ChangeMasterKey { .. } => match subject {
-            Subject::Database { path } => {
-                tr!("Change the master key of {name}?", name = file_name_of(path))
-            }
-            _ => tr!("Change the master key of the database?").into(),
+        Action::ChangeMasterKey { .. } => match database_name(subject) {
+            Some(name) => tr!("Change the master key of {name}?", name = name),
+            None => tr!("Change the master key of the database?").into(),
         },
-        Action::MoveItem { to, into: Some(into), .. } => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => tr!(
+        Action::MoveItem { to, into: Some(into), .. } => match item_name(subject) {
+            Some(item) => tr!(
                 "Merge \u{201c}{item}\u{201d} into \u{201c}{into}\u{201d} in the vault {vault}?",
                 item = item,
                 into = into,
                 vault = to
             ),
-            Subject::SshKey { .. }
-            | Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!(
+            None => tr!(
                 "Merge an item into \u{201c}{into}\u{201d} in the vault {vault}?",
                 into = into,
                 vault = to
             ),
         },
-        Action::MoveItem { to, .. } => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
+        Action::MoveItem { to, .. } => match item_name(subject) {
+            Some(item) => {
                 tr!("Move \u{201c}{item}\u{201d} to the vault {vault}?", item = item, vault = to)
             }
-            Subject::SshKey { .. }
-            | Subject::Vault { .. }
-            | Subject::Configuration { .. }
-            | Subject::Database { .. }
-            | Subject::VaultFolder { .. } => tr!("Move an item to the vault {vault}?", vault = to),
+            None => tr!("Move an item to the vault {vault}?", vault = to),
         },
         // The folder is named in the headline between quotation marks, since a name is
         // whatever its owner typed.
-        Action::RenameFolder { to } => match subject {
-            Subject::VaultFolder { folder } => tr!(
+        Action::RenameFolder { to } => match folder_name(subject) {
+            Some(folder) => tr!(
                 "Rename the folder \u{201c}{folder}\u{201d} to \u{201c}{name}\u{201d}?",
                 folder = folder,
                 name = to
             ),
-            _ => tr!("Rename a folder to \u{201c}{name}\u{201d}?", name = to),
+            None => tr!("Rename a folder to \u{201c}{name}\u{201d}?", name = to),
         },
-        Action::MoveFolder { into } => match (subject, into) {
-            (Subject::VaultFolder { folder }, Some(into)) => tr!(
+        Action::MoveFolder { into } => match (folder_name(subject), into) {
+            (Some(folder), Some(into)) => tr!(
                 "Move the folder \u{201c}{folder}\u{201d} into \u{201c}{into}\u{201d}?",
                 folder = folder,
                 into = into
             ),
-            (Subject::VaultFolder { folder }, None) => {
+            (Some(folder), None) => {
                 tr!("Move the folder \u{201c}{folder}\u{201d} to the top level?", folder = folder)
             }
-            _ => tr!("Move a folder?").into(),
+            (None, _) => tr!("Move a folder?").into(),
         },
-        Action::TrashFolder { .. } => match subject {
-            Subject::VaultFolder { folder } => tr!(
+        Action::TrashFolder { .. } => match folder_name(subject) {
+            Some(folder) => tr!(
                 "Move the folder \u{201c}{folder}\u{201d} and its items to the trash?",
                 folder = folder
             ),
-            _ => tr!("Move a folder to the trash?").into(),
+            None => tr!("Move a folder to the trash?").into(),
         },
-        Action::DeleteFolder { .. } => match subject {
-            Subject::VaultFolder { folder } => tr!(
+        Action::DeleteFolder { .. } => match folder_name(subject) {
+            Some(folder) => tr!(
                 "Delete the folder \u{201c}{folder}\u{201d} and its items for good?",
                 folder = folder
             ),
-            _ => tr!("Delete a folder for good?").into(),
+            None => tr!("Delete a folder for good?").into(),
         },
-        Action::RestoreFolder { .. } => match subject {
-            Subject::VaultFolder { folder } => {
+        Action::RestoreFolder { .. } => match folder_name(subject) {
+            Some(folder) => {
                 tr!("Restore the folder \u{201c}{folder}\u{201d} from the trash?", folder = folder)
             }
-            _ => tr!("Restore a folder from the trash?").into(),
+            None => tr!("Restore a folder from the trash?").into(),
         },
-        Action::ChangeDatabaseSettings { .. } => match subject {
-            Subject::Database { path } => {
-                tr!("Change the settings of {name}?", name = file_name_of(path))
-            }
-            _ => tr!("Change the settings of a database?").into(),
+        Action::ChangeDatabaseSettings { .. } => match database_name(subject) {
+            Some(name) => tr!("Change the settings of {name}?", name = name),
+            None => tr!("Change the settings of a database?").into(),
         },
-        Action::EmptyTrash { .. } => match subject {
-            Subject::Database { path } => {
-                tr!("Empty the recycle bin of {name} for good?", name = file_name_of(path))
-            }
-            _ => tr!("Empty the recycle bin for good?").into(),
+        Action::EmptyTrash { .. } => match database_name(subject) {
+            Some(name) => tr!("Empty the recycle bin of {name} for good?", name = name),
+            None => tr!("Empty the recycle bin for good?").into(),
         },
-        Action::RestoreHistory { number, .. } => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => tr!(
+        Action::RestoreHistory { number, .. } => match item_name(subject) {
+            Some(item) => tr!(
                 "Restore version {number} of \u{201c}{item}\u{201d}?",
                 number = number,
                 item = item
             ),
-            _ => tr!("Restore an earlier version of an item?").into(),
+            None => tr!("Restore an earlier version of an item?").into(),
         },
-        Action::RemoveHistory { number: Some(number), .. } => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => tr!(
+        Action::RemoveHistory { number: Some(number), .. } => match item_name(subject) {
+            Some(item) => tr!(
                 "Delete version {number} of \u{201c}{item}\u{201d} for good?",
                 number = number,
                 item = item
             ),
-            _ => tr!("Delete an earlier version of an item for good?").into(),
+            None => tr!("Delete an earlier version of an item for good?").into(),
         },
-        Action::RemoveHistory { number: None, .. } => match subject {
-            Subject::VaultItem { item } | Subject::VaultField { item, .. } => {
+        Action::RemoveHistory { number: None, .. } => match item_name(subject) {
+            Some(item) => {
                 tr!("Delete the earlier versions of \u{201c}{item}\u{201d} for good?", item = item)
             }
-            _ => tr!("Delete the earlier versions of an item for good?").into(),
+            None => tr!("Delete the earlier versions of an item for good?").into(),
         },
-        Action::CreateTpmKey { confirming_pin: true, .. } => match subject {
-            Subject::SshKey { name, .. } => {
-                tr!("Type the PIN of the new TPM key {name} again", name = name)
-            }
-            _ => tr!("Type the PIN of the new TPM key again").into(),
+        Action::CreateTpmKey { confirming_pin: true, .. } => match ssh_key_name(subject) {
+            Some(name) => tr!("Type the PIN of the new TPM key {name} again", name = name),
+            None => tr!("Type the PIN of the new TPM key again").into(),
         },
-        Action::CreateTpmKey { confirming_pin: false, .. } => match subject {
-            Subject::SshKey { name, .. } => tr!("Create the TPM key {name}?", name = name),
-            _ => tr!("Create a TPM key?").into(),
+        Action::CreateTpmKey { confirming_pin: false, .. } => match ssh_key_name(subject) {
+            Some(name) => tr!("Create the TPM key {name}?", name = name),
+            None => tr!("Create a TPM key?").into(),
         },
-        Action::DeleteTpmKey { key_stays: false } => match subject {
-            Subject::SshKey { name, .. } => tr!("Delete the TPM key {name} for good?", name = name),
-            _ => tr!("Delete a TPM key for good?").into(),
+        Action::DeleteTpmKey { key_stays: false } => match ssh_key_name(subject) {
+            Some(name) => tr!("Delete the TPM key {name} for good?", name = name),
+            None => tr!("Delete a TPM key for good?").into(),
         },
-        Action::DeleteTpmKey { key_stays: true } => match subject {
-            Subject::SshKey { name, .. } => {
-                tr!("Remove the entry of the TPM key {name}?", name = name)
-            }
-            _ => tr!("Remove the entry of a TPM key?").into(),
+        Action::DeleteTpmKey { key_stays: true } => match ssh_key_name(subject) {
+            Some(name) => tr!("Remove the entry of the TPM key {name}?", name = name),
+            None => tr!("Remove the entry of a TPM key?").into(),
         },
-        Action::CreateEnclaveKey { .. } => match subject {
-            Subject::SshKey { name, .. } => {
-                tr!("Create the Secure Enclave key {name}?", name = name)
-            }
-            _ => tr!("Create a Secure Enclave key?").into(),
+        Action::CreateEnclaveKey { .. } => match ssh_key_name(subject) {
+            Some(name) => tr!("Create the Secure Enclave key {name}?", name = name),
+            None => tr!("Create a Secure Enclave key?").into(),
         },
-        Action::DeleteEnclaveKey => match subject {
-            Subject::SshKey { name, .. } => {
-                tr!("Delete the Secure Enclave key {name} for good?", name = name)
-            }
-            _ => tr!("Delete a Secure Enclave key for good?").into(),
+        Action::DeleteEnclaveKey => match ssh_key_name(subject) {
+            Some(name) => tr!("Delete the Secure Enclave key {name} for good?", name = name),
+            None => tr!("Delete a Secure Enclave key for good?").into(),
         },
+    }
+}
+
+/// The item a subject names, whole or by one of its fields.
+fn item_name(subject: &Subject) -> Option<&str> {
+    match subject {
+        Subject::VaultItem { item } | Subject::VaultField { item, .. } => Some(item),
+        _ => None,
+    }
+}
+
+/// The key a subject names.
+fn ssh_key_name(subject: &Subject) -> Option<&str> {
+    match subject {
+        Subject::SshKey { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+/// The folder a subject names, by its path.
+fn folder_name(subject: &Subject) -> Option<&str> {
+    match subject {
+        Subject::VaultFolder { folder } => Some(folder),
+        _ => None,
+    }
+}
+
+/// The file name of the database a subject names.
+fn database_name(subject: &Subject) -> Option<&str> {
+    match subject {
+        Subject::Database { path } => Some(file_name_of(path)),
+        _ => None,
     }
 }
 
@@ -1369,15 +1331,7 @@ impl SavedKind {
 /// The headline of a save of an item of `kind`: "Save the new card “Visa”?", "Save the
 /// changes to card “Visa”?". The item is named when the request names it.
 fn save_headline(kind: SavedKind, new: bool, subject: &Subject) -> String {
-    let item = match subject {
-        Subject::VaultItem { item } | Subject::VaultField { item, .. } => Some(item.as_str()),
-        Subject::SshKey { .. }
-        | Subject::Vault { .. }
-        | Subject::Configuration { .. }
-        | Subject::Database { .. }
-        | Subject::VaultFolder { .. } => None,
-    };
-    match (kind, new, item) {
+    match (kind, new, item_name(subject)) {
         (SavedKind::Login, true, Some(item)) => {
             tr!("Save the new login \u{201c}{item}\u{201d}?", item = item)
         }
@@ -4724,6 +4678,41 @@ mod tests {
         assert_eq!(one.headline, "Delete version 3 of \u{201c}GitHub\u{201d} for good?");
         assert_eq!(folder_lines(&one), [("Version", "3, saved 2026-11-20 08:30:00 UTC", true)]);
         assert!(one.starts_on_deny());
+    }
+
+    #[test]
+    fn each_subject_name_is_read_from_its_own_subjects_alone() {
+        let names = |subject: &Subject| {
+            [item_name, ssh_key_name, folder_name, database_name]
+                .map(|read| read(subject).map(str::to_owned))
+        };
+        let named = |at: usize, name: &str| {
+            let mut expected: [Option<String>; 4] = Default::default();
+            expected[at] = Some(name.to_owned());
+            expected
+        };
+        for (subject, expected) in [
+            (Subject::VaultItem { item: "GitHub".into() }, named(0, "GitHub")),
+            (
+                Subject::VaultField { item: "GitHub".into(), field: "totp".into() },
+                named(0, "GitHub"),
+            ),
+            (
+                Subject::SshKey {
+                    name: "work".into(),
+                    fingerprint: "SHA256:x".into(),
+                    algorithm: "ED25519".into(),
+                    source: KeySource::File,
+                },
+                named(1, "work"),
+            ),
+            (Subject::VaultFolder { folder: "Work/Bank".into() }, named(2, "Work/Bank")),
+            (Subject::Database { path: "/home/ana/home.kdbx".into() }, named(3, "home.kdbx")),
+            (Subject::Vault { account: "ana".into(), server: "s".into() }, Default::default()),
+            (Subject::Configuration { path: "config.toml".into() }, Default::default()),
+        ] {
+            assert_eq!(names(&subject), expected, "(names of {subject:?})");
+        }
     }
 
     #[test]

@@ -306,7 +306,10 @@ fn a_form_left_open_by_a_denied_save_is_not_dropped_by_a_new_process() {
         ControlError::new(ErrorCode::NotApproved, "denied").with_reason("user-denied"),
     ));
     model.apply(Event::Finished { vault: None, job: save, outcome: denied }, now);
-    assert!(model.login_editor.is_some(), "(denied save, hidden): expected the form kept open");
+    assert!(
+        matches!(model.form, Some(OpenForm::Login(_))),
+        "(denied save, hidden): expected the form kept open"
+    );
     assert_eq!(model.form_waiting_write(), None, "(denied save): expected the write answered");
 
     assert_eq!(model.replacement_if_due(), [], "(form open): expected no new process");

@@ -585,6 +585,14 @@ impl HelloRun {
     }
 }
 
+/// Puts the waiting line in the password field's place. `cancel_hint` says what Cancel does
+/// meanwhile; no key does anything, so the line under the buttons is empty.
+fn show_waiting(window: &PromptWindow, cancel_hint: &str) {
+    window.set_hello_cancel_hint(cancel_hint.into());
+    window.set_hello_waiting(true);
+    window.set_keys_hint(SharedString::new());
+}
+
 /// The `HWND` of `window`, which Windows Hello puts its prompt over. `None` elsewhere.
 fn window_handle(window: &PromptWindow) -> Option<u64> {
     window
@@ -680,9 +688,7 @@ impl Dialog {
             return;
         }
         window.set_error(SharedString::new());
-        window.set_hello_cancel_hint(quick_unlock::cancel_to_go_back().into());
-        window.set_hello_waiting(true);
-        window.set_keys_hint(SharedString::new());
+        show_waiting(window, quick_unlock::cancel_to_go_back());
         self.run_check(window, hello, move |dialog, answer| {
             let step = dialog.session().approve_checked(password.expose().to_owned(), answer);
             dialog.act(step);
@@ -736,9 +742,7 @@ impl Dialog {
             return;
         }
         window.set_hello_offer_label(SharedString::new());
-        window.set_hello_cancel_hint(quick_unlock::cancel_for_password().into());
-        window.set_hello_waiting(true);
-        window.set_keys_hint(SharedString::new());
+        show_waiting(&window, quick_unlock::cancel_for_password());
         self.run_check(&window, hello, move |dialog, answer| {
             let step = dialog.session().checked(answer, burst);
             dialog.act(step);
@@ -764,10 +768,8 @@ impl Dialog {
         };
         window.set_hello_offer_label(SharedString::new());
         window.set_hello_status(quick_unlock::waiting_for_touch_id().into());
-        window.set_hello_cancel_hint(quick_unlock::cancel_touch_id_for_password().into());
         window.set_hello_cancel_stressed(false);
-        window.set_hello_waiting(true);
-        window.set_keys_hint(SharedString::new());
+        show_waiting(window, quick_unlock::cancel_touch_id_for_password());
         self.show_time_left(left);
         self.rearm_clock();
         self.act(step);

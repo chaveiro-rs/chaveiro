@@ -29,6 +29,7 @@ use crate::custom_fields::CustomEdit;
 use crate::daemon::DaemonError;
 use crate::fields::{FieldLook, FieldSource, FieldSpec, fields_of, item_type_words};
 use crate::folder_panel::{FolderAction, FolderGates, FolderPanel, FolderWriting};
+use crate::form_shell::{FormOffers, FormShell};
 use crate::history_panel::{HistoryGates, HistoryPanel, HistoryWriting};
 use crate::item_editor::{ItemEdit, ItemEditor, ItemKind};
 use crate::key_creator::{KeyCreator, NewKeyEdit};
@@ -195,6 +196,36 @@ enum Replacement {
     Unsupported,
     /// The new window runs: this process is ending.
     Done,
+}
+
+/// The form that is open: one at a time.
+enum OpenForm {
+    Login(LoginEditor),
+    Item(ItemEditor),
+}
+
+impl OpenForm {
+    const fn shell(&self) -> &FormShell {
+        match self {
+            Self::Login(editor) => &editor.shell,
+            Self::Item(editor) => &editor.shell,
+        }
+    }
+
+    const fn shell_mut(&mut self) -> &mut FormShell {
+        match self {
+            Self::Login(editor) => &mut editor.shell,
+            Self::Item(editor) => &mut editor.shell,
+        }
+    }
+
+    /// Starts the save of write number `write`, as the form's own `save` does.
+    fn save(&mut self, write: u64) -> Option<ItemWrite> {
+        match self {
+            Self::Login(editor) => editor.save(write),
+            Self::Item(editor) => editor.save(write),
+        }
+    }
 }
 
 /// One line the window shows for a while, or until the next action.
@@ -427,11 +458,8 @@ pub struct AppModel {
     /// The agent is older than new SSH keys: a Create came back unknown.
     key_creation_unsupported: bool,
 
-    /// The login form, open on a new login or on one item.
-    login_editor: Option<LoginEditor>,
-    /// The form of a note, a card or an identity. It and the login form share the place
-    /// beside the list: one at a time.
-    item_editor: Option<ItemEditor>,
+    /// The login form or the item form, when one is open.
+    form: Option<OpenForm>,
     /// The trash, while the list shows it.
     trash: Option<TrashListing>,
     /// Whether the agent writes to the vault.
@@ -513,8 +541,7 @@ impl AppModel {
             policy_editor: None,
             key_creator: None,
             key_creation_unsupported: false,
-            login_editor: None,
-            item_editor: None,
+            form: None,
             trash: None,
             writes: Writes::Unknown,
             write_refusals: HashMap::new(),
@@ -885,10 +912,11 @@ impl AppModel {
                 };
                 other.loading = false;
                 if let Ok(Response::VaultItems { items }) = outcome {
-                    other.catalog = Catalog::new(items);
                     other.fetched = true;
-                    self.others_generation += 1;
-                    self.refilter();
+                    if other.catalog.relist(items) {
+                        self.others_generation += 1;
+                        self.refilter();
+                    }
                 }
                 // Changed again while the answer was on its way, or failed: the next poll
                 // asks again.
@@ -1020,6 +1048,11 @@ impl AppModel {
         // What was searched for is a trace of what the vault holds: a lock, a log out or an
         // agent that restarted leaves the box empty. A section switch does not come here.
         self.query.clear();
+        // The next unlock counts from 1 again, and the window may not have been written
+        // to in between: the listing must still differ from the one it built its rows from.
+        if self.catalog_generation != 0 {
+            self.others_generation += 1;
+        }
         self.catalog_generation = 0;
         self.items_loading = false;
         self.items_stale = false;
@@ -1056,11 +1089,8 @@ impl AppModel {
     /// Closes the login form or the item form, wiping its draft, unless its save waits for
     /// the dialog, whose answer decides.
     fn close_idle_login_editor(&mut self) {
-        if self.login_editor.as_ref().is_some_and(|editor| editor.waiting_write().is_none()) {
-            self.login_editor = None;
-        }
-        if self.item_editor.as_ref().is_some_and(|editor| editor.waiting_write().is_none()) {
-            self.item_editor = None;
+        if self.form.as_ref().is_some_and(|form| form.shell().waiting_write().is_none()) {
+            self.form = None;
         }
     }
 
@@ -1155,7 +1185,7 @@ impl AppModel {
                         },
                         now,
                     ),
-                    Ok(_) => Notice::lasting(Tone::Danger, answered_otherwise_words()),
+                    Ok(_) => answered_otherwise_notice(),
                     Err(error) => {
                         Notice::lasting(Tone::Danger, words::refusal_words(tr!("lock"), &error))
                     }
@@ -1486,7 +1516,7 @@ impl AppModel {
                 };
                 Notice::passing(Tone::Good, text, now)
             }
-            Ok(_) => Notice::lasting(Tone::Danger, answered_otherwise_words()),
+            Ok(_) => answered_otherwise_notice(),
             Err(error) => {
                 let tone = match &error {
                     DaemonError::Refused(refusal) if refusal.code == ErrorCode::NotApproved => {
@@ -1786,7 +1816,7 @@ impl AppModel {
             }
             return;
         }
-        let Some(editor) = &mut self.login_editor else { return };
+        let Some(OpenForm::Login(editor)) = &mut self.form else { return };
         match outcome {
             Ok(Response::GeneratedPassword { password }) => {
                 self.held_secret = true;
@@ -1909,13 +1939,12 @@ impl AppModel {
 
     /// The write whose dialog the open form waits for.
     fn form_waiting_write(&self) -> Option<u64> {
-        let login = self.login_editor.as_ref().and_then(LoginEditor::waiting_write);
-        login.or_else(|| self.item_editor.as_ref().and_then(ItemEditor::waiting_write))
+        self.form.as_ref().and_then(|form| form.shell().waiting_write())
     }
 
     /// A form is open: the login form or the item form.
     const fn form_open(&self) -> bool {
-        self.login_editor.is_some() || self.item_editor.is_some()
+        self.form.is_some()
     }
 
     /// Whether a new item may be created now: the vault is open on its own items, no form
@@ -1956,14 +1985,9 @@ impl AppModel {
     /// vault is out of reach, the trash is listed, or the agent does not write.
     pub fn open_new_login(&mut self) {
         if self.can_open_new() {
-            self.folder_panel.close();
-            self.history_panel.close();
-            self.close_merge();
-            self.login_editor = Some(
-                LoginEditor::new_login()
-                    .taking_kinds(self.takes_kinds())
-                    .taking_folders(self.takes_folders()),
-            );
+            self.close_panels();
+            let offers = FormOffers { order: false, ..self.form_offers() };
+            self.open_form(OpenForm::Login(LoginEditor::new_login()), offers);
         }
     }
 
@@ -1971,14 +1995,9 @@ impl AppModel {
     /// agent creates that kind.
     pub fn open_new_item(&mut self, kind: ItemKind) {
         if self.can_open_new() && self.creates(kind) {
-            self.folder_panel.close();
-            self.history_panel.close();
-            self.close_merge();
-            self.item_editor = Some(
-                ItemEditor::new_item(kind)
-                    .taking_kinds(self.takes_kinds())
-                    .taking_folders(self.takes_folders()),
-            );
+            self.close_panels();
+            let offers = FormOffers { order: false, ..self.form_offers() };
+            self.open_form(OpenForm::Item(ItemEditor::new_item(kind)), offers);
         }
     }
 
@@ -1996,28 +2015,35 @@ impl AppModel {
         if self.write_block(Some(item), false).is_some() {
             return;
         }
-        let (kinds, order, folders) =
-            (self.takes_kinds(), self.takes_order(), self.takes_folders());
-        if item.item_type == VaultItemType::Login {
-            self.login_editor = LoginEditor::edit(item).map(|editor| {
-                editor.taking_kinds(kinds).taking_order(order).taking_folders(folders)
-            });
+        let form = if item.item_type == VaultItemType::Login {
+            LoginEditor::edit(item).map(OpenForm::Login)
         } else {
-            self.item_editor = ItemEditor::edit(item).map(|editor| {
-                editor.taking_kinds(kinds).taking_order(order).taking_folders(folders)
-            });
+            ItemEditor::edit(item).map(OpenForm::Item)
+        };
+        if let Some(form) = form {
+            self.open_form(form, self.form_offers());
+            // The form takes the panel's place beside the list.
+            self.close_panels();
         }
-        // The form takes the panel's place beside the list.
-        if self.form_open() {
-            self.folder_panel.close();
-            self.history_panel.close();
-            self.close_merge();
-        }
+    }
+
+    /// Opens `form`, offering on it what the agent takes.
+    fn open_form(&mut self, mut form: OpenForm, offers: FormOffers) {
+        form.shell_mut().offer(offers);
+        self.form = Some(form);
+    }
+
+    /// Closes the folders, history and merge panels, so that something else takes their
+    /// place. A merge whose dialog is up keeps its panel.
+    fn close_panels(&mut self) {
+        self.folder_panel.close();
+        self.history_panel.close();
+        self.close_merge();
     }
 
     /// Takes in a change the user made in the item form.
     pub fn edit_item(&mut self, edit: ItemEdit) {
-        if let Some(editor) = &mut self.item_editor {
+        if let Some(OpenForm::Item(editor)) = &mut self.form {
             self.held_secret |= edit.types_a_secret(editor.kind());
             editor.apply(edit);
         }
@@ -2026,7 +2052,7 @@ impl AppModel {
     /// The window's `form-text(what, index, text)`: the name, the folder and the custom
     /// fields go to whichever form is open, anything else to the login form.
     pub fn form_text(&mut self, what: &str, index: i32, text: String) -> Vec<Effect> {
-        if self.item_editor.is_some() {
+        if self.item_form_kind().is_some() {
             let edit = match what {
                 "name" => Some(ItemEdit::Name(text)),
                 "folder" => Some(ItemEdit::Folder(text)),
@@ -2064,7 +2090,7 @@ impl AppModel {
     /// A change to the custom fields of whichever form is open.
     fn edit_custom(&mut self, edit: Option<CustomEdit>) -> Vec<Effect> {
         let Some(edit) = edit else { return Vec::new() };
-        if self.item_editor.is_some() {
+        if self.item_form_kind().is_some() {
             self.edit_item(ItemEdit::Custom(edit));
             return Vec::new();
         }
@@ -2074,7 +2100,7 @@ impl AppModel {
     /// The window's `form-toggle(what, index, on)`: the favorite goes to whichever form is
     /// open, anything else to the login form.
     pub fn form_toggle(&mut self, what: &str, index: i32, on: bool) -> Vec<Effect> {
-        if self.item_editor.is_some() {
+        if self.item_form_kind().is_some() {
             if what == "favorite" {
                 self.edit_item(ItemEdit::Favorite(on));
             }
@@ -2086,35 +2112,29 @@ impl AppModel {
     /// The kind of the open item form; `None` when none is open.
     #[must_use]
     pub fn item_form_kind(&self) -> Option<ItemKind> {
-        self.item_editor.as_ref().map(ItemEditor::kind)
+        match &self.form {
+            Some(OpenForm::Item(editor)) => Some(editor.kind()),
+            _ => None,
+        }
     }
 
-    /// The agent takes a kind for a written custom field, a checkbox included.
-    fn takes_kinds(&self) -> bool {
-        self.capable(capability::FIELD_KIND) == Some(true)
-    }
-
-    /// The agent takes a new order of an item's custom fields.
-    fn takes_order(&self) -> bool {
-        self.capable(capability::FIELD_ORDER) == Some(true)
-    }
-
-    /// The agent takes a folder with a write.
-    fn takes_folders(&self) -> bool {
-        self.capable(capability::FOLDER) == Some(true)
+    /// What the agent lets a form offer.
+    fn form_offers(&self) -> FormOffers {
+        FormOffers {
+            kinds: self.capable(capability::FIELD_KIND) == Some(true),
+            order: self.capable(capability::FIELD_ORDER) == Some(true),
+            folders: self.capable(capability::FOLDER) == Some(true),
+        }
     }
 
     /// Takes in a change the user made in the form; one that asks for a generated
     /// password sends the request.
     pub fn edit_login(&mut self, edit: LoginEdit) -> Vec<Effect> {
-        if self.login_editor.is_some() {
-            self.held_secret |= edit.types_a_secret();
-        }
-        let Some(rules) = self.login_editor.as_mut().and_then(|editor| editor.apply(edit)) else {
-            return Vec::new();
-        };
+        let Some(OpenForm::Login(editor)) = &mut self.form else { return Vec::new() };
+        self.held_secret |= edit.types_a_secret();
+        let Some(rules) = editor.apply(edit) else { return Vec::new() };
         let asked = self.next_request();
-        if let Some(editor) = &mut self.login_editor {
+        if let Some(OpenForm::Login(editor)) = &mut self.form {
             editor.generating(asked);
         }
         vec![Effect::Run(Job::GeneratePassword { rules, asked })]
@@ -2127,11 +2147,7 @@ impl AppModel {
             return Vec::new();
         }
         let write = self.requests_made + 1;
-        let what = match (&mut self.login_editor, &mut self.item_editor) {
-            (Some(editor), _) => editor.save(write),
-            (None, Some(editor)) => editor.save(write),
-            (None, None) => None,
-        };
+        let what = self.form.as_mut().and_then(|form| form.save(write));
         let Some(what) = what else { return Vec::new() };
         self.requests_made = write;
         self.vault_notice = None;
@@ -2144,17 +2160,14 @@ impl AppModel {
         if self.form_waiting_write().is_some() {
             return self.withdraw_write();
         }
-        self.login_editor = None;
-        self.item_editor = None;
+        self.form = None;
         Vec::new()
     }
 
     /// The open form did not save: `text` says why, in `tone`.
     fn form_failed(&mut self, tone: Tone, text: String) {
-        if let Some(editor) = &mut self.login_editor {
-            editor.failed(tone, text);
-        } else if let Some(editor) = &mut self.item_editor {
-            editor.failed(tone, text);
+        if let Some(form) = &mut self.form {
+            form.shell_mut().failed(tone, text);
         }
     }
 
@@ -2247,9 +2260,7 @@ impl AppModel {
                 return Vec::new();
             }
             // The trash lists items, not folders: the panels are for the vault's own items.
-            self.folder_panel.close();
-            self.history_panel.close();
-            self.close_merge();
+            self.close_panels();
             let vault = std::mem::take(&mut self.catalog);
             let vault_selected = self.selected.take();
             self.trash = Some(TrashListing {
@@ -2344,18 +2355,7 @@ impl AppModel {
             return Vec::new();
         }
         let item_id = item.id.clone();
-        let then_select = self.select_after_leaving();
-        let write = self.next_request();
-        self.moving = Some(Moving {
-            write,
-            item_id: item_id.clone(),
-            then_select,
-            restore: false,
-            for_good: self.trash_deletes_for_good(),
-            to: None,
-            into: None,
-        });
-        self.vault_notice = None;
+        let write = self.start_leaving(item_id.clone(), None, None);
         vec![Effect::Run(Job::WriteItem { write, what: ItemWrite::Trash { item_id } })]
     }
 
@@ -2397,23 +2397,24 @@ impl AppModel {
             return Vec::new();
         }
         let item_id = item.id.clone();
-        let then_select = self.select_after_leaving();
-        let write = self.next_request();
-        self.moving = Some(Moving {
-            write,
-            item_id: item_id.clone(),
-            then_select,
-            restore: false,
-            for_good: self.trash_deletes_for_good(),
-            to: Some(to.to_owned()),
-            into: None,
-        });
-        self.vault_notice = None;
+        let write = self.start_leaving(item_id.clone(), Some(to.to_owned()), None);
         let what = ItemWrite::MoveTo { item_id, to: to.to_owned() };
         vec![Effect::Run(Job::WriteItem { write, what })]
     }
 
     // Merging into an item of another vault.
+
+    /// Records the write that takes the selected item out of the list, to the trash or to
+    /// the vault `to`, merged into its item `into`, and returns the write's number.
+    fn start_leaving(&mut self, item_id: String, to: Option<String>, into: Option<String>) -> u64 {
+        let then_select = self.select_after_leaving();
+        let for_good = self.trash_deletes_for_good();
+        let write = self.next_request();
+        self.moving =
+            Some(Moving { write, item_id, then_select, restore: false, for_good, to, into });
+        self.vault_notice = None;
+        write
+    }
 
     /// The item the selection moves to once the selected item has left the list: the next
     /// one, or the one before it at the end.
@@ -2583,18 +2584,8 @@ impl AppModel {
         if self.catalog.position_of(&source.id).is_none() || !self.move_targets().contains(&to) {
             return Vec::new();
         }
-        let write = self.next_request();
-        self.moving = Some(Moving {
-            write,
-            item_id: source.id.clone(),
-            then_select: self.select_after_leaving(),
-            restore: false,
-            for_good: self.trash_deletes_for_good(),
-            to: Some(to.clone()),
-            into: Some(into_name),
-        });
+        let write = self.start_leaving(source.id.clone(), Some(to.clone()), Some(into_name));
         self.merge_panel.sending();
-        self.vault_notice = None;
         let what = ItemWrite::MergeInto { item_id: source.id, to, into, picks };
         vec![Effect::Run(Job::WriteItem { write, what })]
     }
@@ -2790,8 +2781,7 @@ impl AppModel {
             }
             Ok(_) => {
                 if ours {
-                    self.vault_notice =
-                        Some(Notice::lasting(Tone::Danger, answered_otherwise_words()));
+                    self.vault_notice = Some(answered_otherwise_notice());
                 }
             }
             Err(error) => {
@@ -2902,8 +2892,7 @@ impl AppModel {
             }
             Ok(_) => {
                 if ours {
-                    self.vault_notice =
-                        Some(Notice::lasting(Tone::Danger, answered_otherwise_words()));
+                    self.vault_notice = Some(answered_otherwise_notice());
                 }
             }
             Err(error) => {
@@ -3088,8 +3077,7 @@ impl AppModel {
             }
             Ok(_) => {
                 if ours {
-                    self.vault_notice =
-                        Some(Notice::lasting(Tone::Danger, answered_otherwise_words()));
+                    self.vault_notice = Some(answered_otherwise_notice());
                 }
             }
             Err(error) => {
@@ -3290,8 +3278,7 @@ impl AppModel {
                     }
                     _ => {
                         if ours {
-                            self.login_editor = None;
-                            self.item_editor = None;
+                            self.form = None;
                         }
                         self.select_after_fetch = Some(written.item_id);
                     }
@@ -3495,11 +3482,7 @@ impl AppModel {
         // One whole sentence for each answer and action, so no language has to glue pieces.
         match &self.moving {
             Some(Moving { item_id, to: Some(to), into: Some(into), .. }) => {
-                let name = self
-                    .catalog
-                    .position_of(item_id)
-                    .and_then(|index| self.catalog.get(index))
-                    .map_or_else(|| tr!("the item").to_owned(), display_name);
+                let name = self.listed_name(item_id);
                 tr!(
                     "Answer the chaveiro dialog to merge {name} into {into} in {to}…",
                     name = name,
@@ -3508,19 +3491,11 @@ impl AppModel {
                 )
             }
             Some(Moving { item_id, to: Some(to), .. }) => {
-                let name = self
-                    .catalog
-                    .position_of(item_id)
-                    .and_then(|index| self.catalog.get(index))
-                    .map_or_else(|| tr!("the item").to_owned(), display_name);
+                let name = self.listed_name(item_id);
                 tr!("Answer the chaveiro dialog to move {name} to {to}…", name = name, to = to)
             }
             Some(moving) => {
-                let name = self
-                    .catalog
-                    .position_of(&moving.item_id)
-                    .and_then(|index| self.catalog.get(index))
-                    .map_or_else(|| tr!("the item").to_owned(), display_name);
+                let name = self.listed_name(&moving.item_id);
                 match (master, moving.restore, moving.for_good) {
                     (true, true, _) => tr!(
                         "Type the master password in the chaveiro dialog to restore {name}…",
@@ -3554,6 +3529,15 @@ impl AppModel {
             }
             None => tr!("Approve in the chaveiro dialog to save…").to_owned(),
         }
+    }
+
+    /// The name of the listed item with `id`, or words that stand in for one that has left
+    /// the list.
+    fn listed_name(&self, id: &str) -> String {
+        self.catalog
+            .position_of(id)
+            .and_then(|index| self.catalog.get(index))
+            .map_or_else(|| tr!("the item").to_owned(), display_name)
     }
 
     fn writes_view(&self) -> WritesView {
@@ -3605,8 +3589,11 @@ impl AppModel {
             self.items_problem = None;
             return;
         }
-        self.catalog = Catalog::new(items);
-        self.catalog_generation += 1;
+        // The same list again keeps its generation, so the window keeps its rows. 0 is for
+        // a list never fetched, which an empty one is not.
+        if self.catalog.relist(items) || self.catalog_generation == 0 {
+            self.catalog_generation += 1;
+        }
         // A listing that says why each item is refused replaces what refusals taught: a
         // one-off refusal does not outlive the next fetch.
         if self.lists_refusals() {
@@ -3712,7 +3699,7 @@ impl AppModel {
                 }
             }
             Ok(_) => {
-                self.vault_notice = Some(Notice::lasting(Tone::Danger, answered_otherwise_words()));
+                self.vault_notice = Some(answered_otherwise_notice());
             }
             // A login that names no account, to a daemon that knows none: ask for it. Only
             // a daemon that does not report its settings gets this far without an email.
@@ -4969,8 +4956,14 @@ impl AppModel {
             trash_offered: self.restores(),
             detail: self.detail_view(now),
             writes,
-            editor: self.login_editor.as_ref().map(LoginEditor::view),
-            item_editor: self.item_editor.as_ref().map(ItemEditor::view),
+            editor: match &self.form {
+                Some(OpenForm::Login(editor)) => Some(editor.view()),
+                _ => None,
+            },
+            item_editor: match &self.form {
+                Some(OpenForm::Item(editor)) => Some(editor.view()),
+                _ => None,
+            },
             quick_unlock: self.quick_unlock_view(),
             vaults: self.vault_entries(),
             marks_vaults: self.marks_vaults(),
@@ -5322,6 +5315,11 @@ pub fn display_name(item: &VaultItem) -> String {
 /// What every answer of the wrong shape says, from whichever request it came.
 fn answered_otherwise_words() -> &'static str {
     tr!("The agent answered with something else.")
+}
+
+/// [`answered_otherwise_words`] as the notice that stays until something replaces it.
+fn answered_otherwise_notice() -> Notice {
+    Notice::lasting(Tone::Danger, answered_otherwise_words())
 }
 
 /// The note under the agent-down screen while the poll goes on.

@@ -427,6 +427,170 @@ msgid_plural "Moves the folder and the {count} items in it to the recycle bin, w
 msgstr[0] ""
 msgstr[1] ""
 
+#: crates/chaveiro-gui/src/form_shell.rs
+msgid "{rest} and {last}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "user name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "password"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "websites"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "one-time code"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "notes"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "favorite"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "folder"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "cardholder"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "brand"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "card number"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "expiry month"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "expiry year"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "security code"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "title"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "first name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "middle name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "last name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "company"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "email"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "phone"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "social security number"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "passport number"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "license number"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "address line 1"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "address line 2"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "address line 3"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "city"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "state"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "postal code"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "country"
+msgstr ""
+
+#: crates/chaveiro-gui/src/form_shell.rs
+msgctxt "changed field"
+msgid "custom field order"
+msgstr ""
+
 #: crates/chaveiro-gui/src/history_panel.rs
 msgid "{item} has no earlier versions."
 msgstr ""
@@ -612,7 +776,7 @@ msgstr ""
 msgid "Burst"
 msgstr ""
 
-#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/ui/form.slint crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint
+#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/ui/form.slint
 msgid "Name"
 msgstr ""
 
@@ -651,18 +815,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/item_editor.rs
 msgid "Dr"
-msgstr ""
-
-#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/policy_editor.rs
-msgid "no approval"
-msgstr ""
-
-#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/policy_editor.rs
-msgid "one click per use"
-msgstr ""
-
-#: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/policy_editor.rs
-msgid "master password every use"
 msgstr ""
 
 #: crates/chaveiro-gui/src/item_editor.rs
@@ -911,170 +1063,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/login_editor.rs
 msgid "(password rules): expected at least one of a–z, A–Z, 0–9, symbols | received: none"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgid "{rest} and {last}"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "name"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "user name"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "password"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "websites"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "one-time code"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "notes"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "favorite"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "folder"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "cardholder"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "brand"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "card number"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "expiry month"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "expiry year"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "security code"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "title"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "first name"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "middle name"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "last name"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "company"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "email"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "phone"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "social security number"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "passport number"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "license number"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "address line 1"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "address line 2"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "address line 3"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "city"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "state"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "postal code"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "country"
-msgstr ""
-
-#: crates/chaveiro-gui/src/login_editor.rs
-msgctxt "changed field"
-msgid "custom field order"
 msgstr ""
 
 #: crates/chaveiro-gui/src/merge_panel.rs crates/chaveiro-gui/src/model.rs
@@ -1504,10 +1492,6 @@ msgid "Approve in the chaveiro dialog to empty the recycle bin for good…"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
-msgid "the item"
-msgstr ""
-
-#: crates/chaveiro-gui/src/model.rs
 msgid "Answer the chaveiro dialog to merge {name} into {into} in {to}…"
 msgstr ""
 
@@ -1545,6 +1529,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Approve in the chaveiro dialog to save…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "the item"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -2003,7 +1991,19 @@ msgid "The vault's master password on every use; nothing is kept."
 msgstr ""
 
 #: crates/chaveiro-gui/src/policy_editor.rs
+msgid "no approval"
+msgstr ""
+
+#: crates/chaveiro-gui/src/policy_editor.rs
+msgid "one click per use"
+msgstr ""
+
+#: crates/chaveiro-gui/src/policy_editor.rs
 msgid "passphrase every use"
+msgstr ""
+
+#: crates/chaveiro-gui/src/policy_editor.rs
+msgid "master password every use"
 msgstr ""
 
 #: crates/chaveiro-gui/src/policy_editor.rs
@@ -3309,7 +3309,7 @@ msgstr ""
 msgid "{}: {}"
 msgstr ""
 
-#: crates/chaveiro-gui/ui/activity.slint crates/chaveiro-gui/ui/folders.slint crates/chaveiro-gui/ui/history.slint crates/chaveiro-gui/ui/merge.slint crates/chaveiro-gui/ui/newkey.slint
+#: crates/chaveiro-gui/ui/activity.slint crates/chaveiro-gui/ui/folders.slint crates/chaveiro-gui/ui/newkey.slint
 msgid "Close"
 msgstr ""
 
@@ -3486,6 +3486,26 @@ msgid "RESTORE"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/form.slint
+msgid "Favorite"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/form.slint crates/chaveiro-gui/ui/newkey.slint
+msgid "NAME"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/form.slint
+msgid "Shown in the list"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/form.slint crates/chaveiro-gui/ui/newkey.slint
+msgid "FOLDER"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/form.slint crates/chaveiro-gui/ui/vault.slint
+msgid "Folder"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/form.slint
 msgid "Move up"
 msgstr ""
 
@@ -3577,28 +3597,8 @@ msgstr ""
 msgid "Remove the {}"
 msgstr ""
 
-#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint
-msgid "Favorite"
-msgstr ""
-
 #: crates/chaveiro-gui/ui/item.slint
 msgid "Values the list does not show read Unchanged: type to replace one, or × to empty a secret."
-msgstr ""
-
-#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint crates/chaveiro-gui/ui/newkey.slint
-msgid "NAME"
-msgstr ""
-
-#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint
-msgid "Shown in the list"
-msgstr ""
-
-#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint crates/chaveiro-gui/ui/newkey.slint
-msgid "FOLDER"
-msgstr ""
-
-#: crates/chaveiro-gui/ui/item.slint crates/chaveiro-gui/ui/login.slint crates/chaveiro-gui/ui/vault.slint
-msgid "Folder"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/keys.slint

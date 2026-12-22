@@ -254,7 +254,6 @@ impl HistoryPanel {
                 },
             );
         HistoryRowView {
-            number: version.number.to_string(),
             label: tr!("Version {number}", number = version.number),
             saved,
             differs: if version.differs.is_empty() {
@@ -343,7 +342,7 @@ mod tests {
         let view = panel.view(ALLOWED);
         assert!(!view.loading);
         assert_eq!(view.rows.len(), 2);
-        assert_eq!(view.rows[0].number, "1");
+        assert_eq!(view.rows[0].label, "Version 1");
         assert_eq!(view.rows[0].saved, "2026-12-07 14:09:14 UTC-03:00");
         assert_eq!(view.rows[0].differs, "password, URL");
         assert_eq!(view.rows[1].saved, "time not recorded");

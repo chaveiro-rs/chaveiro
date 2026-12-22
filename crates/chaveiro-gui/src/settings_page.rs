@@ -298,6 +298,7 @@ impl SettingsPage {
     /// Applies `input` to the row at `index`. Rows that are not controls ignore it.
     pub fn edit(&mut self, index: usize, input: SettingsInput) {
         let Some(row) = self.rows(None).into_iter().nth(index) else { return };
+        let loaded = self.loaded.as_ref().map(values_of).unwrap_or_default();
         let value = match (&row.binding, input) {
             (Binding::Text(_), SettingsInput::Text(text)) => Value::Text(text),
             (Binding::Flag(_), SettingsInput::Flag(on)) => Value::Flag(on),
@@ -306,8 +307,8 @@ impl SettingsPage {
                 Value::Text((*value).to_owned())
             }
             (Binding::Event { setting, event }, SettingsInput::Flag(on)) => {
-                let mut events = match self.value(setting) {
-                    Some(Value::Events(events)) => events,
+                let mut events = match self.draft.get(setting).or_else(|| loaded.get(setting)) {
+                    Some(Value::Events(events)) => events.clone(),
                     _ => BTreeSet::new(),
                 };
                 if on {
@@ -321,7 +322,7 @@ impl SettingsPage {
         };
         let Some(setting) = row.binding.setting().map(str::to_owned) else { return };
         self.notice = None;
-        if self.loaded_value(&setting).as_ref() == Some(&value) {
+        if loaded.get(&setting) == Some(&value) {
             self.draft.remove(&setting);
         } else {
             self.draft.insert(setting, value);
@@ -338,13 +339,14 @@ impl SettingsPage {
     /// What Save sends, or `None` when there is nothing to send or a save is in flight. The
     /// page then waits for [`SettingsPage::saved`].
     pub fn save(&mut self) -> Option<Vec<SettingEdit>> {
-        if self.phase != Phase::Idle || self.loaded.is_none() {
+        if self.phase != Phase::Idle {
             return None;
         }
+        let loaded = values_of(self.loaded.as_ref()?);
         let edits: Vec<SettingEdit> = self
             .draft
             .iter()
-            .filter(|(setting, value)| self.loaded_value(setting).as_ref() != Some(*value))
+            .filter(|(setting, value)| loaded.get(*setting) != Some(*value))
             .map(|(setting, value)| SettingEdit {
                 setting: setting.clone(),
                 value: wire_value(setting, value),
@@ -412,20 +414,11 @@ impl SettingsPage {
         !self.draft.is_empty()
     }
 
-    fn loaded_value(&self, setting: &str) -> Option<Value> {
-        self.loaded.as_ref().and_then(|loaded| values_of(loaded).remove(setting))
-    }
-
-    /// The value of `setting` on screen: the draft's, else the agent's.
-    fn value(&self, setting: &str) -> Option<Value> {
-        self.draft.get(setting).cloned().or_else(|| self.loaded_value(setting))
-    }
-
     /// The page as the window shows it, with the measures and problems `status` reports.
     #[must_use]
     pub fn view(&self, status: Option<&DaemonStatus>) -> SettingsView {
         let notice = self.notice.clone().unwrap_or_default();
-        if self.loaded.is_none() {
+        let Some(settings) = &self.loaded else {
             return match &self.problem {
                 Some(problem) => SettingsView {
                     screen: SettingsScreen::Problem,
@@ -435,7 +428,8 @@ impl SettingsPage {
                 },
                 None => SettingsView { notice, ..SettingsView::default() },
             };
-        }
+        };
+        let loaded = values_of(settings);
         let mut changes = Vec::new();
         let rows = self
             .rows(status)
@@ -450,8 +444,9 @@ impl SettingsPage {
                     ..SettingRowView::default()
                 };
                 let Some(setting) = row.binding.setting() else { return view };
-                let before = self.loaded_value(setting);
-                let now = self.value(setting);
+                let before = loaded.get(setting).cloned();
+                // The value on screen: the draft's, else the agent's.
+                let now = self.draft.get(setting).cloned().or_else(|| before.clone());
                 match (&row.binding, &now) {
                     (Binding::Text(_), Some(Value::Text(text))) => view.value.clone_from(text),
                     (Binding::Flag(_), Some(Value::Flag(on))) => view.on = *on,

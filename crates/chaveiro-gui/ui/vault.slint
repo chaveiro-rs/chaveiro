@@ -6,7 +6,7 @@
 import { Button, ComboBox, LineEdit, ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, FieldRow, ItemRow, Look, Screen, Tone } from "globals.slint";
-import { PaneDivider, Badge, FlatButton, Icons, StatePanel, Tones } from "widgets.slint";
+import { PaneDivider, Badge, FlatButton, Icons, PopupCard, RowHighlight, StatePanel, Tones } from "widgets.slint";
 import { LoginForm } from "login.slint";
 import { ItemForm } from "item.slint";
 import { FoldersPanel } from "folders.slint";
@@ -34,23 +34,13 @@ component ItemListRow inherits Rectangle {
     accessible-description: !root.marks-vault ? root.item.subtitle : root.item.subtitle == "" ? @tr("In the vault {}", root.item.vault) : @tr("{}, in the vault {}", root.item.subtitle, root.item.vault);
     accessible-item-selected: root.selected;
 
-    Rectangle {
-        x: 6px;
-        y: 2px;
-        width: parent.width - 12px;
-        height: parent.height - 4px;
-        border-radius: 6px;
-        background: root.selected ? Theme.brass-wash : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
-        animate background { duration: 100ms; }
-
-        // Give the active row a distinct shape as well as a change in colour.
-        if root.selected: Rectangle {
-            x: 0;
-            width: 3px;
-            height: 24px;
-            border-radius: 1.5px;
-            background: Theme.brass;
-        }
+    RowHighlight {
+        selected: root.selected;
+        pressed: touch.pressed;
+        hovered: touch.has-hover;
+        inset-x: 6px;
+        inset-y: 2px;
+        bar-height: 24px;
 
         HorizontalLayout {
             padding-left: 10px;
@@ -415,14 +405,7 @@ component MoveToMenu inherits VerticalLayout {
             width: 220px;
             close-policy: close-on-click-outside;
 
-            Rectangle {
-                border-radius: Theme.radius;
-                background: Theme.raised;
-                border-width: 1px;
-                border-color: Theme.hairline;
-                drop-shadow-blur: 16px;
-                drop-shadow-color: Theme.shadow;
-            }
+            PopupCard {}
 
             move-keys := FocusScope {
                 init => {
@@ -916,14 +899,7 @@ component NewItemMenu inherits VerticalLayout {
                 width: 220px;
                 close-policy: close-on-click-outside;
 
-                Rectangle {
-                    border-radius: Theme.radius;
-                    background: Theme.raised;
-                    border-width: 1px;
-                    border-color: Theme.hairline;
-                    drop-shadow-blur: 16px;
-                    drop-shadow-color: Theme.shadow;
-                }
+                PopupCard {}
 
                 // The keys of the menu: it takes the keyboard as it opens.
                 menu-keys := FocusScope {

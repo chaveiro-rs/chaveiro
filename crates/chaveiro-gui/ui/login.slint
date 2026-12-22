@@ -16,7 +16,7 @@ import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, Tone } from "globals.slint";
 import { EditorCheck, Setting } from "policy.slint";
 import { FlatButton, Icons, Tones } from "widgets.slint";
-import { CustomFields, FormLine } from "form.slint";
+import { CustomFields, FormHeading, FormLine } from "form.slint";
 
 // A secret's input, with Remove when the item holds one.
 export component SecretLine inherits HorizontalLayout {
@@ -238,9 +238,7 @@ export component LoginForm inherits Rectangle {
     property <bool> open-for-edits: !App.form-waiting;
 
     init => {
-        name.focus();
-        // Past the end: Slint clamps the offsets, so the caret lands after the name.
-        name.set-selection-offsets(1000000, 1000000);
+        heading.focus-name();
     }
 
     // Escape, Ctrl+G and the paging keys of the whole form, whichever input has the keyboard.
@@ -269,61 +267,9 @@ export component LoginForm inherits Rectangle {
                     spacing: Theme.gap-wide;
                     alignment: start;
 
-                    HorizontalLayout {
-                        spacing: Theme.gap-medium;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: App.form-title;
-                            color: Theme.text;
-                            font-size: Theme.heading;
-                            font-weight: 600;
-                            overflow: elide;
-                            accessible-role: text;
-                        }
-
-                        EditorCheck {
-                            text: @tr("Favorite");
-                            checked: App.form-favorite;
-                            enabled: root.open-for-edits;
-                            toggled(on) => {
-                                Actions.form-toggle("favorite", 0, on);
-                            }
-                        }
-                    }
-
-                    // Said once here, so each secret's placeholder can be one word.
-                    if App.form-editing: Text {
-                        text: @tr("Secrets show as Unchanged: type to replace one, or × to empty it.");
-                        color: Theme.muted;
-                        font-size: Theme.caption;
-                        wrap: word-wrap;
-                    }
-
-                    Setting {
-                        title: @tr("NAME");
-                        name := FormLine {
-                            text <=> App.form-name;
-                            enabled: root.open-for-edits;
-                            placeholder-text: @tr("Shown in the list");
-                            accessible-label: @tr("Name");
-                            edited(text) => {
-                                Actions.form-text("name", -1, text);
-                            }
-                        }
-                    }
-
-                    if App.form-folder-shown: Setting {
-                        title: @tr("FOLDER");
-                        FormLine {
-                            text <=> App.form-folder;
-                            enabled: root.open-for-edits;
-                            placeholder-text: App.form-folder-placeholder;
-                            accessible-label: @tr("Folder");
-                            edited(text) => {
-                                Actions.form-text("folder", -1, text);
-                            }
-                        }
+                    heading := FormHeading {
+                        hint: @tr("Secrets show as Unchanged: type to replace one, or × to empty it.");
+                        enabled: root.open-for-edits;
                     }
 
                     Setting {

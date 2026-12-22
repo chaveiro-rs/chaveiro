@@ -56,6 +56,7 @@ pub mod fields;
 pub mod fixture;
 pub mod folder_draft;
 pub mod folder_panel;
+mod form_shell;
 pub mod history_panel;
 pub mod item_editor;
 pub mod key_creator;
