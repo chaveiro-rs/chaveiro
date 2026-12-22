@@ -2401,7 +2401,7 @@ pub(crate) mod tests {
     use chaveiro_ssh_parse::wire::{Reader, Writer};
 
     use super::*;
-    use crate::test_support::scripted_prompter;
+    use crate::test_support::{copy_key_fixture, scripted_prompter};
     use crate::vault::tests::{
         FakeNewerCopyWatch, FakeVaultAccount, MASTER_PASSWORD, ReadOnlyFakeAccount,
     };
@@ -2447,15 +2447,7 @@ pub(crate) mod tests {
             let home = directory.join("home");
             fs::create_dir_all(&home).unwrap();
 
-            let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../chaveiro-ssh/tests/fixtures/id_ed25519");
-            let key = home.join("id_ed25519");
-            fs::copy(fixture, &key).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
-            }
+            copy_key_fixture("id_ed25519", &home);
 
             let text = |path: &Path| path.display().to_string().replace('\\', "/");
             // A test namespace of its own: this daemon never meets a real install's entries.

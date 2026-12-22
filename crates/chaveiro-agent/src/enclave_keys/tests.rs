@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::fs;
 use std::sync::Arc;
 
 use chaveiro_platform::enclave_key::{EnclaveAccess, EnclaveKeys};
@@ -9,10 +8,12 @@ use chaveiro_proto::{ErrorCode, Request, Response, SshEnclaveAccess, SshKeySourc
 use chaveiro_ssh::agent::Requester;
 use chaveiro_ssh::enclave::testing::FakeEnclaveKeys;
 
-use crate::control::{Caller, respond};
+use crate::control::respond;
 use crate::daemon::tests::Sandbox;
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::test_support::{
+    DialogAnswer, ScriptedDialog, client_caller, config_text, expect_error, policy_audit_lines,
+};
 
 const PLAIN_CONFIG: &str = "# my agent\n[agent]\nprompter = \"{prompter}\"\n";
 
@@ -27,43 +28,11 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, enclave: &Arc<FakeEnclaveKe
 
 fn ask(daemon: &Daemon, request: &Request) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: false,
-        vault: None,
-        audit_vault: None,
-    };
-    respond(daemon.state(), request, &caller)
+    respond(daemon.state(), request, &client_caller(&requester))
 }
 
 fn create_request(name: &str, access: SshEnclaveAccess) -> Request {
     Request::SshEnclaveCreate { name: name.into(), access }
-}
-
-fn config_text(sandbox: &Sandbox) -> String {
-    fs::read_to_string(&sandbox.options.config_file).unwrap()
-}
-
-fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.contains(r#""action":"policy""#))
-        .map(str::to_owned)
-        .collect()
-}
-
-fn expect_error(response: &Response, code: ErrorCode, reason: &str) {
-    match response {
-        Response::Error(error) => assert_eq!(
-            (error.code, error.reason.as_deref()),
-            (code, Some(reason)),
-            "(error): expected {code:?} with reason {reason} | received: {error:?}"
-        ),
-        other => panic!("(response): expected an error {code:?} | received: {other:?}"),
-    }
 }
 
 #[test]
@@ -102,7 +71,7 @@ fn creating_a_key_asks_once_writes_the_entry_and_serves_the_key() {
         shown[0].action,
         prompt::Action::CreateEnclaveKey { access: prompt::EnclaveAccess::Presence }
     );
-    let audit = audit_lines(&sandbox);
+    let audit = policy_audit_lines(&sandbox);
     assert_eq!(audit.len(), 1, "received: {audit:?}");
     for part in [r#""outcome":"allowed""#, r#""subject":"mac""#, "created the Secure Enclave key"] {
         assert!(audit[0].contains(part), "(audit): expected {part} | received: {}", audit[0]);
@@ -270,7 +239,7 @@ fn deleting_a_key_asks_and_removes_its_entry_with_the_tpm_request() {
         prompt::Subject::SshKey { fingerprint: shown, source: prompt::KeySource::SecureEnclave, .. }
             if *shown == fingerprint
     ));
-    let audit = audit_lines(&sandbox);
+    let audit = policy_audit_lines(&sandbox);
     assert!(
         audit.last().unwrap().contains("removed the entry of the Secure Enclave key"),
         "received: {audit:?}"

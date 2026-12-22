@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::fs;
-use std::path::Path;
 
 use chaveiro_core::burst::{Lineage, ProcessIdentity};
 use chaveiro_core::policy::KeyPolicy;
@@ -9,10 +8,12 @@ use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, Request, Response};
 use chaveiro_ssh::agent::Requester;
 
-use crate::control::{Caller, respond};
+use crate::control::respond;
 use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::{DialogAnswer, PASSPHRASE, ScriptedDialog};
+use crate::test_support::{
+    DialogAnswer, PASSPHRASE, ScriptedDialog, client_caller, copy_key_fixture, policy_audit_lines,
+};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
 const HEADER: &str = "[agent]\nprompter = \"{prompter}\"\n";
@@ -24,16 +25,7 @@ fn work_key(name: &str, gate: &str) -> String {
 
 /// The unencrypted fixture key, copied into the sandbox, with `gate`.
 fn plain_key(sandbox: &Sandbox, gate: &str) -> String {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../chaveiro-ssh/tests/fixtures/id_ed25519_plain");
-    let copy = sandbox.options.home.join("id_ed25519_plain");
-    fs::copy(fixture, &copy).unwrap();
-    // The agent refuses a key file others can read.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    copy_key_fixture("id_ed25519_plain", &sandbox.options.home);
     format!(
         "\n[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\ngate = \"{gate}\"\n"
     )
@@ -61,15 +53,7 @@ fn client_process() -> Requester {
 }
 
 fn reload_as(daemon: &Daemon, requester: &Requester) -> Response {
-    let caller = Caller {
-        requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: false,
-        vault: None,
-        audit_vault: None,
-    };
-    respond(daemon.state(), &Request::Reload, &caller)
+    respond(daemon.state(), &Request::Reload, &client_caller(requester))
 }
 
 fn reload(daemon: &Daemon) -> Response {
@@ -82,15 +66,6 @@ fn gate_of(daemon: &Daemon, name: &str) -> String {
         .iter()
         .find(|key| key.name == name)
         .map_or_else(|| "(not served)".to_owned(), |key| key.policy.gate.to_string())
-}
-
-fn policy_audit_lines(sandbox: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.contains(r#""action":"policy""#))
-        .map(str::to_owned)
-        .collect()
 }
 
 fn refusal(response: Response) -> ControlError {
@@ -116,15 +91,7 @@ fn reload_action(
 /// A second encrypted fixture key, copied into the sandbox as a key file the new
 /// configuration adds, with `gate`.
 fn added_encrypted_key(sandbox: &Sandbox, name: &str, gate: &str) -> String {
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures/id_ecdsa_p256");
-    let copy = sandbox.options.home.join("id_ecdsa_p256");
-    fs::copy(fixture, &copy).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    copy_key_fixture("id_ecdsa_p256", &sandbox.options.home);
     format!("\n[keys.{name}]\npath = \"~/id_ecdsa_p256\"\ngate = \"{gate}\"\n")
 }
 

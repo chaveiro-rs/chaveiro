@@ -10,7 +10,10 @@ use chaveiro_ssh::agent::{Approver, Requester};
 use crate::control::{Caller, respond};
 use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::{ApprovingTerminal, DialogAnswer, PASSPHRASE, ScriptedDialog};
+use crate::test_support::{
+    ApprovingTerminal, DialogAnswer, PASSPHRASE, ScriptedDialog, client_caller, config_text,
+    expect_error, policy_audit_lines,
+};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
 use super::*;
@@ -45,29 +48,14 @@ fn set(
     terminal: Option<&dyn Approver>,
 ) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal,
-        window,
-        vault: None,
-        audit_vault: None,
-    };
+    let caller = Caller { terminal, window, ..client_caller(&requester) };
     respond(daemon.state(), &Request::SshSetPolicy { key: name.into(), policy }, &caller)
 }
 
 /// Sends `reload` to `daemon`, as a client that is not the window.
 fn reload(daemon: &Daemon) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: false,
-        vault: None,
-        audit_vault: None,
-    };
-    respond(daemon.state(), &Request::Reload, &caller)
+    respond(daemon.state(), &Request::Reload, &client_caller(&requester))
 }
 
 fn policy_of(daemon: &Daemon, name: &str) -> SshKeyPolicy {
@@ -84,32 +72,6 @@ fn with_gate(daemon: &Daemon, name: &str, gate: &str) -> SshKeyPolicy {
         SshKeyPolicy { retain: "never".into(), max_retain: "never".into(), ..policy }
     } else {
         policy
-    }
-}
-
-fn config_text(sandbox: &Sandbox) -> String {
-    fs::read_to_string(&sandbox.options.config_file).unwrap()
-}
-
-fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.contains(r#""action":"policy""#))
-        .map(str::to_owned)
-        .collect()
-}
-
-fn expect_error(response: &Response, code: ErrorCode, reason: &str) {
-    match response {
-        Response::Error(error) => {
-            assert_eq!(
-                (error.code, error.reason.as_deref()),
-                (code, Some(reason)),
-                "(error): expected {code:?} with reason {reason} | received: {error:?}"
-            );
-        }
-        other => panic!("(response): expected an error {code:?} | received: {other:?}"),
     }
 }
 
@@ -147,7 +109,7 @@ fn a_tightening_edit_is_one_click_and_keeps_the_comments() {
             }]
         }
     );
-    let audit = audit_lines(&sandbox);
+    let audit = policy_audit_lines(&sandbox);
     assert_eq!(audit.len(), 1, "received: {audit:?}");
     for part in [
         r#""outcome":"allowed""#,
@@ -179,7 +141,7 @@ fn a_loosening_edit_asks_for_the_passphrase_and_refuses_a_wrong_one() {
     };
     assert!(changes.iter().any(|change| change.setting == "gate" && change.loosens));
     assert!(config_text(&sandbox).contains("gate = \"none\""));
-    assert!(audit_lines(&sandbox)[0].contains(r#""approval":"passphrase""#));
+    assert!(policy_audit_lines(&sandbox)[0].contains(r#""approval":"passphrase""#));
 }
 
 #[test]
@@ -198,7 +160,7 @@ fn a_denied_or_unanswered_edit_leaves_the_file_byte_identical() {
         expect_error(&response, ErrorCode::NotApproved, reason);
         assert_eq!(fs::read(&sandbox.options.config_file).unwrap(), before, "({label}) file");
         assert_eq!(policy_of(&daemon, "work").gate, "none", "({label}) served policy");
-        let audit = audit_lines(&sandbox);
+        let audit = policy_audit_lines(&sandbox);
         assert!(audit[0].contains(r#""outcome":"denied""#), "({label}) received: {audit:?}");
         assert!(audit[0].contains(&format!(r#""reason":"{reason}""#)), "received: {audit:?}");
     }
@@ -280,7 +242,7 @@ fn an_invalid_policy_is_refused_without_a_dialog_and_recorded() {
     assert!(error.message.contains("\"for ever\""), "received: {}", error.message);
     assert_eq!(dialog.shown().len(), 0);
     assert_eq!(config_text(&sandbox), before);
-    assert!(audit_lines(&sandbox)[0].contains(r#""outcome":"refused""#));
+    assert!(policy_audit_lines(&sandbox)[0].contains(r#""outcome":"refused""#));
 }
 
 #[test]
@@ -296,7 +258,7 @@ fn an_edit_that_changes_nothing_asks_and_records_nothing() {
     };
     assert_eq!(changes, Vec::<String>::new());
     assert_eq!(dialog.shown().len(), 0);
-    assert_eq!(audit_lines(&sandbox), Vec::<String>::new());
+    assert_eq!(policy_audit_lines(&sandbox), Vec::<String>::new());
 }
 
 #[test]
@@ -431,6 +393,30 @@ fn a_loaded_file_is_replaced_only_while_it_reads_as_the_agent_loaded_it() {
         "(SHA256:none): expected the key served after the edit | received: not served; see \
          `chaveiro status`"
     );
+}
+
+#[test]
+fn a_file_changed_since_it_was_loaded_is_refused_in_the_words_of_the_edit() {
+    let sandbox = Sandbox::new("loaded-file-words", "[agent]\nprompter = \"{prompter}\"\n");
+    let daemon = start(&sandbox, &ScriptedDialog::default());
+    let checked = |redo| {
+        let file = ConfigFile::new(&sandbox.options.config_file);
+        LoadedFile::checked(daemon.state(), file, redo)
+    };
+    let loaded = checked("do that again").unwrap();
+
+    fs::write(&sandbox.options.config_file, "# edited\n").unwrap();
+
+    for refused in [
+        refusal(loaded.replace("# ours\n", "the configuration written")),
+        refusal(checked("do that again")),
+    ] {
+        assert!(
+            refused.message.ends_with("then do that again"),
+            "(refusal): expected the words of the edit | received: {}",
+            refused.message
+        );
+    }
 }
 
 #[test]

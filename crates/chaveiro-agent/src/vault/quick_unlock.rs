@@ -217,7 +217,7 @@ pub(crate) fn offer_quick_unlock<'vault>(
     give_up: &dyn Fn() -> bool,
 ) -> VaultQuickUnlockOffer<'vault> {
     let nothing = VaultQuickUnlockOffer::default;
-    if !settings.after_restart && !service.password_proved_since_start() {
+    if password_comes_first(service, settings) {
         return nothing();
     }
     if let Err(reason) = system.ready() {
@@ -227,23 +227,42 @@ pub(crate) fn offer_quick_unlock<'vault>(
     let Some(credential) = service.quick_unlock_credential() else {
         return nothing();
     };
-    match service.start_quick_unlock_unless(&settings.limits, give_up) {
+    match startable_quick_unlock(service, &settings.limits, server, give_up) {
         Ok(Some(pending)) => {
             let check = check(prompt::QuickUnlockMode::Unlock, credential, pending.challenge());
             VaultQuickUnlockOffer { check: Some((check, pending)), notice: None }
         }
-        Ok(None) | Err(QuickUnlockFailure::NotEnrolled) => nothing(),
-        // The age limit ran out: quick unlock just turned off, and the user expects
-        // Windows Hello. Say why it is not there.
-        Err(QuickUnlockFailure::Expired { max_age_seconds }) => VaultQuickUnlockOffer {
-            check: None,
-            notice: Some(chaveiro_core::quick_unlock::expired_notice(Duration::from_secs(
-                max_age_seconds,
-            ))),
-        },
+        Ok(None) => nothing(),
+        Err(notice) => VaultQuickUnlockOffer { check: None, notice: Some(notice) },
+    }
+}
+
+/// Whether quick unlock of `service` waits for the master password first: the
+/// configuration asks for one after a restart, and none was proved since.
+pub(crate) fn password_comes_first(service: &VaultService, settings: &QuickUnlockSettings) -> bool {
+    !settings.after_restart && !service.password_proved_since_start()
+}
+
+/// Starts the quick unlock of `service` that a dialog or the daemon can run now; `None`
+/// when there is none. The error is the line for the password dialog when the age limit
+/// just turned quick unlock off: the user expects the system's check, so say why it is not
+/// there. `server` names the vault in the daemon's log, and `give_up` ends the wait for
+/// another quick unlock's dialog.
+pub(crate) fn startable_quick_unlock<'vault>(
+    service: &'vault VaultService,
+    limits: &QuickUnlockLimits,
+    server: &str,
+    give_up: &dyn Fn() -> bool,
+) -> Result<Option<PendingQuickUnlock<'vault>>, String> {
+    match service.start_quick_unlock_unless(limits, give_up) {
+        Ok(pending) => Ok(pending),
+        Err(QuickUnlockFailure::NotEnrolled) => Ok(None),
+        Err(QuickUnlockFailure::Expired { max_age_seconds }) => {
+            Err(chaveiro_core::quick_unlock::expired_notice(Duration::from_secs(max_age_seconds)))
+        }
         Err(failure) => {
             diagnostics::info(format_args!("vault {server}: quick unlock not offered: {failure}"));
-            nothing()
+            Ok(None)
         }
     }
 }
@@ -838,6 +857,42 @@ mod tests {
             offer_of(&on, &system, &settings).check.is_none(),
             "(remote session): expected no check"
         );
+    }
+
+    #[test]
+    fn the_password_comes_first_only_where_the_configuration_asks_and_none_was_proved() {
+        use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, service};
+        let settings = QuickUnlockSettings::of(&Config::default(), "default");
+        let strict = QuickUnlockSettings { after_restart: false, ..settings };
+        let (locked, _changes) = service(FakeVaultAccount::locked());
+
+        assert!(!password_comes_first(&locked, &settings), "(by default): expected not first");
+        assert!(password_comes_first(&locked, &strict), "(none proved): expected it first");
+        locked.prove_password(MASTER_PASSWORD).unwrap();
+        assert!(!password_comes_first(&locked, &strict), "(proved): expected not first");
+    }
+
+    #[test]
+    fn a_quick_unlock_starts_only_where_one_is_enrolled_and_within_its_age() {
+        use crate::vault::tests::{FakeVaultAccount, service};
+        let limits = QuickUnlockSettings::of(&Config::default(), "default").limits;
+        let starts = |service: &VaultService| {
+            startable_quick_unlock(service, &limits, "https://vault.example.com", &|| true)
+                .map(|pending| pending.is_some())
+        };
+
+        let (off, _changes) = service(FakeVaultAccount::locked());
+        assert_eq!(starts(&off), Ok(false), "(quick unlock off): expected none to start");
+        let (on, _changes) = service(FakeVaultAccount::locked().with_quick_unlock());
+        assert_eq!(starts(&on), Ok(true), "(quick unlock on): expected one to start");
+        let (expired, _changes) =
+            service(FakeVaultAccount::locked().with_expired_quick_unlock(14 * 24 * 3600));
+        assert_eq!(
+            starts(&expired),
+            Err("Quick unlock turned off after 14 days. Turn it on again once unlocked.".to_owned()),
+            "(past the age limit): expected the line that says so"
+        );
+        assert_eq!(starts(&expired), Ok(false), "(turned off): expected nothing left");
     }
 
     #[test]

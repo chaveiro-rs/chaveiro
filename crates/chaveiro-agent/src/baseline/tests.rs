@@ -14,13 +14,13 @@ use chaveiro_ssh::agent::Requester;
 use chaveiro_ssh::key::FileKeySource;
 
 use super::*;
-use crate::control::{Caller, respond};
+use crate::control::respond;
 use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements, StopReason};
 use crate::helpers::tests::CollectedAudit;
 use crate::keys::load_file_keys;
 use crate::test_support::{
-    DialogAnswer, PASSPHRASE, ScriptedDialog, TestDirectory, scripted_prompter,
+    DialogAnswer, PASSPHRASE, ScratchDirectory, ScriptedDialog, client_caller, scripted_prompter,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -60,8 +60,8 @@ impl BaselineFile for Arc<MemoryBaselineFile> {
 }
 
 /// A key file directory: the encrypted fixture key, readable by its owner only.
-fn key_directory(label: &str) -> TestDirectory {
-    let directory = TestDirectory::new(label);
+fn key_directory(label: &str) -> ScratchDirectory {
+    let directory = ScratchDirectory::created(label);
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures/id_ed25519");
     let copy = directory.path().join("id_ed25519");
@@ -82,7 +82,7 @@ fn work_key(gate: &str) -> String {
     format!("[keys.work]\npath = \"~/id_ed25519\"\ngate = \"{gate}\"\n")
 }
 
-fn entries_of(directory: &TestDirectory, config: &Config) -> Vec<KeyEntry> {
+fn entries_of(directory: &ScratchDirectory, config: &Config) -> Vec<KeyEntry> {
     let loaded = load_file_keys(config, directory.path(), directory.path());
     assert!(loaded.problems.is_empty(), "(test keys): expected none | received: {loaded:?}");
     loaded.entries
@@ -109,7 +109,7 @@ fn baseline_over(
 /// A baseline that recorded `config_text` with the key `work` under `signer`, as the file
 /// the next start finds.
 fn recorded(
-    directory: &TestDirectory,
+    directory: &ScratchDirectory,
     config_text: &str,
     signer: MacKey,
 ) -> Arc<MemoryBaselineFile> {
@@ -1451,15 +1451,7 @@ fn start_with_vault(
 
 fn caller_response(daemon: &Daemon, request: &Request) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: false,
-        vault: None,
-        audit_vault: None,
-    };
-    respond(daemon.state(), request, &caller)
+    respond(daemon.state(), request, &client_caller(&requester))
 }
 
 fn unlock_work(daemon: &Daemon) {

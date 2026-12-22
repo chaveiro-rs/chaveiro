@@ -3,12 +3,17 @@
 //! Helpers shared by the tests of this crate.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chaveiro_core::engine::Prompter;
+pub(crate) use chaveiro_platform::scratch_directory::ScratchDirectory;
 use chaveiro_prompt_proto as prompt;
-use chaveiro_ssh::agent::{Approver, AskOutcome};
+use chaveiro_proto::{ErrorCode, Response};
+use chaveiro_ssh::agent::{Approver, AskOutcome, PrompterSupports, Requester};
+
+use crate::control::Caller;
+use crate::daemon::tests::Sandbox;
 
 pub(crate) mod freed_memory;
 
@@ -102,22 +107,15 @@ impl Approver for ScriptedDialog {
         Prompter::Graphical
     }
 
-    fn runs_quick_unlock(&self) -> bool {
-        self.0.lock().unwrap().runs_quick_unlock
-    }
-
-    fn shows_quick_unlock_notice(&self) -> bool {
+    fn supports(&self) -> PrompterSupports {
         let state = self.0.lock().unwrap();
-        state.runs_quick_unlock || state.shows_quick_unlock_notice
-    }
-
-    fn offers_daemon_quick_unlock(&self) -> bool {
-        self.0.lock().unwrap().offers_daemon_quick_unlock
-    }
-
-    // As the bundled prompter, which shows the vault of a request.
-    fn names_vaults(&self) -> bool {
-        true
+        PrompterSupports {
+            quick_unlock_check: state.runs_quick_unlock,
+            quick_unlock_notice: state.runs_quick_unlock || state.shows_quick_unlock_notice,
+            daemon_quick_unlock: state.offers_daemon_quick_unlock,
+            // As the bundled prompter, which shows the vault of a request.
+            vault_names: true,
+        }
     }
 
     fn ask(
@@ -168,30 +166,6 @@ impl Approver for ScriptedDialog {
     }
 }
 
-/// A directory in the system's temporary one that goes with the value. The name carries the
-/// process id and a label, so tests that run side by side do not share one.
-pub(crate) struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    pub(crate) fn new(label: &str) -> Self {
-        let directory = std::env::temp_dir()
-            .join(format!("chaveiro-agent-test-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).unwrap();
-        Self(directory)
-    }
-
-    pub(crate) fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A client's terminal that approves anything put to it, typing the fixture passphrase.
 pub(crate) struct ApprovingTerminal;
 
@@ -216,6 +190,65 @@ impl Approver for ApprovingTerminal {
         });
         AskOutcome::Answered
     }
+}
+
+fn still_waiting() -> bool {
+    false
+}
+
+/// A control client that waits for its answer, offers no terminal, is not the daemon's
+/// window and names no vault. A test that needs one of those sets it.
+pub(crate) fn client_caller(requester: &Requester) -> Caller<'_> {
+    Caller {
+        requester,
+        hung_up: &still_waiting,
+        terminal: None,
+        window: false,
+        vault: None,
+        audit_vault: None,
+    }
+}
+
+/// The text of the sandbox's configuration file as it is now.
+pub(crate) fn config_text(sandbox: &Sandbox) -> String {
+    std::fs::read_to_string(&sandbox.options.config_file).unwrap()
+}
+
+/// The `policy` records of the sandbox's audit log, oldest first.
+pub(crate) fn policy_audit_lines(sandbox: &Sandbox) -> Vec<String> {
+    std::fs::read_to_string(sandbox.options.paths.audit_log())
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains(r#""action":"policy""#))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Asserts `response` is an error with `code` and `reason`.
+pub(crate) fn expect_error(response: &Response, code: ErrorCode, reason: &str) {
+    match response {
+        Response::Error(error) => assert_eq!(
+            (error.code, error.reason.as_deref()),
+            (code, Some(reason)),
+            "(error): expected {code:?} with reason {reason} | received: {error:?}"
+        ),
+        other => panic!("(response): expected an error {code:?} | received: {other:?}"),
+    }
+}
+
+/// Copies the key fixture `name` of `chaveiro-ssh` into `directory`, readable by its owner
+/// only, as the loader requires: a fixture's own mode depends on the checkout (0777 on a
+/// Windows drive under WSL).
+pub(crate) fn copy_key_fixture(name: &str, directory: &Path) -> PathBuf {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures");
+    let copy = directory.join(name);
+    std::fs::copy(fixtures.join(name), &copy).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    copy
 }
 
 /// The `scripted_prompter` example, which cargo builds together with the tests.
@@ -248,7 +281,7 @@ pub(crate) fn scripted_prompter() -> PathBuf {
 }
 
 /// The first four bytes of `path`, or fewer when the file is shorter.
-fn read_head(path: &std::path::Path) -> Vec<u8> {
+fn read_head(path: &Path) -> Vec<u8> {
     use std::io::Read;
     let mut head = Vec::with_capacity(4);
     std::fs::File::open(path).and_then(|file| file.take(4).read_to_end(&mut head)).unwrap_or_else(

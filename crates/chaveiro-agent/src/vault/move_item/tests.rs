@@ -21,7 +21,7 @@ use crate::control::Caller;
 use crate::daemon::tests::Sandbox;
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::freed_memory::unwiped_copies_freed;
-use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
 use crate::vault::keepass::{KeePassAccount, KeePassLocation};
 use crate::vault::tests::{FakeVaultAccount, FakeVaultServer, MASTER_PASSWORD, fixture};
 use crate::vault::{EditableItem, ItemExtras, VaultAccount, VaultWriting, WriteError};
@@ -170,14 +170,7 @@ impl Moving {
 
     fn call(&self, vault: &str, request: &Request) -> Response {
         let requester = Requester::default();
-        let caller = Caller {
-            requester: &requester,
-            hung_up: &|| false,
-            terminal: None,
-            window: false,
-            vault: Some(vault),
-            audit_vault: None,
-        };
+        let caller = Caller { vault: Some(vault), ..client_caller(&requester) };
         crate::control::respond(self.daemon.state(), request, &caller)
     }
 
@@ -547,7 +540,7 @@ fn keepass_account(path: &std::path::Path) -> KeePassAccount {
 
 #[test]
 fn an_entry_moves_between_two_real_databases_and_leaves_no_unwiped_copy_of_its_secrets() {
-    let scratch = crate::test_support::TestDirectory::new("move-keepass-files");
+    let scratch = crate::test_support::ScratchDirectory::created("move-keepass-files");
     let (personal, work) = (scratch.path().join("personal.kdbx"), scratch.path().join("work.kdbx"));
     let mut entry = TestEntry::login(7, "GitHub", "octo", PASSWORD);
     entry.fields.push(TestField {
@@ -622,7 +615,7 @@ fn two_databases(
     label: &str,
     entries: Vec<TestEntry>,
     answers: &[DialogAnswer],
-) -> (crate::test_support::TestDirectory, Moving, std::path::PathBuf, std::path::PathBuf) {
+) -> (crate::test_support::ScratchDirectory, Moving, std::path::PathBuf, std::path::PathBuf) {
     two_databases_in(label, entries, answers, false)
 }
 
@@ -632,8 +625,8 @@ fn two_databases_in(
     entries: Vec<TestEntry>,
     answers: &[DialogAnswer],
     recycle_bin: bool,
-) -> (crate::test_support::TestDirectory, Moving, std::path::PathBuf, std::path::PathBuf) {
-    let scratch = crate::test_support::TestDirectory::new(label);
+) -> (crate::test_support::ScratchDirectory, Moving, std::path::PathBuf, std::path::PathBuf) {
+    let scratch = crate::test_support::ScratchDirectory::created(label);
     let (personal, work) = (scratch.path().join("personal.kdbx"), scratch.path().join("work.kdbx"));
     keepass_database_in(&personal, entries, recycle_bin);
     keepass_database(&work, Vec::new());
@@ -1320,7 +1313,7 @@ fn what_stays_with_the_original_changing_before_the_trash_keeps_it() {
 
 #[test]
 fn a_field_reference_into_a_keepass_target_is_refused_whatever_the_source() {
-    let scratch = crate::test_support::TestDirectory::new("move-ref-into-keepass");
+    let scratch = crate::test_support::ScratchDirectory::created("move-ref-into-keepass");
     let work = scratch.path().join("work.kdbx");
     keepass_database(&work, Vec::new());
     let config = format!(

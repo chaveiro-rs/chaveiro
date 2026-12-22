@@ -66,6 +66,18 @@ struct Shared {
 }
 
 impl Shared {
+    fn for_current_user(path: &str) -> io::Result<Self> {
+        let sid = CurrentUser::query()?.sid_string()?;
+        Ok(Self {
+            path: wide(path),
+            // Owner: the user, even when the process is elevated and would default to the
+            // Administrators group. Protected access list with one entry: all access for
+            // the user.
+            security: format!("O:{sid}D:P(A;;GA;;;{sid})"),
+            closing: AtomicBool::new(false),
+        })
+    }
+
     fn create_instance(&self, first: bool) -> io::Result<OwnedHandle> {
         let security = SecurityDescriptor::from_sddl(&self.security)?;
         let attributes = SECURITY_ATTRIBUTES {
@@ -170,15 +182,7 @@ impl std::fmt::Debug for Listener {
 impl Listener {
     pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Self> {
         let path = pipe_path(endpoint)?;
-        let sid = CurrentUser::query()?.sid_string()?;
-        let shared = Arc::new(Shared {
-            path: wide(&path),
-            // Owner: the user, even when the process is elevated and would default to the
-            // Administrators group. Protected access list with one entry: all access for
-            // the user.
-            security: format!("O:{sid}D:P(A;;GA;;;{sid})"),
-            closing: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::for_current_user(&path)?);
         let mut first = Some(shared.create_instance(true)?);
 
         let (sender, receiver) = mpsc::channel();
@@ -228,6 +232,24 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// One pipe instance, taken by one client, and nobody to create another: a hung
+/// [`Listener`] whose clients took them all looks like this.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+pub(super) struct HungListener {
+    _instance: OwnedHandle,
+    _client: Stream,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl HungListener {
+    pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Self> {
+        let instance = Shared::for_current_user(&pipe_path(endpoint)?)?.create_instance(true)?;
+        let client = Stream::connect(endpoint, super::CONNECT_WAIT)?;
+        Ok(Self { _instance: instance, _client: client })
     }
 }
 
@@ -509,17 +531,8 @@ mod tests {
 
     #[test]
     fn a_pipe_whose_every_instance_is_taken_times_out_after_the_wait() {
-        // One instance and nobody to create another: a hung listener whose clients took
-        // them all looks like this.
         let endpoint = unique_endpoint("busy");
-        let sid = CurrentUser::query().unwrap().sid_string().unwrap();
-        let hung = Shared {
-            path: wide(&pipe_path(&endpoint).unwrap()),
-            security: format!("O:{sid}D:P(A;;GA;;;{sid})"),
-            closing: AtomicBool::new(false),
-        };
-        let _instance = hung.create_instance(true).unwrap();
-        let _first_client = Stream::connect(&endpoint, CONNECT_WAIT).unwrap();
+        let _hung = HungListener::bind(&endpoint).unwrap();
 
         let wait = Duration::from_millis(300);
         let started = Instant::now();

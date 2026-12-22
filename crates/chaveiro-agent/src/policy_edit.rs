@@ -104,8 +104,8 @@ impl Refused {
 
     /// The file loosens what the user approved before the agent restarted, and nobody
     /// approved that yet. An edit writes the file it read and loads it, which would load
-    /// those settings unasked.
-    pub(crate) fn file_not_approved(path: &str) -> Self {
+    /// those settings unasked. `redo` says what to do again.
+    fn file_not_approved(path: &str, redo: &str) -> Self {
         Self::new(
             AuditOutcome::Refused,
             ErrorCode::Failed,
@@ -113,21 +113,20 @@ impl Refused {
             format!(
                 "({path}): expected a configuration the user approved | received: a file that \
                  loosens what was approved before the agent started; nothing was written. Run \
-                 `chaveiro reload` to be asked about it, then edit the policy again"
+                 `chaveiro reload` to be asked about it, then {redo}"
             ),
         )
     }
 
     /// The file is not the one the agent loaded: someone else edited it.
-    pub(crate) fn config_changed(path: &str) -> Self {
+    fn config_changed(path: &str, redo: &str) -> Self {
         Self::new(
             AuditOutcome::Refused,
             ErrorCode::Failed,
             "config-changed",
             format!(
                 "({path}): expected the configuration the agent loaded | received: a file \
-                 edited since; nothing was written. Run `chaveiro reload` to load it, then edit \
-                 the policy again"
+                 edited since; nothing was written. Run `chaveiro reload` to load it, then {redo}"
             ),
         )
     }
@@ -344,22 +343,33 @@ pub(crate) struct LoadedFile {
     pub(crate) file: ConfigFile,
     pub(crate) path: String,
     before: Option<String>,
+    /// What a refusal of the file tells the user to do again.
+    redo: &'static str,
 }
 
 impl LoadedFile {
-    /// Reads the file `state` loaded, refusing one edited since and one that loosens what
-    /// the user approved.
+    /// Reads the file `state` loaded for an edit of a key, refusing one edited since and one
+    /// that loosens what the user approved.
     pub(crate) fn of(state: &DaemonState) -> Result<Self, Refused> {
         let file = ConfigFile::new(&state.options.config_file);
+        Self::checked(state, file, "edit the policy again")
+    }
+
+    /// As [`LoadedFile::of`], for the edit of `file` that `redo` words.
+    pub(crate) fn checked(
+        state: &DaemonState,
+        file: ConfigFile,
+        redo: &'static str,
+    ) -> Result<Self, Refused> {
         let path = file.path().display().to_string();
         let before = read(&file)?;
         if before != state.config_text() {
-            return Err(Refused::config_changed(&path));
+            return Err(Refused::config_changed(&path, redo));
         }
         if state.file_is_held_back() {
-            return Err(Refused::file_not_approved(&path));
+            return Err(Refused::file_not_approved(&path, redo));
         }
-        Ok(Self { file, path, before })
+        Ok(Self { file, path, before, redo })
     }
 
     /// The text of the file, empty when there is none.
@@ -383,7 +393,7 @@ impl LoadedFile {
     /// replacement that fails.
     pub(crate) fn replace(&self, written: &str, expected: &str) -> Result<(), Refused> {
         if !self.is_unchanged()? {
-            return Err(Refused::config_changed(&self.path));
+            return Err(Refused::config_changed(&self.path, self.redo));
         }
         self.file.replace(written).map_err(|error| {
             Refused::new(

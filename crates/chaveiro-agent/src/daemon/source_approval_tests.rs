@@ -18,7 +18,7 @@ use chaveiro_ssh::agent::{Approver, AskOutcome, Requester};
 
 use super::tests::Sandbox;
 use super::*;
-use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
 /// A `[vault]` on `server` for one named account.
@@ -68,14 +68,7 @@ fn start_two(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
 
 fn call(daemon: &Daemon, vault: Option<&str>, request: &Request) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: false,
-        vault,
-        audit_vault: None,
-    };
+    let caller = Caller { vault, ..client_caller(&requester) };
     crate::control::respond(daemon.state(), request, &caller)
 }
 
@@ -837,14 +830,7 @@ fn start_without_display(
 /// Unlocks the default vault at a client's terminal, as the control socket does.
 fn unlock_at_a_terminal(daemon: &Daemon, terminal: TypingTerminal) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: Some(&terminal),
-        window: false,
-        vault: None,
-        audit_vault: None,
-    };
+    let caller = Caller { terminal: Some(&terminal), ..client_caller(&requester) };
     crate::control::respond(daemon.state(), &Request::VaultUnlock, &caller)
 }
 
@@ -1047,14 +1033,8 @@ fn approving_a_warning_approves_its_source_and_not_one_shown_alike() {
     // `work` is unlocked at a terminal, which approves nothing.
     let requester = Requester::default();
     let terminal = TypingTerminal(Some(MASTER_PASSWORD));
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: Some(&terminal),
-        window: false,
-        vault: Some("work"),
-        audit_vault: None,
-    };
+    let caller =
+        Caller { terminal: Some(&terminal), vault: Some("work"), ..client_caller(&requester) };
     let unlocked = crate::control::respond(state, &Request::VaultUnlock, &caller);
     assert!(matches!(unlocked, Response::Vault(_)), "(work at a terminal): received: {unlocked:?}");
 
@@ -1428,14 +1408,7 @@ fn start_over(sandbox: &Sandbox, approver: Box<dyn Approver>, default: FakeVault
 /// `vault approve` as the control socket delivers it from `terminal`.
 fn approve_at(daemon: &Daemon, terminal: Option<&dyn Approver>, vault: Option<&str>) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal,
-        window: false,
-        vault,
-        audit_vault: None,
-    };
+    let caller = Caller { terminal, vault, ..client_caller(&requester) };
     crate::control::respond(daemon.state(), &Request::VaultApproveSource, &caller)
 }
 

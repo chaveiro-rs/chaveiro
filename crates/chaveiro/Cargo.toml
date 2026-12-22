@@ -43,6 +43,8 @@ chaveiro-clipboard = { workspace = true, features = ["fake"] }
 base64 = { workspace = true, features = ["alloc"] }
 chaveiro-agent = { workspace = true }
 chaveiro-kdbx = { workspace = true, features = ["test-support"] }
+# The scratch directory of the tests.
+chaveiro-platform = { workspace = true, features = ["test-support"] }
 chaveiro-prompt-proto = { workspace = true }
 chaveiro-ssh-parse = { workspace = true }
 # The named fake feed and the throwaway signing keys of the update tests.

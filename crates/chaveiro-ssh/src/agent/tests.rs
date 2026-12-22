@@ -167,16 +167,14 @@ impl Approver for ScriptedApprover {
         self.0.lock().unwrap().available
     }
 
-    fn runs_quick_unlock(&self) -> bool {
-        self.0.lock().unwrap().runs_quick_unlock
-    }
-
-    fn offers_daemon_quick_unlock(&self) -> bool {
-        self.0.lock().unwrap().offers_daemon_quick_unlock
-    }
-
-    fn names_vaults(&self) -> bool {
-        self.0.lock().unwrap().names_vaults
+    fn supports(&self) -> PrompterSupports {
+        let state = self.0.lock().unwrap();
+        PrompterSupports {
+            quick_unlock_check: state.runs_quick_unlock,
+            quick_unlock_notice: state.runs_quick_unlock || state.offers_daemon_quick_unlock,
+            daemon_quick_unlock: state.offers_daemon_quick_unlock,
+            vault_names: state.names_vaults,
+        }
     }
 
     fn ask(
@@ -2034,6 +2032,8 @@ struct FakeVaultQuickUnlockState {
     unapproved_source: Option<proto::UnapprovedVaultSource>,
     /// The check is one the daemon runs behind a button, as Touch ID is.
     daemon_runs_the_check: bool,
+    /// The vault the source names for a dialog, as one of several does.
+    vault_name: Option<String>,
 }
 
 impl FakeVaultQuickUnlock {
@@ -2049,6 +2049,10 @@ impl FakeVaultQuickUnlock {
 
     fn offers(&self) -> u32 {
         self.0.lock().unwrap().offers
+    }
+
+    fn name_vault(&self, name: &str) {
+        self.0.lock().unwrap().vault_name = Some(name.to_owned());
     }
 
     fn records(&self) -> Vec<AuditEvent> {
@@ -2124,6 +2128,10 @@ impl StartedQuickUnlock for FakeStartedVaultUnlock<'_> {
 impl KeySource for SealedVaultKey {
     fn protection(&self) -> Protection {
         Protection::MasterPassword
+    }
+
+    fn vault_name(&self) -> Option<String> {
+        self.quick_unlock.0.lock().unwrap().vault_name.clone()
     }
 
     fn ready(&self) -> Option<SecretBytes> {
@@ -2691,6 +2699,67 @@ fn only_a_prompter_that_names_vaults_is_told_the_vault() {
         Some("work"),
         "(prompter that names vaults): expected the vault of the question"
     );
+}
+
+/// A prompter that reads none of the optional parts, as one the user configured, refuses a
+/// request that carries one: it gets every other field as the question has it, and nothing
+/// else.
+#[test]
+fn a_prompter_that_reads_no_optional_part_gets_the_request_without_any() {
+    let harness = Harness::new();
+    harness.approver.answer(Answer::secret("open sesame"));
+    let question = Question {
+        quick_unlock: Some(quick_unlock_check(proto::QuickUnlockMode::Unlock)),
+        quick_unlock_notice: Some("A notice.".to_owned()),
+        vault: Some("work".to_owned()),
+        ..vault_unlock_question()
+    };
+
+    let outcome = harness.agent.ask_question(question, None, &|| false, &mut |_| Judgement::Accept);
+
+    assert_eq!(outcome, QuestionOutcome::Accepted);
+    let plain = vault_unlock_question();
+    assert_eq!(
+        harness.approver.requests(),
+        [proto::PromptRequest {
+            version: proto::PROTOCOL_VERSION,
+            id: "1".to_owned(),
+            ask: plain.ask,
+            subject: plain.subject,
+            action: plain.action,
+            origin: plain.origin,
+            process: plain.process,
+            retention: None,
+            burst_seconds: None,
+            code_source: None,
+            quick_unlock: None,
+            quick_unlock_notice: None,
+            vault: None,
+            unapproved_source: None,
+            pin_tries_left: None,
+            timeout_ms: 90_000,
+        }]
+    );
+}
+
+#[test]
+fn only_a_prompter_that_names_vaults_is_told_the_vault_of_a_signing_key() {
+    let hello = FakeVaultQuickUnlock::default();
+    hello.name_vault("work");
+    let (harness, unlocked) =
+        sealed_vault_key_with_hello(Harness::new(), KeyPolicy::vault_default(), Vec::new(), &hello);
+    harness.approver.set_runs_quick_unlock(false);
+    harness.approver.answer(Answer::secret(MASTER_PASSWORD));
+    sign_locally_with_sealed_key(&harness);
+
+    unlocked.store(false, Ordering::SeqCst);
+    harness.approver.set_names_vaults(true);
+    harness.approver.answer(Answer::secret(MASTER_PASSWORD));
+    sign_locally_with_sealed_key(&harness);
+
+    let asked: Vec<Option<String>> =
+        harness.approver.requests().into_iter().map(|request| request.vault).collect();
+    assert_eq!(asked, [None, Some("work".to_owned())]);
 }
 
 #[test]

@@ -56,7 +56,7 @@ use super::commands::{
     audit_outcome_of, judge_master_password, keyring_advice, logged_out, not_answered,
     not_for_this_vault, open_vault, vault_event,
 };
-use super::items::{Refusal, find_item, shown_name};
+use super::items::{Refusal, find_item, may_be_named, shown_name};
 use super::{
     CheckedWriteError, ChosenFolder, DatabaseOnly, Deletion, EditableItem, PlannedWrite, VaultItem,
     VaultSshKey, VaultState, WriteError, Written,
@@ -1841,12 +1841,9 @@ fn carry_out(
         }
         Wanted::Edit { item, .. } | Wanted::Trash { item } | Wanted::Restore { item } => {
             // A restore looks among the trashed items only, every other write outside them.
-            let items = if matches!(wanted, Wanted::Restore { .. }) {
-                vault.service.trashed_items()
-            } else {
-                vault.service.items()
-            };
-            let items = items
+            let items = vault
+                .service
+                .items_matching(matches!(wanted, Wanted::Restore { .. }), &may_be_named(item))
                 .map_err(|error| refuse(&asked, Refusal::new("unavailable", error.to_string())))?;
             let found = find_item(&items, item).map_err(|refusal| refuse(&asked, refusal))?;
             let target = Target {
@@ -4389,7 +4386,7 @@ mod tests {
         use crate::control::respond;
         use crate::daemon::tests::{Sandbox, VAULT_SECTION, config_with_key};
         use crate::daemon::{Daemon, Replacements};
-        use crate::test_support::{DialogAnswer, ScriptedDialog};
+        use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
         use crate::vault::tests::{FakeVaultAccount, FakeVaultServer, MASTER_PASSWORD, login_item};
 
         /// The password of the login `GitHub` the fake vault holds.
@@ -4445,14 +4442,7 @@ mod tests {
             /// `request` from a client, or from the daemon's own window when `window`.
             fn call_as(&self, request: &Request, window: bool) -> Response {
                 let requester = Requester::default();
-                let caller = Caller {
-                    requester: &requester,
-                    hung_up: &|| false,
-                    terminal: None,
-                    window,
-                    vault: None,
-                    audit_vault: None,
-                };
+                let caller = Caller { window, ..client_caller(&requester) };
                 respond(self.daemon.state(), request, &caller)
             }
 
@@ -4482,14 +4472,7 @@ mod tests {
         fn each_end_of_a_write_records_its_outcome_reason_and_approval() {
             let running = Running::start("write-records", "", unlocked_account(), &[]);
             let requester = Requester::default();
-            let caller = Caller {
-                requester: &requester,
-                hung_up: &|| false,
-                terminal: None,
-                window: false,
-                vault: None,
-                audit_vault: None,
-            };
+            let caller = client_caller(&requester);
             let records = WriteRecords { state: running.daemon.state(), caller: &caller };
             let vault = running.daemon.state().default_vault().unwrap();
             let target =

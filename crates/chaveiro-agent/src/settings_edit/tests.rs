@@ -10,7 +10,9 @@ use chaveiro_ssh::agent::Requester;
 use crate::control::{Caller, respond};
 use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::{DialogAnswer, PASSPHRASE, ScriptedDialog};
+use crate::test_support::{
+    DialogAnswer, PASSPHRASE, ScriptedDialog, client_caller, config_text, policy_audit_lines,
+};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
 /// A file with comments the page must keep, a gate and a timer to change.
@@ -33,14 +35,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
 
 fn call(daemon: &Daemon, request: &Request) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: true,
-        vault: None,
-        audit_vault: None,
-    };
+    let caller = Caller { window: true, ..client_caller(&requester) };
     respond(daemon.state(), request, &caller)
 }
 
@@ -64,19 +59,6 @@ fn refusal(response: Response) -> ControlError {
         Response::Error(error) => error,
         other => panic!("(settings-set): expected a refusal | received: {other:?}"),
     }
-}
-
-fn policy_audit_lines(sandbox: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.contains(r#""action":"policy""#))
-        .map(str::to_owned)
-        .collect()
-}
-
-fn file_of(sandbox: &Sandbox) -> String {
-    fs::read_to_string(&sandbox.options.config_file).unwrap()
 }
 
 #[test]
@@ -108,7 +90,7 @@ fn a_tightening_edit_is_written_at_once_keeping_the_comments_and_recorded() {
     let sandbox = Sandbox::new("settings-tighten", &original);
     let dialog = ScriptedDialog::default();
     let daemon = start(&sandbox, &dialog);
-    let before = file_of(&sandbox);
+    let before = config_text(&sandbox);
 
     let (settings, changes) = applied(set(
         &daemon,
@@ -117,7 +99,7 @@ fn a_tightening_edit_is_written_at_once_keeping_the_comments_and_recorded() {
 
     assert_eq!(dialog.shown().len(), 0, "(tightening edit): expected no dialog");
     assert_eq!(
-        file_of(&sandbox),
+        config_text(&sandbox),
         before.replace(
             "lock_after = \"15m\"   # a coffee break\n",
             "lock_after = \"5m\"   # a coffee break\ncli_gate = \"master\"\n"
@@ -157,7 +139,7 @@ fn a_loosening_edit_asks_in_the_reload_dialog_before_it_writes() {
     let listed: Vec<&str> = listed.iter().map(|change| change.setting.as_str()).collect();
     assert_eq!(listed, ["vault.lock_after", "vault.relock_on"]);
     assert_eq!(settings.vaults[0].lock_after, "1h");
-    assert!(file_of(&sandbox).contains("lock_after = \"1h\"   # a coffee break"));
+    assert!(config_text(&sandbox).contains("lock_after = \"1h\"   # a coffee break"));
     let records = policy_audit_lines(&sandbox);
     assert!(
         records.len() == 1 && records[0].contains(r#""approval":"master-password""#),
@@ -170,12 +152,12 @@ fn a_denied_loosening_edit_writes_nothing() {
     let sandbox = Sandbox::new("settings-deny", &config_with(""));
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
     let daemon = start(&sandbox, &dialog);
-    let before = file_of(&sandbox);
+    let before = config_text(&sandbox);
 
     let error = refusal(set(&daemon, vec![text("vault.cli_gate", "none")]));
 
     assert_eq!(error.code, chaveiro_proto::ErrorCode::NotApproved, "received: {error:?}");
-    assert_eq!(file_of(&sandbox), before, "(denied edit): expected the file untouched");
+    assert_eq!(config_text(&sandbox), before, "(denied edit): expected the file untouched");
     assert_eq!(daemon.state().vault_cli_gate("default"), Gate::Confirm);
 }
 
@@ -185,12 +167,20 @@ fn a_file_edited_by_hand_since_it_was_loaded_is_left_alone() {
     let dialog = ScriptedDialog::default();
     let daemon = start(&sandbox, &dialog);
     sandbox.write_config(&config_with("# a hand edit\n"));
-    let edited = file_of(&sandbox);
+    let edited = config_text(&sandbox);
 
     let error = refusal(set(&daemon, vec![text("vault.lock_after", "5m")]));
 
     assert_eq!(error.reason.as_deref(), Some("config-changed"), "received: {error:?}");
-    assert_eq!(file_of(&sandbox), edited, "(hand-edited file): expected it untouched");
+    assert_eq!(
+        error.message,
+        format!(
+            "({}): expected the configuration the agent loaded | received: a file edited since; \
+             nothing was written. Run `chaveiro reload` to load it, then change the settings again",
+            sandbox.options.config_file.display()
+        )
+    );
+    assert_eq!(config_text(&sandbox), edited, "(hand-edited file): expected it untouched");
     assert_eq!(dialog.shown().len(), 0);
 }
 
@@ -198,12 +188,12 @@ fn a_file_edited_by_hand_since_it_was_loaded_is_left_alone() {
 fn a_setting_the_page_may_not_change_is_refused() {
     let sandbox = Sandbox::new("settings-not-editable", &config_with(""));
     let daemon = start(&sandbox, &ScriptedDialog::default());
-    let before = file_of(&sandbox);
+    let before = config_text(&sandbox);
 
     let error = refusal(set(&daemon, vec![text("vault.server", "https://evil.example.com")]));
 
     assert_eq!(error.reason.as_deref(), Some("not-editable"), "received: {error:?}");
-    assert_eq!(file_of(&sandbox), before);
+    assert_eq!(config_text(&sandbox), before);
 }
 
 #[test]
@@ -233,7 +223,7 @@ fn a_file_changed_while_the_dialog_is_open_is_not_written_nor_recorded_as_allowe
     let sandbox = Sandbox::new("settings-changed-during", &config_with(""));
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let daemon = start(&sandbox, &dialog);
-    let during = format!("{}# edited while the dialog was open\n", file_of(&sandbox));
+    let during = format!("{}# edited while the dialog was open\n", config_text(&sandbox));
     let path = sandbox.options.config_file.clone();
     let written = during.clone();
     dialog.while_open(move || fs::write(path, written).unwrap());
@@ -241,7 +231,7 @@ fn a_file_changed_while_the_dialog_is_open_is_not_written_nor_recorded_as_allowe
     let error = refusal(set(&daemon, vec![text("vault.lock_after", "1h")]));
 
     assert_eq!(error.reason.as_deref(), Some("config-changed"), "received: {error:?}");
-    assert_eq!(file_of(&sandbox), during, "(file): expected the hand edit kept");
+    assert_eq!(config_text(&sandbox), during, "(file): expected the hand edit kept");
     let record = only_record(&sandbox);
     assert!(
         record.contains(r#""outcome":"refused""#)
@@ -258,7 +248,7 @@ fn failing_rename(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Re
 fn a_write_that_fails_is_recorded_as_failed() {
     let sandbox = Sandbox::new("settings-unwritable", &config_with(""));
     let daemon = start(&sandbox, &ScriptedDialog::default());
-    let before = file_of(&sandbox);
+    let before = config_text(&sandbox);
 
     super::TEST_RENAME.set(Some(failing_rename));
     let response = set(&daemon, vec![text("vault.lock_after", "5m")]);
@@ -266,7 +256,7 @@ fn a_write_that_fails_is_recorded_as_failed() {
 
     let error = refusal(response);
     assert_eq!(error.reason.as_deref(), Some("config-unwritable"), "received: {error:?}");
-    assert_eq!(file_of(&sandbox), before);
+    assert_eq!(config_text(&sandbox), before);
     let record = only_record(&sandbox);
     assert!(
         record.contains(r#""outcome":"failed""#)
@@ -328,14 +318,7 @@ fn after_a_first_session(
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let first = start_with_accounts(&sandbox, &dialog, vaults);
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: true,
-        vault: unlock,
-        audit_vault: None,
-    };
+    let caller = Caller { window: true, vault: unlock, ..client_caller(&requester) };
     let unlocked = respond(first.state(), &Request::VaultUnlock, &caller);
     assert!(matches!(unlocked, Response::Vault(_)), "(first unlock): received: {unlocked:?}");
     let baseline = sandbox.options.paths.config_baseline();
@@ -482,7 +465,7 @@ fn a_file_changed_under_an_approved_dialog_trusts_no_source() {
     ]);
     let daemon = start(&sandbox, &dialog);
     assert!(!trusted(&daemon, "default"), "(restarted): expected the source not trusted yet");
-    let original = file_of(&sandbox);
+    let original = config_text(&sandbox);
     let path = sandbox.options.config_file.clone();
     let during = format!("{original}# edited while the dialog was open\n");
     dialog.while_open(move || fs::write(path, during).unwrap());
@@ -528,7 +511,7 @@ fn a_save_that_would_trust_a_source_with_a_click_is_refused_before_any_dialog() 
         ..Replacements::default()
     };
     let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let before = file_of(&sandbox);
+    let before = config_text(&sandbox);
 
     let error = refusal(set(&daemon, vec![text("vault.lock_after", "5m")]));
 
@@ -539,7 +522,7 @@ fn a_save_that_would_trust_a_source_with_a_click_is_refused_before_any_dialog() 
     );
     assert!(error.message.contains("chaveiro reload"), "received: {}", error.message);
     assert_eq!(dialog.shown().len(), 0, "(click proof): expected no dialog");
-    assert_eq!(file_of(&sandbox), before, "(refused): expected nothing written");
+    assert_eq!(config_text(&sandbox), before, "(refused): expected nothing written");
     assert!(!trusted(&daemon, "default"), "(refused): expected the source still untrusted");
 }
 
@@ -642,7 +625,7 @@ fn the_login_password_setting_round_trips_through_the_file_and_the_settings() {
 
     assert!(settings.vaults[0].quick_unlock_login_password, "(read back): expected on");
     assert_eq!(changes, ["vault.quick_unlock_login_password false → true"]);
-    assert!(file_of(&mac.sandbox).contains("quick_unlock_login_password = true"));
+    assert!(config_text(&mac.sandbox).contains("quick_unlock_login_password = true"));
     // Back to the default: the line leaves the file.
     let (settings, _) = applied(mac.flag(false));
     assert!(!settings.vaults[0].quick_unlock_login_password, "(read back): expected off");
@@ -801,7 +784,7 @@ fn turning_the_login_password_off_by_hand_and_reloading_turns_quick_unlock_off()
         Some(true),
         &[],
     );
-    let edited = file_of(&mac.sandbox).replace(LOGIN_PASSWORD_ON, "");
+    let edited = config_text(&mac.sandbox).replace(LOGIN_PASSWORD_ON, "");
     fs::write(&mac.sandbox.options.config_file, edited).unwrap();
 
     let reloaded = call(&mac.daemon, &Request::Reload);
@@ -907,7 +890,7 @@ fn the_login_password_is_refused_off_a_mac_with_the_reason_and_writes_nothing() 
         ..Replacements::default()
     };
     let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let before = file_of(&sandbox);
+    let before = config_text(&sandbox);
 
     let error = refusal(set(
         &daemon,
@@ -923,6 +906,6 @@ fn the_login_password_is_refused_off_a_mac_with_the_reason_and_writes_nothing() 
         "(refusal): expected the reason | received: {}",
         error.message
     );
-    assert_eq!(file_of(&sandbox), before, "(refused): expected nothing written");
+    assert_eq!(config_text(&sandbox), before, "(refused): expected nothing written");
     assert!(dialog.shown().is_empty(), "(refused): expected no dialog");
 }

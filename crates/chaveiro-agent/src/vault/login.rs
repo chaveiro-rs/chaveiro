@@ -418,6 +418,7 @@ mod tests {
 
     use super::*;
     use crate::daemon::tests::{Sandbox, VAULT_SECTION, start_with_vault};
+    use crate::test_support::client_caller;
     use crate::vault::tests::FakeVaultAccount;
 
     fn response(secret: Option<&str>) -> prompt::PromptResponse {
@@ -438,14 +439,7 @@ mod tests {
         let state = daemon.state();
         let vault = state.vault_for(None).unwrap();
         let requester = Requester::default();
-        let caller = Caller {
-            requester: &requester,
-            hung_up: &|| false,
-            terminal: None,
-            window: false,
-            vault: None,
-            audit_vault: None,
-        };
+        let caller = client_caller(&requester);
         let ended = Ended {
             outcome: QuestionOutcome::Denied,
             wanted: "the code",

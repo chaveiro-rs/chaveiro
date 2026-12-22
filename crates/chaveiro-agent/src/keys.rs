@@ -334,36 +334,16 @@ mod tests {
     use chaveiro_ssh::enclave::testing::FakeEnclaveKeys;
 
     use super::*;
+    use crate::test_support::{ScratchDirectory, copy_key_fixture};
 
     /// A directory with copies of the key fixtures of `chaveiro-ssh`, private to the user
     /// as the loader requires.
-    struct KeyDirectory(PathBuf);
-
-    impl KeyDirectory {
-        fn new(label: &str, fixtures: &[&str]) -> Self {
-            let directory = std::env::temp_dir()
-                .join(format!("chaveiro-agent-keys-{label}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&directory);
-            fs::create_dir_all(&directory).unwrap();
-            let source =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures");
-            for name in fixtures {
-                let target = directory.join(name);
-                fs::copy(source.join(name), &target).unwrap();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-                }
-            }
-            Self(directory)
+    fn key_directory(label: &str, fixtures: &[&str]) -> ScratchDirectory {
+        let directory = ScratchDirectory::created(&format!("agent-keys-{label}"));
+        for name in fixtures {
+            copy_key_fixture(name, directory.path());
         }
-    }
-
-    impl Drop for KeyDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+        directory
     }
 
     fn config(text: &str) -> Config {
@@ -374,11 +354,11 @@ mod tests {
 
     #[test]
     fn keys_load_in_configuration_order_with_their_policies() {
-        let keys = KeyDirectory::new("order", &["id_rsa", "id_ed25519"]);
+        let keys = key_directory("order", &["id_rsa", "id_ed25519"]);
         let config = config(
             "[keys.legacy]\npath = \"~/id_rsa\"\n\n[keys.work]\npath = \"~/id_ed25519\"\ngate = \"none\"\n",
         );
-        let loaded = load_file_keys(&config, &keys.0, &keys.0);
+        let loaded = load_file_keys(&config, keys.path(), keys.path());
         assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["legacy", "work"]);
@@ -389,12 +369,12 @@ mod tests {
 
     #[test]
     fn a_key_that_does_not_load_is_reported_and_the_others_are_served() {
-        let keys = KeyDirectory::new("problems", &["id_ed25519", "id_ed25519_plain"]);
+        let keys = key_directory("problems", &["id_ed25519", "id_ed25519_plain"]);
         let config = config(
             "[keys.missing]\npath = \"~/no-such-key\"\n\n[keys.plain]\npath = \"~/id_ed25519_plain\"\n\n\
              [keys.work]\npath = \"~/id_ed25519\"\n",
         );
-        let loaded = load_file_keys(&config, &keys.0, &keys.0);
+        let loaded = load_file_keys(&config, keys.path(), keys.path());
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].name, "work");
         let problems: Vec<&str> =
@@ -419,10 +399,10 @@ mod tests {
 
     #[test]
     fn keys_are_offered_in_the_order_of_the_configuration_then_as_they_came() {
-        let keys = KeyDirectory::new("offer-order", &["id_rsa", "id_ed25519"]);
+        let keys = key_directory("offer-order", &["id_rsa", "id_ed25519"]);
         let files = config("[keys.b]\npath = \"~/id_rsa\"\n\n[keys.a]\npath = \"~/id_ed25519\"\n");
         let renamed = |name: &str, entry: KeyEntry| KeyEntry { name: name.to_owned(), ..entry };
-        let mut loaded = load_file_keys(&files, &keys.0, &keys.0).entries;
+        let mut loaded = load_file_keys(&files, keys.path(), keys.path()).entries;
         let (second, first) = (loaded.pop().unwrap(), loaded.pop().unwrap());
         // As they came: one the configuration does not name, then its last, then its first.
         let came = vec![renamed("unnamed", first), renamed("z", second)];
@@ -436,11 +416,11 @@ mod tests {
 
     #[test]
     fn two_entries_for_the_same_key_keep_the_first() {
-        let keys = KeyDirectory::new("duplicate", &["id_ed25519"]);
+        let keys = key_directory("duplicate", &["id_ed25519"]);
         let config = config(
             "[keys.first]\npath = \"~/id_ed25519\"\n\n[keys.second]\npath = \"~/id_ed25519\"\n",
         );
-        let loaded = load_file_keys(&config, &keys.0, &keys.0);
+        let loaded = load_file_keys(&config, keys.path(), keys.path());
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].name, "first");
         assert_eq!(loaded.problems.len(), 1);
@@ -481,13 +461,13 @@ mod tests {
 
     #[test]
     fn a_security_key_loads_beside_a_key_file_as_a_key_the_device_signs_with() {
-        let keys = KeyDirectory::new("sk-load", &["id_ed25519_sk", "id_rsa"]);
+        let keys = key_directory("sk-load", &["id_ed25519_sk", "id_rsa"]);
         let config = config(
             "[keys.legacy]\npath = \"~/id_rsa\"\n\n[keys.fido]\nsource = \"security-key\"\n\
              path = \"~/id_ed25519_sk\"\ngate = \"none\"\n",
         );
 
-        let loaded = load_keys_with(&config, &keys.0, &absent_device, &keys.0);
+        let loaded = load_keys_with(&config, keys.path(), &absent_device, keys.path());
 
         assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
@@ -509,13 +489,13 @@ mod tests {
 
     #[test]
     fn a_system_without_an_authenticator_says_so_for_each_security_key_and_serves_the_rest() {
-        let keys = KeyDirectory::new("sk-none", &["id_ed25519_sk", "id_ed25519_plain"]);
+        let keys = key_directory("sk-none", &["id_ed25519_sk", "id_ed25519_plain"]);
         let config = config(
             "[keys.fido]\nsource = \"security-key\"\npath = \"~/id_ed25519_sk\"\n\n\
              [keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n",
         );
 
-        let loaded = load_keys_with(&config, &keys.0, &no_authenticator, &keys.0);
+        let loaded = load_keys_with(&config, keys.path(), &no_authenticator, keys.path());
 
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["plain"], "(served keys): expected the key file only");
@@ -531,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_configuration_without_a_security_key_never_asks_for_an_authenticator() {
-        let keys = KeyDirectory::new("sk-lazy", &["id_ed25519_plain"]);
+        let keys = key_directory("sk-lazy", &["id_ed25519_plain"]);
         let config =
             config("[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n");
         let asked = std::cell::Cell::new(false);
@@ -540,7 +520,7 @@ mod tests {
             no_authenticator()
         };
 
-        let loaded = load_keys_with(&config, &keys.0, &asking, &keys.0);
+        let loaded = load_keys_with(&config, keys.path(), &asking, keys.path());
 
         assert_eq!(loaded.entries.len(), 1);
         assert!(!asked.get(), "(authenticator): expected it not asked for | received: asked");
@@ -548,14 +528,14 @@ mod tests {
 
     #[test]
     fn a_security_key_entry_for_another_kind_of_file_is_refused_with_what_it_found() {
-        let keys = KeyDirectory::new("sk-wrong-file", &["id_ed25519_plain"]);
+        let keys = key_directory("sk-wrong-file", &["id_ed25519_plain"]);
         let config =
             config("[keys.fido]\nsource = \"security-key\"\npath = \"~/id_ed25519_plain\"\n");
 
         // The file is read before the authenticator is asked for, so the user hears about
         // the file whatever the system.
         for authenticator in [absent_device as fn() -> _, no_authenticator] {
-            let loaded = load_keys_with(&config, &keys.0, &authenticator, &keys.0);
+            let loaded = load_keys_with(&config, keys.path(), &authenticator, keys.path());
             assert!(loaded.entries.is_empty());
             assert_eq!(loaded.problems.len(), 1);
             assert!(
@@ -568,13 +548,13 @@ mod tests {
 
     #[test]
     fn two_entries_for_one_security_key_keep_the_first() {
-        let keys = KeyDirectory::new("sk-duplicate", &["id_ed25519_sk"]);
+        let keys = key_directory("sk-duplicate", &["id_ed25519_sk"]);
         let config = config(
             "[keys.first]\nsource = \"security-key\"\npath = \"~/id_ed25519_sk\"\n\n\
              [keys.second]\nsource = \"security-key\"\npath = \"~/id_ed25519_sk\"\n",
         );
 
-        let loaded = load_keys_with(&config, &keys.0, &absent_device, &keys.0);
+        let loaded = load_keys_with(&config, keys.path(), &absent_device, keys.path());
 
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.problems.len(), 1);
@@ -646,12 +626,12 @@ mod tests {
 
     #[test]
     fn a_secure_enclave_key_loads_as_a_key_the_enclave_signs_with() {
-        let keys = KeyDirectory::new("enclave-load", &[]);
+        let keys = key_directory("enclave-load", &[]);
         let (enclave, config) = enclave_with_a_key();
 
         let loaded = load_keys_with_devices(
             &config,
-            &keys.0,
+            keys.path(),
             &no_authenticator,
             &|| Err(TpmFailure::NoTpm("none on test".to_owned())),
             &enclave_of(&enclave),
@@ -672,7 +652,7 @@ mod tests {
 
     #[test]
     fn a_mac_without_an_enclave_reports_why_for_each_enclave_key_and_serves_the_rest() {
-        let keys = KeyDirectory::new("enclave-none", &["id_ed25519_plain"]);
+        let keys = key_directory("enclave-none", &["id_ed25519_plain"]);
         let (_, enclave_config) = enclave_with_a_key();
         let mut config = enclave_config;
         config.keys.extend(
@@ -682,7 +662,7 @@ mod tests {
 
         let loaded = load_keys_with_devices(
             &config,
-            &keys.0,
+            keys.path(),
             &no_authenticator,
             &|| Err(TpmFailure::NoTpm("none on test".to_owned())),
             &no_enclave,
@@ -700,12 +680,12 @@ mod tests {
 
     #[test]
     fn a_blob_this_enclave_does_not_take_or_of_another_key_is_a_problem_not_a_key() {
-        let keys = KeyDirectory::new("enclave-bad", &[]);
+        let keys = key_directory("enclave-bad", &[]);
         let (enclave, config) = enclave_with_a_key();
         let load = |config: &Config, enclave: &Arc<FakeEnclaveKeys>| {
             load_keys_with_devices(
                 config,
-                &keys.0,
+                keys.path(),
                 &no_authenticator,
                 &|| Err(TpmFailure::NoTpm("none on test".to_owned())),
                 &enclave_of(enclave),
@@ -771,7 +751,7 @@ mod tests {
 
     #[test]
     fn a_configuration_without_a_secure_enclave_key_never_asks_for_an_enclave() {
-        let keys = KeyDirectory::new("enclave-lazy", &["id_ed25519_plain"]);
+        let keys = key_directory("enclave-lazy", &["id_ed25519_plain"]);
         let config =
             config("[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n");
         let asked = std::cell::Cell::new(false);
@@ -782,7 +762,7 @@ mod tests {
 
         let loaded = load_keys_with_devices(
             &config,
-            &keys.0,
+            keys.path(),
             &no_authenticator,
             &|| Err(TpmFailure::NoTpm("none on test".to_owned())),
             &asking,
@@ -794,12 +774,12 @@ mod tests {
 
     #[test]
     fn a_tpm_key_loads_as_a_key_the_tpm_signs_with() {
-        let keys = KeyDirectory::new("tpm-load", &[]);
+        let keys = key_directory("tpm-load", &[]);
         let (store, config) = tpm_with_a_key();
 
         let loaded = load_keys_with_devices(
             &config,
-            &keys.0,
+            keys.path(),
             &no_authenticator,
             &tpm_of(&store),
             &no_enclave,
@@ -822,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_machine_without_a_tpm_reports_why_for_each_tpm_key_and_serves_the_rest() {
-        let keys = KeyDirectory::new("tpm-none", &["id_ed25519_plain"]);
+        let keys = key_directory("tpm-none", &["id_ed25519_plain"]);
         let (_, tpm_config) = tpm_with_a_key();
         let mut config = tpm_config;
         config.keys.extend(
@@ -836,7 +816,7 @@ mod tests {
 
         let loaded = load_keys_with_devices(
             &config,
-            &keys.0,
+            keys.path(),
             &no_authenticator,
             &tpm_of(&store),
             &no_enclave,
@@ -857,13 +837,13 @@ mod tests {
 
     #[test]
     fn a_tpm_key_the_provider_lacks_or_would_export_or_replaced_is_a_problem_not_a_key() {
-        let keys = KeyDirectory::new("tpm-bad", &[]);
+        let keys = key_directory("tpm-bad", &[]);
 
         let (store, config) = tpm_with_a_key();
         let _ = store.delete_key(TPM_KEY_NAME);
         let loaded = load_keys_with_devices(
             &config,
-            &keys.0,
+            keys.path(),
             &no_authenticator,
             &tpm_of(&store),
             &no_enclave,
@@ -882,7 +862,7 @@ mod tests {
         });
         let loaded = load_keys_with_devices(
             &config,
-            &keys.0,
+            keys.path(),
             &no_authenticator,
             &tpm_of(&store),
             &no_enclave,
@@ -898,7 +878,7 @@ mod tests {
         store.replace_the_key_named(TPM_KEY_NAME);
         let loaded = load_keys_with_devices(
             &config,
-            &keys.0,
+            keys.path(),
             &no_authenticator,
             &tpm_of(&store),
             &no_enclave,
@@ -936,7 +916,7 @@ mod tests {
 
     #[test]
     fn a_configuration_without_a_tpm_key_never_asks_for_a_tpm() {
-        let keys = KeyDirectory::new("tpm-lazy", &["id_ed25519_plain"]);
+        let keys = key_directory("tpm-lazy", &["id_ed25519_plain"]);
         let config =
             config("[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n");
         let asked = std::cell::Cell::new(false);
@@ -946,7 +926,7 @@ mod tests {
         };
 
         let loaded =
-            load_keys_with_devices(&config, &keys.0, &no_authenticator, &asking, &no_enclave);
+            load_keys_with_devices(&config, keys.path(), &no_authenticator, &asking, &no_enclave);
 
         assert_eq!(loaded.entries.len(), 1);
         assert!(!asked.get(), "(TPM): expected it not asked for | received: asked");
@@ -969,16 +949,20 @@ mod tests {
 
     #[test]
     fn the_certificate_beside_a_key_file_is_served_with_it_and_no_file_means_none() {
-        let keys = KeyDirectory::new("beside", &["id_ed25519", "id_ed25519_plain"]);
+        let keys = key_directory("beside", &["id_ed25519", "id_ed25519_plain"]);
         let config = config(
             "[keys.work]\npath = \"~/id_ed25519\"\n\n[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n",
         );
-        let work_blob = load_file_keys(&config, &keys.0, &keys.0).entries[0].public.blob.clone();
+        let work_blob =
+            load_file_keys(&config, keys.path(), keys.path()).entries[0].public.blob.clone();
         let spec = CertificateSpec { key_id: "work cert".into(), ..CertificateSpec::default() };
-        fs::write(keys.0.join("id_ed25519-cert.pub"), certificate_line_for_blob(&work_blob, &spec))
-            .unwrap();
+        fs::write(
+            keys.path().join("id_ed25519-cert.pub"),
+            certificate_line_for_blob(&work_blob, &spec),
+        )
+        .unwrap();
 
-        let loaded = load_file_keys(&config, &keys.0, &keys.0);
+        let loaded = load_file_keys(&config, keys.path(), keys.path());
 
         assert!(loaded.problems.is_empty(), "received: {:?}", loaded.problems);
         assert_eq!(found(&certificate_of(&loaded.entries[0])).key_id, "work cert");
@@ -991,19 +975,22 @@ mod tests {
 
     #[test]
     fn the_certificate_setting_names_the_file_and_beats_the_convention() {
-        let keys = KeyDirectory::new("named", &["id_ed25519"]);
+        let keys = key_directory("named", &["id_ed25519"]);
         let config =
             config("[keys.work]\npath = \"~/id_ed25519\"\ncertificate = \"~/issued/work.pub\"\n");
-        let blob = load_file_keys(&config, &keys.0, &keys.0).entries[0].public.blob.clone();
-        fs::create_dir_all(keys.0.join("issued")).unwrap();
+        let blob = load_file_keys(&config, keys.path(), keys.path()).entries[0].public.blob.clone();
+        fs::create_dir_all(keys.path().join("issued")).unwrap();
         let named = CertificateSpec { key_id: "named".into(), ..CertificateSpec::default() };
         let beside = CertificateSpec { key_id: "beside".into(), ..CertificateSpec::default() };
-        fs::write(keys.0.join("issued/work.pub"), certificate_line_for_blob(&blob, &named))
+        fs::write(keys.path().join("issued/work.pub"), certificate_line_for_blob(&blob, &named))
             .unwrap();
-        fs::write(keys.0.join("id_ed25519-cert.pub"), certificate_line_for_blob(&blob, &beside))
-            .unwrap();
+        fs::write(
+            keys.path().join("id_ed25519-cert.pub"),
+            certificate_line_for_blob(&blob, &beside),
+        )
+        .unwrap();
 
-        let loaded = load_file_keys(&config, &keys.0, &keys.0);
+        let loaded = load_file_keys(&config, keys.path(), keys.path());
 
         assert_eq!(
             found(&certificate_of(&loaded.entries[0])).key_id,
@@ -1014,11 +1001,11 @@ mod tests {
 
     #[test]
     fn a_named_certificate_that_is_missing_is_reported_and_the_key_is_still_served() {
-        let keys = KeyDirectory::new("named-missing", &["id_ed25519"]);
+        let keys = key_directory("named-missing", &["id_ed25519"]);
         let config =
             config("[keys.work]\npath = \"~/id_ed25519\"\ncertificate = \"~/gone-cert.pub\"\n");
 
-        let loaded = load_file_keys(&config, &keys.0, &keys.0);
+        let loaded = load_file_keys(&config, keys.path(), keys.path());
 
         assert!(loaded.problems.is_empty(), "(problems): a bad certificate is not a key problem");
         assert_eq!(loaded.entries.len(), 1, "(entries): expected the plain key served");
@@ -1031,21 +1018,21 @@ mod tests {
 
     #[test]
     fn a_certificate_of_another_key_beside_a_key_file_is_unusable_and_not_offered() {
-        let keys = KeyDirectory::new("other", &["id_ed25519", "id_ed25519_plain"]);
+        let keys = key_directory("other", &["id_ed25519", "id_ed25519_plain"]);
         let config = config("[keys.work]\npath = \"~/id_ed25519\"\n");
         let other_blob = {
             let other = self::config(
                 "[keys.other]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n",
             );
-            load_file_keys(&other, &keys.0, &keys.0).entries[0].public.blob.clone()
+            load_file_keys(&other, keys.path(), keys.path()).entries[0].public.blob.clone()
         };
         fs::write(
-            keys.0.join("id_ed25519-cert.pub"),
+            keys.path().join("id_ed25519-cert.pub"),
             certificate_line_for_blob(&other_blob, &CertificateSpec::default()),
         )
         .unwrap();
 
-        let loaded = load_file_keys(&config, &keys.0, &keys.0);
+        let loaded = load_file_keys(&config, keys.path(), keys.path());
 
         let reading = certificate_of(&loaded.entries[0]);
         assert!(

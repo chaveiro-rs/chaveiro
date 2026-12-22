@@ -585,7 +585,7 @@ pub(crate) mod tests {
     use std::fs;
 
     use super::*;
-    use crate::test_support::TestDirectory;
+    use crate::test_support::ScratchDirectory;
 
     /// What a fake path holds: its fingerprint, the stamp a look sees, and whether it is a
     /// script (any other fake file is an ELF program); or the error that opening it gives.
@@ -722,7 +722,7 @@ pub(crate) mod tests {
             return;
         }
 
-        let links = TestDirectory::new("helper-lookup-through-a-link");
+        let links = ScratchDirectory::created("helper-lookup-through-a-link");
         let link = links.path().join("chaveiro-agent");
         let real = std::env::current_exe().unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
@@ -836,7 +836,7 @@ pub(crate) mod tests {
     /// `FileStamp` has no other constructor, and what a stamp holds is the system's own
     /// reading of a file.
     pub(crate) fn fingerprint_of_a_file(
-        directory: &TestDirectory,
+        directory: &ScratchDirectory,
         name: &str,
         content: &[u8],
     ) -> HelperFingerprint {
@@ -859,7 +859,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_program_that_is_as_recorded_is_started_and_nothing_is_audited() {
-        let directory = TestDirectory::new("guard-same");
+        let directory = ScratchDirectory::created("guard-same");
         let program = PathBuf::from("/install/chaveiro-prompt");
         let files = Arc::new(FakeHelperFiles::default());
         let audit = Arc::new(CollectedAudit::default());
@@ -874,7 +874,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_program_whose_content_changed_is_refused_audited_and_reported() {
-        let directory = TestDirectory::new("guard-content");
+        let directory = ScratchDirectory::created("guard-content");
         let program = PathBuf::from("/install/chaveiro-gui");
         let files = Arc::new(FakeHelperFiles::default());
         let audit = Arc::new(CollectedAudit::default());
@@ -909,7 +909,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_program_put_back_is_started_again_and_the_problem_goes() {
-        let directory = TestDirectory::new("guard-restored");
+        let directory = ScratchDirectory::created("guard-restored");
         let program = PathBuf::from("/install/chaveiro-prompt");
         let files = Arc::new(FakeHelperFiles::default());
         let audit = Arc::new(CollectedAudit::default());
@@ -926,7 +926,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_program_that_was_not_there_at_the_start_is_not_started_when_it_appears() {
-        let directory = TestDirectory::new("guard-late");
+        let directory = ScratchDirectory::created("guard-late");
         let program = PathBuf::from("/install/chaveiro-prompt");
         let files = Arc::new(FakeHelperFiles::default());
         let audit = Arc::new(CollectedAudit::default());
@@ -950,7 +950,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_program_that_is_gone_is_refused_and_one_that_cannot_be_opened_is_not_a_change() {
-        let directory = TestDirectory::new("guard-gone");
+        let directory = ScratchDirectory::created("guard-gone");
         let program = PathBuf::from("/install/chaveiro-prompt");
         let files = Arc::new(FakeHelperFiles::default());
         let audit = Arc::new(CollectedAudit::default());
@@ -970,7 +970,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_script_is_checked_but_not_handed_over_to_start_from() {
-        let directory = TestDirectory::new("guard-script");
+        let directory = ScratchDirectory::created("guard-script");
         let program = PathBuf::from("/install/prompter-wrapper");
         let files = Arc::new(FakeHelperFiles::default());
         let audit = Arc::new(CollectedAudit::default());
@@ -981,7 +981,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_look_reports_a_change_before_any_launch() {
-        let directory = TestDirectory::new("guard-look");
+        let directory = ScratchDirectory::created("guard-look");
         let program = PathBuf::from("/install/chaveiro-prompt");
         let files = Arc::new(FakeHelperFiles::default());
         let audit = Arc::new(CollectedAudit::default());
@@ -1156,7 +1156,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_system_finds_a_program_in_the_users_own_temporary_directory_writable() {
-        let directory = TestDirectory::new("install-real");
+        let directory = ScratchDirectory::created("install-real");
         let program = directory.path().join("chaveiro-prompt");
         fs::write(&program, b"program").unwrap();
         let warnings = install_warnings(&SystemInstallAccess, std::slice::from_ref(&program));
@@ -1170,7 +1170,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_real_files_are_read_and_a_replacement_is_refused() {
-        let directory = TestDirectory::new("guard-real");
+        let directory = ScratchDirectory::created("guard-real");
         let program = directory.path().join("chaveiro-prompt");
         fs::write(&program, b"program A").unwrap();
         let audit = Arc::new(CollectedAudit::default());
@@ -1230,7 +1230,7 @@ pub(crate) mod tests {
      {
         use chaveiro_platform::process::ChildRequest;
 
-        let directory = TestDirectory::new("guard-rename-over");
+        let directory = ScratchDirectory::created("guard-rename-over");
         let program = directory.path().join("chaveiro-prompt");
         install_shell_at(&program);
         let (guard, audit) = real_guard(&program);
@@ -1269,7 +1269,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_recorded_helper_written_in_place_is_still_refused_with_helper_changed() {
-        let directory = TestDirectory::new("guard-in-place");
+        let directory = ScratchDirectory::created("guard-in-place");
         let program = directory.path().join("chaveiro-gui");
         install_shell_at(&program);
         let (guard, audit) = real_guard(&program);
@@ -1303,7 +1303,7 @@ pub(crate) mod tests {
     fn a_helper_the_user_cannot_read_and_owns_is_not_recorded_and_is_reported() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        let directory = TestDirectory::new("guard-unreadable");
+        let directory = ScratchDirectory::created("guard-unreadable");
         let program = directory.path().join("chaveiro-prompt");
         install_shell_at(&program);
         fs::set_permissions(&program, fs::Permissions::from_mode(0o111)).unwrap();
@@ -1345,7 +1345,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_script_is_not_held_so_a_rename_over_it_is_refused() {
-        let directory = TestDirectory::new("guard-script-rename");
+        let directory = ScratchDirectory::created("guard-script-rename");
         let program = directory.path().join("my-prompter");
         fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
         let (guard, audit) = real_guard(&program);
@@ -1364,7 +1364,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_prompter_that_is_neither_elf_nor_script_is_checked_and_started_by_its_path() {
-        let directory = TestDirectory::new("guard-binfmt-by-path");
+        let directory = ScratchDirectory::created("guard-binfmt-by-path");
         let program = directory.path().join("my-prompter.exe");
         fs::write(&program, NEITHER_ELF_NOR_SCRIPT).unwrap();
         let (guard, audit) = real_guard(&program);
@@ -1397,7 +1397,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_rename_over_a_prompter_that_is_neither_elf_nor_script_is_refused() {
-        let directory = TestDirectory::new("guard-binfmt-rename");
+        let directory = ScratchDirectory::created("guard-binfmt-rename");
         let program = directory.path().join("my-prompter.exe");
         fs::write(&program, NEITHER_ELF_NOR_SCRIPT).unwrap();
         let (guard, audit) = real_guard(&program);
@@ -1423,7 +1423,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_prompter_that_is_an_elf_file_for_another_architecture_is_started_by_its_path() {
-        let directory = TestDirectory::new("guard-foreign-elf");
+        let directory = ScratchDirectory::created("guard-foreign-elf");
         let program = directory.path().join("my-prompter");
         fs::write(&program, elf_for_another_architecture()).unwrap();
         let (guard, audit) = real_guard(&program);
@@ -1451,7 +1451,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_bundled_helpers_and_a_native_elf_prompter_are_still_started_from_the_held_descriptor() {
-        let directory = TestDirectory::new("guard-binfmt-held");
+        let directory = ScratchDirectory::created("guard-binfmt-held");
         let other = directory.path().join("chaveiro-prompt");
         fs::write(&other, NEITHER_ELF_NOR_SCRIPT).unwrap();
         let foreign = directory.path().join("chaveiro-gui");
@@ -1524,7 +1524,7 @@ pub(crate) mod tests {
             eprintln!("(binfmt_misc): skipped, a registration needs root and binfmt_misc mounted");
             return;
         };
-        let directory = TestDirectory::new("guard-binfmt-real");
+        let directory = ScratchDirectory::created("guard-binfmt-real");
         let program = directory.path().join("my-prompter");
         fs::write(&program, format!("{magic}\nexit 7\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1586,7 +1586,7 @@ pub(crate) mod tests {
     #[cfg(all(unix, not(target_os = "linux")))]
     #[test]
     fn without_a_descriptor_a_rename_over_a_recorded_helper_is_refused() {
-        let directory = TestDirectory::new("guard-rename-no-descriptor");
+        let directory = ScratchDirectory::created("guard-rename-no-descriptor");
         let program = directory.path().join("chaveiro-prompt");
         install_shell_at(&program);
         let (guard, audit) = real_guard(&program);

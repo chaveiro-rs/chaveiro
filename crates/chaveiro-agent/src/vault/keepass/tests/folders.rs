@@ -14,10 +14,10 @@ use chaveiro_proto::{ErrorCode, Request, Response, VaultFolder, VaultFolderWritt
 use chaveiro_ssh::agent::Requester;
 
 use super::*;
-use crate::control::{Caller, respond};
+use crate::control::respond;
 use crate::daemon::tests::{KEEPASS_VAULT_SECTION, Sandbox, config_with_key};
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
 use crate::vault::{Deletion, WriteError};
 
 /// What the database written here holds:
@@ -206,15 +206,7 @@ impl FolderDaemon {
 
     pub(super) fn call(&self, request: &Request) -> Response {
         let requester = Requester::default();
-        let caller = Caller {
-            requester: &requester,
-            hung_up: &|| false,
-            terminal: None,
-            window: false,
-            vault: None,
-            audit_vault: None,
-        };
-        respond(self.daemon.state(), request, &caller)
+        respond(self.daemon.state(), request, &client_caller(&requester))
     }
 
     /// The audit records of writes.

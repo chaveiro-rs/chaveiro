@@ -84,6 +84,27 @@ impl Listener {
 /// hangs with every pipe instance taken (Windows) or its queue full (Unix).
 pub const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
+/// A listener that takes no connection, as a hung one leaves its endpoint: every later
+/// connect waits (Windows, Linux) or is refused at once (macOS). Test support, for the
+/// tests of a caller's limit.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+pub struct HungListener {
+    _inner: sys::HungListener,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl HungListener {
+    /// Listens on `endpoint` and takes all the room there is for a connection.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Listener::bind`], and of the connection that fills a named pipe.
+    pub fn bind(endpoint: &Endpoint) -> io::Result<Self> {
+        sys::HungListener::bind(endpoint).map(|inner| Self { _inner: inner })
+    }
+}
+
 /// One connection.
 #[derive(Debug)]
 pub struct Stream {
@@ -100,7 +121,17 @@ impl Stream {
     /// listens, [`io::ErrorKind::PermissionDenied`] when the listener belongs to another
     /// user, and [`io::ErrorKind::TimedOut`] when it took no connection in time.
     pub fn connect(endpoint: &Endpoint) -> io::Result<Self> {
-        sys::Stream::connect(endpoint, CONNECT_WAIT).map(|inner| Self { inner })
+        Self::connect_within(endpoint, CONNECT_WAIT)
+    }
+
+    /// [`Stream::connect`], waiting at most `wait`: for a caller with a deadline of its
+    /// own. A zero `wait` gives a busy listener no time.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Stream::connect`].
+    pub fn connect_within(endpoint: &Endpoint, wait: Duration) -> io::Result<Self> {
+        sys::Stream::connect(endpoint, wait).map(|inner| Self { inner })
     }
 
     /// Identifies the process on the other end. Call it on an accepted connection, right
@@ -443,6 +474,40 @@ pub(crate) mod tests {
             matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused),
             "(connect error): expected NotFound | ConnectionRefused | received: {error:?}"
         );
+    }
+
+    // Not on macOS, which refuses a connect to a full queue at once.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn connect_within_gives_up_on_a_hung_listener_at_the_callers_limit() {
+        let endpoint = unique_endpoint("hung-limit");
+        let hung = HungListener::bind(&endpoint).unwrap();
+
+        for wait in [Duration::from_millis(300), Duration::ZERO] {
+            let (answer, answered) = std::sync::mpsc::channel();
+            let target = endpoint.clone();
+            let started = Instant::now();
+            thread::spawn(move || answer.send(Stream::connect_within(&target, wait).map(drop)));
+            let error = answered
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|_| {
+                    panic!("(connect_within {wait:?}): expected an answer within 5s")
+                })
+                .unwrap_err();
+
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::TimedOut,
+                "(connect_within {wait:?} to a hung listener): received: {error:?}"
+            );
+            assert!(
+                started.elapsed() >= wait,
+                "(connect_within {wait:?}): expected the whole wait | received: {:?}",
+                started.elapsed()
+            );
+        }
+        drop(hung);
+        remove(&endpoint);
     }
 
     #[test]

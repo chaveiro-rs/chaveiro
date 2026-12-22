@@ -1022,9 +1022,9 @@ pub(crate) mod tests {
 
         use crate::helpers::tests::CollectedAudit;
         use crate::helpers::{HelperGuard, SystemHelperFiles};
-        use crate::test_support::TestDirectory;
+        use crate::test_support::ScratchDirectory;
 
-        let directory = TestDirectory::new("window-changed");
+        let directory = ScratchDirectory::created("window-changed");
         let program = directory.path().join("chaveiro-gui");
         std::fs::write(&program, b"window A").unwrap();
         let audit = Arc::new(CollectedAudit::default());
@@ -1064,9 +1064,9 @@ pub(crate) mod tests {
 
         use crate::helpers::tests::CollectedAudit;
         use crate::helpers::{HelperGuard, SystemHelperFiles};
-        use crate::test_support::TestDirectory;
+        use crate::test_support::ScratchDirectory;
 
-        let directory = TestDirectory::new("window-path-gone");
+        let directory = ScratchDirectory::created("window-path-gone");
         let program = directory.path().join("chaveiro-gui");
         std::fs::copy("/bin/sh", &program).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();

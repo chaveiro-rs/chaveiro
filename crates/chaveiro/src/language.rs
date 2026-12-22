@@ -60,27 +60,9 @@ pub fn select_process_language() -> Language {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use chaveiro_platform::scratch_directory::ScratchDirectory;
 
     use super::*;
-
-    /// A directory of its own under the system's temporary one, removed on drop.
-    struct ScratchDirectory(PathBuf);
-
-    impl ScratchDirectory {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("chaveiro-language-{name}-{}", std::process::id()));
-            std::fs::create_dir_all(&path).expect("(scratch directory): expected it created");
-            Self(path)
-        }
-    }
-
-    impl Drop for ScratchDirectory {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn the_agent_table_names_the_language_in_any_spelling_of_its_tag() {
@@ -122,21 +104,21 @@ mod tests {
 
     #[test]
     fn a_file_gives_its_language_and_a_missing_one_gives_none() {
-        let directory = ScratchDirectory::new("file");
-        let present = directory.0.join("config.toml");
+        let directory = ScratchDirectory::created("language-file");
+        let present = directory.path().join("config.toml");
         std::fs::write(&present, "[agent]\nlanguage = \"pt-BR\"\n")
             .expect("(config file): expected it written");
 
         assert_eq!(language_in_config_file(&present), Some(Language::BrazilianPortuguese));
-        assert_eq!(language_in_config_file(&directory.0.join("absent.toml")), None);
+        assert_eq!(language_in_config_file(&directory.path().join("absent.toml")), None);
         // A directory in place of the file is unreadable, not an error.
-        assert_eq!(language_in_config_file(&directory.0), None);
+        assert_eq!(language_in_config_file(directory.path()), None);
     }
 
     #[test]
     fn the_language_comes_from_the_configuration_file_of_the_paths_in_use() {
-        let directory = ScratchDirectory::new("paths");
-        let paths = Paths::sandboxed(&directory.0, "language-paths")
+        let directory = ScratchDirectory::created("language-paths");
+        let paths = Paths::sandboxed(directory.path(), "language-paths")
             .expect("(scratch paths): expected an absolute directory");
         assert_eq!(configured_language(&paths), None, "(no file yet): expected none");
 
