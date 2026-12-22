@@ -1185,6 +1185,30 @@ msgstr "Área de transferência"
 msgid "Screen capture"
 msgstr "Captura de tela"
 
+msgid "Approval program"
+msgstr "Programa de aprovação"
+
+msgid "Update check"
+msgstr "Busca de atualizações"
+
+msgid "Update channel"
+msgstr "Canal de atualizações"
+
+msgid "Update install"
+msgstr "Instalação de atualizações"
+
+msgid "Vault source"
+msgstr "Origem do cofre"
+
+msgid "Quick unlock lasts"
+msgstr "Desbloqueio rápido dura"
+
+msgid "Quick unlock after restart"
+msgstr "Desbloqueio rápido após reiniciar"
+
+msgid "Login password unlock"
+msgstr "Desbloqueio com senha de login"
+
 msgid "screen lock"
 msgstr "bloqueio de tela"
 
@@ -1215,8 +1239,31 @@ msgstr "até sair da sessão"
 msgid "never locks"
 msgstr "nunca bloqueia"
 
+msgid "on"
+msgstr "ativado"
+
+msgid "off"
+msgstr "desativado"
+
+msgctxt "update channel"
+msgid "stable"
+msgstr "estável"
+
+msgctxt "update channel"
+msgid "beta"
+msgstr "beta"
+
+msgid "asks first"
+msgstr "pergunta antes"
+
+msgid "on its own, while locked"
+msgstr "sozinha, com o cofre bloqueado"
+
 msgid "nothing"
 msgstr "nada"
+
+msgid "the bundled dialog"
+msgstr "o diálogo incluído"
 
 msgid "this computer"
 msgstr "este computador"
