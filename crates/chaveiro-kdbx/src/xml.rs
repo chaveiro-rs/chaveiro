@@ -430,6 +430,9 @@ fn parse_attribute(text: &str) -> Result<((&str, XmlText<'_>), &str), KdbxError>
 }
 
 /// Resolves references and line endings in character data or an attribute value.
+///
+/// An error never quotes the text: it reaches the log, and the text may be a note or a
+/// password the database does not protect.
 fn decode(raw: &str) -> Result<XmlText<'_>, KdbxError> {
     if !raw.contains(['&', '\r']) {
         return Ok(XmlText::Borrowed(raw));
@@ -450,7 +453,7 @@ fn decode(raw: &str) -> Result<XmlText<'_>, KdbxError> {
             return Err(KdbxError::corrupt(
                 "XML reference",
                 "&name; or &#number; with a closing ;",
-                format!("{:?}", tail.chars().take(10).collect::<String>()),
+                format!("an & with no ; in the next {} bytes", MAX_ENTITY_BODY + 1),
             ));
         };
         let (body, after) = body_and_rest.split_at(semicolon);
@@ -494,7 +497,7 @@ fn resolve_reference(body: &str) -> Result<char, KdbxError> {
         KdbxError::corrupt(
             "XML reference",
             "lt, gt, amp, quot, apos or a valid character number",
-            format!("&{body};"),
+            "another reference",
         )
     })
 }
@@ -630,15 +633,34 @@ mod tests {
     }
 
     #[test]
-    fn an_undefined_entity_is_refused_with_its_name() {
+    fn an_undefined_entity_is_refused() {
         let error = events("<a>&x;</a>").unwrap_err();
         assert_eq!(
             error.to_string(),
-            "(XML reference): expected lt, gt, amp, quot, apos or a valid character number | received: &x;"
+            "(XML reference): expected lt, gt, amp, quot, apos or a valid character number | received: another reference"
         );
         assert!(events("<a>&#0;</a>").is_err(), "NUL is not a character");
         assert!(events("<a>&#xD800;</a>").is_err(), "a surrogate is not a character");
         assert!(events("<a>&amp</a>").is_err(), "a reference needs its semicolon");
+    }
+
+    #[test]
+    fn a_malformed_reference_does_not_put_the_text_around_it_in_the_error() {
+        for text in ["hunter2&s3cr3t-tail", "hunter2&s3cr3t;tail", "hunter2&#s3cr3;tail"] {
+            for doc in [format!("<a>{text}</a>"), format!("<a b=\"{text}\"/>")] {
+                let error = events(&doc).unwrap_err().to_string();
+                assert!(
+                    error.starts_with("(XML reference): "),
+                    "({doc}): expected the reference refused | received: {error}"
+                );
+                for part in ["hunter2", "s3cr3", "tail"] {
+                    assert!(
+                        !error.contains(part),
+                        "({doc}): expected no {part:?} in the error | received: {error}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
