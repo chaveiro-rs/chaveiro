@@ -9,59 +9,28 @@
 //! `kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM` wraps a session key
 //! to the public half; `SecKeyCreateDecryptedData` asks the enclave to unwrap it.
 //!
-//! The CoreFoundation calls it shares with the SSH keys of the enclave are in
-//! `crate::corefoundation`; the Security framework's surface is a handful of functions and
-//! constants, as in `credentials::keychain`.
+//! The calls it shares with the SSH keys of the enclave are in `crate::sec_key` and
+//! `crate::corefoundation`.
 
 #![allow(unsafe_code)]
 // The framework's own names, kept as they are so they can be searched for in Apple's docs.
 #![allow(non_upper_case_globals)]
 
-use std::ffi::c_void;
-use std::ptr;
-
 use chaveiro_core::seal::SealError;
 use chaveiro_core::secret::SecretBytes;
 
 use super::{BACKEND, EnclaveKey, SecureEnclave};
-use crate::corefoundation::{
-    CFDataRef, CFDictionaryRef, CFErrorRef, CFStringRef, CfFailure, Owned, SecretData, bytes, data,
-    dictionary, kCFBooleanFalse, number,
+use crate::corefoundation::{CfFailure, Owned, data, dictionary, kCFBooleanFalse, number};
+use crate::sec_key::{
+    copy_public_key, create_random_key, ecies_decrypt, ecies_encrypt, kSecAttrIsPermanent,
+    kSecAttrKeySizeInBits, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom, kSecAttrTokenID,
+    kSecAttrTokenIDSecureEnclave, kSecPrivateKeyAttrs,
 };
-
-type SecKeyRef = *const c_void;
 
 impl From<CfFailure> for SealError {
     fn from(failure: CfFailure) -> Self {
         Self::Backend { backend: BACKEND, step: failure.step, detail: failure.detail }
     }
-}
-
-#[link(name = "Security", kind = "framework")]
-unsafe extern "C" {
-    static kSecAttrKeyType: CFStringRef;
-    static kSecAttrKeyTypeECSECPrimeRandom: CFStringRef;
-    static kSecAttrKeySizeInBits: CFStringRef;
-    static kSecAttrTokenID: CFStringRef;
-    static kSecAttrTokenIDSecureEnclave: CFStringRef;
-    static kSecPrivateKeyAttrs: CFStringRef;
-    static kSecAttrIsPermanent: CFStringRef;
-    static kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM: CFStringRef;
-
-    fn SecKeyCreateRandomKey(parameters: CFDictionaryRef, error: *mut CFErrorRef) -> SecKeyRef;
-    fn SecKeyCopyPublicKey(key: SecKeyRef) -> SecKeyRef;
-    fn SecKeyCreateEncryptedData(
-        key: SecKeyRef,
-        algorithm: CFStringRef,
-        plaintext: CFDataRef,
-        error: *mut CFErrorRef,
-    ) -> CFDataRef;
-    fn SecKeyCreateDecryptedData(
-        key: SecKeyRef,
-        algorithm: CFStringRef,
-        ciphertext: CFDataRef,
-        error: *mut CFErrorRef,
-    ) -> CFDataRef;
 }
 
 /// The Secure Enclave of this Mac.
@@ -78,6 +47,13 @@ struct SystemEnclaveKey {
     private: Owned,
     public: Owned,
 }
+
+// SAFETY: both are `SecKey`s, immutable once made; CoreFoundation's reference counting is
+// thread-safe and the Security framework documents `SecKey` operations as safe to call from
+// any thread.
+unsafe impl Send for SystemEnclaveKey {}
+// SAFETY: as above.
+unsafe impl Sync for SystemEnclaveKey {}
 
 impl SystemEnclaveKey {
     fn create() -> Result<Self, SealError> {
@@ -98,51 +74,30 @@ impl SystemEnclaveKey {
         };
         let parameters = dictionary(&entries)?;
 
-        let mut error: CFErrorRef = ptr::null();
-        // SAFETY: `parameters` is a valid dictionary and `error` a writable out pointer; the
-        // result follows the Create rule, and so does an error it sets.
-        let private = unsafe { SecKeyCreateRandomKey(parameters.0, &raw mut error) };
-        let private = Owned::new(private, "create a key in the Secure Enclave", error)?;
-        // SAFETY: `private` is a valid SecKey; the result follows the Copy rule.
-        let public = unsafe { SecKeyCopyPublicKey(private.0) };
-        let public = Owned::new(public, "copy the Secure Enclave key's public half", ptr::null())?;
+        // SAFETY: `dictionary` made `parameters`.
+        let private =
+            unsafe { create_random_key(&parameters, "create a key in the Secure Enclave") }?;
+        // SAFETY: a SecKey just made.
+        let public =
+            unsafe { copy_public_key(&private, "copy the Secure Enclave key's public half") }?;
         Ok(Self { private, public })
     }
 }
 
 impl EnclaveKey for SystemEnclaveKey {
     fn wrap(&self, key: &[u8]) -> Result<Vec<u8>, SealError> {
-        let plaintext = SecretData::copy_of(key, "copy the session key")?;
-        let mut error: CFErrorRef = ptr::null();
-        // SAFETY: the key, the algorithm constant and the data are valid objects, `error` a
-        // writable out pointer; the result and an error follow the Create rule.
+        // SAFETY: `public` holds the SecKey `create` copied.
         let wrapped = unsafe {
-            SecKeyCreateEncryptedData(
-                self.public.0,
-                kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM,
-                plaintext.0.0,
-                &raw mut error,
-            )
-        };
-        let wrapped = Owned::new(wrapped, "wrap the session key", error)?;
-        Ok(bytes(&wrapped).to_vec())
+            ecies_encrypt(&self.public, key, "copy the session key", "wrap the session key")
+        }?;
+        Ok(wrapped)
     }
 
     fn unwrap(&self, wrapped: &[u8]) -> Result<SecretBytes, SealError> {
-        let ciphertext = data(wrapped, "decrypt the session key in the Secure Enclave")?;
-        let mut error: CFErrorRef = ptr::null();
-        // SAFETY: as in `wrap`, with the private key, which the enclave uses.
-        let opened = unsafe {
-            SecKeyCreateDecryptedData(
-                self.private.0,
-                kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM,
-                ciphertext.0,
-                &raw mut error,
-            )
-        };
-        let opened =
-            SecretData(Owned::new(opened, "decrypt the session key in the Secure Enclave", error)?);
-        Ok(SecretBytes::new(bytes(&opened.0).to_vec()))
+        let step = "decrypt the session key in the Secure Enclave";
+        let ciphertext = data(wrapped, step)?;
+        // SAFETY: `private` holds the SecKey `create` made and `data` gave a CFData.
+        Ok(unsafe { ecies_decrypt(&self.private, &ciphertext, step) }?)
     }
 }
 

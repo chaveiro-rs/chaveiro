@@ -31,3 +31,28 @@ pub mod relay;
 pub mod service;
 #[cfg(test)]
 mod test_support;
+
+use std::io::{self, Write};
+
+/// Writes `body` as one ssh-agent frame, in one write with its length.
+fn write_frame(stream: &mut impl Write, body: &[u8]) -> io::Result<()> {
+    let length = u32::try_from(body.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame over 4 GiB"))?;
+    let mut frame = Vec::with_capacity(4 + body.len());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(body);
+    stream.write_all(&frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_is_the_body_behind_its_length() {
+        let mut written = Vec::new();
+        write_frame(&mut written, &[11, 12]).unwrap();
+        write_frame(&mut written, &[]).unwrap();
+        assert_eq!(written, [0, 0, 0, 2, 11, 12, 0, 0, 0, 0]);
+    }
+}

@@ -39,6 +39,8 @@ ssh-key = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# The scratch directories of the tests.
+chaveiro-platform = { workspace = true, features = ["test-support"] }
 # The allocator of the test that looks for a PIN left in freed memory.
 chaveiro-test-alloc = { workspace = true }
 

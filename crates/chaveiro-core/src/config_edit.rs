@@ -208,14 +208,7 @@ fn entry_document(
     before: &Config,
     key: &EditedKey<'_>,
 ) -> Result<(DocumentMut, String), PolicyEditError> {
-    let parse = |text: &str| {
-        DocumentMut::from_str(text).map_err(|error| {
-            PolicyEditError::InvalidBefore(ConfigErrors(vec![crate::config::ConfigError {
-                location: "config".to_owned(),
-                message: error.to_string().trim_end().to_owned(),
-            }]))
-        })
-    };
+    let parse = |text: &str| parse_document(text).map_err(PolicyEditError::InvalidBefore);
     match key {
         EditedKey::File { name } => {
             let exists = before
@@ -265,20 +258,12 @@ fn entry_document(
             }
             let taken = |candidate: &str| before.keys.iter().any(|entry| entry.name == candidate);
             let name = entry_name_for(served_name, taken);
-            let newline = if uses_crlf(text) { "\r\n" } else { "\n" };
-            let mut appended = text.to_owned();
-            if !appended.is_empty() && !appended.ends_with('\n') {
-                appended.push_str(newline);
-            }
-            if !appended.is_empty() {
-                appended.push_str(newline);
-            }
-            appended.push_str(&format!("[keys.{name}]{newline}source = \"vault\"{newline}"));
+            let mut lines = vec!["source = \"vault\"".to_owned()];
             if let Some(vault) = vault {
-                appended.push_str(&format!("vault = {}{newline}", Value::from(*vault)));
+                lines.push(format!("vault = {}", Value::from(*vault)));
             }
-            appended.push_str(&format!("item_id = {}{newline}", Value::from(*item_id)));
-            Ok((parse(&appended)?, name))
+            lines.push(format!("item_id = {}", Value::from(*item_id)));
+            Ok((parse(&append_entry(text, &name, &lines))?, name))
         }
     }
 }
@@ -299,32 +284,15 @@ pub fn add_tpm_entry(
     key_name: &str,
     public_key: &str,
 ) -> Result<String, PolicyEditError> {
-    let before: Config = text.parse().map_err(PolicyEditError::InvalidBefore)?;
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-    {
-        return Err(PolicyEditError::InvalidName(name.to_owned()));
-    }
-    if before.keys.iter().any(|entry| entry.name == name) {
-        return Err(PolicyEditError::EntryExists(name.to_owned()));
-    }
-    let appended = append_entry(
-        text,
-        name,
-        &[
-            "source = \"tpm\"".to_owned(),
-            format!("key_name = {}", Value::from(key_name)),
-            format!("public_key = {}", Value::from(public_key)),
-        ],
-    );
-    let after: Config = appended.parse().map_err(PolicyEditError::InvalidAfter)?;
-    let written = after.keys.iter().find(|entry| entry.name == name).is_some_and(|entry| {
-        matches!(&entry.source, KeySource::Tpm { key_name: k, public_key: p, .. }
+    let lines = [
+        "source = \"tpm\"".to_owned(),
+        format!("key_name = {}", Value::from(key_name)),
+        format!("public_key = {}", Value::from(public_key)),
+    ];
+    add_device_entry(text, name, &lines, |source| {
+        matches!(source, KeySource::Tpm { key_name: k, public_key: p, .. }
             if k == key_name && p == public_key)
-    });
-    if !written {
-        return Err(not_loaded_as_written(name));
-    }
-    Ok(appended)
+    })
 }
 
 /// `text` with a `[keys.<name>]` table for a Secure Enclave key appended: its wrapped blob
@@ -340,6 +308,25 @@ pub fn add_enclave_entry(
     blob: &str,
     public_key: &str,
 ) -> Result<String, PolicyEditError> {
+    let lines = [
+        "source = \"secure-enclave\"".to_owned(),
+        format!("blob = {}", Value::from(blob)),
+        format!("public_key = {}", Value::from(public_key)),
+    ];
+    add_device_entry(text, name, &lines, |source| {
+        matches!(source, KeySource::SecureEnclave { blob: b, public_key: p, .. }
+            if b == blob && p == public_key)
+    })
+}
+
+/// `text` with the entry `name` of a key its device signs with appended, loaded again to
+/// check that `is_written` holds for what the agent would read.
+fn add_device_entry(
+    text: &str,
+    name: &str,
+    lines: &[String],
+    is_written: impl Fn(&KeySource) -> bool,
+) -> Result<String, PolicyEditError> {
     let before: Config = text.parse().map_err(PolicyEditError::InvalidBefore)?;
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
     {
@@ -348,20 +335,13 @@ pub fn add_enclave_entry(
     if before.keys.iter().any(|entry| entry.name == name) {
         return Err(PolicyEditError::EntryExists(name.to_owned()));
     }
-    let appended = append_entry(
-        text,
-        name,
-        &[
-            "source = \"secure-enclave\"".to_owned(),
-            format!("blob = {}", Value::from(blob)),
-            format!("public_key = {}", Value::from(public_key)),
-        ],
-    );
+    let appended = append_entry(text, name, lines);
     let after: Config = appended.parse().map_err(PolicyEditError::InvalidAfter)?;
-    let written = after.keys.iter().find(|entry| entry.name == name).is_some_and(|entry| {
-        matches!(&entry.source, KeySource::SecureEnclave { blob: b, public_key: p, .. }
-            if b == blob && p == public_key)
-    });
+    let written = after
+        .keys
+        .iter()
+        .find(|entry| entry.name == name)
+        .is_some_and(|entry| is_written(&entry.source));
     if !written {
         return Err(not_loaded_as_written(name));
     }
@@ -397,12 +377,7 @@ pub fn remove_entry(text: &str, name: &str) -> Result<String, PolicyEditError> {
     if !before.keys.iter().any(|entry| entry.name == name) {
         return Err(PolicyEditError::NoSuchEntry(name.to_owned()));
     }
-    let mut document = DocumentMut::from_str(text).map_err(|error| {
-        PolicyEditError::InvalidBefore(ConfigErrors(vec![crate::config::ConfigError {
-            location: "config".to_owned(),
-            message: error.to_string().trim_end().to_owned(),
-        }]))
-    })?;
+    let mut document = parse_document(text).map_err(PolicyEditError::InvalidBefore)?;
     let removed = document
         .get_mut("keys")
         .and_then(Item::as_table_like_mut)
@@ -416,6 +391,16 @@ pub fn remove_entry(text: &str, name: &str) -> Result<String, PolicyEditError> {
         return Err(not_loaded_as_written(name));
     }
     Ok(rewritten)
+}
+
+/// `text` as a document to edit, refused as a configuration that does not load is.
+pub(crate) fn parse_document(text: &str) -> Result<DocumentMut, ConfigErrors> {
+    DocumentMut::from_str(text).map_err(|error| {
+        ConfigErrors(vec![crate::config::ConfigError {
+            location: "config".to_owned(),
+            message: error.to_string().trim_end().to_owned(),
+        }])
+    })
 }
 
 /// The edit loaded, and gave something other than what it wrote.
@@ -596,6 +581,19 @@ origins = [ "local" ]
 path = "~/.ssh/id_infra"
 gate = "passphrase"
 "#;
+
+    #[test]
+    fn a_document_that_is_not_toml_is_refused_at_the_config() {
+        let refused = parse_document("[keys.a\n").unwrap_err().0;
+        assert_eq!(refused.len(), 1, "(refusals): expected one | received: {refused:?}");
+        assert_eq!(refused[0].location, "config");
+        assert!(
+            !refused[0].message.is_empty() && !refused[0].message.ends_with('\n'),
+            "(message): expected the parser's words, trimmed | received: {:?}",
+            refused[0].message
+        );
+        assert!(parse_document(COMMENTED).is_ok(), "(commented file): expected a document");
+    }
 
     #[test]
     fn a_changed_value_is_replaced_in_place_with_its_comment() {
@@ -1009,6 +1007,21 @@ gate = "passphrase"
                 Err(PolicyEditError::InvalidAfter(_))
             ),
             "(public key of another algorithm): expected InvalidAfter"
+        );
+    }
+
+    #[test]
+    fn a_device_entry_that_loads_as_another_than_asked_for_is_not_written() {
+        let lines = [
+            "source = \"tpm\"".to_owned(),
+            "key_name = \"chaveiro-ssh-user-laptop\"".to_owned(),
+            format!("public_key = \"{TPM_PUBLIC_KEY}\""),
+        ];
+        let refused = add_device_entry(COMMENTED, "laptop", &lines, |_| false);
+        assert_eq!(
+            refused,
+            Err(not_loaded_as_written("laptop")),
+            "(entry that reads back different): expected InvalidAfter"
         );
     }
 

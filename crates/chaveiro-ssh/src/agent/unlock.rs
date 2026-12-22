@@ -138,13 +138,7 @@ impl Agent {
             process: requester.process.as_ref().map(audit_process),
             ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Refused)
         };
-        let entry = self
-            .state()
-            .slots
-            .iter()
-            .find(|slot| slot.entry.name == name)
-            .map(|slot| Arc::clone(&slot.entry));
-        let Some(entry) = entry else {
+        let Some(entry) = self.entry_where(|entry| entry.name == name) else {
             return Err(self.refuse_unlock(event, KeyUnlockRefusal::UnknownKey));
         };
         event.subject_id = Some(entry.public.fingerprint.clone());
@@ -250,11 +244,7 @@ impl Agent {
         let mut state = self.state();
         let slot = state.slot_mut(entry)?;
         match &slot.retained {
-            Some(retained) if retained.expires_at.is_none_or(|expires_at| expires_at > now) => {
-                Some(
-                    retained.expires_at.map(|expires_at| expires_at.saturating_duration_since(now)),
-                )
-            }
+            Some(retained) if retained.is_live(now) => Some(retained.remaining(now)),
             Some(_) => {
                 slot.retained = None;
                 drop(state);

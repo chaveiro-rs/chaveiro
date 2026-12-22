@@ -10,11 +10,13 @@
 use std::fmt;
 
 use chaveiro_ssh_parse::SignFlags;
+use chaveiro_ssh_parse::wire::Writer;
 use signature::Verifier;
 use ssh_key::public::{EcdsaPublicKey, KeyData};
 use ssh_key::{PublicKey, Signature};
 
 use crate::key::{KeyError, PublicKeyInfo};
+use crate::security_key::mpint;
 use crate::security_key::pin::PinAsker;
 
 /// The public key of the SEC1 point `point` an ECDSA P-256 key of a device has. `what` names
@@ -41,6 +43,14 @@ pub(crate) fn ecdsa_p256_public_key(point: &[u8], what: &str) -> Result<PublicKe
         )));
     }
     PublicKeyInfo::new(&PublicKey::from(KeyData::Ecdsa(key)))
+}
+
+/// The blob of an SSH ECDSA signature (RFC 5656 section 3.1.2): `r` and `s`, unsigned and
+/// big-endian, each as an `mpint`.
+pub(crate) fn ecdsa_signature_blob(r: &[u8], s: &[u8]) -> Vec<u8> {
+    let mut blob = Vec::new();
+    Writer::new(&mut blob).string(&mpint(r)).string(&mpint(s));
+    blob
 }
 
 /// Checks `signature`, in SSH wire encoding, over `data` with the public key `listed`, as
@@ -169,6 +179,15 @@ pub(crate) mod ssh_keygen_interop;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ecdsa_blob_is_r_and_s_as_mpints() {
+        // The top bit of r is set, so it gains a zero byte; s loses its leading zero.
+        assert_eq!(
+            ecdsa_signature_blob(&[0x80, 0x01], &[0x00, 0x05]),
+            [0, 0, 0, 3, 0x00, 0x80, 0x01, 0, 0, 0, 1, 0x05]
+        );
+    }
 
     #[test]
     fn every_device_error_has_its_own_audit_reason_and_shows_its_message() {

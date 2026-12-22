@@ -10,6 +10,10 @@ readme = "README.md"
 keywords = ["password", "generator", "bitwarden", "random"]
 categories = ["cryptography", "authentication"]
 
+[features]
+# A scripted, predictable RNG for the tests of the crates that generate with this one.
+test-support = []
+
 [dependencies]
 rand_core = { workspace = true }
 zeroize = { workspace = true }

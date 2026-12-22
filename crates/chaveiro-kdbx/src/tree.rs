@@ -202,13 +202,19 @@ impl Element {
 
     /// The text of the element: its character data pieces joined.
     pub(crate) fn text(&self) -> String {
-        self.children
-            .iter()
-            .filter_map(|node| match node {
-                Node::Text(text) => Some(text.as_str()),
-                Node::Element(_) => None,
-            })
-            .collect()
+        self.text_pieces().collect()
+    }
+
+    /// The length of [`Element::text`] in bytes, without copying what may be a secret.
+    pub(crate) fn text_len(&self) -> usize {
+        self.text_pieces().map(str::len).sum()
+    }
+
+    fn text_pieces(&self) -> impl Iterator<Item = &str> {
+        self.children.iter().filter_map(|node| match node {
+            Node::Text(text) => Some(text.as_str()),
+            Node::Element(_) => None,
+        })
     }
 
     /// Replaces the content with `text`; an empty text leaves the element empty.
@@ -873,6 +879,16 @@ mod tests {
             .and_then(|string| string.child("Value"))
             .unwrap();
         assert_eq!(string.text(), "after");
+    }
+
+    #[test]
+    fn the_length_of_a_text_is_that_of_its_joined_pieces() {
+        let mut element = Element::leaf("a", "h\u{e9}");
+        element.children.push(Node::Element(Element::leaf("b", "not counted")));
+        element.children.push(Node::Text(Zeroizing::new("llo".to_owned())));
+        assert_eq!(element.text_len(), element.text().len());
+        assert_eq!(element.text_len(), 6);
+        assert_eq!(Element::new("empty").text_len(), 0);
     }
 
     #[test]

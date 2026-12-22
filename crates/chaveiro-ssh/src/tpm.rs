@@ -28,9 +28,10 @@ use chaveiro_ssh_parse::SignFlags;
 use chaveiro_ssh_parse::wire::Writer;
 use sha2::{Digest, Sha256};
 
-use crate::device::{DeviceError, SigningSource, ecdsa_p256_public_key, verify_as_sshd_does};
+use crate::device::{
+    DeviceError, SigningSource, ecdsa_p256_public_key, ecdsa_signature_blob, verify_as_sshd_does,
+};
 use crate::key::{KeyError, PublicKeyInfo};
-use crate::security_key::mpint;
 use crate::security_key::pin::{NobodyToAsk, PinAsked, PinAsker, PinCheck, PinQuestion};
 
 /// The algorithm name of the keys and signatures of this source.
@@ -170,10 +171,10 @@ pub fn ssh_signature_from_raw(raw: &[u8]) -> Result<Vec<u8>, DeviceError> {
         )));
     }
     let (r, s) = raw.split_at(P256_SIGNATURE_LENGTH / 2);
-    let mut inner = Vec::new();
-    Writer::new(&mut inner).string(&mpint(r)).string(&mpint(s));
     let mut signature = Vec::new();
-    Writer::new(&mut signature).string(TPM_ALGORITHM.as_bytes()).string(&inner);
+    Writer::new(&mut signature)
+        .string(TPM_ALGORITHM.as_bytes())
+        .string(&ecdsa_signature_blob(r, s));
     Ok(signature)
 }
 

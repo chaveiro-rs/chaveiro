@@ -685,6 +685,7 @@ mod tests {
 
     use super::*;
     use crate::autostart::{AGENT_SERVICE_NAME, agent_service};
+    use crate::scratch_directory::ScratchDirectory;
 
     /// A `systemctl` that records each call and answers from a script: `is-enabled` prints
     /// `is_enabled`, `is-active` prints `is_active`, a command listed in `failing` fails,
@@ -734,31 +735,21 @@ mod tests {
         }
     }
 
-    /// A fresh directory under the system's temporary directory, removed on drop.
-    struct ScratchUnitDirectory(PathBuf);
+    /// Where a test's units go, in a scratch directory that is not there until something
+    /// is written into it.
+    struct ScratchUnitDirectory(ScratchDirectory);
 
     impl ScratchUnitDirectory {
         fn new(label: &str) -> Self {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos());
-            let path = std::env::temp_dir()
-                .join(format!("chaveiro-systemd-test-{}-{nanos}-{label}", std::process::id()));
-            Self(path)
+            Self(ScratchDirectory::new(&format!("systemd-{label}")))
         }
 
         fn directory(&self) -> PathBuf {
-            self.0.join("systemd").join("user")
+            self.0.path().join("systemd").join("user")
         }
 
         fn unit_file(&self, name: &str) -> PathBuf {
             self.directory().join(name)
-        }
-    }
-
-    impl Drop for ScratchUnitDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

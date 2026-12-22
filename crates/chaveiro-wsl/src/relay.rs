@@ -23,6 +23,7 @@ use chaveiro_platform::ipc::{Interrupter, Stream};
 use chaveiro_ssh_parse::read_frame;
 
 use crate::link::{self, Kind};
+use crate::write_frame;
 
 /// Connections carried at once, as many as the agent itself serves.
 pub const MAX_CONNECTIONS: usize = 128;
@@ -262,16 +263,6 @@ fn pipe_failure(error: io::Error) -> String {
         io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => AGENT_CLOSED.to_owned(),
         _ => format!("(agent's WSL pipe): expected it to stay open | received: {error}"),
     }
-}
-
-/// Writes `body` as one ssh-agent frame.
-fn write_frame(pipe: &mut Stream, body: &[u8]) -> io::Result<()> {
-    let length = u32::try_from(body.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame over 4 GiB"))?;
-    let mut frame = Vec::with_capacity(4 + body.len());
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(body);
-    pipe.write_all(&frame)
 }
 
 #[cfg(test)]

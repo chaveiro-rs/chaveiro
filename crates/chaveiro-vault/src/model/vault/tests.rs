@@ -9,6 +9,7 @@ use super::*;
 use crate::crypto::cipher::encrypt_field;
 use crate::crypto::test_rng::HashRng;
 use crate::crypto::test_support::{encrypt_to_test_private_key, seal_blob, test_account};
+use crate::crypto::unlock::AccountVersion;
 
 const ORGANIZATION: &str = "org-1";
 // A made-up Ed25519 public key line and fingerprint; only their shape is checked.
@@ -315,7 +316,7 @@ fn field_level_items_of_every_type_summarise_and_reveal() {
         ciphers.push(fixture.field_item(id, item_type, secret, index % 2 == 0));
     }
     let vault = fixture.vault(ciphers);
-    assert_eq!(vault.account_version(), AccountVersion::V1);
+    assert_eq!(vault.keys().version(), AccountVersion::V1);
     assert_every_type(&vault, ItemFormat::FieldLevel);
 }
 
@@ -333,7 +334,7 @@ fn sealed_blob_items_of_every_type_summarise_and_reveal() {
         })
         .collect();
     let vault = fixture.vault(ciphers);
-    assert_eq!(vault.account_version(), AccountVersion::V2);
+    assert_eq!(vault.keys().version(), AccountVersion::V2);
     assert_every_type(&vault, ItemFormat::SealedBlob);
 }
 

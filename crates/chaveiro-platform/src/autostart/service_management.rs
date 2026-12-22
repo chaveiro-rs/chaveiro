@@ -263,6 +263,7 @@ mod tests {
     use super::super::launch_agent::LaunchctlOutput;
     use super::super::launch_agent::tests::RecordingLaunchctl;
     use super::*;
+    use crate::scratch_directory::ScratchDirectory;
 
     const DOMAIN: &str = "gui/501";
 
@@ -368,24 +369,23 @@ TeamIdentifier=not set
 
     /// A scratch directory holding an install: an `Applications/Chaveiro.app` with the
     /// bundled property list, and the `Library/LaunchAgents` of a user. Removed on drop.
-    struct ScratchInstall(PathBuf);
+    struct ScratchInstall(ScratchDirectory);
 
     impl ScratchInstall {
         fn new(label: &str) -> Self {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos());
-            let root = std::env::temp_dir()
-                .join(format!("chaveiro-smappservice-test-{}-{nanos}-{label}", std::process::id()));
-            let install = Self(root);
+            let install = Self(ScratchDirectory::new(&format!("smappservice-{label}")));
             fs::create_dir_all(install.app().join("Contents").join("MacOS")).unwrap();
             fs::create_dir_all(install.app().join("Contents").join("Library").join("LaunchAgents"))
                 .unwrap();
             install
         }
 
+        fn root(&self) -> PathBuf {
+            self.0.path().to_owned()
+        }
+
         fn app(&self) -> PathBuf {
-            self.0.join("Chaveiro.app")
+            self.0.path().join("Chaveiro.app")
         }
 
         fn agent(&self) -> PathBuf {
@@ -403,7 +403,7 @@ TeamIdentifier=not set
         }
 
         fn launch_agents_directory(&self) -> PathBuf {
-            self.0.join("Library").join("LaunchAgents")
+            self.0.path().join("Library").join("LaunchAgents")
         }
 
         fn legacy_plist(&self) -> PathBuf {
@@ -433,12 +433,6 @@ TeamIdentifier=not set
                     QuietLaunchctl,
                 ),
             )
-        }
-    }
-
-    impl Drop for ScratchInstall {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -522,7 +516,7 @@ TeamIdentifier=not set
     #[test]
     fn an_installed_app_is_beyond_reach_of_a_program_outside_any_bundle() {
         let install = ScratchInstall::new("beyond-reach").with_bundled_plist();
-        let roots = [PathBuf::from("/nonexistent/Applications"), install.0.clone()];
+        let roots = [PathBuf::from("/nonexistent/Applications"), install.root()];
         let outside = Path::new("/usr/local/bin/chaveiro");
         assert_eq!(
             bundle_beyond_reach(outside, &roots),
@@ -541,10 +535,7 @@ TeamIdentifier=not set
     fn an_app_without_the_bundled_property_list_is_not_beyond_reach() {
         let install = ScratchInstall::new("no-plist");
         assert_eq!(
-            bundle_beyond_reach(
-                Path::new("/usr/local/bin/chaveiro"),
-                std::slice::from_ref(&install.0)
-            ),
+            bundle_beyond_reach(Path::new("/usr/local/bin/chaveiro"), &[install.root()]),
             None,
             "(app without the property list): expected none, it registers nothing"
         );

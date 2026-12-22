@@ -14,6 +14,7 @@ use std::time::Duration;
 use crate::policy::{
     Gate, KeyPolicy, OriginRule, PolicyOverride, PromptMode, RelockEvent, Retention,
 };
+use crate::policy_change::PolicySetting;
 
 /// Custom field names that carry policy start with this, in any ASCII case and after
 /// surrounding blanks; see [`policy_setting`].
@@ -44,9 +45,16 @@ pub fn is_certificate_setting(setting: &str) -> bool {
 /// to a clock reading; they become this cap. `session` is not a duration and stays allowed.
 const MAX_SYNCED_RETENTION: Retention = Retention::For(Duration::from_secs(30 * 24 * 3600));
 
-/// The settings, in the order they are read and reported.
-const SETTINGS: [&str; 7] =
-    ["gate", "retain", "max_retain", "origins", "relock_on", "prompt", "burst"];
+/// The settings a field can name, in the order the warning about an unknown one lists them.
+const SETTINGS: [PolicySetting; 7] = [
+    PolicySetting::Gate,
+    PolicySetting::Retain,
+    PolicySetting::MaxRetain,
+    PolicySetting::Origins,
+    PolicySetting::RelockOn,
+    PolicySetting::Prompt,
+    PolicySetting::Burst,
+];
 
 /// What each setting falls back to when its field cannot be trusted: the strictest value
 /// its type has.
@@ -105,8 +113,9 @@ pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPol
         return (strict_policy(), warnings);
     }
 
-    // The values of each known setting, in item order.
-    let mut values: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    // The values of each known setting, in item order. Keyed by name, which puts the warnings
+    // in the alphabetical order of the settings.
+    let mut values: BTreeMap<&str, (PolicySetting, Vec<&str>)> = BTreeMap::new();
     let mut unknown_setting = false;
     for (name, value) in fields {
         let Some(setting) = policy_setting(name) else {
@@ -115,8 +124,11 @@ pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPol
         if is_certificate_setting(setting) {
             continue;
         }
-        if let Some(known) = SETTINGS.iter().find(|known| known.eq_ignore_ascii_case(setting)) {
-            values.entry(*known).or_default().push(value.trim());
+        let known = SETTINGS.into_iter().find(|known| known.as_str().eq_ignore_ascii_case(setting));
+        if let Some(known) = known {
+            let (_, of_setting) =
+                values.entry(known.as_str()).or_insert_with(|| (known, Vec::new()));
+            of_setting.push(value.trim());
         } else {
             // A misspelled setting may have meant to tighten one; like a damaged field,
             // it cannot be told which.
@@ -124,7 +136,7 @@ pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPol
             warnings.push(format!(
                 "({name:?}): expected one of {} | received: {setting:?}; every setting takes \
                  its strict value",
-                SETTINGS.join(", ")
+                SETTINGS.map(PolicySetting::as_str).join(", ")
             ));
         }
     }
@@ -134,39 +146,40 @@ pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPol
 
     let mut policy = KeyPolicy::vault_default();
     let strict = strict_policy();
-    for (setting, values) in &values {
-        let mut resolve = Resolver { setting, values, warnings: &mut warnings };
-        match *setting {
-            "gate" => {
+    for (name, (setting, values)) in &values {
+        let mut resolve = Resolver { setting: name, values, warnings: &mut warnings };
+        match setting {
+            PolicySetting::Gate => {
                 policy.gate = resolve.apply(Gate::from_str, strict.gate, |first, second| {
                     if second.strictness() >= first.strictness() { second } else { first }
                 });
             }
-            "retain" => policy.retain = resolve.apply(Retention::from_str, strict.retain, Ord::min),
-            "max_retain" => {
+            PolicySetting::Retain => {
+                policy.retain = resolve.apply(Retention::from_str, strict.retain, Ord::min)
+            }
+            PolicySetting::MaxRetain => {
                 policy.max_retain = resolve.apply(Retention::from_str, strict.max_retain, Ord::min);
             }
-            "origins" => {
+            PolicySetting::Origins => {
                 policy.origins = resolve
                     .apply(parse_origins, OriginList(strict.origins.clone()), OriginList::intersect)
                     .0;
             }
-            "relock_on" => {
+            PolicySetting::RelockOn => {
                 policy.relock_on = resolve
                     .apply(parse_relock, EventSet(strict.relock_on.clone()), EventSet::union)
                     .0;
             }
-            "prompt" => {
+            PolicySetting::Prompt => {
                 policy.prompt =
                     resolve.apply(PromptMode::from_str, strict.prompt, |first, second| {
                         if first == PromptMode::GuiOnly { first } else { second }
                     });
             }
-            "burst" => {
+            PolicySetting::Burst => {
                 policy.burst =
                     resolve.apply(parse_bool, strict.burst, |first, second| first && second)
             }
-            _ => {}
         }
     }
 
@@ -348,6 +361,13 @@ mod tests {
 
     fn fields(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+    }
+
+    #[test]
+    fn every_policy_setting_can_be_named_by_a_field() {
+        let missing: Vec<PolicySetting> =
+            PolicySetting::ALL.into_iter().filter(|setting| !SETTINGS.contains(setting)).collect();
+        assert!(missing.is_empty(), "(synced settings): expected every one | missing {missing:?}");
     }
 
     #[test]

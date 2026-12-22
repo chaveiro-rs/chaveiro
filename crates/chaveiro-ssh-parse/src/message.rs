@@ -258,12 +258,6 @@ pub fn is_certificate_algorithm(algorithm: &str) -> bool {
     algorithm.contains("-cert-v")
 }
 
-/// True for FIDO-backed algorithms such as `sk-ssh-ed25519@openssh.com`.
-#[must_use]
-pub fn is_security_key_algorithm(algorithm: &str) -> bool {
-    algorithm.starts_with("sk-")
-}
-
 /// Builds the error for a fixed value that differs from the format.
 pub(crate) fn unexpected(
     reader: &Reader<'_>,
@@ -439,8 +433,6 @@ mod tests {
         Writer::new(&mut blob).string(b"ssh-ed25519-cert-v01@openssh.com").string(b"rest");
         let algorithm = key_blob_algorithm(&blob).unwrap();
         assert!(is_certificate_algorithm(algorithm));
-        assert!(!is_security_key_algorithm(algorithm));
-        assert!(is_security_key_algorithm("sk-ssh-ed25519@openssh.com"));
         assert!(!is_certificate_algorithm("rsa-sha2-512"));
     }
 }

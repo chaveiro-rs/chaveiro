@@ -25,7 +25,7 @@ use rand_core::CryptoRng;
 use zeroize::Zeroizing;
 
 use super::enc_string::{EncString, into_secret};
-use super::kdf::{Kdf, MasterKey};
+use super::kdf::MasterKey;
 use super::keys::{RsaPrivateKey, SymmetricAlgorithm, SymmetricKey};
 use super::signing::{
     SecurityState, SignedPublicKey, SignedSecurityState, VerifiedPublicKey, VerifyingKey,
@@ -39,18 +39,6 @@ pub enum AccountVersion {
     V1,
     /// XAES-256-GCM user key, type 7 private key, signature key pair and security state.
     V2,
-}
-
-/// The master password unlock fields: `userDecryption.masterPasswordUnlock` in sync, or
-/// `UserDecryptionOptions.MasterPasswordUnlock` in the token response.
-#[derive(Debug, Clone, Copy)]
-pub struct MasterPasswordUnlock<'a> {
-    /// `kdf`, validated.
-    pub kdf: Kdf,
-    /// `salt`, or the account email when the server sends null.
-    pub salt: &'a str,
-    /// `masterKeyEncryptedUserKey` (or the legacy `Key`).
-    pub master_key_wrapped_user_key: &'a str,
 }
 
 /// The wrapped account keys: `profile.accountKeys` (or the legacy `privateKey`).
@@ -266,13 +254,10 @@ impl SealedAccountKeys {
         SymmetricKey::from_bytes(sealed.unseal()?.expose())
     }
 
-    /// Seals `secret` under the same session as the keys, so it opens exactly as long as
-    /// they do: for a secret the account's unlock gives access to, such as the private
-    /// key of an SSH key item that the agent keeps.
-    ///
-    /// # Errors
-    /// The session's [`SealError`].
-    pub fn seal_secret(&self, secret: &[u8]) -> Result<SealedValue, SealError> {
+    /// Seals `secret` under the same session as the keys: what a test seals opens exactly
+    /// as long as they do, which shows that dropping them ends the session.
+    #[cfg(test)]
+    pub(crate) fn seal_secret(&self, secret: &[u8]) -> Result<SealedValue, SealError> {
         self.session.seal(secret)
     }
 
@@ -281,22 +266,6 @@ impl SealedAccountKeys {
     pub fn sealing_backend(&self) -> &'static str {
         self.session.backend()
     }
-}
-
-/// Derives the master key, decrypts the user key and the private key.
-///
-/// # Errors
-/// [`CryptoError::WrongPassword`] when the password (or salt, or KDF) is wrong;
-/// [`CryptoError::InvalidKdf`], [`CryptoError::Malformed`],
-/// [`CryptoError::InconsistentAccount`] or [`CryptoError::WrongKey`] for bad server data.
-pub fn unlock_with_master_password(
-    password: &str,
-    unlock: &MasterPasswordUnlock<'_>,
-    keys: &WrappedAccountKeys<'_>,
-) -> Result<UnlockedAccount, CryptoError> {
-    let master_key = MasterKey::derive(password, unlock.salt, &unlock.kdf)?;
-    let user_key = decrypt_user_key(&master_key, unlock.master_key_wrapped_user_key)?;
-    unlock_with_user_key(user_key, keys)
 }
 
 /// Decrypts the master-key-wrapped user key: type 2 under the stretched master key, or the

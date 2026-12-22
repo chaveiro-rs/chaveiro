@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub fn rfc3339_utc(time: SystemTime) -> String {
     let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
     let seconds = since_epoch.as_secs();
-    let (year, month, day) = civil_date(seconds / 86_400);
+    let (year, month, day) = civil_from_days((seconds / 86_400).cast_signed());
     let second_of_day = seconds % 86_400;
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
@@ -66,7 +66,9 @@ pub fn parse_rfc3339_utc(text: &str) -> Option<SystemTime> {
         }
         _ => return None,
     };
-    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+    // Never negative: the year is 1970 or later.
+    let days = days_from_civil(year.cast_signed(), month.cast_signed(), day.cast_signed());
+    let seconds = days.cast_unsigned() * 86_400 + hour * 3_600 + minute * 60 + second;
     Some(UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_millis(milliseconds))
 }
 
@@ -89,7 +91,7 @@ pub fn local_time_words(unix_seconds: u64, offset_seconds: i32) -> String {
 
 /// `2026-12-07 17:09:14`, with no zone.
 fn wall_clock(seconds: u64) -> String {
-    let (year, month, day) = civil_date(seconds / 86_400);
+    let (year, month, day) = civil_from_days((seconds / 86_400).cast_signed());
     let second_of_day = seconds % 86_400;
     format!(
         "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
@@ -109,26 +111,33 @@ fn days_in_month(year: u64, month: u64) -> u64 {
     }
 }
 
-/// Days from 1970-01-01 to a date of 1970 or later: the inverse of [`civil_date`].
-const fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
+/// Days from 1970-01-01 to a date of the proleptic Gregorian calendar, negative before it:
+/// the inverse of [`civil_from_days`].
+///
+/// This is the `days_from_civil` algorithm by Howard Hinnant
+/// (<https://howardhinnant.github.io/date_algorithms.html>).
+#[must_use]
+pub const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     // Years count from March, so the leap day is the last day of the year.
     let year = if month <= 2 { year - 1 } else { year };
-    let era = year / 400;
-    let year_of_era = year % 400;
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
     let month_from_march = if month > 2 { month - 3 } else { month + 9 };
     let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
 }
 
-/// The proleptic Gregorian date of a day counted from 1970-01-01.
+/// The proleptic Gregorian date (year, month, day) `days` after 1970-01-01, or before it
+/// when negative.
 ///
-/// This is the `civil_from_days` algorithm by Howard Hinnant, for non-negative days: it
-/// works in 400-year eras that start on March 1st, so the leap day falls at the end.
-const fn civil_date(days_since_epoch: u64) -> (u64, u64, u64) {
-    let days = days_since_epoch + 719_468;
-    let era = days / 146_097;
-    let day_of_era = days % 146_097;
+/// This is the `civil_from_days` algorithm by Howard Hinnant: it works in 400-year eras
+/// that start on March 1st, so the leap day falls at the end.
+#[must_use]
+pub const fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted - era * 146_097;
     let year_of_era =
         (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
@@ -156,6 +165,22 @@ mod tests {
         // 2100 is not a leap year.
         assert_eq!(at(4_107_542_400, 0), "2100-03-01T00:00:00.000Z");
         assert_eq!(at(4_107_456_000, 0), "2100-02-28T00:00:00.000Z");
+    }
+
+    #[test]
+    fn days_and_dates_convert_on_both_sides_of_the_epoch() {
+        for (days, date) in [
+            (0, (1970, 1, 1)),
+            (-1, (1969, 12, 31)),
+            (11_016, (2000, 2, 29)),
+            (-25_509, (1900, 2, 28)),
+            (-25_508, (1900, 3, 1)),
+            (-719_162, (1, 1, 1)),
+        ] {
+            let (year, month, day) = date;
+            assert_eq!(civil_from_days(days), date, "(date of day {days})");
+            assert_eq!(days_from_civil(year, month, day), days, "(day of date {date:?})");
+        }
     }
 
     #[test]

@@ -312,9 +312,9 @@ pub(super) mod tests {
 
     use super::*;
     use crate::credentials::file::FileCredentialStore;
-    use crate::credentials::file::tests::ScratchDirectory;
     use crate::credentials::migrating::MigratingStore;
     use crate::credentials::tests::{check_invalid_names_are_refused, check_store_contract};
+    use crate::scratch_directory::ScratchDirectory;
 
     pub(in crate::credentials) const FAKE_COLLECTION: &str =
         "/org/freedesktop/secrets/collection/login";

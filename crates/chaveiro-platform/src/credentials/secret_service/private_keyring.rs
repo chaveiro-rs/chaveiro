@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 use super::bus::BusCalls;
 use super::{SecretServiceCalls, SecretServiceStore, attributes_of};
 use crate::credentials::file::FileCredentialStore;
-use crate::credentials::file::tests::ScratchDirectory;
 use crate::credentials::tests::{check_invalid_names_are_refused, check_store_contract};
 use crate::credentials::{CredentialStore, MAX_SECRET_LENGTH, secret_service_or_files};
+use crate::scratch_directory::ScratchDirectory;
 
 const ENABLE_VARIABLE: &str = "CHAVEIRO_TEST_SECRET_SERVICE";
 const KEYRING_VARIABLE: &str = "CHAVEIRO_TEST_GNOME_KEYRING_DAEMON";

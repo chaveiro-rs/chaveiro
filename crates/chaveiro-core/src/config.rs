@@ -643,6 +643,21 @@ impl Problems {
         self.0.push(ConfigError { location: location.into(), message: message.into() });
     }
 
+    /// Records, under `location.<field>`, the `message` of each of `fields` the file wrote
+    /// (the ones marked `true`), in the order given.
+    fn refuse_present<M: Into<String>>(
+        &mut self,
+        location: &str,
+        fields: &[(&str, bool)],
+        message: impl Fn(&str) -> M,
+    ) {
+        for &(field, present) in fields {
+            if present {
+                self.add(format!("{location}.{field}"), message(field));
+            }
+        }
+    }
+
     /// Parses an optional field, recording a failure under `location`.
     fn parse<T>(
         &mut self,
@@ -1190,31 +1205,27 @@ fn validate_key(
 
     let source = raw.source.as_deref().unwrap_or("file");
     if matches!(source, "file" | "vault") {
-        for (field, present) in [
+        let device_fields = [
             ("key_name", raw.key_name.is_some()),
             ("public_key", raw.public_key.is_some()),
             ("blob", raw.blob.is_some()),
-        ] {
-            if present {
-                problems.add(at(field), device_field_message(field));
-            }
-        }
+        ];
+        problems.refuse_present(location, &device_fields, device_field_message);
     }
+    // What picks a vault item, which only a vault key has.
+    let vault_selectors = [
+        ("vault", raw.vault.is_some()),
+        ("item_id", raw.item_id.is_some()),
+        ("fingerprint", raw.fingerprint.is_some()),
+        ("item", raw.item.is_some()),
+    ];
     match source {
         "file" => {
-            for (field, present) in [
-                ("vault", raw.vault.is_some()),
-                ("item_id", raw.item_id.is_some()),
-                ("fingerprint", raw.fingerprint.is_some()),
-                ("item", raw.item.is_some()),
-            ] {
-                if present {
-                    problems.add(
-                        at(field),
-                        "expected no vault selector on a file key | received: a value",
-                    );
-                }
-            }
+            problems.refuse_present(
+                location,
+                &vault_selectors,
+                |_| "expected no vault selector on a file key | received: a value",
+            );
             let Some(path) = raw.path.filter(|path| !path.is_empty()) else {
                 problems
                     .add(at("path"), "expected the path of a private key file | received: nothing");
@@ -1315,30 +1326,18 @@ fn validate_key(
                 "secure-enclave" => "a Secure Enclave key",
                 _ => "a security key",
             };
-            for (field, present) in [
-                ("vault", raw.vault.is_some()),
-                ("item_id", raw.item_id.is_some()),
-                ("fingerprint", raw.fingerprint.is_some()),
-                ("item", raw.item.is_some()),
-            ] {
-                if present {
-                    problems.add(
-                        at(field),
-                        format!("expected no vault selector on {what} | received: a value"),
-                    );
-                }
-            }
-            for (field, present) in [
+            problems.refuse_present(location, &vault_selectors, |_| {
+                format!("expected no vault selector on {what} | received: a value")
+            });
+            let file_fields = [
                 ("allow_unencrypted", raw.allow_unencrypted.is_some()),
                 ("certificate", raw.certificate.is_some()),
-            ] {
-                if present {
-                    problems.add(
-                        at(field),
-                        "expected this field only on a file key | received: a value",
-                    );
-                }
-            }
+            ];
+            problems.refuse_present(
+                location,
+                &file_fields,
+                |_| "expected this field only on a file key | received: a value",
+            );
             // Nothing is unlocked for a key its device signs with, so nothing is kept or
             // locked: refusing the settings is better than accepting what never applies.
             // `PolicySetting::applies_to_security_key` decides which, and the window's
@@ -1377,15 +1376,12 @@ fn validate_key(
                 problems,
             );
             // The fields of the other devices' entries do not belong on this one.
-            for (field, present, belongs) in [
-                ("key_name", raw.key_name.is_some(), device == "tpm"),
-                ("public_key", raw.public_key.is_some(), device != "security-key"),
-                ("blob", raw.blob.is_some(), device == "secure-enclave"),
-            ] {
-                if present && !belongs {
-                    problems.add(at(field), device_field_message(field));
-                }
-            }
+            let misplaced = [
+                ("key_name", raw.key_name.is_some() && device != "tpm"),
+                ("public_key", raw.public_key.is_some() && device == "security-key"),
+                ("blob", raw.blob.is_some() && device != "secure-enclave"),
+            ];
+            problems.refuse_present(location, &misplaced, device_field_message);
             if device == "tpm" {
                 if raw.path.is_some() {
                     problems.add(
@@ -2336,6 +2332,19 @@ prompt = "tty"
         assert_eq!(
             errors("[keys.a]\npath = \"a\"\norigins = []\n"),
             ["(keys.a.origins): expected at least one origin | received: []"]
+        );
+    }
+
+    #[test]
+    fn refused_fields_are_reported_in_order_and_only_when_written() {
+        let mut problems = Problems(Vec::new());
+        let fields = [("blob", true), ("vault", false), ("path", true)];
+        problems.refuse_present("keys.a", &fields, |field| format!("refused {field}"));
+        let received: Vec<String> = problems.0.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            received,
+            ["(keys.a.blob): refused blob", "(keys.a.path): refused path"],
+            "(refused fields): expected the written ones in the order given"
         );
     }
 

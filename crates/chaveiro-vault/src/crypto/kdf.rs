@@ -125,13 +125,7 @@ impl Kdf {
 
 impl fmt::Display for Kdf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Kdf::Pbkdf2 { iterations } => write!(f, "PBKDF2-SHA256 with {iterations} iterations"),
-            Kdf::Argon2id { iterations, memory_mib, parallelism } => write!(
-                f,
-                "Argon2id with {iterations} iterations, {memory_mib} MiB and parallelism {parallelism}"
-            ),
-        }
+        fmt::Display::fmt(&self.cost(), f)
     }
 }
 
@@ -227,21 +221,11 @@ impl MasterKey {
     /// back in a buffer that is wiped on drop.
     #[must_use]
     pub fn server_password_hash(&self, password: &str) -> Zeroizing<String> {
-        self.password_hash(password, 1)
-    }
-
-    /// The hash a client keeps to check the password offline (2 iterations).
-    #[must_use]
-    pub fn local_password_hash(&self, password: &str) -> Zeroizing<String> {
-        self.password_hash(password, 2)
-    }
-
-    fn password_hash(&self, password: &str, iterations: u32) -> Zeroizing<String> {
         let mut hash = Zeroizing::new([0u8; 32]);
         pbkdf2::pbkdf2_hmac::<Sha256>(
             self.bytes.as_slice(),
             password.as_bytes(),
-            iterations,
+            1,
             hash.as_mut_slice(),
         );
         b64_encode_secret(hash.as_slice())
@@ -354,24 +338,21 @@ mod tests {
             key.server_password_hash("asdfasdf").as_str(),
             "PR6UjYmjmppTYcdyTiNbAhPJuQQOmynKbdEl1oyi/iQ="
         );
-        assert_ne!(key.local_password_hash("asdfasdf"), key.server_password_hash("asdfasdf"));
     }
 
-    /// Regression: the hashes were plain `String`s, left in freed memory after use. They
-    /// must arrive in zeroizing buffers sized exactly, so building them never reallocated.
+    /// Regression: the hash was a plain `String`, left in freed memory after use. It must
+    /// arrive in a zeroizing buffer sized exactly, so building it never reallocated.
     #[test]
     fn password_hashes_are_wiped_and_never_reallocated() {
         let key = MasterKey::from_bytes([7; 32]);
-        for hash in [key.server_password_hash("pw"), key.local_password_hash("pw")] {
-            let hash: Zeroizing<String> = hash;
-            assert_eq!(hash.len(), 44, "expected 44 base64 characters | received: {}", hash.len());
-            assert_eq!(
-                hash.capacity(),
-                hash.len(),
-                "expected an exactly sized buffer | received: capacity {}",
-                hash.capacity()
-            );
-        }
+        let hash: Zeroizing<String> = key.server_password_hash("pw");
+        assert_eq!(hash.len(), 44, "expected 44 base64 characters | received: {}", hash.len());
+        assert_eq!(
+            hash.capacity(),
+            hash.len(),
+            "expected an exactly sized buffer | received: capacity {}",
+            hash.capacity()
+        );
     }
 
     #[test]

@@ -570,6 +570,7 @@ pub(in crate::autostart) mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::scratch_directory::ScratchDirectory;
 
     const DOMAIN: &str = "gui/501";
 
@@ -662,33 +663,21 @@ pub(in crate::autostart) mod tests {
         }
     }
 
-    /// A fresh directory standing in for `~/Library/LaunchAgents`, under the system's
-    /// temporary directory, removed on drop.
-    struct ScratchLaunchAgentsDirectory(PathBuf);
+    /// A directory standing in for `~/Library/LaunchAgents`, in a scratch directory that
+    /// is not there until something is written into it.
+    struct ScratchLaunchAgentsDirectory(ScratchDirectory);
 
     impl ScratchLaunchAgentsDirectory {
         fn new(label: &str) -> Self {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos());
-            Self(
-                std::env::temp_dir()
-                    .join(format!("chaveiro-launchd-test-{}-{nanos}-{label}", std::process::id())),
-            )
+            Self(ScratchDirectory::new(&format!("launchd-{label}")))
         }
 
         fn directory(&self) -> PathBuf {
-            self.0.join("LaunchAgents")
+            self.0.path().join("LaunchAgents")
         }
 
         fn agent_plist(&self) -> PathBuf {
             self.directory().join(format!("{AGENT_LABEL}.plist"))
-        }
-    }
-
-    impl Drop for ScratchLaunchAgentsDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

@@ -11,18 +11,18 @@
 //!
 //! Only the settings in [`EDITABLE_SETTINGS`] can be changed this way. The rest, such as a
 //! vault's server or path and the `prompter`, take a restart or an approval of their own and
-//! are changed in the file. The result is validated by [`Config::from_str`], the parser the
-//! agent loads the file with, so a value the file would refuse is refused here too. Whether
+//! are changed in the file. The result is validated by
+//! [`Config::from_str`](std::str::FromStr::from_str), the parser the agent loads the file
+//! with, so a value the file would refuse is refused here too. Whether
 //! the change loosens anything is not decided here: the agent compares the result with the
 //! configuration in force, as for a reload.
 
 use std::fmt;
-use std::str::FromStr;
 
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
-use crate::config::{Config, ConfigError, ConfigErrors};
-use crate::config_edit::with_line_endings_of;
+use crate::config::{Config, ConfigErrors};
+use crate::config_edit::{parse_document, with_line_endings_of};
 
 /// Each setting this module writes, by the key its table gives it, with the kind of value it
 /// takes. A vault's settings are the same in `[vault]` and in each `[vaults.<name>]`.
@@ -198,12 +198,7 @@ pub fn rewrite_settings(
     edits: &[SettingEdit],
 ) -> Result<SettingsRewrite, SettingsEditError> {
     let before: Config = text.parse().map_err(SettingsEditError::InvalidBefore)?;
-    let mut document = DocumentMut::from_str(text).map_err(|error| {
-        SettingsEditError::InvalidBefore(ConfigErrors(vec![ConfigError {
-            location: "config".to_owned(),
-            message: error.to_string().trim_end().to_owned(),
-        }]))
-    })?;
+    let mut document = parse_document(text).map_err(SettingsEditError::InvalidBefore)?;
     for edit in edits {
         let address = Address::of(&edit.setting)
             .ok_or_else(|| SettingsEditError::NotEditable(edit.setting.clone()))?;

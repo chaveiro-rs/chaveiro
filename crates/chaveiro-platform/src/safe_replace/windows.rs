@@ -113,7 +113,7 @@ mod tests {
     use super::super::{SystemSteps, replace_file};
     use super::*;
     use crate::config_file::ConfigFile;
-    use crate::credentials::file::tests::ScratchDirectory;
+    use crate::scratch_directory::ScratchDirectory;
     use crate::win32::{CurrentUser, LocalAllocation, from_wide_nul};
 
     /// The access list of the file at `path`, as SDDL.

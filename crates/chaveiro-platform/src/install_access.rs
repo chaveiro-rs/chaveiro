@@ -226,40 +226,16 @@ mod imp {
 #[allow(clippy::unwrap_used, reason = "tests: a failure names the file")]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use super::*;
-
-    struct Sandbox(PathBuf);
-
-    impl Sandbox {
-        fn new(name: &str) -> Self {
-            let directory = std::env::temp_dir()
-                .join(format!("chaveiro-test-install-access-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&directory);
-            fs::create_dir_all(&directory).unwrap();
-            Self(directory)
-        }
-    }
-
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            // A directory a test made unwritable must be writable again to be removed.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
-            }
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::scratch_directory::ScratchDirectory;
 
     #[test]
     fn a_file_and_a_directory_of_this_process_can_be_written_and_read() {
-        let sandbox = Sandbox::new("own");
-        let file = sandbox.0.join("file");
+        let sandbox = ScratchDirectory::created("install-access-own");
+        let file = sandbox.path().join("file");
         fs::write(&file, b"content").unwrap();
-        for path in [&file, &sandbox.0] {
+        for path in [file.as_path(), sandbox.path()] {
             assert!(
                 user_can_write(path).unwrap(),
                 "(own {}): expected write access",
@@ -271,8 +247,8 @@ mod tests {
 
     #[test]
     fn a_missing_path_is_an_error_and_not_a_refusal() {
-        let sandbox = Sandbox::new("missing");
-        let error = user_can_write(&sandbox.0.join("absent")).unwrap_err();
+        let sandbox = ScratchDirectory::created("install-access-missing");
+        let error = user_can_write(&sandbox.path().join("absent")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "(missing path): received {error}");
     }
 
@@ -281,28 +257,31 @@ mod tests {
     fn a_mode_without_write_or_read_says_no() {
         use std::os::unix::fs::PermissionsExt;
 
-        let sandbox = Sandbox::new("modes");
-        let file = sandbox.0.join("file");
+        let sandbox = ScratchDirectory::created("install-access-modes");
+        let file = sandbox.path().join("file");
         fs::write(&file, b"content").unwrap();
         // Executable and nothing else, the install a root-owned `0711` helper has for the
         // user, here on a file the user owns: the owner bits decide.
         fs::set_permissions(&file, fs::Permissions::from_mode(0o100)).unwrap();
-        fs::set_permissions(&sandbox.0, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(sandbox.path(), fs::Permissions::from_mode(0o500)).unwrap();
         if fs::File::open(&file).is_ok() {
             // The account can read and write whatever the mode says, as root can.
             return;
         }
         assert!(!user_can_write(&file).unwrap(), "(mode 0100): expected no write access");
         assert!(!user_can_read(&file).unwrap(), "(mode 0100): expected no read access");
-        assert!(!user_can_write(&sandbox.0).unwrap(), "(directory 0500): expected no write access");
-        assert!(user_can_read(&sandbox.0).unwrap(), "(directory 0500): expected read access");
+        assert!(
+            !user_can_write(sandbox.path()).unwrap(),
+            "(directory 0500): expected no write access"
+        );
+        assert!(user_can_read(sandbox.path()).unwrap(), "(directory 0500): expected read access");
     }
 
     #[cfg(windows)]
     #[test]
     fn an_access_list_that_denies_write_says_no() {
-        let sandbox = Sandbox::new("acl");
-        let file = sandbox.0.join("file");
+        let sandbox = ScratchDirectory::created("install-access-acl");
+        let file = sandbox.path().join("file");
         fs::write(&file, b"content").unwrap();
         // Everyone is denied the write of data on this file: a deny entry holds for an
         // elevated administrator too, which the CI account is.
@@ -323,8 +302,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_access_list_that_denies_adding_files_to_a_directory_says_no() {
-        let sandbox = Sandbox::new("acl-directory");
-        let directory = sandbox.0.join("install");
+        let sandbox = ScratchDirectory::created("install-access-acl-directory");
+        let directory = sandbox.path().join("install");
         fs::create_dir(&directory).unwrap();
         assert!(
             user_can_write(&directory).unwrap(),
@@ -353,8 +332,8 @@ mod tests {
     )]
     #[test]
     fn a_read_only_file_is_not_writable_whatever_its_access_list_says() {
-        let sandbox = Sandbox::new("read-only");
-        let file = sandbox.0.join("file");
+        let sandbox = ScratchDirectory::created("install-access-read-only");
+        let file = sandbox.path().join("file");
         fs::write(&file, b"content").unwrap();
         assert!(user_can_write(&file).unwrap(), "(before the attribute): expected write access");
         let mut permissions = fs::metadata(&file).unwrap().permissions();

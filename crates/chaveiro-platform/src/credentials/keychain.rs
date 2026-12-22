@@ -25,6 +25,7 @@ use super::migrating::MigrationTarget;
 use super::{
     CredentialStore, LEGACY_NAMESPACE, MAX_SECRET_LENGTH, validate_name, validate_secret_length,
 };
+use crate::corefoundation::{CF_STRING_ENCODING_UTF8, Owned, string_from_str};
 
 type OSStatus = i32;
 type CFIndex = isize;
@@ -36,9 +37,6 @@ type CFMutableDataRef = *mut c_void;
 type CFDictionaryRef = *const c_void;
 type CFBooleanRef = *const c_void;
 type Boolean = u8;
-
-/// `kCFStringEncodingUTF8`.
-const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 
 const errSecSuccess: OSStatus = 0;
 const errSecUserCanceled: OSStatus = -128;
@@ -60,7 +58,6 @@ unsafe extern "C" {
     static kCFBooleanTrue: CFBooleanRef;
     static kCFBooleanFalse: CFBooleanRef;
 
-    fn CFRelease(object: CFTypeRef);
     fn CFDictionaryCreate(
         allocator: CFAllocatorRef,
         keys: *const CFTypeRef,
@@ -69,13 +66,6 @@ unsafe extern "C" {
         key_callbacks: *const CFDictionaryCallBacks,
         value_callbacks: *const CFDictionaryCallBacks,
     ) -> CFDictionaryRef;
-    fn CFStringCreateWithBytes(
-        allocator: CFAllocatorRef,
-        bytes: *const u8,
-        length: CFIndex,
-        encoding: u32,
-        is_external_representation: Boolean,
-    ) -> CFStringRef;
     fn CFStringGetCString(
         string: CFStringRef,
         buffer: *mut c_char,
@@ -117,42 +107,6 @@ unsafe extern "C" {
     ) -> CFTypeRef;
 }
 
-/// A CoreFoundation object this code owns one reference to, released on drop.
-struct Owned(CFTypeRef);
-
-impl Owned {
-    /// Takes ownership of `object`, which a `Create` or `Copy` function returned (those
-    /// hand over a reference the caller must release). Null means the call failed.
-    fn new(object: CFTypeRef, call: &str) -> io::Result<Self> {
-        if object.is_null() {
-            return Err(io::Error::other(format!(
-                "({call}): expected an object | received: null (out of memory)"
-            )));
-        }
-        Ok(Self(object))
-    }
-}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is non-null (checked in `new`) and this is the one reference
-        // `new` took over, released exactly once.
-        unsafe { CFRelease(self.0) };
-    }
-}
-
-/// A `CFString` made from `text`.
-fn cf_string(text: &str) -> io::Result<Owned> {
-    let length = CFIndex::try_from(text.len())
-        .map_err(|_| io::Error::other("(CFString): expected a string under isize::MAX bytes"))?;
-    // SAFETY: `text` is valid for `length` bytes and CoreFoundation copies them; a null
-    // allocator means the default one. The result follows the Create rule.
-    let string = unsafe {
-        CFStringCreateWithBytes(ptr::null(), text.as_ptr(), length, CF_STRING_ENCODING_UTF8, 0)
-    };
-    Owned::new(string, "CFStringCreateWithBytes")
-}
-
 /// A `CFDictionary` of `entries` (key, value). The dictionary retains what it is given, so
 /// the caller may release its own references once this returns.
 fn cf_dictionary(entries: &[(CFTypeRef, CFTypeRef)]) -> io::Result<Owned> {
@@ -174,7 +128,7 @@ fn cf_dictionary(entries: &[(CFTypeRef, CFTypeRef)]) -> io::Result<Owned> {
             &raw const kCFTypeDictionaryValueCallBacks,
         )
     };
-    Owned::new(dictionary, "CFDictionaryCreate")
+    Owned::from_call(dictionary, "CFDictionaryCreate")
 }
 
 /// A secret in a `CFMutableData`, wiped before it is released. `CFDataCreate` would make an
@@ -190,7 +144,7 @@ impl SecretData {
         let data = unsafe { CFDataCreateMutable(ptr::null(), 0) };
         // From here `Owned` holds the reference and releases it on drop, after `drop` below
         // has wiped the bytes.
-        let held = Self(Owned::new(data.cast_const(), "CFDataCreateMutable")?);
+        let held = Self(Owned::from_call(data.cast_const(), "CFDataCreateMutable")?);
         // SAFETY: `data` is a valid mutable CFData and `secret` is valid for `length` bytes.
         // Appended in one call so the buffer is sized once and not moved.
         unsafe { CFDataAppendBytes(data, secret.as_ptr(), length) };
@@ -240,7 +194,7 @@ fn data_bytes(data: &Owned) -> &[u8] {
 fn status_message(status: OSStatus) -> String {
     // SAFETY: the reserved argument must be null. A non-null result follows the Copy rule.
     let message = unsafe { SecCopyErrorMessageString(status, ptr::null_mut()) };
-    let Ok(message) = Owned::new(message, "SecCopyErrorMessageString") else {
+    let Ok(message) = Owned::from_call(message, "SecCopyErrorMessageString") else {
         return "no message for this status".to_owned();
     };
     let mut buffer = [0 as c_char; 512];
@@ -295,13 +249,13 @@ pub(super) struct RunningBinaryEntitlements;
 
 impl KeychainEntitlements for RunningBinaryEntitlements {
     fn grants_keychain_access_groups(&self) -> bool {
-        let Ok(entitlement) = cf_string("keychain-access-groups") else {
+        let Ok(entitlement) = string_from_str("keychain-access-groups") else {
             return false;
         };
         // SAFETY: a null allocator is the default one; the result follows the Create rule
         // and is null when the system cannot make a task for this process.
         let task = unsafe { SecTaskCreateFromSelf(ptr::null()) };
-        let Ok(task) = Owned::new(task, "SecTaskCreateFromSelf") else {
+        let Ok(task) = Owned::from_call(task, "SecTaskCreateFromSelf") else {
             return false;
         };
         // SAFETY: `task` and `entitlement` are valid for the call; a null error slot says
@@ -311,7 +265,7 @@ impl KeychainEntitlements for RunningBinaryEntitlements {
             unsafe { SecTaskCopyValueForEntitlement(task.0, entitlement.0, ptr::null_mut()) };
         // Any value counts: the entitlement is an array of group names, and the system
         // refused to start a process whose claim no profile backs.
-        Owned::new(value, "SecTaskCopyValueForEntitlement").is_ok()
+        Owned::from_call(value, "SecTaskCopyValueForEntitlement").is_ok()
     }
 }
 
@@ -378,8 +332,8 @@ impl KeychainStore {
 
     /// A dictionary naming the item (class, service, account) plus `extra` pairs.
     fn dictionary_for(&self, name: &str, extra: &[(CFTypeRef, CFTypeRef)]) -> io::Result<Owned> {
-        let service = cf_string(&self.service)?;
-        let account = cf_string(name)?;
+        let service = string_from_str(&self.service)?;
+        let account = string_from_str(name)?;
         // SAFETY: the statics are constants the framework defines, valid for the whole
         // process; reading them copies the pointer.
         let mut entries = unsafe {
@@ -452,7 +406,7 @@ impl CredentialStore for KeychainStore {
         if status != errSecSuccess {
             return Err(status_error("SecItemCopyMatching", &self.entry(name), status));
         }
-        let data = Owned::new(found, "SecItemCopyMatching")?;
+        let data = Owned::from_call(found, "SecItemCopyMatching")?;
         // A CFData: the query asked for the value data of one item.
         let secret = data_bytes(&data);
         let length = secret.len();
@@ -578,8 +532,8 @@ mod tests {
     #[test]
     fn a_file_entry_moves_into_the_keychain_and_the_file_goes() {
         use crate::credentials::file::FileCredentialStore;
-        use crate::credentials::file::tests::ScratchDirectory;
         use crate::credentials::migrating::MigratingStore;
+        use crate::scratch_directory::ScratchDirectory;
 
         let state = ScratchDirectory::new("keychain-migration");
         let legacy = FileCredentialStore::new(state.path());

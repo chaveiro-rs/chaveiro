@@ -151,7 +151,7 @@ impl QuestionOutcome {
 
 /// What the user reads when an answer to `ask` holds no secret. A yes or no has no reason:
 /// it needs no secret.
-fn answer_required(ask: proto::Ask) -> Said {
+pub(super) fn answer_required(ask: proto::Ask) -> Said {
     match ask {
         proto::Ask::MasterPassword => proto::Rejection::TypeMasterPassword.into(),
         proto::Ask::Passphrase => proto::Rejection::TypePassphrase.into(),

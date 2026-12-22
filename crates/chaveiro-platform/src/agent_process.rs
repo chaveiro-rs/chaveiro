@@ -165,6 +165,31 @@ impl EndableProcess {
     }
 }
 
+/// [`EndableProcess::end`] where a process is ended by signals: `SIGTERM`, then `SIGKILL`
+/// for one still running after `wait`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn end_with_signals(
+    handle: &sys::ProcessHandle,
+    process_id: u32,
+    wait: Duration,
+) -> io::Result<Ending> {
+    if handle.wait_for_exit(Duration::ZERO)? || !handle.signal(libc::SIGTERM, "SIGTERM")? {
+        return Ok(Ending::AlreadyExited);
+    }
+    if handle.wait_for_exit(wait)? {
+        return Ok(Ending::ExitedOnSigterm);
+    }
+    // A stopped or deadlocked process never acts on SIGTERM; SIGKILL needs nothing of it.
+    if !handle.signal(libc::SIGKILL, "SIGKILL")? {
+        return Ok(Ending::ExitedOnSigterm);
+    }
+    if handle.wait_for_exit(wait)? {
+        Ok(Ending::Killed)
+    } else {
+        Err(still_running(process_id, "SIGKILL", wait))
+    }
+}
+
 /// The error of an [`EndableProcess::end`] whose process outlived the last wait.
 fn still_running(process_id: u32, after: &str, wait: Duration) -> io::Error {
     io::Error::new(

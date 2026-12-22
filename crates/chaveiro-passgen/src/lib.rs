@@ -46,6 +46,9 @@
 //! # Ok::<(), chaveiro_passgen::GeneratorError>(())
 //! ```
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod scripted_rng;
 #[cfg(test)]
 mod test_rng;
 
@@ -218,7 +221,8 @@ pub fn generate_password(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_rng::{ScriptedRng, SeededRng};
+    use crate::scripted_rng::ScriptedRng;
+    use crate::test_rng::SeededRng;
 
     fn rules(length: usize) -> PasswordRules {
         PasswordRules { length, ..PasswordRules::default() }

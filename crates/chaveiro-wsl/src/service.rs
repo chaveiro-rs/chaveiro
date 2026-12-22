@@ -331,29 +331,22 @@ pub fn status_text(
 
 #[cfg(test)]
 mod tests {
+    use chaveiro_platform::scratch_directory::ScratchDirectory;
+
     use super::*;
 
-    /// A fresh directory under the system's temporary directory, removed on drop, standing
-    /// in for `/proc/sys/fs/binfmt_misc` or `/run/systemd/system`.
-    struct ScratchSystemDirectory(PathBuf);
+    /// A scratch directory standing in for `/proc/sys/fs/binfmt_misc` or
+    /// `/run/systemd/system`.
+    struct ScratchSystemDirectory(ScratchDirectory);
 
     impl ScratchSystemDirectory {
         fn new(label: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("chaveiro-wsl-service-test-{}-{label}", std::process::id()));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(ScratchDirectory::created(&format!("wsl-service-{label}")))
         }
 
         fn with_entry(self, name: &str, contents: &str) -> Self {
-            fs::write(self.0.join(name), contents).unwrap();
+            fs::write(self.0.path().join(name), contents).unwrap();
             self
-        }
-    }
-
-    impl Drop for ScratchSystemDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -435,29 +428,29 @@ WantedBy=default.target
         for entry in INTEROP_ENTRIES {
             let binfmt = ScratchSystemDirectory::new(entry)
                 .with_entry(entry, "enabled\ninterpreter /init\nflags: PF\n");
-            assert_eq!(check_interop(&binfmt.0), Ok(()), "(interop through {entry})");
+            assert_eq!(check_interop(binfmt.0.path()), Ok(()), "(interop through {entry})");
         }
     }
 
     #[test]
     fn missing_or_disabled_interop_names_the_fix() {
         let none = ScratchSystemDirectory::new("no-interop");
-        let error = check_interop(&none.0).unwrap_err();
+        let error = check_interop(none.0.path()).unwrap_err();
         assert!(
             error.contains("| received: no WSLInterop or WSLInterop-late entry; run chaveiro-wsl inside a WSL 2 distribution, with [interop] enabled=true in /etc/wsl.conf"),
             "received: {error}"
         );
         let disabled =
             ScratchSystemDirectory::new("disabled-interop").with_entry("WSLInterop", "disabled\n");
-        let error = check_interop(&disabled.0).unwrap_err();
+        let error = check_interop(disabled.0.path()).unwrap_err();
         assert!(error.contains("| received: WSLInterop disabled;"), "received: {error}");
     }
 
     #[test]
     fn systemd_is_required_and_the_fix_named() {
         let booted = ScratchSystemDirectory::new("booted");
-        assert_eq!(check_systemd(&booted.0), Ok(()));
-        let missing = booted.0.join("missing");
+        assert_eq!(check_systemd(booted.0.path()), Ok(()));
+        let missing = booted.0.path().join("missing");
         let error = check_systemd(&missing).unwrap_err();
         assert!(
             error.ends_with("add [boot] systemd=true to /etc/wsl.conf, run wsl.exe --shutdown from Windows, then open the distribution again"),

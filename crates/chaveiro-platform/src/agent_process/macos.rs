@@ -13,7 +13,7 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use super::{Ending, still_running};
+pub(super) use super::end_with_signals as end;
 
 /// How often [`ProcessHandle::wait_for_exit`] looks. macOS offers a kqueue exit event, but
 /// it needs a descriptor whose lifetime this handle would have to manage; ending the agent is
@@ -93,7 +93,7 @@ impl ProcessHandle {
     }
 
     /// Sends `signal`. Returns false when the process is already gone.
-    fn signal(&self, signal: libc::c_int, name: &str) -> io::Result<bool> {
+    pub(super) fn signal(&self, signal: libc::c_int, name: &str) -> io::Result<bool> {
         if !self.is_running() {
             return Ok(false);
         }
@@ -109,24 +109,6 @@ impl ProcessHandle {
             error.kind(),
             format!("(kill {name} of PID {}): expected it sent | received: {error}", self.pid),
         ))
-    }
-}
-
-pub(super) fn end(handle: &ProcessHandle, process_id: u32, wait: Duration) -> io::Result<Ending> {
-    if handle.wait_for_exit(Duration::ZERO)? || !handle.signal(libc::SIGTERM, "SIGTERM")? {
-        return Ok(Ending::AlreadyExited);
-    }
-    if handle.wait_for_exit(wait)? {
-        return Ok(Ending::ExitedOnSigterm);
-    }
-    // A stopped or deadlocked process never acts on SIGTERM; SIGKILL needs nothing of it.
-    if !handle.signal(libc::SIGKILL, "SIGKILL")? {
-        return Ok(Ending::ExitedOnSigterm);
-    }
-    if handle.wait_for_exit(wait)? {
-        Ok(Ending::Killed)
-    } else {
-        Err(still_running(process_id, "SIGKILL", wait))
     }
 }
 

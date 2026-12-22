@@ -849,6 +849,48 @@ fn a_retained_key_ends_within_a_new_ceiling_counted_from_now() {
     assert_eq!(retained(None).ending_within(endless, now).expires_at, None);
 }
 
+#[test]
+fn a_retained_key_is_live_until_the_instant_it_ends() {
+    let now = Instant::now();
+    let second = Duration::from_secs(1);
+    let retained = |expires_at| Retained::seal(&SecretBytes::new(vec![0; 4]), expires_at).unwrap();
+
+    for (ends, live, remaining) in [
+        (None, true, None),
+        (Some(now + second), true, Some(second)),
+        (Some(now), false, Some(Duration::ZERO)),
+    ] {
+        let key = retained(ends);
+        assert_eq!(key.is_live(now), live, "(ends {ends:?} at {now:?}): expected live: {live}");
+        assert_eq!(key.remaining(now), remaining, "(ends {ends:?} at {now:?})");
+    }
+}
+
+#[test]
+fn an_entry_is_found_and_a_burst_grant_covers_only_the_lineage_that_holds_it() {
+    let harness = Harness::with_key("id_ed25519", policy(Gate::None, Retention::Never));
+    assert!(harness.agent.entry_where(|entry| entry.public.blob == ed25519()).is_some());
+    assert!(harness.agent.entry_where(|entry| entry.name == "no-such-key").is_none());
+    let entry = harness.agent.entry_where(|_| true).unwrap();
+
+    let lineage = Lineage {
+        process: ProcessIdentity { pid: 7, start_time: Some(7) },
+        process_group: None,
+        ancestors: Vec::new(),
+    };
+    let now = Instant::now();
+    harness.agent.state().grants.grant(
+        entry.public.fingerprint.clone(),
+        Origin::Local,
+        lineage.clone(),
+        now,
+        Duration::from_secs(60),
+    );
+    let covers = |lineage| harness.agent.burst_covers(&entry, &Origin::Local, lineage, now);
+    assert!(covers(Some(&lineage)), "(lineage {lineage:?}): expected the grant to cover it");
+    assert!(!covers(None), "(no lineage): expected no grant");
+}
+
 /// Regression: a retention too large to add to the clock, such as a synced
 /// `18446744073709551615s`, panicked inside the agent's state lock.
 #[test]

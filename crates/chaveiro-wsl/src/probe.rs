@@ -168,23 +168,29 @@ mod tests {
         use std::time::Duration;
         use std::{fs, thread};
 
+        use chaveiro_platform::paths::Paths;
+        use chaveiro_platform::scratch_directory::ScratchDirectory;
+
         use super::super::*;
 
         /// A socket in a fresh directory that answers one connection with `reply`, or
         /// closes it unanswered when `reply` is empty, like a listener whose relay cannot
         /// reach the agent.
         struct FakeListenerSocket {
-            directory: PathBuf,
+            /// Holds the socket, and takes it away when the fake is dropped.
+            _directory: ScratchDirectory,
             socket: PathBuf,
             server: Option<thread::JoinHandle<Vec<u8>>>,
         }
 
         impl FakeListenerSocket {
             fn answering(label: &str, reply: &'static [u8]) -> Self {
-                let directory = chaveiro_platform::paths::Paths::sandbox_base_directory()
-                    .join(format!("chaveiro-wsl-probe-test-{}-{label}", std::process::id()));
-                fs::create_dir_all(&directory).unwrap();
-                let socket = directory.join("agent.sock");
+                let directory = ScratchDirectory::under(
+                    &Paths::sandbox_base_directory(),
+                    &format!("wsl-probe-{label}"),
+                );
+                fs::create_dir_all(directory.path()).unwrap();
+                let socket = directory.path().join("agent.sock");
                 let listener = UnixListener::bind(&socket).unwrap();
                 let server = thread::spawn(move || {
                     let (mut stream, _) = listener.accept().unwrap();
@@ -193,18 +199,12 @@ mod tests {
                     stream.write_all(reply).unwrap();
                     request.to_vec()
                 });
-                Self { directory, socket, server: Some(server) }
+                Self { _directory: directory, socket, server: Some(server) }
             }
 
             /// What the client sent.
             fn request(mut self) -> Vec<u8> {
                 self.server.take().unwrap().join().unwrap()
-            }
-        }
-
-        impl Drop for FakeListenerSocket {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.directory);
             }
         }
 

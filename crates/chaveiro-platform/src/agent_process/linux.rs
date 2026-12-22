@@ -10,7 +10,7 @@ use std::path::Path;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use super::{Ending, still_running};
+pub(super) use super::end_with_signals as end;
 
 /// A process held by a pidfd: signals sent through it reach this process, never another
 /// that took its id.
@@ -73,7 +73,7 @@ impl ProcessHandle {
     }
 
     /// Sends `signal`. Returns false when the process is already gone.
-    fn signal(&self, signal: libc::c_int, name: &str) -> io::Result<bool> {
+    pub(super) fn signal(&self, signal: libc::c_int, name: &str) -> io::Result<bool> {
         let no_info: *const libc::siginfo_t = ptr::null();
         // SAFETY: the pidfd is open; a null siginfo sends the signal as kill(2) would.
         let result = unsafe {
@@ -90,24 +90,6 @@ impl ProcessHandle {
             error.kind(),
             format!("(pidfd_send_signal {name}): expected it sent | received: {error}"),
         ))
-    }
-}
-
-pub(super) fn end(handle: &ProcessHandle, process_id: u32, wait: Duration) -> io::Result<Ending> {
-    if handle.wait_for_exit(Duration::ZERO)? || !handle.signal(libc::SIGTERM, "SIGTERM")? {
-        return Ok(Ending::AlreadyExited);
-    }
-    if handle.wait_for_exit(wait)? {
-        return Ok(Ending::ExitedOnSigterm);
-    }
-    // A stopped or deadlocked process never acts on SIGTERM; SIGKILL needs nothing of it.
-    if !handle.signal(libc::SIGKILL, "SIGKILL")? {
-        return Ok(Ending::ExitedOnSigterm);
-    }
-    if handle.wait_for_exit(wait)? {
-        Ok(Ending::Killed)
-    } else {
-        Err(still_running(process_id, "SIGKILL", wait))
     }
 }
 
