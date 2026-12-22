@@ -35,14 +35,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repository=${CHAVEIRO_REPOSITORY:-chaveiro-rs/chaveiro}
-signers=${CHAVEIRO_UPDATE_SIGNERS:-$here/../../packaging/update-signers}
-namespace=chaveiro-update
-tool=(python3 "$here/update_manifest.py")
-
-die() {
-  echo "error: $*" >&2
-  exit 1
-}
+# shellcheck source=.github/scripts/release-lib.sh
+source "$here/release-lib.sh"
 
 assume_yes=
 allow_older=
@@ -131,46 +125,23 @@ fetch_release() {
     --pattern update-manifest.json --pattern update-manifest.json.sig > /dev/null 2>&1 || true
 }
 
-verifies() {
-  local release=$1 is_prerelease=$2
-  fetch_release "$release"
-  "${tool[@]}" verify --manifest "$work/$release/update-manifest.json" \
-    --signature "$work/$release/update-manifest.json.sig" --signers "$signers" \
-    --tag "$release" --prerelease "$is_prerelease" > /dev/null 2>&1
+# A release passed over in the search for a head goes unmentioned: publish-feed.sh warns.
+skipped_release() {
+  :
 }
 
-# The highest published release of a channel that verifies, as publish-feed.sh picks it;
-# nothing when none does.
-head_of() {
-  local channel=$1 is_prerelease=false candidate
-  [[ "$channel" == beta ]] && is_prerelease=true
-  while read -r candidate; do
-    if verifies "$candidate" "$is_prerelease"; then
-      echo "$candidate"
-      return 0
-    fi
-  done < <("${tool[@]}" candidates --releases "$work/releases.json" --channel "$channel")
-  return 0
-}
-
-key=$("${tool[@]}" public-key --signers "$signers" --principal "$signer")
-printf '%s %s\n' "$key" "$signer" > "$work/signer.pub"
-fingerprint=$(ssh-keygen -l -f "$work/signer.pub" | cut -d' ' -f2)
-# Read in full before grep looks at it: see sign-release.sh for why this is not a pipe.
-agent_keys=$(ssh-add -L 2> /dev/null || true)
-if ! grep -qF -- "${key#* }" <<< "$agent_keys"; then
-  die "(ssh-agent): expected the key of $signer, $fingerprint | received: an agent that does not list it"
-fi
+require_agent_key
 
 gh release list --repo "$repository" --exclude-drafts --limit 1000 \
   --json tagName,isPrerelease,isDraft > "$work/releases.json"
-stable_head=$(head_of stable)
-beta_head=$(head_of beta)
+find_head stable
+stable_head=$head_tag
+find_head beta
+beta_head=$head_tag
 # publish-feed.sh leaves out a beta head that the stable head has caught up with, since a beta
 # install takes the newer of the two; renewing it would be work for a file nobody reads.
 beta_served=$beta_head
-if [[ -n "$stable_head" && -n "$beta_head" ]] \
-  && [[ $("${tool[@]}" beta-superseded --beta "$beta_head" --stable "$stable_head") == true ]]; then
+if beta_left_out "$beta_head" "$stable_head"; then
   beta_served=
 fi
 
@@ -218,14 +189,8 @@ fi
 for tag in "${tags[@]}"; do
   directory=$work/$tag
   prerelease=$(< "$directory/prerelease")
-  # -U takes the private key from the agent; the file holds only the public half.
-  ssh-keygen -Y sign -U -f "$work/signer.pub" -n "$namespace" "$directory/new/update-manifest.json"
-  signed_by=$("${tool[@]}" verify --manifest "$directory/new/update-manifest.json" \
-    --signature "$directory/new/update-manifest.json.sig" --signers "$signers" \
-    --tag "$tag" --prerelease "$prerelease")
-  echo "$signed_by"
-  [[ "$signed_by" == *"signed by $signer,"* ]] \
-    || die "(update-manifest.json.sig): expected signer: $signer | received: $signed_by"
+  sign_manifest "$directory/new"
+  require_signed_by_signer "$directory/new" "$tag" "$prerelease"
 done
 
 # A release holds the manifest and its signature as two assets, so one upload can land

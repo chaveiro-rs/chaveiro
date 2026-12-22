@@ -25,7 +25,6 @@ value and the shape it should have had.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 import re
 import subprocess
@@ -155,14 +154,6 @@ def check_product_code(text: str, subject: str) -> str:
     return code
 
 
-def sha256_of(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def product_codes_from_msis(
     msi_dir: Path, version: str, sums: dict[str, str], run: Runner = subprocess.run
 ) -> dict[str, str]:
@@ -177,7 +168,7 @@ def product_codes_from_msis(
         path = msi_dir / name
         if not path.is_file():
             raise um.fail(f"{name} in {msi_dir}", "the release's MSI", "no such file")
-        found = sha256_of(path)
+        found = um.sha256_of(path)
         if found != sums.get(name):
             raise um.fail(f"{name} hash", f"{sums.get(name)}, from SHA256SUMS", found)
         codes[f"MSI_{key}_PRODUCT_CODE"] = read_product_code(path, run)

@@ -21,6 +21,7 @@ REPOSITORY = "chaveiro-rs/chaveiro"
 SIGN_RELEASE = SCRIPTS / "sign-release.sh"
 PUBLISH_FEED = SCRIPTS / "publish-feed.sh"
 RESIGN_FEED = SCRIPTS / "resign-feed.sh"
+RELEASE_LIB = SCRIPTS / "release-lib.sh"
 # The tests' releases were assembled on 2026-01-31; this is the expiry of their signatures.
 EXPIRES = "2026-03-01T12:00:00Z"
 
@@ -721,10 +722,14 @@ class ResignFeedTests(ReleaseScriptTestCase):
         self.assertEqual(um.verify(release / "update-manifest.json", release / "update-manifest.json.sig", SIGNERS, "v0.1.0", False), "chaveiro-backup")
 
     def test_the_script_holds_no_key_and_asks_the_agent_for_the_signature(self):
-        text = RESIGN_FEED.read_text(encoding="utf-8")
-        self.assertIn("ssh-keygen -Y sign -U", text)
-        self.assertNotIn("secrets.", text)
-        self.assertNotIn("-----BEGIN", text)
+        script = RESIGN_FEED.read_text(encoding="utf-8")
+        library = RELEASE_LIB.read_text(encoding="utf-8")
+        self.assertIn('source "$here/release-lib.sh"', script)
+        self.assertIn('sign_manifest "$directory/new"', script)
+        self.assertIn("ssh-keygen -Y sign -U", library)
+        for text in (script, library):
+            self.assertNotIn("secrets.", text)
+            self.assertNotIn("-----BEGIN", text)
 
 
 if __name__ == "__main__":
