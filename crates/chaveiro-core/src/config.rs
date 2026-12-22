@@ -219,6 +219,8 @@ pub enum VaultSource {
         /// Open the file even when its key derivation is below the minimum
         /// (`chaveiro_core::kdf::KdfLimits::FILE`).
         accept_weak_kdf: bool,
+        /// How many copies of the database from before a change are kept; 0 makes none.
+        backups: u32,
     },
 }
 
@@ -314,6 +316,11 @@ impl VaultConfig {
     pub const DEFAULT_NAME: &str = "default";
     /// How long an unlocked vault may go unused when the configuration does not say.
     pub const DEFAULT_LOCK_AFTER: Duration = Duration::from_secs(15 * 60);
+    /// How many copies of a KeePass database from before a change are kept when the
+    /// configuration does not say.
+    pub const DEFAULT_BACKUPS: u32 = 10;
+    /// The most copies the configuration may ask for.
+    pub const MAX_BACKUPS: u32 = 1000;
     /// How long a copied secret stays on the clipboard when the configuration does not say.
     pub const DEFAULT_CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
     /// How often an unlocked vault syncs when the configuration does not say.
@@ -602,6 +609,7 @@ struct RawVault {
     path: Option<String>,
     key_file: Option<String>,
     accept_weak_kdf: Option<bool>,
+    backups: Option<u32>,
     lock_after: Option<String>,
     relock_on: Option<Vec<String>>,
     cli_gate: Option<String>,
@@ -946,10 +954,21 @@ fn validate_vault_source(table: &str, raw: &RawVault, problems: &mut Problems) -
                     .map_err(|message| problems.add(at("key_file"), message))
                     .ok()
             });
+            let backups = raw.backups.unwrap_or(VaultConfig::DEFAULT_BACKUPS);
+            if backups > VaultConfig::MAX_BACKUPS {
+                problems.add(
+                    at("backups"),
+                    format!(
+                        "expected 0 to {} copies | received: {backups}",
+                        VaultConfig::MAX_BACKUPS
+                    ),
+                );
+            }
             VaultSource::KeePass {
                 path,
                 key_file,
                 accept_weak_kdf: raw.accept_weak_kdf.unwrap_or(false),
+                backups,
             }
         }
         kind => {
@@ -966,6 +985,7 @@ fn validate_vault_source(table: &str, raw: &RawVault, problems: &mut Problems) -
             other_kind("path", raw.path.is_some());
             other_kind("key_file", raw.key_file.is_some());
             other_kind("accept_weak_kdf", raw.accept_weak_kdf.is_some());
+            other_kind("backups", raw.backups.is_some());
             let server = match raw.server.as_deref().map(validate_server) {
                 Some(Ok(server)) => server,
                 Some(Err(message)) => {
@@ -2835,7 +2855,8 @@ prompt = "tty"
             VaultSource::KeePass {
                 path: "~/keys.kdbx".into(),
                 key_file: None,
-                accept_weak_kdf: false
+                accept_weak_kdf: false,
+                backups: VaultConfig::DEFAULT_BACKUPS,
             }
         );
         assert_eq!(bare.source.label(), "~/keys.kdbx");
@@ -2846,7 +2867,7 @@ prompt = "tty"
 
         let full: Config = "[vault]\nkind = \"keepass\"\npath = \"~/keys.kdbx\"\n\
                             key_file = \"~/keys.keyx\"\naccept_weak_kdf = true\n\
-                            lock_after = \"5m\"\n"
+                            backups = 0\nlock_after = \"5m\"\n"
             .parse()
             .unwrap();
         let full = full.vaults.into_iter().next().unwrap();
@@ -2855,7 +2876,8 @@ prompt = "tty"
             VaultSource::KeePass {
                 path: "~/keys.kdbx".into(),
                 key_file: Some("~/keys.keyx".into()),
-                accept_weak_kdf: true
+                accept_weak_kdf: true,
+                backups: 0,
             }
         );
         assert_eq!(full.lock_after, Some(Duration::from_secs(300)));
@@ -2877,12 +2899,13 @@ prompt = "tty"
         assert_eq!(
             errors(
                 "[vault]\nserver = \"https://v\"\npath = \"~/k.kdbx\"\nkey_file = \"~/k\"\n\
-                 accept_weak_kdf = false\n"
+                 accept_weak_kdf = false\nbackups = 3\n"
             ),
             [
                 "(vault.path): expected it only with kind = \"keepass\" | received: kind = \"bitwarden\"",
                 "(vault.key_file): expected it only with kind = \"keepass\" | received: kind = \"bitwarden\"",
                 "(vault.accept_weak_kdf): expected it only with kind = \"keepass\" | received: kind = \"bitwarden\"",
+                "(vault.backups): expected it only with kind = \"keepass\" | received: kind = \"bitwarden\"",
             ]
         );
     }
@@ -2899,6 +2922,14 @@ prompt = "tty"
                 "(vault.path): expected an absolute path to a .kdbx file, or one starting with ~/ | received: \"keys.kdbx\"",
                 "(vault.key_file): expected an absolute path to a key file, or one starting with ~/ | received: \"k\"",
             ]
+        );
+    }
+
+    #[test]
+    fn more_copies_of_a_database_than_the_most_is_reported() {
+        assert_eq!(
+            errors("[vault]\nkind = \"keepass\"\npath = \"~/k.kdbx\"\nbackups = 1001\n"),
+            ["(vault.backups): expected 0 to 1000 copies | received: 1001"]
         );
     }
 

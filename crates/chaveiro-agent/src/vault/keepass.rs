@@ -61,11 +61,13 @@ use crate::vault::{
 use chaveiro_vault::account::{QuickUnlockForget, TokenStore};
 use std::collections::BTreeMap;
 
+pub use self::backup::Backups;
 pub use self::create::{
     CreatedDatabase, NewDatabaseFile, check_key_file, check_key_file_for, check_new_database,
     create_database, make_key_file, new_database_key_derivation,
 };
 
+mod backup;
 mod create;
 mod entries;
 mod entry_totp;
@@ -255,6 +257,8 @@ pub struct KeePassAccount {
     generation: u64,
     /// How a saved database gets in place; the tests swap in one that fails.
     replace_steps: Arc<dyn ReplaceSteps + Send + Sync>,
+    /// The copies made before a save. `None` for an account that makes none.
+    backups: Option<Arc<Backups>>,
     /// The sealer of the sessions of each read; `None` is the one the daemon registered
     /// ([`SealingSession::start`]). The tests swap in one that fails.
     sealer: Option<&'static dyn MemorySealer>,
@@ -308,8 +312,16 @@ impl KeePassAccount {
             quick_unlock: None,
             generation: 0,
             replace_steps: Arc::new(SystemSteps::new()),
+            backups: None,
             sealer: None,
         }
+    }
+
+    /// The same database, copied to `backups` before it is changed.
+    #[must_use]
+    pub fn with_backups(mut self, backups: Backups) -> Self {
+        self.backups = Some(Arc::new(backups)).filter(|backups| backups.enabled());
+        self
     }
 
     /// The same database, put in place by `steps` when it is saved.

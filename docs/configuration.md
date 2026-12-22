@@ -445,6 +445,15 @@ fields above work as for an account.
 | `path` | required | The database: a KDBX 4 or KDBX 3.1 file. `~` is your home directory. After changing it, restart the agent. |
 | `key_file` | none | The key file of the database, when it has one. A database opened by a key file alone takes an empty answer in the password dialog. |
 | `accept_weak_kdf` | `false` | Open a database whose key derivation is below the minimum: fewer than 60000 rounds of AES-KDF, or Argon2 over less than 1 MiB. |
+| `backups` | `10` | How many copies of the database from before a change to keep, up to 1000. `0` makes none. After changing it, restart the agent. |
+
+The agent copies the database, as it is on disk, before the first save after an unlock, again
+before a save more than a day after the last copy, and before every change of the master key.
+The copies are in `keepass-backups/<name>-<id>` in the
+[state directory](#locations), named by their time in UTC; the oldest go first. To restore
+one, lock the vault and copy it over the database, or open it in any KeePass client. It opens
+with the master password and key file the database had when it was made. A save whose copy
+cannot be written is refused.
 
 The key derivation settings are read from the file's header before the password is used.
 Settings above the maximum (1024 MiB or 1024 passes of Argon2, or the two together beyond

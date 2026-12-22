@@ -293,6 +293,33 @@ fn a_new_password_opens_the_database_and_the_old_one_no_longer_does() {
 }
 
 #[test]
+fn a_new_password_leaves_a_copy_that_opens_with_the_old_one() {
+    let scratch = Scratch::new("rekey-backup");
+    let backups = Backups::of(&scratch.database(), &scratch.cache(), 5);
+    let directory = backups.directory().to_path_buf();
+    let mut account = unlocked_two_logins(&scratch).with_backups(backups);
+    // This unlock has its copy already: the key change makes one all the same.
+    write::run_ok(&mut account, VaultWrite::CreateLogin(&write::a_login("gamma")));
+
+    change_key(
+        &mut account,
+        &MasterKeyChange {
+            current_password: WRITTEN_PASSWORD,
+            new_password: Some("brand new"),
+            key_file: KeyFileChange::Keep,
+        },
+    )
+    .unwrap();
+
+    let copies = write::backup_copies(&directory);
+    assert_eq!(copies.len(), 2, "(copies): expected one of the save and one of the key change");
+    let restored = scratch.directory.join("restored.kdbx");
+    fs::write(&restored, &copies[1]).unwrap();
+    assert!(opens_with(&restored, None, WRITTEN_PASSWORD), "(copy): expected the old password");
+    assert!(!opens_with(&restored, None, "brand new"), "(copy): expected not the new password");
+}
+
+#[test]
 fn a_key_file_is_added_and_removed_with_the_password_kept() {
     let scratch = Scratch::new("rekey-key-file");
     let mut account = unlocked_two_logins(&scratch);

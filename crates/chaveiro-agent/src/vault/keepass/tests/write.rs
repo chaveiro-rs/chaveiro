@@ -338,6 +338,64 @@ fn an_edit_changes_what_the_user_changed_and_keeps_what_chaveiro_does_not_show()
     assert_eq!(history_len(&account, &beta), 0);
 }
 
+/// The copies `backups` holds, as their bytes, oldest first.
+pub(super) fn backup_copies(directory: &Path) -> Vec<Vec<u8>> {
+    let mut paths: Vec<PathBuf> =
+        fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path()).collect();
+    paths.sort();
+    paths.iter().map(|path| fs::read(path).unwrap()).collect()
+}
+
+#[test]
+fn the_first_save_of_an_unlock_copies_the_database_as_it_was() {
+    let scratch = Scratch::new("write-backup");
+    scratch.hold_bytes(&database_of_two_logins(&mut Kdbx4Writer::new()));
+    let before = file_bytes(&scratch);
+    let backups = Backups::of(&scratch.database(), &scratch.cache(), 5);
+    let directory = backups.directory().to_path_buf();
+    let mut account = scratch.account_accepting_weak_kdf().with_backups(backups);
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+    assert!(!directory.exists(), "(unlock): expected no copy before a change");
+
+    run_ok(&mut account, VaultWrite::CreateLogin(&a_login("gamma")));
+    run_ok(&mut account, VaultWrite::CreateLogin(&a_login("delta")));
+    assert!(
+        backup_copies(&directory) == [before.clone()],
+        "(two saves of one unlock): expected one copy, of the file before the first"
+    );
+
+    let between = file_bytes(&scratch);
+    account.lock();
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+    run_ok(&mut account, VaultWrite::CreateLogin(&a_login("epsilon")));
+    assert!(
+        backup_copies(&directory) == [before, between],
+        "(save after another unlock): expected a second copy, of the file before it"
+    );
+}
+
+#[test]
+fn a_save_whose_backup_fails_writes_nothing() {
+    let scratch = Scratch::new("write-backup-fails");
+    scratch.hold_bytes(&database_of_two_logins(&mut Kdbx4Writer::new()));
+    let before = file_bytes(&scratch);
+    // A file where the state directory goes.
+    let blocked = scratch.directory.join("blocked");
+    fs::write(&blocked, "in the way").unwrap();
+    let backups = Backups::of(&scratch.database(), &blocked, 5);
+    let mut account = scratch.account_accepting_weak_kdf().with_backups(backups);
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+
+    let error = run(&mut account, VaultWrite::CreateLogin(&a_login("gamma"))).unwrap_err();
+
+    let text = error.to_string();
+    assert!(
+        text.contains("expected a copy before the change") && text.contains("nothing was written"),
+        "(save without its copy): received: {text}"
+    );
+    assert_eq!(file_bytes(&scratch), before, "(database): expected it untouched");
+}
+
 #[test]
 fn removing_a_second_address_and_a_custom_field_removes_their_strings() {
     let scratch = Scratch::new("write-remove-strings");

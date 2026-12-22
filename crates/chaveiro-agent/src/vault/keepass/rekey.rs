@@ -20,9 +20,10 @@ use chaveiro_kdbx::{CompositeKey, Editor, Header, ParseLimits};
 use chaveiro_platform::safe_replace::ReplaceSteps;
 use sha2::{Digest, Sha256};
 
+use super::backup::{Backups, When};
 use super::write::{
-    Landed, OnDisk, SavePlace, fill_random, newer_file_failure, nothing_written, read_on_disk,
-    unix_seconds,
+    Landed, OnDisk, SavePlace, back_up, fill_random, newer_file_failure, nothing_written,
+    read_on_disk, unix_seconds,
 };
 use super::{
     FileRead, KeePassAccount, KeePassLocation, ReadForWrite, candidate_keys, check_key_file_for,
@@ -94,6 +95,7 @@ impl VaultKeyChanging for KeePassAccount {
             source,
             read: unlocked.file,
             steps: Arc::clone(&self.replace_steps),
+            backups: self.backups.clone(),
         };
         Ok(Box::new(move || SentWrite::new(job.send())))
     }
@@ -210,6 +212,7 @@ struct KeyChangeJob {
     source: ReadForWrite,
     read: FileRead,
     steps: Arc<dyn ReplaceSteps + Send + Sync>,
+    backups: Option<Arc<Backups>>,
 }
 
 /// What the save brings back for [`VaultKeyChanging::finish_key_change`].
@@ -267,6 +270,7 @@ impl KeyChangeJob {
                     in_database(database, &error)
                 ))
             })?;
+        back_up(self.backups.as_deref(), &bytes, When::Always)?;
         let place = SavePlace { location: &self.location, path: &path, stamp };
         place.put_in_place(&editor, saved, self.steps.as_ref())
     }

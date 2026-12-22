@@ -2500,6 +2500,7 @@ fn the_label_is_read_back_out_of_an_identity() {
                 path: "~/my vault.kdbx".into(),
                 key_file: None,
                 accept_weak_kdf: false,
+                backups: 10,
             },
             "~/my vault.kdbx",
         ),

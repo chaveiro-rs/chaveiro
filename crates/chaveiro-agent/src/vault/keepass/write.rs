@@ -32,6 +32,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use chaveiro_core::kdf::KdfCost;
 use chaveiro_core::vault_item::ItemType;
@@ -47,6 +48,7 @@ use chaveiro_platform::safe_replace::{
 use chaveiro_proto::VaultHistoryField;
 use sha2::{Digest, Sha256};
 
+use super::backup::{Backups, When};
 use super::entries::{ReadEntries, field_references};
 use super::mapping::{
     id_of_uuid, login_edit, login_of, new_login, new_note, new_ssh_key, note_edit, note_of,
@@ -421,6 +423,7 @@ impl KeePassAccount {
             context,
             read: unlocked.file,
             steps: Arc::clone(&self.replace_steps),
+            backups: self.backups.clone(),
             item_id,
         };
         Ok(Box::new(move || SentWrite::new(job.send())))
@@ -439,6 +442,7 @@ struct SaveJob {
     /// What the file was when the account read it.
     read: FileRead,
     steps: Arc<dyn ReplaceSteps + Send + Sync>,
+    backups: Option<Arc<Backups>>,
     item_id: String,
 }
 
@@ -493,6 +497,8 @@ impl SaveJob {
                     in_database(database, &error)
                 ))
             })?;
+        let when = When::OncePerUnlock { generation: self.generation };
+        back_up(self.backups.as_deref(), &bytes, when)?;
         let place = SavePlace { location: &self.location, path: &path, stamp };
         place.put_in_place(&to_save, saved, self.steps.as_ref())
     }
@@ -564,6 +570,25 @@ pub(super) fn read_on_disk(database: &Path) -> Result<OnDisk, WriteError> {
     let (bytes, stamp) = read_database_file(&path)
         .map_err(|reason| unavailable(format!("{reason}; nothing was written")))?;
     Ok(OnDisk { path, bytes, stamp })
+}
+
+/// Copies `bytes`, the database about to be replaced, to `backups`.
+///
+/// # Errors
+/// The copy could not be written, and nothing else was: a save goes on only over a copy.
+pub(super) fn back_up(
+    backups: Option<&Backups>,
+    bytes: &[u8],
+    when: When,
+) -> Result<(), WriteError> {
+    let Some(backups) = backups else { return Ok(()) };
+    backups.before_save(bytes, when, SystemTime::now()).map_err(|error| {
+        WriteError::Unavailable(format!(
+            "(database backup in {}): expected a copy before the change | received: {error}; \
+             nothing was written (`backups = 0` in the vault's table saves without one)",
+            backups.directory().display()
+        ))
+    })
 }
 
 /// Where a save goes: the database of `location`, really at `path`, which was `stamp` when

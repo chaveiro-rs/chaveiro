@@ -2724,6 +2724,13 @@ than the agent understands. The rules, in the order a save follows them:
    aside under a backup name while the new one takes its place. The agent then moves the
    new file in, or puts the old one back; if neither works it deletes nothing, and the
    error names both files so you can copy the right one to the database's path.
+   Before that rename, the first save of an unlock, one a day after it and every change of the
+   master key copy the old file to the state directory
+   ([`backups`](configuration.md#a-keepass-database)). A copy is the encrypted file, byte for
+   byte, so it opens with the master key of its time: after you change a master password
+   because somebody learned it, delete the copies in `keepass-backups`, or whoever reads
+   them opens the old contents with the old password. Entries you deleted are in older copies
+   too, until those are dropped.
 4. **No blind overwrite.** The agent keeps what it read of the file: its size, its
    modification time and a SHA-256 of its bytes. Before saving it reads the file again.
    - If the bytes are the same, the change goes on top of what the agent holds.
