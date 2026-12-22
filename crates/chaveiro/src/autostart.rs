@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chaveiro_platform::autostart::{self, AutostartState};
 use chaveiro_platform::ipc::Stream;
@@ -18,7 +18,7 @@ use crate::render;
 const AGENT_FILE_NAME: &str = if cfg!(windows) { "chaveiro-agent.exe" } else { "chaveiro-agent" };
 
 /// How long `enable` waits for the agent it started to answer.
-const START_ATTEMPTS: u32 = 30;
+const START_WAIT: Duration = Duration::from_secs(3);
 const START_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The running `chaveiro` with symlinks resolved, so the programs beside it are the ones of
@@ -63,17 +63,24 @@ pub fn agent_path_beside(executable: &Path) -> PathBuf {
     executable.parent().unwrap_or(Path::new(".")).join(AGENT_FILE_NAME)
 }
 
-/// Calls `check` up to `attempts` times, `interval` apart, until it returns true.
-pub fn wait_until(attempts: u32, interval: Duration, mut check: impl FnMut() -> bool) -> bool {
-    for attempt in 0..attempts {
-        if check() {
+/// Calls `check` every `interval` until it returns true or `limit` has passed. `check` is
+/// given the time left, so that one that blocks can bound itself by it.
+pub fn wait_until(
+    limit: Duration,
+    interval: Duration,
+    mut check: impl FnMut(Duration) -> bool,
+) -> bool {
+    let deadline = Instant::now() + limit;
+    let time_left = || deadline.saturating_duration_since(Instant::now());
+    loop {
+        if check(time_left()) {
             return true;
         }
-        if attempt + 1 < attempts {
-            thread::sleep(interval);
+        thread::sleep(interval.min(time_left()));
+        if time_left().is_zero() {
+            return false;
         }
     }
-    false
 }
 
 /// Carries out `action` and returns the text to print. `control` is the daemon's control
@@ -107,7 +114,7 @@ pub fn execute(action: AutostartAction, control: &Endpoint) -> Result<String, St
                 autostart::Enabled::AtNextLogin => render::autostart_enabled_at_next_login(),
                 autostart::Enabled::NeedsApproval => render::autostart_needs_approval(),
                 autostart::Enabled::Now => {
-                    let running = wait_until(START_ATTEMPTS, START_INTERVAL, || {
+                    let running = wait_until(START_WAIT, START_INTERVAL, |_| {
                         Stream::connect(control).is_ok()
                     });
                     render::autostart_enabled(running)
@@ -309,20 +316,37 @@ mod tests {
     }
 
     #[test]
-    fn wait_until_stops_at_the_first_success_or_the_last_attempt() {
+    fn wait_until_stops_at_the_first_success_or_the_limit() {
         let mut calls = 0;
-        assert!(wait_until(5, Duration::ZERO, || {
+        assert!(wait_until(Duration::from_secs(60), Duration::ZERO, |_| {
             calls += 1;
             calls == 3
         }));
         assert_eq!(calls, 3, "(checks until success): expected 3 | received: {calls}");
 
         let mut calls = 0;
-        assert!(!wait_until(4, Duration::ZERO, || {
+        assert!(!wait_until(Duration::ZERO, Duration::ZERO, |_| {
             calls += 1;
             false
         }));
-        assert_eq!(calls, 4, "(checks without success): expected 4 | received: {calls}");
+        assert_eq!(calls, 1, "(checks with no time): expected 1 | received: {calls}");
+    }
+
+    #[test]
+    fn wait_until_counts_the_time_its_checks_take_against_the_limit() {
+        let limit = Duration::from_millis(50);
+        let mut given = Vec::new();
+        // A check that blocks for all the time it is given.
+        assert!(!wait_until(limit, Duration::from_millis(1), |left| {
+            given.push(left);
+            thread::sleep(left);
+            false
+        }));
+        assert!(
+            matches!(given.as_slice(), [first] if *first <= limit),
+            "(time given to a check that takes it all): expected one of at most {limit:?} | \
+             received: {given:?}"
+        );
     }
 
     // Not on macOS, where reading the registration would ask launchd about the developer's
