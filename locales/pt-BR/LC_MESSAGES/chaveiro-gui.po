@@ -2239,15 +2239,6 @@ msgstr "Recusar uma gravação em {server}"
 msgid "Refuse a sync with {server}"
 msgstr "Recusar uma sincronização com {server}"
 
-msgid "Create {item}"
-msgstr "Criar {item}"
-
-msgid "Move {item} to the trash"
-msgstr "Mover {item} para a lixeira"
-
-msgid "Delete {item} for good"
-msgstr "Apagar {item} de vez"
-
 msgid "Change the vault"
 msgstr "Alterar o cofre"
 
@@ -2268,6 +2259,72 @@ msgstr "Algo mais novo com {subject}"
 
 msgid "Something this window does not know"
 msgstr "Algo que esta janela não conhece"
+
+msgid "Create {item}"
+msgstr "Criar {item}"
+
+msgid "Create the secure note {item}"
+msgstr "Criar a nota segura {item}"
+
+msgid "Create the card {item}"
+msgstr "Criar o cartão {item}"
+
+msgid "Create the identity {item}"
+msgstr "Criar a identidade {item}"
+
+msgid "Move {item} to the trash"
+msgstr "Mover {item} para a lixeira"
+
+msgid "Delete {item} for good"
+msgstr "Apagar {item} de vez"
+
+msgid "Restore {item}"
+msgstr "Restaurar {item}"
+
+msgid "Empty the recycle bin of {item}"
+msgstr "Esvaziar a lixeira de {item}"
+
+msgid "Create the database {item}"
+msgstr "Criar o banco de dados {item}"
+
+msgid "Change the master key of {item}"
+msgstr "Alterar a chave mestra de {item}"
+
+msgid "Rename the folder {item}"
+msgstr "Renomear a pasta {item}"
+
+msgid "Move the folder {item}"
+msgstr "Mover a pasta {item}"
+
+msgid "Delete the folder {item} for good"
+msgstr "Excluir a pasta {item} de vez"
+
+msgid "Move the folder {item} to the trash"
+msgstr "Mover a pasta {item} para a lixeira"
+
+msgid "Restore the folder {item}"
+msgstr "Restaurar a pasta {item}"
+
+msgid "Restore an earlier version of {item}"
+msgstr "Restaurar uma versão anterior de {item}"
+
+msgid "Delete a version of {item}"
+msgstr "Excluir uma versão de {item}"
+
+msgid "Delete the history of {item}"
+msgstr "Excluir o histórico de {item}"
+
+msgid "Create the SSH key {item}"
+msgstr "Criar a chave SSH {item}"
+
+msgid "Change the settings of the database {item}"
+msgstr "Alterar as configurações do banco de dados {item}"
+
+msgid "Move {item} to another vault"
+msgstr "Mover {item} para outro cofre"
+
+msgid "Write to {item}"
+msgstr "Gravar em {item}"
 
 msgid "{purpose} at {host}"
 msgstr "{purpose} em {host}"

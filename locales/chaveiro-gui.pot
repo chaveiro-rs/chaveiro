@@ -2954,18 +2954,6 @@ msgid "Refuse a sync with {server}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "Create {item}"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "Move {item} to the trash"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "Delete {item} for good"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
 msgid "Change the vault"
 msgstr ""
 
@@ -2991,6 +2979,94 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "Something this window does not know"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Create {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Create the secure note {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Create the card {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Create the identity {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Move {item} to the trash"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Delete {item} for good"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Restore {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Empty the recycle bin of {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Create the database {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Change the master key of {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Rename the folder {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Move the folder {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Delete the folder {item} for good"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Move the folder {item} to the trash"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Restore the folder {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Restore an earlier version of {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Delete a version of {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Delete the history of {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Create the SSH key {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Change the settings of the database {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Move {item} to another vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Write to {item}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

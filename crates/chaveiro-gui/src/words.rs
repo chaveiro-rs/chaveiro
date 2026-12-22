@@ -577,12 +577,7 @@ pub fn activity_title(event: &AuditEvent) -> String {
         (AuditAction::Sync, Some(server)) if refused_for_its_source(event) => {
             tr!("Refuse a sync with {server}", server = server)
         }
-        (AuditAction::Write, Some(item)) => match event.purpose.as_deref() {
-            Some("create") => tr!("Create {item}", item = item),
-            Some("trash") => tr!("Move {item} to the trash", item = item),
-            Some("delete") => tr!("Delete {item} for good", item = item),
-            _ => tr!("Edit {item}", item = item),
-        },
+        (AuditAction::Write, Some(item)) => write_title(event.purpose.as_deref(), item),
         (AuditAction::Write, None) => tr!("Change the vault").to_owned(),
         (AuditAction::Sync, Some(server)) => tr!("Sync with {server}", server = server),
         (AuditAction::Sync, None) => tr!("Sync the vault").to_owned(),
@@ -593,6 +588,43 @@ pub fn activity_title(event: &AuditEvent) -> String {
             tr!("Something newer with {subject}", subject = subject)
         }
         (AuditAction::Unknown, None) => tr!("Something this window does not know").to_owned(),
+    }
+}
+
+/// The title of a write to `item`: an item, a folder or a whole database, as `purpose`
+/// says, in the agent's words for what it did.
+fn write_title(purpose: Option<&str>, item: &str) -> String {
+    let purpose = purpose.unwrap_or_default();
+    match purpose {
+        "create" => tr!("Create {item}", item = item),
+        "create note" => tr!("Create the secure note {item}", item = item),
+        "create card" => tr!("Create the card {item}", item = item),
+        "create identity" => tr!("Create the identity {item}", item = item),
+        "trash" => tr!("Move {item} to the trash", item = item),
+        "delete" => tr!("Delete {item} for good", item = item),
+        "restore" => tr!("Restore {item}", item = item),
+        "empty trash" => tr!("Empty the recycle bin of {item}", item = item),
+        "create database" => tr!("Create the database {item}", item = item),
+        "change master key" => tr!("Change the master key of {item}", item = item),
+        "rename folder" => tr!("Rename the folder {item}", item = item),
+        "move folder" => tr!("Move the folder {item}", item = item),
+        "delete folder" => tr!("Delete the folder {item} for good", item = item),
+        "trash folder" => tr!("Move the folder {item} to the trash", item = item),
+        "restore folder" => tr!("Restore the folder {item}", item = item),
+        "restore history" => tr!("Restore an earlier version of {item}", item = item),
+        "delete history version" => tr!("Delete a version of {item}", item = item),
+        "delete history" => tr!("Delete the history of {item}", item = item),
+        // These go on: a key's fingerprint, the settings or fields changed, where to.
+        _ if purpose.starts_with("create ssh-key") => {
+            tr!("Create the SSH key {item}", item = item)
+        }
+        _ if purpose.starts_with("change database settings") => {
+            tr!("Change the settings of the database {item}", item = item)
+        }
+        _ if purpose.starts_with("move to ") => tr!("Move {item} to another vault", item = item),
+        _ if purpose.starts_with("edit ") => tr!("Edit {item}", item = item),
+        // Written by a newer agent: what it did has no words here.
+        _ => tr!("Write to {item}", item = item),
     }
 }
 
@@ -1853,6 +1885,44 @@ mod tests {
                 reason,
                 "(reason {reason}): expected words of its own | received: the raw identifier"
             );
+        }
+    }
+
+    #[test]
+    fn a_write_is_titled_by_what_it_did_and_an_unknown_one_is_no_edit() {
+        let cases = [
+            ("restore", "Restore GitHub"),
+            ("create note", "Create the secure note GitHub"),
+            ("create card", "Create the card GitHub"),
+            ("create identity", "Create the identity GitHub"),
+            ("create ssh-key", "Create the SSH key GitHub"),
+            ("create ssh-key SHA256:0b9c1a6e", "Create the SSH key GitHub"),
+            ("empty trash", "Empty the recycle bin of GitHub"),
+            ("change database settings", "Change the settings of the database GitHub"),
+            ("change database settings: name", "Change the settings of the database GitHub"),
+            ("create database", "Create the database GitHub"),
+            ("change master key", "Change the master key of GitHub"),
+            ("rename folder", "Rename the folder GitHub"),
+            ("move folder", "Move the folder GitHub"),
+            ("delete folder", "Delete the folder GitHub for good"),
+            ("trash folder", "Move the folder GitHub to the trash"),
+            ("restore folder", "Restore the folder GitHub"),
+            ("restore history", "Restore an earlier version of GitHub"),
+            ("delete history version", "Delete a version of GitHub"),
+            ("delete history", "Delete the history of GitHub"),
+            ("move to \"home\"", "Move GitHub to another vault"),
+            ("move to \"home\": started", "Move GitHub to another vault"),
+            ("edit name", "Edit GitHub"),
+            // Written by an agent newer than the window.
+            ("polish", "Write to GitHub"),
+        ];
+        for (purpose, title) in cases {
+            let event = AuditEvent {
+                subject: Some("GitHub".into()),
+                purpose: Some(purpose.into()),
+                ..event_of(AuditAction::Write, AuditOutcome::Allowed)
+            };
+            assert_eq!(activity_title(&event), title, "({purpose}): expected its own words");
         }
     }
 
