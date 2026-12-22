@@ -5,9 +5,11 @@
 //! [`describe`] turns a request into everything the window shows. It is the only place
 //! that decides wording, so the text can be read and tested without opening a window.
 
+use std::borrow::Cow;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::display_text::without_disguises;
+use chaveiro_core::duration::parse_duration;
 use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
@@ -1768,16 +1770,20 @@ fn reloaded_key_fact(key: &KeyPolicyChanges) -> Fact {
     Fact { label: tr!("Key"), value, caution: false }
 }
 
-/// One setting of a policy edit: what it was and what it becomes, in words. A loosening
-/// change is marked.
+/// One setting of a policy edit or of a reload: what it was and what it becomes, in words,
+/// after the name of its vault when the file names several. A loosening change is marked.
 fn policy_change_fact(change: &PolicyChange) -> Fact {
-    let known_label = setting_label(&change.setting);
+    let (setting, vault) = setting_of_vault(&change.setting, &change.to);
     let value = format!(
         "{} \u{2192} {}",
-        policy_value_words(&change.setting, &change.from),
-        policy_value_words(&change.setting, &change.to)
+        policy_value_words(&setting, &change.from),
+        policy_value_words(&setting, &change.to)
     );
-    match known_label {
+    let value = match vault {
+        Some(name) => format!("{} \u{b7} {value}", without_disguises(name)),
+        None => value,
+    };
+    match setting_label(&setting) {
         Some(label) => Fact { label, value, caution: change.loosens },
         // A setting the dialog does not know is named, so the line is never a bare value.
         None => Fact {
@@ -1785,6 +1791,41 @@ fn policy_change_fact(change: &PolicyChange) -> Fact {
             value: format!("{}: {value}", change.setting),
             caution: change.loosens,
         },
+    }
+}
+
+/// The name the dialog knows `setting` by, and the vault it is of. In a file that names
+/// several vaults, `vaults.work.lock_after` is `vault.lock_after` of `work`, and
+/// `vaults.work`, what that vault reads, is `vault`. Anything else is itself, of none.
+fn setting_of_vault<'a>(setting: &'a str, to: &str) -> (Cow<'a, str>, Option<&'a str>) {
+    let Some(table) = setting.strip_prefix("vaults.") else {
+        return (Cow::Borrowed(setting), None);
+    };
+    match table.rsplit_once('.') {
+        None => (Cow::Borrowed("vault"), Some(table)),
+        Some((name, key)) if setting_label(&format!("vault.{key}")).is_some() => {
+            if reads_as(key, to) {
+                (Cow::Owned(format!("vault.{key}")), Some(name))
+            } else {
+                // The table of a vault named like a setting, such as `work.lock_after`.
+                (Cow::Borrowed("vault"), Some(table))
+            }
+        }
+        // A setting the dialog does not know, or the table of a vault with a dot in its
+        // name: the two read alike, so the whole name is shown.
+        Some(_) => (Cow::Borrowed(setting), None),
+    }
+}
+
+/// Whether `value` is one the vault setting `key` takes.
+fn reads_as(key: &str, value: &str) -> bool {
+    match key {
+        "cli_gate" => matches!(value, "none" | "confirm" | "master"),
+        "relock_on" => value.starts_with('['),
+        "quick_unlock_after_restart" | "quick_unlock_login_password" => {
+            matches!(value, "true" | "false")
+        }
+        _ => value == "never" || parse_duration(value).is_ok(),
     }
 }
 
@@ -1861,6 +1902,14 @@ fn setting_label(setting: &str) -> Option<&'static str> {
         "vault.relock_on" => tr!("Vault locks"),
         "vault.clipboard_clear" => tr!("Clipboard"),
         "agent.allow_screen_capture" => tr!("Screen capture"),
+        "agent.prompter" => tr!("Approval program"),
+        "update.check" => tr!("Update check"),
+        "update.channel" => tr!("Update channel"),
+        "update.install" => tr!("Update install"),
+        "vault" => tr!("Vault source"),
+        "vault.quick_unlock_max_age" => tr!("Quick unlock lasts"),
+        "vault.quick_unlock_after_restart" => tr!("Quick unlock after restart"),
+        "vault.quick_unlock_login_password" => tr!("Login password unlock"),
         _ => return None,
     })
 }
@@ -1897,9 +1946,35 @@ fn policy_value_words(setting: &str, value: &str) -> String {
         ("retain" | "max_retain", "session") => tr!("until logout").into(),
         ("vault.lock_after", "never") => tr!("never locks").into(),
         (
-            "retain" | "max_retain" | "agent.burst" | "vault.lock_after" | "vault.clipboard_clear",
+            "retain"
+            | "max_retain"
+            | "agent.burst"
+            | "vault.lock_after"
+            | "vault.clipboard_clear"
+            | "vault.quick_unlock_max_age",
             duration,
         ) => retention_label(duration),
+        (
+            "update.check"
+            | "vault.quick_unlock_after_restart"
+            | "vault.quick_unlock_login_password",
+            "true",
+        ) => tr!("on").into(),
+        (
+            "update.check"
+            | "vault.quick_unlock_after_restart"
+            | "vault.quick_unlock_login_password",
+            "false",
+        ) => tr!("off").into(),
+        ("update.channel", "stable") => tr!("update channel" => "stable").into(),
+        ("update.channel", "beta") => tr!("update channel" => "beta").into(),
+        ("update.install", "ask") => tr!("asks first").into(),
+        ("update.install", "when-locked") => tr!("on its own, while locked").into(),
+        // What a vault read before the file named one.
+        ("vault", "none") => tr!("nothing").into(),
+        ("agent.prompter", "the bundled dialog") => tr!("the bundled dialog").into(),
+        // A path the file wrote, as the agent sends it.
+        ("agent.prompter" | "vault", location) => without_disguises(location),
         ("relock_on" | "vault.relock_on", events) => {
             let events = list(events);
             if events.is_empty() {
@@ -5752,6 +5827,62 @@ mod tests {
         assert_eq!(passphrase.secret_label.as_deref(), Some("Passphrase for work"));
         let master = describe(&reload_request(Ask::MasterPassword, vec![key()], Vec::new(), None));
         assert_eq!(master.secret_label.as_deref(), Some("Master password"));
+    }
+
+    #[test]
+    fn a_loosened_vault_source_update_or_prompter_setting_reads_in_words() {
+        let span = format!("{} \u{2192} {}", retention_label("12h"), retention_label("30d"));
+        let named = format!("work \u{b7} {span}");
+        let cases = [
+            (("vaults.work.lock_after", "15m", "never"), "Vault idle", {
+                "work \u{b7} 15 min \u{2192} never locks"
+            }),
+            // A vault's name may hold dots.
+            (("vaults.home.old.cli_gate", "master", "none"), "Vault reads", {
+                "home.old \u{b7} master password every use \u{2192} no approval"
+            }),
+            (("vault.quick_unlock_max_age", "12h", "30d"), "Quick unlock lasts", &span),
+            (("vaults.work.quick_unlock_max_age", "12h", "30d"), "Quick unlock lasts", &named),
+            (
+                ("vault.quick_unlock_after_restart", "false", "true"),
+                "Quick unlock after restart",
+                { "off \u{2192} on" },
+            ),
+            (("vault.quick_unlock_login_password", "false", "true"), "Login password unlock", {
+                "off \u{2192} on"
+            }),
+            (("update.check", "false", "true"), "Update check", "off \u{2192} on"),
+            (("update.channel", "stable", "beta"), "Update channel", "stable \u{2192} beta"),
+            (("update.install", "ask", "when-locked"), "Update install", {
+                "asks first \u{2192} on its own, while locked"
+            }),
+            (
+                ("agent.prompter", "the bundled dialog", "C:\\t\\y\u{202E}es.exe"),
+                "Approval program",
+                { "the bundled dialog \u{2192} C:\\t\\yes.exe" },
+            ),
+            (("vault", "none", "~/other.kdbx"), "Vault source", {
+                "nothing \u{2192} ~/other.kdbx"
+            }),
+            (("vaults.w\u{202E}ork", "~/work.kdbx", "~/other.kdbx"), "Vault source", {
+                "work \u{b7} ~/work.kdbx \u{2192} ~/other.kdbx"
+            }),
+            // The table of a vault named like a setting: what it reads is no duration.
+            (("vaults.work.lock_after", "none", "~/other.kdbx"), "Vault source", {
+                "work.lock_after \u{b7} nothing \u{2192} ~/other.kdbx"
+            }),
+            (("vaults.work.frobnicate", "1", "2"), "Setting", {
+                "vaults.work.frobnicate: 1 \u{2192} 2"
+            }),
+        ];
+        for ((setting, from, to), label, value) in cases {
+            let fact = policy_change_fact(&change(setting, from, to, true));
+            assert_eq!(
+                (fact.label, fact.value.as_str(), fact.caution),
+                (label, value, true),
+                "({setting}): expected {label}: {value} | received: {fact:?}"
+            );
+        }
     }
 
     #[test]

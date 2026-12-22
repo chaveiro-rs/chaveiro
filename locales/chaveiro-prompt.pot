@@ -1572,6 +1572,38 @@ msgid "Screen capture"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Approval program"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Update check"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Update channel"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Update install"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Vault source"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Quick unlock lasts"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Quick unlock after restart"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Login password unlock"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "screen lock"
 msgstr ""
 
@@ -1612,7 +1644,37 @@ msgid "never locks"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "off"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgctxt "update channel"
+msgid "stable"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgctxt "update channel"
+msgid "beta"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "asks first"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "on its own, while locked"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "nothing"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "the bundled dialog"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
