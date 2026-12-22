@@ -12,6 +12,7 @@ use chaveiro_i18n::tr;
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_proto::{VaultHistoryField, VaultHistoryVersion, parse_rfc3339_utc};
 
+use crate::history_field::history_field_words;
 use crate::view::{HistoryRowView, HistoryView};
 use crate::words;
 
@@ -267,21 +268,7 @@ impl HistoryPanel {
 
 /// The fields of a version, in words: `password, URL`. Names, never values.
 fn fields_words(fields: &[VaultHistoryField]) -> String {
-    fields.iter().map(field_words).collect::<Vec<_>>().join(", ")
-}
-
-fn field_words(field: &VaultHistoryField) -> String {
-    match field {
-        VaultHistoryField::Title => tr!("title").to_owned(),
-        VaultHistoryField::UserName => tr!("user name").to_owned(),
-        VaultHistoryField::Password => tr!("password").to_owned(),
-        VaultHistoryField::Url => tr!("URL").to_owned(),
-        VaultHistoryField::Notes => tr!("notes").to_owned(),
-        VaultHistoryField::Custom { name } => tr!("field {name}", name = name),
-        VaultHistoryField::Attachment { name } => tr!("attachment {name}", name = name),
-        VaultHistoryField::Tags => tr!("tags").to_owned(),
-        VaultHistoryField::Other => tr!("other settings").to_owned(),
-    }
+    fields.iter().map(history_field_words).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]

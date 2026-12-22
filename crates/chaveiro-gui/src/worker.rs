@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, QUICK_ANSWER_WAIT, Request,
-    Response, SecretText, SettingEdit, SshKey, SshKeyMaterial, SshKeyPolicy, VaultCard,
-    VaultCardChanges, VaultIdentity, VaultIdentityChanges, VaultLogin, VaultLoginChanges,
-    VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges,
-    VaultSshKeyPolicy,
+    RequestScope, Response, SecretText, SettingEdit, SshKey, SshKeyMaterial, SshKeyPolicy,
+    VaultCard, VaultCardChanges, VaultIdentity, VaultIdentityChanges, VaultLogin,
+    VaultLoginChanges, VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges,
+    VaultSshKeyChanges, VaultSshKeyPolicy,
 };
 
 use crate::activity::REQUESTED_RECORDS;
@@ -500,38 +500,15 @@ impl Job {
         }
     }
 
-    /// Whether the job's request is about one vault, and so names it beside several. The
-    /// keys, the audit log, the generator and the window's own requests are the agent's.
+    /// Whether the job's request is about one vault, and so names it beside several.
     #[must_use]
-    pub const fn is_vault_scoped(&self) -> bool {
+    pub fn is_vault_scoped(&self) -> bool {
         match self {
-            Self::FetchItems
-            | Self::FetchTrash
-            | Self::Login { .. }
-            | Self::Unlock
-            | Self::Lock
-            | Self::Sync
-            | Self::FetchQuickUnlock
-            | Self::SetQuickUnlock { .. }
-            | Self::GetField { .. }
-            | Self::WriteItem { .. }
-            | Self::FetchFolders
-            | Self::WriteFolder { .. }
-            | Self::FetchHistory { .. }
-            | Self::FetchMergePreview { .. }
-            | Self::WriteHistory { .. }
-            | Self::EmptyTrash { .. }
-            | Self::CreateSshKey { .. } => true,
-            Self::LockVaults
-            | Self::LockKeys { .. }
-            | Self::UnlockKey { .. }
-            | Self::SetPolicy { .. }
-            | Self::FetchActivity
-            | Self::FetchSettings
-            | Self::SetSettings { .. }
-            | Self::GeneratePassword { .. }
-            | Self::ReplaceWindow
-            | Self::CheckStanding => false,
+            // Its `vault-lock` names none, which locks every vault.
+            Self::LockVaults => false,
+            // Its request holds what was typed: not built just to be asked.
+            Self::WriteItem { .. } => true,
+            job => job.plain_request().scope() == RequestScope::Vault,
         }
     }
 

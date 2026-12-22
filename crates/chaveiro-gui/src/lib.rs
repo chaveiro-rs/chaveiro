@@ -51,12 +51,16 @@ pub mod arguments;
 pub mod catalog;
 pub mod custom_fields;
 pub mod daemon;
+#[path = "../../../shared/window-and-cli/duration.rs"]
+mod duration;
 pub mod fields;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 pub mod folder_draft;
 pub mod folder_panel;
 mod form_shell;
+#[path = "../../../shared/window-and-cli/history_field.rs"]
+mod history_field;
 pub mod history_panel;
 pub mod item_editor;
 pub mod key_creator;

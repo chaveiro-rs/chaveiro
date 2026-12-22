@@ -11,7 +11,7 @@
 use std::fs;
 use std::path::Path;
 
-use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
+use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, WritePurpose};
 use chaveiro_platform::safe_replace::SystemSteps;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, KeepassCreated, KeepassKeyChanged, SourceOperation};
@@ -31,12 +31,6 @@ use super::{KeyChangeError, KeyFileChange, MasterKeyChange, QuickUnlockStatus, V
 use crate::control::Caller;
 use crate::daemon::DaemonState;
 
-/// The purpose of the record of a new database.
-pub(crate) const CREATE_DATABASE: &str = "create database";
-
-/// The purpose of the record of a change of master key.
-pub(crate) const CHANGE_MASTER_KEY: &str = "change master key";
-
 /// What the dialog says when the new password is empty.
 const EMPTY_NEW_PASSWORD: prompt::Rejection = prompt::Rejection::EmptyNewPassword;
 
@@ -44,14 +38,14 @@ const EMPTY_NEW_PASSWORD: prompt::Rejection = prompt::Rejection::EmptyNewPasswor
 fn database_event(
     outcome: AuditOutcome,
     path: &str,
-    purpose: &str,
+    purpose: WritePurpose<'_>,
     caller: &Caller<'_>,
 ) -> AuditEvent {
     caller_event(
         AuditEvent {
             // The whole path: the dialog cuts it to fit, the log does not.
             subject: Some(path.to_owned()),
-            purpose: Some(purpose.to_owned()),
+            purpose: Some(purpose.to_string()),
             ..AuditEvent::new(AuditAction::Write, outcome)
         },
         caller,
@@ -114,7 +108,7 @@ pub(crate) fn create(
         Some(done) if outcome == QuestionOutcome::Accepted => {
             state.audit.record(AuditEvent {
                 approval: Some("new-password".to_owned()),
-                ..database_event(AuditOutcome::Allowed, path, CREATE_DATABASE, caller)
+                ..database_event(AuditOutcome::Allowed, path, WritePurpose::CreateDatabase, caller)
             });
             Ok(KeepassCreated {
                 path: path.to_owned(),
@@ -127,7 +121,12 @@ pub(crate) fn create(
             if outcome.is_worth_recording() {
                 state.audit.record(AuditEvent {
                     reason: outcome.audit_reason().map(str::to_owned),
-                    ..database_event(audit_outcome_of(&outcome), path, CREATE_DATABASE, caller)
+                    ..database_event(
+                        audit_outcome_of(&outcome),
+                        path,
+                        WritePurpose::CreateDatabase,
+                        caller,
+                    )
                 });
             }
             let asker = state.agent.prompter_with(caller.terminal);
@@ -221,7 +220,12 @@ pub(crate) fn change_key(
         if outcome.is_worth_recording() {
             state.audit.record(AuditEvent {
                 reason: outcome.audit_reason().map(str::to_owned),
-                ..database_event(audit_outcome_of(&outcome), &path, CHANGE_MASTER_KEY, caller)
+                ..database_event(
+                    audit_outcome_of(&outcome),
+                    &path,
+                    WritePurpose::ChangeMasterKey,
+                    caller,
+                )
             });
         }
         let asker = state.agent.prompter_with(caller.terminal);
@@ -277,7 +281,7 @@ pub(crate) fn change_key(
         Some(file) => make_key_file(file, &SystemSteps::new()).map_err(|reason| {
             state.audit.record(AuditEvent {
                 reason: Some("unavailable".to_owned()),
-                ..database_event(AuditOutcome::Failed, &path, CHANGE_MASTER_KEY, caller)
+                ..database_event(AuditOutcome::Failed, &path, WritePurpose::ChangeMasterKey, caller)
             });
             ControlError::new(
                 ErrorCode::Failed,
@@ -315,14 +319,14 @@ pub(crate) fn change_key(
             }
             state.audit.record(AuditEvent {
                 reason: Some(reason.to_owned()),
-                ..database_event(AuditOutcome::Failed, &path, CHANGE_MASTER_KEY, caller)
+                ..database_event(AuditOutcome::Failed, &path, WritePurpose::ChangeMasterKey, caller)
             });
             return Err(failure);
         }
     };
     state.audit.record(AuditEvent {
         approval: Some("master-password".to_owned()),
-        ..database_event(AuditOutcome::Allowed, &path, CHANGE_MASTER_KEY, caller)
+        ..database_event(AuditOutcome::Allowed, &path, WritePurpose::ChangeMasterKey, caller)
     });
     if changed.locked {
         // The next unlock offers the new key, and the baseline is sealed with it then.

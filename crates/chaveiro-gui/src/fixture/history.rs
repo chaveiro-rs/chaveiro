@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 
+use chaveiro_core::audit::WritePurpose;
 use chaveiro_proto::{
     AuditAction, AuditEvent, AuditOutcome, ErrorCode, Response, VaultHistory, VaultHistoryField,
     VaultHistoryVersion, VaultHistoryWritten, VaultKind, VaultState, VaultTrashEmptied,
@@ -102,7 +103,7 @@ impl FixtureDaemon {
         withdrawal: Option<&Withdrawal>,
     ) -> Result<Response, DaemonError> {
         let operation = "vault history restore";
-        let purpose = "restore history";
+        let purpose = &WritePurpose::RestoreHistory.to_string();
         self.require_keepass_for(operation, "its history is an entry's")?;
         self.require_state(VaultState::Unlocked, "write to it")?;
         let item = self.find_written(asked, operation, false)?;
@@ -199,8 +200,8 @@ impl FixtureDaemon {
         withdrawal: Option<&Withdrawal>,
     ) -> Result<Response, DaemonError> {
         let operation = "vault trash empty";
-        let purpose = "empty recycle bin";
-        self.require_keepass_for(operation, "its recycle bin is a group's")?;
+        let purpose = &WritePurpose::EmptyTrash.to_string();
+        let vault = self.require_keepass_for(operation, "its recycle bin is a group's")?;
         self.require_state(VaultState::Unlocked, "write to it")?;
         let (items, folders) = {
             let state = self.state();
@@ -218,7 +219,7 @@ impl FixtureDaemon {
         self.ask_in_dialog(operation, purpose, "recycle bin", withdrawal)?;
         if self.scenario.write_conflicts.iter().any(|name| name == RECYCLE_BIN) {
             self.record_audit(AuditEvent {
-                subject: Some("recycle bin".to_owned()),
+                subject: Some(vault.server),
                 purpose: Some(purpose.to_owned()),
                 reason: Some("conflict".to_owned()),
                 approval: Some("confirm".to_owned()),
@@ -244,7 +245,7 @@ impl FixtureDaemon {
         }
         self.publish_vault(chaveiro_proto::VaultChange::Replaced);
         self.record_audit(AuditEvent {
-            subject: Some("recycle bin".to_owned()),
+            subject: Some(vault.server),
             purpose: Some(purpose.to_owned()),
             approval: Some("confirm".to_owned()),
             ..AuditEvent::new(AuditAction::Write, AuditOutcome::Allowed)
@@ -428,6 +429,23 @@ mod tests {
             "nothing-to-empty",
             "(empty again): expected the empty bin refused"
         );
+    }
+
+    /// The window titles the record of an emptied bin by its purpose and the database.
+    #[test]
+    fn an_emptied_bin_is_recorded_as_the_agent_records_it() {
+        let daemon = keepass_daemon(|_| {});
+        daemon.call(&Request::VaultTrashEmpty).unwrap();
+        let Ok(Response::AuditTail { records }) = daemon.call(&Request::AuditTail { limit: 1 })
+        else {
+            panic!("(audit-tail): expected records");
+        };
+        let database = daemon.vault_status().unwrap().server;
+        let recorded: Vec<_> = records
+            .iter()
+            .map(|record| (record.event.purpose.as_deref(), record.event.subject.as_deref()))
+            .collect();
+        assert_eq!(recorded, [(Some("empty trash"), Some(database.as_str()))], "(newest record)");
     }
 
     #[test]

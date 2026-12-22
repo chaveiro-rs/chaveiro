@@ -19,6 +19,7 @@
 
 use std::collections::BTreeSet;
 
+use chaveiro_core::audit::WritePurpose;
 use chaveiro_core::config::KeySource as ConfiguredSource;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultFolder, VaultFolderWritten};
@@ -73,13 +74,13 @@ impl Wanted<'_> {
 
     /// What the audit log records as the purpose. `deletes_for_good` is whether a removal
     /// deletes in this database, as the dialog says.
-    const fn purpose(&self, deletes_for_good: bool) -> &'static str {
+    const fn purpose(&self, deletes_for_good: bool) -> WritePurpose<'static> {
         match self {
-            Self::Rename { .. } => "rename folder",
-            Self::Move { .. } => "move folder",
-            Self::Remove { .. } if deletes_for_good => "delete folder",
-            Self::Remove { .. } => "trash folder",
-            Self::Restore { .. } => "restore folder",
+            Self::Rename { .. } => WritePurpose::RenameFolder,
+            Self::Move { .. } => WritePurpose::MoveFolder,
+            Self::Remove { .. } if deletes_for_good => WritePurpose::DeleteFolder,
+            Self::Remove { .. } => WritePurpose::TrashFolder,
+            Self::Restore { .. } => WritePurpose::RestoreFolder,
         }
     }
 }
@@ -178,7 +179,7 @@ fn carry_out(
     let asked = Target {
         name: wanted.folder().to_owned(),
         id: None,
-        purpose: wanted.purpose(deletes_for_good).to_owned(),
+        purpose: wanted.purpose(deletes_for_good).to_string(),
     };
     check_keepass(vault, wanted.operation(), &FOLDER_CHANGES)
         .map_err(|refusal| refuse(&asked, refusal))?;

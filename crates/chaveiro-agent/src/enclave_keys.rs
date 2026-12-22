@@ -73,14 +73,6 @@ fn platform_access(access: SshEnclaveAccess) -> EnclaveAccess {
     }
 }
 
-/// What each signature asks, as the dialog words it.
-fn dialog_access(access: SshEnclaveAccess) -> prompt::EnclaveAccess {
-    match access {
-        SshEnclaveAccess::Presence => prompt::EnclaveAccess::Presence,
-        SshEnclaveAccess::Biometry => prompt::EnclaveAccess::Biometry,
-    }
-}
-
 fn make(
     state: &DaemonState,
     caller: &Caller<'_>,
@@ -107,7 +99,7 @@ fn make(
         caller,
         &subject,
         prompt::Ask::Confirm,
-        prompt::Action::CreateEnclaveKey { access: dialog_access(access) },
+        prompt::Action::CreateEnclaveKey { access },
         &mut |_| Judgement::Accept,
     );
     not_approved("enclave", name, "create", outcome, attempt)?;

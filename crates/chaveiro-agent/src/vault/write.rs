@@ -26,7 +26,7 @@
 //! gets past those checks is one audit record, allowed, denied or failed, naming the item
 //! and what the write touched. Never a value.
 
-use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
+use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, WritePurpose};
 use chaveiro_core::config::{Config, KeySource as ConfiguredSource, VaultKeySelector};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::{Gate, KeyPolicy};
@@ -391,16 +391,21 @@ impl Wanted<'_> {
     /// deletes in this vault (see [`Wanted::deletes_for_good`]): the log says `delete`
     /// then, as the dialog does.
     fn purpose(&self, deletes_for_good: bool) -> String {
-        match self {
-            Self::Create(NewItem::Login(_)) => "create".to_owned(),
-            Self::Create(NewItem::Note(_)) => "create note".to_owned(),
-            Self::Create(NewItem::Card(_)) => "create card".to_owned(),
-            Self::Create(NewItem::Identity(_)) => "create identity".to_owned(),
-            Self::Edit { changes, .. } => format!("edit {}", changes.touched().join(", ")),
-            Self::Trash { .. } if deletes_for_good => "delete".to_owned(),
-            Self::Trash { .. } => "trash".to_owned(),
-            Self::Restore { .. } => "restore".to_owned(),
-        }
+        let fields;
+        let purpose = match self {
+            Self::Create(NewItem::Login(_)) => WritePurpose::Create,
+            Self::Create(NewItem::Note(_)) => WritePurpose::CreateNote,
+            Self::Create(NewItem::Card(_)) => WritePurpose::CreateCard,
+            Self::Create(NewItem::Identity(_)) => WritePurpose::CreateIdentity,
+            Self::Edit { changes, .. } => {
+                fields = changes.touched().join(", ");
+                WritePurpose::Edit(&fields)
+            }
+            Self::Trash { .. } if deletes_for_good => WritePurpose::Delete,
+            Self::Trash { .. } => WritePurpose::Trash,
+            Self::Restore { .. } => WritePurpose::Restore,
+        };
+        purpose.to_string()
     }
 
     /// Whether this write deletes an item for good, with nothing to restore it from: a
@@ -1206,8 +1211,11 @@ pub(crate) fn create_ssh_key(
     let vault = open_vault(state, caller)?;
     let records = WriteRecords { state, caller };
     let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
-    let mut target =
-        Target { name: new.name.clone(), id: None, purpose: "create ssh-key".to_owned() };
+    let mut target = Target {
+        name: new.name.clone(),
+        id: None,
+        purpose: WritePurpose::CreateSshKey(None).to_string(),
+    };
     check_unlocked(vault).map_err(|refusal| refuse(&target, refusal))?;
     let fields = policy_fields(&new.policy);
     let (policy, prepared, name) =
@@ -1216,7 +1224,7 @@ pub(crate) fn create_ssh_key(
     check_name_free(operation, &name, &vault.service.ssh_keys(), &state.config_in_effect())
         .map_err(|refusal| refuse(&target, refusal))?;
     if let Prepared::Imported(key) = &prepared {
-        target.purpose = format!("create ssh-key {}", key.fingerprint());
+        target.purpose = WritePurpose::CreateSshKey(Some(key.fingerprint())).to_string();
         check_key_new(operation, state, vault, key.public_key(), None)
             .map_err(|refusal| refuse(&target, refusal))?;
     }
@@ -1244,7 +1252,7 @@ pub(crate) fn create_ssh_key(
             })?
         }
     };
-    target.purpose = format!("create ssh-key {}", key.fingerprint());
+    target.purpose = WritePurpose::CreateSshKey(Some(key.fingerprint())).to_string();
     // Checked again: a sync, a reload or another write may have come while the dialog was
     // open, bringing an item of that name or a key that is this one.
     let refuse_approved = |refusal: Refusal| records.refused_approved(&target, approval, refusal);

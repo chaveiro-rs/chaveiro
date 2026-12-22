@@ -14,10 +14,8 @@
 //! words before Save match the dialog after it; the agent decides.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
-use chaveiro_core::duration::parse_duration;
-use chaveiro_core::policy::Gate;
+use chaveiro_core::config_loosening::setting_loosens;
 use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
@@ -845,43 +843,21 @@ fn wire_value(setting: &str, value: &Value) -> Option<SettingValue> {
     }
 }
 
-/// A duration as the file writes it; `never` is longer than any.
-fn duration_of(text: &str) -> Option<Duration> {
-    if text.trim() == "never" {
-        return Some(Duration::MAX);
-    }
-    parse_duration(text.trim()).ok()
-}
-
-/// Whether going from `from` to `to` loosens `setting`, by the rules of a reload
-/// (`chaveiro_core::config_loosening`). A value that does not parse is left to the agent.
+/// Whether going from `from` to `to` loosens `setting`, by the rules of a reload.
 fn loosens(setting: &str, binding: &Binding, from: Option<&Value>, to: Option<&Value>) -> bool {
-    let key = setting.rsplit_once('.').map_or(setting, |(_, key)| key);
-    match (binding, from, to) {
-        // An event turned off.
-        (Binding::Event { .. }, Some(Value::Flag(was)), Some(Value::Flag(is))) => *was && !*is,
-        (_, Some(Value::Flag(was)), Some(Value::Flag(is))) => {
-            matches!(
-                key,
-                "allow_screen_capture"
-                    | "quick_unlock_after_restart"
-                    | "quick_unlock_login_password"
-            ) && !*was
-                && *is
+    // As a reload writes them, and trimmed as `wire_value` sends them. An event row holds
+    // whether its own event is in the list.
+    let written = |value: &Value| match (binding, value) {
+        (Binding::Event { event, .. }, Value::Flag(true)) => format!("[{event}]"),
+        (Binding::Event { .. }, Value::Flag(false)) => "[]".to_owned(),
+        (_, Value::Flag(on)) => on.to_string(),
+        (_, Value::Text(text)) => text.trim().to_owned(),
+        (_, Value::Events(events)) => {
+            format!("[{}]", events.iter().cloned().collect::<Vec<_>>().join(", "))
         }
-        (_, Some(Value::Text(was)), Some(Value::Text(is))) => match key {
-            "cli_gate" => match (was.parse::<Gate>(), is.parse::<Gate>()) {
-                (Ok(was), Ok(is)) => is.strictness() < was.strictness(),
-                _ => false,
-            },
-            "lock_after" | "clipboard_clear" | "quick_unlock_max_age" | "burst" => {
-                match (duration_of(was), duration_of(is)) {
-                    (Some(was), Some(is)) => is > was,
-                    _ => false,
-                }
-            }
-            _ => false,
-        },
+    };
+    match (from, to) {
+        (Some(from), Some(to)) => setting_loosens(setting, &written(from), &written(to)),
         _ => false,
     }
 }

@@ -21,11 +21,14 @@ use chaveiro_proto::{
     KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged, MachineNote,
     Problem, SHORT_ITEM_ID_LENGTH, SshEnclaveAccess, SshKey, SshKeyCertificate,
     SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten, VaultHistory,
-    VaultHistoryField, VaultHistoryWritten, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved,
-    VaultQuickUnlock, VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus,
-    VaultTrashEmptied, VaultWritten, WslCompatibility, WslListener, local_time_words,
-    parse_rfc3339_utc, utc_time_words,
+    VaultHistoryWritten, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock,
+    VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
+    VaultWritten, WslCompatibility, WslListener, local_time_words, parse_rfc3339_utc,
+    utc_time_words,
 };
+
+pub use crate::duration::human_duration;
+use crate::history_field::history_field_words;
 
 /// How to decorate the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,21 +64,6 @@ impl Style {
             Tone::Strong => "1",
         };
         format!("\u{1b}[{code}m{text}\u{1b}[0m")
-    }
-}
-
-/// A span of time in at most two units: `45s`, `12m`, `3h 12m`, `2d 4h`; in Portuguese the
-/// minutes read `min`.
-#[must_use]
-pub fn human_duration(seconds: u64) -> String {
-    let (days, hours, minutes) = (seconds / 86_400, seconds % 86_400 / 3600, seconds % 3600 / 60);
-    match (days, hours, minutes) {
-        (0, 0, 0) => tr!("{seconds}s", seconds = seconds),
-        (0, 0, minutes) => tr!("{minutes}m", minutes = minutes),
-        (0, hours, 0) => tr!("{hours}h", hours = hours),
-        (0, hours, minutes) => tr!("{hours}h {minutes}m", hours = hours, minutes = minutes),
-        (days, 0, _) => tr!("{days}d", days = days),
-        (days, hours, _) => tr!("{days}d {hours}h", days = days, hours = hours),
     }
 }
 
@@ -1006,21 +994,6 @@ pub enum HistoryChange {
     Restored,
     /// `vault history remove`.
     Removed,
-}
-
-/// A field of a version, in words. Names, never values: the answer holds none.
-fn history_field_words(field: &VaultHistoryField) -> String {
-    match field {
-        VaultHistoryField::Title => tr!("title").to_owned(),
-        VaultHistoryField::UserName => tr!("user name").to_owned(),
-        VaultHistoryField::Password => tr!("password").to_owned(),
-        VaultHistoryField::Url => tr!("URL").to_owned(),
-        VaultHistoryField::Notes => tr!("notes").to_owned(),
-        VaultHistoryField::Custom { name } => tr!("field {name}", name = name),
-        VaultHistoryField::Attachment { name } => tr!("attachment {name}", name = name),
-        VaultHistoryField::Tags => tr!("tags").to_owned(),
-        VaultHistoryField::Other => tr!("other settings").to_owned(),
-    }
 }
 
 /// `chaveiro vault history <item>`: the earlier versions, oldest first, with when each was
@@ -2022,7 +1995,7 @@ mod tests {
     use chaveiro_i18n::{Language, with_language};
     use chaveiro_proto::{
         AuditEvent, AuditProcess, ConfigurationStatus, ProblemKind, SshKeyCertificateDetails,
-        SshKeyPolicy, SshKeySource, VaultWarning,
+        SshKeyPolicy, SshKeySource, VaultHistoryField, VaultWarning,
     };
 
     use super::*;

@@ -21,11 +21,10 @@ use chaveiro_core::policy::{KeyPolicy, PromptMode, Retention};
 use chaveiro_core::timestamp::{rfc3339_utc, utc_time_words};
 use chaveiro_platform::ipc::{Listener, Stream};
 use chaveiro_platform::machine_settings::read_machine_settings;
-use chaveiro_prompt_proto::KeySource;
 use chaveiro_proto::{
-    ControlError, DaemonStatus, ErrorCode, Problem, ProblemKind, Request, Response, SshKey,
-    SshKeyCertificate, SshKeyCertificateDetails, SshKeyCertificateState, SshKeyPolicy,
-    SshKeyPolicyEdit, SshKeySource, SshKeyState, WipingBufReader, read_request, write_response,
+    ControlError, DaemonStatus, ErrorCode, Problem, ProblemKind, Request, RequestScope, Response,
+    SshKey, SshKeyCertificate, SshKeyCertificateDetails, SshKeyCertificateState, SshKeyPolicy,
+    SshKeyPolicyEdit, SshKeyState, WipingBufReader, read_request, write_response,
 };
 use chaveiro_session::SuspendWait;
 use chaveiro_ssh::agent::{
@@ -204,13 +203,7 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
 pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_>) -> Response {
     // A vault request's records name the vault it is about. A request about no vault,
     // or about one that is not there, names none; the latter's error says which.
-    // A new database and a generated password are about no open vault.
-    let about_a_vault = request.name().starts_with("vault-")
-        && !matches!(
-            request,
-            Request::VaultGeneratePassword { .. } | Request::VaultKeepassCreate { .. }
-        );
-    let audit_vault = if about_a_vault {
+    let audit_vault = if request.scope() == RequestScope::Vault {
         state.vault_for(caller.vault).ok().filter(|vault| vault.named_table)
     } else {
         None
@@ -843,13 +836,7 @@ pub(crate) fn ssh_key(status: &KeyStatus, policy_edit: SshKeyPolicyEdit) -> SshK
         algorithm: status.public.algorithm.clone(),
         // A key the agent serves has a blob that decoded once already.
         public_key: status.public.authorized_keys_line(&status.name).unwrap_or_default(),
-        source: match status.kind {
-            KeySource::File => SshKeySource::File,
-            KeySource::Vault => SshKeySource::Vault,
-            KeySource::SecurityKey => SshKeySource::SecurityKey,
-            KeySource::Tpm => SshKeySource::Tpm,
-            KeySource::SecureEnclave => SshKeySource::SecureEnclave,
-        },
+        source: status.kind,
         state: match status.state {
             KeyState::Locked => SshKeyState::Locked,
             KeyState::Unlocked { remaining } => SshKeyState::Unlocked {
@@ -885,7 +872,7 @@ mod tests {
     use std::time::Duration;
 
     use chaveiro_proto::{
-        CallError, Event, SecretText, TerminalAction, TerminalAnswer, TerminalAsk,
+        CallError, Event, SecretText, SshKeySource, TerminalAction, TerminalAnswer, TerminalAsk,
         TerminalCodeSource, TerminalSecret, TerminalSubject,
     };
 

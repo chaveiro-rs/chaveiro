@@ -3,6 +3,7 @@
 //! The window's wording for what the daemon reports: times, key states, policies, and
 //! the refusals a person can act on.
 
+use chaveiro_core::audit::WritePurpose;
 use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
@@ -12,23 +13,9 @@ use chaveiro_proto::{
 };
 
 use crate::daemon::DaemonError;
+pub use crate::duration::human_duration;
 use crate::fields::fields_of;
 use crate::view::Tone;
-
-/// A span of time in at most two units: `45s`, `12m`, `3h 12m`, `2d 4h`, as the command
-/// line writes it. The unit letters follow the language (`12 min` in Portuguese).
-#[must_use]
-pub fn human_duration(seconds: u64) -> String {
-    let (days, hours, minutes) = (seconds / 86_400, seconds % 86_400 / 3600, seconds % 3600 / 60);
-    match (days, hours, minutes) {
-        (0, 0, 0) => tr!("{seconds}s", seconds = seconds),
-        (0, 0, minutes) => tr!("{minutes}m", minutes = minutes),
-        (0, hours, 0) => tr!("{hours}h", hours = hours),
-        (0, hours, minutes) => tr!("{hours}h {minutes}m", hours = hours, minutes = minutes),
-        (days, 0, _) => tr!("{days}d", days = days),
-        (days, hours, _) => tr!("{days}d {hours}h", days = days, hours = hours),
-    }
-}
 
 /// How fresh the copy of the vault is: "synced just now", "synced 5m ago".
 #[must_use]
@@ -594,37 +581,41 @@ pub fn activity_title(event: &AuditEvent) -> String {
 /// The title of a write to `item`: an item, a folder or a whole database, as `purpose`
 /// says, in the agent's words for what it did.
 fn write_title(purpose: Option<&str>, item: &str) -> String {
-    let purpose = purpose.unwrap_or_default();
-    match purpose {
-        "create" => tr!("Create {item}", item = item),
-        "create note" => tr!("Create the secure note {item}", item = item),
-        "create card" => tr!("Create the card {item}", item = item),
-        "create identity" => tr!("Create the identity {item}", item = item),
-        "trash" => tr!("Move {item} to the trash", item = item),
-        "delete" => tr!("Delete {item} for good", item = item),
-        "restore" => tr!("Restore {item}", item = item),
-        "empty trash" => tr!("Empty the recycle bin of {item}", item = item),
-        "create database" => tr!("Create the database {item}", item = item),
-        "change master key" => tr!("Change the master key of {item}", item = item),
-        "rename folder" => tr!("Rename the folder {item}", item = item),
-        "move folder" => tr!("Move the folder {item}", item = item),
-        "delete folder" => tr!("Delete the folder {item} for good", item = item),
-        "trash folder" => tr!("Move the folder {item} to the trash", item = item),
-        "restore folder" => tr!("Restore the folder {item}", item = item),
-        "restore history" => tr!("Restore an earlier version of {item}", item = item),
-        "delete history version" => tr!("Delete a version of {item}", item = item),
-        "delete history" => tr!("Delete the history of {item}", item = item),
-        // These go on: a key's fingerprint, the settings or fields changed, where to.
-        _ if purpose.starts_with("create ssh-key") => {
-            tr!("Create the SSH key {item}", item = item)
+    match purpose.and_then(WritePurpose::parse) {
+        Some(WritePurpose::Create) => tr!("Create {item}", item = item),
+        Some(WritePurpose::CreateNote) => tr!("Create the secure note {item}", item = item),
+        Some(WritePurpose::CreateCard) => tr!("Create the card {item}", item = item),
+        Some(WritePurpose::CreateIdentity) => tr!("Create the identity {item}", item = item),
+        Some(WritePurpose::Trash) => tr!("Move {item} to the trash", item = item),
+        Some(WritePurpose::Delete) => tr!("Delete {item} for good", item = item),
+        Some(WritePurpose::Restore) => tr!("Restore {item}", item = item),
+        Some(WritePurpose::EmptyTrash) => tr!("Empty the recycle bin of {item}", item = item),
+        Some(WritePurpose::CreateDatabase) => tr!("Create the database {item}", item = item),
+        Some(WritePurpose::ChangeMasterKey) => {
+            tr!("Change the master key of {item}", item = item)
         }
-        _ if purpose.starts_with("change database settings") => {
+        Some(WritePurpose::RenameFolder) => tr!("Rename the folder {item}", item = item),
+        Some(WritePurpose::MoveFolder) => tr!("Move the folder {item}", item = item),
+        Some(WritePurpose::DeleteFolder) => tr!("Delete the folder {item} for good", item = item),
+        Some(WritePurpose::TrashFolder) => {
+            tr!("Move the folder {item} to the trash", item = item)
+        }
+        Some(WritePurpose::RestoreFolder) => tr!("Restore the folder {item}", item = item),
+        Some(WritePurpose::RestoreHistory) => {
+            tr!("Restore an earlier version of {item}", item = item)
+        }
+        Some(WritePurpose::DeleteHistoryVersion) => {
+            tr!("Delete a version of {item}", item = item)
+        }
+        Some(WritePurpose::DeleteHistory) => tr!("Delete the history of {item}", item = item),
+        Some(WritePurpose::CreateSshKey(_)) => tr!("Create the SSH key {item}", item = item),
+        Some(WritePurpose::ChangeDatabaseSettings(_)) => {
             tr!("Change the settings of the database {item}", item = item)
         }
-        _ if purpose.starts_with("move to ") => tr!("Move {item} to another vault", item = item),
-        _ if purpose.starts_with("edit ") => tr!("Edit {item}", item = item),
+        Some(WritePurpose::Move(_)) => tr!("Move {item} to another vault", item = item),
+        Some(WritePurpose::Edit(_)) => tr!("Edit {item}", item = item),
         // Written by a newer agent: what it did has no words here.
-        _ => tr!("Write to {item}", item = item),
+        None => tr!("Write to {item}", item = item),
     }
 }
 

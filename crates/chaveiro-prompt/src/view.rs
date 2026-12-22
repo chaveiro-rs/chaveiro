@@ -1195,49 +1195,9 @@ pub fn new_passwords_differ() -> &'static str {
 /// as a denial.
 #[must_use]
 pub fn rejection_words(message: &str) -> String {
-    let Some(reason) = Rejection::from_english(message) else {
-        return message.to_owned();
-    };
-    // One call of `tr!` per sentence: the catalogs are built from the literals.
-    match reason {
-        Rejection::WrongPassphrase => tr!("Wrong passphrase. Try again."),
-        Rejection::WrongMasterPassword => tr!("Wrong master password. Try again."),
-        Rejection::WrongLoginSecret => tr!("Wrong email or master password. Try again."),
-        Rejection::CodeNotAccepted => tr!("That code was not accepted. Try again."),
-        Rejection::TypeMasterPassword => tr!("Type the master password."),
-        Rejection::TypePassphrase => tr!("Type the passphrase."),
-        Rejection::TypeCode => tr!("Type the code."),
-        Rejection::TypeNewPassword => tr!("Type the new password, twice."),
-        Rejection::EmptyNewPassword => tr!("Type a password: the database needs one."),
-        Rejection::TypePin => tr!("Type the PIN."),
-        Rejection::WrongPin => tr!("Wrong PIN. Try again."),
-        Rejection::PinNotText => tr!("The PIN is not text. Try again."),
-        Rejection::PinsDiffer => tr!("The PINs differ. Type the same PIN again."),
-        Rejection::QuickUnlockSpent => {
-            tr!("Windows Hello answered once already. Type the master password.")
-        }
-        Rejection::SecretOwedAfterQuickUnlock => {
-            tr!("The vault is unlocked. This key also asks for the master password.")
-        }
-        Rejection::HelloCancelled => tr!("Windows Hello was cancelled."),
-        Rejection::HelloCancelledTryAgain => tr!("Windows Hello was cancelled. Try again."),
-        Rejection::QuickUnlockTurnedOff => {
-            tr!("Quick unlock turned off: it could not be used any more.")
-        }
-        Rejection::QuickUnlockOff => tr!("Quick unlock is off."),
-        Rejection::VaultChangedDuringHello => {
-            tr!("The vault changed while Windows Hello was open.")
-        }
-        Rejection::TouchIdCancelled => tr!("Touch ID was cancelled."),
-        Rejection::TouchIdTurnedOff => tr!(
-            "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
-        ),
-        Rejection::VaultChangedDuringTouchId => {
-            tr!("The vault changed while Touch ID was open.")
-        }
-        Rejection::Other => return message.to_owned(),
-    }
-    .to_owned()
+    Rejection::from_english(message)
+        .and_then(|reason| crate::rejection::rejection_words(&reason))
+        .unwrap_or_else(|| message.to_owned())
 }
 
 /// The last part of `path`, whichever separator it uses: what a headline names a file by.

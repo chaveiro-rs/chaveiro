@@ -23,6 +23,7 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
+use chaveiro_core::audit::WritePurpose;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, ErrorCode, VaultHistory, VaultHistoryField, VaultHistoryVersion,
@@ -71,11 +72,11 @@ impl Wanted<'_> {
     }
 
     /// What the audit log records as the purpose.
-    const fn purpose(&self) -> &'static str {
+    const fn purpose(&self) -> WritePurpose<'static> {
         match self {
-            Self::Restore { .. } => "restore history",
-            Self::Remove { number: Some(_), .. } => "delete history version",
-            Self::Remove { number: None, .. } => "delete history",
+            Self::Restore { .. } => WritePurpose::RestoreHistory,
+            Self::Remove { number: Some(_), .. } => WritePurpose::DeleteHistoryVersion,
+            Self::Remove { number: None, .. } => WritePurpose::DeleteHistory,
         }
     }
 }
@@ -175,7 +176,7 @@ fn carry_out(
     let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
     // The item as the request names it, until it is found.
     let asked =
-        Target { name: wanted.item().to_owned(), id: None, purpose: wanted.purpose().to_owned() };
+        Target { name: wanted.item().to_owned(), id: None, purpose: wanted.purpose().to_string() };
     check_keepass(vault, wanted.operation(), &ITEM_HISTORY)
         .map_err(|refusal| refuse(&asked, refusal))?;
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;

@@ -33,12 +33,18 @@ pub mod api_key_input;
 pub mod autostart;
 pub mod cli;
 pub mod copy;
+#[path = "../../../shared/window-and-cli/duration.rs"]
+mod duration;
 pub mod force_stop;
 pub mod hardening;
+#[path = "../../../shared/window-and-cli/history_field.rs"]
+mod history_field;
 pub mod language;
 pub mod offers;
 pub mod password_input;
 pub mod quick_unlock_input;
+#[path = "../../../shared/dialog-and-cli/rejection.rs"]
+mod rejection;
 pub mod render;
 pub mod run;
 pub mod secrets_stdin;

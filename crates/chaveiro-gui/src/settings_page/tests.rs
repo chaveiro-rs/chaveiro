@@ -151,6 +151,67 @@ fn a_longer_timer_and_an_event_turned_off_are_marked_as_asked_first() {
     );
 }
 
+/// What the page marks as asked first, for every change between two valid values of each
+/// setting it compares. A setting's values are ranked from the strictest on, and equal ranks
+/// are one value written two ways.
+#[test]
+fn every_change_between_valid_values_is_marked_by_whether_it_loosens() {
+    let texts = |ranked: &[(&str, u8)]| -> Vec<(Value, u8)> {
+        ranked.iter().map(|&(text, rank)| (Value::Text(text.to_owned()), rank)).collect()
+    };
+    let typed =
+        |setting: &str, ranked: &[(&str, u8)]| (Binding::Text(setting.to_owned()), texts(ranked));
+    let flags = |off: u8, on: u8| vec![(Value::Flag(false), off), (Value::Flag(true), on)];
+    let toggle = |setting: &str, off, on| (Binding::Flag(setting.to_owned()), flags(off, on));
+    let mut table = vec![
+        typed(
+            "agent.burst",
+            &[("1s", 0), ("30s", 1), ("60s", 2), ("1m", 2), (" 2m ", 3), ("5m", 4)],
+        ),
+        typed(
+            "vault.lock_after",
+            &[("0s", 0), ("1s", 1), ("15m", 2), ("900s", 2), (" 1h ", 3), ("never", 4)],
+        ),
+        typed("vaults.work.clipboard_clear", &[("0s", 0), ("30s", 1), ("5m", 2)]),
+        typed("vault.quick_unlock_max_age", &[("1h", 0), ("1d", 1), ("24h", 1), ("90d", 2)]),
+        (
+            Binding::Choice {
+                setting: "vaults.work.cli_gate".to_owned(),
+                values: &CLI_GATES,
+                labels: Vec::new(),
+            },
+            texts(&[("master", 0), ("confirm", 1), ("none", 2)]),
+        ),
+        toggle("agent.allow_screen_capture", 0, 1),
+        toggle("vault.quick_unlock_after_restart", 0, 1),
+        toggle("vaults.work.quick_unlock_login_password", 0, 1),
+        // None of these asks first, whichever way it changes.
+        typed("agent.language", &[("", 0), ("en", 0), ("pt-BR", 0)]),
+        typed("agent.prompt_timeout", &[("5s", 0), ("1m50s", 0)]),
+        typed("vault.sync_interval", &[("1m", 0), ("1h", 0)]),
+        toggle("window.tray", 0, 0),
+        toggle("window.start_in_tray", 0, 0),
+    ];
+    // An event locks the vault: taking it off is what loosens.
+    for event in VAULT_EVENTS {
+        let binding = Binding::Event { setting: "vault.relock_on".to_owned(), event };
+        table.push((binding, flags(1, 0)));
+    }
+    for (binding, values) in &table {
+        let setting = binding.setting().unwrap();
+        for (from, was) in values {
+            for (to, is) in values {
+                assert_eq!(
+                    loosens(setting, binding, Some(from), Some(to)),
+                    is > was,
+                    "({setting}: {from:?} → {to:?}): expected loosens = {}",
+                    is > was
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_tightening_change_is_not_marked() {
     let mut page = loaded_page();

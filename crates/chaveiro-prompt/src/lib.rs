@@ -36,6 +36,8 @@ pub mod banner;
 pub mod deadline;
 pub mod grace;
 pub mod quick_unlock;
+#[path = "../../../shared/dialog-and-cli/rejection.rs"]
+mod rejection;
 pub mod session;
 pub mod timings;
 pub mod view;
